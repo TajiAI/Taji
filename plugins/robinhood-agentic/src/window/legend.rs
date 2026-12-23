@@ -932,14 +932,12 @@ impl Page<'_> {
         if !allowed || never(n) {
             return Err(Miss::Refused);
         }
-        let at = self.aim(n, false).await?;
-        self.clicks(at, &[1]).await
+        self.clicks(n, false, &[1]).await
     }
 
     /// Clicks `row`, a search's one row for its symbol ([`Page::lone_row`]).
     async fn click_row(&self, row: &Node) -> Result<(), Miss> {
-        let at = self.aim(row, true).await?;
-        self.clicks(at, &[1]).await
+        self.clicks(row, true, &[1]).await
     }
 
     /// Double-clicks the layout tab `n`, which Legend turns into its name field: only a button named exactly `listed`,
@@ -954,8 +952,7 @@ impl Page<'_> {
         {
             return Err(Miss::Refused);
         }
-        let at = self.aim(n, false).await?;
-        self.clicks(at, &[1, 2]).await
+        self.clicks(n, false, &[1, 2]).await
     }
 
     /// The centre of `n`'s border quad (without a hit test, for hovering a `StaticText` `#text` node whose
@@ -1080,14 +1077,17 @@ impl Page<'_> {
         at.ok_or_else(|| Miss::Covered(n.name.clone()))
     }
 
-    /// The mouse moved to `(x, y)`, then pressed and released there once per `counts` entry, as its `clickCount`.
-    async fn clicks(&self, (x, y): (f64, f64), counts: &[i64]) -> Result<(), Miss> {
+    /// The mouse moved to where `n` is aimed at ([`Page::aim`], `row` its), then pressed and released once per `counts`
+    /// entry, as its `clickCount`, where it is aimed at again: what covered or moved `n` since the hover takes no press.
+    async fn clicks(&self, n: &Node, row: bool, counts: &[i64]) -> Result<(), Miss> {
+        let (x, y) = self.aim(n, row).await?;
         self.call(
             Method::InputDispatchMouseEvent,
             json!({"type": "mouseMoved", "x": x, "y": y}),
         )
         .await?;
         sleep(Duration::from_millis(100)).await;
+        let (x, y) = self.aim(n, row).await?;
         for &count in counts {
             self.call(
                 Method::InputDispatchMouseEvent,
@@ -2288,6 +2288,28 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// The backend node of each control aimed at, in order; a click's second aim, between its hover and its press,
+    /// is the first's.
+    pub(crate) fn aims<'a>(sent: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+        let (mut nodes, mut hovered) = (Vec::new(), false);
+        for m in sent {
+            if m["method"] == "DOM.getBoxModel" {
+                let node = m["params"]["backendNodeId"].clone();
+                if !hovered || nodes.last() != Some(&node) {
+                    nodes.push(node);
+                }
+                hovered = false;
+            } else if m["method"] == "Input.dispatchMouseEvent" {
+                hovered = m["params"]["type"] == "mouseMoved";
+            }
+        }
+        nodes
+    }
+
+    pub(crate) fn aimed(log: &Log) -> Vec<Value> {
+        aims(log.lock().unwrap().iter().map(|(_, m)| m))
+    }
+
     /// The `(type, key)` of each key event sent.
     pub(crate) fn keys(log: &Log) -> Vec<(String, String)> {
         of(log, "Input.dispatchKeyEvent")
@@ -2409,7 +2431,7 @@ pub(crate) mod tests {
             .press(&n, std::slice::from_ref(&n))
             .await
             .unwrap();
-        assert_eq!(of(&log, "DOM.getNodeForLocation").len(), 2);
+        assert_eq!(of(&log, "DOM.getNodeForLocation").len(), 3);
         assert_eq!(
             of(&log, "Input.dispatchMouseEvent"),
             [
@@ -2476,18 +2498,17 @@ pub(crate) mod tests {
             .press(&n, std::slice::from_ref(&n))
             .await
             .unwrap();
+        let aim = [
+            "DOM.getBoxModel",
+            "Page.getLayoutMetrics",
+            "DOM.describeNode",
+            "DOM.getNodeForLocation",
+            "Accessibility.getFullAXTree",
+        ];
+        let mouse = "Input.dispatchMouseEvent";
         assert_eq!(
             methods(&log),
-            [
-                "DOM.getBoxModel",
-                "Page.getLayoutMetrics",
-                "DOM.describeNode",
-                "DOM.getNodeForLocation",
-                "Accessibility.getFullAXTree",
-                "Input.dispatchMouseEvent",
-                "Input.dispatchMouseEvent",
-                "Input.dispatchMouseEvent",
-            ]
+            [&aim[..], &[mouse], &aim, &[mouse, mouse]].concat()
         );
         let hit = &of(&log, "DOM.getNodeForLocation")[0];
         assert_eq!((&hit["x"], &hit["y"]), (&json!(20), &json!(35)));
@@ -2500,9 +2521,38 @@ pub(crate) mod tests {
                 json!({"type": "mouseReleased", "x": 20.0, "y": 30.0, "button": "left", "buttons": 0, "clickCount": 1}),
             ]
         );
-        let at: Vec<Instant> = log.lock().unwrap()[5..].iter().map(|(t, _)| *t).collect();
+        let at: Vec<Instant> = (log.lock().unwrap().iter())
+            .filter(|(_, m)| m["method"] == mouse)
+            .map(|(t, _)| *t)
+            .collect();
         assert_eq!(at[1] - at[0], Duration::from_millis(100));
         assert_eq!(at[2] - at[1], Duration::from_millis(80));
+    }
+
+    /// A popup that opens or closes over the control between the hover and the press takes no click, nor does what it
+    /// uncovers; a control that moved is pressed where it now is.
+    #[tokio::test(start_paused = true)]
+    async fn a_control_covered_or_moved_since_the_hover_is_not_pressed_where_it_was() {
+        let hovered = |sent: &[Value]| sent.iter().any(|m| m["params"]["type"] == "mouseMoved");
+        let n = node("button", ADD_CHART, 5);
+        let mut look = Look::of(|_| Vec::new());
+        look.hit = Box::new(move |sent| if hovered(sent) { 999 } else { INNER });
+        let (cdp, log) = rig(look).await;
+        assert_eq!(
+            page(&cdp).press(&n, std::slice::from_ref(&n)).await,
+            Err(Miss::Covered(ADD_CHART.into()))
+        );
+        let sent = of(&log, "Input.dispatchMouseEvent");
+        assert!(sent.iter().all(|m| m["type"] == "mouseMoved"), "{sent:?}");
+
+        let mut look = Look::of(|_| Vec::new());
+        look.top = Box::new(move |sent, _| if hovered(sent) { 60 } else { 20 });
+        let (cdp, log) = rig(look).await;
+        (page(&cdp).press(&n, std::slice::from_ref(&n)).await).unwrap();
+        let at: Vec<Value> = (of(&log, "Input.dispatchMouseEvent").iter())
+            .map(|m| m["y"].clone())
+            .collect();
+        assert_eq!(at, [json!(30.0), json!(70.0), json!(70.0)]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2748,9 +2798,7 @@ pub(crate) mod tests {
         let (cdp, log) = rig(search(true)).await;
         page(&cdp).steer(0, "AAPL", || true).await.unwrap();
         assert_eq!(keys(&log), typed, "no Enter");
-        let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let boxed: Vec<Value> = aimed(&log);
         assert_eq!(
             boxed,
             [json!(SYMBOL), json!(43), json!(41)],
@@ -2811,9 +2859,7 @@ pub(crate) mod tests {
     async fn a_futures_search_presses_the_class_types_and_leaves_the_search_open_unpicked() {
         let (cdp, log) = rig(listing(Some("/MES Micro E-mini S&P 500"))).await;
         page(&cdp).type_futures(0, " MES ", || true).await.unwrap();
-        let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let boxed: Vec<Value> = aimed(&log);
         assert_eq!(
             boxed,
             [json!(SYMBOL), json!(44)],
@@ -2874,9 +2920,7 @@ pub(crate) mod tests {
             .compare(0, "BTC/USD:CXBITS", || true)
             .await
             .unwrap();
-        let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let boxed: Vec<Value> = aimed(&log);
         assert_eq!(boxed[2..], [json!(45), json!(61)], "Crypto, then the pair");
 
         let (cdp, log) = rig(btc_search()).await;
@@ -3119,9 +3163,7 @@ pub(crate) mod tests {
             .map(|(_, k)| k)
             .collect();
         assert_eq!(downs, "qqq", "no Enter");
-        let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let boxed: Vec<Value> = aimed(&log);
         assert_eq!(
             boxed,
             [json!(30), json!(31), json!(43), json!(41)],
@@ -3237,9 +3279,7 @@ pub(crate) mod tests {
         let (cdp, log) = rig(compared_page()).await;
         page(&cdp).uncompare(0, "QQQ").await.unwrap();
         assert_eq!(presses(&log), 1);
-        let boxed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let boxed: Vec<Value> = aimed(&log);
         assert_eq!(
             boxed,
             [json!(30), json!(31)],
@@ -3564,9 +3604,7 @@ pub(crate) mod tests {
             page(&cdp).repick("Taji 2", &lists).await,
             Err(Miss::NotThere(LIST_ITEM))
         );
-        let pressed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let pressed: Vec<Value> = aimed(&log);
         assert_eq!(pressed, [json!(42)]);
         assert_eq!(keys(&log).last().unwrap().1, "Escape");
     }
@@ -3599,9 +3637,7 @@ pub(crate) mod tests {
     async fn a_watchlist_is_added_through_add_widgets_and_counted_once_it_shows_its_list() {
         let (cdp, log) = rig(widgets("Taji")).await;
         page(&cdp).add_watchlist("Taji").await.unwrap();
-        let pressed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let pressed: Vec<Value> = aimed(&log);
         assert_eq!(pressed, [json!(5), json!(6)]);
         assert!(keys(&log).is_empty());
 
@@ -3709,9 +3745,7 @@ pub(crate) mod tests {
     async fn a_chain_is_added_unlinked_on_all_strikes_with_its_iv_each_control_its_own() {
         let (cdp, log) = rig(chain_build()).await;
         page(&cdp).add_chain().await.unwrap();
-        let pressed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let pressed: Vec<Value> = aimed(&log);
         // Add Widgets, entry, link, unlink, filter, strikes' All, Done, chain's Settings, Show IV.
         let order = [5, 6, 40, 9, 43, 63, 64, 42, 70];
         assert_eq!(pressed, order.map(|b| json!(b)));
@@ -4232,9 +4266,7 @@ pub(crate) mod tests {
             .rename_layout("Untitled layout 2", "Taji")
             .await
             .unwrap();
-        let pressed: Vec<Value> = (of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let pressed: Vec<Value> = aimed(&log);
         assert_eq!(
             pressed,
             [json!(4)],
@@ -4721,9 +4753,7 @@ pub(crate) mod tests {
     }
 
     fn boxed(log: &Log) -> Vec<i64> {
-        (of(log, "DOM.getBoxModel").iter())
-            .filter_map(|p| p["backendNodeId"].as_i64())
-            .collect()
+        aimed(log).iter().filter_map(Value::as_i64).collect()
     }
 
     /// A future's row is added in Taji's futures widget alone: its own `Add symbol`, the root typed, Futures, then the
