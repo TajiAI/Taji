@@ -244,6 +244,21 @@ pub mod reference {
         pub use taji_brokerage::reference::political_trades::Row;
     }
 
+    /// As `taji_brokerage::reference::estimates`.
+    pub mod estimates {
+        pub use taji_brokerage::reference::estimates::Row;
+    }
+
+    /// As `taji_brokerage::reference::ratings`.
+    pub mod ratings {
+        pub use taji_brokerage::reference::ratings::Row;
+    }
+
+    /// As `taji_brokerage::reference::transcripts`.
+    pub mod transcripts {
+        pub use taji_brokerage::reference::transcripts::Row;
+    }
+
     /// As `taji_brokerage::reference::screener`.
     pub mod screener {
         pub use taji_brokerage::reference::screener::{Row, to_batch};

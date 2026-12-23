@@ -696,6 +696,8 @@ fn reuse_secs(provider: ProviderId, product: DataProduct) -> Option<i64> {
         | DataProduct::OwnershipStakes
         | DataProduct::InsiderTrades
         | DataProduct::PoliticalTrades
+        | DataProduct::Ratings
+        | DataProduct::Transcripts
         | DataProduct::CorporateActions => Some(300),
         _ => None,
     }
@@ -977,6 +979,37 @@ pub fn fundamental_kind(g: &Get) -> Result<(), ReadError> {
     })
 }
 
+/// Whether an `estimates` get's `period` and a `transcripts` get's `call` are
+/// words those take, and a `transcripts` get names one symbol; any other
+/// product passes.
+///
+/// # Errors
+/// `BadAsk` naming what is taken.
+pub fn period_and_call(g: &Get) -> Result<(), ReadError> {
+    let bad = |reason: String| Err(ReadError::BadAsk { reason });
+    let quarter = |(year, quarter): (&str, &str)| {
+        year.len() == 4
+            && year.bytes().all(|b| b.is_ascii_digit())
+            && matches!(quarter, "1" | "2" | "3" | "4")
+    };
+    match g.product {
+        DataProduct::Estimates => match g.words.get("period").map(String::as_str) {
+            None | Some("annual" | "quarterly") => Ok(()),
+            Some(raw) => bad(format!("period {raw}: annual or quarterly")),
+        },
+        DataProduct::Transcripts if g.symbols.len() > 1 => {
+            bad("get/transcripts reads one symbol".into())
+        }
+        DataProduct::Transcripts => match g.words.get("call") {
+            Some(raw) if !raw.split_once('Q').is_some_and(quarter) => bad(format!(
+                "call {raw}: a fiscal year, Q and its quarter 1 to 4, as 2025Q3"
+            )),
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 /// The words the kernel adds to a provider's ask itself, `[from, to, symbology]`:
 /// a client never sends them, and a provider declares one to say it serves it.
 pub const KERNEL_WORDS: [&str; 3] = ["from", "to", "symbology"];
@@ -1010,6 +1043,7 @@ pub fn lift(g: &mut Get) -> Result<(), ReadError> {
         }
     }
     fundamental_kind(g)?;
+    period_and_call(g)?;
     let listed = matches!(
         g.product,
         DataProduct::Bars | DataProduct::Quotes | DataProduct::Trades
@@ -2169,7 +2203,7 @@ pub(super) fn page<'a, T>(rows: &'a [&'a (i64, T)], limit: usize) -> (&'a [&'a (
 /// read's instant, not what it asks about; a news span's `to` is its read's
 /// instant too, the wire's now, so a reopened page reads one key; a future's
 /// statistics span's too, its now-only answer the same whatever its `to`), and
-/// a news, stakes or political trades ask's `limit`, which sizes what the vendor was asked. The
+/// a news, stakes, political trades or ratings ask's `limit`, which sizes what the vendor was asked. The
 /// symbol is the key's own.
 pub(super) fn asked(ask: &Unit) -> String {
     let mut words: BTreeMap<&str, String> = ask
@@ -2187,7 +2221,10 @@ pub(super) fn asked(ask: &Unit) -> String {
     }
     if matches!(
         ask.product,
-        DataProduct::News | DataProduct::OwnershipStakes | DataProduct::PoliticalTrades
+        DataProduct::News
+            | DataProduct::OwnershipStakes
+            | DataProduct::PoliticalTrades
+            | DataProduct::Ratings
     ) && let Some(limit) = ask.limit
     {
         words.insert("limit", limit.to_string());
@@ -4482,6 +4519,50 @@ mod tests {
         assert!(matches!(lift(&mut g), Err(ReadError::BadAsk { .. })));
     }
 
+    /// `period` and `call` are held to their words, and `transcripts` to one
+    /// symbol, on the read a seat makes as on the wire's.
+    #[test]
+    fn a_period_and_a_call_are_held_to_their_words() {
+        let get = |product, words: &[(&str, &str)]| Get {
+            words: words
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            ..Get::new(product, vec!["equity:SYNA".parse().unwrap()], SATURDAY)
+        };
+        let refusal = |mut g: Get| match lift(&mut g) {
+            Err(ReadError::BadAsk { reason }) => Some(reason),
+            Ok(()) => None,
+            Err(other) => panic!("{other:?}"),
+        };
+        for words in [&[][..], &[("period", "annual")], &[("period", "quarterly")]] {
+            assert_eq!(refusal(get(DataProduct::Estimates, words)), None);
+        }
+        assert_eq!(
+            refusal(get(DataProduct::Estimates, &[("period", "ttm")])).as_deref(),
+            Some("period ttm: annual or quarterly")
+        );
+        for words in [&[][..], &[("call", "2025Q3")]] {
+            assert_eq!(refusal(get(DataProduct::Transcripts, words)), None);
+        }
+        for call in [
+            "2025", "2025Q5", "2025Q0", "25Q3", "2025q3", "Q32025", "2025Q33",
+        ] {
+            assert_eq!(
+                refusal(get(DataProduct::Transcripts, &[("call", call)])),
+                Some(format!(
+                    "call {call}: a fiscal year, Q and its quarter 1 to 4, as 2025Q3"
+                ))
+            );
+        }
+        let mut two = get(DataProduct::Transcripts, &[]);
+        two.symbols.push("equity:SYNB".parse().unwrap());
+        assert_eq!(
+            refusal(two).as_deref(),
+            Some("get/transcripts reads one symbol")
+        );
+    }
+
     /// Past the regular session, Alpaca serves bars and trades `24h` and
     /// extended, Robinhood agentic bars both, TradeStation and Databento
     /// extended bars, and no other provider any.
@@ -6326,11 +6407,15 @@ mod tests {
         assert_eq!(*asked.borrow(), [2, 5]);
     }
 
-    /// A stored stakes or political trades answer is reused only under its
-    /// own `limit`: a default read after a `limit=10` one reads on.
+    /// A stored stakes, political trades or ratings answer is reused only
+    /// under its own `limit`: a default read after a `limit=10` one reads on.
     #[test]
     fn a_stakes_answer_is_filed_under_its_limit() {
-        for product in [DataProduct::OwnershipStakes, DataProduct::PoliticalTrades] {
+        for product in [
+            DataProduct::OwnershipStakes,
+            DataProduct::PoliticalTrades,
+            DataProduct::Ratings,
+        ] {
             let (_tmp, store) = store();
             let asked = std::cell::RefCell::new(Vec::new());
             let read = |limit: Option<usize>| {
@@ -6350,6 +6435,56 @@ mod tests {
             assert_eq!(read(None), "edgar", "{product:?}");
             assert_eq!(read(Some(10)), "cache", "{product:?}");
             assert_eq!(*asked.borrow(), [Some(10), None], "{product:?}");
+        }
+    }
+
+    /// Two asks that differ in `call` or `period`, or in naming one, never
+    /// share a stored answer; the same ask is reused, a list of calls for 300 s
+    /// and an estimate past them.
+    #[test]
+    fn a_call_and_a_period_each_file_their_own_answer() {
+        for (product, word, values, held) in [
+            (
+                DataProduct::Transcripts,
+                "call",
+                ["2025Q3", "2025Q2"],
+                false,
+            ),
+            (
+                DataProduct::Estimates,
+                "period",
+                ["annual", "quarterly"],
+                true,
+            ),
+        ] {
+            let (_tmp, store) = store();
+            let asked = std::cell::RefCell::new(Vec::new());
+            let read = |value: Option<&'static str>, now: i64| {
+                let mut unit = ask(product, None, Some(now));
+                unit.words
+                    .extend(value.map(|value| (word.to_string(), value.to_string())));
+                let fetch = || {
+                    asked.borrow_mut().push(value);
+                    Ok(json!({ "rows": [] }))
+                };
+                serve_now(&unit, taji_edgar::provider(), &store, now, &fetch).expect("the answer")
+                    ["source"]
+                    .clone()
+            };
+            let asks = [None, Some(values[0]), Some(values[1])];
+            for value in asks {
+                assert_eq!(read(value, SATURDAY), "edgar", "{product:?} {value:?}");
+            }
+            for value in asks {
+                assert_eq!(
+                    read(value, SATURDAY + 299),
+                    "cache",
+                    "{product:?} {value:?}"
+                );
+            }
+            assert_eq!(*asked.borrow(), asks, "{product:?}");
+            let source = if held { "cache" } else { "edgar" };
+            assert_eq!(read(None, SATURDAY + 300), source, "{product:?}");
         }
     }
 

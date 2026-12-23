@@ -41,6 +41,9 @@ Each example is its route and query as one URL. `read {route: "read/catalog", qu
 | ownership_stakes | 13D and 13G stakes | `get/ownership_stakes?symbols=equity:AAPL` |
 | executive_comp | the proxy's executive pay table | `get/executive_comp?symbols=equity:AAPL` |
 | political_trades | trades members of Congress disclosed | `get/political_trades?symbols=equity:AAPL&from=2026-01-01` |
+| estimates | analysts' consensus now: low, mean and high of revenue, EPS, EBITDA, EBIT and net income by fiscal period; `period=annual` or `quarterly`, both without it | `get/estimates?symbols=equity:AAPL&period=quarterly` |
+| ratings | analysts' rating and price target changes, newest first; the market's latest without `symbols` | `get/ratings?symbols=equity:AAPL&from=2026-10-01` |
+| transcripts | one company's earnings calls: the list, or with `call` that call by speaker | `get/transcripts?symbols=equity:AAPL&call=2025Q3` |
 | search | symbols by text, a list's members, a root's contracts | `get/search?search=apple` |
 | statistics | a venue's settlement, open interest, session high and low | `get/statistics?symbols=future:ESZ26&from=2026-12-01` |
 | imbalance | the auction imbalance before an open or close | `get/imbalance?symbols=equity:AAPL&from=2026-12-04` |

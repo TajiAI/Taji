@@ -315,7 +315,7 @@ fn tail(words: &Words) -> bool {
 
 /// The reference and tick products keyed by `symbols`, a list: one answer,
 /// each row naming its symbol (`news`, `earnings` and the [`DISCLOSED`] feeds without `symbols` are the market's).
-pub(crate) const KEYED: [DataProduct; 18] = [
+pub(crate) const KEYED: [DataProduct; 21] = [
     DataProduct::CorporateActions,
     DataProduct::News,
     DataProduct::Fundamentals,
@@ -326,6 +326,9 @@ pub(crate) const KEYED: [DataProduct; 18] = [
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
     DataProduct::PoliticalTrades,
+    DataProduct::Estimates,
+    DataProduct::Ratings,
+    DataProduct::Transcripts,
     DataProduct::Instrument,
     DataProduct::Details,
     DataProduct::Depth,
@@ -336,15 +339,16 @@ pub(crate) const KEYED: [DataProduct; 18] = [
     DataProduct::Constituents,
 ];
 
-/// The SEC forms' and Congress's disclosures: US equities, so `class`
-/// defaults to equity.
-const DISCLOSED: [DataProduct; 6] = [
+/// The SEC forms' and Congress's disclosures and analysts' ratings: US
+/// equities, so `class` defaults to equity.
+const DISCLOSED: [DataProduct; 7] = [
     DataProduct::FilingSections,
     DataProduct::InsiderTrades,
     DataProduct::Holdings,
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
     DataProduct::PoliticalTrades,
+    DataProduct::Ratings,
 ];
 
 /// One `get/bars`, `get/quotes` or `get/trades` query over `symbols`,
@@ -661,6 +665,7 @@ pub fn parse_product(
         ..Get::new(product, symbols, to.unwrap_or(now))
     };
     products::fundamental_kind(&g).map_err(read_refusal)?;
+    products::period_and_call(&g).map_err(read_refusal)?;
     Ok((g, policy))
 }
 
@@ -2215,6 +2220,9 @@ fn unscreened(
         | DataProduct::OwnershipStakes
         | DataProduct::ExecutiveComp
         | DataProduct::PoliticalTrades
+        | DataProduct::Estimates
+        | DataProduct::Ratings
+        | DataProduct::Transcripts
         | DataProduct::Screener
         | DataProduct::Ipos
         | DataProduct::Statistics
@@ -10397,6 +10405,14 @@ pub(super) mod tests {
                 DataProduct::PoliticalTrades,
                 "symbols=equity:SYNA&from=2026-01-01",
             ),
+            (DataProduct::Estimates, "symbols=equity:SYNA&period=annual"),
+            (DataProduct::Ratings, "limit=5"),
+            (
+                DataProduct::Ratings,
+                "symbols=equity:SYNA,equity:SYNB&from=2026-01-01",
+            ),
+            (DataProduct::Transcripts, "symbols=equity:SYNA"),
+            (DataProduct::Transcripts, "symbols=equity:SYNA&call=2025Q3"),
         ] {
             let path = format!("/get/{}?{query}", product.wire());
             let reply = intercept(
@@ -10417,6 +10433,48 @@ pub(super) mod tests {
                 (501, Some("not_served"), Some(product.wire())),
                 "{path}: {said}"
             );
+        }
+    }
+
+    /// An `estimates` or `transcripts` ask that names no symbol, a word outside
+    /// its vocabulary or more than the one symbol is 400 `bad_ask`, saying what
+    /// is taken, before any provider is asked.
+    #[test]
+    fn an_estimates_or_transcripts_ask_is_refused_before_any_provider() {
+        let _vendors = crate::wire::fixture::composed();
+        let cache = tempfile::tempdir().expect("a cache");
+        let store = Store::new(cache.path().to_path_buf());
+        for (path, why) in [
+            ("estimates?period=annual", "get/estimates needs symbols"),
+            (
+                "estimates?symbols=equity:SYNA&period=ttm",
+                "period ttm: annual or quarterly",
+            ),
+            ("transcripts?call=2025Q3", "get/transcripts needs symbols"),
+            (
+                "transcripts?symbols=equity:SYNA&call=Q3",
+                "call Q3: a fiscal year, Q and its quarter 1 to 4, as 2025Q3",
+            ),
+            (
+                "transcripts?symbols=equity:SYNA,equity:SYNB",
+                "get/transcripts reads one symbol",
+            ),
+        ] {
+            let plane = std::sync::Arc::new(Counting(0.into()));
+            let hub: std::sync::Arc<dyn HistoryPlane> = plane.clone();
+            let reply = intercept(&get(&format!("/get/{path}")), &store, &hub, NOW, &|_| None)
+                .expect("a data route");
+            let said = body(&reply);
+            assert_eq!(
+                (
+                    reply.status,
+                    said["error"].as_str(),
+                    said["reason"].as_str()
+                ),
+                (400, Some("bad_ask"), Some(why)),
+                "{path}: {said}"
+            );
+            assert_eq!(plane.asked(), 0, "{path}");
         }
     }
 

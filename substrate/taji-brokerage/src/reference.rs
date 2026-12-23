@@ -1,6 +1,6 @@
 //! Arrow row schemas of the reference and tick products: `instrument`, `search`, `details`, `fundamentals`, `news`,
 //! `corporate_actions`, `earnings`, `filings`, `filing_sections`,
-//! `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `political_trades`, `economic`, `screener`,
+//! `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `political_trades`, `estimates`, `ratings`, `transcripts`, `economic`, `screener`,
 //! `statistics`, `imbalance`, `status`, `depth`, `index_daily`, `constituents`. Each module holds its `Row`, `schema()` and `to_batch`. A field a
 //! vendor lacks is `None`, null in the batch; prices and quantities are
 //! `Decimal128(38,10)` ([`crate::read::DEC`]), instants `Int64`, calendar
@@ -100,7 +100,8 @@ macro_rules! word_enum {
         }
 
         impl Col for Option<$name> {
-            const NULLABLE: bool = false;
+            const NULLABLE_KEY: bool = false;
+            fn set(&self) -> bool { self.is_some() }
             fn dtype() -> DataType { DataType::Utf8 }
             fn array<'a>(v: impl Iterator<Item = &'a Self>) -> ArrayRef {
                 Arc::new(v.map(|x| x.map($name::word)).collect::<StringArray>())
@@ -123,6 +124,23 @@ word_enum! {
     Period {
         Annual = "annual", Quarterly = "quarterly", Ttm = "ttm", Snapshot = "snapshot",
         Day = "day",
+    }
+}
+
+word_enum! {
+    /// `estimates.line`; `eps` is analysts' EPS, usually normalized, not the
+    /// statement's diluted line.
+    EstimateLine {
+        Revenue = "revenue", Eps = "eps", Ebitda = "ebitda", Ebit = "ebit",
+        NetIncome = "net_income",
+    }
+}
+
+word_enum! {
+    /// `ratings.action`.
+    RatingAction {
+        Upgrade = "upgrade", Downgrade = "downgrade", Initiate = "initiate",
+        Maintain = "maintain", Reiterate = "reiterate",
     }
 }
 
@@ -208,7 +226,10 @@ impl Key for Option<Unit> {
 }
 
 impl Col for Option<Unit> {
-    const NULLABLE: bool = false;
+    const NULLABLE_KEY: bool = false;
+    fn set(&self) -> bool {
+        self.is_some()
+    }
     fn dtype() -> DataType {
         DataType::Utf8
     }
@@ -630,9 +651,17 @@ impl Key for Option<i64> {
     }
 }
 
+impl Key for Option<NaiveDate> {
+    fn bad(&self) -> bool {
+        self.is_none()
+    }
+}
+
 /// A column's Rust type: its Arrow type and how a run of values becomes one array.
 trait Col: Sized {
     const NULLABLE: bool = true;
+    /// [`Self::NULLABLE`] of a key column: false where [`Key::bad`] refuses a null.
+    const NULLABLE_KEY: bool = Self::NULLABLE;
     /// Whether a nullable column's value is there.
     fn set(&self) -> bool {
         true
@@ -722,6 +751,7 @@ impl Col for Option<Decimal> {
 }
 
 impl Col for Option<NaiveDate> {
+    const NULLABLE_KEY: bool = false;
     fn set(&self) -> bool {
         self.is_some()
     }
@@ -858,6 +888,24 @@ impl Col for Vec<Source> {
     }
 }
 
+/// Whether column `name` of a row keyed by `keys` may be null.
+const fn nulls<C: Col>(name: &str, keys: &[&str]) -> bool {
+    let name = name.as_bytes();
+    let mut i = 0;
+    while i < keys.len() {
+        let key = keys[i].as_bytes();
+        let mut at = 0;
+        while at < key.len() && at < name.len() && key[at] == name[at] {
+            at += 1;
+        }
+        if at == key.len() && at == name.len() {
+            return C::NULLABLE_KEY;
+        }
+        i += 1;
+    }
+    C::NULLABLE
+}
+
 const fn count_nullable(columns: &[(&str, bool)]) -> usize {
     let (mut n, mut i) = (0, 0);
     while i < columns.len() {
@@ -898,12 +946,14 @@ macro_rules! product {
             #[serde(deny_unknown_fields)]
             pub struct Row { $($(#[$cm])* pub $col: $t),+ }
 
+            const KEYS: &[&str] = &[$(stringify!($k)),+];
+
             $($fills)*
 
             #[must_use]
             pub fn schema() -> SchemaRef {
                 Arc::new(Schema::new(vec![
-                    $(Field::new(stringify!($col), <$t as Col>::dtype(), <$t as Col>::NULLABLE)),+
+                    $(Field::new(stringify!($col), <$t as Col>::dtype(), nulls::<$t>(stringify!($col), KEYS))),+
                 ]))
             }
 
@@ -928,14 +978,14 @@ macro_rules! product {
     };
     ($(#[$m:meta])* $name:ident keys[$($k:ident),+] { $($col:ident : $t:ty),+ $(,)? }) => {
         product!(@mod $(#[$m])* $name keys[$($k),+] { $($col: $t),+ } {
-            const COLUMNS: &[(&str, bool)] = &[$((stringify!($col), <$t as Col>::NULLABLE)),+];
+            const COLUMNS: &[(&str, bool)] = &[$((stringify!($col), nulls::<$t>(stringify!($col), KEYS))),+];
 
             /// The optional columns a provider fills: every nullable one.
             pub const FILLS: &[&str] = &nullable::<{ count_nullable(COLUMNS) }>(COLUMNS);
 
             impl crate::read::Filled for Row {
                 fn filled(&self) -> Vec<&'static str> {
-                    [$((<$t as Col>::NULLABLE && Col::set(&self.$col)).then_some(stringify!($col))),+]
+                    [$((nulls::<$t>(stringify!($col), KEYS) && Col::set(&self.$col)).then_some(stringify!($col))),+]
                         .into_iter()
                         .flatten()
                         .collect()
@@ -1116,6 +1166,39 @@ product! {
     political_trades keys[politician, knowable_utc] {
         politician: String, party: S, chamber: S, symbol: S, item: S, knowable_utc: i64,
         filed: Date, date: Date, kind: S, asset: S, amount_min: D, amount_max: D, source: S,
+    }
+}
+
+product! {
+    /// Analysts' consensus of one `line` (revenue|eps|ebitda|ebit|net_income)
+    /// of one fiscal period, as it stands when read; `period`:
+    /// annual|quarterly; `analysts` how many it is of; `unit` as in
+    /// `fundamentals`, null where the provider does not say.
+    estimates keys[symbol, knowable_utc, period, period_end_date, line] {
+        symbol: String, item: String, knowable_utc: i64, period: Option<Period>,
+        period_end_date: Date, fiscal_year: T, fiscal_quarter: T, line: Option<EstimateLine>,
+        low: D, mean: D, high: D, analysts: T, unit: Option<Unit>, provider: S,
+    }
+}
+
+product! {
+    /// One firm's action on one stock; `action`:
+    /// upgrade|downgrade|initiate|maintain|reiterate, null on a target alone;
+    /// `target_*` in the stock's currency, `price_then` its price when the
+    /// action was published; `date` New York's.
+    ratings keys[symbol, knowable_utc, firm] {
+        symbol: String, item: String, knowable_utc: i64, date: Date, firm: String, analyst: S,
+        action: Option<RatingAction>, grade_from: S, grade_to: S, target_from: D, target_to: D,
+        price_then: D, url: S, provider: S,
+    }
+}
+
+product! {
+    /// One turn of one earnings call, in order; on a list of calls `turn`,
+    /// `speaker` and `text` are null.
+    transcripts keys[symbol, knowable_utc, fiscal_year, fiscal_quarter] {
+        symbol: String, item: String, knowable_utc: i64, fiscal_year: T, fiscal_quarter: T,
+        date: Date, turn: T, speaker: S, text: S, provider: S,
     }
 }
 
@@ -1320,6 +1403,9 @@ mod tests {
             ownership_stakes,
             executive_comp,
             political_trades,
+            estimates,
+            ratings,
+            transcripts,
             constituents,
             ipos,
             screener,
@@ -1821,6 +1907,97 @@ mod tests {
             }])
             .is_err()
         );
+    }
+
+    /// An estimate names its period, that period's end and its line; its unit,
+    /// a bare target's action and a listed call's turn may be null.
+    #[test]
+    fn analysts_rows_are_refused_without_their_keys_and_null_elsewhere() {
+        let estimate = estimates::Row {
+            symbol: "SYNA".into(),
+            knowable_utc: 1,
+            period: Some(Period::Quarterly),
+            period_end_date: Some(ymd(2027, 3, 31)),
+            line: Some(EstimateLine::Eps),
+            mean: Some(dec("1.25")),
+            ..Default::default()
+        };
+        let batch = estimates::to_batch(std::slice::from_ref(&estimate)).unwrap();
+        round_trip(&batch, &estimates::schema(), 1);
+        assert_eq!(batch.column_by_name("unit").unwrap().null_count(), 1);
+        for unkeyed in [
+            estimates::Row {
+                period: None,
+                ..estimate.clone()
+            },
+            estimates::Row {
+                period_end_date: None,
+                ..estimate.clone()
+            },
+            estimates::Row {
+                line: None,
+                ..estimate
+            },
+        ] {
+            assert!(
+                estimates::to_batch(std::slice::from_ref(&unkeyed)).is_err(),
+                "{unkeyed:?}"
+            );
+        }
+        let rating = ratings::Row {
+            symbol: "SYNA".into(),
+            knowable_utc: 1,
+            firm: "Example Securities".into(),
+            target_to: Some(dec("120")),
+            ..Default::default()
+        };
+        let batch = ratings::to_batch(std::slice::from_ref(&rating)).unwrap();
+        round_trip(&batch, &ratings::schema(), 1);
+        assert_eq!(batch.column_by_name("action").unwrap().null_count(), 1);
+        assert!(
+            ratings::to_batch(&[ratings::Row {
+                firm: String::new(),
+                ..rating
+            }])
+            .is_err()
+        );
+        let call = transcripts::Row {
+            symbol: "SYNA".into(),
+            knowable_utc: 1,
+            fiscal_year: Some(2026),
+            fiscal_quarter: Some(3),
+            ..Default::default()
+        };
+        round_trip(
+            &transcripts::to_batch(&[call]).unwrap(),
+            &transcripts::schema(),
+            1,
+        );
+    }
+
+    /// A key column that refuses a null is not nullable, nor a column a
+    /// provider declares it fills; the same type outside the keys is both.
+    #[test]
+    fn a_key_column_is_not_nullable_and_no_fill() {
+        let nullable = |schema: SchemaRef, name: &str| {
+            let field = schema.field_with_name(name).expect("a column");
+            field.is_nullable()
+        };
+        for key in ["kind", "period", "unit", "line"] {
+            assert!(!nullable(fundamentals::schema(), key), "{key}");
+            assert!(!fundamentals::FILLS.contains(&key), "{key}");
+        }
+        for key in ["period", "period_end_date", "line"] {
+            assert!(!nullable(estimates::schema(), key), "{key}");
+            assert!(!estimates::FILLS.contains(&key), "{key}");
+        }
+        assert!(nullable(estimates::schema(), "unit") && estimates::FILLS.contains(&"unit"));
+        assert!(nullable(ratings::schema(), "action") && ratings::FILLS.contains(&"action"));
+        let filled = crate::read::Filled::filled(&ratings::Row {
+            action: Some(RatingAction::Upgrade),
+            ..Default::default()
+        });
+        assert_eq!(filled, ["action"]);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! The typed reference and tick reads: `instrument`, `search`,
 //! `fundamentals`, `news`, `corporate_actions`, `earnings`, `filings`,
 //! `filing_sections`, `insider_trades`, `holdings`, `ownership_stakes`,
-//! `executive_comp`, `political_trades`, `ipos`, `screener`, `statistics`,
+//! `executive_comp`, `political_trades`, `estimates`, `ratings`, `transcripts`,
+//! `ipos`, `screener`, `statistics`,
 //! `imbalance`, `status` and `depth` off a source's body through that
 //! source's mapper into its Arrow rows (`details` is composed typed,
 //! [`super::details`]; a `trades` or `quotes` span is typed by
@@ -35,9 +36,10 @@ use serde_json::{Value, json};
 use taji_brokerage::read::dec_at;
 use taji_brokerage::reference::{Caev, FundamentalKind};
 use taji_brokerage::reference::{
-    constituents, corporate_actions, depth, earnings, executive_comp, filing_sections, filings,
-    fundamentals, holdings, imbalance, index_daily, insider_trades, instrument, ipos, news,
-    option_flow, ownership_stakes, political_trades, screener, search, statistics, status,
+    constituents, corporate_actions, depth, earnings, estimates, executive_comp, filing_sections,
+    filings, fundamentals, holdings, imbalance, index_daily, insider_trades, instrument, ipos,
+    news, option_flow, ownership_stakes, political_trades, ratings, screener, search, statistics,
+    status, transcripts,
 };
 use taji_brokerage::{
     Answer, DataProduct, Get, InstrumentClass, Policy, ProviderId, ReadError, Rows, Subject,
@@ -53,7 +55,7 @@ mod option_stats;
 pub use taji_plugin::vendor::read::{VENUES, exchange_name};
 
 /// The products answered as reference rows.
-pub const PRODUCTS: [DataProduct; 18] = [
+pub const PRODUCTS: [DataProduct; 21] = [
     DataProduct::Instrument,
     DataProduct::Search,
     DataProduct::Details,
@@ -68,6 +70,9 @@ pub const PRODUCTS: [DataProduct; 18] = [
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
     DataProduct::PoliticalTrades,
+    DataProduct::Estimates,
+    DataProduct::Ratings,
+    DataProduct::Transcripts,
     DataProduct::Screener,
     DataProduct::Ipos,
     DataProduct::IndexDaily,
@@ -262,7 +267,12 @@ async fn answered<P: HistoryPlane + ?Sized>(
                 }
                 if matches!(
                     g.product,
-                    DataProduct::CorporateActions | DataProduct::Ipos | DataProduct::News
+                    DataProduct::CorporateActions
+                        | DataProduct::Ipos
+                        | DataProduct::News
+                        | DataProduct::Estimates
+                        | DataProduct::Ratings
+                        | DataProduct::Transcripts
                 ) {
                     batch = provided(&batch, part.provider);
                 }
@@ -387,7 +397,7 @@ async fn answered<P: HistoryPlane + ?Sized>(
 }
 
 /// The products whose rows each carry their `symbol` as an `item`.
-const ITEMED: [DataProduct; 12] = [
+const ITEMED: [DataProduct; 15] = [
     DataProduct::Instrument,
     DataProduct::Details,
     DataProduct::Fundamentals,
@@ -398,6 +408,9 @@ const ITEMED: [DataProduct; 12] = [
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
     DataProduct::PoliticalTrades,
+    DataProduct::Estimates,
+    DataProduct::Ratings,
+    DataProduct::Transcripts,
     DataProduct::Ipos,
     DataProduct::Screener,
 ];
@@ -970,6 +983,9 @@ pub fn schema(product: DataProduct) -> Option<arrow::datatypes::SchemaRef> {
         DataProduct::OwnershipStakes => ownership_stakes::schema(),
         DataProduct::ExecutiveComp => executive_comp::schema(),
         DataProduct::PoliticalTrades => political_trades::schema(),
+        DataProduct::Estimates => estimates::schema(),
+        DataProduct::Ratings => ratings::schema(),
+        DataProduct::Transcripts => transcripts::schema(),
         DataProduct::Economic => taji_brokerage::reference::economic::schema(),
         DataProduct::Ipos => ipos::schema(),
         DataProduct::Screener => screener::schema(),
@@ -1076,6 +1092,25 @@ pub(super) fn typed(
         }
         DataProduct::PoliticalTrades => {
             political_trades::to_batch(&picked(provider, product, &inputs, seen)).map_err(refused)
+        }
+        DataProduct::Estimates => {
+            let mut rows: Vec<estimates::Row> = picked(provider, product, &inputs, seen);
+            rows.sort_by_key(|r| {
+                let (period, line) = (r.period.map(|p| p as u8), r.line.map(|l| l as u8));
+                (period, r.period_end_date, line)
+            });
+            estimates::to_batch(&rows).map_err(refused)
+        }
+        DataProduct::Ratings => {
+            let mut rows: Vec<ratings::Row> = picked(provider, product, &inputs, seen);
+            rows.sort_by_key(|r| std::cmp::Reverse(r.knowable_utc));
+            ratings::to_batch(&rows).map_err(refused)
+        }
+        // A list of calls newest first; a call's turns, all of one instant, in order.
+        DataProduct::Transcripts => {
+            let mut rows: Vec<transcripts::Row> = picked(provider, product, &inputs, seen);
+            rows.sort_by_key(|r| (std::cmp::Reverse(r.knowable_utc), r.turn));
+            transcripts::to_batch(&rows).map_err(refused)
         }
         DataProduct::Screener => {
             screener::to_batch(&picked(provider, product, &inputs, seen)).map_err(refused)
@@ -2420,6 +2455,128 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// A source whose body's `rows` are the product's own, in its order.
+    static TOY_ANALYSTS: super::plugin::Facts = super::plugin::Facts {
+        id: "toy-analysts",
+        rows: |product, raw, _| {
+            use taji_plugin::vendor::Rows;
+            fn rows<R: serde::de::DeserializeOwned>(raw: &Value) -> Vec<R> {
+                serde_json::from_value(raw["rows"].clone()).expect("the product's rows")
+            }
+            match product {
+                DataProduct::Estimates => Rows::Estimates(rows(raw)),
+                DataProduct::Ratings => Rows::Ratings(rows(raw)),
+                DataProduct::Transcripts => Rows::Transcripts(rows(raw)),
+                _ => Rows::None,
+            }
+        },
+        ..super::plugin::Facts::NONE
+    };
+
+    struct Analysts(Value);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Analysts {
+        async fn fetch(
+            &self,
+            ask: &Get,
+            _: &Policy,
+            _: &crate::hub::store::Paid,
+        ) -> Result<Answer, ReadError> {
+            let body = json!({ "provider": "toy-analysts", "fetched_at_utc": AT, "rows": self.0 });
+            Ok(super::super::native_answer(ask, &body))
+        }
+    }
+
+    /// `rows` as `toy-analysts` answers them, read as `product`: each row's
+    /// `columns`, joined, after its item and provider are checked.
+    fn analysts(product: DataProduct, rows: Value, columns: &[&str]) -> Vec<String> {
+        ProviderId::register("toy-analysts").expect("a provider id");
+        super::plugin::admit(&[&TOY_ANALYSTS]).expect("admitted");
+        let g = get(product, InstrumentClass::Equity, "SYNA", None);
+        let now = taji_types::clock::now().as_second();
+        let (plane, policy) = (Analysts(rows), Policy::default());
+        let answer = super::answer(&plane, &g, &policy, now);
+        let answer = futures_util::FutureExt::now_or_never(answer).expect("a sync plane");
+        let answer = answer.expect("an answer");
+        let batch = answer.parts[0].rows.batch().expect("rows");
+        let text = |name: &str, i: usize| {
+            let column = batch.column_by_name(name).expect("a column of the schema");
+            arrow::util::display::array_value_to_string(column, i).expect("a value")
+        };
+        (0..batch.num_rows())
+            .map(|i| {
+                assert_eq!(text("item", i), "equity:SYNA");
+                assert_eq!(text("provider", i), "toy-analysts");
+                let row: Vec<String> = columns.iter().map(|name| text(name, i)).collect();
+                row.join(" ")
+            })
+            .collect()
+    }
+
+    /// Whatever order its source states: estimates by period, its end and the
+    /// line, ratings and a list of calls newest first, a call's turns in order.
+    #[test]
+    fn analysts_rows_are_ordered_and_name_their_item_and_provider() {
+        let estimate = |period: &str, end: &str, line: &str| {
+            json!({ "symbol": "SYNA", "item": "", "knowable_utc": AT, "period": period,
+                    "period_end_date": end, "line": line })
+        };
+        let rows = json!([
+            estimate("quarterly", "2027-03-31", "eps"),
+            estimate("annual", "2028-12-31", "revenue"),
+            estimate("annual", "2027-12-31", "net_income"),
+            estimate("annual", "2027-12-31", "eps"),
+            estimate("annual", "2027-12-31", "revenue"),
+        ]);
+        assert_eq!(
+            analysts(
+                DataProduct::Estimates,
+                rows,
+                &["period", "period_end_date", "line"]
+            ),
+            [
+                "annual 2027-12-31 revenue",
+                "annual 2027-12-31 eps",
+                "annual 2027-12-31 net_income",
+                "annual 2028-12-31 revenue",
+                "quarterly 2027-03-31 eps",
+            ]
+        );
+        let rating = |firm: &str, at: i64| json!({ "symbol": "SYNA", "item": "", "knowable_utc": at, "firm": firm });
+        let rows = json!([
+            rating("Older", AT - 9),
+            rating("Newest", AT),
+            rating("Newer", AT - 1)
+        ]);
+        assert_eq!(
+            analysts(DataProduct::Ratings, rows, &["firm"]),
+            ["Newest", "Newer", "Older"]
+        );
+        let turn = |quarter: i64, at: i64, turn: Option<i64>| {
+            json!({ "symbol": "SYNA", "item": "", "knowable_utc": at, "fiscal_year": 2025,
+                    "fiscal_quarter": quarter, "turn": turn })
+        };
+        let list = json!([
+            turn(1, AT - 9, None),
+            turn(3, AT, None),
+            turn(2, AT - 1, None)
+        ]);
+        assert_eq!(
+            analysts(DataProduct::Transcripts, list, &["fiscal_quarter"]),
+            ["3", "2", "1"]
+        );
+        let call = json!([
+            turn(3, AT, Some(2)),
+            turn(3, AT, Some(10)),
+            turn(3, AT, Some(1))
+        ]);
+        assert_eq!(
+            analysts(DataProduct::Transcripts, call, &["turn"]),
+            ["1", "2", "10"]
+        );
     }
 
     /// Robinhood's answer to a symbol's `political_trades`, whatever the ask's

@@ -1463,7 +1463,7 @@ pub fn data_word(word: &str) -> Option<Value> {
             "Which table: `fundamentals`' `income`, `balance`, `cash_flow`, `ratios`, `analyst`, `short_interest`, `short_volume`, `float`; `statistics`' `stats`, `hv`, `iv`, `fee_rate`, `histogram`.",
         ),
         "period" => text(
-            "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period.",
+            "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period, or `estimates`' `annual` or `quarterly` (both without it).",
         ),
         "after" => text(
             "`statistics`: a `YYYY-MM-DD` date; adds each symbol's `implied_move`, the at-the-money straddle on the first expiry after it over the spot.",
@@ -1526,6 +1526,9 @@ pub fn data_word(word: &str) -> Option<Value> {
         "roles" => text("Insider roles kept, a comma list."),
         "min_value" => text("The smallest transaction value kept, by magnitude."),
         "politician" => text("One member of Congress, by name."),
+        "call" => text(
+            "One earnings call by its fiscal quarter (`2025Q3`), a row per speaker's turn; without it, the list of calls.",
+        ),
         "filer" => text("One 13F filer, by CIK."),
         "quarter" => text("One calendar quarter of holdings."),
         "quarters" => count(1, None, "How many quarters of holdings."),
@@ -2847,6 +2850,9 @@ mod tests {
                         "short_interest",
                         "analyst"
                     ]),
+                    (Some("fmp"), Some("equity")) => {
+                        json!(["income", "balance", "cash_flow", "float", "analyst"])
+                    }
                     (Some("massive"), Some("equity")) => json!([
                         "income",
                         "balance",

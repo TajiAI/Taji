@@ -348,6 +348,42 @@
     ]
   },
   {
+    "classes": [],
+    "product": "estimates",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols",
+      "period",
+      "at"
+    ]
+  },
+  {
+    "classes": [],
+    "product": "ratings",
+    "requires": [],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "at"
+    ]
+  },
+  {
+    "classes": [],
+    "product": "transcripts",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols",
+      "call",
+      "at"
+    ]
+  },
+  {
     "classes": [
       "equity",
       "index",

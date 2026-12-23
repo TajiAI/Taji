@@ -55240,7 +55240,7 @@
             "type": "integer"
           },
           "period": {
-            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period.",
+            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period, or `estimates`' `annual` or `quarterly` (both without it).",
             "type": "string"
           },
           "provider": {
@@ -56569,7 +56569,7 @@
             "type": "integer"
           },
           "period": {
-            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period.",
+            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period, or `estimates`' `annual` or `quarterly` (both without it).",
             "type": "string"
           },
           "provider": {
@@ -57869,6 +57869,482 @@
       "uses": []
     },
     {
+      "about": "Analysts' revenue, profit and EPS estimates for the quarters and years ahead.",
+      "columns": [
+        {
+          "name": "symbol",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "item",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "knowable_utc",
+          "nullable": false,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "period",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "period_end_date",
+          "nullable": false,
+          "type": "Date32",
+          "watch": false
+        },
+        {
+          "name": "fiscal_year",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "fiscal_quarter",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "line",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "low",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "mean",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "high",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "analysts",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "unit",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "provider",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        }
+      ],
+      "id": "estimates",
+      "kind": "product",
+      "needs": [
+        {
+          "product": "estimates",
+          "span": "history"
+        }
+      ],
+      "origin": "taji",
+      "readiness": [],
+      "schema": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "Answer as of this instant: only what was knowable then.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "class": {
+            "description": "The class read where no item names one; beside `symbols` 400.",
+            "enum": [
+              "crypto",
+              "equity",
+              "forex",
+              "future",
+              "future_option",
+              "index",
+              "option"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "description": "A page's `cursor` metadata, alone: the next page of the read that minted it.",
+            "type": "string"
+          },
+          "period": {
+            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period, or `estimates`' `annual` or `quarterly` (both without it).",
+            "type": "string"
+          },
+          "provider": {
+            "description": "One source alone: a provider word (`x-taji.words.provider`) or an account handle off `link.accounts`.",
+            "type": "string"
+          },
+          "refresh": {
+            "description": "`1` asks the vendor for the window whatever the store holds.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          },
+          "symbols": {
+            "description": "A comma list of items, each `kind:text`: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `continuous:ES.c.0`, `parent:ES.FUT`, `option:<OCC>`, `spread:` and its legs, `series:<table>`.",
+            "type": "string"
+          },
+          "wait": {
+            "description": "`1`: a joined read answers once every candidate is read, never `pending`.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbols"
+        ],
+        "type": "object"
+      },
+      "title": "Analysts' estimates",
+      "uses": []
+    },
+    {
+      "about": "Analysts' upgrades, downgrades and price target changes.",
+      "columns": [
+        {
+          "name": "symbol",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "item",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "knowable_utc",
+          "nullable": false,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "date",
+          "nullable": true,
+          "type": "Date32",
+          "watch": false
+        },
+        {
+          "name": "firm",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "analyst",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "action",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "grade_from",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "grade_to",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "target_from",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "target_to",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "price_then",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "url",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "provider",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        }
+      ],
+      "id": "ratings",
+      "kind": "product",
+      "needs": [
+        {
+          "product": "ratings",
+          "span": "history"
+        }
+      ],
+      "origin": "taji",
+      "readiness": [],
+      "schema": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "Answer as of this instant: only what was knowable then.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "class": {
+            "description": "The class read where no item names one; beside `symbols` 400.",
+            "enum": [
+              "crypto",
+              "equity",
+              "forex",
+              "future",
+              "future_option",
+              "index",
+              "option"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "description": "A page's `cursor` metadata, alone: the next page of the read that minted it.",
+            "type": "string"
+          },
+          "from": {
+            "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "limit": {
+            "description": "Rows per page (per symbol on a span, default 5,000); on a point product a top-N.",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "provider": {
+            "description": "One source alone: a provider word (`x-taji.words.provider`) or an account handle off `link.accounts`.",
+            "type": "string"
+          },
+          "refresh": {
+            "description": "`1` asks the vendor for the window whatever the store holds.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          },
+          "symbols": {
+            "description": "A comma list of items, each `kind:text`: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `continuous:ES.c.0`, `parent:ES.FUT`, `option:<OCC>`, `spread:` and its legs, `series:<table>`.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The end, exclusive, as `from`; a date runs through its end.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "wait": {
+            "description": "`1`: a joined read answers once every candidate is read, never `pending`.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "title": "Analysts' ratings",
+      "uses": []
+    },
+    {
+      "about": "A company's earnings calls, and what was said on each.",
+      "columns": [
+        {
+          "name": "symbol",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "item",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "knowable_utc",
+          "nullable": false,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "fiscal_year",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "fiscal_quarter",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "date",
+          "nullable": true,
+          "type": "Date32",
+          "watch": false
+        },
+        {
+          "name": "turn",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "speaker",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "text",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "provider",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        }
+      ],
+      "id": "transcripts",
+      "kind": "product",
+      "needs": [
+        {
+          "product": "transcripts",
+          "span": "history"
+        }
+      ],
+      "origin": "taji",
+      "readiness": [],
+      "schema": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "Answer as of this instant: only what was knowable then.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "call": {
+            "description": "One earnings call by its fiscal quarter (`2025Q3`), a row per speaker's turn; without it, the list of calls.",
+            "type": "string"
+          },
+          "class": {
+            "description": "The class read where no item names one; beside `symbols` 400.",
+            "enum": [
+              "crypto",
+              "equity",
+              "forex",
+              "future",
+              "future_option",
+              "index",
+              "option"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "description": "A page's `cursor` metadata, alone: the next page of the read that minted it.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "One source alone: a provider word (`x-taji.words.provider`) or an account handle off `link.accounts`.",
+            "type": "string"
+          },
+          "refresh": {
+            "description": "`1` asks the vendor for the window whatever the store holds.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          },
+          "symbols": {
+            "description": "A comma list of items, each `kind:text`: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `continuous:ES.c.0`, `parent:ES.FUT`, `option:<OCC>`, `spread:` and its legs, `series:<table>`.",
+            "type": "string"
+          },
+          "wait": {
+            "description": "`1`: a joined read answers once every candidate is read, never `pending`.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbols"
+        ],
+        "type": "object"
+      },
+      "title": "Earnings calls",
+      "uses": []
+    },
+    {
       "about": "Find symbols by name, ticker or exchange.",
       "columns": [
         {
@@ -58330,7 +58806,7 @@
             "type": "integer"
           },
           "period": {
-            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period.",
+            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period, or `estimates`' `annual` or `quarterly` (both without it).",
             "type": "string"
           },
           "provider": {

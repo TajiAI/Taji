@@ -401,6 +401,9 @@ rows! {
     OwnershipStakes(reference::ownership_stakes::Row),
     ExecutiveComp(reference::executive_comp::Row),
     PoliticalTrades(reference::political_trades::Row),
+    Estimates(reference::estimates::Row),
+    Ratings(reference::ratings::Row),
+    Transcripts(reference::transcripts::Row),
     Constituents(reference::constituents::Row),
 }
 

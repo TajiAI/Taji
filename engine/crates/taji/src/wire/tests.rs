@@ -18733,6 +18733,9 @@ fn the_data_node_names_its_reads() {
             "ownership_stakes",
             "executive_comp",
             "political_trades",
+            "estimates",
+            "ratings",
+            "transcripts",
             "search",
             "statistics",
             "imbalance",
@@ -19804,7 +19807,7 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
     // TradeStation's index bars are measured on `$SPX.X`;
     // databento's by resolve, counts and cost;
     // schwab's by `pricehistory` on `$SPX`;
-    // robinhood-agentic, massive, ibkr and yahoo serve them
+    // robinhood-agentic, massive, fmp, ibkr and yahoo serve them
     // unmeasured, and no other source claims any.
     let index_bars = row(data, "provider", "tradestation", "index");
     assert_eq!(index_bars["serves"], true, "{index_bars}");
@@ -19820,6 +19823,7 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
                 && row["provider"] != "databento"
                 && row["provider"] != "robinhood-agentic"
                 && row["provider"] != "massive"
+                && row["provider"] != "fmp"
                 && row["provider"] != "ibkr"
                 && row["provider"] != "schwab"
                 && row["provider"] != "yahoo")
@@ -21713,7 +21717,7 @@ fn an_index_ask_names_who_serves_the_class() {
     );
     assert!(
         words.contains(
-            "tradestation and databento and robinhood-agentic and massive and ibkr and schwab and yahoo serves index"
+            "tradestation and databento and robinhood-agentic and massive and fmp and ibkr and schwab and yahoo serves index"
         ),
         "{words}"
     );
@@ -23649,8 +23653,9 @@ impl HistoryPlane for OneRow {
     {
         use taji_brokerage::DataProduct as P;
         use taji_brokerage::reference::{
-            constituents, executive_comp, filing_sections, filings, holdings, index_daily,
-            insider_trades, option_flow, ownership_stakes, political_trades,
+            constituents, estimates, executive_comp, filing_sections, filings, holdings,
+            index_daily, insider_trades, option_flow, ownership_stakes, political_trades, ratings,
+            transcripts,
         };
         let accession = || "0000100000-26-000001".to_string();
         let rows = match g.product {
@@ -23684,6 +23689,25 @@ impl HistoryPlane for OneRow {
             }]),
             P::PoliticalTrades => political_trades::to_batch(&[political_trades::Row {
                 politician: "Jane Q. Member".into(),
+                knowable_utc: now,
+                ..Default::default()
+            }]),
+            P::Estimates => estimates::to_batch(&[estimates::Row {
+                symbol: "AAPL".into(),
+                knowable_utc: now,
+                period: Some(taji_brokerage::reference::Period::Annual),
+                period_end_date: chrono::NaiveDate::from_ymd_opt(2027, 9, 30),
+                line: Some(taji_brokerage::reference::EstimateLine::Eps),
+                ..Default::default()
+            }]),
+            P::Ratings => ratings::to_batch(&[ratings::Row {
+                symbol: "AAPL".into(),
+                knowable_utc: now,
+                firm: "Example Securities".into(),
+                ..Default::default()
+            }]),
+            P::Transcripts => transcripts::to_batch(&[transcripts::Row {
+                symbol: "AAPL".into(),
                 knowable_utc: now,
                 ..Default::default()
             }]),
@@ -23786,6 +23810,9 @@ fn each_products_columns_are_its_answers_schema() {
         ("ownership_stakes", "symbols=equity:AAPL".into()),
         ("executive_comp", "symbols=equity:AAPL".into()),
         ("political_trades", "symbols=equity:AAPL".into()),
+        ("estimates", "symbols=equity:AAPL".into()),
+        ("ratings", "symbols=equity:AAPL".into()),
+        ("transcripts", "symbols=equity:AAPL".into()),
         ("index_daily", format!("symbols=index:VIX&{day}")),
         ("constituents", "symbols=index:$SPX".into()),
         ("option_flow", format!("symbols=equity:SPY&{hour}")),
@@ -23958,6 +23985,9 @@ fn every_core_product_is_placed_in_every_table() {
                 OwnershipStakes,
                 ExecutiveComp,
                 PoliticalTrades,
+                Estimates,
+                Ratings,
+                Transcripts,
                 Search,
                 Statistics,
                 Imbalance,
@@ -23986,6 +24016,9 @@ fn every_core_product_is_placed_in_every_table() {
                 OwnershipStakes,
                 ExecutiveComp,
                 PoliticalTrades,
+                Estimates,
+                Ratings,
+                Transcripts,
                 Search,
                 Instrument,
                 Details,
@@ -24008,6 +24041,9 @@ fn every_core_product_is_placed_in_every_table() {
                 OwnershipStakes,
                 ExecutiveComp,
                 PoliticalTrades,
+                Estimates,
+                Ratings,
+                Transcripts,
                 Search,
                 Statistics,
                 Imbalance,
@@ -24050,6 +24086,9 @@ fn every_core_product_is_placed_in_every_table() {
                 OwnershipStakes,
                 ExecutiveComp,
                 PoliticalTrades,
+                Estimates,
+                Ratings,
+                Transcripts,
                 Search,
                 Statistics,
                 Imbalance,

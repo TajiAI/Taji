@@ -21,6 +21,7 @@ export interface paths {
     "/get/details": {};
     "/get/earnings": {};
     "/get/economic": {};
+    "/get/estimates": {};
     "/get/executive_comp": {};
     "/get/filing_sections": {};
     "/get/filings": {};
@@ -37,6 +38,7 @@ export interface paths {
     "/get/ownership_stakes": {};
     "/get/political_trades": {};
     "/get/quotes": {};
+    "/get/ratings": {};
     "/get/screener": {};
     "/get/search": {};
     "/get/series": {};
@@ -45,6 +47,7 @@ export interface paths {
     "/get/taji.paths": {};
     "/get/taji.sessions": {};
     "/get/trades": {};
+    "/get/transcripts": {};
     "/held": { get: { responses: { 200: { content: { "application/json": components["schemas"]["Held"] } } } } };
     "/plugin/{id}/frame": {};
     "/plugin/{id}/layer/{name}": {};
@@ -4050,7 +4053,7 @@ export interface components {
          * One data product a provider may serve, in the words `data/coverage` renders.
          * Account reads (fills, balances, watchlists, alerts) are not data products.
          */
-        DataProduct: (("bars" | "trades" | "quotes" | "depth" | "chains" | "corporate_actions" | "news" | "screener" | "fundamentals" | "earnings") | "filings" | "filing_sections" | "insider_trades" | "holdings" | "ownership_stakes" | "executive_comp" | "political_trades" | "search" | "statistics" | "imbalance" | "status" | "instrument" | "details" | "series" | "economic" | "ipos" | "index_daily" | "constituents" | "option_flow" | components["schemas"]["ProductSlot"]);
+        DataProduct: (("bars" | "trades" | "quotes" | "depth" | "chains" | "corporate_actions" | "news" | "screener" | "fundamentals" | "earnings") | "filings" | "filing_sections" | "insider_trades" | "holdings" | "ownership_stakes" | "executive_comp" | "political_trades" | "estimates" | "ratings" | "transcripts" | "search" | "statistics" | "imbalance" | "status" | "instrument" | "details" | "series" | "economic" | "ipos" | "index_daily" | "constituents" | "option_flow" | components["schemas"]["ProductSlot"]);
         /** What `link/data/reopen` answers: the provider whose source is starting again. */
         DataReopened: {
             /** The provider's word. */

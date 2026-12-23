@@ -190,6 +190,21 @@
                           "type": "string"
                         },
                         {
+                          "const": "estimates",
+                          "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "ratings",
+                          "description": "Analysts' rating and price target changes: one row per firm's action.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "transcripts",
+                          "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                          "type": "string"
+                        },
+                        {
                           "const": "search",
                           "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                           "type": "string"
@@ -724,6 +739,21 @@
                   "type": "string"
                 },
                 {
+                  "const": "estimates",
+                  "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                  "type": "string"
+                },
+                {
+                  "const": "ratings",
+                  "description": "Analysts' rating and price target changes: one row per firm's action.",
+                  "type": "string"
+                },
+                {
+                  "const": "transcripts",
+                  "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                  "type": "string"
+                },
+                {
                   "const": "search",
                   "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                   "type": "string"
@@ -1046,6 +1076,21 @@
                             {
                               "const": "political_trades",
                               "description": "Trades a member of Congress disclosed: one row per trade, its amount\nthe disclosed range.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "estimates",
+                              "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "ratings",
+                              "description": "Analysts' rating and price target changes: one row per firm's action.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "transcripts",
+                              "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
                               "type": "string"
                             },
                             {
@@ -1745,6 +1790,21 @@
             "type": "string"
           },
           {
+            "const": "estimates",
+            "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+            "type": "string"
+          },
+          {
+            "const": "ratings",
+            "description": "Analysts' rating and price target changes: one row per firm's action.",
+            "type": "string"
+          },
+          {
+            "const": "transcripts",
+            "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+            "type": "string"
+          },
+          {
             "const": "search",
             "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
             "type": "string"
@@ -2002,6 +2062,21 @@
               {
                 "const": "political_trades",
                 "description": "Trades a member of Congress disclosed: one row per trade, its amount\nthe disclosed range.",
+                "type": "string"
+              },
+              {
+                "const": "estimates",
+                "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                "type": "string"
+              },
+              {
+                "const": "ratings",
+                "description": "Analysts' rating and price target changes: one row per firm's action.",
+                "type": "string"
+              },
+              {
+                "const": "transcripts",
+                "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
                 "type": "string"
               },
               {
@@ -2970,6 +3045,21 @@
                 "type": "string"
               },
               {
+                "const": "estimates",
+                "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                "type": "string"
+              },
+              {
+                "const": "ratings",
+                "description": "Analysts' rating and price target changes: one row per firm's action.",
+                "type": "string"
+              },
+              {
+                "const": "transcripts",
+                "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                "type": "string"
+              },
+              {
                 "const": "search",
                 "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                 "type": "string"
@@ -3129,6 +3219,21 @@
               {
                 "const": "political_trades",
                 "description": "Trades a member of Congress disclosed: one row per trade, its amount\nthe disclosed range.",
+                "type": "string"
+              },
+              {
+                "const": "estimates",
+                "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                "type": "string"
+              },
+              {
+                "const": "ratings",
+                "description": "Analysts' rating and price target changes: one row per firm's action.",
+                "type": "string"
+              },
+              {
+                "const": "transcripts",
+                "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
                 "type": "string"
               },
               {
@@ -3423,6 +3528,21 @@
                       {
                         "const": "political_trades",
                         "description": "Trades a member of Congress disclosed: one row per trade, its amount\nthe disclosed range.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "estimates",
+                        "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "ratings",
+                        "description": "Analysts' rating and price target changes: one row per firm's action.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "transcripts",
+                        "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
                         "type": "string"
                       },
                       {
@@ -3961,6 +4081,21 @@
               {
                 "const": "political_trades",
                 "description": "Trades a member of Congress disclosed: one row per trade, its amount\nthe disclosed range.",
+                "type": "string"
+              },
+              {
+                "const": "estimates",
+                "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                "type": "string"
+              },
+              {
+                "const": "ratings",
+                "description": "Analysts' rating and price target changes: one row per firm's action.",
+                "type": "string"
+              },
+              {
+                "const": "transcripts",
+                "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
                 "type": "string"
               },
               {

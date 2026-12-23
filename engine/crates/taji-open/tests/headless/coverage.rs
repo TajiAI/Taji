@@ -105,6 +105,19 @@ pub const EXCLUDED: &[(&str, Why)] = &[
         "/get/political_trades",
         Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
     ),
+    // No provider reads these yet.
+    (
+        "/get/estimates",
+        Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
+    ),
+    (
+        "/get/ratings",
+        Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
+    ),
+    (
+        "/get/transcripts",
+        Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
+    ),
     (
         "/get/option_flow",
         Why::Elsewhere("taji-trading hub::tests option_flow"),

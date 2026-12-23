@@ -125,6 +125,9 @@ Adapter: built · paper credential record: yes · live: yes
 | ownership_stakes | not measured | not measured | — / — / — | not measured | not measured | — / — / — | not measured |
 | executive_comp | not measured | not measured | — / — / — | not measured | not measured | — / — / — | not measured |
 | political_trades | not measured | not measured | — / — / — | not measured | not measured | — / — / — | not measured |
+| estimates | not measured | not measured | — / — / — | not measured | not measured | — / — / — | not measured |
+| ratings | not measured | not measured | — / — / — | not measured | not measured | — / — / — | not measured |
+| transcripts | not measured | not measured | — / — / — | not measured | not measured | — / — / — | not measured |
 | search | not measured | not measured | sent / — / — | not measured | not measured | — / — / — | not measured |
 | statistics | not measured | not measured | — / — / — | not measured | not measured | — / — / — | not measured |
 | imbalance | not measured | not measured | — / — / — | not measured | not measured | — / — / — | not measured |

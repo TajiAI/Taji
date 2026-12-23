@@ -902,6 +902,11 @@ const fn about(product: DataProduct) -> &'static str {
         DataProduct::OwnershipStakes => "Stakes of 5% or more, from Schedule 13D and 13G filings.",
         DataProduct::ExecutiveComp => "What a company paid its top executives each year.",
         DataProduct::PoliticalTrades => "Trades members of Congress disclosed.",
+        DataProduct::Estimates => {
+            "Analysts' revenue, profit and EPS estimates for the quarters and years ahead."
+        }
+        DataProduct::Ratings => "Analysts' upgrades, downgrades and price target changes.",
+        DataProduct::Transcripts => "A company's earnings calls, and what was said on each.",
         DataProduct::Search => "Find symbols by name, ticker or exchange.",
         DataProduct::Statistics => {
             "Open interest, settlement prices and other figures an exchange publishes."
