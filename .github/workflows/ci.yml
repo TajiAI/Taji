@@ -292,12 +292,13 @@ jobs:
         run: read -ra scope <<< "$SCOPE" && offline cargo test --locked --doc "${scope[@]}"
       # The release profile's own tests (`cfg(not(debug_assertions))`), which every debug run compiles out: a release
       # kernel's written plugin names no address (decision 14), and a release sidecar runs no checkout source and no Bun
-      # from PATH. Filtered, as taji's release write routes need a staged taji-process.js beside the test binary.
+      # from PATH. Unoptimized: which code the cfg keeps is what they test, and optimizing taji alone took 20 minutes.
+      # Filtered, as taji's release write routes need a staged taji-process.js beside the test binary.
       - if: needs.changes.outputs.code == 'true'
-        run: >-
-          offline cargo test --release --locked -p taji-host --lib hosts
-          && offline cargo test --release --locked -p taji-host --test heavy_sidecar a_release_build
-          && offline cargo test --release --locked -p taji --lib written::tests::admits::a_release_build
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+        run: offline cargo nextest run --cargo-profile release --locked --profile ci -p taji-host -p taji --lib --test heavy_sidecar -E 'test(a_release_build)'
       - if: needs.changes.outputs.substrate == 'true'
         run: offline cargo nextest run --locked --profile ci --workspace && offline cargo test --locked --doc --workspace
         working-directory: substrate
