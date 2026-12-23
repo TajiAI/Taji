@@ -931,6 +931,26 @@ const fn nullable<const N: usize>(columns: &[(&'static str, bool)]) -> [&'static
     out
 }
 
+/// `product`'s `column`, its `unit` metadata what its number counts, in the
+/// words of a plugin's manifest (`taji_plugin`'s `Unit`), where that is stated.
+fn counted(product: &str, column: Field) -> Field {
+    let unit = match (product, column.name().as_str()) {
+        ("details", "market_cap") => "usd",
+        ("details", "strike" | "eps_ttm" | "high_52w" | "low_52w" | "dividend_per_share") => {
+            "price"
+        }
+        ("details", "pe" | "pb" | "beta") => "ratio",
+        ("details", "dividend_yield") => "percent",
+        (
+            "details",
+            "shares_outstanding" | "float" | "avg_volume_10d" | "avg_volume_30d" | "avg_volume_2w"
+            | "avg_volume_3m" | "avg_volume_1y",
+        ) => "shares",
+        _ => return column,
+    };
+    column.with_metadata([("unit".to_owned(), unit.to_owned())])
+}
+
 macro_rules! product {
     // A product whose fills are not its nullable columns: its `Filled` is written beside it.
     (filled_apart $(#[$m:meta])* $name:ident keys[$($k:ident),+] { $($(#[$cm:meta])* $col:ident : $t:ty),+ $(,)? }) => {
@@ -953,7 +973,7 @@ macro_rules! product {
             #[must_use]
             pub fn schema() -> SchemaRef {
                 Arc::new(Schema::new(vec![
-                    $(Field::new(stringify!($col), <$t as Col>::dtype(), nulls::<$t>(stringify!($col), KEYS))),+
+                    $(counted(stringify!($name), Field::new(stringify!($col), <$t as Col>::dtype(), nulls::<$t>(stringify!($col), KEYS)))),+
                 ]))
             }
 

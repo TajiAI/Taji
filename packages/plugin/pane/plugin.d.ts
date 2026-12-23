@@ -9,7 +9,7 @@ export function definePlugin(p: Plugin): Plugin;
 export type Stage = "paper" | "live";
 export function useStage(): Stage | null;
 
-export type RowsBody = { rows: Record<string, unknown>[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string; missing?: { symbol: string; reason: string }[]; fields?: Record<string, { unit?: string; doc?: string }> };
+export type RowsBody = { rows: Record<string, unknown>[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string; missing?: { symbol: string; reason: string }[]; fields?: Record<string, { unit?: string; doc?: string; decimal?: true }> };
 export type BarRow = { t: number; o: number; h: number; l: number; c: number; v: number };
 export type BarsQuery = { item: string; timeframe: string; from: number; to: number };
 export type DayQuote = {

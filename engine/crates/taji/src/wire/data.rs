@@ -7255,6 +7255,56 @@ pub(super) mod tests {
         assert_eq!(refused.status, 400);
     }
 
+    /// A reader prints a number by its column's `unit`, one symbol asked or two.
+    #[test]
+    fn details_state_the_unit_of_each_figure_on_its_field() {
+        let _vendors = crate::wire::fixture::composed();
+        use super::super::fixture::{CHAIN_AT, TypedPlane};
+        let cache = tempfile::tempdir().expect("a cache");
+        let store = Store::new(cache.path().to_path_buf());
+        let plane = plane_of(TypedPlane::new(store.clone()));
+        for symbols in ["equity:SPY", "equity:SPY,equity:QQQ"] {
+            let route = get(&format!("/get/details?symbols={symbols}"));
+            let reply = intercept(&route, &store, &plane, CHAIN_AT, &|_| None).expect("a route");
+            let batch = taji_brokerage::read::decode_ipc(&reply.body).expect("an IPC stream");
+            let schema = batch.schema();
+            let mut stated: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+            for field in schema.fields() {
+                if let Some(unit) = field.metadata().get("unit") {
+                    stated.entry(unit).or_default().push(field.name());
+                }
+            }
+            let shares = [
+                "shares_outstanding",
+                "float",
+                "avg_volume_10d",
+                "avg_volume_30d",
+                "avg_volume_2w",
+                "avg_volume_3m",
+                "avg_volume_1y",
+            ];
+            let prices = [
+                "strike",
+                "eps_ttm",
+                "high_52w",
+                "low_52w",
+                "dividend_per_share",
+            ];
+            assert_eq!(
+                stated,
+                [
+                    ("percent", vec!["dividend_yield"]),
+                    ("price", prices.to_vec()),
+                    ("ratio", vec!["pe", "pb", "beta"]),
+                    ("shares", shares.to_vec()),
+                    ("usd", vec!["market_cap"]),
+                ]
+                .into(),
+                "{symbols}"
+            );
+        }
+    }
+
     /// Every keyed product takes `symbols` as a list: a two-symbol read
     /// answers rows for both, each row naming its own; one symbol refused
     /// leaves the other's rows and a `missing` entry.

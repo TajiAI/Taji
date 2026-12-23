@@ -13,7 +13,9 @@ export const digitsOf = (digits: number, signed = false) => new Intl.NumberForma
 const PERCENT = digitsOf(2, true);
 const RATIO = digitsOf(2);
 const INT = digitsOf(0);
-const DOLLARS = new Intl.NumberFormat("en-US", { notation: "compact", style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: "exceptZero" });
+const COMPACT = { notation: "compact", style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 } as const;
+const DOLLARS = new Intl.NumberFormat("en-US", { ...COMPACT, signDisplay: "exceptZero" });
+const USD = new Intl.NumberFormat("en-US", COMPACT);
 const PLAIN = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
 
 /** A formatted number with the price axis's minus. */
@@ -35,11 +37,14 @@ export function priceDigits(n: number, item = ""): number {
 /** `n` as a price of `item`. */
 export const priceText = (n: number, item?: string) => minus(grouped(n, priceDigits(n, item)));
 
-/** What a value is of: its column's `unit`, and the `item` whose price it may be. */
-export type Of = { unit?: string; item?: string };
+/** What a value is of: its column's `unit`, whether its text is a `decimal`'s, and the `item` whose price it may be. */
+export type Of = { unit?: string; decimal?: boolean; item?: string };
 
 /** A number of no format: up to four decimals. */
 export const plain = (n: number) => minus(PLAIN.format(n));
+
+/** A decimal's exact text with thousands separators. */
+const separated = (text: string) => minus(text.replace(/^-?\d+/, (whole) => whole.replace(/\B(?=(\d{3})+$)/g, ",")));
 
 /** The unit words a column's field states, as the kernel spells them (`taji_plugin`'s `Unit`). */
 const UNITS: ReadonlySet<string> = new Set<Unit>(["price", "usd", "shares", "contracts", "ratio", "percent", "count"]);
@@ -108,15 +113,16 @@ export function onlyDays(times: number[], zone: string): boolean {
 
 /** A served value's words in `format` and `zone`: a decimal's exact text prints as its number, a `price` at its `item`'s own decimals, a
  *  `fraction` as its percent and a day served as text (`2027-01-28`) as its `date`; with no format it prints in its column's `unit`, else
- *  text stands as served and a number plain. Null where nothing was served. */
-export function printed(value: unknown, format: Format | null | undefined, zone: string, { unit, item }: Of = {}): string | null {
+ *  a number and a `decimal` with separators, and any other text, whose digits may be an id's, as served. Null where nothing was served. */
+export function printed(value: unknown, format: Format | null | undefined, zone: string, { unit, decimal, item }: Of = {}): string | null {
   if (value === null || value === undefined || (typeof value === "number" && !Number.isFinite(value))) return null;
   const n = decimalNumber(value);
   const day = format === "date" && /^\d{4}-\d\d-\d\d$/.test(String(value)) ? Date.parse(String(value)) : NaN;
   if (!Number.isNaN(day)) return dayText(day / 1000, "UTC");
   if (n === null || format === "text") return String(value);
+  if (!format && unit === "usd") return minus(USD.format(n));
   if (!format && unit && UNITS.has(unit)) return cellText(n, unit as Unit, (v) => priceText(v, item));
-  if (!format) return typeof value === "number" ? plain(n) : minus(String(value));
+  if (!format) return typeof value === "number" ? plain(n) : decimal ? separated(String(value)) : minus(String(value));
   if (format === "price") return priceText(n, item);
   if (format === "percent") return `${minus(PERCENT.format(n))}%`;
   if (format === "fraction") return `${minus(PERCENT.format(n * 100))}%`;

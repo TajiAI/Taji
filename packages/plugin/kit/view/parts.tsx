@@ -95,8 +95,11 @@ function useFollow(path: string | null, items: string[], every: number): void {
 }
 
 /** `details` answers its one row flat, each column's provider in its `sources`. */
-const bodyOf = (data: RowsBody | DetailsRow | null): RowsBody =>
-  data && "rows" in data ? data : { rows: data ? [data] : [], provider: data?.sources ? JSON.stringify(Object.fromEntries(data.sources.map(({ column, provider }) => [column, provider]))) : null, lapsed: null, lost: 0 };
+function bodyOf(data: RowsBody | DetailsRow | null): RowsBody {
+  if (data && "rows" in data) return data;
+  const { fields, ...row } = data ?? {};
+  return { rows: data ? [row] : [], provider: data?.sources ? JSON.stringify(Object.fromEntries(data.sources.map(({ column, provider }) => [column, provider]))) : null, lapsed: null, lost: 0, fields };
+}
 
 export function useSource(of: Source | null) {
   const { product = "", words = {} } = of ?? {};
@@ -300,8 +303,10 @@ export function Drawn({ held, whose, children }: { held: boolean; whose: Whose; 
 /** The row a figure reads: the latest, or where `after` asks `statistics` for an implied move, that one and no other statistic. */
 const figureRow = (rows: Row[], { product, words }: Binding) => (product === "statistics" && words?.after ? rows.findLast((row) => row.stat === "implied_move") : rows.at(-1));
 
-/** The items asked for the rows a part stands on, an `Each`'s, whose own line says how late they are; null outside one. */
-const Told = createContext<string | null>(null);
+/** Of the rows a part stands on, an `Each`'s, whose own line says how late they are: the items asked for and what their columns count. */
+type Told = { symbols: string; fields: RowsBody["fields"] };
+/** Null outside an `Each`. */
+const Told = createContext<Told | null>(null);
 
 /** `binding`'s value as served, with who served it and when, handed to the card it is in (`carded`); `lapsed` why it is only the last known. */
 export function useFigure(binding: Binding) {
@@ -325,17 +330,17 @@ function streamed(quote: ReturnType<typeof useQuotes>[number], column: string, i
   const who = delay?.provider ?? quote?.provider;
   const by = who ? providerName(who) : at === null ? null : "Quote";
   const lapsed = quote?.lapsed ?? null;
-  return { value, error: value === null && quote?.refused ? new Error(said({ reason: quote.refused })) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, item, held: false, day: column === "last" ? quote : undefined };
+  return { value, error: value === null && quote?.refused ? new Error(said({ reason: quote.refused })) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, decimal: true, item, held: false, day: column === "last" ? quote : undefined };
 }
 
-function served({ data, error, pending, held }: ReturnType<typeof useSource>, binding: Binding, told: string | null) {
+function served({ data, error, pending, held }: ReturnType<typeof useSource>, binding: Binding, told: Told | null) {
   const { row, column } = binding;
   const from = row ?? (data && figureRow(data.rows, binding));
   const body = from && { ...(data ?? { provider: null, lapsed: null, lost: 0 }), rows: [from] };
   const all = body && whoseOf(body);
   const own = (from?.sources as DetailsRow["sources"] | undefined)?.find((one) => one.column === column)?.provider ?? from?.provider;
   const whose: Whose | null = !all ? null : row ? { by: null, at: null, delay: told === null ? all.delay : null } : { ...all, by: typeof own === "string" ? quotedBy(providerName(own), feedsOf(body)) : all.by };
-  return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, unit: data?.fields?.[column]?.unit, item: rowItem(from?.symbol, row ? (told ?? "") : binding.words?.symbols), held, day: undefined };
+  return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, ...(row ? told : data)?.fields?.[column], item: rowItem(from?.symbol, row ? (told?.symbols ?? "") : binding.words?.symbols), held, day: undefined };
 }
 
 /** A figure with its change, and outside a card who served it and when. A day's last trading past its session is that session's
@@ -439,6 +444,7 @@ export function Each({ of, children }: { of: Source; children: (row: Row) => Rea
   const carded = useContext(Foot) !== null;
   if (!data || rows.length === 0) return <Waiting label="The list" of={of} error={error} pending={pending} />;
   const whose = whoseOf(data);
+  const told = { symbols: of.words?.symbols ?? "", fields: data.fields };
   return (
     <Drawn held={held} whose={whose}>
       {/* Its line may be a scroll away under the last row. */}
@@ -446,7 +452,7 @@ export function Each({ of, children }: { of: Source; children: (row: Row) => Rea
       <Grid min={200}>
         {rows.slice(0, MOST_ROWS).map((row, i) => (
           <TakeawayRow key={`${row.symbol}@${row.ts_utc ?? i}`} row={String(row.symbol ?? i + 1)}>
-            <Told value={of.words?.symbols ?? ""}>{children(row)}</Told>
+            <Told value={told}>{children(row)}</Told>
           </TakeawayRow>
         ))}
       </Grid>
@@ -519,6 +525,17 @@ function Curves({ label, curves, xText, yText, acrossText = xText, upText = yTex
   const inkOf = (i: number) => SERIES[i % SERIES.length]!;
   return (
     <Stack gap="s">
+      {/* Over the plot: a short pane cuts what is under it. */}
+      {curves.length > 1 && (
+        <Stack row gap="s" style={NOTE}>
+          {curves.map((curve, i) => (
+            <span key={curve.label}>
+              <span aria-hidden style={{ display: "inline-block", width: 16, marginRight: "var(--sp-4)", verticalAlign: "middle", borderTop: `2px ${curve.dashed ? "dashed" : "solid"} var(--series-${(i % SERIES.length) + 1})` }} />
+              {curve.label}
+            </span>
+          ))}
+        </Stack>
+      )}
       <Axes x={x} y={y} xText={acrossText} yText={upText} across={across}>
         <>
           <Chart<{ Line: string; At: string; Value: string }>
@@ -551,16 +568,6 @@ function Curves({ label, curves, xText, yText, acrossText = xText, upText = yTex
           )}
         </>
       </Axes>
-      {curves.length > 1 && (
-        <Stack row gap="s" style={NOTE}>
-          {curves.map((curve, i) => (
-            <span key={curve.label}>
-              <span aria-hidden style={{ display: "inline-block", width: 16, marginRight: "var(--sp-4)", verticalAlign: "middle", borderTop: `2px ${curve.dashed ? "dashed" : "solid"} var(--series-${(i % SERIES.length) + 1})` }} />
-              {curve.label}
-            </span>
-          ))}
-        </Stack>
-      )}
     </Stack>
   );
 }
@@ -598,7 +605,7 @@ export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
   const yText = useMemo(() => (v: number) => viewText(v, format, zone, { unit, item }) ?? "", [format, zone, unit, item]);
   if (!data?.rows.length) return <Waiting label="The chart" of={of} error={error} pending={pending} charts={1} lines={columns.length > 1 ? 3 : 2} />;
   const label = drawn.curves.map((curve) => curve.label).join(", ");
-  // Several lines are named by the key under them.
+  // Several lines are named by their own key.
   const caption = [drawn.curves.length === 1 && label, drawn.over].filter(Boolean).join(", ");
   // Dates are wide: the first, the last, and the row between them that is halfway, or near enough.
   const last = data.rows.length - 1;

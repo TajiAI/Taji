@@ -356,12 +356,12 @@ function rowless(table: Table, rows: ArrowRow[]): NonNullable<RowsBody["missing"
   return missingOf(table).flatMap(({ symbol, error }) => (held.has(symbol) || held.has(textOf(symbol)) ? [] : [{ symbol, reason: said(error) }]));
 }
 
-/** What each column's field states of it: its unit and its meaning. */
+/** What each column's field states of it: its unit, its meaning and that it is a decimal. */
 const factsOf = (table: Table): NonNullable<RowsBody["fields"]> =>
   Object.fromEntries(
-    table.schema.fields.flatMap(({ name, metadata }) => {
-      const [unit, doc] = [metadata.get("unit"), metadata.get("doc")];
-      return unit || doc ? [[name, { ...(unit && { unit }), ...(doc && { doc }) }]] : [];
+    table.schema.fields.flatMap(({ name, type, metadata }) => {
+      const [unit, doc, decimal] = [metadata.get("unit"), metadata.get("doc"), DataType.isDecimal(type)];
+      return unit || doc || decimal ? [[name, { ...(unit && { unit }), ...(doc && { doc }), ...(decimal && { decimal }) }]] : [];
     }),
   );
 
@@ -385,7 +385,10 @@ const DECODERS: Partial<Record<Product, (table: Table) => unknown>> = {
   search: (table) => ({ rows: rowsFromArrow<SearchRow>(table) }),
   instrument: (table) => ({ rows: rowsFromArrow(table) }),
   fundamentals: (table) => ({ rows: rowsFromArrow<FundamentalRow>(table) }),
-  details: (table) => rowsFromArrow<DetailsRow>(table)[0] ?? null,
+  details: (table) => {
+    const [row] = rowsFromArrow<DetailsRow>(table);
+    return row ? { ...row, fields: factsOf(table) } : null;
+  },
   trades: rowsBodyOf,
   depth: rowsBodyOf,
   status: rowsBodyOf,
