@@ -1,10 +1,13 @@
 //! Financial Modeling Prep (FMP) over plain HTTP, the kernel's only code that
 //! calls `financialmodelingprep.com`: a stock's last price and day
-//! (`/stable/quote`, a list on `/stable/batch-quote`) and its daily bars on
-//! three price bases (`/stable/historical-price-eod/…`). No plan is named
-//! here: FMP refuses what a plan lacks request by request, a 402 read by its
-//! shape. A route off the plan is remembered and never asked again by that
-//! client; a symbol, period or limit off it passes that one ask on. Every
+//! (`/stable/quote`, a list on `/stable/batch-quote`), its daily bars on
+//! three price bases (`/stable/historical-price-eod/…`), its statements
+//! (`/stable/income-statement`, `/stable/balance-sheet-statement`,
+//! `/stable/cash-flow-statement`) and its float (`/stable/shares-float`). No
+//! plan is named here: FMP refuses what a plan lacks request by request, a 402
+//! read by its shape. A route off the plan is remembered and never asked again
+//! by that client; a `limit` past the plan's is learned and the ask resent
+//! once under it; a symbol or period off it passes that one ask on. Every
 //! request is counted on one budget per key, unbounded until a 429 holds it,
 //! never resent. The key is the user's own: the client holds its `Login` and
 //! puts a marker in the `apikey` header, which `Login::send` swaps for the
@@ -15,6 +18,7 @@
 
 mod offer;
 pub mod source;
+mod statements;
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
@@ -86,6 +90,9 @@ const RETRY_WAIT: Duration = Duration::from_secs(2);
 /// How a 402 for a route the plan lacks begins; any other 402 is about the
 /// ask's own values.
 const RESTRICTED: &str = "Restricted Endpoint";
+
+/// What a 402 for a `limit` past the plan's says before the most it allows.
+const LIMITED: &str = "'limit' must be between 0 and ";
 
 const DAY: i64 = 86_400;
 
@@ -169,7 +176,8 @@ pub fn rate_limits() -> Vec<(String, Vec<Spend>)> {
     let budgets = BUDGETS.lock().unwrap_or_else(PoisonError::into_inner);
     (budgets.values())
         .filter_map(|(label, held)| {
-            let spend = (held.upgrade()?.spend()).as_scope("requests", &["bars", "quotes"]);
+            let spend =
+                (held.upgrade()?.spend()).as_scope("requests", &["bars", "quotes", "fundamentals"]);
             Some((label.clone(), vec![spend]))
         })
         .collect()
@@ -183,6 +191,8 @@ pub struct Client {
     retry_wait: Duration,
     /// Each route a 402 said this key's plan lacks, with FMP's words.
     gated: Mutex<HashMap<&'static str, String>>,
+    /// The most `limit` a 402 said this key's plan allows of each route.
+    ceilings: Mutex<HashMap<&'static str, u32>>,
 }
 
 impl std::fmt::Debug for Client {
@@ -204,6 +214,7 @@ impl Client {
                 .expect("invariant: reqwest client builder accepts a timeout"),
             retry_wait: RETRY_WAIT,
             gated: Mutex::default(),
+            ceilings: Mutex::default(),
         }
     }
 
@@ -310,7 +321,7 @@ impl Client {
     /// said to lack is refused unsent. Each attempt is admitted on the key's
     /// budget: a 5xx, a timeout, a failed connect or a broken body is resent
     /// up to [`RETRIES`] times, a 429 never.
-    async fn get(
+    pub(crate) async fn get(
         &self,
         route: &'static str,
         query: &[(&str, String)],
@@ -337,6 +348,33 @@ impl Client {
                 Ok(answer) => return Ok(answer),
             }
         }
+    }
+
+    /// `route`'s latest rows, `want` of them or the most the plan allows: a
+    /// refusal naming that most is resent once at it, and the route's every
+    /// later ask goes out at it.
+    pub(crate) async fn limited(
+        &self,
+        route: &'static str,
+        query: &[(&str, String)],
+        want: u32,
+    ) -> Result<Vec<Value>, FmpError> {
+        let ask = async |limit: u32| {
+            let query = [query, &[("limit", limit.to_string())]].concat();
+            self.get(route, &query).await.map(|(_, rows)| rows)
+        };
+        let ceilings = || (self.ceilings.lock()).unwrap_or_else(PoisonError::into_inner);
+        let limit = (ceilings().get(route)).map_or(want, |most| want.min(*most));
+        let refused = match ask(limit).await {
+            Err(FmpError::NoSource(words)) => words,
+            answer => return answer,
+        };
+        // A most this ask was already within would only be refused again.
+        let Some(most) = most(&refused).filter(|most| *most < limit) else {
+            return Err(FmpError::NoSource(refused));
+        };
+        ceilings().insert(route, most);
+        ask(most).await
     }
 
     async fn once(
@@ -560,6 +598,13 @@ fn words(json: Option<&Value>, body: &str, status: u16) -> String {
     } else {
         cut
     }
+}
+
+/// The most a [`LIMITED`] refusal allows; `None` for any other.
+fn most(refused: &str) -> Option<u32> {
+    let (_, rest) = refused.split_once(LIMITED)?;
+    let end = (rest.find(|c: char| !c.is_ascii_digit())).unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
 /// `text` with each run of exactly 32 ASCII alphanumerics, an FMP key's form,

@@ -4,10 +4,13 @@
 //! SKIP, and a read the key's plan lacks prints `SKIP plan`. Reads only;
 //! `check` sends a made-up key and needs none.
 
-use taji_brokerage::BrokerageError;
 use taji_brokerage::egress::{Egress, Grant};
+use taji_brokerage::reference::Line;
+use taji_brokerage::{BrokerageError, DataProduct, InstrumentClass};
+use taji_fmp::source::{FACTS, answer};
 use taji_fmp::{BASE_URL, Client, FmpError, parse_bars};
 use taji_plugin::vendor::types::Adjustment;
+use taji_plugin::vendor::{Rows, Unit, VendorError};
 use zeroize::Zeroizing;
 
 /// A client over `key`, admitted toward FMP's host as the kernel admits a
@@ -122,6 +125,72 @@ async fn bars_raw() {
 #[ignore = "needs FMP_API_KEY"]
 async fn bars_dividend() {
     bars("bars_dividend", Adjustment::SplitDividendSpinoff).await;
+}
+
+/// AAPL's `kind`: `line` among its rows, each known by now and two days or more
+/// after its period's last, which a filing time filled in off that date is not.
+async fn fundamentals(kind: &str, line: Line) {
+    let Some(client) = client(kind) else { return };
+    let ask = Unit {
+        product: DataProduct::Fundamentals,
+        class: InstrumentClass::Equity,
+        asked: Some("equity:AAPL".parse().expect("an item")),
+        from: None,
+        to: None,
+        limit: None,
+        words: [("kind".to_string(), kind.to_string())].into(),
+        refresh: false,
+    };
+    let got = answer(&client, &ask).await.map_err(|e| match e {
+        VendorError::PlanRefused(body) => BrokerageError::Refused { status: 402, body },
+        // Any other `NoSource` is an answer that maps to no row.
+        VendorError::NoSource(why) if why.contains("Premium Query Parameter") => {
+            BrokerageError::Unsupported(why)
+        }
+        VendorError::RateLimited { retry_after_ms } => {
+            BrokerageError::RateLimited { retry_after_ms }
+        }
+        e => BrokerageError::Provider(e.to_string()),
+    });
+    let Some(raw) = answered(kind, got) else {
+        return;
+    };
+    let now = taji_plugin::clock::now().as_second();
+    let Rows::Fundamentals(rows) = (FACTS.rows)(DataProduct::Fundamentals, &raw, now) else {
+        panic!("{kind}: no fundamentals rows")
+    };
+    assert!(rows.iter().any(|row| row.line == Some(line)), "{kind}");
+    for row in &rows {
+        let closed = row.period_end_date.map_or(0, |day| {
+            day.and_time(Default::default()).and_utc().timestamp() + 2 * 86_400
+        });
+        assert!((closed..=now).contains(&row.knowable_utc), "{row:?}");
+    }
+    cell(kind, "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn fundamentals_income() {
+    fundamentals("income", Line::NetIncome).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn fundamentals_balance() {
+    fundamentals("balance", Line::TotalAssets).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn fundamentals_cash_flow() {
+    fundamentals("cash_flow", Line::OperatingCashFlow).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn fundamentals_float() {
+    fundamentals("float", Line::Float).await;
 }
 
 #[tokio::test]

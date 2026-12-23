@@ -65,7 +65,7 @@ fn a_budget_answers_its_scope_by_the_keys_label() {
         (scopes[0].name.as_str(), scopes[0].quota),
         ("requests", None)
     );
-    assert_eq!(scopes[0].draws, ["bars", "quotes"]);
+    assert_eq!(scopes[0].draws, ["bars", "quotes", "fundamentals"]);
 }
 
 #[test]
@@ -152,6 +152,63 @@ async fn a_symbol_or_limit_off_the_plan_is_no_source_and_the_route_stays_on() {
         assert_eq!(c.quote("ZZZ").await, Err(FmpError::NoSource(body.into())));
         assert_eq!(sent(&server).await, 2, "{body}");
     }
+}
+
+/// FMP's refusal of a `limit` past `most`.
+pub(crate) fn past_limit(most: u32) -> ResponseTemplate {
+    let said = "Premium Query Parameter: 'Special Parameters : The values for 'limit' must be";
+    text(
+        402,
+        &format!("{said} between 0 and {most} on your current plan"),
+    )
+}
+
+#[tokio::test]
+async fn a_limit_is_learned_once_and_the_next_ask_goes_out_at_it() {
+    let server = MockServer::start().await;
+    Mock::given(query_param("limit", "5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"n": 1}])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(past_limit(5))
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    let query = [("symbol", "ZZZ".to_string())];
+    for want in [30, 120] {
+        let rows = c.limited("/stable/income-statement", &query, want).await;
+        assert_eq!(rows, Ok(vec![json!({"n": 1})]));
+    }
+    // Another route's most is its own.
+    let other = c.limited("/stable/dividends", &query, 30).await;
+    assert_eq!(other, Ok(vec![json!({"n": 1})]));
+    let under = c.limited("/stable/income-statement", &query, 2).await;
+    assert!(matches!(under, Err(FmpError::NoSource(_))), "{under:?}");
+    let asked: Vec<_> = (server.received_requests().await.unwrap().iter())
+        .map(|got| got.url.query().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        asked,
+        [30, 5, 5, 30, 5, 2].map(|n| format!("symbol=ZZZ&limit={n}"))
+    );
+}
+
+#[tokio::test]
+async fn a_limit_refused_again_is_not_resent_again() {
+    let server = MockServer::start().await;
+    Mock::given(query_param("limit", "30"))
+        .respond_with(past_limit(5))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(past_limit(1))
+        .mount(&server)
+        .await;
+    let c = client(&server);
+    let got = c.limited("/stable/income-statement", &[], 30).await;
+    assert!(matches!(got, Err(FmpError::NoSource(_))), "{got:?}");
+    assert_eq!(sent(&server).await, 2);
 }
 
 #[tokio::test]

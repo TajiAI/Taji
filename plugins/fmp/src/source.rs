@@ -1,6 +1,7 @@
 //! Financial Modeling Prep's reads: a stock's daily bars off the client the
-//! seat files, and its quotes and forming day off FMP's quote row, which
-//! states the last regular price and the day's figures and never a book.
+//! seat files, its quotes and forming day off FMP's quote row, which states
+//! the last regular price and the day's figures and never a book, and its
+//! statements and float ([`statements`]).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,17 +16,18 @@ use taji_plugin::vendor::brokerage::{
 };
 use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, bar_start, px};
 use taji_plugin::vendor::{
-    CHECK_TIMEOUT, Day, Facts, KeyVerdict, Pair, Plan, Pulled, Seat, Seated, Source, Span, Unit,
-    VendorError, Words, ticks, vendor_error,
+    CHECK_TIMEOUT, Day, Facts, KeyVerdict, Pair, Plan, Pulled, Rows, Seat, Seated, Source, Span,
+    Unit, VendorError, Words, ticks, vendor_error,
 };
 
-use crate::{Client, FmpError, provider, spell};
+use crate::{Client, FmpError, provider, spell, statements};
 
 const EQUITY: InstrumentClass = InstrumentClass::Equity;
 
 pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (EQUITY, DataProduct::Bars, Span::History),
     (EQUITY, DataProduct::Quotes, Span::Now),
+    (EQUITY, DataProduct::Fundamentals, Span::History),
 ];
 
 const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
@@ -35,7 +37,14 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Quotes,
         &["last", "volume", "prev_close", "change", "change_pct"],
     ),
+    (
+        EQUITY,
+        DataProduct::Fundamentals,
+        &["period_end_date", "fiscal_year", "fiscal_quarter", "value"],
+    ),
 ];
+
+const WORDS: &[(DataProduct, Span, &str)] = &[(DataProduct::Fundamentals, Span::History, "kind")];
 
 static CAP: ProviderCap = ProviderCap {
     classes: &[EQUITY],
@@ -58,14 +67,18 @@ static CAP: ProviderCap = ProviderCap {
     forms_day: true,
 };
 
-/// What FMP declares: daily bars and quotes of stocks. Its plans gate routes
-/// and symbols, not classes, so each is learned off FMP's own refusal.
+/// What FMP declares: daily bars, quotes, statements and float of stocks. Its
+/// plans gate routes and symbols, not classes, so each is learned off FMP's own
+/// refusal.
 pub static FACTS: Facts = Facts {
     id: crate::ID,
     seat: Seat::Key { anew: false },
     reads: READS,
     fills: FILLS,
+    words: WORDS,
+    kinds: statements::KINDS,
     quote_batch: 100,
+    rows,
     bars: Some((crate::BARS_FORMAT, bars)),
     bars_cap: Some(&CAP),
     offer: Some(&crate::offer::OFFER),
@@ -79,6 +92,14 @@ fn bars(
     pulled: Pulled,
 ) -> Result<Vec<OHLCV>, String> {
     crate::parse_bars(format, pages, pulled.span)
+}
+
+/// `raw`'s typed rows of `product`.
+fn rows(product: DataProduct, raw: &Value, seen: i64) -> Rows {
+    match product {
+        DataProduct::Fundamentals => Rows::Fundamentals(statements::rows(raw, seen)),
+        _ => Rows::None,
+    }
 }
 
 /// Financial Modeling Prep as a [`Source`]: the client over the linked key's
@@ -213,16 +234,30 @@ impl Source for Fmp {
         Ok(row.and_then(|row| day_of(&row, open)))
     }
 
-    async fn read(&self, _cx: &Cx, ask: &Unit) -> Result<Value, VendorError> {
-        Err(VendorError::NoSource(format!(
-            "fmp reads no {} {}",
-            ask.class.wire(),
-            ask.product.wire()
-        )))
+    async fn read(&self, cx: &Cx, ask: &Unit) -> Result<Value, VendorError> {
+        let client = self.client()?;
+        cx.call(answer(&client, ask)).await
     }
 
     fn rate_limits(&self) -> Vec<(String, Vec<Spend>)> {
         crate::rate_limits()
+    }
+}
+
+/// `ask`'s answer as FMP sent it, which [`Facts::rows`] maps: every product
+/// but bars and quotes, past the hub's gate.
+///
+/// # Errors
+/// `NoSource` for what FMP does not hold; else FMP's refusal as the hub routes
+/// it.
+pub async fn answer(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
+    match ask.product {
+        DataProduct::Fundamentals => statements::read(client, ask).await,
+        _ => Err(VendorError::NoSource(format!(
+            "fmp reads no {} {}",
+            ask.class.wire(),
+            ask.product.wire()
+        ))),
     }
 }
 
@@ -252,10 +287,7 @@ async fn quotes(
         [one] => (client.quote(one).await.map_err(trading)?)
             .into_iter()
             .collect(),
-        many => client.quotes(many).await.map_err(|e| match e {
-            FmpError::PlanRefused(_) => VendorError::NoSource(e.to_string()),
-            e => trading(e),
-        })?,
+        many => client.quotes(many).await.map_err(one_of)?,
     };
     Ok(rows
         .iter()
@@ -308,9 +340,19 @@ fn day_of(row: &Value, open: i64) -> Option<Day> {
     })
 }
 
+/// [`trading`] for one of several routes a product is read off: the plan's
+/// refusal of it passes on this ask alone, for `PlanRefused` would end the
+/// others' too. The client asks that route no more.
+pub(crate) fn one_of(e: FmpError) -> VendorError {
+    match e {
+        FmpError::PlanRefused(_) => VendorError::NoSource(e.to_string()),
+        e => trading(e),
+    }
+}
+
 /// An FMP refusal as the hub routes it: the plan's and a read FMP holds none
 /// of fall through to the next provider, a rate limit holds later calls.
-fn trading(e: FmpError) -> VendorError {
+pub(crate) fn trading(e: FmpError) -> VendorError {
     match e {
         FmpError::RateLimited { retry_after_s } => VendorError::RateLimited {
             retry_after_ms: retry_after_s.saturating_mul(1000),
