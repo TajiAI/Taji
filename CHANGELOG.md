@@ -39,12 +39,14 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
+- GEX counts every strike of each expiry in the next 60 days, on a chart, over the wire and on a desk. It counted the 20 nearest the price, so an index's net exposure could have the wrong sign and its flip sit far from where it belongs.
 - The premium playbook starts on the S&P 500 index, whose implied volatility a new install reads with no key, where SPY's needs a linked source; and an agent asked to show or compare puts the answer on the desk, not in a text table.
 - A table's company figures and the value screen fill in: the read behind each (`{"line": "return_on_equity"}`) named no kind of statement, so every provider refused it and each cell was blank. A fold over `fundamentals` names its `line`. A table with a filter says how many names it read and left out (`filtered`), beside its gaps.
 - Losing the network or waking from sleep no longer drops the window's link to the kernel, blocks an order or empties a chart.
 - The ladder scrolls by wheel and by hand, and the option chain's spot moves with its provider's own trades.
 - A chart scrolled back or zoomed far out keeps its place when it reconnects: it slid sideways and stayed there.
 - A strategy started from scratch takes its first leg: Add position crashed the options pane.
+- GEX added to a chart on a new install reads the symbol's option chain itself, says so beside its name while it does, and draws: it drew nothing until something else had read the chain. A chain most of whose options have no quote yet is said in a sentence. Any plugin's layer now draws its first live row without waiting for its whole history.
 - Option spreads on an index (SPX, NDX, RUT, VIX) can be staged, edited, filled and closed, weeklies and monthlies in one spread too: every one was refused as off its symbol. NDX's chain lists its weeklies (NDXP) as well: it held the monthlies alone. The simulated broker fills calendars and diagonals, on any underlying.
 - An index's previous close from Yahoo is the one its change is from: SPX, VIX and RUT showed one a session older. A stock's day change from Robinhood stays the day's after the close, where it read 0, and Yahoo's closing print no longer reads as an overnight trade.
 - The value screen has a P/E with no key: a company's own from its profile, by who states it, where no source files one. It keeps every name you ask to compare.

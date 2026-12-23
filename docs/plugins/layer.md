@@ -306,7 +306,7 @@ Declare `style` rows for what the user may change. A stock renderer reads these 
 | `taji.stats` | `columns`, `signed`, `names`, [below](#draw-a-statistics-band) |
 | `taji.marks` | none; its `marks`, [below](#draw-marks) |
 
-`taji.profile` draws the newest row; one older than the read's end by more than two of its own row intervals draws in `muted`, its note `as of <time>`. The legend names a layer's delay (`15 min delayed`) while its stream says `delayed`, and `as of <time>` once a layer reading to now has had no row for 2 minutes or two of its product's own row gaps (the median of its last 8 rows', from the third row), whichever is longer, never on a `marks` product; a builder never draws a time. A `dock` layer draws nothing while its stream's feed is shut or lapsed, until its next row.
+`taji.profile` draws the newest row; one older than the read's end by more than two of its own row intervals draws in `muted`, its note `as of <time>`. While a layer's first read has answered nothing for 100 ms, the legend says `Reading <what its readiness names>…`; its first streamed row draws before that read ends. The legend names a layer's delay (`15 min delayed`) while its stream says `delayed`, and `as of <time>` once a layer reading to now has had no row for 2 minutes or two of its product's own row gaps (the median of its last 8 rows', from the third row), whichever is longer, never on a `marks` product; a builder never draws a time. A `dock` layer draws nothing while its stream's feed is shut or lapsed, until its next row.
 
 ## Draw a heatmap and bubbles
 

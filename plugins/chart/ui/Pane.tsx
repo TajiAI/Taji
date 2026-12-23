@@ -101,7 +101,7 @@ import {
 import Ghost, { type GhostView } from "./Ghost";
 import { acked, deleteDrawing, moveDrawing, onAck, placeDrawing, relabelDrawing, restyleDrawing, seated, seqOf, stillOwed, type Pending } from "./drawact";
 import Orders, { type TagMark } from "./orders";
-import { barsOf, footBands, footLabels, holdsFoot, type Box, type FootBands } from "./layers";
+import { barsOf, footBands, footLabels, holdsFoot, LOADING_MS, type Box, type FootBands } from "./layers";
 import Events from "./events";
 import { drawingOf, drawnOf, hideDrawings, setStrip, toolDone, toolOfObject, useStrip, useTool, ZOOM_OUT, type ToolId } from "./tool";
 import { pickAt, promptOf, usePicking } from "./pick";
@@ -129,9 +129,6 @@ const UNMEASURED = { w: 1, h: 1 };
 const EDGE_MS = 150;
 /** How long the loading cue stands after the last chunk of older history landed. */
 const LOAD_CAP = 12_000;
-
-/** How long a series may hold no rows before the plot says it is loading. */
-const LOADING_MS = 100;
 
 /** How long the undo note stands. */
 const NOTE_MS = 4000;

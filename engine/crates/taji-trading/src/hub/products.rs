@@ -3073,8 +3073,25 @@ async fn served<F: Future<Output = Result<Value, TradingError>>>(
             if !now_only(provider, Some(ask.class), ask.product) && !searches_filings(ask) =>
         {
             let (fetched, _) = fetch(from, to).await?;
+            // A plugin's own row landing during a read at now is its answer.
+            let end = if ask.product.own().is_some() && unit_at(ask, now).is_none() {
+                to.max(taji_brokerage::read::open_end(
+                    taji_types::clock::now().as_second(),
+                ))
+            } else {
+                to
+            };
+            let answered = Unit {
+                to: Some(end),
+                ..ask.clone()
+            };
             // Stored nowhere, so in the source's order: a plugin product's is its declared instant's.
-            return Ok(range_body(ask, &by_second(fetched), provider.wire(), now));
+            return Ok(range_body(
+                &answered,
+                &by_second(fetched),
+                provider.wire(),
+                now,
+            ));
         }
         (Kept::Through, _) => landed(provider, now, || read(ask.clone())).await?.1,
         (Kept::Now, _) => serve_now(ask, provider, store, now, move || read(ask.clone())).await?,
@@ -7295,6 +7312,38 @@ mod tests {
         }))
         .expect("served");
         assert_eq!(body["rows"], rows, "{body}");
+    }
+
+    /// A row a plugin's product lands during a read at now is that read's, at or past its `to`;
+    /// a past span ends at its own.
+    #[test]
+    fn a_plugins_span_at_now_keeps_a_row_landing_during_the_read() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        let (_tmp, store) = store();
+        let product = DataProduct::register(
+            "landing-toy.levels",
+            "",
+            &[],
+            std::sync::Arc::new(Schema::new(vec![Field::new(
+                "ts_utc",
+                DataType::Int64,
+                false,
+            )])),
+        )
+        .expect("registered");
+        let provider = ProviderId::register("landing-toy").expect("an id");
+        let now = taji_types::clock::now().as_second();
+        let (held, landed, ahead) = (now - 7_200, now - 1, now + 3_600);
+        let kept = |to: i64| {
+            let asked = ask(product, Some(now - DAY), Some(to));
+            let body = run(super::served(&asked, provider, &store, now, |_| {
+                let rows = [held, landed, ahead].map(|ts| json!({ "ts_utc": ts }));
+                std::future::ready(Ok(json!({ "rows": rows })))
+            }));
+            stamps(&body.expect("served"))
+        };
+        assert_eq!(kept(now - 3_600), [held]);
+        assert_eq!(kept(now - 5), [held, landed]);
     }
 
     /// A release lag is its provider's: a `statistics` source posting a day

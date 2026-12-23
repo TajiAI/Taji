@@ -1,15 +1,13 @@
 use jiff::civil::Date;
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use taji_gex::model::{self, Contract, Right};
+use taji_gex::model::{self, Contract, Opts, Right};
 use taji_gex::{
-    Day, Priced, curve, expiries, history, levels, live_close, opts, price_batch, price_snapshots,
-    prior_close, read_day, strikes,
+    Day, Priced, UNQUOTED, clock, curve, expiries, history, levels, live_close, opts, price_batch,
+    price_day, prior_close, read_now, strikes, unheld,
 };
-use taji_sdk::Refusal;
-
-use taji_sdk::Decimal;
 use taji_sdk::hub::{Bars, Batch, Chain, Chains};
+use taji_sdk::{Decimal, Missing, Refusal, ScanFrame, Scanned};
 
 const FIXTURE: &str = include_str!("fixture.json");
 const US: i64 = 1_000_000;
@@ -85,6 +83,33 @@ fn batch(rows: Vec<Chain>, knowable_utc: i64, spot: Option<Decimal>) -> Batch<Ch
     }
 }
 
+/// A first batch of a chain no read serves.
+fn first_batch(b: &Batch<Chains>, o: &Opts) -> Option<Priced> {
+    let unserved = || Err(Refusal::new(501, "not_served", "no source reads it"));
+    price_batch(&mut Day::default(), b.clone(), unserved, o).unwrap()
+}
+
+/// A scan's frames of one symbol, its end naming nothing missing.
+fn scanned(frames: impl IntoIterator<Item = Vec<Chain>>) -> impl Iterator<Item = Scanned> {
+    let rows = |c: Chain| {
+        serde_json::to_value(c)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+    let frame = move |(k, frame): (usize, Vec<Chain>)| {
+        Scanned::Rows(ScanFrame {
+            seq: k as u64 + 1,
+            symbol: Some("index:$SPX".into()),
+            knowable_utc: 0,
+            rows: frame.into_iter().map(rows).collect(),
+        })
+    };
+    let frames: Vec<_> = frames.into_iter().enumerate().map(frame).collect();
+    frames.into_iter().chain([Scanned::Missing(vec![])])
+}
+
 fn price(v: f64) -> Decimal {
     Decimal::try_from(v).unwrap()
 }
@@ -102,7 +127,7 @@ fn a_batch_makes_each_products_row_from_the_models_figures() {
         now_utc,
         Some(price(spot)),
     );
-    let priced = price_batch(&b, &o).expect("a priced batch");
+    let priced = first_batch(&b, &o).expect("a priced batch");
 
     let l = levels(&priced);
     assert_eq!(l.ts_utc, now_utc);
@@ -197,7 +222,7 @@ fn no_spot_is_no_row() {
     let now_utc = fixture["now_utc"].as_i64().unwrap();
     let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
     let b = batch(chain_rows(&fixture, now_utc, None), now_utc, None);
-    assert!(price_batch(&b, &o).is_none());
+    assert!(first_batch(&b, &o).is_none());
 }
 
 /// Each product's row off a delayed live batch says how late it runs; a held day's, read off the
@@ -217,18 +242,17 @@ fn a_delayed_live_batchs_rows_are_marked_a_held_days_are_not() {
             (expiries(p).delayed, expiries(p).delay_s),
         ]
     };
-    let live = price_batch(&b, &o).expect("a priced batch");
+    let live = first_batch(&b, &o).expect("a priced batch");
     assert_eq!(marks(&live), [(Some(true), Some(900)); 4]);
-    let held = price_snapshots(
-        &mut Day::default(),
-        b.clone(),
+    let held = price_day(
+        scanned([b.rows.clone()]),
         |_| unreachable!("every row states its spot"),
         &o,
     )
     .unwrap();
     assert_eq!(marks(&held[0]), [(None, None); 4]);
     b.delay_s = None;
-    let live = price_batch(&b, &o).expect("a priced batch");
+    let live = first_batch(&b, &o).expect("a priced batch");
     assert_eq!(marks(&live), [(None, None); 4]);
 }
 
@@ -239,12 +263,8 @@ fn a_read_of_two_held_snapshots_is_two_rows_stamped_by_their_own_time() {
     let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
     let mut rows = chain_rows(&fixture, now_utc - 3_600, Some("6000"));
     rows.extend(chain_rows(&fixture, now_utc, Some("6000")));
-    // The kernel stamps a read's `knowable_utc` with its own clock.
-    let b = batch(rows, now_utc + 86_400 * 30, None);
-
-    let priced = price_snapshots(
-        &mut Day::default(),
-        b,
+    let priced = price_day(
+        scanned([rows]),
         |_| unreachable!("every row states its spot"),
         &o,
     )
@@ -276,12 +296,8 @@ fn two_snapshots_held_in_one_second_are_two_each_at_its_own_spot() {
     let mut later = chain_rows(&fixture, now_utc, Some("6100"));
     later.iter_mut().for_each(|c| c.snapshot_dt += 500_000);
     rows.extend(later);
-    // The batch's own spot is no snapshot's.
-    let b = batch(rows, now_utc + 86_400, Some(price(5000.0)));
-
-    let priced = price_snapshots(
-        &mut Day::default(),
-        b,
+    let priced = price_day(
+        scanned([rows]),
         |_| unreachable!("every row states its spot"),
         &o,
     )
@@ -304,11 +320,8 @@ fn snapshots_in_different_seconds_are_priced_each_at_its_own_spot() {
     let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
     let mut rows = chain_rows(&fixture, now_utc - 60, Some("5950"));
     rows.extend(chain_rows(&fixture, now_utc, Some("6050")));
-    let b = batch(rows, now_utc + 86_400, Some(price(5000.0)));
-
-    let priced = price_snapshots(
-        &mut Day::default(),
-        b,
+    let priced = price_day(
+        scanned([rows]),
         |_| unreachable!("every row states its spot"),
         &o,
     )
@@ -321,36 +334,48 @@ fn snapshots_in_different_seconds_are_priced_each_at_its_own_spot() {
     assert_eq!(priced[1].snapshot, snapshot_at(&fixture, 6050.0, now_utc));
 }
 
+/// A frame ends anywhere, so a snapshot may span two.
 #[test]
-fn a_day_of_two_pages_is_read_whole() {
+fn a_snapshot_of_two_frames_is_one_row() {
     let fixture = fixture();
     let now_utc = fixture["now_utc"].as_i64().unwrap();
-    let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
-    let first = chain_rows(&fixture, now_utc - 60, Some("6000"));
-    let second = chain_rows(&fixture, now_utc, Some("6000"));
-    let asked = RefCell::new(Vec::new());
-    let priced = read_day(
-        now_utc + 86_400,
-        |_, from| {
-            asked.borrow_mut().push(from);
-            let rows = match from {
-                None => first.clone(),
-                Some(f) if f == now_utc - 59 => second.clone(),
-                Some(_) => vec![],
-            };
-            Ok(batch(rows, now_utc + 86_400, None))
-        },
-        &o,
+    let mut first = chain_rows(&fixture, now_utc - 60, Some("6000"));
+    let rest = first.split_off(3);
+    let priced = price_day(
+        scanned([first, rest, chain_rows(&fixture, now_utc, Some("6000"))]),
+        |_| unreachable!("every row states its spot"),
+        &gamma(),
     )
     .unwrap();
-
     assert_eq!(
         priced.iter().map(|p| p.ts_utc).collect::<Vec<_>>(),
         [now_utc - 60, now_utc]
     );
     assert_eq!(
-        *asked.borrow(),
-        [None, Some(now_utc - 59), Some(now_utc + 1)]
+        priced[0].snapshot,
+        snapshot_at(&fixture, 6000.0, now_utc - 60)
+    );
+}
+
+#[test]
+fn a_day_the_store_lacks_is_the_scans_refusal() {
+    let error = json!({ "error": "fetch_first", "reason": "fetch the span first" });
+    let lacking = Missing {
+        product: "chains".into(),
+        symbol: "index:$SPX".into(),
+        timeframe: None,
+        error: error.as_object().unwrap().clone(),
+        status: 409,
+    };
+    let r = price_day(
+        [Scanned::Missing(vec![lacking])].into_iter(),
+        |_| unreachable!("no snapshot"),
+        &gamma(),
+    )
+    .map(|_| ());
+    assert_eq!(
+        r.unwrap_err(),
+        Refusal::new(409, "fetch_first", "fetch the span first")
     );
 }
 
@@ -461,48 +486,60 @@ fn assert_the_whole_day(p: &Priced) {
 
 #[test]
 fn a_read_of_one_expiry_leaves_the_rest_of_its_day_in_the_row() {
-    let [whole, one] = a_whole_read_then_one_expiry();
-    let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
-    let end = TEN + 7_200;
-    // Both snapshots on one page, then one a page.
-    let priced = read_day(
-        end,
-        |_, from| {
-            let rows = if from.is_none() {
-                [&whole[..], &one[..]].concat()
-            } else {
-                vec![]
-            };
-            Ok(batch(rows, end, None))
-        },
-        &o,
-    )
-    .unwrap();
-    assert_eq!(priced.len(), 2);
-    assert_the_whole_day(&priced[1]);
-    let priced = read_day(
-        end,
-        |_, from| {
-            let rows = match from {
-                None => whole.clone(),
-                Some(from) if from == TEN + 1 => one.clone(),
-                Some(_) => vec![],
-            };
-            Ok(batch(rows, end, None))
-        },
-        &o,
+    let priced = price_day(
+        scanned(a_whole_read_then_one_expiry()),
+        |_| unreachable!("every row states its spot"),
+        &gamma(),
     )
     .unwrap();
     assert_eq!(priced.len(), 2);
     assert_the_whole_day(&priced[1]);
 }
 
-/// Where no source streams chains, a live batch is every snapshot Taji holds of today.
+/// A minute's batch may bring the strikes near the spot alone. The day begins with the chain at every
+/// strike, read once, so the far ones count all day; the next day begins with its own.
+#[test]
+fn a_live_day_counts_every_strike_though_each_batch_brings_the_near_ones() {
+    let [whole, near] = a_whole_read_then_one_expiry();
+    let (mut day, reads) = (Day::default(), RefCell::new(0));
+    let mut minute = |t: i64| {
+        let mut rows = near.clone();
+        rows.iter_mut().for_each(|c| c.snapshot_dt = t * US);
+        let read = || {
+            *reads.borrow_mut() += 1;
+            Ok(batch(whole.clone(), t, None))
+        };
+        let priced = price_batch(&mut day, batch(rows, t, None), read, &gamma()).unwrap();
+        (levels(&priced.expect("a priced batch")), *reads.borrow())
+    };
+    let (first, read) = minute(TEN + 3_600);
+    assert_eq!((first.call_wall, read), (Some(price(6100.0)), 1));
+    let (next, read) = minute(TEN + 3_660);
+    assert_eq!((next.call_wall, read), (Some(price(6100.0)), 1));
+    let (tomorrow, read) = minute(TEN + 86_400);
+    assert_eq!((tomorrow.call_wall, read), (Some(price(6100.0)), 2));
+}
+
+/// The strikes near the spot alone are no levels: a refused read of the rest is the batch's refusal, and
+/// the next batch asks again.
+#[test]
+fn a_live_day_whose_whole_chain_is_refused_draws_nothing_and_asks_again() {
+    let [whole, near] = a_whole_read_then_one_expiry();
+    let (mut day, t) = (Day::default(), TEN + 3_600);
+    let busy = || Err(Refusal::new(429, "busy", "the source is busy"));
+    let r = price_batch(&mut day, batch(near.clone(), t, None), busy, &gamma()).map(|_| ());
+    assert_eq!(r.unwrap_err().status, 429);
+    let read = || Ok(batch(whole, t, None));
+    let priced = price_batch(&mut day, batch(near, t, None), read, &gamma()).unwrap();
+    assert_the_whole_day(&priced.expect("a priced batch"));
+}
+
+/// A batch may hold several snapshots of its day.
 #[test]
 fn a_live_batch_of_several_snapshots_counts_each_contract_once() {
     let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
     let rows = a_whole_read_then_one_expiry().concat();
-    let live = price_batch(&batch(rows, TEN + 3_600, None), &o).expect("a priced batch");
+    let live = first_batch(&batch(rows, TEN + 3_600, None), &o).expect("a priced batch");
     assert_the_whole_day(&live);
 }
 
@@ -517,7 +554,7 @@ fn the_levels_row_carries_the_expected_move_off_the_prior_close() {
         now_utc,
         Some(price(spot)),
     );
-    let mut priced = price_batch(&b, &o).unwrap();
+    let mut priced = first_batch(&b, &o).unwrap();
 
     let none = levels(&priced);
     assert_eq!(
@@ -595,7 +632,7 @@ fn priced() -> Priced {
         now_utc,
         Some(price(spot)),
     );
-    price_batch(&b, &o).unwrap()
+    first_batch(&b, &o).unwrap()
 }
 
 #[test]
@@ -635,7 +672,16 @@ fn a_refused_history_bars_read_refuses_the_ask() {
         }])
     };
     let refused = |_, _| Err(Refusal::new(429, "rate_limited", "the vendor is busy"));
-    let r = history(t - 3_600, t + 3_600, usize::MAX, day, refused, || Ok(true)).map(|_| ());
+    let r = history(
+        t - 3_600,
+        t + 3_600,
+        usize::MAX,
+        day,
+        refused,
+        || Ok(Some(true)),
+        no_now,
+    )
+    .map(|_| ());
     assert_eq!(r.unwrap_err().status, 429);
 }
 
@@ -645,10 +691,137 @@ fn a_history_of_no_held_chain_day_says_what_starts_one() {
     let t = et(Date::constant(2026, 12, 8), 10);
     let unheld = |_| Err(Refusal::new(409, "fetch_first", "fetch the span first"));
     let bars = |_, _| -> Result<Batch<Bars>, Refusal> { panic!("no snapshot, no bars read") };
-    let r = history(t - 86_400, t, usize::MAX, unheld, bars, || Ok(false)).map(|_| ());
+    // The next New York day: the span is past.
+    let now = |held| {
+        read_now(
+            (t, t + 86_400),
+            held,
+            || panic!("a past span reads no chain now"),
+            &gamma(),
+        )
+    };
+    let r = history(t - 86_400, t, usize::MAX, unheld, bars, || Ok(None), now).map(|_| ());
     let r = r.unwrap_err();
     assert_eq!((r.status, r.error.as_str()), (409, "not_held"));
-    assert!(r.reason.contains("get/chains"), "{}", r.reason);
+    plain(&r.reason);
+    // Held while its options had no quote: a chain was read, so the span has no rows.
+    let bare = || Ok(Some(false));
+    let rows = history(t - 86_400, t, usize::MAX, unheld, bars, bare, now).unwrap();
+    assert!(rows.is_empty());
+}
+
+/// What a trader reads on the chart: whole under the kernel's 200 characters, and no route.
+fn plain(sentence: &str) {
+    assert!(sentence.chars().count() <= 200, "{sentence}");
+    assert!(!sentence.contains(['`', '/', '_']), "{sentence}");
+}
+
+/// A new install: every session day lacks a chain, each shut one answers empty, and the span
+/// reaches today, so the chain read now is its row, though it lands after `to`.
+#[test]
+fn a_history_through_today_of_no_held_day_is_the_chain_now() {
+    let fixture = fixture();
+    let snapshot = fixture["now_utc"].as_i64().unwrap();
+    let to = snapshot - 13;
+    let day = |at: i64| match at < to {
+        true => Ok(Vec::new()),
+        false => Err(Refusal::new(409, "fetch_first", "fetch the span first")),
+    };
+    let chain = || {
+        Ok(Batch {
+            delay_s: Some(900),
+            ..batch(
+                chain_rows(&fixture, snapshot, None),
+                snapshot + 1,
+                Some(price(fixture["spot"].as_f64().unwrap())),
+            )
+        })
+    };
+    let now = |held| read_now((to, to), held, chain, &gamma());
+    let rows = history(
+        to - 30 * 86_400,
+        to,
+        usize::MAX,
+        day,
+        future_bars,
+        || Ok(None),
+        now,
+    )
+    .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|p| (p.ts_utc, p.delay_s))
+            .collect::<Vec<_>>(),
+        [(snapshot, Some(900))]
+    );
+}
+
+/// Overnight a stock's options have no quotes but for a few far contracts, whose exposure alone is not
+/// the chain's: its wall would be a strike nobody trades near.
+#[test]
+fn a_chain_with_less_than_half_its_open_interest_quoted_is_no_row() {
+    let [mut rows, _] = a_whole_read_then_one_expiry();
+    // Open interest of 1,000 and 2,000 at the 4 December expiry, 3,000 at the 18 December one.
+    let priced = |rows: &[Chain]| first_batch(&batch(rows.to_vec(), TEN, None), &gamma()).is_some();
+    rows[0].iv = None;
+    assert!(priced(&rows), "5,000 of 6,000");
+    rows[1].iv = None;
+    assert!(priced(&rows), "3,000 of 6,000");
+    rows[2].open_interest = Some(price(2_999.0));
+    assert!(!priced(&rows), "2,999 of 5,999");
+}
+
+/// A chain now no contract of which is quoted has no row, and one only a priced source serves is unread.
+#[test]
+fn a_chain_now_that_prices_nothing_is_no_row() {
+    let t = et(Date::constant(2026, 12, 8), 3);
+    let bare = || Ok(batch(Vec::new(), t, Some(price(100.0))));
+    assert!(read_now((t, t), false, bare, &gamma()).unwrap().is_none());
+    plain(UNQUOTED);
+    let priced = || Err(Refusal::new(409, "fetch_first", "fetch the span first"));
+    let r = read_now((t, t), false, priced, &gamma())
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(r.error, "not_held");
+}
+
+#[test]
+fn the_clock_is_the_kernels_pin_where_it_has_one() {
+    let at = 1_797_440_400;
+    assert_eq!(clock(None, 5), 5);
+    assert_eq!(clock(Some("2026-12-16T17:00:00Z"), 5), at);
+    assert_eq!(clock(Some("2026-12-16T17:00:00Z@100.5"), 160), at + 60);
+}
+
+fn gamma() -> Opts {
+    opts("gamma", "all", "usd", 4.0, 15.0, false)
+}
+
+fn no_now(_: bool) -> Result<Option<Priced>, Refusal> {
+    panic!("a held chain day, so the chain now is not read")
+}
+
+/// A shut day answers no rows and no refusal: it is not a held one.
+#[test]
+fn a_history_whose_shut_days_alone_answer_is_not_held() {
+    let monday = Date::constant(2026, 12, 7);
+    let day = |at: i64| match at < et(monday, 0) {
+        true => Ok(Vec::new()),
+        false => Err(Refusal::new(409, "fetch_first", "fetch the span first")),
+    };
+    let bars = |_, _| -> Result<Batch<Bars>, Refusal> { panic!("no snapshot, no bars read") };
+    let saturday = et(Date::constant(2026, 12, 5), 0);
+    let r = history(
+        saturday,
+        et(monday, 10),
+        usize::MAX,
+        day,
+        bars,
+        || Ok(None),
+        |_| Err(unheld()),
+    )
+    .map(|_| ());
+    assert_eq!(r.unwrap_err().error, "not_held");
 }
 
 /// A span holding no chain day of an item that holds others has no rows: the kernel asks a
@@ -658,7 +831,16 @@ fn a_history_of_a_span_before_the_first_held_day_answers_none() {
     let t = et(Date::constant(2026, 12, 8), 10);
     let unheld = |_| Err(Refusal::new(409, "fetch_first", "fetch the span first"));
     let bars = |_, _| -> Result<Batch<Bars>, Refusal> { panic!("no snapshot, no bars read") };
-    let rows = history(t - 86_400, t, usize::MAX, unheld, bars, || Ok(true)).unwrap();
+    let rows = history(
+        t - 86_400,
+        t,
+        usize::MAX,
+        unheld,
+        bars,
+        || Ok(Some(true)),
+        no_now,
+    )
+    .unwrap();
     assert!(rows.is_empty());
 }
 
@@ -669,7 +851,7 @@ fn a_history_of_no_rows_asked_answers_none() {
     let held = |_| Ok(Vec::new());
     let bars = |_, _| -> Result<Batch<Bars>, Refusal> { panic!("no snapshot, no bars read") };
     assert!(
-        history(t - 86_400, t, 0, held, bars, || Ok(false))
+        history(t - 86_400, t, 0, held, bars, || Ok(None), no_now)
             .unwrap()
             .is_empty()
     );
@@ -715,7 +897,8 @@ fn a_history_of_many_snapshots_reads_the_daily_bars_once() {
         usize::MAX,
         day,
         bars,
-        || Ok(true),
+        || Ok(Some(true)),
+        no_now,
     )
     .unwrap();
     assert_eq!(
