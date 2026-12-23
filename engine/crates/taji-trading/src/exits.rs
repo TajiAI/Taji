@@ -10905,14 +10905,14 @@ mod tests {
         root.read_model().refolded("SIM").await;
     }
 
-    /// SIM's reconcile pass has run and nothing more is written: what a test
-    /// seats on the venue's side next is not overwritten.
+    /// SIM's reconcile pass has run with no order working, so the next is an
+    /// hour away: what a test seats on the venue's side next is not
+    /// overwritten. Twice, as a pass its timer began while the first asked
+    /// leaves that ask to run after it.
     async fn passed(root: &TradingRoot) {
-        settle("the pass seated the venue", || {
-            root.read_model().venue_held().as_of("SIM").is_some()
-        })
-        .await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        for _ in 0..2 {
+            root.sighted("SIM").await.expect("a pass");
+        }
     }
 
     /// A venue whose fills read back to `since` answers `fills`, once `gate`
