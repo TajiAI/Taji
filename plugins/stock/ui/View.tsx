@@ -3,7 +3,7 @@
 // action moves the chart, sets a param, or leaves a draft for you to send: none places an order. While the view is still being
 // written (`onParam`) its controls work and what acts past it waits. Eject (`eject.ts`) opens
 // the same view as a written pane's TSX.
-import { Act, act, IconAct, say, setPaneProps, setSymbol, refusalLine, useNode, useRows, verb, type PaneProps } from "@taji/plugin";
+import { Act, act, IconAct, say, sayRefused, setPaneProps, setSymbol, refusalLine, useNode, useRows, verb, type PaneProps } from "@taji/plugin";
 import { AskAgent, Card, Choice, Do, DraftOrder, Each, Figure, Grid, Histogram, Levels, Lines, Listing, Live, NumberInput, Payoff, Profile, Said, Section, Show, Slider, Smile, Stack, Switch, useSaid, type Binding, type Column, type Source } from "@taji/plugin/kit";
 import { CodeXml } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
@@ -65,10 +65,10 @@ const Acts = ({ scope, children }: { scope: Scope; children: ReactNode }) => (
 
 /** Shows `symbol` on the chart this pane follows. */
 async function show(chart: string | null, symbol: string) {
-  if (!chart) return say("No chart is open to show it on");
+  if (!chart) return sayRefused("No chart is open to show it on");
   const post = setSymbol(chart, symbol);
   const answer = await act(post.path, post.body, post.patches ?? []);
-  if (answer.status !== 200) say(refusalLine(answer.status, answer.body));
+  if (answer.status !== 200) sayRefused(answer.body);
 }
 
 function Action({ action, scope }: { action: ViewAction; scope: Scope }) {
@@ -189,9 +189,10 @@ function useEject({ deskId, paneId, props }: PaneProps) {
       let id = own;
       for (let n = 2; kept(id); n++) id = `${own}-${n}`;
       const answer = await verb(`plugins/${id}/provisional`, { tsx: ejectViewToTsx(view, id), title: labelOf(view), reads: readsOf(view), trades: tradesOf(view), ...(deskId && { desk: deskId }) });
-      say(answer.status === 200 ? "Ejected to TSX: Keep stores it as a plugin" : refusalLine(answer.status, answer.body));
+      if (answer.status === 200) say("Ejected to TSX: Keep stores it as a plugin");
+      else sayRefused(answer.body);
     } catch (error) {
-      say(error instanceof Error ? error.message : String(error));
+      sayRefused(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }

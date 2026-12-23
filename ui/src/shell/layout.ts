@@ -94,6 +94,13 @@ export function rects(tree: Tree): { panes: Map<number, Rect>; splits: Map<numbe
   return { panes: paneRects, splits: splitRects };
 }
 
+/** The right edge, in canvas lines, an answer opens against: of `tiles`, the panes drawn, the largest chart's, the rightmost of
+ *  equals, so a press on another chart moves none; the canvas's with no chart. */
+export function chartEdge(tiles: { chart: boolean; rect: Rect }[]): number {
+  const [most] = tiles.filter((tile) => tile.chart).sort(({ rect: a }, { rect: b }) => b.w * b.h - a.w * a.h || b.x - a.x);
+  return most ? most.rect.x + most.rect.w : LINES;
+}
+
 /** The pane whose foot holds the agent's orb (prompt.css), of `tiles`, the panes drawn: the bottom chart nearest the
  *  canvas's middle, whose bar has free space, else the bottom pane under the middle (a split there gives the right one),
  *  which leaves the orb a row. `aside`, the orb at the canvas's right quarter, takes the pane under it. */
@@ -629,8 +636,8 @@ export const POPUP_LEAST: Size = { w: 200, h: 120 };
 const POPUP_INSET = 16;
 
 /** The popup's rectangle in a `canvas`-sized canvas, in px: the kept one held to `least` and the canvas (the hold never
- *  written back), else `size` within 70% of the canvas each way, at its right edge and centred top to bottom. */
-export function popupBox(kept: unknown, size: Size, canvas: Size, least: Size = POPUP_LEAST): Box {
+ *  written back), else `size` within 70% of the canvas each way, `inset` from its right edge and centred top to bottom. */
+export function popupBox(kept: unknown, size: Size, canvas: Size, least: Size = POPUP_LEAST, inset = POPUP_INSET): Box {
   const held = kept as Partial<Box> | null;
   if (typeof held?.x === "number" && typeof held.y === "number" && typeof held.w === "number" && typeof held.h === "number") {
     const w = Math.min(Math.max(held.w, least.w), canvas.w);
@@ -639,7 +646,7 @@ export function popupBox(kept: unknown, size: Size, canvas: Size, least: Size = 
   }
   const w = Math.round(Math.min(size.w, canvas.w * 0.7));
   const h = Math.round(Math.min(size.h, canvas.h * 0.7));
-  return { w, h, x: Math.max(0, canvas.w - POPUP_INSET - w), y: Math.round((canvas.h - h) / 2) };
+  return { w, h, x: Math.max(0, canvas.w - inset - w), y: Math.round((canvas.h - h) / 2) };
 }
 
 export const boxPx = (r: Box): CSSProperties => ({ position: "absolute", left: r.x, top: r.y, width: r.w, height: r.h });

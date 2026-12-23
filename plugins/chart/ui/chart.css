@@ -248,11 +248,6 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .sheet .sh-said{max-width:320px;font-size:var(--fs-micro);color:var(--over)}
 .drawing-bar .said{max-width:320px;padding:var(--sp-4) 0;font-size:var(--fs-micro);color:var(--over)}
 
-/* the undo note, bottom-left over the time axis */
-.undo-note{position:absolute;left:12px;bottom:calc(var(--axis-time) + 12px);z-index:6;padding:var(--sp-6) var(--sp-12);
-  font-size:var(--fs-micro);color:var(--ink-2);pointer-events:none}
-.undo-note .refused{color:var(--over)}
-
 /* the GPU-lost alert (Lost.tsx), centred over the dead plot */
 .pane-lost{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:6;display:flex;align-items:center;gap:var(--sp-12);
   padding:var(--sp-8) var(--sp-12);background:var(--ground);border:1px solid var(--line-strong);border-radius:var(--r-card);
@@ -1005,7 +1000,6 @@ html[data-theatre] .chart[data-compact] .pane-dead>.source-refused{display:flex}
   .loadcap{left:calc(var(--axis-price) + var(--sp-8))}
   .pane-btns{right:calc(var(--sp-8) + var(--sp-2))}
   .pane-hud,.legend.lg-strip{left:calc(var(--axis-price) + var(--sp-6))}
-  .undo-note{left:calc(var(--axis-price) + 12px)}
 }
 .ctxmenu .ctx[data-disabled]{opacity:.4}
 /* A line's account (orders.tsx `tagFor`): its brokerage's mark and name beside the pill, where the chart spans accounts */

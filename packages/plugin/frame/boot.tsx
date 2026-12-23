@@ -16,7 +16,7 @@ import { bindPaneState, dropPaneState, scrollRestored } from "../state/paneState
 import { loadSettings } from "../state/settings";
 import { connect as live, queryClient } from "../state/store";
 import { setTransport } from "../state/transport";
-import { NO_ANSWER, type verb } from "../state/wire";
+import { NO_ANSWER, Refused, type verb } from "../state/wire";
 import { say, type Answer } from "../ui/host";
 import { PaneShown } from "../ui/shown";
 import { closeTopmost, listenOverlays } from "../ui/overlays";
@@ -143,7 +143,8 @@ async function start(source: Plugin | Loader, port: MessagePort): Promise<void> 
   const reported = new Set<string>();
   // `render`: nothing of the pane is drawn now, so the host shows the fault in its place.
   const report = (error: unknown, render: boolean) => {
-    const { message, stack = "" } = error instanceof Error ? error : { message: String(error) };
+    const { message: words, stack = "" } = error instanceof Error ? error : { message: String(error) };
+    const message = error instanceof Refused ? `read ${error.path}: ${error.status}: ${words}` : words;
     if (reported.has(`${render}:${message}`)) return;
     reported.add(`${render}:${message}`);
     void channel.call("fault", { message, stack, render });

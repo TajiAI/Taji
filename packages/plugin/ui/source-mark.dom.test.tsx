@@ -172,6 +172,7 @@ test("the pin is drawn only where nobody but the pinned provider answered, Taji 
 test("Use for all puts the pinned provider first and keeps the rest of the ranking", async () => {
   reads.link = link(["one", "opened", "two"]);
   await open(inPane("two"));
+  expect($("x.scope")).toBeNull();
   expect($("x.all")!.textContent).toBe("Use Two Data for chains everywhere");
   await press($("x.all")!);
   await until(() => posts.length > 0);
@@ -197,6 +198,7 @@ test("outside a pane about it the list is the ranking: a pick posts it at once a
   });
   await press($("x")!);
   await until(() => $("x.pick.two") !== null);
+  expect($("x.scope")!.textContent).toBe("For news in every pane on Auto");
   expect(rows().filter((one) => one.getAttribute("aria-checked") === "true").map((one) => one.textContent)).toEqual(["Opened Data"]);
   expect($("x.all")).toBeNull();
   await press($("x.pick.two")!);

@@ -7,6 +7,8 @@ import { Act, asOfIn, clockIn, compactNumber, providerName } from "@taji/plugin"
 /** One `statistics` Arrow row, as far as the strip reads it: `price` the figure, `computed` `["price"]` where the kernel
  *  derived it, `provider` whose row it is. */
 export type StatRow = { stat: string; price: string | null; ts_event: number; computed: string[]; provider: string | null };
+/** The strip's `statistics` ask for `item` at `now`, a week back so a long weekend still holds each stat's newest row. */
+export const statAsk = (item: string, now: number) => `symbols=${encodeURIComponent(item)}&from=${new Date(now - 7 * 86_400_000).toISOString().slice(0, 10)}`;
 /** `get/statistics`' answer: its rows. */
 export type StatRead = { rows: StatRow[] };
 /** A provider's `data/coverage` row on the underlying's class, its `fills` the stats it states. */
@@ -34,6 +36,7 @@ const CELLS: Cell[] = [
 const SHOWN = new Set(CELLS.flatMap((cell) => cell.stats));
 /** Whether `source` serves `cell`: it states the cell's stats, or every input the kernel derives it from. */
 const serves = (source: StatSource, cell: Cell) => [cell.stats, cell.inputs ?? []].some((need) => need.length > 0 && need.every((stat) => source.fills.includes(stat)));
+const DAY = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 const and = new Intl.ListFormat("en", { type: "conjunction" });
 
 /** How the kernel came by a derived figure off `who`'s statements, in words. */
@@ -74,7 +77,8 @@ export function Strip({ read, ready, sources, zone, now, onLink }: { read: StatR
   };
   const at = Math.max(...[...newest.values()].map((row) => row.ts_event)) / 1e6;
   const day = (ms: number) => new Date(ms).toLocaleDateString("en-CA", { timeZone: zone });
-  const stamp = day(at) === day(now) ? clockIn(zone)(at) : asOfIn(zone)(at / 1000);
+  // A day's figure is stamped at its UTC midnight, in New York the evening before.
+  const stamp = at % 86_400_000 === 0 ? DAY.format(at) : day(at) === day(now) ? clockIn(zone)(at) : asOfIn(zone)(at / 1000);
   const tipOf = (cell: Cell, values: number[] | null) => {
     if (values === null) {
       const them = sources.filter((one) => !providers.has(one.provider) && serves(one, cell)).map((one) => one.provider).sort().map(providerName);

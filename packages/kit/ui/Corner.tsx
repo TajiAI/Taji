@@ -13,8 +13,8 @@ export const fit = (size: Size, least: Size, room: Size): Size => ({
   h: Math.round(Math.max(least.h, Math.min(size.h, room.h))),
 });
 
-/** `onLive` draws a drag's size as it goes (`null` once it ends); `onCommit` keeps a size, `null` the card's own. */
-export default function Corner({ eid, name, size, least, room, onLive, onCommit }: { eid: string; name: string; size: Size; least: Size; room: () => Size; onLive: (size: Size | null) => void; onCommit: (size: Size | null) => void }) {
+/** `size` is the card's as drawn when a drag or a key starts; `onLive` draws a drag's size as it goes (`null` once it ends); `onCommit` keeps a size, `null` the card's own. */
+export default function Corner({ eid, name, size, least, room, onLive, onCommit }: { eid: string; name: string; size: () => Size; least: Size; room: () => Size; onLive: (size: Size | null) => void; onCommit: (size: Size | null) => void }) {
   const held = useRef<{ x: number; y: number; from: Size; room: Size; last: Size | null } | null>(null);
   return (
     <div
@@ -28,7 +28,7 @@ export default function Corner({ eid, name, size, least, room, onLive, onCommit 
         if (event.button !== 0) return;
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
-        held.current = { x: event.clientX, y: event.clientY, from: size, room: room(), last: null };
+        held.current = { x: event.clientX, y: event.clientY, from: size(), room: room(), last: null };
       }}
       onPointerMove={(event) => {
         const drag = held.current;
@@ -52,7 +52,8 @@ export default function Corner({ eid, name, size, least, room, onLive, onCommit 
         const by = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key];
         if (!by) return;
         event.preventDefault();
-        onCommit(fit({ w: size.w + by[0]!, h: size.h + by[1]! }, least, room()));
+        const from = size();
+        onCommit(fit({ w: from.w + by[0]!, h: from.h + by[1]! }, least, room()));
       }}
     />
   );

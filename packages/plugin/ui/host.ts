@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Form } from "@taji/kit/link/forms";
 import type { View } from "../plugin";
 import { bookAccount, usePicked } from "../state/account";
+import { said } from "@taji/kit/trade/refusal";
 import { via, type Transport } from "../state/transport";
 import { Refused } from "../state/wire";
 
@@ -15,7 +16,7 @@ export type Shell = {
   openLink(form: Form, target?: string): void;
   unlockAgain(): void;
   pickSymbol(): Promise<string | null>;
-  say(note: string): void;
+  say(note: string, refused: boolean): void;
   mention(path: string, name: string, text: string): void;
   /** Drafts a question: "drafted" (its text filled the draft, or it had none), "kept" (the trader's words stood), "full" (the draft's mention cap left no room for the chip). */
   ask(id: string, text: string, rows: string | null): Answer;
@@ -39,10 +40,16 @@ export function setChartSymbol(symbol: string): Promise<void> {
   return via ? via.setChartSymbol(symbol) : Promise.resolve();
 }
 
-/** One line in the host's note (where a refusal is said), at most 200 chars; a frame's is prefixed with its plugin's name. */
+/** One plain line in the host's note, at most 200 chars; a frame's is prefixed with its plugin's name. */
 export function say(note: string): void {
   if (via) return via.say(note);
-  bound.say?.(noteLine(note));
+  bound.say?.(noteLine(note), false);
+}
+
+/** A refusal's `body` (or its line) on the same note, marked as one; the frame's channel carries a line alone. */
+export function sayRefused(body: unknown): void {
+  if (via) return via.say(said(body));
+  bound.say?.(said(body), true);
 }
 
 /** `text` as a chip on the desk's draft under `taji://<path>`, the composer shown; the window's composer binds it (`bindShell`), a frame has none and nothing happens. */

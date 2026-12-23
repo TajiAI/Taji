@@ -23,8 +23,8 @@ export type DayQuote = {
   delayed?: true;
   /** With `delayed`: who and how late. */
   delay?: Delay;
-  /** The stream is refused (`provider: "failed"` or an `error` frame): the kernel's words; a day shown is the seed's
-   *  one read, not live. */
+  /** The stream is refused (`provider: "failed"` or an `error` frame), or its seed is and no row has come: the kernel's
+   *  words; a day shown is the seed's one read, not live. */
   refused?: string;
   /** The refusal's `ReadError` tag (`not_served`), where the kernel gives one. */
   refused_code?: string;

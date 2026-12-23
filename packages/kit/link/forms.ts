@@ -13,8 +13,10 @@ const listen = (redraw: () => void) => (readers.add(redraw), () => void readers.
 /** Redraws its component when the table is refilled: a face drawn before the first `plugins` read draws again on it. */
 export const useProviders = () => useSyncExternalStore(listen, () => ROWS, () => ROWS);
 export const provider = (row: string): Provider | undefined => ROWS.get(row);
-/** The name a person reads for a provider row, or `store` (a search row this device holds); the row key stays the wire's slug. */
-export const named = (row: string): string => (row === "store" ? "Store" : (ROWS.get(row)?.name ?? row));
+/** What the wire names as a provider that is no row of one: `store`, a search row this device holds, and `taji`, the kernel's own arithmetic. */
+const OURS: Record<string, string> = { store: "Store", taji: "Taji" };
+/** The name a person reads for a provider row, or one of `OURS`; the row key stays the wire's slug. */
+export const named = (row: string): string => OURS[row] ?? ROWS.get(row)?.name ?? row;
 
 /** A link form's word: a served one (`link/forms`), or the page's own `vault` or `budget`. */
 export type Form = string;

@@ -23,8 +23,8 @@ export type TickProduct = "depth" | "trades" | "chains" | OwnProduct;
 /** What a book covers, as its frame's `scope` states it: `levels` how deep, `venues` the MICs it sums; null where unsaid. */
 export type Scope = components["schemas"]["BookScope"];
 /** `lapsed` the kernel's words for an upstream that ended, null while live or when the stream was refused; `provider` who
- *  serves it, live or late, absent until the kernel says and once it lapsed; `refused` what refused a stream asked of one
- *  provider, absent on Auto; `delay` who serves it and how late where the kernel says it is delayed, else null; `scope` a
+ *  serves it, live or late, absent until the kernel says and once it lapsed; `refused` what refused the stream, of the one
+ *  provider asked or, on Auto, of every one linked; `delay` who serves it and how late where the kernel says it is delayed, else null; `scope` a
  *  `depth` frame's own, null where it states none; `at` a `chains` stream's newest frame's `snapshot_dt` (UTC ms), when the
  *  kernel's feed took its rows. */
 export type Ticks = { rows: ArrowRow[]; lapsed: string | null; delay: Delay | null; scope: Scope | null; provider?: string; refused?: Refused; at?: number };
@@ -79,8 +79,8 @@ function again(one: Stream): void {
   ask(one);
 }
 
-/** What a refused stream shows: no rows, and why where it asked one provider. On Auto a product nobody serves is no refusal. */
-const refusedTicks = (one: Stream, status: number, body: unknown): Ticks => (one.words.provider === undefined ? NO_TICKS : { ...NO_TICKS, refused: new Refused(`stream/${one.product}`, status, body) });
+/** What a refused stream shows: no rows, and why. */
+const refusedTicks = (one: Stream, status: number, body: unknown): Ticks => ({ ...NO_TICKS, refused: new Refused(`stream/${one.product}`, status, body) });
 
 function frame(header: MarketEvent, arrow: Uint8Array | null): void {
   const one = byId.get(header.id);

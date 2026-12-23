@@ -3,6 +3,7 @@
 import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useProviders } from "@taji/kit/link/forms";
 import type { SurfaceAnswer } from "@taji/kit/options/surface";
+import { rowItem } from "@taji/kit/state/item";
 import { extendedWords, type Delay } from "@taji/kit/state/quote";
 import { moves, type DetailsRow } from "@taji/kit/state/rows";
 import { clockIn, useNow } from "@taji/kit/state/time";
@@ -12,8 +13,8 @@ import Segmented from "@taji/kit/ui/Segmented";
 import Tick from "@taji/kit/ui/Tick";
 import { Card as KitCard, Grid, Stack, Stat, TakeawayRow, type CardProps } from "@taji/kit/ui/view/index";
 import { Chart } from "../../chart/index";
-import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, refusalLine, rereadWhere, say, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, useNode, usePaneShown, usePickedAccount, useQuotes, useRows, useStage, type RowsBody } from "../../index";
-import { axisText, axisTicks, dayText, dayZone, plain, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
+import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, rereadWhere, say, sayRefused, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, usePaneShown, usePickedAccount, usePin, usePinnedNode, useQuotes, useRows, useStage, type RowsBody } from "../../index";
+import { axisDay, axisText, axisTicks, dayText, dayZone, plain, priceText, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
 
 export type Row = Record<string, unknown>;
 
@@ -103,7 +104,8 @@ export function useSource(of: Source | null) {
   const { data, error, pending } = useRows(product as Parameters<typeof useRows>[0], of && query);
   const body = useMemo(() => (data === undefined ? undefined : bodyOf(data)), [data]);
   const late = useMemo(() => body !== undefined && delayOf(body) !== null, [body]);
-  useFollow(of && moves(of) ? `get/${product}${query && `?${query}`}` : null, words.symbols?.split(",") ?? [], late ? LATE_REREAD_MS : REREAD_MS);
+  const path = usePin(product)(`get/${product}${query && `?${query}`}`);
+  useFollow(of && moves(of) ? path : null, words.symbols?.split(",") ?? [], late ? LATE_REREAD_MS : REREAD_MS);
   const { data: shown, lapsed, ...read } = useHeld(of, { data: body, error, pending });
   return { ...read, data: useMemo(() => (shown && lapsed !== null ? { ...shown, lapsed } : shown), [shown, lapsed]) };
 }
@@ -298,41 +300,42 @@ export function Drawn({ held, whose, children }: { held: boolean; whose: Whose; 
 /** The row a figure reads: the latest, or where `after` asks `statistics` for an implied move, that one and no other statistic. */
 const figureRow = (rows: Row[], { product, words }: Binding) => (product === "statistics" && words?.after ? rows.findLast((row) => row.stat === "implied_move") : rows.at(-1));
 
-/** Whether the rows a part stands on are an `Each`'s, whose own line says how late they are. */
-const Told = createContext(false);
+/** The items asked for the rows a part stands on, an `Each`'s, whose own line says how late they are; null outside one. */
+const Told = createContext<string | null>(null);
 
 /** `binding`'s value as served, with who served it and when, handed to the card it is in (`carded`); `lapsed` why it is only the last known. */
 export function useFigure(binding: Binding) {
   const { product = "", words = {}, row, column } = binding;
   const symbol = words.symbols ?? "";
-  // Any other word (`at`, `provider`) asks for a quote that is not the stream's.
-  const live = !row && product === "quotes" && STREAMED.includes(column) && symbol !== "" && !symbol.includes(",") && Object.keys(words).length === 1;
+  const auto = usePin("quotes")("quotes") === "quotes";
+  // Any other word (`at`, `provider`), or the pane's pin, asks for a quote that is not the stream's.
+  const live = !row && auto && product === "quotes" && STREAMED.includes(column) && symbol !== "" && !symbol.includes(",") && Object.keys(words).length === 1;
   const quote = useQuotes(live ? [symbol] : [])[0];
   const read = useSource(row || live ? null : { product, words });
   const told = useContext(Told);
-  const figure = live ? streamed(quote, column) : served(read, binding, told);
+  const figure = live ? streamed(quote, column, symbol) : served(read, binding, told);
   const carded = useFoot(figure.error ? null : figure.pending ? PENDING : figure.whose);
   return { ...figure, carded };
 }
 
-function streamed(quote: ReturnType<typeof useQuotes>[number], column: string) {
+function streamed(quote: ReturnType<typeof useQuotes>[number], column: string, item: string) {
   const value = (quote as Row | undefined)?.[column] ?? null;
   const delay = quote?.delayed ? (quote.delay ?? { provider: null, delay_s: null }) : null;
   const at = quote?.as_of ?? null;
   const who = delay?.provider ?? quote?.provider;
   const by = who ? providerName(who) : at === null ? null : "Quote";
   const lapsed = quote?.lapsed ?? null;
-  return { value, error: value === null && quote?.refused ? new Error(quote.refused) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, held: false, day: column === "last" ? quote : undefined };
+  return { value, error: value === null && quote?.refused ? new Error(said({ reason: quote.refused })) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, item, held: false, day: column === "last" ? quote : undefined };
 }
 
-function served({ data, error, pending, held }: ReturnType<typeof useSource>, binding: Binding, told: boolean) {
+function served({ data, error, pending, held }: ReturnType<typeof useSource>, binding: Binding, told: string | null) {
   const { row, column } = binding;
   const from = row ?? (data && figureRow(data.rows, binding));
   const body = from && { ...(data ?? { provider: null, lapsed: null, lost: 0 }), rows: [from] };
   const all = body && whoseOf(body);
   const own = (from?.sources as DetailsRow["sources"] | undefined)?.find((one) => one.column === column)?.provider ?? from?.provider;
-  const whose: Whose | null = !all ? null : row ? { by: null, at: null, delay: told ? null : all.delay } : { ...all, by: typeof own === "string" ? quotedBy(providerName(own), feedsOf(body)) : all.by };
-  return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, unit: data?.fields?.[column]?.unit, held, day: undefined };
+  const whose: Whose | null = !all ? null : row ? { by: null, at: null, delay: told === null ? all.delay : null } : { ...all, by: typeof own === "string" ? quotedBy(providerName(own), feedsOf(body)) : all.by };
+  return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, unit: data?.fields?.[column]?.unit, item: rowItem(from?.symbol, row ? (told ?? "") : binding.words?.symbols), held, day: undefined };
 }
 
 /** A figure with its change, and outside a card who served it and when. A day's last trading past its session is that session's
@@ -350,8 +353,8 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
       label={label}
       className={figure.held || change.held ? "vw-held" : undefined}
       // A symbol's details are sizes: a market cap has no direction for a plus to say.
-      value={figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure.unit, format === "fraction" || value.product === "details")}
-      delta={printed(change.value, deltaFormat, zone, change.unit)}
+      value={figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure, format === "fraction" || value.product === "details")}
+      delta={printed(change.value, deltaFormat, zone, change)}
       source={
         (lapsed !== null || own) && (
           <>
@@ -365,7 +368,7 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
           </>
         )
       }
-      extended={day && { session: extendedWords(day.session), price: viewText(day.last, format, zone), move: printed(day.session_change_pct, "percent", zone) }}
+      extended={day && { session: extendedWords(day.session), price: viewText(day.last, format, zone, figure), move: printed(day.session_change_pct, "percent", zone) }}
     />
   );
 }
@@ -377,7 +380,7 @@ export function Live({ value, format }: { value: Binding; format?: Format }) {
   if (figure.error) return <Unserved label={wordsOf(value.column)} product={value.product} error={figure.error} />;
   return (
     <span className={figure.held ? "num vw-held" : "num"} style={{ fontSize: "var(--fs-title)", fontWeight: 600 }}>
-      <Tick value={decimalNumber(figure.value)}>{figure.pending ? "…" : (viewText(figure.value, format, zone, figure.unit) ?? "—")}</Tick>
+      <Tick value={decimalNumber(figure.value)}>{figure.pending ? "…" : (viewText(figure.value, format, zone, figure) ?? "—")}</Tick>
       {figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} short /> : !figure.carded && figure.whose?.delay && <DelayedChip eid="view.delayed" delay={figure.whose.delay} short />}
     </span>
   );
@@ -434,7 +437,7 @@ export function Each({ of, children }: { of: Source; children: (row: Row) => Rea
   const { data, error, pending, held } = useSource(of);
   const rows = data?.rows ?? [];
   const carded = useContext(Foot) !== null;
-  if (!data || rows.length === 0) return <Waiting label="The rows" of={of} error={error} pending={pending} />;
+  if (!data || rows.length === 0) return <Waiting label="The list" of={of} error={error} pending={pending} />;
   const whose = whoseOf(data);
   return (
     <Drawn held={held} whose={whose}>
@@ -443,7 +446,7 @@ export function Each({ of, children }: { of: Source; children: (row: Row) => Rea
       <Grid min={200}>
         {rows.slice(0, MOST_ROWS).map((row, i) => (
           <TakeawayRow key={`${row.symbol}@${row.ts_utc ?? i}`} row={String(row.symbol ?? i + 1)}>
-            <Told value>{children(row)}</Told>
+            <Told value={of.words?.symbols ?? ""}>{children(row)}</Told>
           </TakeawayRow>
         ))}
       </Grid>
@@ -487,7 +490,7 @@ function Axes({ x, y, xText, yText, across = axisTicks(...x, 5), up = ticksBy(ro
         ))}
         {children}
       </div>
-      <div aria-hidden data-eid="view.axis" style={{ position: "relative", gridColumn: 2 }}>
+      <div aria-hidden className="vw-across" data-eid="view.axis" style={{ position: "relative", gridColumn: 2 }}>
         {across.map((v) => (
           <span key={v} style={{ ...tick, left: `${at(v, x)}%`, transform: `translateX(-${inside(at(v, x))}%)` }}>
             {xText(v)}
@@ -502,9 +505,9 @@ type Curve = { label: string; points: [number, number][]; dashed?: boolean };
 
 const MOST_DOTS = 200;
 
-/** Curves over one pair of axes, each point its own tip while they are few, with `ends` the last alone seen; `yText` words a point's
- *  value and `upText` the axis's. `zero` draws the line at 0 and `mark` one up the plot at its value. */
-function Curves({ label, curves, xText, yText, upText = yText, across, empty, zero = false, ends = false, mark }: { label: string; curves: Curve[]; xText: (v: number) => string; yText: (v: number) => string; upText?: (v: number) => string; across?: number[]; empty: string; zero?: boolean; ends?: boolean; mark?: { at: number; label: string } }) {
+/** Curves over one pair of axes, each point its own tip while they are few, with `ends` the last alone seen; `xText` and `yText` word a
+ *  point's own and `acrossText` and `upText` the axes'. `zero` draws the line at 0 and `mark` one up the plot at its value. */
+function Curves({ label, curves, xText, yText, acrossText = xText, upText = yText, across, empty, zero = false, ends = false, mark }: { label: string; curves: Curve[]; xText: (v: number) => string; yText: (v: number) => string; acrossText?: (v: number) => string; upText?: (v: number) => string; across?: number[]; empty: string; zero?: boolean; ends?: boolean; mark?: { at: number; label: string } }) {
   const points = useMemo(() => curves.flatMap((curve, i) => curve.points.map(([x, y], k) => ({ x, y, i, last: k === curve.points.length - 1 }))), [curves]);
   const dots = useMemo(() => (points.length > MOST_DOTS ? points.filter((point) => ends && point.last) : points), [points, ends]);
   const rows = useMemo(() => ({ length: dots.length, Line: dots.map((dot) => curves[dot.i]!.label), At: dots.map((dot) => xText(dot.x)), Value: dots.map((dot) => yText(dot.y)) }), [dots, curves, xText, yText]);
@@ -516,7 +519,7 @@ function Curves({ label, curves, xText, yText, upText = yText, across, empty, ze
   const inkOf = (i: number) => SERIES[i % SERIES.length]!;
   return (
     <Stack gap="s">
-      <Axes x={x} y={y} xText={xText} yText={upText} across={across}>
+      <Axes x={x} y={y} xText={acrossText} yText={upText} across={across}>
         <>
           <Chart<{ Line: string; At: string; Value: string }>
             label={label}
@@ -579,17 +582,21 @@ export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
     const day = (at: number) => dayText(at, own);
     // Within one day it is the clock that tells two rows apart.
     const word = first !== undefined && last !== undefined && first !== last && day(first) === day(last) ? (at: number) => clockIn(own)(at * 1000) : day;
+    const at = (word: (ts: number) => string) => (row: number) => {
+      const ts = times[row] ?? null;
+      return ts !== null ? word(ts) : Number.isInteger(row) && rows[row] ? String(row + 1) : "";
+    };
     return {
       curves: columns.map(({ column, label }) => ({ label: label ?? wordsOf(column), points: rows.flatMap((row, i): [number, number][] => (decimalNumber(row[column]) === null ? [] : [[i, decimalNumber(row[column])!]])) })),
       over: first === undefined || last === undefined ? null : first === last ? word(first) : `${word(first)} to ${word(last)}`,
-      xText: (at: number) => {
-        const ts = times[at] ?? null;
-        return ts !== null ? word(ts) : Number.isInteger(at) && rows[at] ? String(at + 1) : "";
-      },
+      xText: at(word),
+      // The dates in full are the caption's: a plot three abreast has room for two short ones.
+      acrossText: at(word === day ? (ts) => axisDay(ts, own, last! - first!) : word),
     };
   }, [data, zone, columns]);
-  const yText = useMemo(() => (v: number) => viewText(v, format, zone, unit) ?? "", [format, zone, unit]);
-  if (!data?.rows.length) return <Waiting label="The lines" of={of} error={error} pending={pending} charts={1} lines={columns.length > 1 ? 3 : 2} />;
+  const item = rowItem(data?.rows.at(-1)?.symbol, of.words?.symbols);
+  const yText = useMemo(() => (v: number) => viewText(v, format, zone, { unit, item }) ?? "", [format, zone, unit, item]);
+  if (!data?.rows.length) return <Waiting label="The chart" of={of} error={error} pending={pending} charts={1} lines={columns.length > 1 ? 3 : 2} />;
   const label = drawn.curves.map((curve) => curve.label).join(", ");
   // Several lines are named by the key under them.
   const caption = [drawn.curves.length === 1 && label, drawn.over].filter(Boolean).join(", ");
@@ -599,7 +606,7 @@ export function Lines({ of, columns }: { of: Source; columns: Column[] }) {
   return (
     <Drawn held={held} whose={whoseOf(data)}>
       {caption && <p style={NOTE}>{caption}</p>}
-      <Curves label={label} curves={drawn.curves} xText={drawn.xText} yText={yText} upText={(v) => axisText(v, format, unit)} across={across} empty={emptyOf(of, label)} ends />
+      <Curves label={label} curves={drawn.curves} xText={drawn.xText} yText={yText} acrossText={drawn.acrossText} upText={(v) => axisText(v, format, unit)} across={across} empty={emptyOf(of, label)} ends />
     </Drawn>
   );
 }
@@ -701,10 +708,10 @@ const Bounds = ({ gain, loss, even }: { gain: string; loss: string; even: string
 /** An option position's profit by price: at expiry, today and under each what-if. */
 export function Payoff({ of }: { of: Source }) {
   const path = `${of.product}?${new URLSearchParams(of.words)}`;
-  const { data, error, pending, held, lapsed } = useHeld(of, useNode<PayoffAnswer>(path));
+  const { data, error, pending, held, lapsed } = useHeld(of, usePinnedNode<PayoffAnswer>("chains", path));
   const payoff = data?.payoff;
   // Its legs' own net where a linked source streams it, and what they are on.
-  useFollow(path, [of.words?.symbols ?? "", data?.underlying ?? ""], paceOf(data));
+  useFollow(usePin("chains")(path), [of.words?.symbols ?? "", data?.underlying ?? ""], paceOf(data));
   const curves = useMemo(
     () =>
       payoff && [
@@ -745,17 +752,18 @@ const EXPIRY = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short
 /** Implied volatility by strike, a curve per expiry; with `tenors`, the nearest expiries' and at the money by days to expiry. */
 export function Smile({ of, tenors = false }: { of: Source; tenors?: boolean }) {
   const asked = (words?: Record<string, string>) => `${of.product}?${new URLSearchParams({ ...of.words, ...words })}`;
-  const first = useNode<SurfaceAnswer>(asked());
+  const pin = usePin("chains");
+  const first = usePinnedNode<SurfaceAnswer>("chains", asked());
   const one = first.data;
   // Asked for no expiry, the kernel serves one smile: a surface asks again for the nearest it listed.
   const expiries = tenors && !of.words?.expiries && one ? [...new Set(one.atm.map((at) => at.expiry))].slice(0, SERIES.length).join(",") : "";
-  const second = useNode<SurfaceAnswer>(expiries ? asked({ expiries }) : null);
+  const second = usePinnedNode<SurfaceAnswer>("chains", expiries ? asked({ expiries }) : null);
   const { data: whole, held, lapsed } = useHeld(of, expiries ? second : first);
   const data = whole ?? one;
   const items = of.words?.symbols?.split(",") ?? [];
-  useFollow(asked(expiries ? { expiries } : undefined), items, paceOf(data));
+  useFollow(pin(asked(expiries ? { expiries } : undefined)), items, paceOf(data));
   // An expiry passes and the next is listed.
-  useFollow(expiries ? asked() : null, items, LIST_REREAD_MS);
+  useFollow(expiries ? pin(asked()) : null, items, LIST_REREAD_MS);
   const smiles = useMemo(
     () =>
       data?.smiles.map(({ expiry, dte, root, points }) => {
@@ -772,7 +780,7 @@ export function Smile({ of, tenors = false }: { of: Source; tenors?: boolean }) 
   return (
     <Drawn held={held} whose={feedOf(data, data.as_of, lapsed ?? lapseOf(first))}>
       <p style={NOTE}>Implied volatility by strike{smiles.length === 1 && `, ${smiles[0]!.label}`}</p>
-      <Curves label="Implied volatility by strike" curves={smiles} xText={plain} yText={ivText} empty={empty} mark={spot === null ? undefined : { at: spot, label: `Spot ${printed(spot, "price", "UTC")}` }} />
+      <Curves label="Implied volatility by strike" curves={smiles} xText={plain} yText={ivText} empty={empty} mark={spot === null ? undefined : { at: spot, label: `Spot ${priceText(spot, items[0])}` }} />
       {tenors && <p style={NOTE}>At the money, by days to expiry</p>}
       {tenors && <Curves label="At-the-money implied volatility by days to expiry" curves={atm} xText={daysText} yText={ivText} empty={empty} />}
     </Drawn>
@@ -796,7 +804,7 @@ export async function showOnChart(symbol: string) {
   try {
     await setChartSymbol(symbol);
   } catch (refused) {
-    say(refused instanceof Refused ? refusalLine(refused.status, refused.body) : String(refused));
+    sayRefused(refused instanceof Refused ? refused.body : String(refused));
   }
 }
 
@@ -814,10 +822,10 @@ export function AskAgent({ text, row }: { text: string; row?: Row }) {
   const go = async () => {
     try {
       const answer = await ask({ text, ...(row && { rows: [row] }) });
-      if (answer === "none") say("No conversation is open here to draft in");
-      if (answer === "kept") say("Your own draft stands: the question was not added");
+      if (answer === "none") sayRefused("No conversation is open here to draft in");
+      if (answer === "kept") sayRefused("Your own draft stands: the question was not added");
     } catch (refused) {
-      say(refused instanceof Error ? refused.message : String(refused));
+      sayRefused(refused instanceof Error ? refused.message : String(refused));
     }
   };
   return (
@@ -836,11 +844,12 @@ export function DraftOrder({ symbol, side, qty, price }: { symbol: string; side:
   const last = quote?.lapsed === undefined ? (quote?.last ?? null) : null;
   const at = price ?? last;
   const go = async () => {
-    if (!stage) return say(STAGE_LOADING);
-    if (!account) return say(`No ${stage} account trades ${textOf(symbol)}`);
-    if (!at) return say(`${textOf(symbol)} has no live price`);
+    if (!stage) return sayRefused(STAGE_LOADING);
+    if (!account) return sayRefused(`No ${stage} account trades ${textOf(symbol)}`);
+    if (!at) return sayRefused(`${textOf(symbol)} has no live price`);
     const answer = await draft(account.id, "stage", { symbol, side, order_type: "limit", price: at, spot: last ?? at, ...(qty && { qty }), live: stage === "live", ...(!price && trackTerms()) });
-    say(answer.status === 200 ? `${textOf(symbol)} is in your ticket, not sent` : refusalLine(answer.status, answer.body));
+    if (answer.status !== 200) return sayRefused(answer.body);
+    say(`${textOf(symbol)} is in your ticket, not sent`);
   };
   return (
     <Do eid="view.stage_draft" onClick={() => void go()}>

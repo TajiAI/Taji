@@ -34,7 +34,7 @@ pub struct Priced {
     pub snapshot: model::Snapshot,
     /// The close of the newest daily session ended by the snapshot, where one is known.
     pub reference: Option<Decimal>,
-    /// How late the live batch priced runs, where its feed is delayed; never set off held days.
+    /// How late the batch priced runs, where its feed is delayed; never set off held days.
     pub delay_s: Option<i64>,
 }
 
@@ -88,6 +88,7 @@ pub fn opts(
     }
 }
 
+/// `c` as the model's, one that states no open interest at 0.
 fn contract(c: &Chain) -> Option<model::Contract> {
     let right = match c.right.to_ascii_lowercase().as_str() {
         "call" => model::Right::Call,
@@ -104,7 +105,7 @@ fn contract(c: &Chain) -> Option<model::Contract> {
         expiry,
         expires_utc: model::expires_at(expiry, last_trade_at, am),
         iv: c.iv.and_then(|v| f64::try_from(v).ok()),
-        oi: f64::try_from(c.open_interest?).ok()?,
+        oi: f64::try_from(c.open_interest.unwrap_or_default()).ok()?,
         multiplier: c
             .multiplier
             .map_or(Some(100.0), |m| f64::try_from(m).ok())?,
@@ -119,6 +120,8 @@ pub struct Day {
     rows: Vec<Chain>,
     /// Each contract's place in `rows`, by root, expiry, strike and right.
     places: HashMap<(String, String, Decimal, String), usize>,
+    /// The New York day the whole chain was read on ([`price_batch`]).
+    whole: Option<Date>,
     /// The newest snapshot taken, in epoch microseconds, and the spot its rows state.
     snapshot_dt: i64,
     spot: Option<Decimal>,
@@ -152,11 +155,40 @@ impl Day {
         }
     }
 
+    /// The contracts not expired at `ts_utc`, or what the chart says where the exposure of those priced
+    /// is not the chain's: less than half of them state an open interest, or less than half of what is
+    /// stated is priced, as overnight, when a few far contracts alone may be quoted.
+    fn live(&self, ts_utc: i64) -> Result<Vec<model::Contract>, &'static str> {
+        let (mut stated, mut live) = (0, Vec::new());
+        for row in &self.rows {
+            if let Some(c) = contract(row).filter(|c| c.expires_utc > ts_utc) {
+                stated += usize::from(row.open_interest.is_some());
+                live.push(c);
+            }
+        }
+        if stated < live.len().div_ceil(2) {
+            return Err(UNSTATED);
+        }
+        let held: f64 = live.iter().map(|c| c.oi).sum();
+        let priced: f64 = (live.iter().filter(|c| c.iv.is_some())).map(|c| c.oi).sum();
+        if live.is_empty() || priced < held / 2.0 {
+            return Err(UNQUOTED);
+        }
+        Ok(live)
+    }
+
+    /// What the chart says of a day that prices nothing.
+    #[must_use]
+    pub fn unpriced(&self) -> &'static str {
+        let newest = self.snapshot_dt.div_euclid(1_000_000);
+        self.live(newest).err().unwrap_or(UNQUOTED)
+    }
+
     /// The day so far at `ts_utc`, at its newest snapshot's spot, `spot` where its rows state
-    /// none; `None` with no spot or no priced contract.
+    /// none; `None` with no spot, or of too little of its chain ([`Self::live`]).
     fn price(&self, spot: Option<Decimal>, ts_utc: i64, opts: &model::Opts) -> Option<Priced> {
         let spot = self.spot.or(spot)?;
-        let contracts: Vec<_> = self.rows.iter().filter_map(contract).collect();
+        let contracts = self.live(ts_utc).ok()?;
         let snapshot = model::snapshot(&contracts, f64::try_from(spot).ok()?, ts_utc, opts)?;
         Some(Priced {
             ts_utc,
@@ -244,145 +276,247 @@ pub fn live_close(
     }
 }
 
-/// A live batch, knowable at its `knowable_utc` and as late as its `delay_s`: the newest row of
-/// each contract in it, as it may hold several snapshots of its day.
-#[must_use]
-pub fn price_batch(batch: &Batch<Chains>, opts: &model::Opts) -> Option<Priced> {
-    let mut day = Day::default();
-    batch.rows.iter().cloned().for_each(|c| day.take(c));
-    let priced = day.price(batch.spot, batch.knowable_utc, opts)?;
-    Some(Priced {
-        delay_s: batch.delay_s,
-        ..priced
+/// `item`'s chain now at every strike: a read of no `strikes` word is the 20 nearest the spot in each
+/// expiry, whose exposure alone can have the other sign and no flip. A chain over the 16 MiB one answer
+/// may be is read in two windows of expiries, the 60 days a read of none keeps; each is held as a
+/// snapshot of its own.
+///
+/// # Errors
+/// The first refusal a read answers, but that `413`.
+pub fn read_whole(cx: &Cx, item: &str) -> Result<Batch<Chains>, Refusal> {
+    let chain = || Chains::of(item).word("strikes", "all");
+    match cx.get(&chain()) {
+        Err(r) if r.status == 413 => {}
+        read => return read,
+    }
+    let window = |from: &str, to: &str| cx.get(&chain().word("dte_from", from).word("dte_to", to));
+    let mut near = window("0", "14")?;
+    let far = window("15", "60")?;
+    near.rows.extend(far.rows);
+    Ok(Batch {
+        rows: near.rows,
+        ..far
     })
 }
 
-/// A read's batch is a page of the held snapshots of a day (its `knowable_utc` is the kernel's
-/// clock, not theirs): one [`Priced`] per `snapshot_dt` microsecond, ascending, each `day` as it
-/// stood once that snapshot was taken ([`Day::close`]). Two held in one second are two, stamped
-/// alike.
+/// A live batch, as late as its `delay_s`, over its New York `day` so far, which begins with `whole()`,
+/// the chain at every strike: a stream may bring only the strikes near the spot. It is read once those
+/// are quoted, and by each batch until most of it is. A chain only a stream serves begins with the batch.
 ///
 /// # Errors
-/// The first refusal `spot_at` answers.
-pub fn price_snapshots(
+/// Any other refusal `whole` answers; the next batch asks again.
+pub fn price_batch(
     day: &mut Day,
     batch: Batch<Chains>,
+    whole: impl FnOnce() -> Result<Batch<Chains>, Refusal>,
+    opts: &model::Opts,
+) -> Result<Option<Priced>, Refusal> {
+    let date = ny_date(batch.knowable_utc)?;
+    let begun = day.whole == Some(date);
+    if !begun {
+        *day = Day::default();
+    }
+    batch.rows.into_iter().for_each(|c| day.take(c));
+    if !begun && day.live(batch.knowable_utc).is_ok() {
+        match whole() {
+            Err(r) if fetch_first(&r) || r.is_unserved() => {}
+            read => read?.rows.into_iter().for_each(|c| day.take(c)),
+        }
+        let unquoted = day.live(batch.knowable_utc) == Err(UNQUOTED);
+        day.whole = (!unquoted).then_some(date);
+    }
+    let ts_utc = batch
+        .knowable_utc
+        .max(day.snapshot_dt.div_euclid(1_000_000));
+    Ok(day.price(batch.spot, ts_utc, opts).map(|priced| Priced {
+        delay_s: batch.delay_s,
+        ..priced
+    }))
+}
+
+/// One symbol's scanned day: one [`Priced`] per `snapshot_dt` microsecond, ascending, the day as it
+/// stood once that snapshot was taken ([`Day::close`]). Two held in one second are two, stamped alike.
+///
+/// # Errors
+/// The refusal of a day the store does not hold, a row off the `chains` shape, or `spot_at`'s first.
+pub fn price_day(
+    scanned: impl Iterator<Item = Scanned>,
     spot_at: impl Fn(i64) -> Result<Option<Decimal>, Refusal>,
     opts: &model::Opts,
 ) -> Result<Vec<Priced>, Refusal> {
-    let mut by_snapshot: BTreeMap<i64, Vec<Chain>> = BTreeMap::new();
-    for c in batch.rows {
-        by_snapshot.entry(c.snapshot_dt).or_default().push(c);
+    let (mut day, mut priced) = (Day::default(), Vec::new());
+    for s in scanned {
+        match s {
+            Scanned::Rows(frame) => {
+                for row in frame.rows {
+                    let c = chain(row)?;
+                    if c.snapshot_dt != day.snapshot_dt {
+                        priced.extend(day.close(&spot_at, opts)?);
+                    }
+                    day.take(c);
+                }
+            }
+            Scanned::Missing(missing) => {
+                if let Some(m) = missing.first() {
+                    let word = |k: &str| m.error.get(k).and_then(Value::as_str).unwrap_or_default();
+                    return Err(Refusal::new(m.status, word("error"), word("reason")));
+                }
+            }
+        }
     }
-    let mut priced = Vec::new();
-    for rows in by_snapshot.into_values() {
-        rows.into_iter().for_each(|c| day.take(c));
-        priced.extend(day.close(&spot_at, opts)?);
-    }
+    priced.extend(day.close(spot_at, opts)?);
     Ok(priced)
 }
 
-/// Every snapshot of one day up to `at`, `get(at, from)` asked for its page from `from` (`None`: the
-/// day's start). An answer is one page, so it asks again from the last snapshot's second + 1 until one
-/// is empty or that `from` is not before `at`. A snapshot whose rows state
-/// no spot is priced at the spot a read at its own second states, the one knowable then, as its live
-/// frame was; the page's own spot is the one knowable at `at`.
+/// `item`'s New York day of `at` as Taji held it by then, each snapshot priced ([`price_day`]) at the
+/// spot a read at its own second states where its rows state none.
 ///
 /// # Errors
-/// The first refusal `get` answers.
-pub fn read_day(
-    at: i64,
-    get: impl Fn(i64, Option<i64>) -> Result<Batch<Chains>, Refusal>,
-    opts: &model::Opts,
-) -> Result<Vec<Priced>, Refusal> {
-    let (mut day, mut priced) = (Day::default(), Vec::new());
-    let mut from = None;
-    loop {
-        let batch = get(at, from)?;
-        let Some(last) = batch.rows.iter().map(|c| c.snapshot_dt).max() else {
-            return Ok(priced);
-        };
-        priced.extend(price_snapshots(
-            &mut day,
-            batch,
-            |second| Ok(get(second, None)?.spot),
-            opts,
-        )?);
-        let next = last.div_euclid(1_000_000) + 1;
-        if next >= at {
-            return Ok(priced);
-        }
-        from = Some(next);
+/// [`price_day`]'s, or the scan's.
+pub fn read_day(cx: &Cx, item: &str, at: i64, opts: &model::Opts) -> Result<Vec<Priced>, Refusal> {
+    let from = midnight(ny_date(at)?)?;
+    let mut scan = cx.scan(&held_chain(vec![item.to_owned()], from, at))?;
+    let priced = price_day(&mut scan, |second| spot_at(cx, item, second), opts)?;
+    match scan.ended() {
+        Some(r) => Err(r.clone()),
+        None => Ok(priced),
     }
 }
 
 /// Each held snapshot in `[from, to)`, at most `limit`, priced with its prior close: `day(at)` reads
 /// each New York day's snapshots up to `at`, its end or `to`; two held in one second keep the
-/// later. A day no file holds (`409 fetch_first`) has none. The daily bars are read once, at `to`,
-/// on the first snapshot.
+/// later. A day no file holds (`409 fetch_first`) has none, as a shut one has. Where no day of the span
+/// prices, nor any the store holds of the item (`holds()`, [`holds_priced`]), the span is `now()`'s
+/// snapshot ([`read_now`], told whether the store holds a day), which lands after `to`. The daily bars are read once, at `to`, on
+/// the first snapshot.
 ///
 /// # Errors
-/// The first refusal `day`, `bars` or `holds` answers; [`unheld`] where no day of the span is held
-/// and `holds()`, whether the store holds any chain day of the item, says none.
+/// The first refusal `day`, `bars`, `holds` or `now` answers.
 pub fn history(
     from: i64,
     to: i64,
     limit: usize,
     mut day: impl FnMut(i64) -> Result<Vec<Priced>, Refusal>,
     bars: impl FnOnce(i64, i64) -> Result<Batch<Bars>, Refusal>,
-    holds: impl FnOnce() -> Result<bool, Refusal>,
+    holds: impl FnOnce() -> Result<Option<bool>, Refusal>,
+    now: impl FnOnce(bool) -> Result<Option<Priced>, Refusal>,
 ) -> Result<Vec<Priced>, Refusal> {
     let (first, last) = (ny_date(from)?, ny_date(to - 1)?);
     let mut rows = BTreeMap::new();
-    let (mut bars, mut closes) = (Some(bars), None);
     let (mut date, mut held) = (first, false);
     while date <= last && rows.len() < limit {
-        match day(cut(date, to)?) {
-            Ok(snapshots) => {
-                held = true;
-                for mut priced in snapshots {
-                    if (from..to).contains(&priced.ts_utc) {
-                        if let Some(get) = bars.take() {
-                            closes = prior_close(from, to, get)?;
-                        }
-                        priced.reference = closes.as_ref().and_then(|c| c.at(priced.ts_utc));
-                        rows.insert(priced.ts_utc, priced);
-                    }
-                }
+        let snapshots = match day(cut(date, to)?) {
+            Err(r) if fetch_first(&r) => Vec::new(),
+            answered => answered?,
+        };
+        held |= !snapshots.is_empty();
+        for priced in snapshots {
+            if (from..to).contains(&priced.ts_utc) {
+                rows.insert(priced.ts_utc, priced);
             }
-            Err(r) if r.status == 409 && r.error == "fetch_first" => {}
-            Err(r) => return Err(r),
         }
         date = date.checked_add(1.day()).map_err(bad)?;
     }
-    if !held && limit > 0 && !holds()? {
-        return Err(unheld());
+    if !held && limit > 0 {
+        let holds = holds()?;
+        if holds != Some(true)
+            && let Some(priced) = now(holds.is_some())?
+        {
+            rows.insert(priced.ts_utc, priced);
+        }
+    }
+    if !rows.is_empty() {
+        let closes = prior_close(from, to, bars)?;
+        for priced in rows.values_mut() {
+            priced.reference = closes.as_ref().and_then(|c| c.at(priced.ts_utc));
+        }
     }
     Ok(rows.into_values().take(limit).collect())
 }
 
-/// What a symbol of no held chain day is missing, and what starts its history.
+/// The chain `get` reads now, priced at its snapshot's second, for a span up to `to` that reaches the
+/// New York day of `now`: a source's free answer, never a purchase. `None` where no contract of it is
+/// priced: a refusal would end the stream that draws once one is.
+///
+/// # Errors
+/// Where the store has `held` no chain day of the item, [`unheld`] for a span of past days, which
+/// asks nothing, and where only a priced source serves the chain (`409 fetch_first`); any other
+/// refusal `get` answers.
+pub fn read_now(
+    (to, now): (i64, i64),
+    held: bool,
+    get: impl FnOnce() -> Result<Batch<Chains>, Refusal>,
+    opts: &model::Opts,
+) -> Result<Option<Priced>, Refusal> {
+    let unread = || if held { Ok(None) } else { Err(unheld()) };
+    if ny_date(to - 1)? < ny_date(now)? {
+        return unread();
+    }
+    let batch = match get() {
+        Err(r) if fetch_first(&r) => return unread(),
+        answered => answered?,
+    };
+    let mut day = Day::default();
+    batch.rows.into_iter().for_each(|c| day.take(c));
+    Ok(day.close(|_| Ok(batch.spot), opts)?.map(|priced| Priced {
+        delay_s: batch.delay_s,
+        ..priced
+    }))
+}
+
+/// The kernel's clock at `real`, UTC seconds: `pin` is the `TAJI_CLOCK` a debug kernel hands its
+/// plugins, `<instant>` frozen or `<instant>@<unix seconds>` flowing from then.
+///
+/// # Panics
+/// On a pin of neither form.
+#[must_use]
+pub fn clock(pin: Option<&str>, real: i64) -> i64 {
+    let Some(pin) = pin else { return real };
+    let (instant, anchor) = match pin.split_once('@') {
+        Some((instant, anchor)) => (instant, Some(anchor)),
+        None => (pin, None),
+    };
+    let instant: Timestamp = instant.parse().expect("TAJI_CLOCK's instant");
+    // The anchor holds a fraction of a second; a New York day needs none.
+    let passed = anchor.map_or(0, |a| {
+        real - a.parse::<f64>().expect("TAJI_CLOCK's anchor") as i64
+    });
+    instant.as_second() + passed
+}
+
+/// Whether the store lacks what was asked and no free source fills it.
+fn fetch_first(r: &Refusal) -> bool {
+    r.status == 409 && r.error == "fetch_first"
+}
+
+/// What a symbol of no held chain day is missing.
 #[must_use]
 pub fn unheld() -> Refusal {
     Refusal::new(
         409,
         "not_held",
-        "Taji holds no option chain day of it yet: read its chain (`get/chains` of it) and Taji holds today's; the recorder also keeps one at each US session close of every symbol a desk watches for GEX, a watchlist lists or a position holds",
+        "Taji has read no option chain of this symbol yet. GEX starts from the first one it reads: no source sells an earlier day.",
     )
 }
 
+/// What the chart says of a chain whose source gives most of it no open interest, as TradeStation's over
+/// 500 contracts.
+pub const UNSTATED: &str = "The source of this symbol's option chain gives most of it no open interest, so GEX has no levels to draw. In an Options pane, click the source's name and use another for chains everywhere.";
+
+/// What the chart says of a live chain with too few quotes to price.
+pub const UNQUOTED: &str = "Most of this symbol's options have no quotes right now, so GEX has no levels to draw. They draw once its options are quoted.";
+
+/// The `at` a read of `day` before `to` stops at.
 fn cut(day: Date, to: i64) -> Result<i64, Refusal> {
-    let end = day
-        .checked_add(1.day())
-        .map_err(bad)?
-        .at(0, 0, 0, 0)
-        .in_tz(NY)
-        .map_err(bad)?
-        .timestamp()
-        .as_second()
-        - 1;
+    let end = midnight(day.checked_add(1.day()).map_err(bad)?)?;
     // `at` cuts at its whole second: `to` itself reaches a snapshot inside `to - 1`'s.
-    Ok(end.min(to))
+    Ok(read_end(end).min(to))
+}
+
+/// The second `day` begins at in New York.
+fn midnight(day: Date) -> Result<i64, Refusal> {
+    let start = day.at(0, 0, 0, 0).in_tz(NY).map_err(bad)?;
+    Ok(start.timestamp().as_second())
 }
 
 fn dec(price: f64) -> Decimal {
@@ -643,8 +777,7 @@ fn tell(cx: &Cx, desk: &str, symbols: &[String]) {
 
 /// The held `day` of `item` priced at a desk's words ([`Day::close`]).
 fn price_held(cx: &Cx, item: &str, day: &Day) -> Result<Option<Priced>, Refusal> {
-    let spot_at = |second| Ok(cx.get(&Chains::of(item).at(second))?.spot);
-    day.close(spot_at, &desk_opts(item))
+    day.close(|second| spot_at(cx, item, second), &desk_opts(item))
 }
 
 /// The `at` a store-only read of the New York day ending at `to` stops at. A
@@ -681,14 +814,37 @@ fn held_days(
     Ok(held)
 }
 
-/// Whether the store holds any chain day of `symbol`.
+/// Whether any chain day the store holds of `symbol` prices, the newest asked first: one read while
+/// its options carried no quote holds a chain and draws nothing. `None` where it holds no day.
 ///
 /// # Errors
-/// The kernel's refusal of the `held` ask.
-pub fn holds_any(cx: &Cx, symbol: &str) -> Result<bool, Refusal> {
-    Ok(held_days(cx, &[symbol.to_owned()])?
-        .values()
-        .any(|days| !days.is_empty()))
+/// The kernel's refusal of the `held` ask or of a day's scan.
+pub fn holds_priced(cx: &Cx, symbol: &str) -> Result<Option<bool>, Refusal> {
+    let mut priced = None;
+    let days = held_days(cx, &[symbol.to_owned()])?;
+    for (from, to) in days.into_values().flatten().rev() {
+        priced = Some(false);
+        scan_closes(cx, vec![symbol.to_owned()], (from, read_end(to)), |_, _| {
+            priced = Some(true);
+            Ok(())
+        })?;
+        if priced == Some(true) {
+            break;
+        }
+    }
+    Ok(priced)
+}
+
+/// Every strike Taji holds of `symbols` in `[from, at]`.
+fn held_chain(symbols: Vec<String>, from: i64, at: i64) -> History {
+    History::of("chains", symbols, at)
+        .from(from)
+        .word("strikes", "all")
+}
+
+/// The spot a read of `item` at `second` states.
+fn spot_at(cx: &Cx, item: &str, second: i64) -> Result<Option<Decimal>, Refusal> {
+    Ok(cx.get(&Chains::of(item).at(second))?.spot)
 }
 
 /// Each held day of `symbols` in `[from, at]` as of its newest snapshot, priced
@@ -701,7 +857,7 @@ fn scan_closes(
     (from, at): (i64, i64),
     mut each: impl FnMut(&str, Priced) -> Result<(), Refusal>,
 ) -> Result<Vec<Missing>, Refusal> {
-    let mut scan = cx.scan(&History::of("chains", symbols, at).from(from))?;
+    let mut scan = cx.scan(&held_chain(symbols, from, at))?;
     let missing = day_closes(&mut scan, |item, day| match price_held(cx, item, &day)? {
         Some(p) => each(item, p),
         None => Ok(()),
@@ -717,6 +873,16 @@ fn unread(m: &Missing) -> Value {
     let mut body = m.error.clone();
     body.insert("status".to_owned(), json!(m.status));
     Value::Object(body)
+}
+
+fn chain(row: Map<String, Value>) -> Result<Chain, Refusal> {
+    serde_json::from_value(Value::Object(row)).map_err(|e| {
+        Refusal::new(
+            502,
+            "bad_answer",
+            format!("a scanned chain row is off its shape: {e}"),
+        )
+    })
 }
 
 /// Hands `each` every New York [`Day`] of each symbol a scan yields, once its
@@ -741,13 +907,7 @@ pub fn day_closes(
         };
         let symbol = frame.symbol.unwrap_or_default();
         for row in frame.rows {
-            let c: Chain = serde_json::from_value(Value::Object(row)).map_err(|e| {
-                Refusal::new(
-                    502,
-                    "bad_answer",
-                    format!("a scanned chain row is off its shape: {e}"),
-                )
-            })?;
+            let c = chain(row)?;
             let date = ny_date(c.snapshot_dt.div_euclid(1_000_000))?;
             match &mut open {
                 Some((s, d, day)) if *s == symbol && *d == date => day.take(c),
@@ -1184,7 +1344,8 @@ mod tests {
         assert_eq!(cut(day, to_21).unwrap(), to_21);
 
         let next_day_noon = ny_ts(day.checked_add(1.day()).unwrap(), 12, 0, 0);
-        assert_eq!(cut(day, next_day_noon).unwrap(), ny_ts(day, 23, 59, 59));
+        // The day's last second would read the next day too ([`read_end`]), which the store may lack.
+        assert_eq!(cut(day, next_day_noon).unwrap(), ny_ts(day, 23, 59, 58));
     }
 
     #[test]
@@ -1273,7 +1434,9 @@ mod tests {
         ];
         batch.spot = Some("21450".parse().unwrap());
         let o = opts("gamma", "all", "usd", 4.0, 15.0, true);
-        let row = levels(&price_batch(&batch, &o).unwrap());
+        let unserved = || Err(Refusal::new(501, "not_served", "no source reads it"));
+        let priced = price_batch(&mut Day::default(), batch, unserved, &o).unwrap();
+        let row = levels(&priced.unwrap());
         assert_eq!(row.call_wall, Some("21480".parse().unwrap()));
     }
 
@@ -1282,52 +1445,22 @@ mod tests {
         let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
         let (older, newer) = (AT - 120, AT - 60);
         let spot = |s: &str| Some(s.parse::<Decimal>().unwrap());
-        let get = |at: i64, from: Option<i64>| {
-            let rows = match (at, from) {
-                (AT, None) => vec![priced_row(older, None), priced_row(newer, Some("6020"))],
-                (AT, Some(_)) => vec![],
-                (t, None) if t == older => vec![priced_row(older, None)],
-                asked => panic!("no read {asked:?}"),
-            };
-            let spot = if at == older {
-                spot("6000")
-            } else {
-                spot("6030")
-            };
-            Ok(Batch {
-                rows,
-                knowable_utc: at,
-                knowable_ms: at * 1000,
-                symbol: None,
-                shut: None,
-                gap: None,
-                spot,
-                scope: None,
-                cursor: None,
-                provider: None,
-                sampled: false,
-                delay_s: None,
-            })
+        let rows = [priced_row(older, None), priced_row(newer, Some("6020"))].map(|c| {
+            let row = serde_json::to_value(c).unwrap();
+            row.as_object().unwrap().clone()
+        });
+        let frame = taji_sdk::ScanFrame {
+            seq: 1,
+            symbol: None,
+            knowable_utc: AT,
+            rows: rows.into(),
         };
-        let priced = read_day(AT, get, &o).unwrap();
+        let at = |second| {
+            assert_eq!(second, older);
+            Ok(spot("6000"))
+        };
+        let priced = price_day([Scanned::Rows(frame)].into_iter(), at, &o).unwrap();
         let spots: Vec<_> = priced.iter().map(|p| (p.ts_utc, Some(p.spot))).collect();
         assert_eq!(spots, [(older, spot("6000")), (newer, spot("6020"))]);
-    }
-
-    /// The kernel refuses a `from` not before the read's `at`, as `get/chains` does.
-    #[test]
-    fn a_day_whose_newest_snapshot_is_in_the_reads_last_second_asks_no_empty_span() {
-        let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
-        for newest in [AT, AT - 1] {
-            let get = |_, from: Option<i64>| match from {
-                Some(f) if f >= AT => Err(Refusal::new(
-                    400,
-                    "bad_ask",
-                    format!("from {f} is not before to {AT}"),
-                )),
-                _ => Ok(page(newest)),
-            };
-            read_day(AT, get, &o).unwrap_or_else(|r| panic!("{}: {}", r.error, r.reason));
-        }
     }
 }

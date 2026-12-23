@@ -9,6 +9,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { bindShell, register, setInstalled } = await import("@taji/plugin/host");
+const { useUndoNote } = await import("@taji/plugin/window");
 
 register([
   {
@@ -61,10 +62,12 @@ async function draw(node: LayoutNode) {
     root.render(
       <QueryClientProvider client={client}>
         <Canvas deskId="d" maximized={false} onMaximize={() => {}} />
+        <Note />
       </QueryClientProvider>,
     );
   });
 }
+const Note = () => <output data-refused={useUndoNote()?.refused}>{useUndoNote()?.text}</output>;
 const pane = (id: number) => host.querySelector(`section.pane[data-pane-id="${id}"]`)!;
 
 async function openMenu(id: number) {
@@ -478,8 +481,9 @@ test("a written pane's origin sentence opens its versions, each @N with its note
   expect(rows.every((row) => row.querySelector(".pv-at")?.textContent === "1 hour ago")).toBe(true);
   await act(async () => rows[2]!.click());
   expect(posts).toEqual([{ path: "plugins/levels/seat", body: { version: 1 } }]);
-  await until(() => pane(1).querySelector(".ph-said") !== null);
-  expect(pane(1).querySelector(".ph-said")?.textContent).toBe("Now runs @1.");
+  const note = host.querySelector("output")!;
+  await until(() => note.textContent === "Now runs @1.");
+  expect(note.dataset.refused).toBe("false");
 });
 
 test("a written pane's versions that could not be read say so, not that they are being read", async () => {

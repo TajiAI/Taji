@@ -20,8 +20,8 @@ import { Menu } from "@base-ui/react/menu";
 import * as G from "@taji/kit/ui/glyphs";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { invalidate, read, useDisplayTz, useNode, verb, verbOnLeave } from "@taji/plugin";
-import { sayRefused, liveClient, type Post } from "@taji/plugin/window";
+import { invalidate, read, sayRefused, useDisplayTz, useNode, verb, verbOnLeave } from "@taji/plugin";
+import { liveClient, type Post } from "@taji/plugin/window";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import { updateIndicator } from "./acts";
 import { addable, catalogRowOf, type CatalogRow, type ServedRow } from "./Catalog";
@@ -208,7 +208,7 @@ export default function IndicatorSettings({
       // Ok's step is out: nothing to put back after it.
       if (!was || was.committing) return;
       const post = postOf(chart, id, "cancel", { ...was, draft: was.kept, ready: true, client: liveClient() });
-      // The dialog is gone: a refusal to put the chart back is said on the pane's note, but for the binding gone or changed
+      // The dialog is gone: a refusal to put the chart back is said on the window's note, but for the binding gone or changed
       // elsewhere, where nothing was ours to put back.
       if (post) void send(post).then((answer) => answer.status !== 200 && !gone(answer.body) && sayRefused(answer.body));
     };

@@ -101,5 +101,5 @@ export function tradesPath(stage: Stage, period: Period, since: number, account:
 /** A percentage the kernel states, signed at two places: `+0.24%`. */
 export const pnlPct = (text: string | null | undefined): string => (text == null ? DASH : `${cents(text, true)}%`);
 
-/** A refused read in the kernel's words: `500 · io: book unreadable`. */
+/** A refused read in the kernel's words: `Book unreadable`. */
 export const unreadWords = (error: Error): string => (error instanceof Refused ? refusalLine(error.status, error.body) : error.message);

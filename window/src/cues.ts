@@ -5,7 +5,7 @@
 // baseline). The window alone hears its connections, which it debounces so a blip never sounds: a connection lost
 // calls and back chirps, the feed off `data/liveness` (lapsed at once, dialing past `DIAL_MS`, back after `STEADY_MS`
 // live), the broker off an account's `refresh_failed` standing `BROKER_MS`, and Taji itself stopping (`main.ts`'s
-// probe); and an exit Taji held that failed, off `trading/exits`. The user's own sounds (`ui/sounds`) play by their
+// probe); and an exit Taji held that failed, off `trading/exits`. A `parked` row sounds nothing: `main.ts` tells it to the OS. The user's own sounds (`ui/sounds`) play by their
 // file.
 //
 // Limits: an alert's chime plays from the open page alone (`plugins/chart/ui/toasts.tsx`), and a streamed venue
@@ -26,8 +26,8 @@ export const BROKER_MS = 10_000;
 
 const ACCOUNT = /^trading\/([^/]+)\/account$/;
 
-/** `events`, or the rows after `?after=`: the newest `seq`, and the rows oldest first, as much of each as cues read. */
-type Events = { seq: number; rows: { kind: string; source: unknown; notice?: boolean }[] };
+/** `events`, or the rows after `?after=`: the newest `seq`, and the rows oldest first, as much of each as is read here. */
+type Events = { seq: number; rows: { kind: string; title: string; source: unknown; notice?: boolean }[] };
 /** `trading/<acct>/account`: the venue's reads failing since `at`. */
 type AccountNode = { refresh_failed?: { at: string; why: string } | null };
 
@@ -44,7 +44,7 @@ export type Cues = {
   stopped(): Promise<void>;
 };
 
-export function cues(read: Read, play: Play, now: () => number = Date.now, later: Later = (ms, then) => void setTimeout(then, ms)): Cues {
+export function cues(read: Read, play: Play, parked: (title: string) => void, now: () => number = Date.now, later: Later = (ms, then) => void setTimeout(then, ms)): Cues {
   /** The newest `events` row read, null until a read answers: that read's rows predate the window and stay silent. `reading` chains the reads after it one at a time in frame order, so none replays a row. */
   let seq: number | null = null;
   let reading: Promise<void> | null = null;
@@ -86,6 +86,7 @@ export function cues(read: Read, play: Play, now: () => number = Date.now, later
     const rows = seq === null ? [] : page.rows;
     seq = page.seq;
     for (const row of rows) {
+      if (row.kind === "parked") parked(row.title);
       const cue = cueOf(row);
       if (cue) await hear(cue, whoOf(row.source));
     }

@@ -1,18 +1,18 @@
 // Each desk's drawing: the view its chat's agent is writing, which `<Chat>` publishes as the transcript folds and the answers
 // (`shell/Answers.tsx`) and the call's card (`cards.tsx`) draw where the finished answer will stand. It ends when its answer
 // is in the layout, and which call each answer came of is kept, so what drew it draws the answer in the same elements. A param
-// you set meanwhile is drawn at once, and is on the answer before the answer takes the drawing's place, or as that
-// answer is first read where the turn has ended since, unless the next has begun. One the finished view does not take is
+// you set meanwhile is drawn at once, still there after a look at another desk, and is on the answer before the answer takes the
+// drawing's place, or as that answer is first read where the turn has ended or the desk been left since, unless the next has begun. One the finished view does not take is
 // left out, and said.
 import { hashKey, replaceEqualDeep } from "@tanstack/react-query";
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import { say, setPaneProps } from "@taji/plugin";
+import { sayRefused, setPaneProps } from "@taji/plugin";
 import type { Answer } from "@taji/kit/shell/layout";
-import { refusalLine } from "@taji/kit/trade/refusal";
-import { drawingOf, type Drawing, type Transcript } from "./transcript";
+import { drawingOf, inTurn, type Drawing, type Transcript } from "./transcript";
 
 const drawings = new Map<string, Drawing>();
-/** The drawing each desk's turn ended under, drawn no more, until its answer is read or the next turn begins. */
+/** The drawing each desk's turn ended under, or the desk was left with, drawn no more until its answer is read, its turn draws on or the
+ *  next begins. */
 const ended = new Map<string, Drawing>();
 /** The answers each desk held at its running turn's first drawing: none of them is a later call's. */
 const before = new Map<string, Set<number>>();
@@ -59,16 +59,25 @@ export function setDrawn(deskId: string, name: string, value: unknown): void {
   wake();
 }
 
+/** Holds `one` as desk `deskId`'s in `to`, its parts already held keeping their objects; whether that changed anything. */
+function put(to: Map<string, Drawing>, deskId: string, one: Drawing | null): boolean {
+  const was = to.get(deskId) ?? null;
+  const next = one && replaceEqualDeep(was, one);
+  if (next === was) return false;
+  if (next) to.set(deskId, next);
+  else to.delete(deskId);
+  return true;
+}
+
 /** Desk `deskId`'s drawing as `chat` now has it, over the `answers` its layout holds. */
 export function publishDrawing(deskId: string, chat: Transcript, answers: Answer[]): void {
-  const was = drawings.get(deskId);
-  const read = drawingOf(chat, deskId, was?.call ?? null, answered);
-  if (!chat.busy && was) ended.set(deskId, was);
-  const last = ended.get(deskId);
-  if (chat.busy) ended.delete(deskId);
-  // A desk shown again mid-turn is drawing the call it was left on: any other is the next turn's.
-  if (chat.busy ? last && last.call !== read?.call : !last) before.delete(deskId);
-  if (read && !before.has(deskId)) {
+  const left = ended.get(deskId);
+  const last = drawings.get(deskId) ?? left;
+  const read = drawingOf(chat, deskId, last?.call ?? null, answered);
+  // A desk shown again mid-turn goes on with the call it was left on, which its chat may not have drawn yet: another turn has no such call.
+  const same = left !== undefined && inTurn(chat, left.call);
+  if (chat.busy ? left && !same : !last) before.delete(deskId);
+  if (chat.busy && read && !before.has(deskId)) {
     yours.delete(deskId);
     const held = new Set(answers.map((one) => one.pane_id));
     before.set(deskId, held);
@@ -76,12 +85,8 @@ export function publishDrawing(deskId: string, chat: Transcript, answers: Answer
     for (const key of came.keys()) if (key.startsWith(`${deskId}/`) && !held.has(Number(key.slice(deskId.length + 1)))) came.delete(key);
   }
   const now = read && { ...read, props: withYours(deskId, read.props) };
-  // The parts already drawn keep their objects, and a frame that adds none wakes nobody.
-  const next = now && replaceEqualDeep(was, now);
-  if (next === (was ?? null)) return;
-  if (next) drawings.set(deskId, next);
-  else drawings.delete(deskId);
-  wake();
+  const over = chat.busy ? (same && !now ? left : null) : last && now?.call === last.call ? now : (last ?? null);
+  if ([put(drawings, deskId, chat.busy ? now : null), put(ended, deskId, over)].includes(true)) wake();
 }
 
 /** The answer `drawing` became, no other call's: one of its call's panes once it says them, else one opened since with its
@@ -114,7 +119,7 @@ function giveYours(deskId: string, paneId: number, props: unknown): void {
     posted.delete(deskId);
     if (status === 200) return;
     yours.delete(deskId);
-    say(refusalLine(status, body));
+    sayRefused(body);
   });
 }
 
@@ -129,7 +134,7 @@ function land(deskId: string, paneId: number, call: string, props: unknown): voi
     before.delete(deskId);
   }
   wake();
-  if (left.length) say(`The finished view does not take ${left.map(([name, value]) => `${name} ${value}`).join(", ")}`);
+  if (left.length) sayRefused(`The finished view does not take ${left.map(([name, value]) => `${name} ${value}`).join(", ")}`);
 }
 
 /** `useDrawn` beside the layout's `answers`: null once one of them is what it became and holds what you set, which is then

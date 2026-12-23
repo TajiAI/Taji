@@ -41,7 +41,7 @@ const FIRST = { id: 1, name: "Layout 1", active: true, symbol: null, timeframe: 
 /** The desk's answers over the canvas, beside the card. */
 function Beside() {
   const node = useNode<LayoutNode>(`desk/${DESK}/layout`).data;
-  return node?.answers ? <Answers deskId={DESK} node={node} canvas={{ w: 1200, h: 800 }} /> : null;
+  return node?.answers ? <Answers deskId={DESK} node={node} canvas={{ w: 1200, h: 800 }} right={1200} /> : null;
 }
 
 /** The kernel's refusals by verb path, each taken once. */
@@ -113,7 +113,7 @@ test("a refused Show says the kernel's words on its card", async () => {
   refusals.set(`desk/${DESK}/layout/focus_pane`, { error: "gone", reason: "That pane is no longer on the desk." });
   const at = await draw("t1", ADD);
   await show(at, 1);
-  expect(at.querySelector('[data-eid="agent.pane.said"]')!.textContent).toBe("409 · gone: That pane is no longer on the desk.");
+  expect(at.querySelector('[data-eid="agent.pane.said"]')!.textContent).toBe("That pane is no longer on the desk.");
 });
 
 test("a tool call no acted row names draws no card", async () => {

@@ -142,7 +142,7 @@ async function refused(legs: SpreadLeg[], refusals: Record<string, { status: num
   return [...document.querySelectorAll(".ox-said")].map((one) => one.textContent);
 }
 const NOT_SERVED = { status: 501, body: { error: "not_served", reason: "no provider serves XYZ's chain" } };
-const NOT_SERVED_SAID = "501 · not_served: no provider serves XYZ's chain";
+const NOT_SERVED_SAID = "No provider serves XYZ's chain";
 
 test("a refused chain read is said in the builder in the kernel's words: the listing's with no leg, else a leg's expiry's", async () => {
   expect(await refused([], { [LISTED]: NOT_SERVED })).toEqual([NOT_SERVED_SAID]);

@@ -15,7 +15,7 @@ import { useLayer } from "@taji/kit/ui/Sheet";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { intervalWord } from "@taji/kit/chart/interval";
-import { getProduct, items as slotItems, read, searchQuery, say, setSymbol, useNode, type Item, type LinkNode, type Pane } from "@taji/plugin";
+import { getProduct, items as slotItems, read, sayRefused, searchQuery, setSymbol, useNode, type Item, type LinkNode, type Pane } from "@taji/plugin";
 import { openView, send } from "@taji/plugin/window";
 import { bindShell, panes, useRegistry } from "@taji/plugin/host";
 import { said as sentence } from "@taji/kit/trade/refusal";
@@ -805,7 +805,7 @@ export const ComposerLayer = memo(function ComposerLayer({ chat: state, agentPag
             const chip = chipOf(`${base}${held + 1}`, `${stamp} · ask`, id === "taji" ? rows : `{"provenance":${JSON.stringify(untrusted(id))},"from":${JSON.stringify(stamp)},"rows":${rows}}`);
             const bytes = (words: string) => new TextEncoder().encode(words).length;
             if (chips.length >= MENTIONS_MAX) return mention(chip), "full";
-            if (chips.reduce((sum, one) => sum + bytes(one.text ?? ""), bytes(chip.text!)) > MENTIONS_TOTAL) return say("The mentions are over 64 KiB together"), "full";
+            if (chips.reduce((sum, one) => sum + bytes(one.text ?? ""), bytes(chip.text!)) > MENTIONS_TOTAL) return sayRefused("The mentions are over 64 KiB together"), "full";
             mention(chip);
           }
           const composer = runtime.thread.composer;

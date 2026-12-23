@@ -53,7 +53,7 @@ An answer that is clearer drawn than written comes as a view: figures, tables, s
 
 Ask for a change to a view ("start the slider at 10%", "add a column for volume") and your agent changes that part alone; what you moved stays where you put it.
 
-Under an answer that changed your desks is a line, `Changed 5 things`. Click it to see each one. **Undo 3** takes back the three nothing has touched since, and **Redo** puts them back. The rest is listed under **Stays**: what you changed after your agent did, with what it is now, and what Undo never takes back, such as an alert, a watchlist row, a layout move, a closed pane or a setting. Orders are never undone here: cancel them in [Trade](trading.md). Taji keeps the last 20 requests, until it restarts.
+Under an answer that changed your desks is a line, `Changed 5 things`. Click it to see each one. **Undo 3** takes back the three nothing has touched since, and **Redo** puts them back. In a view it takes back the parts your agent changed, and a slider you moved stays where you put it. The rest is listed under **Stays**: what you changed after your agent did, with what it is now, and what Undo never takes back, such as an alert, a watchlist row, a layout move, a closed pane or a setting. Orders are never undone here: cancel them in [Trade](trading.md). Taji keeps the last 20 requests, until it restarts.
 
 A chat opens in Auto: the client asks nothing, and only Taji's own holds apply ([below](#bound-your-agent)). In a mode that asks, such as Claude Code's Manual, you allow each call. An order asks once, in Taji's approval card.
 
@@ -96,7 +96,7 @@ The agent chip counts the turns you have not opened; its menu lists them under *
 | Six turns an hour in all | Not started: "6 turns started in the last hour" |
 | A fault waits 60 s, and longer while you are working with your agent | Nothing starts if a fixed version is seated meanwhile |
 
-With the window closed, Taji in the tray still starts the turn; an approval waits until you open the window. While Taji is quit, nothing fires.
+With the window closed, Taji in the tray still starts the turn; an approval waits until you open the window, and a notification says what waits. While Taji is quit, nothing fires.
 
 ## Talk to it
 

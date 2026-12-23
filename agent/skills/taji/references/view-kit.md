@@ -59,7 +59,7 @@ Same import. Each reads its product itself (`of={{ product, words }}`, or a `val
 | `Payoff` | `options/payoff` |
 | `Smile` | `options/surface`; `tenors` adds the expiries |
 
-`Choice` picks a word and `Do` is a button with a note. `Show` moves the linked chart. `AskAgent` drafts a question and `DraftOrder` fills the ticket (it needs `[ui] trades` and `quotes`): the user sends both. `printed(value, format, zone)` prints a figure as the parts do; `axisTicks(lo, hi, count)` gives an axis its round values.
+`Choice` picks a word and `Do` is a button with a note. `Show` moves the linked chart. `AskAgent` drafts a question and `DraftOrder` fills the ticket (it needs `[ui] trades` and `quotes`): the user sends both. `printed(value, format, zone, { item })` prints a figure as the parts do, a price at its item's decimals; `axisTicks(lo, hi, count)` gives an axis its round values.
 
 ## The look
 

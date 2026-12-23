@@ -1,8 +1,8 @@
 // An indicator's add, whichever surface asks (the Indicators dialog, the favourites, a pick on the chart, the phone's sheet):
 // it says it is adding from the press, posts nothing again before the kernel answers, then says it was added, or the refusal.
 import { useSyncExternalStore } from "react";
-import { act, verb } from "@taji/plugin";
-import { sayNote, sayRefused, type Post } from "@taji/plugin/window";
+import { act, sayRefused, verb } from "@taji/plugin";
+import { sayNote, type Post } from "@taji/plugin/window";
 
 /** An add unanswered this long is a refusal, so its row can be pressed again: `act`'s own limit. */
 const ANSWER_MS = 10_000;

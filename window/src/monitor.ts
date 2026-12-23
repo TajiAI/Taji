@@ -21,13 +21,30 @@ export function monitorAskOf(value: unknown): MonitorAsk | null {
 const isRect = (r: unknown): r is Rect =>
   typeof r === "object" && r !== null && (["x", "y", "width", "height"] as const).every((k) => Number.isFinite((r as Rect)[k]));
 
+/** How far a window opens from one already in its place, down and right, or up and left where its display has no room for that. */
+const STEP = 24;
+
+/** Where a window opens: `at`, clear of the `open` ones. */
+export function placed(kept: unknown, on: (r: Rect) => Rect, home: Rect, open: Rect[]): Rect {
+  const at = alone(kept, on, home);
+  const area = on(at);
+  const way = (from: number, size: number, end: number) => (from + size + STEP * open.length <= end ? STEP : -STEP);
+  const [right, down] = [way(at.x, at.width, area.x + area.width), way(at.y, at.height, area.y + area.height)];
+  // Half a step, not the same point: a display scaled by a fraction gives a window's bounds back rounded.
+  while (open.some((one) => Math.abs(one.x - at.x) < STEP / 2 && Math.abs(one.y - at.y) < STEP / 2)) {
+    at.x += right;
+    at.y += down;
+  }
+  return at;
+}
+
 /** The kept bounds where they overlap the work area `on` matches them to, else the default size centred on `home`. */
-export function placed(kept: unknown, on: (r: Rect) => Rect, home: Rect): Rect {
+function alone(kept: unknown, on: (r: Rect) => Rect, home: Rect): Rect {
   if (isRect(kept) && kept.width >= MIN_WIDTH && kept.height >= MIN_HEIGHT) {
     const area = on(kept);
     const across = Math.min(kept.x + kept.width, area.x + area.width) - Math.max(kept.x, area.x);
     const down = Math.min(kept.y + kept.height, area.y + area.height) - Math.max(kept.y, area.y);
-    if (across > 0 && down > 0) return kept;
+    if (across > 0 && down > 0) return { ...kept };
   }
   const width = Math.min(SIZE.width, home.width);
   const height = Math.min(SIZE.height, home.height);

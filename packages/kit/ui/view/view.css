@@ -60,6 +60,9 @@
 
 /* a round value's line across a plot, behind what is drawn */
 .vw-rule{position:absolute;inset-inline:0;border-top:1px solid var(--hair-glass)}
+/* three dates meet under a plot this narrow: the two at its ends stay */
+.vw-across{container-type:inline-size}
+@container (width < 176px){.vw-across>span:nth-child(2):nth-last-child(2){display:none}}
 /* a table in a card stands on the card, not in a well of its own */
 .vw-card .tbl.dense{border-radius:0;background:none;box-shadow:none}
 .vw-card .tbl.dense :is(th,td):first-child{padding-left:0}

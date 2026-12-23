@@ -14,7 +14,7 @@ import type { FreshRow } from "@taji/kit/connections/fresh";
 import { named as providerName } from "@taji/kit/link/forms";
 import { asOfIn } from "@taji/kit/state/time";
 import { textOf } from "@taji/kit/state/item";
-import { mention, runsBefore, say, seatSaid, useDisplayTz, useNode, verb, Versions, type DayQuote, type DownProvider, type Draw, type Segment, type Row, setView } from "@taji/plugin";
+import { mention, runsBefore, sayRefused, seatSaid, useDisplayTz, useNode, verb, Versions, type DayQuote, type DownProvider, type Draw, type Segment, type Row, setView } from "@taji/plugin";
 import { openView, sayLine, send } from "@taji/plugin/window";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
@@ -343,7 +343,7 @@ export default function Legend({
                   )}
                   <span className="nm">{name}</span>
                   {versionsBase && (
-                    <Versions base={versionsBase} tip={`Versions of ${name}`} className="lg-act lg-versions" eid="pane.legend.versions" keys={tipKeys("versions")} onSaid={(line, seated) => sayLine({ line, seated })}>
+                    <Versions base={versionsBase} tip={`Versions of ${name}`} className="lg-act lg-versions" eid="pane.legend.versions" keys={tipKeys("versions")} onSaid={sayLine}>
                       <span className="sr-hidden">{`Versions of ${name}`}</span>
                     </Versions>
                   )}
@@ -726,7 +726,7 @@ function RevertKey({ base }: { base: string }) {
   const back = useNode<Parameters<typeof runsBefore>[0], number | null>(`${base}/versions`, runsBefore).data ?? null;
   if (back === null) return null;
   return (
-    <Act eid="pane.legend.revert" {...tipKeys("revert")} onClick={() => void seatSaid(base, back).then(sayLine)}>
+    <Act eid="pane.legend.revert" {...tipKeys("revert")} onClick={() => void seatSaid(base, back).then(({ line, seated }) => sayLine(line, seated))}>
       Revert to @{back}
     </Act>
   );
@@ -763,7 +763,7 @@ const downRow = ({ provider, reason, reopen, state }: DownProvider) => ({
   reopen: reopen
     ? async () => {
         const answer = await verb("link/data/reopen", { provider });
-        if (answer.status !== 200) say(refusalLine(answer.status, answer.body));
+        if (answer.status !== 200) sayRefused(answer.body);
       }
     : null,
 });
@@ -771,7 +771,7 @@ const downRow = ({ provider, reason, reopen, state }: DownProvider) => ({
 /** Show as table: `table` opened as a provisional answer on `desk`, floating beside the chart; a refusal said. */
 const openTable = async (desk: string, table: TableProps) => {
   const answer = await verb(`desk/${desk}/layout/add_pane`, { kind: "taji.table", provisional: true, props: table });
-  if (answer.status !== 200) say(refusalLine(answer.status, answer.body));
+  if (answer.status !== 200) sayRefused(answer.body);
 };
 
 /** A faulted binding's red !, before its name; pressed, a card with the fault's kind, message and line. A layer's `need` is

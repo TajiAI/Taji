@@ -521,7 +521,9 @@ pub fn ratios(rows: &[Row], closes: &HashMap<String, Closes>) -> Vec<Row> {
         let revenue = line(income, Line::Revenue);
         let common = line(income, Line::NetIncomeCommon).or(line(income, Line::NetIncome));
         let consolidated = line(income, Line::NetIncome).or(line(income, Line::NetIncomeCommon));
-        let equity = line(sheet, Line::TotalEquity);
+        // Over negative equity a ratio's sign says the opposite: none.
+        let positive = |x: Option<(Decimal, i64)>| x.filter(|(v, _)| *v > Decimal::ZERO);
+        let equity = positive(line(sheet, Line::TotalEquity));
         let hundred = Decimal::ONE_HUNDRED;
         let ratio =
             |a: Option<(Decimal, i64)>, b: Option<(Decimal, i64)>, scale| over(a?, b?, scale);
@@ -590,7 +592,6 @@ pub fn ratios(rows: &[Row], closes: &HashMap<String, Closes>) -> Vec<Row> {
                 .max()
                 .unwrap_or(counted),
         );
-        let positive = |x: Option<(Decimal, i64)>| x.filter(|(v, _)| *v > Decimal::ZERO);
         let ev = match (
             priced(sheet, line(sheet, Line::TotalDebt)),
             priced(sheet, line(sheet, Line::CashAndEquivalents)),
@@ -1182,6 +1183,25 @@ mod tests {
         let mut got = got(rows);
         got.sort_by_key(|(line, ..)| line.word());
         got
+    }
+
+    /// Debt 400 over equity −20 is −20: it would rank least indebted.
+    #[test]
+    fn negative_equity_has_no_ratio_over_it() {
+        let mut rows = valued();
+        let equity = rows
+            .iter_mut()
+            .find(|r| r.line == Some(Line::TotalEquity))
+            .unwrap();
+        equity.value = Some(d("-20"));
+        let lines: Vec<Line> = lines(&ratios(&rows, &unsplit()))
+            .into_iter()
+            .map(|(line, ..)| line)
+            .collect();
+        for over in [Line::DebtToEquity, Line::ReturnOnEquity, Line::Pb] {
+            assert!(!lines.contains(&over), "{over:?}");
+        }
+        assert!(lines.contains(&Line::CurrentRatio) && lines.contains(&Line::Pe));
     }
 
     #[test]

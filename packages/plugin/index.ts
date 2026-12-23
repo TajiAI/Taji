@@ -33,7 +33,7 @@ export { default as Unserved, unservedWords, type Coverage } from "./ui/Unserved
 export { runsBefore, seatAt, seatSaid, Versions } from "./ui/Versions";
 export { useOverlay } from "./ui/overlays";
 export { usePaneShown } from "./ui/shown";
-export { ask, mention, pickSymbol, say, setChartSymbol, usePickedAccount, type Ask } from "./ui/host";
+export { ask, mention, pickSymbol, say, sayRefused, setChartSymbol, usePickedAccount, type Ask } from "./ui/host";
 export { default as Act } from "@taji/kit/ui/Act";
 export { default as IconAct } from "@taji/kit/ui/IconAct";
 export { default as Logo } from "@taji/kit/ui/Logo";

@@ -15,8 +15,8 @@
 // (`place.ts`). The first close is held for the page to say so, once per state
 // dir. A renderer crash or a failed load re-mints; so does Restart, for every page (`remint.ts`). A wake from sleep says the exits went unwatched and that a level crossed
 // meanwhile is sent at market on the next live print (the kernel keeps the computer from idle sleep while it holds one);
-// an exit the kernel suspended (a level crossed while Taji was closed) and an alert that fires with the window unfocused
-// or closed to the tray are OS notifications. Every sound cue is decided here (`cues.ts`) and played by the window's page, or, while the
+// an exit the kernel suspended (a level crossed while Taji was closed), and an alert that fires or an act that waits for your
+// approval with the window unfocused or closed to the tray, are OS notifications. Every sound cue is decided here (`cues.ts`) and played by the window's page, or, while the
 // window is closed, by a page that never shows; a second such page draws one pane at a phone's width for `ui/capture`
 // while the window is closed. On a Mac the page can tap the trackpad (`haptic.ts`). The Agent pops out
 // into a window of its own on the main page's chat (`agent.ts`), and a pane into a small always-on-top one (`monitor.ts`);
@@ -36,7 +36,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nati
 import { boot } from "../../agent/src/mcp/boot";
 import { NotListening, Unauthorized, stateDir, wire, wirePort, wireToken } from "../../agent/src/mcp/wire";
 import { formRows, granted, verdict } from "./allowed";
-import { baseline, missed, posts, watched, type Seen, type Watch } from "./alerts";
+import { baseline, missed, parked, posts, watched, type Seen, type Watch } from "./alerts";
 import { chatAskOf, MIN_WIDTH, placed, type ChatAsk } from "./agent";
 import { MAX_OPEN, MIN_HEIGHT as MONITOR_HEIGHT, MIN_WIDTH as MONITOR_WIDTH, monitorAskOf, monitors, placed as monitorPlaced, type MonitorAsk } from "./monitor";
 import { keepPlace, MIN_WIDTH as MAIN_WIDTH, readPlace } from "./place";
@@ -332,6 +332,7 @@ const sleep = (ms: number) => new Promise((wake) => setTimeout(wake, ms));
 const cue = cues(
   (path) => taji.read(path),
   (sound, volume, file) => (win ?? sounder)?.webContents.send("cue", { sound, volume, file }),
+  (title) => parked(title, win?.isFocused() ?? false).forEach((one) => notify(one.title, one.body)),
 );
 /** The kept `taji.open_at_login` and the OS's own registration of it, brought together. */
 const atLogin = openAtLogin(app, {
@@ -539,7 +540,7 @@ async function loadAgent(why?: string) {
 const keepAgentBounds = () =>
   agentWin ? brisk.verb("ui/settings", "set", { key: "taji.agent.window", value: agentWin.getNormalBounds() }).then(() => {}, () => {}) : Promise.resolve();
 
-/** `ask`'s pane in a mini-monitor, at the kept bounds while they lie on a display; a second ask fronts it. Why not, when it is one too many. */
+/** `ask`'s pane in a mini-monitor, at the kept bounds while they lie on a display, clear of the others open; a second ask fronts it. Why not, when it is one too many. */
 async function openMonitor(ask: MonitorAsk): Promise<string | null> {
   const read = await taji.read("ui/settings").catch(() => null);
   if (!win) return null;
@@ -549,7 +550,7 @@ async function openMonitor(ask: MonitorAsk): Promise<string | null> {
     ask,
     () =>
       new BrowserWindow({
-        ...monitorPlaced(kept, (r) => screen.getDisplayMatching(r).workArea, home),
+        ...monitorPlaced(kept, (r) => screen.getDisplayMatching(r).workArea, home, mini.list().map(({ pane }) => mini.get(pane)!.getBounds())),
         minWidth: MONITOR_WIDTH,
         minHeight: MONITOR_HEIGHT,
         alwaysOnTop: true,

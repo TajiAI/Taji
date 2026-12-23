@@ -66,6 +66,7 @@ pub struct TableProps {
 /// One column of a product's rows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(rename = "ColumnRead")]
 pub struct ProductColumn {
     /// Its word, `bars` or `<plugin>.<name>`.
     pub product: String,
@@ -101,12 +102,14 @@ pub struct ProductRead {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StoredTable {
+    /// Its id.
     pub table: String,
 }
 
 /// One drawn column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(rename = "DrawnColumn")]
 pub struct TableColumn {
     /// The served column's name.
     pub column: String,
@@ -141,6 +144,7 @@ pub enum Format {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sort {
+    /// The served column's name.
     pub column: String,
     pub dir: Dir,
 }
@@ -148,6 +152,7 @@ pub struct Sort {
 /// A sort's direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(rename = "SortDir")]
 pub enum Dir {
     Asc,
     Desc,
@@ -212,9 +217,12 @@ impl CardPart {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProductCard {
+    /// Its word, `bars` or `<plugin>.<name>`.
     pub product: String,
+    /// Its query words, `symbols` among them, each as the query string carries it.
     #[serde(default)]
     pub words: BTreeMap<String, String>,
+    /// The served columns drawn, by name, in order.
     pub columns: Vec<String>,
 }
 
@@ -287,6 +295,7 @@ pub struct LevelsProps {
 /// One level: a product's column, or a chart binding's output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
+#[schemars(rename = "PaneLevel")]
 pub enum Level {
     /// A column of a product's latest row for the chart's symbol.
     Column(ColumnLevel),
@@ -297,6 +306,7 @@ pub enum Level {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ColumnLevel {
+    /// The level's name.
     pub label: String,
     pub tone: Tone,
     /// Its word, `<plugin>.<name>`.
@@ -311,6 +321,7 @@ pub struct ColumnLevel {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IndicatorLevel {
+    /// The level's name.
     pub label: String,
     pub tone: Tone,
     /// A binding's definition name on the chart, as `vwap`.
@@ -322,6 +333,7 @@ pub struct IndicatorLevel {
 /// A level's swatch colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(rename = "LevelTone")]
 pub enum Tone {
     Up,
     Down,
@@ -388,9 +400,12 @@ pub struct ViewProps {
 pub enum ViewParam {
     /// A `slider`'s, which needs both bounds, or a `number_input`'s.
     Number {
+        /// Its value now.
         default: f64,
+        /// The least it takes.
         #[serde(default)]
         min: Option<f64>,
+        /// The most it takes.
         #[serde(default)]
         max: Option<f64>,
         /// Above zero.
@@ -399,19 +414,23 @@ pub enum ViewParam {
     },
     /// A `segmented`'s.
     Select {
-        /// One of the options' values.
+        /// Its value now, one of the options'.
         default: String,
         #[schemars(length(min = 1))]
         options: Vec<ViewOption>,
     },
     /// A `switch`'s: `true` or `false` in a word.
-    Toggle { default: bool },
+    Toggle {
+        /// Its value now.
+        default: bool,
+    },
 }
 
 /// One choice of a `select` param.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewOption {
+    /// What the param becomes.
     pub value: String,
     /// What the control shows; the value when unset.
     #[serde(default)]
@@ -438,6 +457,7 @@ pub enum ViewNode {
     },
     /// Its children on a card.
     Card {
+        /// Its heading; none when unset.
         #[serde(default)]
         title: Option<String>,
         children: Vec<ViewNode>,
@@ -447,39 +467,45 @@ pub enum ViewNode {
     },
     /// Its children under a heading.
     Section {
+        /// The heading.
         title: String,
         children: Vec<ViewNode>,
     },
     /// Sets a `number` param that has both bounds.
     Slider {
+        /// The param's name.
         param: String,
-        /// The param's name when unset.
+        /// The control's words; the param's name when unset.
         #[serde(default)]
         label: Option<String>,
     },
     /// Sets a `number` param.
     NumberInput {
+        /// The param's name.
         param: String,
-        /// The param's name when unset.
+        /// The control's words; the param's name when unset.
         #[serde(default)]
         label: Option<String>,
     },
     /// Sets a `select` param.
     Segmented {
+        /// The param's name.
         param: String,
-        /// The param's name when unset.
+        /// The control's words; the param's name when unset.
         #[serde(default)]
         label: Option<String>,
     },
     /// Sets a `toggle` param.
     Switch {
+        /// The param's name.
         param: String,
-        /// The param's name when unset.
+        /// The control's words; the param's name when unset.
         #[serde(default)]
         label: Option<String>,
     },
     /// A labelled figure.
     Stat {
+        /// What the figure is.
         label: String,
         value: ViewBinding,
         /// How it prints; as served when unset.
@@ -536,7 +562,11 @@ pub enum ViewNode {
         columns: Vec<TableColumn>,
     },
     /// One column's values over a product's rows, counted in bins.
-    Histogram { source: ProductRead, column: String },
+    Histogram {
+        source: ProductRead,
+        /// The served column's name.
+        column: String,
+    },
     /// A product's latest row as bars by price, as a `taji.profile` pane draws it.
     Profile {
         /// A product whose latest row holds a `price` list, ascending, beside list columns.
@@ -590,6 +620,7 @@ pub struct ViewBinding {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewLevel {
+    /// The price's name.
     pub label: String,
     pub tone: Tone,
     pub value: ViewBinding,
@@ -602,6 +633,7 @@ pub struct ViewLevel {
 pub enum ViewAction {
     /// Sets a param.
     SetParam {
+        /// The param's name.
         param: String,
         /// One the param takes.
         value: ParamValue,
@@ -609,7 +641,10 @@ pub enum ViewAction {
     /// Moves the chart to a symbol.
     SetSymbol { symbol: ViewSymbol },
     /// Fills the agent's composer.
-    AskDraft { text: String },
+    AskDraft {
+        /// What it says.
+        text: String,
+    },
     /// Fills the ticket.
     StageDraft {
         symbol: ViewSymbol,
@@ -646,6 +681,7 @@ pub enum ViewSymbol {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RowColumn {
+    /// The served column's name.
     pub column: String,
 }
 
@@ -886,6 +922,27 @@ impl ViewProps {
         }
         out.push_str(rest);
         Ok(out)
+    }
+
+    /// Each part's node and why it can never be answered
+    /// ([`crate::wire::data::never`]), its params at their defaults. A plugin's
+    /// product is the plugin's to hold, which may not be here yet.
+    fn never(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for placed in self.nodes() {
+            for read in placed.reads().unwrap_or_default() {
+                let words = (read.words.iter())
+                    .map(|(word, value)| Ok((word.clone(), self.substituted(value)?)))
+                    .collect::<Result<BTreeMap<_, _>, String>>();
+                if let Ok(words) = words
+                    && !read.product.contains('.')
+                    && let Some(why) = crate::wire::data::never(read.product, &words, &read.columns)
+                {
+                    out.push((placed.id.clone(), why));
+                }
+            }
+        }
+        out
     }
 
     /// The symbol `words` read, its params at their defaults; a list's first.
@@ -1328,10 +1385,55 @@ pub fn check(kind: &str, props: &Value) -> Result<(), Refused> {
                 Ok(())
             }
         }),
-        (VIEW, _) => (ViewProps::deserialize(props).map_err(|why| why.to_string()))
+        (VIEW, _) => ViewProps::deserialize(props)
+            .map_err(|why| {
+                let node = props.get("root").and_then(|root| misfit("root", root));
+                node.unwrap_or_else(|| why.to_string())
+            })
             .and_then(|view| view.sound())
             .map_err(Refused::Bad),
         _ => Err(Refused::NoProps),
+    }
+}
+
+/// The innermost node of `node`, at `id`, that fits no [`ViewNode`], and why.
+fn misfit(id: &str, node: &Value) -> Option<String> {
+    let why = ViewNode::deserialize(node).err()?;
+    (node["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate())
+    .map(|(i, child)| (format!("{id}.children[{i}]"), child))
+    .chain(
+        node.get("template")
+            .map(|one| (format!("{id}.template"), one)),
+    )
+    .find_map(|(id, child)| misfit(&id, child))
+    .or_else(|| Some(format!("{id}: {why}")))
+}
+
+/// Refuses a view's `props`, which [`check`] takes, for a part that can never
+/// be answered; one `held` has already, as an older build took it, is not this
+/// write's. Boot, a recipe and a view still being written ask [`check`] alone.
+///
+/// # Errors
+/// [`Refused::Bad`]: the part's node and why.
+pub fn answerable(kind: &str, props: &Value, held: &Value) -> Result<(), Refused> {
+    let never =
+        |props| ViewProps::deserialize(props).map_or_else(|_| Vec::new(), |view| view.never());
+    if kind != VIEW {
+        return Ok(());
+    }
+    let parts = never(props);
+    let had = if parts.is_empty() {
+        Vec::new()
+    } else {
+        never(held)
+    };
+    match (parts.iter()).find(|(_, why)| !had.iter().any(|(_, was)| was == why)) {
+        Some((node, why)) => Err(Refused::Bad(format!("{node}: {why}"))),
+        None => Ok(()),
     }
 }
 
@@ -1389,23 +1491,47 @@ impl PropsWrite {
         let props = match self {
             Self::Whole(props) => props,
             Self::Edits(edits) => {
+                let bytes = |value: &Value| value.to_string().len();
                 let mut props = held.clone();
-                // Unsafe only in leaving the copy as the failed edit met it, which is what its refusal names.
-                json_patch::patch_unsafe(&mut props, &edits).map_err(|failed| {
-                    let path = match (&failed.kind, &edits[failed.operation]) {
-                        (PatchErrorKind::InvalidFromPointer, PatchOperation::Move(op)) => &op.from,
-                        (PatchErrorKind::InvalidFromPointer, PatchOperation::Copy(op)) => &op.from,
-                        _ => &failed.path,
-                    };
-                    let why = match &failed.kind {
-                        PatchErrorKind::TestFailed => return Unwritten::Changed(path.clone()),
-                        PatchErrorKind::InvalidPointer | PatchErrorKind::InvalidFromPointer => {
-                            missing(&props, path)
+                let mut most = bytes(held);
+                for edit in &edits {
+                    // Before it is made: each copy can double the props.
+                    most += match edit {
+                        PatchOperation::Add(op) => bytes(&op.value),
+                        PatchOperation::Replace(op) => bytes(&op.value),
+                        PatchOperation::Copy(op) => {
+                            props.pointer(op.from.as_str()).map_or(0, bytes)
                         }
-                        kind => format!("{path}: {kind}"),
+                        _ => 0,
                     };
-                    Unwritten::Refused(Refused::Bad(why))
-                })?;
+                    if most > crate::wire::MAX_BODY {
+                        let why =
+                            "the edits would make the props larger than 16 MiB: write or copy less";
+                        return Err(Unwritten::Refused(Refused::Bad(why.into())));
+                    }
+                    json_patch::patch(&mut props, std::slice::from_ref(edit)).map_err(
+                        |failed| {
+                            let path = match (&failed.kind, edit) {
+                                (PatchErrorKind::InvalidFromPointer, PatchOperation::Move(op)) => {
+                                    &op.from
+                                }
+                                (PatchErrorKind::InvalidFromPointer, PatchOperation::Copy(op)) => {
+                                    &op.from
+                                }
+                                _ => &failed.path,
+                            };
+                            let why = match &failed.kind {
+                                PatchErrorKind::TestFailed => {
+                                    return Unwritten::Changed(path.clone());
+                                }
+                                PatchErrorKind::InvalidPointer
+                                | PatchErrorKind::InvalidFromPointer => missing(&props, path),
+                                kind => format!("{path}: {kind}"),
+                            };
+                            Unwritten::Refused(Refused::Bad(why))
+                        },
+                    )?;
+                }
                 props
             }
         };
@@ -1448,20 +1574,57 @@ fn missing(props: &Value, path: &Pointer) -> String {
 
 /// Each of `places` where `held` is not what `known`, the props as the agent
 /// last knew them, has there, with what `held` has: `known` is told it, so a
-/// second ask finds none.
+/// second ask finds none. A place in a list whose part there is another
+/// answers the list: neighbours can hold the same value.
 pub fn unseen(known: &mut Value, held: &Value, places: &[PointerBuf]) -> Map<String, Value> {
     let mut now = Map::new();
     for place in places {
-        let level = match (known.pointer(place.as_str()), held.pointer(place.as_str())) {
-            (Some(known), Some(held)) => same(known, held),
+        let level = |known: &Value, at: &Pointer, equal: fn(&Value, &Value) -> bool| match (
+            known.pointer(at.as_str()),
+            held.pointer(at.as_str()),
+        ) {
+            (Some(known), Some(held)) => equal(known, held),
             (None, None) => true,
             _ => false,
         };
-        if !level {
+        let list = in_list(held, place).filter(|(_, part)| !level(known, part, same_part));
+        if let Some((list, _)) = list {
+            now.extend([tell(known, held, &list)]);
+        } else if !level(known, place, same) {
             now.extend([tell(known, held, place)]);
         }
     }
     now
+}
+
+/// The outermost list of `held` that `place` is in, and the part of it that is.
+fn in_list(held: &Value, place: &Pointer) -> Option<(PointerBuf, PointerBuf)> {
+    let mut list = PointerBuf::root();
+    for token in place.tokens() {
+        let mut part = list.clone();
+        part.push_back(&token);
+        if held.pointer(list.as_str())?.is_array() {
+            return Some((list, part));
+        }
+        list = part;
+    }
+    None
+}
+
+/// Whether two parts of a list are one, moved by no more than a hand moves
+/// there: a table's sort.
+fn same_part(one: &Value, other: &Value) -> bool {
+    fn unsorted(part: &Value) -> Value {
+        match part {
+            Value::Object(members) => (members.iter())
+                .filter(|(name, _)| *name != "sort" || part["type"] != "table")
+                .map(|(name, value)| (name.clone(), unsorted(value)))
+                .collect(),
+            Value::Array(parts) => parts.iter().map(unsorted).collect(),
+            value => value.clone(),
+        }
+    }
+    same(&unsorted(one), &unsorted(other))
 }
 
 /// Equal as a `test` judges it: the window posts back `60` where `60.0` was written.
@@ -1471,6 +1634,47 @@ fn same(one: &Value, other: &Value) -> bool {
         value: one.clone(),
     });
     json_patch::patch(&mut other.clone(), &[test]).is_ok()
+}
+
+/// View props `props` with each control a hand has moved since `left` where
+/// `now` has it.
+fn steered(props: &Value, left: &Value, now: &Value) -> Value {
+    let mut props = props.clone();
+    let params = props.get_mut("params").and_then(Value::as_object_mut);
+    for (name, param) in params.into_iter().flatten() {
+        let set = |of: &Value| of["params"][name].get("default").cloned();
+        if let (Some(was), Some(is)) = (set(left), set(now))
+            && !same(&was, &is)
+        {
+            param["default"] = is;
+        }
+    }
+    props
+}
+
+/// Whether `kind`'s props `now` are `left` but for what a hand sets in a view:
+/// its controls, and its tables' sorts.
+#[must_use]
+pub fn as_left(kind: &PaneKindRecord, now: &Value, left: &Value) -> bool {
+    now == left || word(kind) == VIEW && same_part(&steered(left, left, now), now)
+}
+
+/// `kind`'s props `now` with what a write made of `from` in `to` made there
+/// too. In a view that is the parts it changed alone: another's elsewhere
+/// stand, and a control a hand has moved since stays where it is. `None` where
+/// another change is in the way, or leaves props `kind` refuses.
+#[must_use]
+pub fn made(kind: &PaneKindRecord, now: &Value, from: &Value, to: &Value) -> Option<Value> {
+    if now == from {
+        return Some(to.clone());
+    }
+    if word(kind) != VIEW {
+        return None;
+    }
+    let (mut known, to) = (steered(from, from, now), steered(to, from, now));
+    let edits = PropsWrite::Edits(json_patch::diff(&known, &to).0);
+    let clear = unseen(&mut known, now, &edits.places(now)).is_empty();
+    clear.then(|| edits.over(VIEW, now).ok()).flatten()
 }
 
 /// `known` given what `held` has at `place`, and that place and value, `null`
@@ -1642,6 +1846,42 @@ fn read<'a>(kind: &str, props: &'a Value) -> Option<&'a Value> {
     }
 }
 
+/// Whether the window asks a provider pinned to a `kind` pane for what it
+/// draws: a chart, a kind whose window half declares its `source`
+/// (`Pane.source`), or a stock pane where some read of its `props` names no
+/// provider and is of a core product, a plugin's own being its plugin's alone
+/// to serve.
+#[must_use]
+pub fn takes_pin(kind: &PaneKindRecord, props: &Value) -> bool {
+    fn unnamed(props: &Value) -> bool {
+        match props {
+            Value::Object(held) => {
+                let core = (held.get("product").and_then(Value::as_str))
+                    .is_some_and(|product| !product.contains('.'));
+                let named =
+                    (held.get("words")).is_some_and(|words| words.get("provider").is_some());
+                (core && !named) || held.values().any(unnamed)
+            }
+            Value::Array(held) => held.iter().any(unnamed),
+            _ => false,
+        }
+    }
+    match kind {
+        PaneKindRecord::Chart
+        | PaneKindRecord::Ladder
+        | PaneKindRecord::Chain
+        | PaneKindRecord::News
+        | PaneKindRecord::Financials
+        | PaneKindRecord::Filings
+        | PaneKindRecord::Calendar
+        | PaneKindRecord::Screener => true,
+        PaneKindRecord::Plugin(kind) => {
+            [TABLE, CARD, PROFILE, LEVELS, VIEW].contains(&kind.as_str()) && unnamed(props)
+        }
+        _ => false,
+    }
+}
+
 /// What a stock pane's title is worded from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Named<'a> {
@@ -1776,6 +2016,7 @@ mod tests {
         let body = &shown["body"];
         assert_eq!(body["kind"], VIEW);
         assert!(check(VIEW, &body["props"]).is_ok(), "{body}");
+        assert_eq!(answerable(VIEW, &body["props"], &Value::Null), Ok(()));
         let schema = serde_json::to_value(schemars::schema_for!(ViewProps)).unwrap();
         let named = |def: &str| -> Vec<String> {
             (schema["$defs"][def]["oneOf"].as_array().unwrap().iter())
@@ -1805,6 +2046,7 @@ mod tests {
             .over(VIEW, &body["props"])
             .expect("an edit of the view shown above it");
         assert_ne!(made, body["props"], "{edit}");
+        assert_eq!(answerable(VIEW, &made, &Value::Null), Ok(()));
     }
 
     fn edits(edits: Value) -> PropsWrite {
@@ -1871,6 +2113,70 @@ mod tests {
             assert_eq!(Value::Object(unseen(&mut known, &held, &places)), now);
             assert!(unseen(&mut known, &held, &places).is_empty(), "{path}");
         }
+    }
+
+    /// Neighbours share values, so a place in a list is the part there, told
+    /// with its list where it is another. A table's sort, all a hand sets in a
+    /// part, makes it no other.
+    #[test]
+    fn set_props_in_a_list_stands_on_the_part_that_was_there() {
+        let quoted =
+            json!({"product": "quotes", "words": {"symbols": "equity:SPY"}, "column": "last"});
+        let stat = |label: &str| json!({"type": "stat", "label": label, "value": quoted});
+        let table = |sort: Value| {
+            json!({"type": "card", "children": [stat("Close"),
+                {"type": "table", "source": {"product": "bars", "words": {"limit": "20"}}, "sort": sort}]})
+        };
+        let up = json!({"column": "close", "dir": "asc"});
+        let sorted = json!([stat("IV"), stat("Last"), table(up.clone())]);
+        let moved = json!([stat("Last"), stat("High"), table(Value::Null)]);
+        let longer = json!([stat("IV"), stat("Last"), table(up.clone()), stat("Low")]);
+        let known = json!({"root": {"children": [stat("IV"), stat("Last"), table(Value::Null)]}});
+        for (parts, path, now) in [
+            (
+                &moved,
+                "0/value/words/symbols",
+                json!({"/root/children": moved}),
+            ),
+            (&moved, "1", json!({"/root/children": moved})),
+            (&moved, "2/children/0/label", json!({})),
+            (&sorted, "1/value/words/symbols", json!({})),
+            (&sorted, "2/children/1/source/words/limit", json!({})),
+            (
+                &sorted,
+                "2/children/1/sort",
+                json!({"/root/children/2/children/1/sort": up}),
+            ),
+            (&longer, "2/children/1/source/words/limit", json!({})),
+        ] {
+            let held = json!({"root": {"children": parts}});
+            let write = edits(
+                json!([{"op": "replace", "path": format!("/root/children/{path}"), "value": 1}]),
+            );
+            let mut known = known.clone();
+            let places = write.places(&held);
+            assert_eq!(
+                Value::Object(unseen(&mut known, &held, &places)),
+                now,
+                "{path} of {parts}"
+            );
+            assert!(unseen(&mut known, &held, &places).is_empty(), "{path}");
+        }
+    }
+
+    /// Each copy of the whole into itself doubles it.
+    #[test]
+    fn set_props_makes_no_props_larger_than_a_whole_write_sends() {
+        let long = json!({"type": "section", "title": "x".repeat(1 << 16), "children": []});
+        let held = view(json!({"type": "stack", "children": [long]}));
+        let copy = json!({"op": "copy", "from": "/root", "path": "/root/children/-"});
+        let copies = |n: usize| edits(vec![copy.clone(); n].into());
+        assert!(copies(3).over(VIEW, &held).is_ok());
+        let words = "the edits would make the props larger than 16 MiB: write or copy less";
+        assert_eq!(
+            copies(9).over(VIEW, &held),
+            Err(Unwritten::Refused(Refused::Bad(words.into())))
+        );
     }
 
     fn bad(kind: &str, props: Value) -> String {
@@ -2269,7 +2575,7 @@ mod tests {
             "root": {"type": "stack", "children": [
                 {"type": "table", "source": {"product": "taji.sessions", "words": {"symbols": "equity:SPY"}},
                  "columns": [{"column": "gap_pct", "format": "percent"}], "sort": {"column": "gap_pct", "dir": "desc"}},
-                {"type": "repeat", "source": {"product": "movers"}, "template": {"type": "card", "children": [
+                {"type": "repeat", "source": {"product": "acme.movers"}, "template": {"type": "card", "children": [
                     {"type": "stat", "label": "Last", "value": {"column": "last"},
                      "action": {"type": "set_symbol", "symbol": {"column": "symbol"}}},
                     {"type": "tick", "value": {"column": "last"},
@@ -2282,6 +2588,7 @@ mod tests {
     fn a_view_takes_the_reference_specs() {
         for props in [gamma(), earnings(), valuation(), condor(), like_this()] {
             assert_eq!(check(VIEW, &props), Ok(()), "{props}");
+            assert_eq!(answerable(VIEW, &props, &Value::Null), Ok(()), "{props}");
             let view = ViewProps::deserialize(&props).expect("a view");
             let again = serde_json::to_value(&view).expect("renders");
             assert_eq!(ViewProps::deserialize(&again).ok(), Some(view), "{props}");
@@ -2510,6 +2817,72 @@ mod tests {
         bad(VIEW, json!({"root": root, "script": "x"}));
         bad(VIEW, json!({"root": root, "title": "<script>"}));
         bad(VIEW, json!({}));
+    }
+
+    /// Props off the schema are refused at the innermost node that is, however deep.
+    #[test]
+    fn a_misfit_is_named_by_its_node() {
+        let deep = |part: Value| {
+            view(json!({"type": "stack", "children": [
+                {"type": "section", "title": "x", "children": []},
+                {"type": "repeat", "source": {"product": "movers"},
+                 "template": {"type": "card", "children": [part]}}]}))
+        };
+        let bars = |limit: Value| json!({"type": "table", "source": {"product": "bars", "words": {"limit": limit}}});
+        for (part, why) in [
+            (
+                bars(json!(20)),
+                "invalid type: integer `20`, expected a string",
+            ),
+            (
+                bars(json!(true)),
+                "invalid type: boolean `true`, expected a string",
+            ),
+            (
+                json!({"type": "section", "children": []}),
+                "missing field `title`",
+            ),
+        ] {
+            let at = "root.children[1].template.children[0]";
+            assert_eq!(bad(VIEW, deep(part)), format!("{at}: {why}"));
+        }
+        assert_eq!(bad(VIEW, json!({"title": "x"})), "missing field `root`");
+    }
+
+    /// An older build took a view of no such product: boot still loads it.
+    #[test]
+    fn a_stored_view_that_can_never_be_answered_is_loaded() {
+        let kind = PaneKindRecord::Plugin(VIEW.into());
+        let props = stat(&json!({"product": "quote", "column": "last"}));
+        assert!(answerable(VIEW, &props, &Value::Null).is_err());
+        assert_eq!(stored(DeskId::new(), 1, &kind, &props), props);
+    }
+
+    /// An Undo of a request's edits beside a table the trader sorted since: in
+    /// the same section it keeps the sort; where the request changed what the
+    /// list holds, nothing says which part was sorted, and it stays.
+    #[test]
+    fn a_view_goes_back_beside_a_table_sorted_since_where_its_place_is_sure() {
+        let kind = PaneKindRecord::Plugin(VIEW.into());
+        let table = json!({"type": "table", "source": {"product": "acme.movers"}});
+        let figure = |label: &str| json!({"type": "stat", "label": label, "value": {"product": "acme.flow", "column": "net"}});
+        let section = |parts: &[&Value]| {
+            view(json!({"type": "stack", "children": [
+                {"type": "section", "title": "x", "children": parts}]}))
+        };
+        let mut sorted = table.clone();
+        sorted["sort"] = json!({"column": "last", "dir": "desc"});
+        let (net, flow) = (figure("Net"), figure("Flow"));
+        let (from, to) = (section(&[&table, &net]), section(&[&table, &flow]));
+        assert_eq!(
+            made(&kind, &section(&[&sorted, &net]), &from, &to),
+            Some(section(&[&sorted, &flow]))
+        );
+        assert!(as_left(&kind, &section(&[&sorted, &net]), &from));
+        assert!(!as_left(&kind, &to, &from));
+        let to = section(&[&net]);
+        assert_eq!(made(&kind, &section(&[&sorted, &net]), &from, &to), None);
+        assert_eq!(made(&kind, &from, &from, &to), Some(to));
     }
 
     /// UC11: each node by its place: what a linked provider serves, what none

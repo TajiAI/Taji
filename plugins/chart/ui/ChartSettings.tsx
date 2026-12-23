@@ -158,7 +158,7 @@ type Answer = { status: number; body: unknown };
 type ViewOf = { settings?: Partial<Settings>; axis?: "right" | "left" };
 
 /** Apply to all: each chart's view read, then its post; an applied chart's undo (its view before the first apply) kept in
- *  `was`; every refused chart's words, `Chart 4: 400 · …`, else null. */
+ *  `was`; every refused chart's words, `Chart 4: …`, else null. */
 export async function applyAll(
   charts: string[],
   draft: Settings,
@@ -284,7 +284,7 @@ export default function ChartSettings() {
     if (refused) return say(refused);
     close();
   };
-  /** Ok closes at once, the chart wearing what it set; a refusal is said on the focused pane's note. */
+  /** Ok closes at once, the chart wearing what it set; a refusal is said on the window's note. */
   const ok = () => {
     if (!chart) return;
     const patch = patchOf(kept, draft);

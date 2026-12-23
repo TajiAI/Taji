@@ -49,7 +49,7 @@ test("a drawing or an indicator the kernel will not remove is said, each once, a
     setRemovable({ chart, drawings: ["a", "b"], indicators: ["rsi", "ema"] });
     await removeAll(true, true);
     expect(posted).toEqual(["a", "b", "rsi", "ema"]);
-    expect(said).toEqual(["held: a is held", "held: rsi is held"]);
+    expect(said).toEqual(["A is held", "Rsi is held"]);
   } finally {
     globalThis.fetch = real;
     unbind();

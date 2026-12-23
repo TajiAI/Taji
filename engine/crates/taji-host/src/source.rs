@@ -1107,8 +1107,9 @@ impl Remote {
     /// it declares no `history`, the recorded rows alone, and where a stored
     /// piece's `history` is `not_served`, the rows live pushed there; `refresh` asks
     /// `history` for the whole span again. An open `to` is through now
-    /// ([`open_end`]); no `from` reads the day before it, a `marks` product's
-    /// answer that day, any other's its newest instant's rows.
+    /// ([`open_end`]), and a read at now ([`read::unit_at`]) answers the rows
+    /// landing during it too; no `from` reads the day before it, a `marks`
+    /// product's answer that day, any other's its newest instant's rows.
     async fn own(&self, cx: &Cx, own: &Own, ask: &Unit) -> Result<Value, VendorError> {
         let bad = |e: String| VendorError::Vendor(format!("{}: {e}", self.facts.id));
         let key = (own.store).then(|| {
@@ -1146,6 +1147,7 @@ impl Remote {
         own.first_at_instants(cx.id(), &mut seen, &mut rows);
         let floor = own.reach.map(|reach| now_s() - reach);
         let (pieces, unasked) = walk(lacks, held, own.piece_at(ask), floor);
+        let at_now = read::unit_at(ask, now_s()).is_none();
         for (from, to) in pieces {
             let piece = Unit {
                 from: Some(from),
@@ -1197,12 +1199,18 @@ impl Remote {
                 rows.extend(recorded(cx, own, key, (from, to)).map_err(bad)?);
             }
         }
-        // A piece reaching the recorded span may answer past the ask.
+        // A piece reaching the recorded span may answer past the ask; a row landing during a read
+        // at now is its answer.
         if key.is_some() {
+            let end = if at_now {
+                to.max(open_end(now_s()))
+            } else {
+                to
+            };
             rows.retain(|row| {
                 row["ts_utc"]
                     .as_i64()
-                    .is_some_and(|ts| from <= ts && ts < to)
+                    .is_some_and(|ts| from <= ts && ts < end)
             });
             rows.sort_by_key(|row| {
                 let at = (row["ts_utc"].as_i64(), own.instant_of(row));
@@ -3403,6 +3411,50 @@ pub(crate) mod tests {
             .map(|row| (row["ts_utc"].as_i64().unwrap(), row["price"].clone()))
             .collect();
         assert_eq!(rows, [(pushed, json!("9"))]);
+    }
+
+    /// A read at now answers a row that landed during its call, at or past its `to`.
+    #[cfg(unix)]
+    #[test]
+    fn heavy_a_read_at_now_answers_a_row_landing_during_its_call() {
+        let id = "host-at-now";
+        let dir = tempfile::tempdir().unwrap();
+        let at =
+            |key: &str| format!(r#"$(printf %s "$call" | sed -n 's/.*"{key}":\([0-9]*\).*/\1/p')"#);
+        let script = format!(
+            r#"printf '{{"hello":"taji-plugin/1","id":"{id}"}}\n'; IFS= read -r _; while IFS= read -r call; do sleep 1; printf '{{"id":%s,"ok":{{"rows":[{{"ts_utc":%s,"price":"1","size":1.0}}]}}}}\n' "{n}" "{t}"; done"#,
+            n = at("id"),
+            t = at("to"),
+        );
+        let (remote, own) = scripted(dir.path(), id, "", script);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let shelf = Arc::new(Shelf::default());
+        let door: std::sync::Weak<dyn taji_plugin::vendor::Host> =
+            Arc::downgrade(&(shelf.clone() as Arc<dyn taji_plugin::vendor::Host>));
+        let cx = Cx::hub(door, rt.handle().clone(), id);
+        let read = |to: i64| {
+            let ask = Unit {
+                product: own.product,
+                class: InstrumentClass::Index,
+                asked: Some(parse_item("index:$TOY").unwrap()),
+                from: Some(to - 60),
+                to: Some(to),
+                limit: None,
+                words: BTreeMap::new(),
+                refresh: false,
+            };
+            let answer = rt.block_on(remote.read(&cx, &ask)).unwrap();
+            (answer["rows"].as_array().unwrap().iter())
+                .map(|row| row["ts_utc"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let past = now_s() - 3_600;
+        assert_eq!(read(past), [0i64; 0], "a past span ends at its `to`");
+        let lagging = now_s() - 5;
+        assert_eq!(read(lagging), [lagging]);
     }
 
     /// A pushed row is recorded as a new row, a `history` answer's as a

@@ -12,7 +12,9 @@ import {
   focusPane,
   focusedChartOf,
   focusedPaneOf,
+  chartEdge,
   footPane,
+  LINES,
   followedChartOf,
   groupChartOf,
   neighbour,
@@ -367,4 +369,13 @@ test("the orb's foot is a bottom chart's, whose bar has room, else the bottom pa
   expect(footPane([tile(1, true, 0, 12, 0, 12), tile(2, false, 0, 12, 12, 12), tile(3, false, 12, 12)], false)).toBe(3);
   expect(footPane([tile(1, true, 0, 12), tile(2, false, 12, 12)], true)).toBe(2);
   expect(footPane([], false)).toBeNull();
+});
+
+test("an answer opens against the largest chart drawn, the rightmost of equals, else the canvas's right edge", () => {
+  const tile = (paneId: number, chart: boolean, x: number, w: number, y = 0, h = 24) => ({ paneId, chart, rect: { x, y, w, h } });
+  // A new desk: the chart, the positions under it, the watchlist at its right.
+  expect(chartEdge([tile(1, true, 0, 19, 0, 14), tile(2, false, 0, 19, 14, 10), tile(3, false, 19, 5)])).toBe(19);
+  expect(chartEdge([tile(1, true, 0, 12), tile(2, true, 12, 12)])).toBe(24);
+  expect(chartEdge([tile(1, true, 0, 18), tile(2, true, 18, 6)])).toBe(18);
+  expect(chartEdge([tile(3, false, 0, 12)])).toBe(LINES);
 });

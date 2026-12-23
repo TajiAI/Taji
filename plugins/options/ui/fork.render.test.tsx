@@ -127,7 +127,7 @@ test("a symbol the linked chart refuses is said in the kernel's words on the hos
     const host = await pane();
     await act(async () => host.querySelector<HTMLElement>('[data-eid="options.underlying"]')!.click());
     await until(() => said.length > 0);
-    expect(said).toEqual(["404 · unknown_symbol: no provider lists NOPE"]);
+    expect(said).toEqual(["No provider lists NOPE"]);
   } finally {
     setTransport(null);
   }

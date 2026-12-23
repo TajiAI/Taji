@@ -26,12 +26,17 @@
 .nt-head:is([data-kind="placed"],[data-kind="modified"]) .dot{background:var(--accent)}
 .nt-head:is([data-kind="rejected"],[data-kind="failed"],[data-kind="refused"],[data-kind="trading_halted"]) .dot{background:var(--danger)}
 .nt-done{flex:none;color:var(--ok)}
-/* An agent's act: its mark before its name, Undo at the end of the toast */
+/* An agent's act: its mark before its name, Undo at the end of its line, a refusal under both */
 .nt-mark{flex:none;width:16px;height:16px}
 .nt-do{display:flex;justify-content:flex-end;margin-top:var(--sp-4)}
+.toast-text:has(>.nt-line){display:flex;flex-wrap:wrap;align-items:center;column-gap:var(--sp-12)}
+.nt-line{flex:1}
+.nt-line~.nt-do{margin-top:0}
+.nt-line~.nt-words{flex:0 0 100%}
 .nt-line,.nt-cap,.nt-words,.af-name,.af-said{display:block}
 .nt-chip,.nt-plugin,.af-tick{padding:0 var(--sp-4);border-radius:var(--r-chip);background:var(--wash)}
-.nt-words{overflow-wrap:anywhere}
+.nt-words,.nt-note{overflow-wrap:anywhere}
+.nt-note{min-width:0;font-weight:400}
 
 /* An alert's fire (chart/toasts.tsx): Alert on and its ticker, the name and message, Edit alert and the time */
 .af-mark{flex:none}

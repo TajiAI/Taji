@@ -7,8 +7,10 @@ registerDom();
 const { act, createElement: h } = await import("react");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { Toolbar } = await import("@base-ui/react/toolbar");
-const { loadSettings } = await import("@taji/plugin/test");
-const { useUndoNote } = await import("@taji/plugin/window");
+const { bindShell, loadSettings } = await import("@taji/plugin/test");
+const { sayNote, useUndoNote } = await import("@taji/plugin/window");
+// As `Shell` binds it.
+bindShell({ say: sayNote });
 const { default: Catalog } = await import("./Catalog");
 const { default: IndicatorMenus } = await import("./IndicatorMenus");
 const { pickAt, startPick } = await import("./pick");
@@ -38,7 +40,7 @@ afterEach(() => void (posts.length = 0));
 
 const Note = () => {
   const note = useUndoNote();
-  return h("output", null, note?.refused ?? note?.text);
+  return h("output", null, note?.text);
 };
 const note = () => document.querySelector("output")!.textContent;
 
@@ -72,7 +74,7 @@ test("a catalog row says Adding… at the press, posts once however often it is 
   await press(cell());
   expect([said(), posts.length]).toEqual(["Adding…", 2]);
   await answer(409, { error: "too_many", reason: "This chart holds 40 indicators" });
-  expect([said(), note()]).toEqual([null, "too_many: This chart holds 40 indicators"]);
+  expect([said(), note()]).toEqual([null, "This chart holds 40 indicators"]);
 });
 
 test("a favourite says Adding on the pane from the press and posts once; a refusal says the kernel's words", async () => {
@@ -87,7 +89,7 @@ test("a favourite says Adding on the pane from the press and posts once; a refus
   await pick();
   expect(posts.length).toBe(1);
   await answer(409, { error: "too_many", reason: "This chart holds 40 indicators" });
-  expect(note()).toBe("too_many: This chart holds 40 indicators");
+  expect(note()).toBe("This chart holds 40 indicators");
 });
 
 test("an indicator picked on the chart says Adding at its last click, then Added, or the kernel's refusal", async () => {
@@ -95,7 +97,7 @@ test("an indicator picked on the chart says Adding at its last click, then Added
   const anchored = { ...row("av@1", "Anchored VWAP"), schema: { properties: { start: { type: "integer", format: "timestamp", "x-confirm": true } }, "x-order": ["start"] } } as unknown as CatalogRow;
   for (const [status, body, said] of [
     [200, { id: "a" }, "Added Anchored VWAP"],
-    [409, { error: "too_many", reason: "This chart holds 40 indicators" }, "too_many: This chart holds 40 indicators"],
+    [409, { error: "too_many", reason: "This chart holds 40 indicators" }, "This chart holds 40 indicators"],
   ] as const) {
     expect(startPick(CHART, anchored)).toBe(true);
     await act(async () => pickAt(1_705_680_000, 480.5));

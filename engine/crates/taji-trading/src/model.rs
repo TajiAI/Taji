@@ -452,7 +452,7 @@ fn break_on(breaks: &[BreakRow], symbol: &str) -> Option<BreakRow> {
 
 /// An option spread's ref_price, per share, as one contract's: an open's is
 /// its max loss at expiry, the ticket's own [`taji_brokerage::spread::payoff`]
-/// figure; a close's, and an open's whose loss has no bound or no one expiry,
+/// figure; a close's, and an open's whose loss has no bound or whose legs end apart,
 /// its own net, the venue judging whether the account may hold it. The
 /// underlying's spot is a unit error.
 ///
@@ -5779,6 +5779,11 @@ impl TradingModel {
                 };
                 preview.payoff =
                     multiplier.and_then(|m| taji_brokerage::spread::payoff(legs, *qty, net, m));
+                if multiplier.is_some() && preview.payoff.is_none() {
+                    preview
+                        .warnings
+                        .push("the legs end at different times: max loss not known".into());
+                }
                 if let (Some(payoff), Some(m), Some(spot)) =
                     (preview.payoff.as_mut(), multiplier, quoted.spot)
                 {

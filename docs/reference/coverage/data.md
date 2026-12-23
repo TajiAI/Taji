@@ -779,9 +779,9 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | ask_size | filled | — | — | filled | filled | — |
 | delayed | filled | filled | — | filled | filled | filled |
 | last | filled | filled | — | filled | filled | filled |
-| prev_close | — | filled | — | filled | — | filled |
-| change | — | filled | — | filled | — | filled |
-| change_pct | — | — | — | filled | — | filled |
+| prev_close | — | filled | — | filled | — | — |
+| change | — | filled | — | filled | — | — |
+| change_pct | — | — | — | filled | — | — |
 
 ## crypto depth fields
 

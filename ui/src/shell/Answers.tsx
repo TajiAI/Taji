@@ -3,14 +3,14 @@
 // order they opened, so a chip never moves, from the frame's left edge and clear of a chart's price axis; a chip recalls its answer (`focus_pane`). Collapsing is the window's alone:
 // Escape and the shown chip hide the frame and post nothing, so a passing look costs nothing, and an answer an installed or written
 // plugin draws stays mounted, inert, while hidden, so it comes back as it was (`installed.tsx` `KEPT_MAX`); Ask mentions it, as a pane head does; Dismiss ends the answer,
-// Keep docks it. A view its agent is still writing (`agent/drawing.ts`) floats there over any answer, its chip last, its body
-// inert and its head without Ask, Keep and Dismiss; its answer then takes its place in the same elements. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`), a framed one's frame its own (`FrameFault`). The rectangle is
+// Keep docks it. A view its agent is still writing (`agent/drawing.ts`) floats there over any answer, its chip last, its
+// controls working, what acts past it inert (`View.tsx` `onParam`) and its head without Ask, Keep and Dismiss; its answer then takes its place in the same elements. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`), a framed one's frame its own (`FrameFault`). The rectangle is
 // this component's, gone with a reload. On the phone the chips follow the pane strip's (`Phone.tsx`) and an answer opens
 // in a sheet carrying Keep and Dismiss.
 import { Minus, X } from "lucide-react";
 import { useReducedMotion } from "motion/react";
-import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { say, usePaneShown } from "@taji/plugin";
+import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { sayRefused, usePaneShown } from "@taji/plugin";
 import { panes, PaneShown, useRegistry } from "@taji/plugin/host";
 import { tipKeys } from "@taji/kit/shell/keymap";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
@@ -27,18 +27,20 @@ import { Reloadable } from "../failed";
 import Fault, { storedTable, tabled, useTabled } from "./Fault";
 import PaneState, { hidesBody, pinOf, Sourced } from "./PaneState";
 import NotBuilt from "./NotBuilt";
-import { AskPane, Reach, WrittenMark } from "./PaneHead";
+import { AskPane, Reach, TradesMark, WrittenMark } from "./PaneHead";
 import { installedName, writtenBy } from "./installed";
 import { boxPx, closePaneAct, focusPane, followedChartOf, intoView, keepAnswer, moveBox, popupBox, refusedLine, wordOf, type Box } from "./layout";
 import "./answers.css";
 
-/** The frame's first width, at which two columns each take a figure at full size (`view.css`'s 240px); its height is as much of the canvas as `popupBox` gives a popup. */
+/** The frame's first width, at which two columns each take a figure at full size (`view.css`'s 240px); its height, a view's the most it takes, is as much of the canvas as `popupBox` gives a popup. */
 const FIRST: Size = { w: 528, h: Infinity };
+/** Its first inset from the right edge it opens against: a chart's price axis (`--axis-price`, 60px) and 8px. */
+const INSET = 68;
 /** The least a corner leaves the strip and the frame under it. */
 const LEAST: Size = { w: 280, h: 200 };
 
 const wordFor = (answer: Answer) => answer.title ?? wordOf(answer.kind);
-const told = (post: Promise<string | null>) => void post.then((line) => line && say(line));
+const told = (post: Promise<string | null>) => void post.then((line) => line && sayRefused(line));
 const keep = (deskId: string, paneId: number) => told(keepAnswer(deskId, paneId));
 const dismiss = (deskId: string, paneId: number) => told(closePaneAct(deskId, paneId).then(refusedLine));
 
@@ -123,9 +125,9 @@ const frontChip = (strip: HTMLElement | null) => strip?.querySelector<HTMLElemen
 /** Whether a frame draws the answer, which it keeps while hidden. */
 const framed = ({ kind, state }: Answer) => state !== "fault" && (installedName(kind) !== null || writtenBy(kind) !== null);
 
-/** The window's answers over a `canvas`-sized canvas: the strip, and the shown answer's frame unless collapsed; a drawing as
+/** The window's answers over a `canvas`-sized canvas, opening against `right` (`chartEdge`, in px): the strip, and the shown answer's frame unless collapsed; a drawing as
  *  the last of them, in no layout and under no pane id yet (0). */
-export default function Answers({ deskId, node, canvas }: { deskId: string; node: LayoutNode; canvas: Size }) {
+export default function Answers({ deskId, node, canvas, right }: { deskId: string; node: LayoutNode; canvas: Size; right: number }) {
   const { drawing, landed } = useDrawing(deskId, node.answers);
   const pending = useMemo(
     (): Answer | null => drawing && { pane_id: 0, kind: "taji.view", props: drawing.props, title: drawing.title, chat: null, at_utc: 0, last_focus_utc: 0, lease: null, badge: null, origin: null, state: null, sentence: null },
@@ -148,6 +150,8 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
   const away = pending !== null && left?.call === drawing!.call ? left.to : null;
   const front = pending && away !== "answer" ? pending : shown;
   const [rect, setRect] = useState<Box | null>(null);
+  // Its corner gave the rectangle its height: until then a view's frame takes its parts' (answers.css).
+  const [sized, setSized] = useState(false);
   const open = front !== null && (front === pending ? away === null : collapsed !== focusOf(front));
   const onScreen = usePaneShown();
   const still = useReducedMotion() ?? false;
@@ -164,7 +168,9 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
     return () => moving.forEach((one) => one.complete());
   }, [from, still]);
   // Where the frame opens, not where it is dragged: the conversation stands clear of the first and never chases the second.
-  const edge = open && canvas.w > 0 ? popupBox(null, FIRST, canvas, LEAST).x : null;
+  const inset = canvas.w - right + INSET;
+  const first = popupBox(null, FIRST, canvas, LEAST, inset);
+  const edge = open && canvas.w > 0 ? first.x : null;
   useLayoutEffect(() => {
     if (edge === null) return;
     publishAnswerEdge(root.current!.parentElement!.getBoundingClientRect().left + edge);
@@ -173,7 +179,18 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
   const all = pending ? [...answers, pending] : answers;
   if (all.length === 0 || canvas.w === 0) return null;
 
-  const at = popupBox(rect, FIRST, canvas, LEAST);
+  const held = popupBox(rect, FIRST, canvas, LEAST, inset);
+  // Until then the most height it takes, no lower than leaves room for it: one moved lower is let down inside (`--ans-down`).
+  const at = sized ? held : { ...held, y: Math.min(held.y, canvas.h - first.h), h: first.h };
+  /** The strip and the frame as drawn, which a view's parts leave shorter than the rectangle. */
+  const seen = (): Box => {
+    const [top, room] = [strip.current!.offsetTop, frame.current!.parentElement!];
+    return { x: at.x, y: at.y + top, w: at.w, h: room.offsetTop + room.offsetHeight - top };
+  };
+  const resize = (size: Size | null) => {
+    setRect(size && { ...seen(), ...size });
+    setSized(size !== null);
+  };
   const collapse = (focusChip: boolean) => {
     if (!front) return;
     if (front === pending) setLeft({ call: drawing!.call, to: "chip" });
@@ -196,12 +213,12 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
     collapse(true);
   };
   const press = (start: ReactPointerEvent<HTMLDivElement>) => {
-    if (start.button === 0 && grabbed(start.target as Element)) moveBox(start, at, canvas, setRect, () => {});
+    if (start.button === 0 && grabbed(start.target as Element)) moveBox(start, seen(), canvas, setRect, () => {});
   };
   const drawn = all.filter((answer) => (open && answer === front) || framed(answer));
 
   return (
-    <div ref={root} className="ans" data-eid="answers" style={boxPx(at)} onKeyDown={onKey}>
+    <div ref={root} className="ans" data-eid="answers" data-sized={sized || undefined} style={{ ...boxPx(at), "--ans-down": `${held.y - at.y}px` } as CSSProperties} onKeyDown={onKey}>
       <nav className="ans-strip" aria-label="Answers" ref={strip}>
         {all.map((answer) => {
           const current = answer === front;
@@ -242,13 +259,14 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
               <section key={keyOf(answer)} className="pane ans-frame" ref={frame} id={`${deskId}-answer`} data-eid={writing ? "answer.drawing" : "answer"} data-pane-id={writing ? undefined : answer.pane_id} data-kind={answer.kind} aria-label={word}>
                 <div className="pane-head" data-drag="" onPointerDown={press}>
                   <WrittenMark kind={answer.kind} />
+                  <TradesMark kind={answer.kind} />
                   <span className="ph-kind" data-eid="answer.title">
                     {word}
                   </span>
                   {writing ? <span className="badge">Drawing</span> : <Badge badge={answer.badge} />}
-                  {!writing && <Reach deskId={deskId} kind={answer.kind} props={answer.props} origin={answer.origin} here onSaid={say} />}
+                  {!writing && <Reach deskId={deskId} kind={answer.kind} props={answer.props} origin={answer.origin} here />}
                   <span className="ans-gap" />
-                  {!writing && <AskPane deskId={deskId} pane={paneOf(answer)} word={word} here onSaid={say} />}
+                  {!writing && <AskPane deskId={deskId} pane={paneOf(answer)} word={word} here onSaid={sayRefused} />}
                   <IconAct label="Collapse" eid="answer.collapse" icon={Minus} onClick={() => collapse(true)} />
                   {!writing && (
                     <>
@@ -263,11 +281,11 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
                 <Corner
                   eid="answer.resize"
                   name={`Resize ${word}`}
-                  size={at}
+                  size={seen}
                   least={LEAST}
-                  room={() => ({ w: canvas.w - at.x, h: canvas.h - at.y })}
-                  onLive={(size) => size && setRect({ ...at, ...size })}
-                  onCommit={(size) => setRect(size && { ...at, ...size })}
+                  room={() => ({ w: canvas.w - at.x, h: canvas.h - seen().y })}
+                  onLive={(size) => size && resize(size)}
+                  onCommit={resize}
                 />
               </section>
             );

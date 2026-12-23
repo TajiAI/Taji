@@ -106,6 +106,6 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - crypto bars: none
 - crypto details: name, kind, homepage, price_decimals, session_time_zone, market_cap, high_52w, low_52w, avg_volume_10d
 - crypto instrument: class, kind
-- crypto quotes: delayed, last, prev_close, change, change_pct
+- crypto quotes: delayed, last
 - crypto trades: delayed
 - forex bars: none

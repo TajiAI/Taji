@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { registerDom } from "@taji/kit/test/dom";
 import { setProviders } from "@taji/kit/link/forms";
-import { Strip, type StatReady, type StatRow, type StatSource } from "./strip";
+import { statAsk, Strip, type StatReady, type StatRow, type StatSource } from "./strip";
 
 if (!("document" in globalThis)) registerDom();
 afterEach(() => {
@@ -47,11 +47,22 @@ function strip(rows: StatRow[] | null, sources = SOURCES, ready: StatReady | nul
   return { cell, value: (stat: string) => plain(cell(stat).querySelector(".oxs-v")!.textContent!), tip: (stat: string) => plain(cell(stat).dataset.tip!) };
 }
 
+test("the strip's ask names the day it reads from, which the kernel refuses to read without", () => {
+  expect(statAsk("index:$SPX", AT)).toBe("symbols=index%3A%24SPX&from=2026-09-23");
+});
+
 test("the strip shows the provider's figures in Barchart's order, the source once at its end", () => {
   const { value } = strip(ROWS);
   expect([...document.querySelectorAll(".oxs-l")].map((one) => one.textContent)).toEqual(["IV", "IV Rank", "IV Pctl", "HV", "P/C Vol", "P/C OI", "Opt Vol", "OI"]);
   expect(["iv", "iv_rank", "hv", "put_call_volume", "put_call_oi", "call_volume put_volume"].map(value)).toEqual(["15.0%", "25", "12.0%", "1.33", "1.50", "7.00 M"]);
   expect(document.querySelector('[data-eid="options.stats.via"]')!.textContent).toBe("Interactive Brokers and Taji · 10:42 AM");
+});
+
+test("a day's figure, stamped at its UTC midnight, is dated that day and no hour, in New York still the evening before", () => {
+  strip([{ ...row("iv", "0.15"), ts_event: Date.UTC(2026, 8, 29) * 1e6 }]);
+  expect(document.querySelector('[data-eid="options.stats.via"]')!.textContent).toBe("Interactive Brokers · Tue, Sep 29");
+  strip([{ ...row("iv", "0.15"), ts_event: Date.UTC(2026, 8, 30) * 1e6 }]);
+  expect(document.querySelector('[data-eid="options.stats.via"]')!.textContent).toBe("Interactive Brokers · Wed, Sep 30");
 });
 
 test("a derived figure's tip says what the kernel derived it from, a stated one who stated it", () => {

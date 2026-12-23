@@ -2,7 +2,7 @@
 // with the act that does it; under those what today's manifest says of it, and three more tools.
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { invalidate, say as note, useNode, verb } from "@taji/plugin";
+import { invalidate, sayRefused, useNode, verb } from "@taji/plugin";
 import { openView } from "@taji/plugin/window";
 import { linkForm, notFor, readyOn, turnedOff, type Readiness } from "@taji/kit/connections/readiness";
 import { named } from "@taji/kit/link/forms";
@@ -187,7 +187,7 @@ function Panes({ panes, desk }: { panes: Pane[]; desk: string | null }) {
     setOpening(true);
     say(null);
     const refused = await addKind(desk!, kind);
-    if (left.current) return refused === null ? undefined : note(refused);
+    if (left.current) return refused === null ? undefined : sayRefused(refused);
     setOpening(false);
     if (refused) return say(refused);
     closeApps();

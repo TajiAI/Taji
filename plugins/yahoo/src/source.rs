@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
 use chrono::NaiveDate;
-use jiff::civil::Date;
+use jiff::ToSpan;
+use jiff::civil::{Date, Weekday};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::Cx;
@@ -138,9 +139,6 @@ pub(crate) const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     ),
 ];
 
-/// What a quote of no book fills.
-const DAY_AND_LAST: &[&str] = &["delayed", "last", "prev_close", "change", "change_pct"];
-
 /// The optional columns its decoders fill, per class and product; the tests
 /// hold each to its decoder ([`taji_plugin::vendor::assert_fills`]). A pair
 /// of class and product no test decodes a row of is not declared: the future's
@@ -169,8 +167,16 @@ pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
             "change_pct",
         ],
     ),
-    (InstrumentClass::Index, DataProduct::Quotes, DAY_AND_LAST),
-    (InstrumentClass::Crypto, DataProduct::Quotes, DAY_AND_LAST),
+    (
+        InstrumentClass::Index,
+        DataProduct::Quotes,
+        &["delayed", "last", "prev_close", "change", "change_pct"],
+    ),
+    (
+        InstrumentClass::Crypto,
+        DataProduct::Quotes,
+        &["delayed", "last"],
+    ),
     // An option's quote is its `option_chain` row, delayed as the chain's feed is.
     (
         InstrumentClass::Option,
@@ -1304,6 +1310,34 @@ fn documents(pages: &[Bytes]) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
+/// The roots `underlying`'s contracts of `day` list under. Yahoo's listing is
+/// `dates` alone, so an index's roots are Cboe's and Nasdaq's rule: its own on
+/// the monthly date, its weekly one on every other, and both on SPX's, NDX's
+/// and RUT's monthly. The monthly is the third Friday, VIX's the Wednesday 30
+/// days before the next month's, and the day before where a holiday leaves
+/// that day unlisted.
+fn roots_on(underlying: &str, day: Date, dates: &[Date]) -> Vec<String> {
+    let roots = brokerage::chain::roots_of(underlying);
+    let [own, weekly] = roots.as_slice() else {
+        return roots;
+    };
+    let friday = |month: Date| month.nth_weekday_of_month(3, Weekday::Friday);
+    let monthly = if underlying == "VIX" {
+        (day.first_of_month().checked_add(1.month()))
+            .and_then(friday)
+            .and_then(|friday| friday.checked_sub(30.days()))
+    } else {
+        friday(day)
+    };
+    let monthly = monthly.is_ok_and(|on| {
+        day == on || (!dates.contains(&on) && on.yesterday().is_ok_and(|before| before == day))
+    });
+    match underlying {
+        "SPX" | "NDX" | "RUT" if monthly => roots,
+        _ => vec![if monthly { own } else { weekly }.clone()],
+    }
+}
+
 /// The chain [`chains_raw`]'s `pages` answer, stamped when its last call answered,
 /// so nothing reads it knowable before it was.
 fn chain_answer(pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value, String> {
@@ -1320,11 +1354,16 @@ fn chain_answer(pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value, Strin
             .ok_or_else(|| format!("no {call} in the answer"))
     };
     let mut body = if window.strikes == Some(0) {
-        let listed = serde_json::from_value::<Vec<String>>(answer("expiries")?)
+        let dates: Vec<Date> = serde_json::from_value::<Vec<String>>(answer("expiries")?)
             .map_err(|e| e.to_string())?
             .iter()
             .filter_map(|d| d.parse().ok())
-            .map(|d| Expiry::listed(d, underlying.clone(), window.today))
+            .collect();
+        let listed = (dates.iter())
+            .flat_map(|day| {
+                (roots_on(&underlying, *day, &dates).into_iter())
+                    .map(|root| Expiry::listed(*day, root, window.today))
+            })
             .collect();
         chain::listing_body(&underlying, provider(), None, listed, &window, Vec::new())
     } else {
@@ -2260,7 +2299,8 @@ fn option_pair(symbol: &str, row: &ChainRow, now: i64) -> Pair {
 
 /// `got` as `symbol`'s book and last print, with the regular session's day; a
 /// future's is left out, Yahoo's own reads stating two previous closes for it
-/// (README § Options and futures).
+/// (README § Options and futures), and a coin's, whose change is over the last
+/// 24 hours where its day, stream and bars are the UTC one.
 fn quote_pair(symbol: &str, class: InstrumentClass, got: &crate::Quote, now: i64) -> Pair {
     let of = (symbol, class, provider());
     let dp = got
@@ -2278,7 +2318,7 @@ fn quote_pair(symbol: &str, class: InstrumentClass, got: &crate::Quote, now: i64
         delayed,
     );
     let day = match class {
-        InstrumentClass::Future => [None; 3],
+        InstrumentClass::Future | InstrumentClass::Crypto => [None; 3],
         _ => [
             // Yahoo's own can be a session older than the one its change is from.
             px((got.last.zip(got.change))
@@ -4251,6 +4291,55 @@ pub(crate) mod tests {
         );
     }
 
+    /// Every date of an index listed under its own root, so each weekly opened
+    /// to no strikes. June 18, 2027 is a third Friday and a holiday.
+    #[test]
+    fn an_index_listing_names_the_root_each_date_lists_under() {
+        let listed = |index: &str, dates: &[&str]| {
+            let pages = [
+                json!({"request": [{"url": "expiries"}], "answer": dates}),
+                json!({"chain_read": {"answered_us": 1_798_000_000_000_000_i64}}),
+            ]
+            .map(|page| Bytes::from(page.to_string()));
+            let ask = Unit {
+                product: DataProduct::Chains,
+                class: InstrumentClass::Option,
+                asked: index.parse().ok(),
+                from: None,
+                to: None,
+                limit: None,
+                words: BTreeMap::from([
+                    ("strikes".into(), "0".into()),
+                    ("dte_to".into(), "900".into()),
+                ]),
+                refresh: false,
+            };
+            let body = chain_answer(&pages, &ask, 1_798_000_000).expect("a listing");
+            let expiries = body["expiries"].as_array().expect("expiries").clone();
+            (expiries.iter())
+                .map(|e| format!("{} {}", e["expiry"], e["root"]).replace('"', ""))
+                .collect::<Vec<_>>()
+        };
+        let dates = ["2026-12-24", "2027-01-15", "2027-06-17"];
+        for (index, own, weekly) in [("SPX", "SPX", "SPXW"), ("NDX", "NDX", "NDXP")] {
+            assert_eq!(
+                listed(&format!("index:${index}"), &dates),
+                [
+                    format!("2026-12-24 {weekly}"),
+                    format!("2027-01-15 {own}"),
+                    format!("2027-01-15 {weekly}"),
+                    format!("2027-06-17 {own}"),
+                    format!("2027-06-17 {weekly}"),
+                ]
+            );
+        }
+        assert_eq!(
+            listed("index:$VIX", &["2026-12-30", "2027-01-20", "2027-05-18"]),
+            ["2026-12-30 VIXW", "2027-01-20 VIX", "2027-05-18 VIX"]
+        );
+        assert_eq!(listed("equity:SPY", &["2027-01-15"]), ["2027-01-15 SPY"]);
+    }
+
     /// Regression (2026-10-27): an index chain asks yfinance for `^SPX`, the
     /// ticker that lists SPX and SPXW; `^GSPC` and bare `SPX` list none.
     #[test]
@@ -4468,7 +4557,9 @@ pub(crate) mod tests {
     }
 
     /// A quote's day is Yahoo's `regularMarket*` one, its prices at the
-    /// symbol's decimals, beside a book or none; a future's is unstated.
+    /// symbol's decimals, beside a book or none; a future's is unstated, and a
+    /// coin's, its change over 24 hours, read as the day's: a watchlist opened
+    /// it up and streamed it down.
     #[test]
     fn a_quotes_day_is_its_regular_markets() {
         let got = crate::Quote {
@@ -4482,22 +4573,24 @@ pub(crate) mod tests {
             ..crate::Quote::default()
         };
         let whole = |n: i64| Some(Decimal::from(n));
+        let index = InstrumentClass::Index;
+        let pair = quote_pair("$SPX", index, &got, 5);
+        holds(index, DataProduct::Quotes, std::slice::from_ref(&pair));
+        let quote = pair.0.expect("its day, no book");
+        assert_eq!((quote.bid_price, quote.ask_price), (None, None));
+        let day = quote.day.expect("its day");
+        assert_eq!(
+            (day.prev_close, day.change, day.change_pct),
+            (whole(100), whole(2), whole(2))
+        );
         for (symbol, class) in [
-            ("$SPX", InstrumentClass::Index),
+            ("@ES", InstrumentClass::Future),
             ("BTC/USD", InstrumentClass::Crypto),
         ] {
-            let pair = quote_pair(symbol, class, &got, 5);
-            holds(class, DataProduct::Quotes, std::slice::from_ref(&pair));
-            let quote = pair.0.expect("its day, no book");
-            assert_eq!((quote.bid_price, quote.ask_price), (None, None));
-            let day = quote.day.expect("its day");
-            assert_eq!(
-                (day.prev_close, day.change, day.change_pct),
-                (whole(100), whole(2), whole(2))
-            );
+            let (quote, last) = quote_pair(symbol, class, &got, 5);
+            assert!(quote.is_none(), "{symbol}'s day is unread");
+            assert!(last.is_some(), "{symbol}'s last stands");
         }
-        let (quote, _) = quote_pair("@ES", InstrumentClass::Future, &got, 5);
-        assert!(quote.is_none(), "a future's day is unread");
         let book = crate::Quote {
             bid: Some(101.5),
             ask: Some(102.5),

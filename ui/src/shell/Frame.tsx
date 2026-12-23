@@ -8,7 +8,7 @@
 // front under a header and the pane strip, over the bar with the agent's orb; in theatre (its Maximize) and on its side,
 // the front pane alone under the orb's chip. There the conversation is the sheet's, open while it would float.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { late, say, useConnection, useNode, useStage, type LinkNode, type View, run } from "@taji/plugin";
+import { late, say, sayRefused, useConnection, useNode, useStage, type LinkNode, type View, run } from "@taji/plugin";
 import { sayLine, undoChart, useBookAccount, stageState } from "@taji/plugin/window";
 import { DIGIT } from "@taji/kit/chart/interval";
 import { TICKET } from "@taji/kit/trade/ticket";
@@ -253,11 +253,11 @@ export default function Frame({
   /** `openKind` or `showKind` on the desk on screen, a refusal said in the host's note. */
   const onKind = (open: typeof openKind) => (kind: string) => {
     const { deskId, layout } = now.current;
-    if (deskId) void open(deskId, kind, layout).then((line) => line && say(line));
+    if (deskId) void open(deskId, kind, layout).then((line) => line && sayRefused(line));
   };
   /** A page's entry that opens a pane: the dock's toggle on a desk's own view, else the pane shown, never closed on the way in from another view. */
   const onPane = (kind: string) => {
-    if (active) void (view === "desk" ? openKind : showKind)(active.id, kind, layout.data).then((line) => line && say(line));
+    if (active) void (view === "desk" ? openKind : showKind)(active.id, kind, layout.data).then((line) => line && sayRefused(line));
   };
   useEffect(() => bindShell({ openPane: onKind(showKind), openView: (next) => now.current.onView(next) }), []);
   useEffect(
@@ -282,7 +282,7 @@ export default function Frame({
           const { view, deskId, layout } = now.current;
           const target = writtenTarget(view, deskId, layout);
           if (target && "ambiguous" in target) say("Focus a custom indicator's row to revert it");
-          else if (target) void revertBase(target.base).then(sayLine);
+          else if (target) void revertBase(target.base).then(({ line, seated }) => sayLine(line, seated));
         },
         versions: () => {
           const { view, deskId, layout } = now.current;
@@ -308,14 +308,14 @@ export default function Frame({
         closePane: () => {
           const { deskId, layout } = now.current;
           const pane = layout && focusedPaneOf(layout.layout);
-          if (deskId && pane != null) void closePaneAct(deskId, pane).then(refusedLine).then((line) => line && say(line));
+          if (deskId && pane != null) void closePaneAct(deskId, pane).then(refusedLine).then((line) => line && sayRefused(line));
         },
         splitRight: () => {
           const { deskId, layout } = now.current;
           const pane = layout && focusedPaneOf(layout.layout);
-          if (deskId && layout && pane != null) void splitRightAct(deskId, layout, pane).then((line) => line && say(line));
+          if (deskId && layout && pane != null) void splitRightAct(deskId, layout, pane).then((line) => line && sayRefused(line));
         },
-        newLayout: () => now.current.deskId && void addLayout(now.current.deskId).then((line) => line && say(line)),
+        newLayout: () => now.current.deskId && void addLayout(now.current.deskId).then((line) => line && sayRefused(line)),
         settings: () => now.current.onView("settings"),
         catalog: () => now.current.onView("catalog"),
         shortcuts: toggleShortcuts,
@@ -353,7 +353,7 @@ export default function Frame({
         keep: () => {
           const { deskId } = now.current;
           const frame = openAnswer();
-          if (deskId && frame) void keepAnswer(deskId, Number(frame.dataset.paneId)).then((line) => line && say(line));
+          if (deskId && frame) void keepAnswer(deskId, Number(frame.dataset.paneId)).then((line) => line && sayRefused(line));
         },
       }),
     [],

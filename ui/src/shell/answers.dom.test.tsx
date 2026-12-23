@@ -4,6 +4,8 @@
 // framed answer keeping its frame while hidden.
 import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
 import { beforeEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
 
 registerDom("http://localhost/app/");
@@ -67,9 +69,12 @@ const ANSWERS: Answer[] = [17, 12, 15, 10, 16, 11, 14, 13].map((pane_id, i) => (
   sentence: null,
 }));
 
+/** The largest chart's right edge. */
+let right = 1200;
+
 function Live() {
   const read = useNode<LayoutNode>(PATH).data;
-  return read ? <Answers deskId="d1" node={read} canvas={{ w: 1200, h: 800 }} /> : null;
+  return read ? <Answers deskId="d1" node={read} canvas={{ w: 1200, h: 800 }} right={right} /> : null;
 }
 
 async function mount(answers = ANSWERS) {
@@ -91,6 +96,8 @@ const chips = () => [...document.querySelectorAll<HTMLElement>(".ans-chip")];
 
 beforeEach(() => {
   queryClient.clear();
+  // Held since boot, as in the window.
+  queryClient.setQueryData(["read", "plugins"], []);
   posted.length = 0;
   held = false;
   released = [];
@@ -188,6 +195,51 @@ test("Escape collapses the frame and posts nothing; the shown chip opens it agai
   expect(posted).toEqual([]);
 });
 
+test("the frame opens clear of a chart's price axis; a move leaves its height its own, and its corner sets one from the height drawn, until its double click", async () => {
+  await mount();
+  const answers = find("answers")!;
+  // A view's frame as the page lays it out: 200px of parts in a rectangle 560px high.
+  const down = () => parseInt(answers.style.getPropertyValue("--ans-down"), 10);
+  Object.defineProperty(document.querySelector(".ans-strip")!, "offsetTop", { get: down });
+  Object.defineProperties(find("answer")!.closest(".ans-room")!, { offsetTop: { get: () => down() + 34 }, offsetHeight: { value: 200 } });
+  const box = () => [...(["left", "top", "width", "height"] as const).map((side) => parseInt(answers.style[side], 10)), down(), answers.hasAttribute("data-sized")];
+  const at = (type: string, on: EventTarget, x: number, y: number) => act(async () => void on.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: 1, button: 0, bubbles: true })));
+  const drag = async (eid: string, x: number, y: number) => {
+    const on = find(eid)!;
+    await at("pointerdown", on, 0, 0);
+    await at("pointermove", on, x, y);
+    await at("pointerup", on, x, y);
+  };
+  expect(box()).toEqual([604, 120, 528, 560, 0, false]);
+  await drag("answer.title", -100, 60);
+  expect(box()).toEqual([504, 180, 528, 560, 0, false]);
+  await drag("answer.title", 0, 1_000);
+  // Let down in a rectangle that keeps the whole height for the next answer.
+  expect(box()).toEqual([504, 240, 528, 560, 326, false]);
+  await drag("answer.title", 0, -186);
+  await drag("answer.resize", 20, 50);
+  expect(box()).toEqual([504, 380, 548, 284, 0, true]);
+  await act(async () => void find("answer.resize")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(box()).toEqual([604, 120, 528, 560, 0, false]);
+});
+
+test("beside a watchlist the frame opens over the chart, clear of its axis, not over the list", async () => {
+  right = 950;
+  await mount();
+  right = 1200;
+  expect(parseInt(find("answers")!.style.left, 10)).toBe(950 - 68 - 528);
+});
+
+test("a view's frame is as high as its parts while no corner sized it, and one being written keeps the whole rectangle", () => {
+  const css = readFileSync(join(import.meta.dir, "answers.css"), "utf8");
+  const [, room, view] = /^(\.ans:not\(\[data-sized\]\)>\.ans-room):has\((>.*)\)\{flex:0 1 auto;/m.exec(css)!;
+  const drawn = (sized: string, writing: string, body: string) => {
+    document.body.innerHTML = `<div class="ans" ${sized}><div class="ans-room"><section class="ans-frame"><div class="pane-body" ${writing}><section class="${body}"></section></div></section></div></div>`;
+    return document.querySelector(`${room}${view}`) !== null;
+  };
+  expect([drawn("", "", "stv"), drawn("data-sized", "", "stv"), drawn("", "data-writing", "stv"), drawn("", "", "card")]).toEqual([true, false, false, false]);
+});
+
 test("Keep posts layout/keep for the shown answer", async () => {
   await mount();
   await press(find("answer.keep")!);
@@ -220,9 +272,9 @@ test("a shot hides the floats but keeps the answer's glass, which is the frame's
   expect(hat.style.visibility).toBe("");
 });
 
-test("a written plugin's answer wears its mark on the head, saying Taji does not check what it draws, whether or not it reads a product; Taji's own wears none", async () => {
+test("a written plugin's answer wears its mark on the head, saying Taji does not check what it draws, whether or not it reads a product, and beside it that it may trade; Taji's own wears none", async () => {
   const { default: Installed } = await import("./installed");
-  const row = (id: string, reads: string[]) => ({ id, source: "written", enabled: true, claims: [], verbs: [], ui: { frame: `/plugin/${id}/frame`, name: "Taji", panes: [{ kind: `${id}.levels`, label: "Levels", icon: null }], items: [], reads, trades: false } });
+  const row = (id: string, reads: string[]) => ({ id, source: "written", enabled: true, claims: [], verbs: [], ui: { frame: `/plugin/${id}/frame`, name: "Taji", panes: [{ kind: `${id}.levels`, label: "Levels", icon: null }], items: [], reads, trades: id === "reader" } });
   queryClient.setQueryData(["read", "plugins"], [row("mine", []), row("reader", ["reader.levels"])]);
   await mountIn(
     <QueryClientProvider client={queryClient}>
@@ -233,6 +285,7 @@ test("a written plugin's answer wears its mark on the head, saying Taji does not
     await mount([{ ...ANSWERS[1]!, kind: `${id}.levels` }]);
     const mark = find("answer")!.querySelector<HTMLElement>('[data-eid="pane.written"]');
     expect(mark?.dataset.tip).toBe(`${id}, written by your agent. Taji does not check the figures it draws.`);
+    expect(mark?.nextElementSibling?.getAttribute("data-eid")).toBe(id === "reader" ? "pane.trades" : "answer.title");
     document.body.innerHTML = "";
   }
   await mount([ANSWERS[1]!]);

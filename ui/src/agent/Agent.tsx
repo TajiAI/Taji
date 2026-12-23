@@ -32,7 +32,7 @@ import { TaskCard, type TaskCardState } from "@/components/assistant-ui/elements
 import { PermissionReach } from "@/components/assistant-ui/elements/permission-grant";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { keep, say, setting, useNode, useOverlay, verb, type LinkNode } from "@taji/plugin";
+import { keep, sayRefused, setting, useNode, useOverlay, verb, type LinkNode } from "@taji/plugin";
 import { downLine, useLink } from "@taji/kit/state/link";
 import { BidiNote, showBidi } from "@taji/kit/ui/bidi";
 import { AccountFace } from "@taji/kit/book/AccountFace";
@@ -751,7 +751,7 @@ export default function Agent({
     return () => watch.disconnect();
   }, [live]);
   // Placed in a pane, the float is cleared, so the pane's `✕` hides the conversation; a pin in the dock places nothing.
-  const landed = (line: string | null, pinned = false) => (line ? say(line) : !pinned && showAgent(""));
+  const landed = (line: string | null, pinned = false) => (line ? sayRefused(line) : !pinned && showAgent(""));
 
   const body = (
     <>
@@ -1002,7 +1002,7 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
         style={{ ...box, visibility: slot || shown ? undefined : "hidden" }}
       >
         <ComposerDrawn.Provider value={!!slot || shown}>{children}</ComposerDrawn.Provider>
-        {floats && <Corner eid="agent.size" name="Resize AI Agent" size={size} least={LEAST} room={room} onLive={setLive} onCommit={commit} />}
+        {floats && <Corner eid="agent.size" name="Resize AI Agent" size={() => size} least={LEAST} room={room} onLive={setLive} onCommit={commit} />}
       </div>
     </>
   );

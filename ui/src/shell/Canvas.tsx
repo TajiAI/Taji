@@ -12,7 +12,7 @@ import { grabbed } from "@taji/kit/ui/drag";
 import Corner, { type Size } from "@taji/kit/ui/Corner";
 import Float, { grow } from "@taji/kit/ui/Float";
 import Sash from "@taji/kit/ui/Sash";
-import { askedPopup, atSplit, boxPx, clampAt, closePaneAct, focusedPaneOf, focusPane, footPane, heldDesk, holdNode, keepPopupAct, layoutAct, layoutOf, LINES, moveBox, movePane, onAhead, picking, POPUP_LEAST, popupBox, presetOf, rects, resizeAct, stackOf, tabWord, wordOf, type Box, type Drop } from "./layout";
+import { askedPopup, atSplit, boxPx, chartEdge, clampAt, closePaneAct, focusedPaneOf, focusPane, footPane, heldDesk, holdNode, keepPopupAct, layoutAct, layoutOf, LINES, moveBox, movePane, onAhead, picking, POPUP_LEAST, popupBox, presetOf, rects, resizeAct, stackOf, tabWord, wordOf, type Box, type Drop } from "./layout";
 import type { DeskRow, Dir, LayoutNode, LayoutRow, Node, PaneKind, Rect, Tree } from "@taji/kit/shell/layout";
 import { COMPOSER_HIDE, dockAtFoot, hides } from "./hiding";
 import { pickLayout } from "./LayoutTabs";
@@ -354,12 +354,8 @@ export default function Canvas({
     paneId !== popupId && (compact ? paneId === front : activeTabs.has(paneId) && (!maximized || active === null || paneId === active)) && (compact || (maximized && paneId === active) || boxes.has(paneId));
   // Two or more panes side by side, an attribute and not a `.grid:has()`: Chromium re-checks such a rule on every insertion in any pane and restyles the whole grid.
   const several = shownIds.filter(tiled).length > 1;
-  const foot = orbs
-    ? footPane(
-        shownIds.filter(tiled).map((paneId) => ({ paneId, chart: kindIn(data!, paneId) === "chart", rect: maximized && paneId === active ? FULL_RECT : boxes.get(paneId)! })),
-        orbAside,
-      )
-    : null;
+  const laid = compact ? [] : shownIds.filter(tiled).map((paneId) => ({ paneId, chart: kindIn(data!, paneId) === "chart", rect: maximized && paneId === active ? FULL_RECT : boxes.get(paneId)! }));
+  const foot = orbs ? footPane(laid, orbAside) : null;
   const focus = (paneId: number) => {
     if (!compact && paneId !== active && paneId !== popupId) void focusPane(deskId, paneId);
   };
@@ -457,7 +453,7 @@ export default function Canvas({
               <Corner
                 eid="popup.resize"
                 name={`Resize the ${one?.label ?? kind} popup`}
-                size={popupAt}
+                size={() => popupAt}
                 least={popup!.least}
                 room={() => ({ w: box.w - popupAt.x, h: box.h - popupAt.y })}
                 onLive={(size) => setHeld(size && { ...popupAt, ...size })}
@@ -519,7 +515,7 @@ export default function Canvas({
       <div className="drop" ref={drop} hidden />
     </div>
     {/* Beside the grid, not in it: a press on an answer is no pane drag. The phone's are its strip's (`Phone.tsx`). */}
-    {!compact && data && <Answers deskId={deskId} node={data} canvas={box} />}
+    {!compact && data && <Answers deskId={deskId} node={data} canvas={box} right={(chartEdge(laid) / LINES) * box.w} />}
     </>
   );
 }

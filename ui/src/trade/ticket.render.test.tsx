@@ -352,6 +352,11 @@ test("the ticket's side prices tip the time the vendor dated the quote, and dim 
   }
 });
 
+test("a ticket drafted from a floating view opens over it: drawn after the canvas the answers lie on, it is on their layer or a higher one", () => {
+  const layer = (path: string, rule: string) => Number(readFileSync(new URL(path, import.meta.url), "utf8").split(`\n${rule}{`)[1]!.match(/z-index:(\d+)/)![1]);
+  expect(layer("./trade.css", ".ticket.float")).toBeGreaterThanOrEqual(layer("../shell/answers.css", ".ans"));
+});
+
 test("the kinds' sideways scroll and the gap above the next row sit on the list and the Tabs root", () => {
   const css = readFileSync(new URL("./trade.css", import.meta.url), "utf8");
   expect(css).toContain(".tk-kinds+.tk-row{");

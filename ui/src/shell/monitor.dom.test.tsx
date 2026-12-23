@@ -35,7 +35,7 @@ const WRITTEN: PluginRow = {
   enabled: true,
   claims: ["levels"],
   verbs: [],
-  ui: { frame: "/plugin/levels/frame", name: "Taji", panes: [{ kind: "levels.main", label: "Levels", icon: null }], items: [], reads: [], trades: false },
+  ui: { frame: "/plugin/levels/frame", name: "Taji", panes: [{ kind: "levels.main", label: "Levels", icon: null }], items: [], reads: [], trades: true },
 };
 const stack = (paneId: number) => ({ stack: { panes: [paneId], active: paneId } });
 const LAYOUT: LayoutNode = {
@@ -112,22 +112,23 @@ test("a pane that is no chart follows the desk's focused one", async () => {
   expect(at("pane.written")).toBeNull();
 });
 
-test("a written plugin's pane draws its frame under its mark", async () => {
+test("a written plugin's pane draws its frame under its mark, and beside it that it may trade", async () => {
   await open("desk=d&pane=4");
   await until(() => document.querySelector("iframe.framed") !== null && queryClient.isFetching() === 0);
   // The frame reads as it mounts, and a read's answer is drawn a turn after it lands.
   await until(() => true);
   expect(at("pane.head")!.querySelector('[data-eid="pane.written"]')?.getAttribute("aria-label")).toBe("levels, written by your agent. Taji does not check the figures it draws.");
+  expect(at("pane.written")!.nextElementSibling?.getAttribute("data-eid")).toBe("pane.trades");
 });
 
-test("a pane closed, now or since, says so in one sentence; one on a layout not showing is not called closed", async () => {
+test("a pane closed, now or since, says so in one sentence; one on a layout not showing names it and the way back", async () => {
   await open("desk=d&pane=3");
   await until(() => at("body.watchlist") !== null);
   Object.assign(mock().__tree, { "desk/d/layout": holding(1), "desk/d/layout@2": holding(3) });
   await act(async () => mock().__push("changed", { path: "desk/d/layout" }));
   await until(() => at("monitor.gone") !== null);
   expect(at("body.watchlist")).toBeNull();
-  expect(at("monitor.gone")!.textContent).toBe("This pane is on a layout its desk is not showing.");
+  expect(at("monitor.gone")!.textContent).toBe("This pane is on Layout 2, which its desk is not showing. Click that layout's tab on the desk to see it here.");
   mock().__tree["desk/d/layout@2"] = holding(2);
   await act(async () => mock().__push("changed", { path: "desk/d/layouts" }));
   await until(() => at("monitor.gone")?.textContent === "This pane was closed.");
@@ -149,14 +150,14 @@ test("reloaded under other windows, Stay on top reads off", async () => {
   expect(at("monitor.top")!.getAttribute("aria-pressed")).toBe("false");
 });
 
-test("the head says a pane's note, and where to do what only the main window can", async () => {
+test("the head says a pane's note in plain words, and marks as refused where to do what only the main window can", async () => {
   await open("desk=d&pane=3");
-  const said = () => document.querySelector(".ph-said")?.textContent ?? null;
+  const said = () => [document.querySelector(".ph-said")?.textContent, document.querySelector(".ph-said")?.hasAttribute("data-plain")];
   await until(() => at("body.watchlist") !== null);
   for (const elsewhere of [askPrompt, () => openLink("vault")]) {
     await act(async () => say("Levels: no rows"));
-    expect(said()).toBe("Levels: no rows");
+    expect(said()).toEqual(["Levels: no rows", true]);
     await act(async () => elsewhere());
-    expect(said()).toBe("Do this in Taji's main window.");
+    expect(said()).toEqual(["Do this in Taji's main window.", false]);
   }
 });

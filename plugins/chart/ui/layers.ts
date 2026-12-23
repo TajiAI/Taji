@@ -40,6 +40,8 @@ export function spanOf(words: NonNullable<NonNullable<PluginRow["products"]>[num
 }
 
 export const BUILD_CAP_MS = 50;
+/** How long a series or a layer may hold no rows before the chart says it is loading. */
+export const LOADING_MS = 100;
 export const SHADER_DETAIL_MAX = 120;
 export const SHADER_CAP = 4;
 export const PHONE_CUSTOM_REASON = "custom layers draw in Taji's window only";
@@ -53,6 +55,8 @@ export const customName = (renderer: string): string | null => {
   const m = /^ui\/([\w-]+)\.js$/.exec(renderer);
   return m && m[1] !== "index" ? m[1]! : null;
 };
+/** What a layer's legend row says while it waits: what the kernel's sentence (`Ready: option chains from Yahoo Finance`) says it reads. */
+export const readingText = (sentence: string | undefined): string => `Reading ${/Ready: (.+)/.exec(sentence ?? "")?.[1] ?? "its data"}…`;
 /** Legend `!` text for a build that took or is taking more than `BUILD_CAP_MS`. */
 export const slowBuildText = (ms: number): string => `built in ${Math.round(ms)} ms; the cap is ${BUILD_CAP_MS} ms`;
 
@@ -66,7 +70,8 @@ export const slowBuildText = (ms: number): string => `built in ${Math.round(ms)}
  */
 type Held = { id: string; read: LayerRead; readers: number; kind: Kind; rows: Record<string, unknown>[]; history: Record<string, unknown>[]; live: Record<string, unknown>[]; echo: Record<string, unknown>[]; numeric: Set<string>; lists: Set<string>; strings: Set<string>; cols: Buffers | null; epoch: number; shown: LayerData; from: number | null; said: number | null };
 /**
- * A read's rows as the builders take them, null before the first; `refused` the kernel's words for a refused read or stream;
+ * A read's rows as the builders take them, null before the first; `waiting` whether its first span read is `LOADING_MS` old with no answer
+ * and no row; `refused` the kernel's words for a refused read or stream;
  * `shut` whether the stream's last status said its feed is disconnected (shut or lapsed) and no row has come since;
  * `delay` the seconds the newest held row says it runs late (`delayed`, `delay_s`), else those its last status said (`liveness: "delayed"`),
  * null after any other status;
@@ -75,8 +80,8 @@ type Held = { id: string; read: LayerRead; readers: number; kind: Kind; rows: Re
  * `read` the UTC ms span its answered reads cover, null before one; `epoch` moves on every change but an append or a rewrite of
  * the last row, so rows under one epoch are those a build had, with rows after them.
  */
-export type LayerData = { columns: Rows | null; refused: string | null; shut: boolean; delay: number | null; tape: string | null; sampled: boolean; knowable: number | null; pace: number | null; read: { from: number; to: number } | null; epoch: number };
-const NONE: LayerData = { columns: null, refused: null, shut: false, delay: null, tape: null, sampled: false, knowable: null, pace: null, read: null, epoch: 0 };
+export type LayerData = { columns: Rows | null; waiting: boolean; refused: string | null; shut: boolean; delay: number | null; tape: string | null; sampled: boolean; knowable: number | null; pace: number | null; read: { from: number; to: number } | null; epoch: number };
+const NONE: LayerData = { columns: null, waiting: false, refused: null, shut: false, delay: null, tape: null, sampled: false, knowable: null, pace: null, read: null, epoch: 0 };
 
 /** The seconds `row` says it runs late, where it says it is `delayed`; else null. */
 const lateOf = (row: Record<string, unknown> | undefined): number | null => (row?.delayed === true && Number.isFinite(Number(row.delay_s)) ? Number(row.delay_s) : null);
@@ -162,19 +167,29 @@ function wake(): void {
   for (const hear of watching) hear();
 }
 
-/** What `header` says of a stream's refusal: the words of an `error` frame or of a `status` carrying an `error` (refused or lapsed), null from a `status` without one, undefined from any other frame. */
+/** A plugin's refusal as the kernel relays it, `<id>: <status> <code>: <the plugin's words>`. */
+const RELAYED = /^[\w-]+: \d{3} \w+: /;
+
+/** What `header` says of a stream's refusal: the words of an `error` frame or of a `status` carrying an `error` (refused or lapsed), a plugin's its own alone, null from a `status` without one, undefined from any other frame. */
 export function refusedBy(header: Header): string | null | undefined {
   if (header.type !== "error" && header.type !== "status") return undefined;
   const error = header.error as { reason?: string; error?: string } | string | undefined;
   if (header.type === "status" && !error) return null;
-  return typeof error === "string" ? error : (error?.reason ?? error?.error ?? "refused");
+  return (typeof error === "string" ? error : (error?.reason ?? error?.error ?? "refused")).replace(RELAYED, "");
 }
 
 function refuse(one: Held, refused: string | null, shut = one.shown.shut, said = one.said): void {
   one.said = said;
   const delay = lateOf(one.rows.at(-1)) ?? said;
   if (refused === one.shown.refused && shut === one.shown.shut && delay === one.shown.delay) return;
-  one.shown = { ...one.shown, refused, shut, delay };
+  one.shown = { ...one.shown, waiting: one.shown.waiting && !refused, refused, shut, delay };
+  wake();
+}
+
+/** `one`'s first read has had `LOADING_MS`: it waits where nothing answered it. */
+function waited(one: Held): void {
+  if (one.shown.read || one.shown.columns || one.shown.refused) return;
+  one.shown = { ...one.shown, waiting: true };
   wake();
 }
 
@@ -242,7 +257,7 @@ function take(one: Held, table: Table | null, span: Span | null, bound?: number)
   if (!changed && !span) return;
   const last = one.rows.at(-1);
   const newest = Number(last?.knowable_utc);
-  one.shown = { columns: changed || !one.shown.columns ? viewOf(one.cols!) : one.shown.columns, refused: span ? one.shown.refused : null, shut: span ? one.shown.shut : false, delay: lateOf(last) ?? one.said, tape: typeof last?.tape === "string" ? last.tape : null, sampled: last?.sampled === true, knowable: Number.isFinite(newest) ? newest : null, pace: paceOf(one.rows), read, epoch: one.epoch };
+  one.shown = { waiting: false, columns: changed || !one.shown.columns ? viewOf(one.cols!) : one.shown.columns, refused: span ? one.shown.refused : null, shut: span ? one.shown.shut : false, delay: lateOf(last) ?? one.said, tape: typeof last?.tape === "string" ? last.tape : null, sampled: last?.sampled === true, knowable: Number.isFinite(newest) ? newest : null, pace: paceOf(one.rows), read, epoch: one.epoch };
   wake();
 }
 
@@ -341,6 +356,7 @@ export function watchLayer(read: LayerRead, span: Span | null, kind: Kind): () =
     } else if (every !== null) refreshing.set(one.id, setInterval(() => made.from !== null && readOver(made, { from: made.from, to: Math.floor(Date.now() / 1000) + 1 }), every * 1000));
   }
   if (span && (one.from === null || span.from < one.from)) {
+    if (one.from === null) setTimeout(waited, LOADING_MS, one);
     one.from = span.from;
     readOver(one, span);
   }
@@ -515,8 +531,8 @@ export function worded(query: string, words: Ask["words"]): string {
 
 /**
  * `w` moved to `windowAsk`'s read for this frame of `read` (the binding's), returning the read to build on, null before one has
- * answered: a changed ask is watched as `want`, and once it answers or is refused it replaces `drawn`, whose watch stops, so the
- * last build stays drawn until then. A changed `read` (a symbol switch, a word, the bars) drops both: another read's rows are never
+ * answered or streamed a row: a changed ask is watched as `want`, and once it answers or is refused it replaces `drawn`, whose watch
+ * stops, so the last build stays drawn until then; with none drawn, its first streamed row does. A changed `read` (a symbol switch, a word, the bars) drops both: another read's rows are never
  * drawn. With `bars` the kernel folds onto the chart's bars (`timeframe`, `session`) in place of an `every` step. `shaped`, the stock
  * builder's `ask`: its words replace the binding's, as the zoom's step does, and its `grid` folds over `gridAsk`'s span in place of
  * `every` and the bars, a range re-read each step while it reaches now and never streamed, a session's under the chart's `session`
@@ -539,7 +555,7 @@ export function windowed(w: Windowed, read: LayerRead, kind: Kind, visible: View
     w.want = { ask, base, read: next, stop: watchLayer(next, { from: ask.from, to: ask.to ?? bounds.to }, kind) };
   }
   const want = w.want && layerData(w.want.read);
-  if (want && (want.read || want.refused)) {
+  if (want && (want.read || want.refused || (!w.drawn && want.columns))) {
     w.drawn?.stop();
     [w.drawn, w.want] = [w.want, null];
   }

@@ -17,6 +17,13 @@ export const classOf = (item: string): string => {
   return kind === "continuous" ? "future" : kind;
 };
 
+/** The item a served row's `symbol` names of those `asked` (a `symbols` word): itself where it is one, else the one of that text, else the first. */
+export function rowItem(symbol: unknown, asked = ""): string | undefined {
+  if (typeof symbol === "string" && symbol.includes(":")) return symbol;
+  const items = asked.split(",");
+  return items.find((item) => textOf(item) === symbol) ?? items[0];
+}
+
 /** `symbols=<item>`, ready for a query string. */
 export const symbolsWord = (item: string): string => `symbols=${encodeURIComponent(item)}`;
 

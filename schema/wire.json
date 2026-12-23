@@ -4761,7 +4761,7 @@
             "description": "The pane's props, as its kind defines them; absent for a kind with none."
           },
           "provider": {
-            "description": "The provider the pane is pinned to, on any kind (`chart/<pane>/set_provider`), by its wire word, linked still or not: the window's reads for the pane name it; absent with none.",
+            "description": "The provider the pane is pinned to (`chart/<pane>/set_provider`), by its wire word, linked still or not: each of the pane's reads that takes a pin and names no provider asks it; absent with none.",
             "type": [
               "string",
               "null"
@@ -6891,6 +6891,61 @@
         ],
         "type": "object"
       },
+      "CalendarProps": {
+        "additionalProperties": false,
+        "description": "A `calendar` pane's props.",
+        "properties": {
+          "regime": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColumnRead"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The today view's regime box, from the sign of this column's latest value."
+          },
+          "symbols": {
+            "default": [],
+            "description": "The symbols whose earnings the today view lists.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "default": null,
+            "description": "The head's words; the kind's label when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "view": {
+            "$ref": "#/components/schemas/CalendarView",
+            "default": "week",
+            "description": "What it draws; the week when unset."
+          }
+        },
+        "type": "object"
+      },
+      "CalendarView": {
+        "description": "A calendar's view.",
+        "oneOf": [
+          {
+            "const": "week",
+            "description": "The week's economic and earnings rows.",
+            "type": "string"
+          },
+          {
+            "const": "today",
+            "description": "A countdown to the day's next economic row, and the day's released rows.",
+            "type": "string"
+          }
+        ]
+      },
       "Cancellation": {
         "additionalProperties": false,
         "description": "A chat's running turn, or one of its subagents, cancelled.",
@@ -7526,6 +7581,36 @@
         ],
         "type": "object"
       },
+      "CardPart": {
+        "description": "A part of a study's card shown alone.",
+        "oneOf": [
+          {
+            "const": "head",
+            "description": "The lead, its hits beside the base, the verdict and the first split's sides.",
+            "type": "string"
+          },
+          {
+            "const": "distribution",
+            "description": "The first row's moves in price-unit bins beside the base.",
+            "type": "string"
+          },
+          {
+            "const": "near",
+            "description": "The counted days most like today.",
+            "type": "string"
+          },
+          {
+            "const": "today",
+            "description": "Today's line beside the nearest days'.",
+            "type": "string"
+          },
+          {
+            "const": "splits",
+            "description": "Each split's sides against the whole.",
+            "type": "string"
+          }
+        ]
+      },
       "CardPicked": {
         "description": "The pick a permission card was answered with.",
         "properties": {
@@ -7543,6 +7628,23 @@
           "option"
         ],
         "type": "object"
+      },
+      "CardProps": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/StudyCard",
+            "description": "A stored study's card, and the table it was run over."
+          },
+          {
+            "$ref": "#/components/schemas/ProductCard",
+            "description": "A product's latest row, these columns of it."
+          },
+          {
+            "$ref": "#/components/schemas/IndicatorCard",
+            "description": "An indicator's stored source."
+          }
+        ],
+        "description": "A `taji.card` pane's props."
       },
       "CardSources": {
         "description": "What a study read: one set for all its rows.",
@@ -10863,6 +10965,68 @@
         ],
         "type": "string"
       },
+      "ColumnLevel": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "description": "The price column.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The level's name.",
+            "type": "string"
+          },
+          "product": {
+            "description": "Its word, `<plugin>.<name>`.",
+            "type": "string"
+          },
+          "tone": {
+            "$ref": "#/components/schemas/LevelTone"
+          },
+          "words": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Its query words but `symbols`, which are the chart's.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "label",
+          "tone",
+          "product",
+          "column"
+        ],
+        "type": "object"
+      },
+      "ColumnRead": {
+        "additionalProperties": false,
+        "description": "One column of a product's rows.",
+        "properties": {
+          "column": {
+            "description": "The served column's name.",
+            "type": "string"
+          },
+          "product": {
+            "description": "Its word, `bars` or `<plugin>.<name>`.",
+            "type": "string"
+          },
+          "words": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Its query words, `symbols` among them, each as the query string carries it.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "product",
+          "column"
+        ],
+        "type": "object"
+      },
       "ColumnType": {
         "description": "A column's type, each its one JSON form in a row: a string, an integer, a\nnumber, a decimal string, a boolean, a `YYYY-MM-DD` string, or an array of\nits item's form.",
         "enum": [
@@ -13899,7 +14063,7 @@
             "type": "integer"
           },
           "base": {
-            "description": "The base's bars (each eligible bar; under `touches`, each session open) in each same bin, as a share of all of them times n, rounded.",
+            "description": "The base's bars (each eligible bar; under `touches`, each session open) in each same bin, as a share of all of them times n, rounded. Empty over several symbols: a period there averages its names, and no one symbol's bars do.",
             "items": {
               "format": "uint",
               "minimum": 0,
@@ -17012,6 +17176,40 @@
         "required": [
           "plugin",
           "source"
+        ],
+        "type": "object"
+      },
+      "DrawnColumn": {
+        "additionalProperties": false,
+        "description": "One drawn column.",
+        "properties": {
+          "column": {
+            "description": "The served column's name.",
+            "type": "string"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Format"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How its cells print; by the column's unit when unset."
+          },
+          "label": {
+            "default": null,
+            "description": "Its head; the column's name when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "column"
         ],
         "type": "object"
       },
@@ -20532,6 +20730,41 @@
         ],
         "type": "object"
       },
+      "Format": {
+        "description": "How a cell prints.",
+        "oneOf": [
+          {
+            "enum": [
+              "price",
+              "ratio",
+              "int",
+              "date",
+              "text"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "percent",
+            "description": "A value already in percent: `7.14` is `7.14%`.",
+            "type": "string"
+          },
+          {
+            "const": "fraction",
+            "description": "A part of one as a percent: `0.0714` is `7.14%`, as `implied_move` is served.",
+            "type": "string"
+          },
+          {
+            "const": "time",
+            "description": "HH:MM:SS in the display zone.",
+            "type": "string"
+          },
+          {
+            "const": "dollars",
+            "description": "Signed and compact: `+$1.84B`.",
+            "type": "string"
+          }
+        ]
+      },
       "Forms": {
         "description": "`GET /read/link/forms`'s body.",
         "properties": {
@@ -22722,6 +22955,27 @@
         ],
         "type": "object"
       },
+      "IndicatorCard": {
+        "additionalProperties": false,
+        "properties": {
+          "indicator": {
+            "description": "`GET /read/desk/<id>/catalog/indicator/<indicator>`: a Desk custom's `name@N`.",
+            "type": "string"
+          },
+          "title": {
+            "default": null,
+            "description": "The head's words; the indicator when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "indicator"
+        ],
+        "type": "object"
+      },
       "IndicatorCheck": {
         "additionalProperties": false,
         "description": "A Rust indicator compiled and checked on the fixture without storing.",
@@ -22913,6 +23167,33 @@
         "required": [
           "id",
           "params"
+        ],
+        "type": "object"
+      },
+      "IndicatorLevel": {
+        "additionalProperties": false,
+        "properties": {
+          "indicator": {
+            "description": "A binding's definition name on the chart, as `vwap`.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The level's name.",
+            "type": "string"
+          },
+          "output": {
+            "description": "The binding's output.",
+            "type": "string"
+          },
+          "tone": {
+            "$ref": "#/components/schemas/LevelTone"
+          }
+        },
+        "required": [
+          "label",
+          "tone",
+          "indicator",
+          "output"
         ],
         "type": "object"
       },
@@ -24663,6 +24944,51 @@
         ],
         "description": "A drawing condition's level at the forming bar: a line's price, a\nchannel's or a rectangle's bounds, or a vertical line's time with the\nforming bar's open."
       },
+      "LevelTone": {
+        "description": "A level's swatch colour.",
+        "enum": [
+          "up",
+          "down",
+          "accent",
+          "blue",
+          "muted"
+        ],
+        "type": "string"
+      },
+      "LevelsProps": {
+        "additionalProperties": false,
+        "description": "A `taji.levels` pane's props: a chart's named levels and their distance from its last close.",
+        "properties": {
+          "chart": {
+            "description": "A chart pane of the same layout, whose symbol and last close the levels are read against.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "levels": {
+            "description": "One to twelve levels.",
+            "items": {
+              "$ref": "#/components/schemas/PaneLevel"
+            },
+            "maxItems": 12,
+            "minItems": 1,
+            "type": "array"
+          },
+          "title": {
+            "default": null,
+            "description": "The head's words; `Levels` when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "chart",
+          "levels"
+        ],
+        "type": "object"
+      },
       "LikeLatest": {
         "properties": {
           "within": {
@@ -26213,6 +26539,60 @@
           "symbol",
           "side",
           "qty"
+        ],
+        "type": "object"
+      },
+      "Marks": {
+        "additionalProperties": false,
+        "description": "A product's latest row as marks on a profile's price axis.",
+        "properties": {
+          "aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DrawnColumn"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A second figure of that row, right-aligned in the foot after `foot`'s."
+          },
+          "columns": {
+            "description": "Price columns of its latest row, a mark each, labelled by `label`, else by the price.",
+            "items": {
+              "$ref": "#/components/schemas/DrawnColumn"
+            },
+            "type": "array"
+          },
+          "foot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DrawnColumn"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "One column of that row, printed in the foot."
+          },
+          "product": {
+            "description": "Its word, `<plugin>.<name>`.",
+            "type": "string"
+          },
+          "words": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Its query words, `symbols` among them.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "product",
+          "columns"
         ],
         "type": "object"
       },
@@ -30037,6 +30417,19 @@
         ],
         "type": "object"
       },
+      "PaneLevel": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ColumnLevel",
+            "description": "A column of a product's latest row for the chart's symbol."
+          },
+          {
+            "$ref": "#/components/schemas/IndicatorLevel",
+            "description": "An output's last value of a binding on the chart."
+          }
+        ],
+        "description": "One level: a product's column, or a chart binding's output."
+      },
       "PaneLink": {
         "additionalProperties": false,
         "description": "The link group `set_link` puts a pane in.",
@@ -30399,6 +30792,21 @@
             "type": "string"
           }
         ]
+      },
+      "ParamValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "format": "double",
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "A param's value."
       },
       "Passing": {
         "additionalProperties": false,
@@ -31193,11 +31601,11 @@
       },
       "Pinning": {
         "additionalProperties": false,
-        "description": "A pane of any kind, or an answer, pinned to one provider, which `desk/<id>/layout` serves as its `provider`; a chart's bars load again on it (`view`'s `pin`).",
+        "description": "A pane or an answer whose reads take a pin, pinned to one provider, which `desk/<id>/layout` serves as its `provider`; a chart's bars load again on it (`view`'s `pin`).",
         "properties": {
           "pane_id": {
             "default": null,
-            "description": "The pane's id, the path's where it names one: a pane of the active layout, the popup included, of any kind, or an answer; absent, the path's, else the Desk's chart pane.",
+            "description": "The pane's id, the path's where it names one: a pane of the active layout, the popup included, or an answer; absent, the path's, else the Desk's chart pane.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -36090,6 +36498,35 @@
         ],
         "description": "A product's access: the class's words, or `{\"delayed\": late_s}` where it is late."
       },
+      "ProductCard": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "description": "The served columns drawn, by name, in order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "product": {
+            "description": "Its word, `bars` or `<plugin>.<name>`.",
+            "type": "string"
+          },
+          "words": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Its query words, `symbols` among them, each as the query string carries it.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "product",
+          "columns"
+        ],
+        "type": "object"
+      },
       "ProductColumn": {
         "description": "A product's column, read on the symbol of the alert or the watchlist row\nthat names it. Equal to another that differs in `label` alone.",
         "properties": {
@@ -36151,6 +36588,28 @@
         ],
         "type": "object"
       },
+      "ProductRead": {
+        "additionalProperties": false,
+        "description": "A product read: `GET /get/<product>` with these words.",
+        "properties": {
+          "product": {
+            "description": "Its word, `bars` or `<plugin>.<name>`.",
+            "type": "string"
+          },
+          "words": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Its query words, `symbols` among them, each as the query string carries it.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "product"
+        ],
+        "type": "object"
+      },
       "ProductShape": {
         "description": "A feature product's shape: what one row is and which columns it needs.",
         "oneOf": [
@@ -36180,6 +36639,89 @@
         "description": "A plugin's own product, <id>.<name>",
         "pattern": "^[a-z0-9_-]+\\.[a-z0-9_]+$",
         "type": "string"
+      },
+      "ProfileLine": {
+        "additionalProperties": false,
+        "description": "A profile product's list column drawn as a line against its `price` list.",
+        "properties": {
+          "column": {
+            "description": "The list column drawn.",
+            "type": "string"
+          },
+          "product": {
+            "description": "Its word, `<plugin>.<name>`; the latest row holds a `price` list, ascending, beside `column`.",
+            "type": "string"
+          },
+          "words": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Its query words, `symbols` among them.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "product",
+          "column"
+        ],
+        "type": "object"
+      },
+      "ProfileProps": {
+        "additionalProperties": false,
+        "description": "A `taji.profile` pane's props: a product's latest row drawn as bars by price.",
+        "properties": {
+          "columns": {
+            "description": "One or two list columns: the first drawn left of the price axis, the second right.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "type": "array"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileLine"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A line over the bars on the price scale, from a profile product's latest row."
+          },
+          "marks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Marks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Prices marked on the axis, and a foot, from a second product's latest row."
+          },
+          "source": {
+            "$ref": "#/components/schemas/ProductRead",
+            "description": "A product whose latest row holds a `price` list, ascending, beside list columns."
+          },
+          "title": {
+            "default": null,
+            "description": "The head's words; the source product's when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "columns"
+        ],
+        "type": "object"
       },
       "Prompted": {
         "description": "What `agent/prompt` did with the question: ran it, steered the running turn with it, or queued it.",
@@ -39086,7 +39628,7 @@
         "oneOf": [
           {
             "const": "ours",
-            "description": "As the request left it: Undo takes it back.",
+            "description": "As the request left it, whatever a view's controls and sorts were set\nto since: Undo takes it back.",
             "type": "string"
           },
           {
@@ -39997,6 +40539,20 @@
           "verdict",
           "edge",
           "paths"
+        ],
+        "type": "object"
+      },
+      "RowColumn": {
+        "additionalProperties": false,
+        "description": "A column of the enclosing `repeat`'s row.",
+        "properties": {
+          "column": {
+            "description": "The served column's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "column"
         ],
         "type": "object"
       },
@@ -41145,6 +41701,32 @@
           "points"
         ],
         "type": "object"
+      },
+      "Sort": {
+        "additionalProperties": false,
+        "description": "A sort on one column.",
+        "properties": {
+          "column": {
+            "description": "The served column's name.",
+            "type": "string"
+          },
+          "dir": {
+            "$ref": "#/components/schemas/SortDir"
+          }
+        },
+        "required": [
+          "column",
+          "dir"
+        ],
+        "type": "object"
+      },
+      "SortDir": {
+        "description": "A sort's direction.",
+        "enum": [
+          "asc",
+          "desc"
+        ],
+        "type": "string"
       },
       "SoundName": {
         "additionalProperties": false,
@@ -42331,6 +42913,14 @@
         ],
         "type": "object"
       },
+      "StackDir": {
+        "description": "Which way a `stack` runs.",
+        "enum": [
+          "column",
+          "row"
+        ],
+        "type": "string"
+      },
       "StackedPane": {
         "additionalProperties": false,
         "description": "One pane of a chart's stack, top to bottom: the price's (`main`) or indicators' own, each with its price axis. `ViewPane` as a body, whose absent members default.",
@@ -43016,6 +43606,20 @@
           }
         ],
         "description": "A stop: a price, a distance off the anchor, or a level on another symbol."
+      },
+      "StoredTable": {
+        "additionalProperties": false,
+        "description": "A stored table, `GET /read/desk/<id>/tables/<table>`.",
+        "properties": {
+          "table": {
+            "description": "Its id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table"
+        ],
+        "type": "object"
       },
       "Strategies": {
         "description": "Every strategy: each row armed, then each proposal awaiting an arm.",
@@ -44010,6 +44614,38 @@
         },
         "type": "array"
       },
+      "StudyCard": {
+        "additionalProperties": false,
+        "properties": {
+          "part": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CardPart"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One part of the card alone; the whole card when unset."
+          },
+          "study": {
+            "description": "`GET /read/desk/<id>/studies/<study>`.",
+            "type": "string"
+          },
+          "table": {
+            "default": null,
+            "description": "The table it was run over, `GET /read/desk/<id>/tables/<table>`, drawn\nabove the whole card.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "study"
+        ],
+        "type": "object"
+      },
       "StudyColumn": {
         "description": "A summary field of a study of each symbol alone, as of the table's\ninstant: the study's first horizon.",
         "properties": {
@@ -44816,6 +45452,59 @@
           }
         ]
       },
+      "TableProps": {
+        "additionalProperties": false,
+        "description": "A `taji.table` pane's props.",
+        "properties": {
+          "columns": {
+            "default": [],
+            "description": "Drawn in order; empty, every served column in its order.",
+            "items": {
+              "$ref": "#/components/schemas/DrawnColumn"
+            },
+            "type": "array"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColumnRead"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A running line above the rows: a summed column of a product folded per minute from the session's open."
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sort"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The order rows are drawn in; `null`, as served."
+          },
+          "source": {
+            "$ref": "#/components/schemas/TableSource"
+          },
+          "title": {
+            "default": null,
+            "description": "The head's words; the source's title when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
       "TableRow": {
         "properties": {
           "cells": {
@@ -44882,6 +45571,19 @@
           "reason"
         ],
         "type": "object"
+      },
+      "TableSource": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ProductRead",
+            "description": "A product's rows."
+          },
+          {
+            "$ref": "#/components/schemas/StoredTable",
+            "description": "A stored table's rows."
+          }
+        ],
+        "description": "Where a table's rows come from."
       },
       "TableSpec": {
         "description": "A `table` step's body.",
@@ -48391,6 +49093,778 @@
         ],
         "type": "object"
       },
+      "ViewAction": {
+        "description": "What a press does. None sends a message or an order: `ask_draft` and\n`stage_draft` leave a draft for the person to send.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Sets a param.",
+            "properties": {
+              "param": {
+                "description": "The param's name.",
+                "type": "string"
+              },
+              "type": {
+                "const": "set_param",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/components/schemas/ParamValue",
+                "description": "One the param takes."
+              }
+            },
+            "required": [
+              "type",
+              "param",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Moves the chart to a symbol.",
+            "properties": {
+              "symbol": {
+                "$ref": "#/components/schemas/ViewSymbol"
+              },
+              "type": {
+                "const": "set_symbol",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "symbol"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Fills the agent's composer.",
+            "properties": {
+              "text": {
+                "description": "What it says.",
+                "type": "string"
+              },
+              "type": {
+                "const": "ask_draft",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Fills the ticket.",
+            "properties": {
+              "price": {
+                "default": null,
+                "description": "The entry price, a decimal above zero, or `$<param>` of a `number` param.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "qty": {
+                "default": null,
+                "description": "A decimal above zero, or `$<param>` of a `number` param.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "side": {
+                "$ref": "#/components/schemas/ViewSide"
+              },
+              "symbol": {
+                "$ref": "#/components/schemas/ViewSymbol"
+              },
+              "type": {
+                "const": "stage_draft",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "symbol",
+              "side"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ViewBinding": {
+        "additionalProperties": false,
+        "description": "One figure: a column of a product's latest row, or of the row the enclosing `repeat` is at.",
+        "properties": {
+          "column": {
+            "description": "The served column's name.",
+            "type": "string"
+          },
+          "product": {
+            "default": null,
+            "description": "Its word, `bars` or `<plugin>.<name>`; the `repeat`'s row when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "words": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Its query words, `symbols` among them; `$<param>` in one is that param's value.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "column"
+        ],
+        "type": "object"
+      },
+      "ViewLevel": {
+        "additionalProperties": false,
+        "description": "One named price of a view's `levels`.",
+        "properties": {
+          "label": {
+            "description": "The price's name.",
+            "type": "string"
+          },
+          "tone": {
+            "$ref": "#/components/schemas/LevelTone"
+          },
+          "value": {
+            "$ref": "#/components/schemas/ViewBinding"
+          }
+        },
+        "required": [
+          "label",
+          "tone",
+          "value"
+        ],
+        "type": "object"
+      },
+      "ViewNode": {
+        "description": "One part of a view.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Its children in a line.",
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/components/schemas/ViewNode"
+                },
+                "type": "array"
+              },
+              "dir": {
+                "$ref": "#/components/schemas/StackDir",
+                "default": "column"
+              },
+              "type": {
+                "const": "stack",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "children"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Its children in columns.",
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/components/schemas/ViewNode"
+                },
+                "type": "array"
+              },
+              "columns": {
+                "default": null,
+                "description": "As many as fit when unset.",
+                "format": "uint8",
+                "maximum": 12,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "grid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "children"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Its children on a card.",
+            "properties": {
+              "action": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ViewAction"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "What a press does."
+              },
+              "children": {
+                "items": {
+                  "$ref": "#/components/schemas/ViewNode"
+                },
+                "type": "array"
+              },
+              "title": {
+                "default": null,
+                "description": "Its heading; none when unset.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "card",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "children"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Its children under a heading.",
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/components/schemas/ViewNode"
+                },
+                "type": "array"
+              },
+              "title": {
+                "description": "The heading.",
+                "type": "string"
+              },
+              "type": {
+                "const": "section",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "title",
+              "children"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Sets a `number` param that has both bounds.",
+            "properties": {
+              "label": {
+                "default": null,
+                "description": "The control's words; the param's name when unset.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "param": {
+                "description": "The param's name.",
+                "type": "string"
+              },
+              "type": {
+                "const": "slider",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "param"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Sets a `number` param.",
+            "properties": {
+              "label": {
+                "default": null,
+                "description": "The control's words; the param's name when unset.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "param": {
+                "description": "The param's name.",
+                "type": "string"
+              },
+              "type": {
+                "const": "number_input",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "param"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Sets a `select` param.",
+            "properties": {
+              "label": {
+                "default": null,
+                "description": "The control's words; the param's name when unset.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "param": {
+                "description": "The param's name.",
+                "type": "string"
+              },
+              "type": {
+                "const": "segmented",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "param"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Sets a `toggle` param.",
+            "properties": {
+              "label": {
+                "default": null,
+                "description": "The control's words; the param's name when unset.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "param": {
+                "description": "The param's name.",
+                "type": "string"
+              },
+              "type": {
+                "const": "switch",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "param"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A labelled figure.",
+            "properties": {
+              "action": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ViewAction"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "What a press does."
+              },
+              "delta": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ViewBinding"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "A signed figure beside it."
+              },
+              "delta_format": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Format"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "format": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Format"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "How it prints; as served when unset."
+              },
+              "label": {
+                "description": "What the figure is.",
+                "type": "string"
+              },
+              "type": {
+                "const": "stat",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/components/schemas/ViewBinding"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A bare figure that flashes as it moves.",
+            "properties": {
+              "action": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ViewAction"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "What a press does."
+              },
+              "format": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Format"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "How it prints; as served when unset."
+              },
+              "type": {
+                "const": "tick",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/components/schemas/ViewBinding"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A product's rows.",
+            "properties": {
+              "columns": {
+                "default": [],
+                "description": "Drawn in order; empty, every served column in its order.",
+                "items": {
+                  "$ref": "#/components/schemas/DrawnColumn"
+                },
+                "type": "array"
+              },
+              "sort": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Sort"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The order rows are drawn in; `null`, as served."
+              },
+              "source": {
+                "$ref": "#/components/schemas/ProductRead"
+              },
+              "type": {
+                "const": "table",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A spread's profit and loss by price.",
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/ProductRead",
+                "description": "`options/payoff`, `GET /read/options/payoff` with these words."
+              },
+              "type": {
+                "const": "payoff",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Implied volatility by strike, a line an expiry.",
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/ProductRead",
+                "description": "`options/surface`, `GET /read/options/surface` with these words."
+              },
+              "type": {
+                "const": "smile",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Implied volatility by strike and expiry.",
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/ProductRead",
+                "description": "`options/surface`, `GET /read/options/surface` with these words."
+              },
+              "type": {
+                "const": "surface",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Columns drawn as lines over a product's rows, as served.",
+            "properties": {
+              "columns": {
+                "items": {
+                  "$ref": "#/components/schemas/DrawnColumn"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "source": {
+                "$ref": "#/components/schemas/ProductRead"
+              },
+              "type": {
+                "const": "paths",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "source",
+              "columns"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "One column's values over a product's rows, counted in bins.",
+            "properties": {
+              "column": {
+                "description": "The served column's name.",
+                "type": "string"
+              },
+              "source": {
+                "$ref": "#/components/schemas/ProductRead"
+              },
+              "type": {
+                "const": "histogram",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "source",
+              "column"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A product's latest row as bars by price, as a `taji.profile` pane draws it.",
+            "properties": {
+              "columns": {
+                "description": "One or two list columns: the first drawn left of the price axis, the second right.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 1,
+                "type": "array"
+              },
+              "line": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ProfileLine"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "marks": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Marks"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "source": {
+                "$ref": "#/components/schemas/ProductRead",
+                "description": "A product whose latest row holds a `price` list, ascending, beside list columns."
+              },
+              "type": {
+                "const": "profile",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "source",
+              "columns"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Named prices and their distance from `price`.",
+            "properties": {
+              "levels": {
+                "items": {
+                  "$ref": "#/components/schemas/ViewLevel"
+                },
+                "maxItems": 12,
+                "minItems": 1,
+                "type": "array"
+              },
+              "price": {
+                "$ref": "#/components/schemas/ViewBinding"
+              },
+              "type": {
+                "const": "levels",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "price",
+              "levels"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "`template` once a row of a product.",
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/ProductRead"
+              },
+              "template": {
+                "$ref": "#/components/schemas/ViewNode",
+                "description": "Its bindings that name no product read the row."
+              },
+              "type": {
+                "const": "repeat",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "source",
+              "template"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ViewOption": {
+        "additionalProperties": false,
+        "description": "One choice of a `select` param.",
+        "properties": {
+          "label": {
+            "default": null,
+            "description": "What the control shows; the value when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "What the param becomes.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "type": "object"
+      },
       "ViewPane": {
         "description": "One pane of a chart's stack, top to bottom:\nthe price's (`main`) or indicators' own, each with its price axis.",
         "properties": {
@@ -48437,6 +49911,104 @@
           "log"
         ],
         "type": "object"
+      },
+      "ViewParam": {
+        "description": "A named value: a word of a read spells it `$<name>`.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A `slider`'s, which needs both bounds, or a `number_input`'s.",
+            "properties": {
+              "default": {
+                "description": "Its value now.",
+                "format": "double",
+                "type": "number"
+              },
+              "max": {
+                "default": null,
+                "description": "The most it takes.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "min": {
+                "default": null,
+                "description": "The least it takes.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "step": {
+                "default": null,
+                "description": "Above zero.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "number",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "default"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A `segmented`'s.",
+            "properties": {
+              "default": {
+                "description": "Its value now, one of the options'.",
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/components/schemas/ViewOption"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "type": {
+                "const": "select",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "default",
+              "options"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A `switch`'s: `true` or `false` in a word.",
+            "properties": {
+              "default": {
+                "description": "Its value now.",
+                "type": "boolean"
+              },
+              "type": {
+                "const": "toggle",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "default"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "ViewPicks": {
         "additionalProperties": false,
@@ -48585,6 +50157,35 @@
         },
         "type": "object"
       },
+      "ViewProps": {
+        "additionalProperties": false,
+        "description": "A `taji.view` pane's props: a tree of parts over kernel reads.",
+        "properties": {
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ViewParam"
+            },
+            "default": {},
+            "description": "Each named value a control sets, by name: a lowercase letter or `_`, then those and digits.",
+            "type": "object"
+          },
+          "root": {
+            "$ref": "#/components/schemas/ViewNode"
+          },
+          "title": {
+            "default": null,
+            "description": "The head's words; the kind's label when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "type": "object"
+      },
       "ViewRow": {
         "description": "One row of a view stream.",
         "properties": {
@@ -48601,6 +50202,27 @@
           "body"
         ],
         "type": "object"
+      },
+      "ViewSide": {
+        "description": "A staged draft's side.",
+        "enum": [
+          "buy",
+          "sell"
+        ],
+        "type": "string"
+      },
+      "ViewSymbol": {
+        "anyOf": [
+          {
+            "description": "An item, `equity:SPY`, or `$<param>` of a `select` param.",
+            "type": "string"
+          },
+          {
+            "$ref": "#/components/schemas/RowColumn",
+            "description": "The item in a column of the enclosing `repeat`'s row."
+          }
+        ],
+        "description": "The symbol an action names."
       },
       "Visibility": {
         "additionalProperties": false,
@@ -51559,7 +53181,7 @@
   "info": {
     "description": "The kernel's one interface: HTTP and WebSockets on `127.0.0.1`, used by the window, the MCP bridge, `taji ui` and scripts. Send `x-taji-token` on every request, read from `wire-token` in the state directory, where `wire-port` holds the port. Conventions, scopes, refusals and feeds: [Wire](https://docs.taji.is/reference/wire/).",
     "title": "Taji wire",
-    "version": "0.12.0"
+    "version": "0.13.0"
   },
   "openapi": "3.1.1",
   "paths": {
@@ -70512,7 +72134,7 @@
     },
     "/read/options/payoff": {
       "get": {
-        "description": "`symbols` one `spread:` item of 1 to 4 legs of one expiry, a lone contract one leg (`spread:buy:1:<OCC>`; another item, `option:` included, or `legs`, 400), priced as a `spread:` quote, or with `provider` off one read of that provider's chain on the legs' expiry (its refusals `presets`'; 409 `no_source` where the chain quotes a leg no bid and ask): 200 `PricedSpread`. `net` the signed per-share price the payoff is bought at (default the mid; a credit negative), `qty` combos (default 1), `what_if` `days:iv_shift_pct,…` (each leg `days` later at its IV plus `iv_shift_pct` points, floored at zero; default `5:0,0:10,0:-10`, Time +5d, IV +10%, IV −10%; `none` none), `greek` (`delta`\\|`gamma`\\|`theta`\\|`vega`\\|`rho`) adds that greek's curve at `payoff.current`'s points. The model is the chain's (`GET /get/chains`) at each leg's IV, at `spot`, probabilities lognormal at the legs' mean IV under its 4.34% drift; its members are empty and `null` with no spot, a leg's IV or a leg's model (VIX). `delayed` and `delay_s` as a quote row's: whether the legs' feed runs late, so every figure does, and by how many seconds. 400 a word it does not take or a malformed one, 409 `no_source` where nothing quotes the legs, `no_multiplier`, 400 `bad_ask` for legs of two expiries; 409 `no_multiplier` where the legs state no multiplier",
+        "description": "`symbols` one `spread:` item of 1 to 4 legs of one expiry, a lone contract one leg (`spread:buy:1:<OCC>`; another item, `option:` included, or `legs`, 400), priced as a `spread:` quote, or with `provider` off one read of that provider's chain on the legs' expiry (its refusals `presets`'; 409 `no_source` where the chain quotes a leg no bid and ask): 200 `PricedSpread`. `net` the signed per-share price the payoff is bought at (default the mid; a credit negative), `qty` combos (default 1), `what_if` `days:iv_shift_pct,…` (each leg `days` later at its IV plus `iv_shift_pct` points, floored at zero; default `5:0,0:10,0:-10`, Time +5d, IV +10%, IV −10%; `none` none), `greek` (`delta`\\|`gamma`\\|`theta`\\|`vega`\\|`rho`) adds that greek's curve at `payoff.current`'s points. The model is the chain's (`GET /get/chains`) at each leg's IV, at `spot`, probabilities lognormal at the legs' mean IV under its 4.34% drift; its members are empty and `null` with no spot, a leg's IV or a leg's model (VIX). `delayed` and `delay_s` as a quote row's: whether the legs' feed runs late, so every figure does, and by how many seconds. 400 a word it does not take or a malformed one, 409 `no_source` where nothing quotes the legs, `no_multiplier`, 400 `bad_ask` for legs of two expiries or two settlements (SPX at the open, SPXW at the close); 409 `no_multiplier` where the legs state no multiplier",
         "operationId": "read.options.payoff",
         "parameters": [
           {
@@ -70616,7 +72238,7 @@
     },
     "/read/options/presets": {
       "get": {
-        "description": "33 ready-made setups: 200 `Presets`. Bare, `PresetList`, each template's `legs` `[{right, side, ratio, offset}]` (`right` `null` the shares, `offset` in widths from the strike nearest spot). With `symbols` (one symbol; more is 400 `bad_ask`) one chain read (`expiry`, else the listed expiry nearest 30 days within 60) lays each on it, `width` listed strikes a width (default 2): `LaidPresets`, each preset a `LaidPreset`; a setup holding shares (Covered Call, Covered Put, Protective Put) has `legs`, `net` and `payoff` `null` and `note` why: a draft holds no shares, and its options alone are another position; `legs` `null` and `note` where the chain lists no strike that far out. 409 `no_spot`; 404 `no_expiry` where the chain lists no expiry to build on, 502 `no_chain` where no chain answers",
+        "description": "33 ready-made setups: 200 `Presets`. Bare, `PresetList`, each template's `legs` `[{right, side, ratio, offset}]` (`right` `null` the shares, `offset` in widths from the strike nearest spot). With `symbols` (one symbol; more is 400 `bad_ask`) one chain read (`expiry`, else the listed expiry nearest 30 days within 60) lays each on it, on the one root listing the most contracts that day, `width` listed strikes a width (default 2): `LaidPresets`, each preset a `LaidPreset`; a setup holding shares (Covered Call, Covered Put, Protective Put) has `legs`, `net` and `payoff` `null` and `note` why: a draft holds no shares, and its options alone are another position; `legs` `null` and `note` where the chain lists no strike that far out. 409 `no_spot`; 404 `no_expiry` where the chain lists no expiry to build on, 502 `no_chain` where no chain answers",
         "operationId": "read.options.presets",
         "parameters": [
           {
@@ -73692,7 +75314,7 @@
     },
     "/read/trading/{acct}/ticket": {
       "get": {
-        "description": "on EVERY bound row, 200 `Ticket`, the ticket's face verbatim, what the window's ticket draws, composed by the app from that row's draft, the gate's last verdict and the instrument facts its venue last served, so a snapshot boot answers what was recorded; a `route` that is a refusal (the venue certainly refuses the order) reads `can_send` false and `disposition` `REFUSED · <reason>`; `{\"staged\": false}` on a row with nothing staged, 404 a handle no row has; an open spread states `ref_price` its payoff's max loss per share, or its own net where that loss has no bound or no one expiry, the venue judging it. `changed …/ticket` when a verdict lands, and on a staged spread's re-quote: no edit asked and no vendor called, a row of its `spread:` `quotes` stream (`/ws/market`'s), two-sided and uncrossed (a disconnect unprices it until the next row) and no older than the last evaluation's `net`, at most once per 250 ms and never while an evaluation is out, re-sets `preview`'s `net` (the row's), `natural` and `fill`; `payoff` (off the draft's own net), `greeks`, `venue`, `contract`, `notional`, `warnings`, `feed`, `gate`, `disposition` and `can_send` keep the last evaluation's, and a net whose word turned against the draft's is refused at the place, not here; and on a staged lone instrument's quote: a row of its own `quotes` stream moved, at most once per 250 ms and never while an evaluation is out, `quote` its newest two-sided bid, ask and mid at `ts`, `null` before one or while its source is shut, `spread`, `price_against` and `limit_against` read off it. `ticks` is `null` or the ladder (`[{from, increment}]`) the price, a spread's net, moves on (the venue's own statement of it once read, else Taji's table; `price_against` and `limit_against` count on it), and `track` is `null` or `{anchor, held}` (`anchor` `bid`, `mid` or `ask`, the side of its quote the draft's limit or a spread's net follows): `held` is `null` while it follows, else why the price stays where it is, `no quote to track`, `a live order does not track a delayed quote`, `a plan is written over this entry`, the quotes stream's refusal words or the seat's; `controls.track` is the chips `Bid`/`bid`, `Mid`/`mid`, `Ask`/`ask`, `on` the tracked one, `[]` on a draft that is neither a limit nor a spread. A tracking draft is re-priced off its own quotes stream (a spread's `spread:` row), at most once per 250 ms, under the same `rev` (a re-price mints none), at that side of the quote on the ladder, the passive tick where it falls between two (a buy rounds down, a sell up; a spread's net toward −∞, so `net: null` rests there too), and a spread's `bid` is the lower price the ticket shows and `ask` the higher (a credit's `bid` its natural); pairs ride the re-price by the entry's delta, the size re-derives, `changed …/ticket` is framed, and the gate is re-asked at most once per 5 s and never while one is out (`payoff`, `venue`, `gate`, `disposition` and `can_send` keep the last evaluation's between).",
+        "description": "on EVERY bound row, 200 `Ticket`, the ticket's face verbatim, what the window's ticket draws, composed by the app from that row's draft, the gate's last verdict and the instrument facts its venue last served, so a snapshot boot answers what was recorded; a `route` that is a refusal (the venue certainly refuses the order) reads `can_send` false and `disposition` `REFUSED · <reason>`; `{\"staged\": false}` on a row with nothing staged, 404 a handle no row has; an open spread states `ref_price` its payoff's max loss per share, or its own net where that loss has no bound or its legs end apart, the venue judging it. `changed …/ticket` when a verdict lands, and on a staged spread's re-quote: no edit asked and no vendor called, a row of its `spread:` `quotes` stream (`/ws/market`'s), two-sided and uncrossed (a disconnect unprices it until the next row) and no older than the last evaluation's `net`, at most once per 250 ms and never while an evaluation is out, re-sets `preview`'s `net` (the row's), `natural` and `fill`; `payoff` (off the draft's own net), `greeks`, `venue`, `contract`, `notional`, `warnings`, `feed`, `gate`, `disposition` and `can_send` keep the last evaluation's, and a net whose word turned against the draft's is refused at the place, not here; and on a staged lone instrument's quote: a row of its own `quotes` stream moved, at most once per 250 ms and never while an evaluation is out, `quote` its newest two-sided bid, ask and mid at `ts`, `null` before one or while its source is shut, `spread`, `price_against` and `limit_against` read off it. `ticks` is `null` or the ladder (`[{from, increment}]`) the price, a spread's net, moves on (the venue's own statement of it once read, else Taji's table; `price_against` and `limit_against` count on it), and `track` is `null` or `{anchor, held}` (`anchor` `bid`, `mid` or `ask`, the side of its quote the draft's limit or a spread's net follows): `held` is `null` while it follows, else why the price stays where it is, `no quote to track`, `a live order does not track a delayed quote`, `a plan is written over this entry`, the quotes stream's refusal words or the seat's; `controls.track` is the chips `Bid`/`bid`, `Mid`/`mid`, `Ask`/`ask`, `on` the tracked one, `[]` on a draft that is neither a limit nor a spread. A tracking draft is re-priced off its own quotes stream (a spread's `spread:` row), at most once per 250 ms, under the same `rev` (a re-price mints none), at that side of the quote on the ladder, the passive tick where it falls between two (a buy rounds down, a sell up; a spread's net toward −∞, so `net: null` rests there too), and a spread's `bid` is the lower price the ticket shows and `ask` the higher (a credit's `bid` its natural); pairs ride the re-price by the entry's delta, the size re-derives, `changed …/ticket` is framed, and the gate is re-asked at most once per 5 s and never while one is out (`payoff`, `venue`, `gate`, `disposition` and `can_send` keep the last evaluation's between).",
         "operationId": "read.trading.by_acct.ticket",
         "parameters": [
           {
@@ -75890,7 +77512,7 @@
     },
     "/verb/agent/undo": {
       "post": {
-        "description": "`TakingBack` — a request's changes that still stand as it left them put back, newest first, each by the edit a hand makes, so `chart/undo` afterwards steps through them; with `redo`, those an undo took back put again: a pane under its own id, in its old place while the layout is as the undo left it, else where `add_pane` puts one. A chart turns alone, whatever is linked or synced with it, and gets its `box` and `legs` back; a draft's view closed is dismissed, with no redo. A change that moved since is left as it is, and one only the active Desk can make (a pane opened or closed, a chart's symbol or interval) waits for its Desk. 200 `Request`, the row as it now stands; 404 `not_found` for one no longer kept; 409 `changed` with nothing left to take back or put again, 409 `not_active` when what is left is all on Desks not shown, nothing changed on either. Not the `agent` token's (403 `scope`): an agent does not take back its own request",
+        "description": "`TakingBack` — a request's changes that still stand as it left them put back, newest first, each by the edit a hand makes, so `chart/undo` afterwards steps through them; with `redo`, those an undo took back put again: a pane under its own id, in its old place while the layout is as the undo left it, else where `add_pane` puts one. A chart turns alone, whatever is linked or synced with it, and gets its `box` and `legs` back; a draft's view closed is dismissed, with no redo. A change that moved since is left as it is; an edit of a `taji.view` is the parts it wrote, so another part changed since stays and stops nothing, as does a control or a table's sort the user set. One only the active Desk can make (a pane opened or closed, a chart's symbol or interval) waits for its Desk. 200 `Request`, the row as it now stands; 404 `not_found` for one no longer kept; 409 `changed` with nothing left to take back or put again, 409 `not_active` when what is left is all on Desks not shown, nothing changed on either. Not the `agent` token's (403 `scope`): an agent does not take back its own request",
         "operationId": "verb.agent.undo",
         "parameters": [],
         "requestBody": {
@@ -77160,7 +78782,7 @@
     },
     "/verb/desk/{id}/chart/set_provider": {
       "post": {
-        "description": "`Pinning`, no pane the Desk's chart pane; any Desk, a pane of its active layout of any kind (`<pane>` its id, chart or not) or an answer. A chart: 200 `Changed`, `node` `desk/<id>/chart/<pane>/view`, and `changed` on it, its bars loaded again, and `changed desk/<id>/layout` where the pin moved. Any other: 200 `Changed`, `node` `desk/<id>/layout`, and `changed` on it, nothing loaded; whether the provider serves what the pane reads is that read's to refuse. The pin is `layout`'s `panes[].provider` (`answers[].provider`), kept across relaunches and `set_kind`, its provider unlinked, switched off or behind the locked vault since included, until `null` or the pane's end. 400 `bad_ask` no `provider`, or a `pane_id` that is not the path's; 422 `not_linked` a provider not linked here (409 `vault_locked` behind the locked vault), 501 `not_served` a refused plugin's source, on a chart the error a `get/bars` of the pane's symbol pinned to it answers, on any other pane `reason` alone (`reason` the refusal), nothing kept; 404 `desk`/`pane` (an unknown Desk or pane)",
+        "description": "`Pinning`, no pane the Desk's chart pane; any Desk, a pane of its active layout (`<pane>` its id, chart or not) or an answer, of a kind whose reads take a pin: `chart`, `ladder`, `chain`, `news`, `financials`, `filings`, `calendar`, `screener`, or a `taji.table`, `taji.card`, `taji.profile`, `taji.levels` or `taji.view` with a read of a core product that names no `provider`; a plugin's own product is its plugin's alone to serve, so a read of one keeps it. A chart: 200 `Changed`, `node` `desk/<id>/chart/<pane>/view`, and `changed` on it, its bars loaded again, and `changed desk/<id>/layout` where the pin moved. Any other: 200 `Changed`, `node` `desk/<id>/layout`, and `changed` on it, nothing loaded; whether the provider serves what the pane reads is that read's to refuse. The pin is `layout`'s `panes[].provider` (`answers[].provider`), kept across relaunches and `set_kind`, its provider unlinked, switched off or behind the locked vault since included, until `null` or the pane's end. 400 `bad_ask` no `provider`, or a `pane_id` that is not the path's, 400 `kind` a provider on a pane whose reads take no pin (`null` is taken on any); 422 `not_linked` a provider not linked here (409 `vault_locked` behind the locked vault), 501 `not_served` a refused plugin's source, on a chart the error a `get/bars` of the pane's symbol pinned to it answers, on any other pane `reason` alone (`reason` the refusal), nothing kept; 404 `desk`/`pane` (an unknown Desk or pane)",
         "operationId": "verb.desk.by_id.chart.set_provider",
         "parameters": [
           {
@@ -77200,7 +78822,7 @@
                 }
               }
             },
-            "description": "`bad_ask`"
+            "description": "`bad_ask`, `kind`"
           },
           "404": {
             "content": {
@@ -78246,7 +79868,7 @@
     },
     "/verb/desk/{id}/chart/{pane}/set_provider": {
       "post": {
-        "description": "`Pinning`, no pane the Desk's chart pane; any Desk, a pane of its active layout of any kind (`<pane>` its id, chart or not) or an answer. A chart: 200 `Changed`, `node` `desk/<id>/chart/<pane>/view`, and `changed` on it, its bars loaded again, and `changed desk/<id>/layout` where the pin moved. Any other: 200 `Changed`, `node` `desk/<id>/layout`, and `changed` on it, nothing loaded; whether the provider serves what the pane reads is that read's to refuse. The pin is `layout`'s `panes[].provider` (`answers[].provider`), kept across relaunches and `set_kind`, its provider unlinked, switched off or behind the locked vault since included, until `null` or the pane's end. 400 `bad_ask` no `provider`, or a `pane_id` that is not the path's; 422 `not_linked` a provider not linked here (409 `vault_locked` behind the locked vault), 501 `not_served` a refused plugin's source, on a chart the error a `get/bars` of the pane's symbol pinned to it answers, on any other pane `reason` alone (`reason` the refusal), nothing kept; 404 `desk`/`pane` (an unknown Desk or pane)",
+        "description": "`Pinning`, no pane the Desk's chart pane; any Desk, a pane of its active layout (`<pane>` its id, chart or not) or an answer, of a kind whose reads take a pin: `chart`, `ladder`, `chain`, `news`, `financials`, `filings`, `calendar`, `screener`, or a `taji.table`, `taji.card`, `taji.profile`, `taji.levels` or `taji.view` with a read of a core product that names no `provider`; a plugin's own product is its plugin's alone to serve, so a read of one keeps it. A chart: 200 `Changed`, `node` `desk/<id>/chart/<pane>/view`, and `changed` on it, its bars loaded again, and `changed desk/<id>/layout` where the pin moved. Any other: 200 `Changed`, `node` `desk/<id>/layout`, and `changed` on it, nothing loaded; whether the provider serves what the pane reads is that read's to refuse. The pin is `layout`'s `panes[].provider` (`answers[].provider`), kept across relaunches and `set_kind`, its provider unlinked, switched off or behind the locked vault since included, until `null` or the pane's end. 400 `bad_ask` no `provider`, or a `pane_id` that is not the path's, 400 `kind` a provider on a pane whose reads take no pin (`null` is taken on any); 422 `not_linked` a provider not linked here (409 `vault_locked` behind the locked vault), 501 `not_served` a refused plugin's source, on a chart the error a `get/bars` of the pane's symbol pinned to it answers, on any other pane `reason` alone (`reason` the refusal), nothing kept; 404 `desk`/`pane` (an unknown Desk or pane)",
         "operationId": "verb.desk.by_id.chart.by_pane.set_provider",
         "parameters": [
           {
@@ -78298,7 +79920,7 @@
                 }
               }
             },
-            "description": "`bad_ask`"
+            "description": "`bad_ask`, `kind`"
           },
           "404": {
             "content": {
@@ -79561,7 +81183,7 @@
     },
     "/verb/desk/{id}/layout/add_pane": {
       "post": {
-        "description": "Add one pane to the layout against an anchor pane (name it: the default is the focused pane, which the user may move mid-turn): `left`, `right`, `above` or `below` halves the anchor's stack, the new pane on that side, and `tab` adds it to the anchor's stack as its active tab; `position` defaults to `right`. A split that leaves a half under its panes' least size in the canvas's 24 lines (a chart 6x6 columns by rows) is refused (`no_room`); with no anchor named, a pane with no room beside the focused one lands in the largest stack with room. In an empty layout the pane fills the canvas. Supply `window` to freeze the new pane to a historical range (evidence exhibit). Answers `{\"node\",\"pane_ids\":[<new id>]}`: the pane EXISTS, though its data may not have loaded (it fills behind a skeleton). A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations` for a body the schema refuses, 404 `unknown_pane`, 409 `no_room`, or 409 `declined`, its `reason` led by `range_unavailable` and the available extent for a bad `window`. For a side-by-side COMPARISON, `chart.set_layout` with a fitting preset gives every pane an even share. Reserve this tool for purely additive intent (\"also open X\"). `kind` defaults to `chart`, on `symbol` (an item, `kind:text`) and `timeframe` where given, else the focused chart's (a `window` needs both); any other kind takes neither.\n`LayoutReshape`, `NewPane`, `PaneRemoval`, `PaneFocus` or `PaneRekind`, the generated schema's own input (`SetLayoutCmd`, `AddPaneCmd`, `RemovePaneCmd`, `FocusPaneCmd`, `SetKindCmd`); 200 `Panes`. A pane is of a `kind`: `chart`, `ladder`, `book`, `watchlist` or an enabled plugin's pane word `<plugin>.<word>` (an installed plugin's are its `GET /read/plugins` row's `ui.panes`; a compiled-in plugin's are its manifest's), the `kind` each `layout.panes[]` row carries; a pane whose plugin is since disabled or gone is kept as it is; only a chart has a symbol, timeframe, window and `chart/<pane>` node, the others follow the focused chart, or their link group's (`set_link`) (`book` the stage). `add_pane {kind?, anchor_pane_id?, position?, props?, provisional?, lease?}` places the pane against the anchor (the focused pane by default): `left`, `right` (the default), `above` and `below` halve the anchor's stack, `tab` joins it as its active tab, and in an empty layout it fills the canvas; `kind` defaults to `chart`, on `symbol` and `timeframe` where given, else the focused chart's (with none, the desk's last; a `window` needs both), and any other kind takes neither (else 400); a `set_layout` slot's `kind` rekinds that slot, an unlisted new slot is a chart; `set_kind {pane_id, kind, symbol?, timeframe?}` rekinds in place, same id and place, a new chart taking the focused chart's symbol and timeframe where none is given and a chart leaving taking its indicators with it, and its props cleared. `props` is the pane's whole, held to its kind's schema (`GET /read/plugins`), 400 `bad_props` naming what does not fit, 400 `no_props` for a kind that holds none. `provisional` opens an answer on any Desk instead, placed nowhere and floating over it: its id in `pane_ids`, `chat` the request's `x-taji-chat`, shown, and with eight held the least recently focused ends; `lease {chart, layers: [{definition, params}]}` the layers it draws on that chart while shown, each a `layers[]` id of `GET /read/plugins` taking its params as `add_indicator` would, else 400 `bad_ask`; a provisional `chart`, or a `lease` on a pane that is not provisional, 400. `focus_pane` on an answer shows it (stamps `last_focus_utc`), on any Desk; every other verb here names no answer (404 `unknown_pane`). 400 a body the schema refuses, 404 `unknown_pane`, 409 `no_room` a split that leaves a half under its panes' least size, or a `tab` onto a stack under the pane's, a `set_kind` into a stack under the new kind's, or a `set_layout` whose slot leaves a pane (a slot's `kind` taken as the pane) under its kind's, each changing nothing (in the canvas's 24 lines, columns by rows: a chart 6x6, a ladder 5x7, a book 7x4, a chain 9x7, any other kind 3x3; an add with no `anchor_pane_id` first tries the largest stack with room, at `position` and then a quarter turn from it), 409 `declined` the plan's or the apply's own words (`would_close_user_panes`, `range_unavailable` with the extent, `<word> is not a pane kind of an enabled plugin`, `<id> is a draft` for a draft's kind anywhere but in an answer, which `keep` docks). The window and the wire share one apply path, so a change here redraws",
+        "description": "Add one pane to the layout against an anchor pane (name it: the default is the focused pane, which the user may move mid-turn): `left`, `right`, `above` or `below` halves the anchor's stack, the new pane on that side, and `tab` adds it to the anchor's stack as its active tab; `position` defaults to `right`. A split that leaves a half under its panes' least size in the canvas's 24 lines (a chart 6x6 columns by rows) is refused (`no_room`); with no anchor named, a pane with no room beside the focused one lands in the largest stack with room. In an empty layout the pane fills the canvas. Supply `window` to freeze the new pane to a historical range (evidence exhibit). Answers `{\"node\",\"pane_ids\":[<new id>]}`: the pane EXISTS, though its data may not have loaded (it fills behind a skeleton). A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations` for a body the schema refuses, 404 `unknown_pane`, 409 `no_room`, or 409 `declined`, its `reason` led by `range_unavailable` and the available extent for a bad `window`. For a side-by-side COMPARISON, `chart.set_layout` with a fitting preset gives every pane an even share. Reserve this tool for purely additive intent (\"also open X\"). `kind` defaults to `chart`, on `symbol` (an item, `kind:text`) and `timeframe` where given, else the focused chart's (a `window` needs both); any other kind takes neither.\n`LayoutReshape`, `NewPane`, `PaneRemoval`, `PaneFocus` or `PaneRekind`, the generated schema's own input (`SetLayoutCmd`, `AddPaneCmd`, `RemovePaneCmd`, `FocusPaneCmd`, `SetKindCmd`); 200 `Panes`. A pane is of a `kind`: `chart`, `ladder`, `book`, `watchlist` or an enabled plugin's pane word `<plugin>.<word>` (an installed plugin's are its `GET /read/plugins` row's `ui.panes`; a compiled-in plugin's are its manifest's), the `kind` each `layout.panes[]` row carries; a pane whose plugin is since disabled or gone is kept as it is; only a chart has a symbol, timeframe, window and `chart/<pane>` node, the others follow the focused chart, or their link group's (`set_link`) (`book` the stage). `add_pane {kind?, anchor_pane_id?, position?, props?, provisional?, lease?}` places the pane against the anchor (the focused pane by default): `left`, `right` (the default), `above` and `below` halve the anchor's stack, `tab` joins it as its active tab, and in an empty layout it fills the canvas; `kind` defaults to `chart`, on `symbol` and `timeframe` where given, else the focused chart's (with none, the desk's last; a `window` needs both), and any other kind takes neither (else 400); a `set_layout` slot's `kind` rekinds that slot, an unlisted new slot is a chart; `set_kind {pane_id, kind, symbol?, timeframe?}` rekinds in place, same id and place, a new chart taking the focused chart's symbol and timeframe where none is given and a chart leaving taking its indicators with it, and its props cleared. `props` is the pane's whole, held to its kind's schema (`GET /read/plugins`), 400 `bad_props` naming what does not fit, a `taji.view`'s part by its node, and there too a part `GET /get/<product>` would answer 400 whoever is linked (no such product or word, a word it needs left out, a symbol with no kind) or a column it has none of; a provider that is missing or not linked and a plugin's product are taken; 400 `no_props` for a kind that holds none. `provisional` opens an answer on any Desk instead, placed nowhere and floating over it: its id in `pane_ids`, `chat` the request's `x-taji-chat`, shown, and with eight held the least recently focused ends; `lease {chart, layers: [{definition, params}]}` the layers it draws on that chart while shown, each a `layers[]` id of `GET /read/plugins` taking its params as `add_indicator` would, else 400 `bad_ask`; a provisional `chart`, or a `lease` on a pane that is not provisional, 400. `focus_pane` on an answer shows it (stamps `last_focus_utc`), on any Desk; every other verb here names no answer (404 `unknown_pane`). 400 a body the schema refuses, 404 `unknown_pane`, 409 `no_room` a split that leaves a half under its panes' least size, or a `tab` onto a stack under the pane's, a `set_kind` into a stack under the new kind's, or a `set_layout` whose slot leaves a pane (a slot's `kind` taken as the pane) under its kind's, each changing nothing (in the canvas's 24 lines, columns by rows: a chart 6x6, a ladder 5x7, a book 7x4, a chain 9x7, any other kind 3x3; an add with no `anchor_pane_id` first tries the largest stack with room, at `position` and then a quarter turn from it), 409 `declined` the plan's or the apply's own words (`would_close_user_panes`, `range_unavailable` with the extent, `<word> is not a pane kind of an enabled plugin`, `<id> is a draft` for a draft's kind anywhere but in an answer, which `keep` docks). The window and the wire share one apply path, so a change here redraws",
         "operationId": "verb.desk.by_id.layout.add_pane",
         "parameters": [
           {
@@ -79723,7 +81345,7 @@
     },
     "/verb/desk/{id}/layout/focus_pane": {
       "post": {
-        "description": "Move focus (the active-pane highlight + scroll) to a pane: the narration camera, focus each pane as you describe it. This is view state, not an edit: not undoable. Answers `{\"node\",\"pane_ids\":[…]}`; `pane_ids` is empty. A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations`, 404 `unknown_pane`, 409 `no_room` or `declined`.\n`LayoutReshape`, `NewPane`, `PaneRemoval`, `PaneFocus` or `PaneRekind`, the generated schema's own input (`SetLayoutCmd`, `AddPaneCmd`, `RemovePaneCmd`, `FocusPaneCmd`, `SetKindCmd`); 200 `Panes`. A pane is of a `kind`: `chart`, `ladder`, `book`, `watchlist` or an enabled plugin's pane word `<plugin>.<word>` (an installed plugin's are its `GET /read/plugins` row's `ui.panes`; a compiled-in plugin's are its manifest's), the `kind` each `layout.panes[]` row carries; a pane whose plugin is since disabled or gone is kept as it is; only a chart has a symbol, timeframe, window and `chart/<pane>` node, the others follow the focused chart, or their link group's (`set_link`) (`book` the stage). `add_pane {kind?, anchor_pane_id?, position?, props?, provisional?, lease?}` places the pane against the anchor (the focused pane by default): `left`, `right` (the default), `above` and `below` halve the anchor's stack, `tab` joins it as its active tab, and in an empty layout it fills the canvas; `kind` defaults to `chart`, on `symbol` and `timeframe` where given, else the focused chart's (with none, the desk's last; a `window` needs both), and any other kind takes neither (else 400); a `set_layout` slot's `kind` rekinds that slot, an unlisted new slot is a chart; `set_kind {pane_id, kind, symbol?, timeframe?}` rekinds in place, same id and place, a new chart taking the focused chart's symbol and timeframe where none is given and a chart leaving taking its indicators with it, and its props cleared. `props` is the pane's whole, held to its kind's schema (`GET /read/plugins`), 400 `bad_props` naming what does not fit, 400 `no_props` for a kind that holds none. `provisional` opens an answer on any Desk instead, placed nowhere and floating over it: its id in `pane_ids`, `chat` the request's `x-taji-chat`, shown, and with eight held the least recently focused ends; `lease {chart, layers: [{definition, params}]}` the layers it draws on that chart while shown, each a `layers[]` id of `GET /read/plugins` taking its params as `add_indicator` would, else 400 `bad_ask`; a provisional `chart`, or a `lease` on a pane that is not provisional, 400. `focus_pane` on an answer shows it (stamps `last_focus_utc`), on any Desk; every other verb here names no answer (404 `unknown_pane`). 400 a body the schema refuses, 404 `unknown_pane`, 409 `no_room` a split that leaves a half under its panes' least size, or a `tab` onto a stack under the pane's, a `set_kind` into a stack under the new kind's, or a `set_layout` whose slot leaves a pane (a slot's `kind` taken as the pane) under its kind's, each changing nothing (in the canvas's 24 lines, columns by rows: a chart 6x6, a ladder 5x7, a book 7x4, a chain 9x7, any other kind 3x3; an add with no `anchor_pane_id` first tries the largest stack with room, at `position` and then a quarter turn from it), 409 `declined` the plan's or the apply's own words (`would_close_user_panes`, `range_unavailable` with the extent, `<word> is not a pane kind of an enabled plugin`, `<id> is a draft` for a draft's kind anywhere but in an answer, which `keep` docks). The window and the wire share one apply path, so a change here redraws",
+        "description": "Move focus (the active-pane highlight + scroll) to a pane: the narration camera, focus each pane as you describe it. This is view state, not an edit: not undoable. Answers `{\"node\",\"pane_ids\":[…]}`; `pane_ids` is empty. A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations`, 404 `unknown_pane`, 409 `no_room` or `declined`.\n`LayoutReshape`, `NewPane`, `PaneRemoval`, `PaneFocus` or `PaneRekind`, the generated schema's own input (`SetLayoutCmd`, `AddPaneCmd`, `RemovePaneCmd`, `FocusPaneCmd`, `SetKindCmd`); 200 `Panes`. A pane is of a `kind`: `chart`, `ladder`, `book`, `watchlist` or an enabled plugin's pane word `<plugin>.<word>` (an installed plugin's are its `GET /read/plugins` row's `ui.panes`; a compiled-in plugin's are its manifest's), the `kind` each `layout.panes[]` row carries; a pane whose plugin is since disabled or gone is kept as it is; only a chart has a symbol, timeframe, window and `chart/<pane>` node, the others follow the focused chart, or their link group's (`set_link`) (`book` the stage). `add_pane {kind?, anchor_pane_id?, position?, props?, provisional?, lease?}` places the pane against the anchor (the focused pane by default): `left`, `right` (the default), `above` and `below` halve the anchor's stack, `tab` joins it as its active tab, and in an empty layout it fills the canvas; `kind` defaults to `chart`, on `symbol` and `timeframe` where given, else the focused chart's (with none, the desk's last; a `window` needs both), and any other kind takes neither (else 400); a `set_layout` slot's `kind` rekinds that slot, an unlisted new slot is a chart; `set_kind {pane_id, kind, symbol?, timeframe?}` rekinds in place, same id and place, a new chart taking the focused chart's symbol and timeframe where none is given and a chart leaving taking its indicators with it, and its props cleared. `props` is the pane's whole, held to its kind's schema (`GET /read/plugins`), 400 `bad_props` naming what does not fit, a `taji.view`'s part by its node, and there too a part `GET /get/<product>` would answer 400 whoever is linked (no such product or word, a word it needs left out, a symbol with no kind) or a column it has none of; a provider that is missing or not linked and a plugin's product are taken; 400 `no_props` for a kind that holds none. `provisional` opens an answer on any Desk instead, placed nowhere and floating over it: its id in `pane_ids`, `chat` the request's `x-taji-chat`, shown, and with eight held the least recently focused ends; `lease {chart, layers: [{definition, params}]}` the layers it draws on that chart while shown, each a `layers[]` id of `GET /read/plugins` taking its params as `add_indicator` would, else 400 `bad_ask`; a provisional `chart`, or a `lease` on a pane that is not provisional, 400. `focus_pane` on an answer shows it (stamps `last_focus_utc`), on any Desk; every other verb here names no answer (404 `unknown_pane`). 400 a body the schema refuses, 404 `unknown_pane`, 409 `no_room` a split that leaves a half under its panes' least size, or a `tab` onto a stack under the pane's, a `set_kind` into a stack under the new kind's, or a `set_layout` whose slot leaves a pane (a slot's `kind` taken as the pane) under its kind's, each changing nothing (in the canvas's 24 lines, columns by rows: a chart 6x6, a ladder 5x7, a book 7x4, a chain 9x7, any other kind 3x3; an add with no `anchor_pane_id` first tries the largest stack with room, at `position` and then a quarter turn from it), 409 `declined` the plan's or the apply's own words (`would_close_user_panes`, `range_unavailable` with the extent, `<word> is not a pane kind of an enabled plugin`, `<id> is a draft` for a draft's kind anywhere but in an answer, which `keep` docks). The window and the wire share one apply path, so a change here redraws",
         "operationId": "verb.desk.by_id.layout.focus_pane",
         "parameters": [
           {
@@ -80075,7 +81697,7 @@
     },
     "/verb/desk/{id}/layout/remove_pane": {
       "post": {
-        "description": "Remove a pane THIS AGENT created earlier (e.g. an evidence pane that no longer earns its space). Panes the user created, and the currently-active pane, are refused. Answers `{\"node\",\"pane_ids\":[…]}`; `pane_ids` is empty. A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations`, 404 `unknown_pane`, 409 `no_room` or `declined`.\n`LayoutReshape`, `NewPane`, `PaneRemoval`, `PaneFocus` or `PaneRekind`, the generated schema's own input (`SetLayoutCmd`, `AddPaneCmd`, `RemovePaneCmd`, `FocusPaneCmd`, `SetKindCmd`); 200 `Panes`. A pane is of a `kind`: `chart`, `ladder`, `book`, `watchlist` or an enabled plugin's pane word `<plugin>.<word>` (an installed plugin's are its `GET /read/plugins` row's `ui.panes`; a compiled-in plugin's are its manifest's), the `kind` each `layout.panes[]` row carries; a pane whose plugin is since disabled or gone is kept as it is; only a chart has a symbol, timeframe, window and `chart/<pane>` node, the others follow the focused chart, or their link group's (`set_link`) (`book` the stage). `add_pane {kind?, anchor_pane_id?, position?, props?, provisional?, lease?}` places the pane against the anchor (the focused pane by default): `left`, `right` (the default), `above` and `below` halve the anchor's stack, `tab` joins it as its active tab, and in an empty layout it fills the canvas; `kind` defaults to `chart`, on `symbol` and `timeframe` where given, else the focused chart's (with none, the desk's last; a `window` needs both), and any other kind takes neither (else 400); a `set_layout` slot's `kind` rekinds that slot, an unlisted new slot is a chart; `set_kind {pane_id, kind, symbol?, timeframe?}` rekinds in place, same id and place, a new chart taking the focused chart's symbol and timeframe where none is given and a chart leaving taking its indicators with it, and its props cleared. `props` is the pane's whole, held to its kind's schema (`GET /read/plugins`), 400 `bad_props` naming what does not fit, 400 `no_props` for a kind that holds none. `provisional` opens an answer on any Desk instead, placed nowhere and floating over it: its id in `pane_ids`, `chat` the request's `x-taji-chat`, shown, and with eight held the least recently focused ends; `lease {chart, layers: [{definition, params}]}` the layers it draws on that chart while shown, each a `layers[]` id of `GET /read/plugins` taking its params as `add_indicator` would, else 400 `bad_ask`; a provisional `chart`, or a `lease` on a pane that is not provisional, 400. `focus_pane` on an answer shows it (stamps `last_focus_utc`), on any Desk; every other verb here names no answer (404 `unknown_pane`). 400 a body the schema refuses, 404 `unknown_pane`, 409 `no_room` a split that leaves a half under its panes' least size, or a `tab` onto a stack under the pane's, a `set_kind` into a stack under the new kind's, or a `set_layout` whose slot leaves a pane (a slot's `kind` taken as the pane) under its kind's, each changing nothing (in the canvas's 24 lines, columns by rows: a chart 6x6, a ladder 5x7, a book 7x4, a chain 9x7, any other kind 3x3; an add with no `anchor_pane_id` first tries the largest stack with room, at `position` and then a quarter turn from it), 409 `declined` the plan's or the apply's own words (`would_close_user_panes`, `range_unavailable` with the extent, `<word> is not a pane kind of an enabled plugin`, `<id> is a draft` for a draft's kind anywhere but in an answer, which `keep` docks). The window and the wire share one apply path, so a change here redraws",
+        "description": "Remove a pane THIS AGENT created earlier (e.g. an evidence pane that no longer earns its space). Panes the user created, and the currently-active pane, are refused. Answers `{\"node\",\"pane_ids\":[…]}`; `pane_ids` is empty. A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations`, 404 `unknown_pane`, 409 `no_room` or `declined`.\n`LayoutReshape`, `NewPane`, `PaneRemoval`, `PaneFocus` or `PaneRekind`, the generated schema's own input (`SetLayoutCmd`, `AddPaneCmd`, `RemovePaneCmd`, `FocusPaneCmd`, `SetKindCmd`); 200 `Panes`. A pane is of a `kind`: `chart`, `ladder`, `book`, `watchlist` or an enabled plugin's pane word `<plugin>.<word>` (an installed plugin's are its `GET /read/plugins` row's `ui.panes`; a compiled-in plugin's are its manifest's), the `kind` each `layout.panes[]` row carries; a pane whose plugin is since disabled or gone is kept as it is; only a chart has a symbol, timeframe, window and `chart/<pane>` node, the others follow the focused chart, or their link group's (`set_link`) (`book` the stage). `add_pane {kind?, anchor_pane_id?, position?, props?, provisional?, lease?}` places the pane against the anchor (the focused pane by default): `left`, `right` (the default), `above` and `below` halve the anchor's stack, `tab` joins it as its active tab, and in an empty layout it fills the canvas; `kind` defaults to `chart`, on `symbol` and `timeframe` where given, else the focused chart's (with none, the desk's last; a `window` needs both), and any other kind takes neither (else 400); a `set_layout` slot's `kind` rekinds that slot, an unlisted new slot is a chart; `set_kind {pane_id, kind, symbol?, timeframe?}` rekinds in place, same id and place, a new chart taking the focused chart's symbol and timeframe where none is given and a chart leaving taking its indicators with it, and its props cleared. `props` is the pane's whole, held to its kind's schema (`GET /read/plugins`), 400 `bad_props` naming what does not fit, a `taji.view`'s part by its node, and there too a part `GET /get/<product>` would answer 400 whoever is linked (no such product or word, a word it needs left out, a symbol with no kind) or a column it has none of; a provider that is missing or not linked and a plugin's product are taken; 400 `no_props` for a kind that holds none. `provisional` opens an answer on any Desk instead, placed nowhere and floating over it: its id in `pane_ids`, `chat` the request's `x-taji-chat`, shown, and with eight held the least recently focused ends; `lease {chart, layers: [{definition, params}]}` the layers it draws on that chart while shown, each a `layers[]` id of `GET /read/plugins` taking its params as `add_indicator` would, else 400 `bad_ask`; a provisional `chart`, or a `lease` on a pane that is not provisional, 400. `focus_pane` on an answer shows it (stamps `last_focus_utc`), on any Desk; every other verb here names no answer (404 `unknown_pane`). 400 a body the schema refuses, 404 `unknown_pane`, 409 `no_room` a split that leaves a half under its panes' least size, or a `tab` onto a stack under the pane's, a `set_kind` into a stack under the new kind's, or a `set_layout` whose slot leaves a pane (a slot's `kind` taken as the pane) under its kind's, each changing nothing (in the canvas's 24 lines, columns by rows: a chart 6x6, a ladder 5x7, a book 7x4, a chain 9x7, any other kind 3x3; an add with no `anchor_pane_id` first tries the largest stack with room, at `position` and then a quarter turn from it), 409 `declined` the plan's or the apply's own words (`would_close_user_panes`, `range_unavailable` with the extent, `<word> is not a pane kind of an enabled plugin`, `<id> is a draft` for a draft's kind anywhere but in an answer, which `keep` docks). The window and the wire share one apply path, so a change here redraws",
         "operationId": "verb.desk.by_id.layout.remove_pane",
         "parameters": [
           {
@@ -80231,7 +81853,7 @@
     },
     "/verb/desk/{id}/layout/set_kind": {
       "post": {
-        "description": "Change what one pane shows, in place: same id, same place. To `chart` it takes `symbol` (an item, `kind:text`) and `timeframe`, else the focused chart's; off `chart` its indicators and drawings go. The layout's last chart pane cannot change kind.\n`LayoutReshape`, `NewPane`, `PaneRemoval`, `PaneFocus` or `PaneRekind`, the generated schema's own input (`SetLayoutCmd`, `AddPaneCmd`, `RemovePaneCmd`, `FocusPaneCmd`, `SetKindCmd`); 200 `Panes`. A pane is of a `kind`: `chart`, `ladder`, `book`, `watchlist` or an enabled plugin's pane word `<plugin>.<word>` (an installed plugin's are its `GET /read/plugins` row's `ui.panes`; a compiled-in plugin's are its manifest's), the `kind` each `layout.panes[]` row carries; a pane whose plugin is since disabled or gone is kept as it is; only a chart has a symbol, timeframe, window and `chart/<pane>` node, the others follow the focused chart, or their link group's (`set_link`) (`book` the stage). `add_pane {kind?, anchor_pane_id?, position?, props?, provisional?, lease?}` places the pane against the anchor (the focused pane by default): `left`, `right` (the default), `above` and `below` halve the anchor's stack, `tab` joins it as its active tab, and in an empty layout it fills the canvas; `kind` defaults to `chart`, on `symbol` and `timeframe` where given, else the focused chart's (with none, the desk's last; a `window` needs both), and any other kind takes neither (else 400); a `set_layout` slot's `kind` rekinds that slot, an unlisted new slot is a chart; `set_kind {pane_id, kind, symbol?, timeframe?}` rekinds in place, same id and place, a new chart taking the focused chart's symbol and timeframe where none is given and a chart leaving taking its indicators with it, and its props cleared. `props` is the pane's whole, held to its kind's schema (`GET /read/plugins`), 400 `bad_props` naming what does not fit, 400 `no_props` for a kind that holds none. `provisional` opens an answer on any Desk instead, placed nowhere and floating over it: its id in `pane_ids`, `chat` the request's `x-taji-chat`, shown, and with eight held the least recently focused ends; `lease {chart, layers: [{definition, params}]}` the layers it draws on that chart while shown, each a `layers[]` id of `GET /read/plugins` taking its params as `add_indicator` would, else 400 `bad_ask`; a provisional `chart`, or a `lease` on a pane that is not provisional, 400. `focus_pane` on an answer shows it (stamps `last_focus_utc`), on any Desk; every other verb here names no answer (404 `unknown_pane`). 400 a body the schema refuses, 404 `unknown_pane`, 409 `no_room` a split that leaves a half under its panes' least size, or a `tab` onto a stack under the pane's, a `set_kind` into a stack under the new kind's, or a `set_layout` whose slot leaves a pane (a slot's `kind` taken as the pane) under its kind's, each changing nothing (in the canvas's 24 lines, columns by rows: a chart 6x6, a ladder 5x7, a book 7x4, a chain 9x7, any other kind 3x3; an add with no `anchor_pane_id` first tries the largest stack with room, at `position` and then a quarter turn from it), 409 `declined` the plan's or the apply's own words (`would_close_user_panes`, `range_unavailable` with the extent, `<word> is not a pane kind of an enabled plugin`, `<id> is a draft` for a draft's kind anywhere but in an answer, which `keep` docks). The window and the wire share one apply path, so a change here redraws",
+        "description": "Change what one pane shows, in place: same id, same place. To `chart` it takes `symbol` (an item, `kind:text`) and `timeframe`, else the focused chart's; off `chart` its indicators and drawings go. The layout's last chart pane cannot change kind.\n`LayoutReshape`, `NewPane`, `PaneRemoval`, `PaneFocus` or `PaneRekind`, the generated schema's own input (`SetLayoutCmd`, `AddPaneCmd`, `RemovePaneCmd`, `FocusPaneCmd`, `SetKindCmd`); 200 `Panes`. A pane is of a `kind`: `chart`, `ladder`, `book`, `watchlist` or an enabled plugin's pane word `<plugin>.<word>` (an installed plugin's are its `GET /read/plugins` row's `ui.panes`; a compiled-in plugin's are its manifest's), the `kind` each `layout.panes[]` row carries; a pane whose plugin is since disabled or gone is kept as it is; only a chart has a symbol, timeframe, window and `chart/<pane>` node, the others follow the focused chart, or their link group's (`set_link`) (`book` the stage). `add_pane {kind?, anchor_pane_id?, position?, props?, provisional?, lease?}` places the pane against the anchor (the focused pane by default): `left`, `right` (the default), `above` and `below` halve the anchor's stack, `tab` joins it as its active tab, and in an empty layout it fills the canvas; `kind` defaults to `chart`, on `symbol` and `timeframe` where given, else the focused chart's (with none, the desk's last; a `window` needs both), and any other kind takes neither (else 400); a `set_layout` slot's `kind` rekinds that slot, an unlisted new slot is a chart; `set_kind {pane_id, kind, symbol?, timeframe?}` rekinds in place, same id and place, a new chart taking the focused chart's symbol and timeframe where none is given and a chart leaving taking its indicators with it, and its props cleared. `props` is the pane's whole, held to its kind's schema (`GET /read/plugins`), 400 `bad_props` naming what does not fit, a `taji.view`'s part by its node, and there too a part `GET /get/<product>` would answer 400 whoever is linked (no such product or word, a word it needs left out, a symbol with no kind) or a column it has none of; a provider that is missing or not linked and a plugin's product are taken; 400 `no_props` for a kind that holds none. `provisional` opens an answer on any Desk instead, placed nowhere and floating over it: its id in `pane_ids`, `chat` the request's `x-taji-chat`, shown, and with eight held the least recently focused ends; `lease {chart, layers: [{definition, params}]}` the layers it draws on that chart while shown, each a `layers[]` id of `GET /read/plugins` taking its params as `add_indicator` would, else 400 `bad_ask`; a provisional `chart`, or a `lease` on a pane that is not provisional, 400. `focus_pane` on an answer shows it (stamps `last_focus_utc`), on any Desk; every other verb here names no answer (404 `unknown_pane`). 400 a body the schema refuses, 404 `unknown_pane`, 409 `no_room` a split that leaves a half under its panes' least size, or a `tab` onto a stack under the pane's, a `set_kind` into a stack under the new kind's, or a `set_layout` whose slot leaves a pane (a slot's `kind` taken as the pane) under its kind's, each changing nothing (in the canvas's 24 lines, columns by rows: a chart 6x6, a ladder 5x7, a book 7x4, a chain 9x7, any other kind 3x3; an add with no `anchor_pane_id` first tries the largest stack with room, at `position` and then a quarter turn from it), 409 `declined` the plan's or the apply's own words (`would_close_user_panes`, `range_unavailable` with the extent, `<word> is not a pane kind of an enabled plugin`, `<id> is a draft` for a draft's kind anywhere but in an answer, which `keep` docks). The window and the wire share one apply path, so a change here redraws",
         "operationId": "verb.desk.by_id.layout.set_kind",
         "parameters": [
           {
@@ -80314,7 +81936,7 @@
     },
     "/verb/desk/{id}/layout/set_layout": {
       "post": {
-        "description": "Split or reshape the Desk's layout, its charts and other panes, to a named preset and bind its slots — e.g. a 2×2 of historical evidence panes around a live chart. On a Desk with no panes, this creates the first projection. GROW-OR-REBIND ONLY: a preset smaller than the current pane count is rejected (`would_close_user_panes`) — this tool never closes panes. Slots are the preset's stacks in reading order, 0-based, and the layout's panes fill them in that order; unlisted slots keep/inherit their binding; a slot with `window` becomes a frozen historical exhibit. Answers `{\"node\",\"pane_ids\":[…]}`, the layout's pane ids in slot order (use them to target follow-up tools); the panes fill behind skeletons, so a read of `desk/<id>/chart` shows the loaded state. A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations` for a body the schema refuses, 404 `unknown_pane`, 409 `no_room`, or 409 `declined`, its `reason` led by `range_unavailable` and the available data extent for a bad window, or by `would_close_user_panes`. Comparison / side-by-side asks (\"next to\", \"beside\", \"compare\") belong here — a fitting preset (e.g. `two_col`) gives every pane an even share of the canvas.\n`LayoutReshape`, `NewPane`, `PaneRemoval`, `PaneFocus` or `PaneRekind`, the generated schema's own input (`SetLayoutCmd`, `AddPaneCmd`, `RemovePaneCmd`, `FocusPaneCmd`, `SetKindCmd`); 200 `Panes`. A pane is of a `kind`: `chart`, `ladder`, `book`, `watchlist` or an enabled plugin's pane word `<plugin>.<word>` (an installed plugin's are its `GET /read/plugins` row's `ui.panes`; a compiled-in plugin's are its manifest's), the `kind` each `layout.panes[]` row carries; a pane whose plugin is since disabled or gone is kept as it is; only a chart has a symbol, timeframe, window and `chart/<pane>` node, the others follow the focused chart, or their link group's (`set_link`) (`book` the stage). `add_pane {kind?, anchor_pane_id?, position?, props?, provisional?, lease?}` places the pane against the anchor (the focused pane by default): `left`, `right` (the default), `above` and `below` halve the anchor's stack, `tab` joins it as its active tab, and in an empty layout it fills the canvas; `kind` defaults to `chart`, on `symbol` and `timeframe` where given, else the focused chart's (with none, the desk's last; a `window` needs both), and any other kind takes neither (else 400); a `set_layout` slot's `kind` rekinds that slot, an unlisted new slot is a chart; `set_kind {pane_id, kind, symbol?, timeframe?}` rekinds in place, same id and place, a new chart taking the focused chart's symbol and timeframe where none is given and a chart leaving taking its indicators with it, and its props cleared. `props` is the pane's whole, held to its kind's schema (`GET /read/plugins`), 400 `bad_props` naming what does not fit, 400 `no_props` for a kind that holds none. `provisional` opens an answer on any Desk instead, placed nowhere and floating over it: its id in `pane_ids`, `chat` the request's `x-taji-chat`, shown, and with eight held the least recently focused ends; `lease {chart, layers: [{definition, params}]}` the layers it draws on that chart while shown, each a `layers[]` id of `GET /read/plugins` taking its params as `add_indicator` would, else 400 `bad_ask`; a provisional `chart`, or a `lease` on a pane that is not provisional, 400. `focus_pane` on an answer shows it (stamps `last_focus_utc`), on any Desk; every other verb here names no answer (404 `unknown_pane`). 400 a body the schema refuses, 404 `unknown_pane`, 409 `no_room` a split that leaves a half under its panes' least size, or a `tab` onto a stack under the pane's, a `set_kind` into a stack under the new kind's, or a `set_layout` whose slot leaves a pane (a slot's `kind` taken as the pane) under its kind's, each changing nothing (in the canvas's 24 lines, columns by rows: a chart 6x6, a ladder 5x7, a book 7x4, a chain 9x7, any other kind 3x3; an add with no `anchor_pane_id` first tries the largest stack with room, at `position` and then a quarter turn from it), 409 `declined` the plan's or the apply's own words (`would_close_user_panes`, `range_unavailable` with the extent, `<word> is not a pane kind of an enabled plugin`, `<id> is a draft` for a draft's kind anywhere but in an answer, which `keep` docks). The window and the wire share one apply path, so a change here redraws",
+        "description": "Split or reshape the Desk's layout, its charts and other panes, to a named preset and bind its slots — e.g. a 2×2 of historical evidence panes around a live chart. On a Desk with no panes, this creates the first projection. GROW-OR-REBIND ONLY: a preset smaller than the current pane count is rejected (`would_close_user_panes`) — this tool never closes panes. Slots are the preset's stacks in reading order, 0-based, and the layout's panes fill them in that order; unlisted slots keep/inherit their binding; a slot with `window` becomes a frozen historical exhibit. Answers `{\"node\",\"pane_ids\":[…]}`, the layout's pane ids in slot order (use them to target follow-up tools); the panes fill behind skeletons, so a read of `desk/<id>/chart` shows the loaded state. A refusal is `{\"error\",\"reason\"}`: 400 `bad_ask` with `violations` for a body the schema refuses, 404 `unknown_pane`, 409 `no_room`, or 409 `declined`, its `reason` led by `range_unavailable` and the available data extent for a bad window, or by `would_close_user_panes`. Comparison / side-by-side asks (\"next to\", \"beside\", \"compare\") belong here — a fitting preset (e.g. `two_col`) gives every pane an even share of the canvas.\n`LayoutReshape`, `NewPane`, `PaneRemoval`, `PaneFocus` or `PaneRekind`, the generated schema's own input (`SetLayoutCmd`, `AddPaneCmd`, `RemovePaneCmd`, `FocusPaneCmd`, `SetKindCmd`); 200 `Panes`. A pane is of a `kind`: `chart`, `ladder`, `book`, `watchlist` or an enabled plugin's pane word `<plugin>.<word>` (an installed plugin's are its `GET /read/plugins` row's `ui.panes`; a compiled-in plugin's are its manifest's), the `kind` each `layout.panes[]` row carries; a pane whose plugin is since disabled or gone is kept as it is; only a chart has a symbol, timeframe, window and `chart/<pane>` node, the others follow the focused chart, or their link group's (`set_link`) (`book` the stage). `add_pane {kind?, anchor_pane_id?, position?, props?, provisional?, lease?}` places the pane against the anchor (the focused pane by default): `left`, `right` (the default), `above` and `below` halve the anchor's stack, `tab` joins it as its active tab, and in an empty layout it fills the canvas; `kind` defaults to `chart`, on `symbol` and `timeframe` where given, else the focused chart's (with none, the desk's last; a `window` needs both), and any other kind takes neither (else 400); a `set_layout` slot's `kind` rekinds that slot, an unlisted new slot is a chart; `set_kind {pane_id, kind, symbol?, timeframe?}` rekinds in place, same id and place, a new chart taking the focused chart's symbol and timeframe where none is given and a chart leaving taking its indicators with it, and its props cleared. `props` is the pane's whole, held to its kind's schema (`GET /read/plugins`), 400 `bad_props` naming what does not fit, a `taji.view`'s part by its node, and there too a part `GET /get/<product>` would answer 400 whoever is linked (no such product or word, a word it needs left out, a symbol with no kind) or a column it has none of; a provider that is missing or not linked and a plugin's product are taken; 400 `no_props` for a kind that holds none. `provisional` opens an answer on any Desk instead, placed nowhere and floating over it: its id in `pane_ids`, `chat` the request's `x-taji-chat`, shown, and with eight held the least recently focused ends; `lease {chart, layers: [{definition, params}]}` the layers it draws on that chart while shown, each a `layers[]` id of `GET /read/plugins` taking its params as `add_indicator` would, else 400 `bad_ask`; a provisional `chart`, or a `lease` on a pane that is not provisional, 400. `focus_pane` on an answer shows it (stamps `last_focus_utc`), on any Desk; every other verb here names no answer (404 `unknown_pane`). 400 a body the schema refuses, 404 `unknown_pane`, 409 `no_room` a split that leaves a half under its panes' least size, or a `tab` onto a stack under the pane's, a `set_kind` into a stack under the new kind's, or a `set_layout` whose slot leaves a pane (a slot's `kind` taken as the pane) under its kind's, each changing nothing (in the canvas's 24 lines, columns by rows: a chart 6x6, a ladder 5x7, a book 7x4, a chain 9x7, any other kind 3x3; an add with no `anchor_pane_id` first tries the largest stack with room, at `position` and then a quarter turn from it), 409 `declined` the plan's or the apply's own words (`would_close_user_panes`, `range_unavailable` with the extent, `<word> is not a pane kind of an enabled plugin`, `<id> is a draft` for a draft's kind anywhere but in an answer, which `keep` docks). The window and the wire share one apply path, so a change here redraws",
         "operationId": "verb.desk.by_id.layout.set_layout",
         "parameters": [
           {
@@ -80450,7 +82072,7 @@
     },
     "/verb/desk/{id}/layout/set_props": {
       "post": {
-        "description": "`PropsSetting`; any Desk, a pane of its active layout or an answer: its props replaced whole (`props`), or changed in place by a JSON Patch (`edits`, RFC 6902), every edit or none, an answer shown. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout`; 400 `bad_ask` (neither `props` nor `edits`, or both), `bad_props` (a path that is not there names its first missing part and the names beside it), `no_props` (a kind that holds none, a chart's among them); 404 `pane`, `desk`; 409 `changed {now}`: on the `agent` token, a place it writes (a list, for an insert or a remove in one; the whole, for `props`) holds another value than when the agent last wrote it or was last told of it, refused once and taken when sent again, no other token's write ever refused so; or, on any token, a `test` that fails. `now` maps each such path to its value there, `null` for none. What the agent knew is kept in memory: after a relaunch nothing is refused so",
+        "description": "`PropsSetting`; any Desk, a pane of its active layout or an answer: its props replaced whole (`props`), or changed in place by a JSON Patch (`edits`, RFC 6902), every edit or none, an answer shown. 200 `Changed`, `node` `desk/<id>/layout`, and `changed desk/<id>/layout`; 400 `bad_ask` (neither `props` nor `edits`, or both), `bad_props` (as `add_pane`'s, a part that can never be answered only on the `agent` token and only where the props held had it not; a path that is not there names its first missing part and the names beside it), `no_props` (a kind that holds none, a chart's among them); 404 `pane`, `desk`; 409 `changed {now}`: on the `agent` token, a place it writes (a list, for an insert or a remove in one; the whole, for `props`) holds another value than when the same chat last wrote it or was last told of it, or is in a list with another part at its place (a table's `sort` aside, which the user sets), refused once and taken when sent again, no other token's write ever refused so; or, on any token, a `test` that fails. `now` maps each such path to its value there, `null` for none, the list where its part is another. What a chat knew is kept in memory: after a relaunch, or before its first write there, nothing is refused so",
         "operationId": "verb.desk.by_id.layout.set_props",
         "parameters": [
           {

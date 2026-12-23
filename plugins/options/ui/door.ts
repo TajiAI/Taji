@@ -11,7 +11,7 @@ export const DESCRIPTIONS: Record<string, string> = {
   scratch: "First select the underlying asset and option type — call or put.",
 };
 
-/** A refused draft write in one sentence: the kernel's reason, without its inner tags; its status and words where it gives none. */
+/** A refused draft write in one sentence: the kernel's reason, without its inner tags; its code where it gives none. */
 export function draftRefusal(status: number, body: unknown): string {
   const reason = (body as { reason?: unknown } | null)?.reason;
   if (typeof reason !== "string" || !reason.trim()) return refusalLine(status, body);

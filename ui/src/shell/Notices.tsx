@@ -2,6 +2,8 @@
 // here and the alert fires (`chart/toasts.tsx`). One notice per order row of the kernel's `events` node, whoever acted:
 // each `changed events` frame, and a `lagged` one, reads the rows after the last one read, one read at a time, and the row's own title,
 // side, quantity and prices are the toast's words; an order's second rejected row, the one with the reason, takes its first's place. Nothing toasts for what stood before the first read (the baseline), but a halt still on (`HaltReason`); when that read failed, the first to answer toasts the rows from this page's start on.
+// The window's note (`ui/undo.ts`: what a pane or a plugin says, ⌘Z's change, an act refused that is no order's) toasts here too, whatever pane has focus:
+// one at a time, plain or marked as refused, shown whatever the trading filter.
 // Rejected, a page act's refusal, trading halted and a phone's new Remote Control session (with Sign out) stay until ✕; the rest leave on
 // their own. Trading settings' Show only rejection
 // notifications keeps only those, and Sounds' Who filter hides a notice by who acted. Each row plays its sound cue,
@@ -27,7 +29,7 @@ import { playSound } from "@taji/kit/trade/sounds";
 import type { OwnSound } from "@taji/kit/trade/sounds/names";
 import { burst, cueBridge, cueOf, exitFailed, heldSounds, soundOf, SOUNDS_KEY, whoOf, type Cue, type Who } from "@taji/kit/shell/cues";
 import { onPhone, onRefused } from "@taji/plugin/host";
-import { undoChart } from "@taji/plugin/window";
+import { undoChart, useUndoNote } from "@taji/plugin/window";
 import { stamp } from "../connections/Channels";
 import { sessionName, type RemoteNode } from "../connections/Remote";
 import { refusal } from "../link/forms";
@@ -187,7 +189,6 @@ function RequestNotice({ id, act, onUndone }: { id: string; act: string; onUndon
   return (
     <>
       <span className="nt-line">{row ? requestLine(row) : sentence(act)}</span>
-      <Said role="alert" className="nt-words" data-eid="notice.said" said={refusal} />
       {row && row.undo > 0 && (
         <span className="nt-do">
           <Button size="small" data-eid="notice.undo" aria-disabled={sent !== null} onClick={() => void undo()}>
@@ -195,6 +196,7 @@ function RequestNotice({ id, act, onUndone }: { id: string; act: string; onUndon
           </Button>
         </span>
       )}
+      <Said role="alert" className="nt-words" data-eid="notice.said" said={refusal} />
     </>
   );
 }
@@ -458,6 +460,26 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
       }),
     [],
   );
+  // One note at a time, the newest on top; one said before this stack was drawn is over.
+  const note = useUndoNote();
+  const told = useRef(note?.n);
+  useEffect(() => {
+    if (!note || note.n === told.current) return;
+    told.current = note.n;
+    manager.current.close("note");
+    manager.current.add({
+      id: "note",
+      type: "notice",
+      data: { eid: "notice.note" },
+      timeout: LINGER_MS,
+      title: (
+        <span className="nt-head" data-kind={note.refused ? "refused" : "note"}>
+          <i className="dot" />
+          <span className="nt-note">{note.text}</span>
+        </span>
+      ),
+    });
+  }, [note]);
   /** Whether the halt that stood before this page was read: only it is told here, one begun since by its event. */
   const stood = useRef(false);
   const standing = (words: string | null) => {

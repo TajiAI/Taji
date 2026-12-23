@@ -1,7 +1,7 @@
 // Whose a pane's figures are, said once a pane in its head or foot: `Schwab`, `Yahoo Finance D · Delayed 15m`,
 // `Yahoo Finance and FRED`, or `Taji` for what the kernel worked out. A single figure that is another's says so in its own tip.
 // Pressed, it lists who could answer: Auto, the linked providers that serve the product, then those to link. In a pane about
-// the product (`PaneSource`) a pick pins the pane; anywhere else it leads the product's ranking. `SourceRefused` is the line
+// the product (`PaneSource`) a pick pins the pane; anywhere else it leads the product's ranking, which the list's head says. `SourceRefused` is the line
 // over a pane whose pin cannot serve. A framed plugin may post neither, so its mark is words alone.
 import { Menu } from "@base-ui/react/menu";
 import { Check, Pin } from "lucide-react";
@@ -22,7 +22,7 @@ import { useNode } from "../state/store";
 import { via } from "../state/transport";
 import { Refused, verb } from "../state/wire";
 import { fieldPatch } from "./acts";
-import { bound, say } from "./host";
+import { bound, sayRefused } from "./host";
 import "./source-mark.css";
 
 type Schemas = components["schemas"];
@@ -37,7 +37,7 @@ const AND = new Intl.ListFormat("en", { type: "conjunction" });
 
 /** `by`'s names, once each in its order; null where it names none. */
 export function sourceWords(by: readonly (string | null | undefined)[]): string | null {
-  const who = [...new Set(by.filter((one) => !!one))].map((one) => (one === TAJI ? "Taji" : named(one!)));
+  const who = [...new Set(by.filter((one) => !!one))].map((one) => named(one!));
   return who.length ? AND.format(who) : null;
 }
 
@@ -72,7 +72,7 @@ function servers(coverage: Schemas["Coverage"], link: LinkNode | undefined, prod
 
 /** Whether the kernel took the act; its refusal goes on the host's note. */
 function took(answer: { status: number; body: unknown }): boolean {
-  if (answer.status !== 200) say(said(answer.body));
+  if (answer.status !== 200) sayRefused(answer.body);
   return answer.status === 200;
 }
 
@@ -133,16 +133,23 @@ function Sources({ eid, product, item, now, at }: { eid: string; product: string
   };
   return (
     <>
-      <Menu.RadioGroup value={picked ?? AUTO} onValueChange={pick}>
-        <Row value={AUTO} eid={`${eid}.auto`} note={picked === null ? now : null}>
-          Auto
-        </Row>
-        {linked.map((one) => (
-          <Row key={one.id} value={one.id} eid={`${eid}.pick.${one.id}`} note={one.why} disabled={one.why !== null}>
-            {named(one.id)}
+      <Menu.Group>
+        {!at && (
+          <Menu.GroupLabel className="tb-cap" data-eid={`${eid}.scope`}>
+            For {productWord(product)} in every pane on Auto
+          </Menu.GroupLabel>
+        )}
+        <Menu.RadioGroup value={picked ?? AUTO} onValueChange={pick}>
+          <Row value={AUTO} eid={`${eid}.auto`} note={picked === null ? now : null}>
+            Auto
           </Row>
-        ))}
-      </Menu.RadioGroup>
+          {linked.map((one) => (
+            <Row key={one.id} value={one.id} eid={`${eid}.pick.${one.id}`} note={one.why} disabled={one.why !== null}>
+              {named(one.id)}
+            </Row>
+          ))}
+        </Menu.RadioGroup>
+      </Menu.Group>
       {!coverage.data && (
         <p className="tb-cap" role="status" data-eid={`${eid}.pending`}>
           {coverage.error ? `Could not read the providers: ${coverage.error.message}` : "Reading providers"}
@@ -235,11 +242,11 @@ function Unlinked({ provider }: { provider: string }) {
 }
 
 /** Over a pane whose pinned read was refused with `error`, beside the refusal the pane draws: the way back to Auto. Nothing where the
- *  pane has no pin or the ask itself was bad, which Auto would refuse too. */
+ *  pane has no pin or the ask itself was bad, which Auto would refuse too; a pane of `any` product says its pin whatever its reads answer. */
 export function SourceRefused({ error }: { error: unknown }) {
   const at = useContext(PaneSource);
   useProviders();
-  if (!at?.provider || !(error instanceof Refused) || error.status === 400) return null;
+  if (!at?.provider || (at.product !== "any" && (!(error instanceof Refused) || error.status === 400))) return null;
   const unlinked = (refusalOf(error) as { error?: unknown } | null)?.error === "not_linked";
   return (
     <p className="pane-state source-refused" role="status" data-eid="pane.source.refused">

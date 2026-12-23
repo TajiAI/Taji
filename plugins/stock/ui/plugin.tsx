@@ -23,10 +23,10 @@ const ViewTools = (pane: PaneProps) => (
 export default definePlugin({
   id: "stock",
   panes: [
-    { kind: "taji.table", label: "Table", Icon: lucide(Table2), link: true, Body: Table },
-    { kind: "taji.card", label: "Card", Icon: lucide(ChartSpline), link: true, Body: Card },
-    { kind: "taji.profile", label: "Profile", Icon: lucide(Rows3), Body: Profile },
-    { kind: "taji.levels", label: "Levels", Icon: lucide(List), Body: Levels },
-    { kind: "taji.view", label: "View", Icon: lucide(LayoutDashboard), link: true, Body: View, Tools: ViewTools },
+    { kind: "taji.table", label: "Table", Icon: lucide(Table2), link: true, source: "any", Body: Table },
+    { kind: "taji.card", label: "Card", Icon: lucide(ChartSpline), link: true, source: "any", Body: Card },
+    { kind: "taji.profile", label: "Profile", Icon: lucide(Rows3), source: "any", Body: Profile },
+    { kind: "taji.levels", label: "Levels", Icon: lucide(List), source: "any", Body: Levels },
+    { kind: "taji.view", label: "View", Icon: lucide(LayoutDashboard), link: true, source: "any", Body: View, Tools: ViewTools },
   ],
 });

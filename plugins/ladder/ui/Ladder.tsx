@@ -1,15 +1,15 @@
 // The DOM on the focused pane's symbol, off the `depth` book and the
-// `trades` last print streamed on `/ws/market`; where nothing linked streams depth, the quote's best bid and ask sizes
-// alone; a pane's pick that cannot stream it says why and draws no row. The last is the live print, else the live
+// `trades` last print streamed on `/ws/market`; where nothing linked streams depth it says so, with the way to link one, over
+// the quote's best bid and ask sizes alone; a pane's pick that cannot stream it says why and draws no row. The last is the live print, else the live
 // quote's; with neither, the bar's close, marked, and nothing is traded, since the kernel takes an order's type from the
 // spot the DOM sends. A row holds `per` ticks, its sizes summed by the kernel; a bar is a limit at the row's edge nearest
 // the market for its side, ⌘ a stop, which the kernel refuses through the market; what every button does is `acts.ts`.
 import { ListX, Lock, LockOpen, Minus, Plus, Search, X } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject, type WheelEvent } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject, type WheelEvent } from "react";
 import { cents, hue, price, qty as qtyText, size, sum, TODAY_TIP } from "@taji/kit/book/rows";
 import { movable, order as orderOf, orderList, type Order } from "@taji/kit/book/trades";
-import { type DockProps, invalidate, keep, markNote, onFrame, read, Refused, setting, SourceMark, STAGE_LOADING, useBarsPick, useDayQuote, useDisplayTz, useNode, usePositions, useQuote, useStage, useTicks, useTradingSettings, type Quote } from "@taji/plugin";
-import { cancelOrder, closePosition, PLACE_BUDGET_MS, reversePosition, SymbolSearch, stageBook, useBookAccount, trade, type Post, send } from "@taji/plugin/window";
+import { type DockProps, invalidate, keep, markNote, onFrame, PaneSource, read, Refused, setting, SourceMark, STAGE_LOADING, useBarsPick, useDayQuote, useDisplayTz, useNode, usePositions, useQuote, useStage, useTicks, useTradingSettings, type Quote } from "@taji/plugin";
+import { cancelOrder, closePosition, openView, PLACE_BUDGET_MS, reversePosition, SymbolSearch, stageBook, useBookAccount, trade, type Post, send } from "@taji/plugin/window";
 import { fmtPrice, precision, specOf, type Spec } from "@taji/kit/chart/instrument";
 import { textOf } from "@taji/kit/state/item";
 import { lastMove } from "@taji/kit/state/quote";
@@ -86,6 +86,9 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
   const keeping = shown !== per && wanted.rows.length === 0 && wanted.lapsed === null && !wanted.refused && kept.rows.length > 0;
   if (shown !== per && !keeping) setShown(per);
   const depth = keeping ? kept : wanted;
+  const pin = useContext(PaneSource)?.provider ?? null;
+  // On Auto the kernel's reason is each linked provider's own, a list of them.
+  const unserved = pin === null && (depth.refused?.body as { error?: string } | null)?.error === "not_served";
   const book = bookFeed(depth.rows);
   const venue = depth.scope?.venues?.length === 1 ? depth.scope.venues[0]! : null;
   // A book not heard from, or whose feed is lost, is not one to trade against: its cells refuse, its sizes dim.
@@ -237,7 +240,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     followed.current = { symbol, at };
   }
   // Under a refused pick the quote's sizes would be another provider's.
-  const rows = at === null || n === 0 || depth.refused ? [] : ladder(at, tick, grid, n);
+  const rows = at === null || n === 0 || (depth.refused && pin !== null) ? [] : ladder(at, tick, grid, n);
   /** The largest size shown, every bar's full length: one variable on the rows, so a new one renders no rung. */
   const peak = Math.max(0, ...rows.flatMap((row) => [grouped.bids.get(row) ?? 0, grouped.asks.get(row) ?? 0])) || 1;
 
@@ -503,8 +506,13 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
         </p>
       )}
       {depth.refused && (
-        <p className="dm-said" data-eid="ladder.refused">
-          {sentence(depth.refused.body)}
+        <p className="dm-said" data-eid="ladder.refused" data-feed={unserved ? "none" : undefined}>
+          {unserved ? `No linked source streams a book for ${symbol}` : sentence(depth.refused.body)}
+          {unserved && (
+            <Act eid="ladder.link" onClick={() => openView("connections")}>
+              Link a source
+            </Act>
+          )}
         </p>
       )}
       {said ? (

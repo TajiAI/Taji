@@ -270,6 +270,11 @@ test("the distribution's key names each bar colour drawn and the base", () => {
   expect(markup).toContain("dist-lo");
   expect(markup).toContain("dist-hi");
   expect(text(markup)).toContain("below entry at or above entry each session open");
+  // Several symbols: no base binned, so none outlined or named in the key; its rate stays in the line below.
+  const several = drawn({ ...FILM, base: [], below: 0, above: 0 });
+  expect(several).not.toContain("dist-base");
+  expect(several).not.toContain("dist-key-base");
+  expect(several.match(/class="dist-bar /g)).toHaveLength(FILM.counts.length);
 });
 
 test("the bars' colours are their own, never a hit's or a miss's: no series colour the head's dots or the days' lines wear", () => {

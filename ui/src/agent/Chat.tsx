@@ -391,9 +391,9 @@ export function Chat({
     return () => removeEventListener("pagehide", leave);
   }, [session, popped]);
 
-  // Before paint, with the fold or the layout it stands on.
+  // Before paint, with the fold or the layout it stands on. As another desk is first shown, `chat` is still the last one's (`seen`).
   useLayoutEffect(() => {
-    if (deskId) publishDrawing(deskId, chat, layout?.answers ?? []);
+    if (deskId && seen.current.deskId === deskId) publishDrawing(deskId, chat, layout?.answers ?? []);
   }, [deskId, chat, layout]);
   // A desk left, or its chat gone with this window's panel, is drawn on no more.
   useEffect(() => (deskId ? () => publishDrawing(deskId, EMPTY, []) : undefined), [deskId]);
