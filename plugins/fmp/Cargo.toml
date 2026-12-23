@@ -17,6 +17,9 @@ serde_json.workspace = true
 jiff.workspace = true
 tokio.workspace = true
 log.workspace = true
+# The sockets' frames, as `Login::dial` hands them out.
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
 
 [dev-dependencies]
 taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["egress-harness"] }

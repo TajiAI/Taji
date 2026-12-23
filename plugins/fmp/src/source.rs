@@ -1,7 +1,8 @@
 //! Financial Modeling Prep's reads: the bars of stocks, indices, coins and
 //! currency pairs off the client the seat files, and their quotes and forming
 //! day off FMP's quote row, which states the last regular price and the day's
-//! figures and never a book. Every other product is read in its own module.
+//! figures and never a book, which its sockets' quotes alone state
+//! ([`Source::open_ticks`]). Every other product is read in its own module.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -20,10 +21,12 @@ use taji_plugin::vendor::releases::Role;
 use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, bar_start, px};
 use taji_plugin::vendor::{
     CHECK_TIMEOUT, Day, Facts, KeyVerdict, Pair, Plan, Pulled, Rows, Seat, Seated, Source, Span,
-    Unit, VendorError, Words, read, ticks, vendor_error,
+    TickAsk, TickEvent, TickTx, Unit, VendorError, Words, read, ticks, vendor_error,
 };
+use tokio::sync::broadcast;
 
 use crate::bars::traded;
+use crate::live::{self, FmpStream, Heard};
 use crate::{
     Client, FmpError, analysts, calendar, disclosures, economic, lookup, market, provider, spell,
     statements,
@@ -43,6 +46,12 @@ pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (INDEX, DataProduct::Quotes, Span::Now),
     (CRYPTO, DataProduct::Quotes, Span::Now),
     (FOREX, DataProduct::Quotes, Span::Now),
+    (EQUITY, DataProduct::Quotes, Span::Live),
+    (CRYPTO, DataProduct::Quotes, Span::Live),
+    (FOREX, DataProduct::Quotes, Span::Live),
+    (EQUITY, DataProduct::Trades, Span::Live),
+    (CRYPTO, DataProduct::Trades, Span::Live),
+    (FOREX, DataProduct::Trades, Span::Live),
     (EQUITY, DataProduct::Search, Span::History),
     (EQUITY, DataProduct::Instrument, Span::History),
     (EQUITY, DataProduct::Details, Span::History),
@@ -90,17 +99,42 @@ const WORDS: &[(DataProduct, Span, &str)] = &[
 
 const DAY_AND_LAST: &[&str] = &["last", "prev_close", "change", "change_pct"];
 
-const WITH_VOLUME: &[&str] = &["last", "volume", "prev_close", "change", "change_pct"];
+/// [`DAY_AND_LAST`], and a live quote's book.
+const WITH_BOOK: &[&str] = &[
+    "bid",
+    "ask",
+    "bid_size",
+    "ask_size",
+    "last",
+    "prev_close",
+    "change",
+    "change_pct",
+];
+
+const WITH_BOOK_AND_VOLUME: &[&str] = &[
+    "bid",
+    "ask",
+    "bid_size",
+    "ask_size",
+    "last",
+    "volume",
+    "prev_close",
+    "change",
+    "change_pct",
+];
 
 const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (EQUITY, DataProduct::Bars, &[]),
     (INDEX, DataProduct::Bars, &[]),
     (CRYPTO, DataProduct::Bars, &[]),
     (FOREX, DataProduct::Bars, &[]),
-    (EQUITY, DataProduct::Quotes, WITH_VOLUME),
+    (EQUITY, DataProduct::Quotes, WITH_BOOK_AND_VOLUME),
     (INDEX, DataProduct::Quotes, DAY_AND_LAST),
-    (CRYPTO, DataProduct::Quotes, WITH_VOLUME),
-    (FOREX, DataProduct::Quotes, DAY_AND_LAST),
+    (CRYPTO, DataProduct::Quotes, WITH_BOOK_AND_VOLUME),
+    (FOREX, DataProduct::Quotes, WITH_BOOK),
+    (EQUITY, DataProduct::Trades, &["size"]),
+    (CRYPTO, DataProduct::Trades, &["size"]),
+    (FOREX, DataProduct::Trades, &["size"]),
     (
         EQUITY,
         DataProduct::Search,
@@ -318,11 +352,12 @@ static CAP: ProviderCap = ProviderCap {
 };
 
 /// What FMP declares: daily bars and quotes of stocks, indices, coins and
-/// currency pairs, minutes of the first two, a stock's reference data, the
-/// market's calendars, news and screens, insiders' and Congress's disclosures,
-/// analysts' estimates and ratings, earnings calls, and three indices' and a
-/// fund's members. Its plans gate routes and symbols, not classes, so each is
-/// learned off FMP's own refusal.
+/// currency pairs, live quotes and trades of all but indices, minutes of
+/// stocks and indices, a stock's reference data, the market's calendars, news
+/// and screens, insiders' and Congress's disclosures, analysts' estimates and
+/// ratings, earnings calls, and three indices' and a fund's members. Its plans
+/// gate routes and symbols, not classes, so each is learned off FMP's own
+/// refusal.
 pub static FACTS: Facts = Facts {
     id: crate::ID,
     seat: Seat::Key { anew: false },
@@ -392,6 +427,9 @@ fn bars(
 #[derive(Default)]
 pub struct Fmp {
     seated: Mutex<Option<Arc<Client>>>,
+    /// The linked login's sockets, one a class it streams, kept across seats
+    /// of that login.
+    streams: Mutex<Vec<(InstrumentClass, Arc<FmpStream>)>>,
     /// The client a test seats in place of one over the linked key's login.
     held: Option<Arc<Client>>,
     /// The fake vendor a test's source dials; `None` is the vendor.
@@ -421,10 +459,35 @@ impl Fmp {
         self.at.as_deref().unwrap_or(crate::BASE_URL)
     }
 
+    /// Where `url`, one of [`live::HOSTS`], is dialled.
+    fn socket(&self, url: &str) -> String {
+        let at = self.at.as_ref();
+        at.map_or_else(|| url.into(), |at| at.replacen("http", "ws", 1))
+    }
+
     fn client(&self) -> Result<Arc<Client>, VendorError> {
         (self.seated.lock().unwrap_or_else(PoisonError::into_inner))
             .clone()
             .ok_or(VendorError::NoStoredCredentials)
+    }
+
+    /// `login`'s sockets, those held where they are its own; another login's
+    /// end.
+    fn stream_on(&self, login: Option<Login>) {
+        let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = |login: &Login| streams.iter().any(|(_, held)| held.same_login(login.id()));
+        if login.as_ref().is_some_and(kept) {
+            return;
+        }
+        for (_, old) in streams.drain(..) {
+            old.end("fmp: its key was replaced or unlinked");
+        }
+        if let Some(login) = login {
+            streams.extend(live::HOSTS.map(|(class, url)| {
+                let stream = FmpStream::new(login.clone(), &self.socket(url));
+                (class, Arc::new(stream))
+            }));
+        }
     }
 }
 
@@ -438,10 +501,12 @@ impl Source for Fmp {
     /// relink's key is the one read and a route the last plan lacked is asked
     /// again.
     fn seat(&self, cx: &Cx) -> Option<Seated> {
+        let login = self.held.is_none().then(|| cx.login(None)).flatten();
         let client = match &self.held {
             Some(held) => Some(held.clone()),
-            None => (cx.login(None)).map(|login| Arc::new(Client::new(login, self.base()))),
+            None => (login.clone()).map(|login| Arc::new(Client::new(login, self.base()))),
         };
+        self.stream_on(login);
         (self.seated.lock().unwrap_or_else(PoisonError::into_inner)).clone_from(&client);
         Some(Seated {
             history: Some(client?),
@@ -464,11 +529,12 @@ impl Source for Fmp {
         }
     }
 
-    /// The host of the API its key is sent to.
+    /// The hosts of the API and the sockets its key is sent to.
     fn hosts(&self) -> Vec<String> {
-        (reqwest::Url::parse(self.base()).ok())
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .into_iter()
+        let sockets = live::HOSTS.map(|(_, url)| self.socket(url));
+        std::iter::once(self.base().to_string())
+            .chain(sockets)
+            .filter_map(|url| Some(reqwest::Url::parse(&url).ok()?.host_str()?.to_owned()))
             .collect()
     }
 
@@ -524,6 +590,102 @@ impl Source for Fmp {
     fn rate_limits(&self) -> Vec<(String, Vec<Spend>)> {
         crate::rate_limits()
     }
+
+    /// An item's quotes or trades off its class's socket ([`relay`]).
+    fn open_ticks(
+        &self,
+        cx: &Cx,
+        ask: &TickAsk,
+        tx: TickTx,
+    ) -> Result<tokio::task::AbortHandle, VendorError> {
+        let (class, product, item) = (ask.class, ask.product, ask.asked.key());
+        let none = || VendorError::NoSource(format!("fmp streams no {} of {item}", product.wire()));
+        if !READS.contains(&(class, product, Span::Live)) {
+            return Err(none());
+        }
+        let symbol = spell(&ask.asked).ok_or_else(none)?;
+        let stream = (self
+            .streams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter())
+        .find_map(|(of, stream)| (*of == class).then(|| stream.clone()))
+        .ok_or(VendorError::NoStoredCredentials)?;
+        Ok(cx.spawn(async move {
+            let heard = stream.subscribe(&symbol);
+            if let Some(end) = relay(heard, (&item, class), product, &tx).await {
+                let _ = tx.send(end);
+            }
+        }))
+    }
+}
+
+/// `heard` onto `tx` as `symbol`'s `product`, until the socket ends (its end
+/// answered) or no consumer is left (`None`).
+async fn relay(
+    mut heard: broadcast::Receiver<Heard>,
+    of: (&str, InstrumentClass),
+    product: DataProduct,
+    tx: &TickTx,
+) -> Option<TickEvent> {
+    loop {
+        let event = match heard.recv().await {
+            Ok(Heard::Tick(frame)) => match tick(of, product, &frame, ticks::now_ns()) {
+                Some(event) => event,
+                None => continue,
+            },
+            Ok(Heard::Shut(why)) => TickEvent::Shut(why),
+            Ok(Heard::Refused(why)) => return Some(TickEvent::PlanRefused(why)),
+            Ok(Heard::Lapsed(why)) => return Some(TickEvent::Lapsed(why)),
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                tx.lost(n);
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => {
+                return Some(TickEvent::Lapsed("fmp: the socket closed".into()));
+            }
+        };
+        if tx.send(event).is_err() {
+            return None;
+        }
+    }
+}
+
+/// One socket frame as `product`'s event, taken at `now` (ns): a trade, which
+/// is a quote's last print too, or a quote. FMP does not say whether either is
+/// delayed.
+fn tick(
+    (symbol, class): (&str, InstrumentClass),
+    product: DataProduct,
+    frame: &Value,
+    now: i64,
+) -> Option<TickEvent> {
+    let (of, at) = ((symbol, class, provider()), (instant(&frame["t"]), now));
+    match frame["type"].as_str()? {
+        "Q" if product == DataProduct::Quotes => {
+            let book = ["bp", "ap", "bs", "as"].map(|key| nonzero(&frame[key]));
+            ticks::quote_tick(of, book, at, None).map(TickEvent::Quote)
+        }
+        "T" => {
+            let print = (nonzero(&frame["lp"])?, nonzero(&frame["ls"]));
+            ticks::trade_tick(of, print, at, None).map(TickEvent::Trade)
+        }
+        _ => None,
+    }
+}
+
+/// A frame's `t` in ns. FMP documents no unit, so its size says it: seconds,
+/// ms, µs or ns; any other is no instant.
+fn instant(t: &Value) -> Option<i64> {
+    let t = t.as_i64()?;
+    let unit = match t.checked_ilog10()? {
+        9 => 1_000_000_000,
+        12 => 1_000_000,
+        15 => 1_000,
+        18 => 1,
+        _ => return None,
+    };
+    t.checked_mul(unit)
 }
 
 /// `ask`'s body, each product read in its module.

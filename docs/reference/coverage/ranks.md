@@ -15,10 +15,10 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | equity | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, fmp, yahoo, databento |
 | equity | bars | live | — | databento, massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca |
 | equity | trades | history | — | massive, ibkr, alpaca, databento |
-| equity | trades | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca, yahoo |
+| equity | trades | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca, fmp, yahoo |
 | equity | quotes | history | — | massive, ibkr, alpaca, databento |
 | equity | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, fmp, yahoo |
-| equity | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca, yahoo |
+| equity | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca, fmp, yahoo |
 | equity | depth | history | — | databento |
 | equity | depth | now | — | robinhood-agentic |
 | equity | depth | live | — | tradestation, ibkr, schwab, robinhood-agentic |
@@ -131,10 +131,10 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | crypto | bars | history | D | robinhood-agentic, tradestation, massive, ibkr, alpaca, fmp, yahoo |
 | crypto | bars | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca |
 | crypto | trades | history | — | massive, ibkr, coinbase, kraken, alpaca |
-| crypto | trades | live | — | massive, robinhood-agentic, ibkr, coinbase, kraken, bitstamp, alpaca, yahoo |
+| crypto | trades | live | — | massive, robinhood-agentic, ibkr, coinbase, kraken, bitstamp, alpaca, fmp, yahoo |
 | crypto | quotes | history | — | ibkr, alpaca |
 | crypto | quotes | now | — | tradestation, robinhood-agentic, massive, ibkr, alpaca, fmp, yahoo |
-| crypto | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca, yahoo |
+| crypto | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca, fmp, yahoo |
 | crypto | depth | now | — | alpaca |
 | crypto | depth | live | — | ibkr, coinbase, kraken, bitstamp, alpaca, robinhood-agentic |
 | crypto | screener | history | — | massive, alpaca |

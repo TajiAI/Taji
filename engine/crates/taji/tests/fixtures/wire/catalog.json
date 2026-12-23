@@ -50571,6 +50571,20 @@
           ],
           "sentence": "Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation",
           "short": "Needs a source · Interactive Brokers, Schwab +1"
+        },
+        {
+          "class": "forex",
+          "missing": [
+            {
+              "product": "quotes",
+              "providers": [
+                "fmp"
+              ],
+              "span": "live"
+            }
+          ],
+          "sentence": "Needs quotes on forex: link Financial Modeling Prep",
+          "short": "Needs a source · Financial Modeling Prep"
         }
       ],
       "title": "Ladder",

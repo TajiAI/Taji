@@ -33,7 +33,8 @@
       "future",
       "option",
       "crypto",
-      "future_option"
+      "future_option",
+      "forex"
     ],
     "product": "trades",
     "requires": [

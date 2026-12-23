@@ -1057,6 +1057,20 @@
     },
     {
       "ahead": [
+        "massive",
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "quotes",
+      "provider": "fmp",
+      "title": "Chart"
+    },
+    {
+      "ahead": [
         "massive"
       ],
       "classes": [
@@ -1222,6 +1236,20 @@
       "product": "screener",
       "provider": "fmp",
       "title": "Screener"
+    },
+    {
+      "ahead": [
+        "massive",
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "trades",
+      "provider": "fmp",
+      "title": "DOM"
     },
     {
       "ahead": [],

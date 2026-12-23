@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use serde_json::json;
 use taji_plugin::vendor::assert_fills;
 use taji_plugin::vendor::brokerage::egress::Egress;
@@ -10,6 +8,7 @@ use wiremock::matchers::{path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
+use crate::live::tests::{asked, listen, queued};
 use crate::tests::{MONDAY, admitted, answering, client, sent, text};
 
 /// 2026-12-21 14:30Z, a Monday's open.
@@ -67,8 +66,6 @@ async fn a_key_out_of_requests_links_and_an_unknown_one_does_not() {
 #[test]
 fn a_quote_is_the_last_price_and_the_stated_day_with_no_book() {
     let pair = quote_pair(("ZZZ", EQUITY), &row("ZZZ", OPEN + 60), NOW);
-    let filled: BTreeSet<&str> = pair.filled().into_iter().collect();
-    assert_fills(&FACTS, EQUITY, DataProduct::Quotes, filled);
     let (quote, trade) = pair;
     let (quote, trade) = (quote.expect("the day"), trade.expect("the print"));
     assert_eq!((quote.bid_price, quote.ask_price), (None, None));
@@ -100,8 +97,6 @@ async fn an_index_a_coin_and_a_pair_are_quoted_as_their_class_a_coin_alone_with_
             let symbol = request.url.query_pairs().next().unwrap().1.into_owned();
             assert_eq!(symbol, fmp);
         }
-        let filled: BTreeSet<&str> = pair.filled().into_iter().collect();
-        assert_fills(&FACTS, class, DataProduct::Quotes, filled);
         let (quote, trade) = pair;
         let (quote, trade) = (quote.expect("the day"), trade.expect("the print"));
         assert_eq!(
@@ -111,6 +106,228 @@ async fn an_index_a_coin_and_a_pair_are_quoted_as_their_class_a_coin_alone_with_
         assert_eq!((quote.class, trade.class), (class, class));
         assert_eq!(trade.price, 11.into());
     }
+}
+
+/// A stand-in's quote frame at 14:31Z, in ms.
+fn quoted(symbol: &str) -> Value {
+    json!({"s": symbol, "t": (OPEN + 60) * 1_000, "type": "Q",
+           "bp": 10.5, "bs": 3, "ap": 10.75, "as": 4})
+}
+
+fn printed(symbol: &str) -> Value {
+    json!({"s": symbol, "t": (OPEN + 61) * 1_000, "type": "T", "lp": 10.625, "ls": 5})
+}
+
+#[test]
+fn a_socket_quote_is_a_book_and_a_socket_trade_a_print_and_a_quotes_last() {
+    let of = ("ZZZ", EQUITY);
+    let Some(TickEvent::Quote(quote)) = tick(of, DataProduct::Quotes, &quoted("ZZZ"), NOW) else {
+        panic!("no quote");
+    };
+    assert_eq!(
+        [
+            quote.bid_price,
+            quote.bid_size,
+            quote.ask_price,
+            quote.ask_size
+        ],
+        [px("10.5"), px("3"), px("10.75"), px("4")]
+    );
+    assert_eq!(quote.ts_event, Some((OPEN + 60) * 1_000_000_000));
+    assert_eq!((quote.ts_init, quote.delayed), (NOW, None));
+    for product in [DataProduct::Quotes, DataProduct::Trades] {
+        let Some(TickEvent::Trade(trade)) = tick(of, product, &printed("ZZZ"), NOW) else {
+            panic!("no trade");
+        };
+        assert_eq!((Some(trade.price), trade.size), (px("10.625"), px("5")));
+        assert_eq!(trade.ts_event, Some((OPEN + 61) * 1_000_000_000));
+        assert_eq!((trade.ts_init, trade.delayed), (NOW, None));
+    }
+    assert_eq!(tick(of, DataProduct::Trades, &quoted("ZZZ"), NOW), None);
+}
+
+fn px(text: &str) -> Option<Decimal> {
+    text.parse().ok()
+}
+
+#[test]
+fn a_zero_on_the_socket_is_not_stated() {
+    let of = ("ZZZ", EQUITY);
+    let mut frame = quoted("ZZZ");
+    for key in ["bp", "bs"] {
+        frame[key] = json!(0);
+    }
+    let Some(TickEvent::Quote(quote)) = tick(of, DataProduct::Quotes, &frame, NOW) else {
+        panic!("no quote");
+    };
+    assert_eq!((quote.bid_price, quote.bid_size), (None, None));
+    assert_eq!(quote.ask_price, px("10.75"));
+    for key in ["ap", "as"] {
+        frame[key] = json!(0);
+    }
+    assert_eq!(tick(of, DataProduct::Quotes, &frame, NOW), None);
+
+    let mut frame = printed("ZZZ");
+    frame["ls"] = json!(0);
+    let Some(TickEvent::Trade(trade)) = tick(of, DataProduct::Trades, &frame, NOW) else {
+        panic!("no trade");
+    };
+    assert_eq!(trade.size, None);
+    frame["lp"] = json!(0);
+    assert_eq!(tick(of, DataProduct::Trades, &frame, NOW), None);
+}
+
+#[test]
+fn a_socket_instants_unit_is_its_size() {
+    let ns = OPEN * 1_000_000_000;
+    for t in [OPEN, OPEN * 1_000, OPEN * 1_000_000, ns] {
+        assert_eq!(instant(&json!(t)), Some(ns), "{t}");
+    }
+    for t in [
+        json!(null),
+        json!(0),
+        json!(-OPEN),
+        json!(OPEN * 10),
+        json!(9_999_999_999_i64),
+        json!(u64::MAX),
+    ] {
+        assert_eq!(instant(&t), None, "{t}");
+    }
+}
+
+/// A quote now and a live one fill between them what the facts declare.
+#[test]
+fn a_quote_and_a_trade_fill_what_facts_declares() {
+    for (class, streams) in [
+        (EQUITY, true),
+        (INDEX, false),
+        (CRYPTO, true),
+        (FOREX, true),
+    ] {
+        let of = ("ZZZ", class);
+        let mut quotes = quote_pair(of, &row("ZZZ", OPEN + 60), NOW).filled();
+        let mut trades = Vec::new();
+        if streams {
+            for frame in [quoted("ZZZ"), printed("ZZZ")] {
+                match tick(of, DataProduct::Quotes, &frame, NOW) {
+                    Some(TickEvent::Quote(quote)) => quotes.extend(quote.filled()),
+                    Some(TickEvent::Trade(trade)) => trades.extend(trade.filled()),
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+        assert_fills(&FACTS, class, DataProduct::Quotes, quotes);
+        assert_fills(&FACTS, class, DataProduct::Trades, trades);
+    }
+}
+
+fn hold(product: DataProduct, item: &str) -> TickAsk {
+    let asked = it(item);
+    TickAsk {
+        class: asked.class().expect("a class"),
+        product,
+        asked,
+        from: None,
+        expiry: None,
+        right: None,
+        strike_min: None,
+        strike_max: None,
+        words: Default::default(),
+        session: EquitySession::H24,
+    }
+}
+
+fn no_source_hub() -> (impl Sized, Arc<Hub>) {
+    let (tmp, store) = fake::store();
+    let runtime = tokio::runtime::Handle::current();
+    (tmp, Hub::sourced(Vec::new(), Vec::new(), runtime, store))
+}
+
+/// A coin's and a stock's holds, each on its own socket under FMP's spelling,
+/// heard as Taji's; the plan's refusal of one leaves the other.
+#[tokio::test(start_paused = true)]
+async fn a_hold_streams_off_its_classes_socket_until_the_plan_refuses_it() {
+    let (_tmp, hub) = no_source_hub();
+    let cx = fake::cx(&hub, provider());
+    let ((stocks, stock_dials), (coins, coin_dials)) = (queued(), queued());
+    let (stock, mut coin) = (listen(&stock_dials), listen(&coin_dials));
+    let fmp = Fmp::default();
+    *fmp.streams.lock().unwrap() = vec![(EQUITY, Arc::new(stocks)), (CRYPTO, Arc::new(coins))];
+
+    let (tx, mut quotes) = taji_plugin::vendor::tick_channel(8);
+    let ask = hold(DataProduct::Quotes, "crypto:BTC/USD");
+    fmp.open_ticks(&cx, &ask, tx).expect("opened");
+    let (tx, mut trades) = taji_plugin::vendor::tick_channel(8);
+    let ask = hold(DataProduct::Trades, "equity:ZZ.B");
+    fmp.open_ticks(&cx, &ask, tx).expect("opened");
+
+    coin.answer(200, "Welcome");
+    assert_eq!(coin.hears().await, asked("subscribe", &["btcusd"]));
+    stock.answer(401, "Unauthorized");
+    let refused = trades.recv().await.expect("an end");
+    assert_eq!(refused, TickEvent::PlanRefused(live::NOT_STREAMED.into()));
+
+    coin.say(quoted("BTCUSD"));
+    coin.say(printed("btcusd"));
+    let Ok(TickEvent::Quote(quote)) = quotes.recv().await else {
+        panic!("no quote");
+    };
+    assert_eq!((&*quote.symbol, quote.class), ("BTC/USD", CRYPTO));
+    assert!(matches!(quotes.recv().await, Ok(TickEvent::Trade(t)) if t.symbol == "BTC/USD"));
+    drop(coin);
+    assert_eq!(
+        quotes.recv().await.expect("told"),
+        TickEvent::Shut(live::RECONNECTING.into())
+    );
+}
+
+#[tokio::test]
+async fn what_fmp_does_not_stream_is_no_source() {
+    let (_tmp, hub) = no_source_hub();
+    let cx = fake::cx(&hub, provider());
+    let fmp = Fmp::default();
+    let open = |product, item: &str| {
+        let (tx, _rx) = taji_plugin::vendor::tick_channel(8);
+        fmp.open_ticks(&cx, &hold(product, item), tx)
+    };
+    for (product, item) in [
+        (DataProduct::Quotes, "index:$SPX"),
+        (DataProduct::Depth, "equity:ZZZ"),
+    ] {
+        let none = open(product, item);
+        assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
+    }
+    let unlinked = open(DataProduct::Quotes, "equity:ZZZ");
+    assert!(
+        matches!(unlinked, Err(VendorError::NoStoredCredentials)),
+        "{unlinked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_new_logins_sockets_replace_the_old_ones_and_the_same_logins_stay() {
+    let egress = Egress::new();
+    // A loopback port nothing listens at.
+    let fmp = Fmp::at("http://127.0.0.1:1");
+    let stock = || fmp.streams.lock().unwrap()[0].1.clone();
+    let login = admitted(&egress, "FIRST000000000000000000000000000");
+    fmp.stream_on(Some(login.clone()));
+    let first = stock();
+    fmp.stream_on(Some(login));
+    assert!(Arc::ptr_eq(&first, &stock()), "the same login's");
+
+    let mut heard = first.subscribe("ZZZ");
+    fmp.stream_on(Some(admitted(&egress, "SECOND00000000000000000000000000")));
+    assert!(!Arc::ptr_eq(&first, &stock()), "the new login's");
+    let end = loop {
+        match heard.recv().await.expect("an end") {
+            Heard::Shut(_) => {}
+            end => break end,
+        }
+    };
+    assert!(matches!(end, Heard::Lapsed(_)), "{end:?}");
+    fmp.stream_on(None);
+    assert!(fmp.streams.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -278,8 +495,16 @@ fn a_bars_refusal_keeps_its_route() {
 }
 
 #[test]
-fn its_key_reaches_fmps_host_alone() {
-    assert_eq!(Fmp::default().hosts(), ["financialmodelingprep.com"]);
+fn its_key_reaches_fmps_hosts_alone() {
+    assert_eq!(
+        Fmp::default().hosts(),
+        [
+            "financialmodelingprep.com",
+            "websockets.financialmodelingprep.com",
+            "crypto.financialmodelingprep.com",
+            "forex.financialmodelingprep.com",
+        ]
+    );
 }
 
 /// Asked of a hub, which keeps a span's rows by their `ts_utc` and drops one
