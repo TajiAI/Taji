@@ -12,6 +12,11 @@ on:
   schedule:
     - cron: "23 7 * * *"
   workflow_dispatch:
+    inputs:
+      # For a release GitHub gives no macOS runner: the maintainer ran test-macos's suites and gates on a Mac of their own.
+      skip-macos-tests:
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       # ci.yml's merge queue: the Windows clippy and TypeScript legs alone, which a Linux queue cannot catch.
@@ -41,7 +46,7 @@ jobs:
   # Every macOS test on one machine: the workspace, clippy for the macOS-only code, and the gates that need Seatbelt, a
   # person's agent configs, WebGPU or the window server. The other gates run in gates-linux.
   test-macos:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && !inputs.skip-macos-tests }}
     # The macOS floor is 27 (README, .cargo/config.toml).
     runs-on: macos-latest
     timeout-minutes: 180
