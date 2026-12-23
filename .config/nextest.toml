@@ -5,9 +5,17 @@ experimental = ["setup-scripts"]
 [scripts.setup.clock]
 command = "bash .config/test_clock.sh"
 
+[scripts.setup.tmp]
+command = "bash .config/test_tmp.sh"
+
 [[profile.default.scripts]]
 filter = "all()"
 setup = "clock"
+
+[[profile.default.scripts]]
+platform = 'cfg(unix)'
+filter = "all()"
+setup = "tmp"
 
 [profile.default]
 # Named past 30 s, killed and failed past 90 s (35 s on CI's Linux, below): a slow test is a bug to fix, never a per-test override.

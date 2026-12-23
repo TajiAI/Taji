@@ -6,9 +6,17 @@ experimental = ["setup-scripts"]
 [scripts.setup.clock]
 command = "bash ../.config/test_clock.sh"
 
+[scripts.setup.tmp]
+command = "bash ../.config/test_tmp.sh"
+
 [[profile.default.scripts]]
 filter = "all()"
 setup = "clock"
+
+[[profile.default.scripts]]
+platform = 'cfg(unix)'
+filter = "all()"
+setup = "tmp"
 
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 3 }
