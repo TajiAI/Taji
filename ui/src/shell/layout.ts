@@ -94,6 +94,13 @@ export function rects(tree: Tree): { panes: Map<number, Rect>; splits: Map<numbe
   return { panes: paneRects, splits: splitRects };
 }
 
+/** The right edge, in canvas lines, an answer opens against: of `tiles`, the panes drawn, the largest chart's, the rightmost of
+ *  equals, so a press on another chart moves none; the canvas's with no chart. */
+export function chartEdge(tiles: { chart: boolean; rect: Rect }[]): number {
+  const [most] = tiles.filter((tile) => tile.chart).sort(({ rect: a }, { rect: b }) => b.w * b.h - a.w * a.h || b.x - a.x);
+  return most ? most.rect.x + most.rect.w : LINES;
+}
+
 /** The pane whose foot holds the agent's orb (prompt.css), of `tiles`, the panes drawn: the bottom chart nearest the
  *  canvas's middle, whose bar has free space, else the bottom pane under the middle (a split there gives the right one),
  *  which leaves the orb a row. `aside`, the orb at the canvas's right quarter, takes the pane under it. */

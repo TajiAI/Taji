@@ -34,7 +34,7 @@ import "./answers.css";
 
 /** The frame's first width, at which two columns each take a figure at full size (`view.css`'s 240px); its height, a view's the most it takes, is as much of the canvas as `popupBox` gives a popup. */
 const FIRST: Size = { w: 528, h: Infinity };
-/** Its first inset from the canvas's right edge: a chart's price axis (`--axis-price`, 60px) and 8px. */
+/** Its first inset from the right edge it opens against: a chart's price axis (`--axis-price`, 60px) and 8px. */
 const INSET = 68;
 /** The least a corner leaves the strip and the frame under it. */
 const LEAST: Size = { w: 280, h: 200 };
@@ -125,9 +125,9 @@ const frontChip = (strip: HTMLElement | null) => strip?.querySelector<HTMLElemen
 /** Whether a frame draws the answer, which it keeps while hidden. */
 const framed = ({ kind, state }: Answer) => state !== "fault" && (installedName(kind) !== null || writtenBy(kind) !== null);
 
-/** The window's answers over a `canvas`-sized canvas: the strip, and the shown answer's frame unless collapsed; a drawing as
+/** The window's answers over a `canvas`-sized canvas, opening against `right` (`chartEdge`, in px): the strip, and the shown answer's frame unless collapsed; a drawing as
  *  the last of them, in no layout and under no pane id yet (0). */
-export default function Answers({ deskId, node, canvas }: { deskId: string; node: LayoutNode; canvas: Size }) {
+export default function Answers({ deskId, node, canvas, right }: { deskId: string; node: LayoutNode; canvas: Size; right: number }) {
   const { drawing, landed } = useDrawing(deskId, node.answers);
   const pending = useMemo(
     (): Answer | null => drawing && { pane_id: 0, kind: "taji.view", props: drawing.props, title: drawing.title, chat: null, at_utc: 0, last_focus_utc: 0, lease: null, badge: null, origin: null, state: null, sentence: null },
@@ -168,7 +168,8 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
     return () => moving.forEach((one) => one.complete());
   }, [from, still]);
   // Where the frame opens, not where it is dragged: the conversation stands clear of the first and never chases the second.
-  const first = popupBox(null, FIRST, canvas, LEAST, INSET);
+  const inset = canvas.w - right + INSET;
+  const first = popupBox(null, FIRST, canvas, LEAST, inset);
   const edge = open && canvas.w > 0 ? first.x : null;
   useLayoutEffect(() => {
     if (edge === null) return;
@@ -178,7 +179,7 @@ export default function Answers({ deskId, node, canvas }: { deskId: string; node
   const all = pending ? [...answers, pending] : answers;
   if (all.length === 0 || canvas.w === 0) return null;
 
-  const held = popupBox(rect, FIRST, canvas, LEAST, INSET);
+  const held = popupBox(rect, FIRST, canvas, LEAST, inset);
   // Until then the most height it takes, no lower than leaves room for it: one moved lower is let down inside (`--ans-down`).
   const at = sized ? held : { ...held, y: Math.min(held.y, canvas.h - first.h), h: first.h };
   /** The strip and the frame as drawn, which a view's parts leave shorter than the rectangle. */

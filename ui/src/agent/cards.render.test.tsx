@@ -41,7 +41,7 @@ const FIRST = { id: 1, name: "Layout 1", active: true, symbol: null, timeframe: 
 /** The desk's answers over the canvas, beside the card. */
 function Beside() {
   const node = useNode<LayoutNode>(`desk/${DESK}/layout`).data;
-  return node?.answers ? <Answers deskId={DESK} node={node} canvas={{ w: 1200, h: 800 }} /> : null;
+  return node?.answers ? <Answers deskId={DESK} node={node} canvas={{ w: 1200, h: 800 }} right={1200} /> : null;
 }
 
 /** The kernel's refusals by verb path, each taken once. */

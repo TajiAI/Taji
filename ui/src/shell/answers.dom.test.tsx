@@ -69,9 +69,12 @@ const ANSWERS: Answer[] = [17, 12, 15, 10, 16, 11, 14, 13].map((pane_id, i) => (
   sentence: null,
 }));
 
+/** The largest chart's right edge. */
+let right = 1200;
+
 function Live() {
   const read = useNode<LayoutNode>(PATH).data;
-  return read ? <Answers deskId="d1" node={read} canvas={{ w: 1200, h: 800 }} /> : null;
+  return read ? <Answers deskId="d1" node={read} canvas={{ w: 1200, h: 800 }} right={right} /> : null;
 }
 
 async function mount(answers = ANSWERS) {
@@ -218,6 +221,13 @@ test("the frame opens clear of a chart's price axis; a move leaves its height it
   expect(box()).toEqual([504, 380, 548, 284, 0, true]);
   await act(async () => void find("answer.resize")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
   expect(box()).toEqual([604, 120, 528, 560, 0, false]);
+});
+
+test("beside a watchlist the frame opens over the chart, clear of its axis, not over the list", async () => {
+  right = 950;
+  await mount();
+  right = 1200;
+  expect(parseInt(find("answers")!.style.left, 10)).toBe(950 - 68 - 528);
 });
 
 test("a view's frame is as high as its parts while no corner sized it, and one being written keeps the whole rectangle", () => {

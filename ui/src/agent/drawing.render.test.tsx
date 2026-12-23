@@ -117,7 +117,7 @@ globalThis.fetch = window.fetch = (async (url: string, init?: RequestInit) => {
 /** The window's desk: its answers over the canvas, which the phone has none of. */
 function Desk() {
   const read = useNode<LayoutNode>(LAYOUT).data;
-  return read && !compact ? <Answers deskId="d1" node={read} canvas={{ w: 1200, h: 800 }} /> : null;
+  return read && !compact ? <Answers deskId="d1" node={read} canvas={{ w: 1200, h: 800 }} right={1200} /> : null;
 }
 
 const find = (eid: string) => document.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
