@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use arrow::array::RecordBatch;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -2101,11 +2102,82 @@ fn product(
 /// would read it: asked of a hub that links nothing, on a thread of its own, as
 /// a read blocks its thread and this is called on a runtime's.
 pub(super) fn refusal(asked: DataProduct, query: &str, now: i64) -> Option<Reply> {
+    misasked(|hub| product(asked, query, hub, now, None))
+}
+
+/// [`refusal`] of any `read` of a hub.
+fn misasked(read: impl FnOnce(&dyn HistoryPlane) -> Reply + Send) -> Option<Reply> {
     struct Unlinked;
     impl HistoryPlane for Unlinked {}
-    let read = || product(asked, query, &Unlinked, now, None).settled();
+    let read = || read(&Unlinked).settled();
     let reply = std::thread::scope(|scope| scope.spawn(read).join()).expect("a read answers");
     (reply.status == 400).then_some(reply)
+}
+
+/// Why a view's part can never draw `columns` of `read` with `words`, whoever is
+/// linked: what `GET /get/<read>`, or an `options/` read's own `GET /read/`,
+/// refuses 400, else the first column it answers none of. `provider` is not
+/// judged: one may be linked later.
+pub(crate) fn never(
+    read: &str,
+    words: &BTreeMap<String, String>,
+    columns: &[&str],
+) -> Option<String> {
+    let query = (words.iter())
+        .filter(|(word, _)| *word != "provider")
+        .map(|(word, value)| format!("{word}={}", utf8_percent_encode(value, NON_ALPHANUMERIC)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let now = taji_types::clock::now().as_second();
+    let refused = if read.starts_with("options/") {
+        let path = format!("/read/{read}?{query}");
+        let ask = super::in_process("GET", path, Vec::new(), taji_plugin::Scope::Agent);
+        misasked(|hub| super::options::intercept(&ask, hub, now).expect("an options route"))
+    } else {
+        let Some(asked) = asked_product(read) else {
+            return Some(not_a_product(read));
+        };
+        let refused = refusal(asked, &query, now);
+        if refused.is_none() {
+            return unanswered_column(asked, &query, columns);
+        }
+        refused
+    };
+    let body: Value = serde_json::from_slice(&refused?.body).unwrap_or_default();
+    body["reason"].as_str().map(str::to_owned)
+}
+
+/// The first of `columns` no answer of `product`'s holds, beside those it has.
+fn unanswered_column(product: DataProduct, query: &str, columns: &[&str]) -> Option<String> {
+    // A listing answers JSON, its rows on no schema.
+    if product == DataProduct::Search && Words::new(query).field("search").is_none() {
+        return None;
+    }
+    let own = taji_trading::hub::answer_schema(product)?;
+    // What a word or an item answers in instead: a spread's legs, a taped second, a chart style's bricks.
+    let other = match product {
+        DataProduct::Quotes => Some(taji_brokerage::read::legs_schema()),
+        DataProduct::Trades => Some(taji_brokerage::read::trades_tape_schema()),
+        DataProduct::Bars => Some(super::ws::bricks_schema()),
+        _ => None,
+    };
+    let column = (columns.iter()).find(|column| {
+        (std::iter::once(&own).chain(&other))
+            .all(|schema| schema.column_with_name(column).is_none())
+    })?;
+    let names: Vec<&str> = (own.fields().iter())
+        .map(|field| field.name().as_str())
+        .collect();
+    Some(format!(
+        "get/{} has no column {column}: it has {}",
+        product.wire(),
+        names.join(", ")
+    ))
+}
+
+/// `get/<word>` of a word that is none of the products'.
+fn not_a_product(word: &str) -> String {
+    format!("get/{word}: not a data product")
 }
 
 /// [`product`]'s answer, a plugin product's not yet screened.
@@ -5397,10 +5469,7 @@ pub fn intercept(
             return None;
         }
         let Some(asked) = asked_product(word) else {
-            return Some(Reply::refusal(
-                Code::NoProduct,
-                format!("get/{word}: not a data product"),
-            ));
+            return Some(Reply::refusal(Code::NoProduct, not_a_product(word)));
         };
         let state = written(word).map(|_| taji_persist::state_dir());
         let mut reply = product(asked, query, hub, now, state.as_deref());

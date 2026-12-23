@@ -1015,9 +1015,10 @@ pub fn plan_agent_pane(
             if let Some(rejection) = undeclared(kind, Some(&pane_kind), "/kind".into(), kinds) {
                 return Some(Err(rejection));
             }
-            if let Err(refused) =
-                crate::stock_panes::check(&crate::stock_panes::word(&pane_kind), &cmd.props)
-            {
+            let word = crate::stock_panes::word(&pane_kind);
+            if let Err(refused) = crate::stock_panes::check(&word, &cmd.props).and_then(|()| {
+                crate::stock_panes::answerable(&word, &cmd.props, &serde_json::Value::Null)
+            }) {
                 return Some(Err(props_refused(kind, &refused).into()));
             }
             if cmd.provisional {

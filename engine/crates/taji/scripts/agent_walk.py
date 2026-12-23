@@ -1193,7 +1193,7 @@ def parts_of(node):
 
 
 def g_data_view(wire, desk):
-    bars = {"product": "bars", "words": {"symbols": "SPY", "timeframe": "D", "limit": "20"}}
+    bars = {"product": "bars", "words": {"symbols": "equity:SPY", "timeframe": "D", "limit": "20"}}
     wire.post(f"verb/desk/{desk}/layout/add_pane", {"kind": "taji.view", "provisional": True, "props": {
         "title": "SPY", "root": {"type": "stack", "children": [
             {"type": "stat", "label": "Close", "value": {**bars, "column": "close"}, "format": "price"},
