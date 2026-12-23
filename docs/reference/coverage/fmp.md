@@ -37,7 +37,7 @@ Adapter: built
 | instrument | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | details | sent / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | index_daily | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
-| constituents | — / — / sent | — / — / sent | — / — / — | not measured | — / — / — | not measured | — / — / — |
+| constituents | offered / — / sent | offered / — / sent | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | option_flow | — / — / — | — / — / — | — / — / — | not measured | — / — / — | not measured | — / — / — |
 | bars session=extended | — | — | — | not measured | — | not measured | — |
 | bars session=24h | — | — | — | not measured | — | not measured | — |

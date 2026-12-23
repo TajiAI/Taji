@@ -55661,7 +55661,8 @@
           "effect": "read",
           "only": {
             "period": [
-              "fmp"
+              "fmp",
+              "yahoo"
             ]
           },
           "requires": [],
