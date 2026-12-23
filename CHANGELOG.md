@@ -14,6 +14,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Every pane names who its figures are from, and how late: the option panes, Details, Financials, news, filings, the screener, the calendar, the watchlist, the ladder, the order ticket. Press the name to pick another provider for that pane, or for that kind of data everywhere; a pane whose provider cannot answer says so and offers the way back, never another's figures unsaid. Your agent does the same. Wire 0.12.0, additive: `set_provider` pins any pane or answer, `GET /read/desk/<id>/layout` serves `provider`, and `GET /read/options/payoff` takes it.
 - Order your data sources by kind of data (news, earnings, option chains) as well as by asset class. Wire 0.12.0, additive: `POST /verb/link/prefer` takes `product`.
 - **Pop out** in a pane's head opens that pane alone in a small window that stays on top.
+- An act your agent is waiting on sends you a notification while Taji's window is not in front.
 - Plugin SDK, unversioned while 0.x: `@taji/plugin/kit` carries the layout and trading parts a view is drawn with (`Stack`, `Grid`, `Card`, `Section`, `Stat`, `Slider`, `Listing`, `Payoff`, `Smile` and the rest of `agent/skills/taji/references/view-kit.md`), and `@taji/plugin/chart`'s `Chart` draws lines, areas, bands and scatter.
 - Plugin SDK, unversioned while 0.x: `@taji/plugin` gains `SourceMark` and `TAJI`, a pane's own mark of who served it, and `PaneSource`, `SourceRefused` and `Pane.source`, a compiled-in pane's pin; `sayRefused`, a refusal on the window's note; a process plugin's `earnings` row may state its own surprise.
 - A plugin's pane that throws says so in its place, in Taji's words, with Reload, Fix, Show as table and Revert where each applies. The mark on a pane your agent wrote now says that Taji does not check the figures it draws.
@@ -27,7 +28,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Taji shows what your provider states before what it can work out: the previous close and the day's change, a stock's ratios, trailing twelve months and earnings surprise. What Taji works out is marked Taji. Wire 0.12.0, additive: a `get/quotes` row's `computed` names the day figures that are Taji's, and a `fundamentals` row Taji worked out names `taji` as its provider.
 - A playbook's table opens on your desk as it starts and fills row by row, saying how many it has read; the study's record then lands under it in the same pane, where a card left its table out. Nothing opened until every step had ended. Wire 0.12.0, additive: a `Table` carries `reading` (`{done, of}`, `null` once stored), and `GET /read/desk/<id>/tables/<table>` answers while the table runs.
 - Your list of data sources leads live streams, Details and joined figures too: Databento streamed first whatever your list said.
-- A chart pinned to a provider that is unlinked, locked or cannot serve keeps its pin and offers Use Auto and Link: it moved to another provider unasked.
+- A chart pinned to a provider that is unlinked, locked or cannot serve keeps its pin and offers Use Auto and Link: it moved to another provider unasked, or drew the bars another had left on this device.
 - The ladder streams its book from the provider you pick for it, and says why where that one cannot stream depth; where nothing you linked can, it says so beside **Link a source**.
 - A chart's source card says which bars its own are built from (15-minute bars from 5-minute ones). Wire 0.12.0, additive: a bars `status` carries `built_from`.
 - Popovers open on the press, `@taji/plugin/kit`'s `Popover` too; the search keeps its rows while you type on.
@@ -35,8 +36,9 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - The window draws its outline at once, before its page; a kernel that stops answering offers Restart.
 - The kernel answers your clicks between its own jobs: the recorder's upkeep and the settings' and desks' files are written off its loop, and what holds it over 100 ms leaves a line in the log.
 - Plugin SDK, unversioned while 0.x: `refusalLine` and a `Refused`'s `message` are the refusal's sentence alone, its status and code still on `status` and `body`; `useTicks` states what `refused` a stream on Auto too.
+- A plugin your agent wrote stops its process after 15 minutes unused and starts it at the next call; after 7 days its `run/` folder goes, its logs with it. One that a desk or another plugin names, or that has a key, a node or a live read, keeps running.
 - Wire 0.12.0, additive: a chat's `/ws/agent` replay ends with a `replayed` frame, and `GET /read/options/payoff` answers `underlying`, the item the legs are on (`index:$SPX`).
-- A study over several symbols compares each case with its own names: where NVDA and AMD fired together, the usual rate is how often the two, averaged, did it on any bar they both have, and the card says "the same names on any five days". Each symbol's bars were counted one at a time, so a basket's "moves over 2%" often read as different from usual when it was not. One symbol's figures and words stay as they were, and a stored card keeps its old rate until it runs again.
+- A study over several symbols compares each case with its own names: where NVDA and AMD fired together, the usual rate is how often the two, averaged, did it on any bar they both have, the card draws no outline of one symbol's moves behind them, and it says "the same names on any five days". Each symbol's bars were counted one at a time, so a basket's "moves over 2%" often read as different from usual when it was not. One symbol's figures and words stay as they were, and a stored card keeps its old rate until it runs again.
 
 ### Fixed
 
@@ -46,9 +48,10 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - The ladder scrolls by wheel and by hand, and the option chain's spot moves with its provider's own trades.
 - A chart scrolled back or zoomed far out keeps its place when it reconnects: it slid sideways and stayed there.
 - A strategy started from scratch takes its first leg: Add position crashed the options pane.
-- Option spreads on an index (SPX, NDX, RUT, VIX) can be staged, edited, filled and closed, weeklies and monthlies in one spread too: every one was refused as off its symbol. NDX's chain lists its weeklies (NDXP) as well: it held the monthlies alone. The simulated broker fills calendars and diagonals, on any underlying.
-- An index's previous close from Yahoo is the one its change is from: SPX, VIX and RUT showed one a session older. A stock's day change from Robinhood stays the day's after the close, where it read 0, and Yahoo's closing print no longer reads as an overnight trade.
-- The value screen has a P/E with no key: a company's own from its profile, by who states it, where no source files one. It keeps every name you ask to compare.
+- Option spreads on an index (SPX, NDX, RUT, VIX) can be staged, edited, filled and closed, weeklies and monthlies in one spread too: every one was refused as off its symbol. NDX's chain lists its weeklies (NDXP) as well: it held the monthlies alone. The simulated broker fills calendars and diagonals, on any underlying, once a brokerage that quotes options is linked. A spread whose legs settle apart (SPX at the open, SPXW at the close) says its max loss is not known: a bounded one stood there.
+- An index's option chain read with no key opens on every date, each named for the contracts it lists (SPXW, NDXP, RUTW, VIXW): the weeklies said "No strikes listed". Its IV, IV rank and IV percentile show, where an error stood.
+- An index's previous close from Yahoo is the one its change is from: SPX, VIX and RUT showed one a session older. A stock's day change from Robinhood stays the day's after the close, where it read 0, and on the day of a split its close from before the split is left out: a 4-for-1 read as a fall of 75%. Yahoo's closing print no longer reads as an overnight trade. A coin's day is counted from midnight UTC everywhere: Yahoo's own change, over the last 24 hours, stood beside it for a moment or in a table, sometimes with the other sign.
+- The value screen has a P/E with no key: a company's own from its profile, by who states it, where no source files one. It keeps every name you ask to compare. A company whose equity is below zero shows no debt to equity, return on equity or price to book.
 - A refused act is said on a note where it was silent, such as a drawing or indicator you remove, or a chart's interval.
 - What a pane says (an order is in your ticket, a symbol cannot be charted) shows as a notice whichever pane you are in, red only when something was refused: it was lost unless a chart was in front, and good news read as an error.
 - A refusal reads as a sentence, without its status code or its name on the wire.
@@ -58,6 +61,16 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - An approval shows on a phone whose own clock is off, with the minutes it has left: its life was told on the phone's clock.
 - A chat you move to another desk is told so with your next question, so what it opens lands there: it went on opening panes on the desk it came from.
 - A signal keeps one count of its tries whether a study or a playbook asks it: one tuned over many tries read as a first try through a playbook. A question asked through a playbook starts its count over once with this version.
+
+### Security
+
+- A plugin reaches public IPv6 addresses alone: ranges that carry another address inside (6to4, Teredo) or are kept for special use could pass as public.
+
+### Known limits
+
+- With no brokerage linked, the simulator still refuses option orders: Yahoo dates no option quote.
+- The value screen reads a company's filings from the SEC the first time it meets one, 15 to 30 s each, so eight new names take a few minutes; its rows fill in as they land. Its yearly record needs a source with past ratios: with no key it says it has none.
+- **Undo** under an answer reaches your last 20 requests and forgets them when Taji restarts.
 
 ## [0.5.1] - 2026-12-22
 

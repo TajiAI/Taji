@@ -254,7 +254,7 @@ export default function LegTicket({
             </span>
             <span>
               <small>Max loss</small>
-              <b className="num">{payoff ? unbounded(payoff.max_loss) : DASH}</b>
+              <b className="num">{payoff ? unbounded(payoff.max_loss) : preview ? "Not known" : DASH}</b>
             </span>
             <span>
               <small>Breakeven</small>

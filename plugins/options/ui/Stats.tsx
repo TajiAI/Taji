@@ -1,4 +1,4 @@
-// The built-in's strip for the underlying (`strip.tsx`): one `statistics` read, unranged, each stat from the best-ranked
+// The built-in's strip for the underlying (`strip.tsx`): one `statistics` read, each stat from the best-ranked
 // linked provider holding it; it is asked only while the catalog's `statistics` row is ready on the underlying's class,
 // else the strip is the kernel's sentence for it with its Link to the link sheet.
 import { classOf } from "@taji/kit/state/item";
@@ -6,7 +6,7 @@ import { linkForm, readyOn, turnedOff, type Readiness, type SourceCoverage } fro
 import { refusalLine } from "@taji/kit/trade/refusal";
 import { Refused, useDisplayTz, useNode, useProduct, type LinkNode } from "@taji/plugin";
 import { openLink, openView } from "@taji/plugin/window";
-import { Strip, type StatRead } from "./strip";
+import { statAsk, Strip, type StatRead } from "./strip";
 
 /** The strip for `underlying`, an item: the kernel's read, the catalog's readiness for it and the coverage its tips name. */
 export default function Stats({ underlying }: { underlying: string }) {
@@ -20,7 +20,7 @@ export default function Stats({ underlying }: { underlying: string }) {
   const row = useNode<{ readiness: Readiness }>("catalog/product/statistics").data;
   const ready = readyOn(row?.readiness, cls);
   const served = ready?.state === "ready";
-  const read = useProduct<StatRead>("statistics", served ? `symbols=${encodeURIComponent(underlying)}` : null);
+  const read = useProduct<StatRead>("statistics", served ? statAsk(underlying, Date.now()) : null);
   if (read.error)
     return (
       <p className="oxs oxs-need" data-eid="options.stats.refused">

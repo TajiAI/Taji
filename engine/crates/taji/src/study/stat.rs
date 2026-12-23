@@ -405,17 +405,6 @@ impl Base {
         }
     }
 
-    /// `other`'s binned bars counted in with these, for a [`distribution`].
-    pub fn add(&mut self, other: &Self) {
-        self.of += other.of;
-        if let Some(bins) = &other.bins {
-            let into = self.bins.get_or_insert_default();
-            for (&bin, &bars) in bins {
-                *into.entry(bin).or_default() += bars;
-            }
-        }
-    }
-
     /// The share that hit, kept sizes judged against `threshold` and kept
     /// reaches against `level` as `hit` judges them.
     fn rate(&self, hit: &Hit, threshold: f64, level: f64) -> f64 {
@@ -897,7 +886,7 @@ pub struct Distribution {
     pub from: f64,
     /// Periods per bin from `from` up: bin i is [from + i·width, from + (i+1)·width).
     pub counts: Vec<usize>,
-    /// The base's bars (each eligible bar; under `touches`, each session open) in each same bin, as a share of all of them times n, rounded.
+    /// The base's bars (each eligible bar; under `touches`, each session open) in each same bin, as a share of all of them times n, rounded. Empty over several symbols: a period there averages its names, and no one symbol's bars do.
     pub base: Vec<usize>,
     /// The base's bars below the first bin, scaled to n as `base` is.
     #[serde(default)]
@@ -918,12 +907,13 @@ pub fn bin(points: f64, width: f64) -> f64 {
 
 /// The periods at horizon `at`, thinned as the card's are, their moves
 /// (each the mean move in `unit` of its events) binned at `width` beside
-/// `base`'s bars scaled to their n: `None` under [`FLOOR`] or past [`MAX_BINS`].
+/// `base`'s bars scaled to their n, `None` of them for several symbols: `None`
+/// under [`FLOOR`] or past [`MAX_BINS`].
 #[must_use]
 pub fn distribution(
     events: &[Event],
     at: usize,
-    base: &Base,
+    base: Option<&Base>,
     frame: &Frame,
     (unit, width): (Unit, f64),
 ) -> Option<Distribution> {
@@ -956,30 +946,28 @@ pub fn distribution(
         counts[(b - low) as usize] += 1;
     }
     let n = kept.len() as f64;
-    let held = |i: usize| {
-        (base.bins.as_ref())
-            .and_then(|bins| bins.get(&(low as i64 + i as i64)))
-            .map_or(0, |&bars| bars)
-    };
     let first = low as i64;
     let past = first + counts.len() as i64;
-    let beyond = |outside: &dyn Fn(i64) -> bool| {
-        let bars: usize = (base.bins.iter().flatten())
-            .filter(|&(&key, _)| outside(key))
-            .map(|(_, &bars)| bars)
-            .sum();
-        (n * bars as f64 / base.of as f64).round() as usize
+    let share = |held: &dyn Fn(i64) -> bool| {
+        base.map_or(0, |base| {
+            let bars: usize = (base.bins.iter().flatten())
+                .filter(|&(&key, _)| held(key))
+                .map(|(_, &bars)| bars)
+                .sum();
+            (n * bars as f64 / base.of as f64).round() as usize
+        })
     };
     Some(Distribution {
         unit,
         width,
         from: low * width,
-        base: (0..counts.len())
-            .map(|i| (n * held(i) as f64 / base.of as f64).round() as usize)
+        base: (first..past)
+            .filter(|_| base.is_some())
+            .map(|bin| share(&|key| key == bin))
             .collect(),
         counts,
-        below: beyond(&|key| key < first),
-        above: beyond(&|key| key >= past),
+        below: share(&|key| key < first),
+        above: share(&|key| key >= past),
         quantiles: quantiles(&moves),
     })
 }
@@ -1182,27 +1170,21 @@ mod tests {
 
     /// A base counting `points` at `width`, in two halves merged.
     fn binned(points: &[f64], width: f64) -> Base {
-        let half = |points: &[f64]| {
-            let mut base = Base {
-                bins: Some(BTreeMap::new()),
-                ..Base::default()
-            };
-            for &p in points {
-                base.count(
-                    0,
-                    &Outcome {
-                        points: p,
-                        ..outcome(0.0)
-                    },
-                    &Hit::Up,
-                    Some((Unit::Price, width)),
-                );
-            }
-            base
+        let mut base = Base {
+            bins: Some(BTreeMap::new()),
+            ..Base::default()
         };
-        let (first, second) = points.split_at(points.len() / 2);
-        let mut base = half(first);
-        base.add(&half(second));
+        for &p in points {
+            base.count(
+                0,
+                &Outcome {
+                    points: p,
+                    ..outcome(0.0)
+                },
+                &Hit::Up,
+                Some((Unit::Price, width)),
+            );
+        }
         base
     }
 
@@ -1288,7 +1270,7 @@ mod tests {
             .collect();
         let base = binned(&base_points, 0.1);
         assert_eq!(base.of, 60);
-        let d = distribution(&moves(&points), 0, &base, &frame, (Unit::Price, 0.1))
+        let d = distribution(&moves(&points), 0, Some(&base), &frame, (Unit::Price, 0.1))
             .expect("at the floor");
         assert_eq!(d.width, 0.1);
         assert!((d.from + 0.3).abs() < 1e-12, "{}", d.from);
@@ -1312,12 +1294,19 @@ mod tests {
             .flat_map(|&(p, n)| vec![p; n])
             .collect();
         let base = binned(&base_points, 0.1);
-        let d = distribution(&moves(&points), 0, &base, &frame, (Unit::Price, 0.1))
+        let d = distribution(&moves(&points), 0, Some(&base), &frame, (Unit::Price, 0.1))
             .expect("at the floor");
         // round(30 × 6/48), round(30 × 12/48).
         assert_eq!((d.below, d.above), (4, 8));
         let inside: usize = d.base.iter().sum();
         assert_eq!(inside + d.below + d.above, 30);
+        // Several symbols' periods average their names: no one bar is their base.
+        let several = distribution(&moves(&points), 0, None, &frame, (Unit::Price, 0.1)).unwrap();
+        assert_eq!(several.counts, d.counts);
+        assert_eq!(
+            (several.base, several.below, several.above),
+            (Vec::new(), 0, 0)
+        );
     }
 
     #[test]
@@ -1328,11 +1317,31 @@ mod tests {
             ..UP
         };
         let base = binned(&[0.0], 1.0);
-        assert!(distribution(&moves(&[0.5; 29]), 0, &base, &frame, (Unit::Price, 1.0)).is_none());
-        assert!(distribution(&moves(&[0.5; 30]), 0, &base, &frame, (Unit::Price, 1.0)).is_some());
+        assert!(
+            distribution(
+                &moves(&[0.5; 29]),
+                0,
+                Some(&base),
+                &frame,
+                (Unit::Price, 1.0)
+            )
+            .is_none()
+        );
+        assert!(
+            distribution(
+                &moves(&[0.5; 30]),
+                0,
+                Some(&base),
+                &frame,
+                (Unit::Price, 1.0)
+            )
+            .is_some()
+        );
         // 1e300 bins: refused before a vector is sized.
         let wide: Vec<f64> = (0..30).map(|i| f64::from(i % 2)).collect();
-        assert!(distribution(&moves(&wide), 0, &base, &frame, (Unit::Price, 1e-300)).is_none());
+        assert!(
+            distribution(&moves(&wide), 0, Some(&base), &frame, (Unit::Price, 1e-300)).is_none()
+        );
     }
 
     fn one(events: &[Event], base: &[Base], frame: &Frame) -> Scored {

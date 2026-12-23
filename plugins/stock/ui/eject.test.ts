@@ -100,6 +100,7 @@ test("words in a view stay words in its code: none runs, and none makes an eleme
       children: [
         { type: "segmented", param: "pick", label: evil },
         { type: "stat", label: evil, value: { ...source, column: evil }, action: { type: "ask_draft", text: evil } },
+        { type: "stat", label: evil, value: { ...source, column: evil }, action: { type: "set_param", param: "pick", value: evil } },
         { type: "table", source, columns: [{ column: evil, label: evil }] },
         { type: "repeat", source, template: { type: "card", title: evil, children: [{ type: "tick", value: { column: evil } }] } },
       ],

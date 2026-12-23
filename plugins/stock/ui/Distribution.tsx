@@ -60,6 +60,8 @@ export default function DistributionFigure({ distribution, all, base, edge }: { 
   const median = quantiles[2]!;
   const { below, above } = tails(distribution);
   const beyond = [distribution.below > 0 && `${distribution.below} below`, distribution.above > 0 && `${distribution.above} above`].filter(Boolean).join(" and ");
+  // Over several symbols the kernel bins no base.
+  const based = distribution.base.length > 0;
   const outline = distribution.base.map((count, i) => `${i === 0 ? "M" : "L"}${x(from + i * width)},${y(count)}H${x(from + (i + 1) * width)}`).join("") + `V${y(0)}H${x(from)}Z`;
   const of = (count: number) => `${count} of ${all.n}`;
   const lo = (i: number) => from + (i + 1) * width <= 0;
@@ -106,7 +108,7 @@ export default function DistributionFigure({ distribution, all, base, edge }: { 
             height={y(0) - y(count)}
           />
         ))}
-        <path className="dist-base" d={outline} />
+        {based && <path className="dist-base" d={outline} />}
         {from <= 0 && 0 <= end && (
           <g className="dist-entry">
             <line x1={x(0)} x2={x(0)} y1={TOP - 6} y2={y(0)} />
@@ -134,7 +136,7 @@ export default function DistributionFigure({ distribution, all, base, edge }: { 
       <p className="dist-key">
         {counts.some((_, i) => lo(i)) && <span className="dist-key-lo">below entry</span>}
         {counts.some((_, i) => !lo(i)) && <span className="dist-key-hi">at or above entry</span>}
-        <span className="dist-key-base">{`${base.toLowerCase()}${beyond && `, ${beyond} the bins`}`}</span>
+        {based && <span className="dist-key-base">{`${base.toLowerCase()}${beyond && `, ${beyond} the bins`}`}</span>}
       </p>
       <p className="dist-stats">{[`Hit ${counted(all)}`, all.test && `${base} ${of(all.test.base_hits)}`, `Median ${at(median)}`].filter(Boolean).join(" · ")}</p>
     </figure>

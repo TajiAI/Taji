@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { registerDom } from "@taji/kit/test/dom";
 import { setProviders } from "@taji/kit/link/forms";
-import { Strip, type StatReady, type StatRow, type StatSource } from "./strip";
+import { statAsk, Strip, type StatReady, type StatRow, type StatSource } from "./strip";
 
 if (!("document" in globalThis)) registerDom();
 afterEach(() => {
@@ -46,6 +46,10 @@ function strip(rows: StatRow[] | null, sources = SOURCES, ready: StatReady | nul
   const plain = (text: string) => text.replaceAll(" ", " ");
   return { cell, value: (stat: string) => plain(cell(stat).querySelector(".oxs-v")!.textContent!), tip: (stat: string) => plain(cell(stat).dataset.tip!) };
 }
+
+test("the strip's ask names the day it reads from, which the kernel refuses to read without", () => {
+  expect(statAsk("index:$SPX", AT)).toBe("symbols=index%3A%24SPX&from=2026-09-23");
+});
 
 test("the strip shows the provider's figures in Barchart's order, the source once at its end", () => {
   const { value } = strip(ROWS);
