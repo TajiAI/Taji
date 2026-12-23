@@ -2,7 +2,7 @@
 // rows, then the act's own block, the agent's reason, why it is the user's, and a foot whose primary says the act. Taji
 // glass like every float in the stack (`card`) and the conversation (`row`), the kit's sheet on the phone (`sheet`);
 // presentational, every word and figure the kernel's (`Stakes`). A live act that keeps acting unasked (`standing`) takes
-// two presses.
+// two presses, and no press approves what has only just come up (`READ_MS`).
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AccountFace, StageTag } from "@taji/kit/book/AccountFace";
 import { Button } from "@taji/kit/liquikit/button";
@@ -47,6 +47,10 @@ export type ApprovalCardProps = {
   /** The conversation row's `data-answer` and key tips, for the panel's answer keys. */
   answerAttrs?: { approve: object; decline: object };
 };
+
+/** How long an act has stood on the card before its primary takes a press, in ms: the next card, and the second step, open
+ *  under a pointer that may be pressing again, and a press must approve what was read. */
+const READ_MS = 500;
 
 export const levelOf = (stakes: Stakes) => (stakes.side === "live" ? (stakes.standing ? "standing" : "live") : "plain");
 
@@ -99,7 +103,16 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const title = useId();
   const sentence = useId();
   const primaryOff = busy || (blocked?.refused ?? false);
-  const approve = () => (level === "standing" && !confirming ? setConfirming(true) : props.onApprove());
+  const shown = useRef(0);
+  const show = () => void (shown.current = performance.now());
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another act drawn in the same card starts the wait again
+  useLayoutEffect(show, [props.id]);
+  const approve = () => {
+    if (performance.now() - shown.current < READ_MS) return;
+    if (level !== "standing" || confirming) return props.onApprove();
+    show();
+    setConfirming(true);
+  };
   const sheet = surface === "sheet";
   const size = sheet ? "large" : "small";
   const primary = (

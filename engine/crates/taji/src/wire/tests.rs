@@ -31084,6 +31084,48 @@ async fn an_approved_place_of_an_edited_draft_is_409_stale_draft() {
     assert_eq!(done["result"]["body"]["error"], "stale_draft", "{done}");
 }
 
+/// An approved act Taji refuses is one `refused` event: a stale draft's place, which records no outcome, its approval's;
+/// a close that fails once under way the outcome it recorded, whose words it answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_act_taji_refuses_is_told_once() {
+    let (_dir, model, addr, _events) = approvals_wire(true).await;
+    // The sim's own pass seats an empty listing: seated before the test's.
+    model.sighted().await;
+    let broken = model.seed_break("AMD", Decimal::TEN, Decimal::ZERO).await;
+    let verb = format!("/verb/trading/{ACCOUNT}");
+    let close = agent_parks(addr, &format!("{verb}/positions/AMD/close"), "{}");
+    assert_eq!(
+        refused(addr, HAND, &approve(&close), ""),
+        (409, json!("declined"))
+    );
+    let stale = agent_draft_parks(addr);
+    let edit = json!({ "rev": approval(addr, &stale)["body"]["rev"], "qty": "7" }).to_string();
+    let (status, edited) = post_as(addr, AGENT, &format!("{verb}/draft/edit"), &edit);
+    assert_eq!(status, 200, "{edited}");
+    let place = json!({ "rev": json(&edited)["rev"] }).to_string();
+    let sent = agent_parks(addr, &format!("{verb}/draft/place"), &place);
+    assert_eq!(
+        refused(addr, HAND, &approve(&stale), ""),
+        (409, json!("stale_draft"))
+    );
+    assert_eq!(post_as(addr, HAND, &approve(&sent), "").0, 202);
+    let told = || -> Vec<Value> {
+        let log = json(&get(addr, "/read/events").1);
+        let rows = log["rows"].as_array().expect("rows").iter();
+        rows.filter(|row| row["kind"] == "refused")
+            .map(|row| json!([row["approval"], row["title"], row["words"]]))
+            .collect()
+    };
+    let closing = format!("close AMD: nothing sent: break {broken} is open");
+    let words = "the draft changed since it was read; nothing placed";
+    let both = [
+        json!([null, "Order rejected", closing]),
+        json!([stale, approval(addr, &stale)["act"], words]),
+    ];
+    until_async("both told", || both.iter().all(|one| told().contains(one))).await;
+    assert_eq!(told().len(), both.len(), "{:?}", told());
+}
+
 /// Approvals live in memory: a kernel restarted on the same state dir holds
 /// none, and approving the old one sends nothing.
 #[tokio::test(flavor = "multi_thread")]

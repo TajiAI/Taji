@@ -39,7 +39,7 @@ pub struct EventLog {
     pub rows: Vec<Event>,
 }
 
-/// One thing that happened: an order's outcome, an approval parked, a venue's relink due, an
+/// One thing that happened: an order's outcome, an approval parked, an approved act refused, a venue's relink due, an
 /// agent's desk write, a phone signed in, a strategy held, or a plugin's row. A member a kind does not carry is `null`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Event {
@@ -52,7 +52,7 @@ pub struct Event {
     /// The account it concerns, off `link.accounts`; on a `plugin` row, the handle the plugin
     /// named, `null` where `link.accounts` does not list it.
     pub account: Option<EventAccount>,
-    /// The approval's id on a `parked` event.
+    /// The approval's id on a `parked` event, and on the `refused` one of an act approved and not sent.
     pub approval: Option<String>,
     /// The venue on a `relink` event.
     pub venue: Option<String>,
@@ -325,7 +325,8 @@ struct State {
     /// Each plugin's rows by its id, and when its last toasted row was.
     plugins: HashMap<String, (VecDeque<Event>, Option<i64>)>,
     outcomes: HashMap<String, i64>,
-    approvals: HashSet<String>,
+    /// What each approval was last told as.
+    approvals: HashMap<String, EventKind>,
     relink: HashSet<String>,
 }
 
@@ -349,7 +350,7 @@ impl Events {
                 rows: VecDeque::with_capacity(KEPT),
                 plugins: HashMap::new(),
                 outcomes: HashMap::new(),
-                approvals: HashSet::new(),
+                approvals: HashMap::new(),
                 relink: HashSet::new(),
             }),
         })
@@ -565,13 +566,20 @@ impl Events {
         let mut batch = Vec::new();
         let mut state = self.state.lock().expect("never poisoned");
         for item in list {
-            if item["state"] != "pending" {
+            let answered = item["result"]["status"].as_u64();
+            let (kind, title) = if item["state"] == "pending" {
+                (EventKind::Parked, &item["summary"])
+            } else if answered.is_some_and(|status| status >= 400) {
+                (EventKind::Refused, &item["act"])
+            } else {
                 continue;
-            }
+            };
             let Some(id) = item["id"].as_str() else {
                 continue;
             };
-            if !state.approvals.insert(id.to_string()) {
+            if state.approvals.insert(id.to_string(), kind) == Some(kind)
+                || (kind == EventKind::Refused && self.outcome_tells(item))
+            {
                 continue;
             }
             let account = match item["account"].as_str() {
@@ -581,13 +589,32 @@ impl Events {
                 }
                 None => None,
             };
-            let mut ev = row(now, EventKind::Parked);
+            let mut ev = row(now, kind);
             ev.approval = Some(id.to_string());
-            ev.deed.title = item["summary"].as_str().map(str::to_string);
+            ev.deed.title = title.as_str().map(str::to_string);
+            ev.deed.words = (item["result"]["body"]["reason"].as_str()).map(str::to_string);
             ev.account = account;
             batch.push(ev);
         }
         self.append(state, batch);
+    }
+
+    /// Whether an outcome of its account already tells why the approved act `refused` was not sent: a close or a
+    /// reverse that fails once under way records the words it then answers.
+    fn outcome_tells(&self, refused: &Value) -> bool {
+        let (Some(acct), Some(reason)) = (
+            refused["account"].as_str(),
+            refused["result"]["body"]["reason"].as_str(),
+        ) else {
+            return false;
+        };
+        let outcomes = self.get(&format!("/read/trading/{acct}/outcomes"));
+        (outcomes.iter().filter_map(Value::as_array).flatten()).any(|row| {
+            (row["kind"] == "refused" || row["kind"] == "rejected")
+                && row["at_utc"].as_i64() >= refused["parked_at"].as_i64()
+                && (row["words"].as_str())
+                    .is_some_and(|words| !words.is_empty() && reason.contains(words))
+        })
     }
 
     /// A Remote Control session a pairing or a phone's passkey sign-in opened: a `signed_in` row naming the phone.
@@ -1222,6 +1249,109 @@ mod tests {
         assert_eq!(rows[1]["approval"], json!("ap-5"));
         assert_eq!(rows[1]["account"], Value::Null);
         assert_eq!(rows[1]["title"], json!("link alpaca live"));
+    }
+
+    /// An approval on `account`, parked at 1_700_000_100 and answered `status` with `reason`.
+    fn answered(id: &str, account: Value, status: u16, reason: &str) -> Value {
+        json!({
+            "id": id,
+            "state": "done",
+            "account": account,
+            "act": format!("act {id}"),
+            "summary": format!("act {id} on an account"),
+            "parked_at": 1_700_000_100,
+            "result": { "status": status, "body": { "error": "a_code", "reason": reason } },
+        })
+    }
+
+    /// Each row's kind, approval, title, words and account.
+    fn told(rig: &Rig) -> Vec<Value> {
+        let row = |row: &Value| {
+            let account = &row["account"]["id"];
+            json!([
+                row["kind"],
+                row["approval"],
+                row["title"],
+                row["words"],
+                account
+            ])
+        };
+        rig.rows().iter().map(row).collect()
+    }
+
+    #[test]
+    fn an_approved_act_that_was_refused_is_told_once_with_its_reason() {
+        const LIVE: &str = "alpaca_live_0000";
+        let rig = Rig::new(1_700_000_100);
+        let mut parked = answered("ap-1", json!(LIVE), 409, "the draft changed");
+        let done = parked.clone();
+        parked["state"] = json!("pending");
+        parked["result"] = Value::Null;
+        rig.set("/read/approvals", json!([parked]));
+        rig.changed("approvals");
+        let mut sending = parked;
+        sending["state"] = json!("approved");
+        rig.set("/read/approvals", json!([sending]));
+        rig.changed("approvals");
+        let sent = answered("ap-2", json!(LIVE), 202, "");
+        let unlinked = answered("ap-3", Value::Null, 500, "the vault is shut");
+        rig.set("/read/approvals", json!([done, sent, unlinked]));
+        rig.changed("approvals");
+        rig.changed("approvals");
+        assert_eq!(
+            told(&rig),
+            [
+                json!(["parked", "ap-1", "act ap-1 on an account", null, LIVE]),
+                json!(["refused", "ap-1", "act ap-1", "the draft changed", LIVE]),
+                json!(["refused", "ap-3", "act ap-3", "the vault is shut", null]),
+            ]
+        );
+    }
+
+    /// An order's place answers 202 and its refusal is an outcome; a close that fails once under way answers the words
+    /// its outcome holds. Neither is told again, whichever is read first; an outcome of other words, or one from before
+    /// the act parked, hides no refusal.
+    #[test]
+    fn a_refusal_its_accounts_outcomes_hold_is_not_told_twice() {
+        const SIM: &str = "taji_sim";
+        let rig = Rig::new(1_700_000_200);
+        let refusal = |n: i64, kind: &str, words: &str| {
+            let mut row = outcome(n, kind, "ord-1", "Order rejected");
+            row["words"] = json!(words);
+            row
+        };
+        rig.set(
+            "/read/trading/taji_sim/outcomes",
+            json!([
+                refusal(50, "refused", "close SPY: nothing sent: 2 held"),
+                refusal(150, "rejected", "insufficient buying power"),
+                refusal(160, "refused", "close AMD: nothing sent: a break is open"),
+            ]),
+        );
+        let refused = |id, reason| answered(id, json!(SIM), 409, reason);
+        rig.set(
+            "/read/approvals",
+            json!([
+                answered("placed", json!(SIM), 202, ""),
+                refused("close", "refused: close AMD: nothing sent: a break is open"),
+                refused("before", "refused: close SPY: nothing sent: 2 held"),
+                refused("stale", "the draft changed"),
+            ]),
+        );
+        rig.changed("approvals");
+        rig.changed("trading/taji_sim/outcomes");
+        rig.changed("approvals");
+        let kinds = |row: &Value| json!([row[0], row[1]]);
+        assert_eq!(
+            told(&rig).iter().map(kinds).collect::<Vec<_>>(),
+            [
+                json!(["refused", "before"]),
+                json!(["refused", "stale"]),
+                json!(["refused", null]),
+                json!(["rejected", null]),
+                json!(["refused", null]),
+            ]
+        );
     }
 
     /// A plugin of `id`, declaring `notices` when `notices`.
