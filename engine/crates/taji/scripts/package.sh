@@ -237,7 +237,7 @@ PY
     mkdir -p target/dmg
     ditto "$APP" target/dmg/Taji.app
     ln -s /Applications target/dmg/Applications
-    diskutil image create from --format UDZO --volumeName Taji target/dmg target/Taji.dmg
+    diskutil image create from --format ULMO --volumeName Taji target/dmg target/Taji.dmg
     rm -rf target/dmg
 
     if [[ $NOTARIZE == 1 ]]; then

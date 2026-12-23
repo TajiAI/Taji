@@ -36,11 +36,11 @@ command -v uv > /dev/null || { echo "python.sh: uv is not on PATH: install uv (h
 sha256() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 pinned() { # <triple> → its python-build-standalone archive's sha256
     case $1 in
-        aarch64-apple-darwin) echo ca5a25ce351817d7c6fcc7c2f2c327ec28c540f728d2a5c8b4e380ed92c68936 ;;
-        x86_64-apple-darwin) echo 3b02a3d29d7ca1260228b644a04c19ee1e22d26e69133365db8b94ebacfef4b7 ;;
-        x86_64-unknown-linux-gnu) echo 9fbcb18c390909c3f30542d097a14443bee7a5c678d4b06b5b63cc7a9af624d3 ;;
-        aarch64-unknown-linux-gnu) echo f0d81c7a7490c51676e44462c9630ceb9bed6298af6cfcdb0c05c1c798c971e6 ;;
-        x86_64-pc-windows-msvc) echo 7e46b25f73bda26d6e9f4b711e2a51bb7fcd0f6798d76ba07d37655e308c3346 ;;
+        aarch64-apple-darwin) echo 2cc8874f034f7a0deff879530020108ebe6d318f5e8c6689673a866ab5fb7fdc ;;
+        x86_64-apple-darwin) echo f076837c5fb804e6f200841c3be3b2050633f7e19ea97934f81fd9727ada6b71 ;;
+        x86_64-unknown-linux-gnu) echo d94bcba1ca1c63f591fa63109c3eeaacc76ee6796844ac7bdf2ae10715646f05 ;;
+        aarch64-unknown-linux-gnu) echo dac9832fe240524c092015b99ed76fcef1a32a096d744fcb39eafa980d1a0ffa ;;
+        x86_64-pc-windows-msvc) echo 547cdbb844edc425b235513fdf0267f64e8e59c8f484527bb7ef92d3aad91dd9 ;;
     esac
 }
 full_pinned() { # <triple> → its python-build-standalone `full` archive's sha256 (the install_only one drops licenses/ and PYTHON.json)
@@ -67,7 +67,7 @@ fetch() { # <file> <url> <sha256>: <cache>/<file>, downloaded once and checked
     [[ "$(sha256 "$CACHE/$1")" == "$3" ]] || { rm -f "$CACHE/$1"; echo "python.sh: $1's sha256 is not the pinned one; removed, run again" >&2; exit 1; }
 }
 standalone() { # <triple>: ARCHIVE, its python-build-standalone build, fetched
-    ARCHIVE=cpython-$VERSION+$RELEASE-$1-install_only.tar.gz
+    ARCHIVE=cpython-$VERSION+$RELEASE-$1-install_only_stripped.tar.gz
     fetch "$ARCHIVE" "https://github.com/astral-sh/python-build-standalone/releases/download/$RELEASE/$ARCHIVE" "$(pinned "$1")"
     ARCHIVE=$CACHE/$ARCHIVE
 }
@@ -175,9 +175,6 @@ case $OS in
         standalone_licences x86_64-unknown-linux-gnu
         tar -xzf "$ARCHIVE" -C "$PY" --strip-components 1
         STDLIB=$PY/lib/python3.15
-        # Forge's copy makes a relative symlink absolute, so the package holds none: python3.15 needs only the
-        # library's soname, libpython3.15.so.1.0.
-        rm "$PY/lib/libpython3.15.so"
         PLATFORM=x86_64-manylinux_2_39 ;;
     windows)
         fetch "$EMBED" "https://www.python.org/ftp/python/$VERSION/$EMBED" $EMBED_SHA
@@ -212,10 +209,10 @@ tar -xzf "$CACHE/uv-$UV_VERSION-source.tar.gz" -C "$NOTICE_INPUTS"
 
 # What Taji's Python never loads: Tcl/Tk, the IDE, the installers, pip, every test suite, the static library,
 # headers, man pages, every executable but the interpreter, the wheels' entry-point scripts, the sources' stale
-# bytecode, and the Mac's libpython3.15.dylib (its python3.15 holds the interpreter and links no libpython).
+# bytecode, and libpython (python3.15 holds the interpreter and links none).
 [[ ! -d "$PY/bin" ]] || find "$PY/bin" -mindepth 1 ! -name python3.15 -exec rm -rf {} +
 rm -rf "${PY:?}"/{include,share} "${PY:?}"/lib/{tcl,tk,itcl,thread,libtcl,libtk}* "${PY:?}/lib/pkgconfig" "${ENV:?}/bin" \
-    "${PY:?}/lib/libpython3.15.dylib"
+    "${PY:?}"/lib/libpython3*
 [[ -z $STDLIB ]] || rm -rf "${STDLIB:?}"/{tkinter,idlelib,turtledemo,ensurepip,site-packages/pip,site-packages/pip-*.dist-info} \
     "${STDLIB:?}"/lib-dynload/_tkinter*
 find "$PY" -type d \( -name test -o -name tests -o -name __pycache__ \) -prune -exec rm -rf {} +
