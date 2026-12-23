@@ -974,6 +974,8 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
         // environment while it is written.
         unsafe { std::env::set_var("TAJI_WIRE", port.to_string()) };
     }
+    // Before the store opens: it logs each file it sets aside.
+    init_log(Some(state_dir.join("taji.log")), true);
     // And one per store root: DuckDB holds `taji.duckdb` for one process.
     let store = crate::boot::opens_store_at_boot(std::env::var_os("TAJI_SNAPSHOT").as_deref())
         .then(taji_trading::hub::store::Store::open);
@@ -999,7 +1001,6 @@ fn app(args: &[String], plugins: Vec<Constructor>) {
             }
         },
     );
-    init_log(Some(state_dir.join("taji.log")), true);
     crate::exit_trace::install("taji");
     if let Some(store) = &store
         && let Err(why) = taji_trading::hub::listings::embed(store)

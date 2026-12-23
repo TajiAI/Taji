@@ -794,20 +794,29 @@ pub(super) fn held(root: &Path) -> Result<Arc<Held>, Open> {
 
 /// Whether `words`, SQLite's or DuckDB's, are of a disk with no room left.
 fn is_full(words: &str) -> bool {
-    [
+    full(words, system(112).as_deref())
+}
+
+/// [`is_full`] where Windows' own words for a full disk are `system`.
+fn full(words: &str, system: Option<&str>) -> bool {
+    let known = [
         "No space left",
         "not enough space",
         "database or disk is full",
-    ]
-    .iter()
-    .any(|full| words.contains(full))
+    ];
+    says(words, &known, system)
 }
 
 /// Whether `words`, SQLite's or DuckDB's, are of a file that is no database or
 /// a damaged one: a read past its end and a WAL of another file among them, any
 /// other failed read not.
 pub(super) fn is_damage(words: &str) -> bool {
-    [
+    damage(words, system(38).as_deref())
+}
+
+/// [`is_damage`] where Windows' own words for a read past a file's end are `system`.
+fn damage(words: &str, system: Option<&str>) -> bool {
+    let known = [
         "file is not a database",
         "database disk image is malformed",
         "malformed database schema",
@@ -819,9 +828,26 @@ pub(super) fn is_damage(words: &str) -> bool {
         "Could not read all bytes",
         // Windows', of a read that starts past the end.
         "Reached the end of the file",
-    ]
-    .iter()
-    .any(|damage| words.contains(damage))
+    ];
+    says(words, &known, system)
+}
+
+/// Whether `words` hold any of `known`, or `system` where it is not empty.
+fn says(words: &str, known: &[&str], system: Option<&str>) -> bool {
+    let system = system.filter(|said| !said.is_empty());
+    (known.iter().copied().chain(system)).any(|said| words.contains(said))
+}
+
+/// On Windows, its words for error `code`, which DuckDB's hold in the user's language.
+fn system(code: i32) -> Option<String> {
+    cfg!(windows).then(|| os_words(code))
+}
+
+/// The operating system's words for error `code`: Rust's, less its ` (os error N)`.
+fn os_words(code: i32) -> String {
+    let said = std::io::Error::from_raw_os_error(code).to_string();
+    let bare = said.strip_suffix(&format!(" (os error {code})"));
+    bare.unwrap_or(&said).to_string()
 }
 
 /// What a start ends with where `path`'s disk is full.
@@ -1148,6 +1174,38 @@ mod tests {
                 log.display()
             )))
         );
+    }
+
+    /// Windows words both errors in the user's language, and DuckDB repeats its words.
+    #[test]
+    fn windows_words_are_matched_in_its_language() {
+        let read = |why| {
+            format!(
+                "IO Error: Could not read file \"C:\\store\\taji.duckdb\" (error in \
+                 ReadFile(location: 274432, nr_bytes: 262144)): {why}\r\n"
+            )
+        };
+        let write = |why| {
+            format!(
+                "IO Error: Could not write file \"C:\\store\\taji.duckdb\" (error in \
+                 WriteFile): {why}\r\n"
+            )
+        };
+        let end = "Das Dateiende wurde erreicht.";
+        let no_room = "Es steht nicht genug Speicherplatz auf dem Datenträger zur Verfügung.";
+        assert!(damage(&read(end), Some(end)));
+        assert!(full(&write(no_room), Some(no_room)));
+        assert!(!damage(&write(no_room), Some(end)));
+        assert!(!full(&read(end), Some(no_room)));
+        assert!(!damage(&read("Zugriff verweigert"), Some("")));
+        let bare = os_words(2);
+        assert!(!bare.contains("os error"), "{bare}");
+        let whole = std::io::Error::from_raw_os_error(2).to_string();
+        assert_eq!(format!("{bare} (os error 2)"), whole);
+        if cfg!(windows) {
+            assert!(is_damage(&read(&os_words(38))));
+            assert!(is_full(&write(&os_words(112))));
+        }
     }
 
     /// What the databases themselves say of a file that is damaged is damage; of
