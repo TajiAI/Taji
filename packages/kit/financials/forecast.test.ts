@@ -80,7 +80,7 @@ test("a line names its currency only where it is stated and is not the head's; o
 });
 
 test("a rating names its action, and each side it moved from where stated and not the same", () => {
-  expect((["upgrade", "downgrade", "initiate", "maintain", "reiterate", null] as const).map(actionWord)).toEqual(["Upgrade", "Downgrade", "Initiated", "Maintained", "Reiterated", "Target alone"]);
+  expect((["upgrade", "downgrade", "initiate", "maintain", "reiterate", null] as const).map(actionWord)).toEqual(["Upgrade", "Downgrade", "Initiated", "Maintained", "Reiterated", "Target set"]);
   const up = rating({ action: "upgrade", grade_from: "Hold", grade_to: "Buy", target_from: "100", target_to: "125.5" });
   expect([gradeMove(up), targetMove(up)]).toEqual(["Hold → Buy", "100.00 → 125.50"]);
   const same = rating({ grade_from: "Buy", grade_to: "Buy", target_from: "125.5", target_to: "125.50" });

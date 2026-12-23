@@ -361,6 +361,7 @@ pub(crate) const WORDS: &[(DataProduct, Span, &str)] = &[
     (DataProduct::Screener, Span::History, "scan"),
     (DataProduct::Screener, Span::History, "list"),
     (DataProduct::Screener, Span::History, "market"),
+    (DataProduct::Estimates, Span::History, "period"),
 ];
 
 /// The products it reads without `symbols`, off Yahoo's market calendars
@@ -3020,8 +3021,9 @@ pub(crate) fn instrument_rows(raw: &Value, first_seen: i64) -> Vec<reference::in
         .collect()
 }
 
-/// A snapshot `raw` body as `fundamentals` rows. `float` and `analyst`'s mean
-/// target are known when fetched. `analyst` adds a `target_price` row per grade
+/// A snapshot `raw` body as `fundamentals` rows. `float` and `analyst`'s mean,
+/// low and high target and its counts of this month's views, a strong one with
+/// its side's, are known when fetched. `analyst` adds a `target_price` row per grade
 /// change that states a target, known the day after its grade date (Massive's
 /// shape).
 /// `short_interest` is the month's figure and the one before, each known two
@@ -3069,8 +3071,29 @@ fn snapshot_rows(
             })
             .collect(),
         FundamentalKind::Analyst => {
-            let mean = px::from_json(&raw["target"]["mean"])
-                .map(|mean| row(Line::TargetPrice, mean, first_seen, None));
+            let targets = [
+                (Line::TargetPrice, "mean"),
+                (Line::TargetLow, "low"),
+                (Line::TargetHigh, "high"),
+            ]
+            .into_iter()
+            .filter_map(|(line, key)| Some((line, stated_target(&raw["target"], key)?)));
+            let views = (raw["ratings"].as_array().into_iter().flatten())
+                .find(|month| month["period"] == "0m")
+                .map(|month| {
+                    let count =
+                        |keys: &[&str]| keys.iter().filter_map(|k| month[*k].as_i64()).sum();
+                    [
+                        (Line::AnalystBuy, count(&["strong_buy", "buy"])),
+                        (Line::AnalystHold, count(&["hold"])),
+                        (Line::AnalystSell, count(&["sell", "strong_sell"])),
+                    ]
+                })
+                .filter(|views| views.iter().any(|(_, count): &(Line, i64)| *count > 0))
+                .into_iter()
+                .flatten()
+                .map(|(line, count)| (line, Decimal::from(count)));
+            let now = (targets.chain(views)).map(|(line, v)| row(line, v, first_seen, None));
             // One row per firm action at its own target; none states a
             // reiteration's 0.
             let changes = raw["changes"]
@@ -3085,7 +3108,7 @@ fn snapshot_rows(
                     let at = knowable(None, Some(day), first_seen).min(first_seen);
                     Some(row(Line::TargetPrice, target, at, None))
                 });
-            mean.into_iter().chain(changes).collect()
+            now.chain(changes).collect()
         }
         _ => Vec::new(),
     }
@@ -4049,7 +4072,7 @@ pub(crate) mod tests {
     /// own target, known the day after its grade date; a change stating no
     /// target is no row, and no mean target no mean row.
     #[test]
-    fn analyst_is_the_mean_row_and_a_dated_row_per_change_with_a_target() {
+    fn analyst_is_the_targets_the_views_and_a_dated_row_per_change_with_a_target() {
         let new_york = |d: &str| {
             reference::new_york(
                 NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap(),
@@ -4080,29 +4103,34 @@ pub(crate) mod tests {
                   "from_grade": "Buy", "action": "main", "target": null,
                   "prior_target": null }] });
         let rows = fundamentals_rows(&body, fetch);
-        assert_eq!(rows.len(), 4, "the mean and three changes with a target");
-        for r in &rows {
-            assert_eq!(
-                (r.kind, r.period, r.line),
-                (
-                    Some(FundamentalKind::Analyst),
-                    Some(Period::Snapshot),
-                    Some(Line::TargetPrice)
-                )
-            );
-        }
+        let snapshot = (Some(FundamentalKind::Analyst), Some(Period::Snapshot));
+        assert!(rows.iter().all(|r| (r.kind, r.period) == snapshot));
+        // The month's counts, a strong view with its side's; the changes follow.
+        let now: Vec<_> = (rows.iter().take(6))
+            .map(|r| (r.line.unwrap(), r.value, r.knowable_utc))
+            .collect();
+        let figure = |line, value: f64| (line, px::from_json(&json!(value)), fetch);
         assert_eq!(
-            (rows[0].value, rows[0].knowable_utc),
-            (px::from_json(&json!(335.5)), fetch)
+            now,
+            [
+                figure(Line::TargetPrice, 335.5),
+                figure(Line::TargetLow, 250.0),
+                figure(Line::TargetHigh, 400.0),
+                figure(Line::AnalystBuy, 15.0),
+                figure(Line::AnalystHold, 10.0),
+                figure(Line::AnalystSell, 10.0),
+            ]
         );
+        let rows = &rows[5..];
+        assert_eq!(rows.len(), 4, "three changes with a target");
+        assert!((rows[1..].iter()).all(|r| r.line == Some(Line::TargetPrice)));
         // Dated today: never later than the fetch.
         assert_eq!(rows[1].knowable_utc, fetch);
         let loop_capital = &rows[2];
         assert_eq!(loop_capital.value, px::from_json(&json!(330.0)));
         assert_eq!(loop_capital.knowable_utc, new_york("2026-10-21"));
-        assert!(reference::fundamentals::to_batch(&rows).is_ok());
         // A past `at` keeps the changes dated before it.
-        let batch = reference::fundamentals::to_batch(&rows).unwrap();
+        let batch = reference::fundamentals::to_batch(rows).unwrap();
         let cut =
             taji_trading::hub::reference::cut_at(&batch, "knowable_utc", new_york("2026-10-21"))
                 .unwrap();
@@ -4110,6 +4138,15 @@ pub(crate) mod tests {
         let none = json!({ "symbol": "AAPL", "kind": "analyst", "target": { "mean": null },
             "ratings": [], "changes": [] });
         assert!(fundamentals_rows(&none, 13).is_empty());
+        // Yahoo's months of a stock nobody covers, and one gone by, are no counts.
+        let zeros = json!({ "period": "0m", "strong_buy": 0, "buy": 0, "hold": 0, "sell": 0,
+            "strong_sell": 0 });
+        let past = json!({ "period": "-1m", "strong_buy": 1, "buy": 2, "hold": 3, "sell": 4,
+            "strong_sell": 5 });
+        let uncovered = json!({ "symbol": "AAPL", "kind": "analyst",
+            "target": { "low": 0.0, "mean": 0.0, "high": null }, "ratings": [zeros, past],
+            "changes": [] });
+        assert!(fundamentals_rows(&uncovered, 13).is_empty());
         let only_changes = json!({ "symbol": "AAPL", "kind": "analyst", "target": { "mean": null },
             "ratings": [], "changes": [body["changes"][1].clone()] });
         assert_eq!(fundamentals_rows(&only_changes, fetch).len(), 1);

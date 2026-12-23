@@ -108,7 +108,7 @@ export type Rating = {
 export const ratingKey = (row: Rating): string => [row.knowable_utc, row.firm, row.grade_to, row.target_to].join("|");
 
 const ACTIONS: Record<NonNullable<Rating["action"]>, string> = { upgrade: "Upgrade", downgrade: "Downgrade", initiate: "Initiated", maintain: "Maintained", reiterate: "Reiterated" };
-export const actionWord = (action: Rating["action"]): string => (action ? ACTIONS[action] : "Target alone");
+export const actionWord = (action: Rating["action"]): string => (action ? ACTIONS[action] : "Target set");
 
 /** `from → to`, the first left out where it is not stated or the same; `—` for a side that is wanted and not stated. */
 const moved = (from: string | null, to: string | null): string => (from === null || from === to ? (to ?? "—") : `${from} → ${to ?? "—"}`);

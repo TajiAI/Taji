@@ -94,7 +94,7 @@ Measured 2026-12-22. `estimates` is the quote summary's `earningsTrend`: this qu
 
 `yf.screen` runs nine predefined equity queries (`SCANS`). No filter word maps.
 
-`short_interest` is known 14 days after its settlement day, as Massive's. `analyst`'s `target_price` row per grade change is known the day after its grade date, as Massive's Benzinga rows; a target of 0 (a reiteration's) is no row.
+`short_interest` is known 14 days after its settlement day, as Massive's. `analyst` is the mean, low and high target and this month's buy, hold and sell counts, a strong view counted with its side's, known when fetched; its `target_price` row per grade change is known the day after its grade date, as Massive's Benzinga rows; a target of 0 (a reiteration's) is no row.
 
 Market-wide news: none (`yf.Market` states status and summary; `Search` no story for empty text).
 
