@@ -299,7 +299,10 @@ jobs:
           path: ${{ runner.temp }}
       - run: |
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/Taji-macos-arm64.dmg"
-          echo "KERNEL=$RUNNER_TEMP/dmg/Taji.app/Contents/Resources/bin/taji" >> "$GITHUB_ENV"
+          # As a person installs it: read off its compressed image, the app starts several times slower.
+          ditto "$RUNNER_TEMP/dmg/Taji.app" "$RUNNER_TEMP/Taji.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          echo "KERNEL=$RUNNER_TEMP/Taji.app/Contents/Resources/bin/taji" >> "$GITHUB_ENV"
       - &smoke
         name: Boot the shipped kernel headless and quit it
         run: |
@@ -320,7 +323,7 @@ jobs:
           TAJI_STORE_DIR=$(mktemp -d)
           TAJI_HOME=$(mktemp -d)
           export TAJI_STATE_DIR TAJI_STORE_DIR TAJI_HOME TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1
-          "$RUNNER_TEMP/dmg/Taji.app/Contents/MacOS/Taji" > "$RUNNER_TEMP/window.log" 2>&1 &
+          "$RUNNER_TEMP/Taji.app/Contents/MacOS/Taji" > "$RUNNER_TEMP/window.log" 2>&1 &
           window_shows "$TAJI_STATE_DIR" "$RUNNER_TEMP/window-macos.png" || { cat "$RUNNER_TEMP/window.log"; exit 1; }
           "$KERNEL" quit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
