@@ -303,7 +303,7 @@ export function serve(seat: Seat, sockets: Set<{ close(): void }>) {
         spend("setChartSymbol") ?? (seat.linked() && chart !== null ? null : new Refused("setChartSymbol", 403, { error: "scope", reason: "A framed pane linked to no chart may not set its symbol" }));
       if (refused) throw refused;
       const post = setSymbol(chart!, String(symbol));
-      const answer = await send(post);
+      const answer = await send(post, { worded: true });
       if (answer.status !== 200) throw new Refused(post.path, answer.status, answer.body);
     }),
     picked: after("picked", (on: (account: Picked) => unknown, cls?: unknown) => seat.picked(on, typeof cls === "string" ? cls : undefined)),

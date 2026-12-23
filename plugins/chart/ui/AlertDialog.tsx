@@ -17,7 +17,7 @@ import { SECTIONS } from "./Intervals";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { classOf, type Session, textOf } from "@taji/kit/state/item";
 import { useDisplayTz, useNode, verb, wallParts, wallUtc } from "@taji/plugin";
-import { sayRefused, send as sendPost } from "@taji/plugin/window";
+import { send as sendPost } from "@taji/plugin/window";
 import { useIndicatorValues } from "./indicators";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import { addAlert, editAlert, NOTIFY, plotted, removeAlert, zoneWord, type AlertForm, type Condition } from "./acts";
@@ -280,11 +280,9 @@ export default function AlertDialog() {
     else say(refusalLine(answer.status, answer.body));
   };
   /** The alert leaves at once; a refusal is said on the focused pane's note, the dialog gone. */
-  const remove = async () => {
-    const posted = sendPost(removeAlert(ask.deskId, editing!.id));
+  const remove = () => {
+    void sendPost(removeAlert(ask.deskId, editing!.id));
     close();
-    const answer = await posted;
-    if (answer.status !== 200) sayRefused(answer.body);
   };
   /** A value box: the field and its arrows; a price steps by the instrument's tick, a move's size by 0.01 and its bars by one. */
   const value = (at: number, key: "price" | "upper" | "value" | "bars", label: string) => {
@@ -512,7 +510,7 @@ export default function AlertDialog() {
                 <button type="button" className="sh-btn" onClick={() => setView("main")}>
                   Cancel
                 </button>
-                <button type="button" className="sh-btn al-del" data-eid="alert.delete.ok" onClick={() => void remove()}>
+                <button type="button" className="sh-btn al-del" data-eid="alert.delete.ok" onClick={remove}>
                   Remove
                 </button>
               </div>

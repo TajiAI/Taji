@@ -260,7 +260,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     if (acting.current) return null;
     acting.current = true;
     try {
-      const refused = await postEach(send, posts, ask);
+      const refused = await postEach((post) => send(post, { worded: true }), posts, ask);
       if (base) void invalidate(`${base}/orders`);
       return refused;
     } finally {

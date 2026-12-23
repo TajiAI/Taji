@@ -26,7 +26,7 @@ for (const how of ["Keep", "Escape"] as const) {
     const root = createRoot(document.body.appendChild(document.createElement("div")));
     await act(async () =>
       root.render(
-        <OrderConfirm open onClose={() => closed++} onConfirm={async () => void (await send(closePosition("taji_sim", "AAPL", false, "100"), 20))} title="Close position" eid="cf" keep="Cancel" act="Close position" tone="danger">
+        <OrderConfirm open onClose={() => closed++} onConfirm={async () => void (await send(closePosition("taji_sim", "AAPL", false, "100"), { answerMs: 20 }))} title="Close position" eid="cf" keep="Cancel" act="Close position" tone="danger">
           AAPL
         </OrderConfirm>,
       ),

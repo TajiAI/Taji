@@ -1,4 +1,4 @@
-// A refused act is said on the host's note unless whoever sent it hears the answer.
+// A refused act is said once: on the host's note, or by a caller that says it words its own.
 import { beforeEach, expect, test } from "bun:test";
 import { mountIn, registerDom } from "@taji/kit/test/dom";
 import { turn } from "@taji/kit/test/until";
@@ -31,23 +31,24 @@ const answered = (run: () => void) =>
   });
 const patched = { path: "desk/d/watches/edit", body: {}, patches: [] };
 
-test("a refused act nobody listens to is said: patched, bare, or an order's", async () => {
-  for (const post of [patched, { path: "desk/d/x", body: {} }, { path: "trading/a/orders/1/cancel", body: {}, account: "a" }]) {
-    await act(async () => sayNote("before"));
-    await answered(() => void send(post));
-    expect(host.textContent).toBe("held: The alert is gone");
-  }
+test("a refused act is said, its answer awaited, chained or dropped: patched, bare, or an order's", async () => {
+  for (const post of [patched, { path: "desk/d/x", body: {} }, { path: "trading/a/orders/1/cancel", body: {}, account: "a" }])
+    for (const run of [() => void send(post), async () => void (await send(post)), () => void send(post).then(() => {}), () => void Promise.all([send(post)])]) {
+      await act(async () => sayNote("before"));
+      await answered(run);
+      expect(host.textContent).toBe("held: The alert is gone");
+    }
 });
 
-test("a caller that hears the answer says its own words: awaited, chained or held first, the note stands", async () => {
-  expect((await send(patched)).status).toBe(409);
-  await send(patched).then((answer) => expect(answer.status).toBe(409));
-  await answered(() => void Promise.all([send(patched)]));
+test("a caller that words the refusal itself says so: it has the answer and the note stands", async () => {
+  await answered(async () => expect((await send(patched, { worded: true })).status).toBe(409));
   expect(host.textContent).toBe("before");
 });
 
 test("an act the kernel took says nothing", async () => {
-  status = 200;
-  await answered(() => void send(patched));
-  expect(host.textContent).toBe("before");
+  // An order act's is a 202.
+  for (status of [200, 202]) {
+    await answered(() => void send(patched));
+    expect(host.textContent).toBe("before");
+  }
 });

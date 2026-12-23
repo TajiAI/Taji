@@ -376,7 +376,7 @@ export const reprice = (to: [string, string, string][], stage: Stage, oneClick: 
 /** An order act's post by its budget (`send`), `reread` started once it answers and never awaited: a read that never
  *  lands holds no press or confirm. */
 function posted(post: Post, reread: () => Promise<unknown>, answerMs?: number): Promise<Answer> {
-  const got = sendPost(post, answerMs);
+  const got = sendPost(post, { answerMs, worded: true });
   void got.then(reread);
   return got;
 }

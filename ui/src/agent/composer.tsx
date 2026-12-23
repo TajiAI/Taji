@@ -199,7 +199,7 @@ export async function perform(command: Run, at: At): Promise<string | null> {
   const found = await getProduct<{ rows?: { item?: string | null }[] }>("search", searchQuery(arg));
   const item = found.rows?.find((row) => row.item)?.item;
   if (!item) return `No symbol matches "${arg}".`;
-  const answer = await send(setSymbol(chart, item));
+  const answer = await send(setSymbol(chart, item), { worded: true });
   return answer.status === 200 ? null : sentence(answer.body);
 }
 

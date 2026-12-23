@@ -6,7 +6,8 @@ const { act, createElement, useEffect } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { Toast } = await import("@base-ui/react/toast");
 const { default: ToastStack } = await import("@taji/kit/ui/ToastStack");
-const { ring } = await import("./toasts");
+const { bindShell } = await import("@taji/plugin/test");
+const { autoTimeframe, ring } = await import("./toasts");
 
 afterEach(() => jest.useRealTimers());
 
@@ -71,4 +72,18 @@ test("a fire's toast names the ticker, not the kernel's item", async () => {
   expect(host.querySelector(".af-tick")?.textContent).toBe("SPY");
   act(() => root.unmount());
   host.remove();
+});
+
+test("an auto timeframe the kernel refuses says why", async () => {
+  const said: string[] = [];
+  const unbind = bindShell({ say: (note) => void said.push(note) });
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => (String(input).startsWith("/verb/") ? Response.json({ error: "held", reason: "The chart is gone" }, { status: 409 }) : Response.json({}))) as typeof fetch;
+  try {
+    await autoTimeframe("desk/d/chart/1");
+    expect(said).toEqual(["held: The chart is gone"]);
+  } finally {
+    globalThis.fetch = real;
+    unbind();
+  }
 });

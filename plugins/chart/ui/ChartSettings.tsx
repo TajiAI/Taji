@@ -17,7 +17,7 @@ import * as G from "@taji/kit/ui/glyphs";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Fragment, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { invalidate, keep, read, setting, useDisplayTz, useNode, verb, ONE_CLICK_TIP, tradingSettings, type Alignment, type PnlUnit, type TradingSettings, setView } from "@taji/plugin";
-import { setDisplayTz, keepTrading, previewTrading, sayRefused, TRADING, send, type Post } from "@taji/plugin/window";
+import { setDisplayTz, keepTrading, previewTrading, TRADING, send, type Post } from "@taji/plugin/window";
 import { heldSounds, SOUNDED, SOUNDS_KEY, WHO, type Cue, type CueSetting, type SoundsSettings, type Who } from "@taji/kit/shell/cues";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import { offsetOf, zonesFor } from "@taji/kit/shell/zones";
@@ -164,7 +164,7 @@ export async function applyAll(
   draft: Settings,
   axis: "right" | "left",
   was: Map<string, Post>,
-  io: { read: (path: string) => Promise<unknown>; send: (post: Post) => Promise<Answer> } = { read, send },
+  io: { read: (path: string) => Promise<unknown>; send: (post: Post) => Promise<Answer> } = { read, send: (post) => send(post, { worded: true }) },
 ): Promise<string | null> {
   const before = await Promise.all(charts.map((one) => (was.has(one) ? null : (io.read(`${one}/view`) as Promise<ViewOf>).catch(() => null))));
   const answers = await Promise.all(applyAllPosts(charts, draft, axis).map(io.send));
@@ -292,8 +292,7 @@ export default function ChartSettings() {
     // The box as typed: the kernel snaps it to the tick (`view.box_size`), which the dialog shows back.
     const boxed = box !== keptBox(view);
     if (Object.keys(patch).length || axis || boxed) {
-      const post = setView(chart, { ...(Object.keys(patch).length ? { settings: patch } : {}), ...(axis ? { axis } : {}), ...(boxed ? { box } : {}) });
-      void send(post).then((answer) => answer.status !== 200 && sayRefused(answer.body));
+      void send(setView(chart, { ...(Object.keys(patch).length ? { settings: patch } : {}), ...(axis ? { axis } : {}), ...(boxed ? { box } : {}) }));
     }
     if (zoneDraft !== zone) void setDisplayTz(zoneDraft);
     if (dividends && adjust !== dividends.value) dividends.set(adjust);

@@ -1,7 +1,7 @@
 // `late` against React: a held body renders in the commit that opens it, a cold one behind its fallback, a failed load is
 // asked again; and `warmLate` loads the bodies one at a time.
 import { registerDom, until } from "@taji/kit/test/dom";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 
 registerDom();
 const { act, Suspense } = await import("react");
@@ -16,6 +16,7 @@ let host: HTMLElement;
 afterEach(() => {
   if (root) act(() => root!.unmount());
   root = null;
+  jest.useRealTimers();
 });
 
 /** One synchronous render, which flushes no promise: what the host holds after it is what the opening commit drew. */
@@ -68,15 +69,19 @@ test("warmLate loads the bodies not yet held one at a time, goes on past a faile
   for (const name of ["a", "b", "c", "d"]) body(name);
   asked.length = 0;
 
+  jest.useFakeTimers();
+  const idle = () => act(async () => void jest.advanceTimersByTime(200));
   const stop = warmLate();
+  expect(asked).toEqual([]);
   for (const name of ["a", "b", "c"]) {
-    await until(() => asked.at(-1) === name);
-    // Turns enough for a second load to have begun beside this one.
-    for (let turn = 0; turn < 3; turn++) await new Promise((idle) => setTimeout(idle, 100));
+    await idle();
+    expect(asked.at(-1)).toBe(name);
+    // Idle again with this one still loading: no second load begins beside it.
+    await idle();
     expect(asked.at(-1)).toBe(name);
     if (name === "c") stop();
-    lands[name]!();
+    await act(async () => lands[name]!());
   }
-  await new Promise((idle) => setTimeout(idle, 300));
+  await idle();
   expect(asked).toEqual(["a", "b", "c"]);
 });

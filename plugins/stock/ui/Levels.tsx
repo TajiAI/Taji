@@ -1,7 +1,7 @@
 // The `taji.levels` pane (`engine/crates/taji/src/stock_panes.rs` `LevelsProps`): a chart's named levels, high to low, each
 // with its distance from the chart's last close and whether a study on the Desk tested it (`desk/<id>/badge`).
 // An indicator level draws "—": a binding's values stream inside the chart plugin, not through `@taji/plugin`.
-import { useBarsPick, useNode, useNodes, useProductEach, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
+import { useBarsPick, useNode, useNodes, useProductEach, type BarsNode, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { LevelTable, type Tone } from "@taji/plugin/kit";
 import type { Verdict } from "@taji/kit/ui/Badge";
 import "./levels.css";
@@ -17,7 +17,8 @@ const isColumn = (level: Level): level is ColumnLevel => "column" in level;
 /** `badge?…` for the level's own subject: a column with its words (never `symbols`, the route's 400), an indicator by name. */
 const badgeQuery = (level: Level) => new URLSearchParams(isColumn(level) ? { product: level.product, column: level.column, ...level.words } : { indicator: level.indicator }).toString();
 
-const lastClose = (node: { rows?: { c: number }[] } | undefined) => node?.rows?.at(-1)?.c ?? null;
+/** Null too for a left series' rows (`kept`): their close is an old one. */
+const lastClose = (node: Pick<BarsNode, "rows" | "kept"> | undefined) => (node?.kept ? null : (node?.rows?.at(-1)?.c ?? null));
 
 export default function Levels({ deskId, props: raw }: PaneProps) {
   const props = propsOf(raw);

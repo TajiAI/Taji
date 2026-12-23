@@ -754,12 +754,12 @@ export default function Watchlist({
     setEdge(null);
     pickOne(deskId, chart, symbol, shown);
     if (!chart || symbol === shown) return;
-    void send(setSymbol(chart, symbol)).then((answer) => (answer.status === 200 ? arrived(deskId, chart, symbol) : setSaid(refusal(answer))));
+    void send(setSymbol(chart, symbol), { worded: true }).then((answer) => (answer.status === 200 ? arrived(deskId, chart, symbol) : setSaid(refusal(answer))));
   };
   /** An answer's refusal line, null on a 200. */
   const refusal = (answer: { status: number; body: unknown }) => (answer.status === 200 ? null : refusalLine(answer.status, answer.body));
   /** Posts `watchlist/<name>`, an act that shows once the kernel answers; a refusal comes back as its line. */
-  const post = async (name: "create" | "copy" | "delete", body: object) => refusal(await send({ path: `${node}/${name}`, body }));
+  const post = async (name: "create" | "copy" | "delete", body: object) => refusal(await send({ path: `${node}/${name}`, body }, { worded: true }));
   const picking = (name: string) => pickList(node, name).then(refusal);
   const say = (refused: Promise<string | null>) => void refused.then(setSaid);
   const starred = allFavorites[deskId] ?? [];

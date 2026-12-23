@@ -96,7 +96,7 @@ export async function visualOrder(chart: string, id: string, act: Visual): Promi
     const rows = annotations((await read(`${chart}/objects`)) as ObjectRow[]);
     const now = await Promise.all(rows.map((row) => read(`${chart}/objects/${row.id}`) as Promise<ObjectBody | null>));
     const posts = reorder(rows.map((row, k) => ({ id: row.id, z: now[k]?.z_index ?? 0 })), id, act);
-    const refused = posts && (await inOrder(posts.map((one) => restack(chart, one.id, one.z)), send));
+    const refused = posts && (await inOrder(posts.map((one) => restack(chart, one.id, one.z)), (post) => send(post, { worded: true })));
     return refused ? refusalLine(refused.status, refused.body) : null;
   } catch (e) {
     return `Visual order: ${e instanceof Error ? e.message : String(e)}`;

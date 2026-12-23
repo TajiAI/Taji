@@ -56,32 +56,17 @@ export const resumeTrading = (reason: string, answerMs = PLACE_BUDGET_MS): Promi
 /** `account` names an order act's account: its post goes under the order budget. */
 export type Post = { path: string; body: unknown; patches?: Patch[]; account?: string };
 
-/** An answer that knows whether its sender listens: a subclass, since `await` never calls the `then` set on a plain promise. */
-class Sent extends Promise<Answer> {
-  static override get [Symbol.species]() {
-    return Promise;
-  }
-  heard = false;
-  override then<A = Answer, B = never>(took?: ((answer: Answer) => A | PromiseLike<A>) | null, failed?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<A | B> {
-    this.heard = true;
-    return super.then(took, failed);
-  }
-}
-
-/** `post` by `orderPost` when it names an account, through `act` when it carries patches, else bare. A refusal its caller
- *  does not listen for is said on the host's note. */
-export function send(post: Post, answerMs = PLACE_BUDGET_MS): Promise<Answer> {
-  const answer =
-    post.account !== undefined
-      ? orderPost(post.account, post.path.slice(`trading/${post.account}/`.length), post.body, answerMs)
-      : post.patches
-        ? act(post.path, post.body, post.patches)
-        : verb(post.path, post.body);
-  const sent = new Sent((resolve, reject) => void answer.then(resolve, reject));
-  void answer.then((got) => {
-    if (got.status !== 200 && !sent.heard) say(words(got.body));
-  });
-  return sent;
+/** `post` by `orderPost` when it names an account, through `act` when it carries patches, else bare. A refusal is said on the
+ *  host's note, unless the caller words it itself (`worded`). */
+export async function send(post: Post, { answerMs = PLACE_BUDGET_MS, worded = false }: { answerMs?: number; worded?: boolean } = {}): Promise<Answer> {
+  const answer = await (post.account !== undefined
+    ? orderPost(post.account, post.path.slice(`trading/${post.account}/`.length), post.body, answerMs)
+    : post.patches
+      ? act(post.path, post.body, post.patches)
+      : verb(post.path, post.body));
+  // An order act is taken with a 202.
+  if ((answer.status === 0 || answer.status >= 300) && !worded) say(words(answer.body));
+  return answer;
 }
 
 /**

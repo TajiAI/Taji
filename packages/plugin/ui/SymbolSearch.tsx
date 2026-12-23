@@ -29,7 +29,6 @@ import { searchQuery, setSymbol, setView } from "./acts";
 import { send, type Post } from "../trade/acts";
 import { DATED, plainSymbol, rootOf, typedSymbol } from "@taji/kit/chart/instrument";
 import { Head } from "@taji/kit/chart/Sheet";
-import { sayRefused } from "./undo";
 import Float from "@taji/kit/ui/Float";
 import Segmented from "@taji/kit/ui/Segmented";
 
@@ -381,7 +380,7 @@ export default function SymbolSearch({
   /** A Compare post, its list shown at once; a refusal said and the pane's own list shown again. */
   const posting = async (change: Post | null): Promise<boolean> => {
     if (!change) return true;
-    const answer = await send(change);
+    const answer = await send(change, { worded: true });
     if (answer.status === 200) return (setRefusal(null), true);
     setRefusal(words(answer.body));
     return false;
@@ -397,11 +396,8 @@ export default function SymbolSearch({
     if (compare) return void ((await posting(comparePost(chart, compared, row.item))) && shift.current && onClose());
     if (!onPick) {
       // The chart shows the pick at once; a refusal is said on the focused pane's note, the dialog gone.
-      const posted = send(setSymbol(chart, row.item));
-      onClose();
-      const answer = await posted;
-      if (answer.status !== 200) sayRefused(answer.body);
-      return;
+      void send(setSymbol(chart, row.item));
+      return onClose();
     }
     const answer = await onPick(row.item);
     if (answer.status !== 200) return setRefusal(words(answer.body));

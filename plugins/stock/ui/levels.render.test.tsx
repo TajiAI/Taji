@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
 import { answered, mountIn, registerDom } from "@taji/kit/test/dom";
 import { mockModule } from "@taji/kit/test/mockModule";
+import type { BarsNode } from "@taji/plugin";
 import type { LevelsProps } from "./Levels";
 
 registerDom();
-// The chart's bars stream off `/ws/market`: the last close is what a pane on chart 1 holds.
+// The chart's bars stream off `/ws/market`: these are what a pane on chart 1 holds, `kept` a left series'.
 let close: number | null = 26_222.25;
+let kept = false;
 await mockModule<typeof import("@taji/plugin")>(Bun.resolveSync("@taji/plugin", import.meta.dir), () => ({
-  useBarsPick: (chart: string | null) => (chart === "desk/d/chart/1" ? close : null),
+  useBarsPick: (chart: string | null, select: (node: BarsNode | undefined) => unknown) =>
+    select(chart === "desk/d/chart/1" && close !== null ? ({ rows: [{ c: close }], ...(kept && { kept }) } as BarsNode) : undefined),
 }));
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { default: Levels } = await import("./Levels");
@@ -68,6 +71,14 @@ test("an unserved level keeps its row: no row served, or no last close, draws a 
   expect(table(host).find(([label]) => label === "Prior day high")).toEqual(["Prior day high", "—", "untested"]);
   close = null;
   expect(table(await drawn(PROPS)).map(([, d]) => d)).toEqual(["—", "—", "—", "—", "—"]);
+});
+
+test("a left series' close, drawn until its own load lands, is no close to measure from: each distance is a dash until then", async () => {
+  close = 26_222.25;
+  kept = true;
+  expect(table(await drawn(PROPS)).map(([, d]) => d)).toEqual(["—", "—", "—", "—", "—"]);
+  kept = false;
+  expect(table(await drawn(PROPS)).map(([, d]) => d)).toEqual(["+77.75", "0.00", "−38.50", "−121.75", "—"]);
 });
 
 test("props of null draw one line and no table", async () => {

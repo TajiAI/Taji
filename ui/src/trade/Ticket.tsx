@@ -464,7 +464,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
     void draftPost(account, "draft/clear", {});
   };
   const cancelIt = async (o: Order) => {
-    const answer = await send(cancelOrder(came!.row.id, o.key));
+    const answer = await send(cancelOrder(came!.row.id, o.key), { worded: true });
     setCancelled({ key: o.key, refused: answer.status !== 0 && answer.status < 300 ? null : sentenceOf(answer.body) });
     setAsking(false);
   };

@@ -95,7 +95,7 @@ export default function SymbolScope({
     setClosing(true);
     try {
       for (const leg of asked.legs) {
-        const answer = await send(closePosition(leg.account, leg.symbol, asked.stage === "live", leg.net));
+        const answer = await send(closePosition(leg.account, leg.symbol, asked.stage === "live", leg.net), { worded: true });
         if (answer.status === 0 || answer.status >= 300) refuse({ account: leg.account, line: `Flatten ${positionName(asked.symbol)}`, words: answer.status === 0 ? said(answer.body) : words(answer.body) });
       }
     } finally {

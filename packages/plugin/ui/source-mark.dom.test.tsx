@@ -36,11 +36,13 @@ const reads: Record<string, unknown> = {};
 const fetched: string[] = [];
 const posts: { path: string; body: unknown }[] = [];
 let answer = { status: 200, body: {} as unknown };
+/** What each post's answer waits on. */
+let held: Promise<void> | null = null;
 globalThis.fetch = ((url: string, init?: RequestInit) => {
   const path = String(url).replace(/^.*?\/(read|verb)\//, "");
   if (init?.method === "POST") {
     posts.push({ path, body: JSON.parse(String(init.body)) });
-    return Promise.resolve(Response.json(answer.body, { status: answer.status }));
+    return Promise.resolve(held).then(() => Response.json(answer.body, { status: answer.status }));
   }
   fetched.push(path);
   return reads[path] === undefined ? new Promise<Response>(() => {}) : Promise.resolve(Response.json(reads[path]));
@@ -60,6 +62,7 @@ beforeEach(() => {
   Object.assign(reads, { "data/coverage": COVERAGE, link: link(), "link/forms": { forms: [{ plugin: "far", form: "far-key" }] } });
   for (const list of [fetched, posts, said, opened, sent]) list.length = 0;
   answer = { status: 200, body: {} };
+  held = null;
   setProviders(["one", "two", "bare", "opted", "opened", "planned", "shut", "far", "formless"].map((id) => ({ id, name: `${id[0]!.toUpperCase()}${id.slice(1)} Data` })));
   unbind = bindShell({ say: (note: string) => void said.push(note), openLink: (form: string) => void opened.push(form), openView: (view: string) => void opened.push(view) } as never);
 });
@@ -123,10 +126,16 @@ test("Link opens the provider's own form, or Connections where it has none", asy
 test("in its pane a pick pins the pane, painted before the kernel answers and taken back with its words when refused", async () => {
   queryClient.setQueryData(["read", "desk/d/layout"], { panes: [{ paneId: 3, kind: "chain" }, { paneId: 4, kind: "chain" }] });
   answer = { status: 422, body: { error: "not_linked", reason: "two is not linked" } };
+  let land = () => {};
+  held = new Promise((done) => (land = done));
   await open(inPane(null));
   await press($("x.pick.two")!);
   const pins = () => queryClient.getQueryData<{ panes: { provider?: string }[] }>(["read", "desk/d/layout"])!.panes.map((one) => one.provider ?? null);
+  await until(() => posts.length === 1);
+  expect([pins(), said]).toEqual([[null, "two"], []]);
+  land();
   await until(() => said.length > 0);
+  expect(said).toEqual(["Two is not linked"]);
   expect(posts).toEqual([{ path: "desk/d/chart/4/set_provider", body: { pane_id: 4, provider: "two" } }]);
   expect(pins()).toEqual([null, null]);
   answer = { status: 200, body: {} };

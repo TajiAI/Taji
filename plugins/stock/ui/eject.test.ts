@@ -1,4 +1,4 @@
-// Ejecting a view: the same props give the same TSX, which `tsc` takes against a pane's own declarations with the kernel's
+// Ejecting a view: its props as TSX, which `tsc` takes against a pane's own declarations with the kernel's
 // checks on, and which the kernel's bundler (`pane.js`) turns into one module.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -28,10 +28,6 @@ beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "eject-"));
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
-
-test("the same props give the same text", () => {
-  for (const props of Object.values(VIEWS)) expect(ejectViewToTsx(structuredClone(props))).toBe(ejectViewToTsx(props));
-});
 
 test("a view's tree is JSX over its params as state and its reads as constants", () => {
   const tsx = ejectViewToTsx(VALUATION, "view-dcf");

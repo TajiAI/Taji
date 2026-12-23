@@ -111,10 +111,19 @@ test("a new largest size renders only its own rung: every bar's scale is one var
   expect([region().style.getPropertyValue("--peak"), run("100.03").style.getPropertyValue("--n"), run("100.01").style.getPropertyValue("--n")]).toEqual(["90", "5", "90"]);
 });
 
-test("a bar moves by transform, with no ease a busy book would never let settle", () => {
-  const css = readFileSync(join(import.meta.dir, "ladder.css"), "utf8");
-  expect(css).toMatch(/\.dm-cell\.bid \.dm-run\{[^}]*translate:var\(--cut\)/);
-  expect(css).not.toMatch(/\.dm-(?:bar|run)[^{]*\{[^}]*transition/);
+test("a bar moves by transform off its size and the largest, with no ease a busy book would never let settle", async () => {
+  const sheet = document.head.appendChild(document.createElement("style"));
+  sheet.textContent = readFileSync(join(import.meta.dir, "ladder.css"), "utf8");
+  try {
+    await mounted();
+    await act(async () => book(["5", "7", "90"]));
+    const [short, full] = [run("100.03"), run("100.01")].map((one) => getComputedStyle(one));
+    expect([short!.translate, full!.translate]).toEqual([expect.stringContaining("(5 / 90)"), expect.stringContaining("(90 / 90)")]);
+    expect(short!.width).toBe(full!.width);
+    for (const part of [run("100.03"), run("100.03").querySelector(".dm-bar")!]) expect(getComputedStyle(part).transition).toBe("");
+  } finally {
+    sheet.remove();
+  }
 });
 
 test("24 wheel turns of 1 px move the rows by one, and one of 120 px by five", async () => {
@@ -122,7 +131,9 @@ test("24 wheel turns of 1 px move the rows by one, and one of 120 px by five", a
   const top = () => Number(document.querySelector<HTMLElement>('[data-eid="ladder.row"]')!.dataset.price);
   const opened = top();
   const down = () => Math.round((opened - top()) * 100);
-  const turn = (deltaY: number) => void region().dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+  let now = 1_000;
+  /** A turn a frame after the last, by the event's own stamp. */
+  const turn = (deltaY: number) => void region().dispatchEvent(Object.defineProperty(new WheelEvent("wheel", { deltaY, bubbles: true }), "timeStamp", { value: (now += 8) }));
   for (let i = 0; i < 24; i++) await act(async () => turn(1));
   expect(down()).toBe(1);
   await act(async () => turn(120));

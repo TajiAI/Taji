@@ -241,7 +241,7 @@ function Detail({ book, position, account, desks, chart, onView }: { book: BookN
           open
           onClose={() => setAsking(false)}
           onConfirm={async () => {
-            const answer = await send(closePosition(account, position.symbol, row.live, leg.net));
+            const answer = await send(closePosition(account, position.symbol, row.live, leg.net), { worded: true });
             if (answer.status === 0 || answer.status >= 300) refuse({ account, line: `Close ${position.symbol}`, words: answer.status === 0 ? said(answer.body) : words(answer.body) });
             setAsking(false);
           }}
