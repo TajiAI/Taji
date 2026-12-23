@@ -54,6 +54,8 @@ export type Order = {
   venueHeld: boolean;
   /** Placed outside Taji and taken over by its first reprice or cancel. */
   adopted: boolean;
+  /** Taji holds it for a rule: no venue works it yet, so it rests at no price. */
+  held: boolean;
   cancelable: boolean;
 };
 
@@ -129,12 +131,14 @@ export function order(row: Record<string, unknown>): Order {
       fees: null,
       venueHeld: true,
       adopted: false,
+      held: false,
       cancelable,
     };
   }
   const kind = ((row.intent as { kind?: unknown } | undefined)?.kind ?? row.kind ?? {}) as Record<string, unknown>;
   const body = (Object.values(kind)[0] ?? {}) as { instrument?: KernelInstrument; side?: unknown; qty?: unknown; net?: Net; entry?: unknown; exits?: { take?: unknown; stop?: { price?: unknown } }[] };
   const waiting = row.held_by === "taji" && (row.state === "held" || row.state === "sending");
+  const heldByTaji = waiting && row.state === "held";
   const working = row.line_state != null || waiting;
   // An order ended with part filled reads `TerminalPartial`; `ended` is the venue's word for it, where it was cancel or expiry.
   const state = text(row.ended) ?? text(row.state) ?? "";
@@ -170,15 +174,17 @@ export function order(row: Record<string, unknown>): Order {
     fees: text(row.fees),
     venueHeld: false,
     adopted: row.adopted === true,
-    cancelable: String(row.line_state).toUpperCase() === "WORKING",
+    held: heldByTaji,
+    cancelable: heldByTaji || String(row.line_state).toUpperCase() === "WORKING",
   };
 }
 
 /**
  * What a replace can re-price and keep its kind: our own working limit or stop. A stop limit has two prices and the
- * kernel refuses its re-price (`STOP_LIMIT_REPRICE`); a venue's order is not ours to replace, nor an adopted order (the kernel refuses a draft that replaces it).
+ * kernel refuses its re-price (`STOP_LIMIT_REPRICE`); a venue's order is not ours to replace, nor an adopted order (the kernel refuses a draft that replaces it),
+ * nor one Taji holds (`cancel and place again`).
  */
-export const movable = (o: Order) => o.cancelable && !o.venueHeld && !o.adopted && (o.type === "Limit" || o.type === "Stop");
+export const movable = (o: Order) => o.cancelable && !o.venueHeld && !o.adopted && !o.held && (o.type === "Limit" || o.type === "Stop");
 
 /** The `orders` read's rows: `{rows, rows_total}` in full and for `?working=1`. */
 export const orderList = (node: unknown): Record<string, unknown>[] =>
