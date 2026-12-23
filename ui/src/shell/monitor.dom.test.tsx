@@ -120,14 +120,14 @@ test("a written plugin's pane draws its frame under its mark", async () => {
   expect(at("pane.head")!.querySelector('[data-eid="pane.written"]')?.getAttribute("aria-label")).toBe("levels, written by your agent. Taji does not check the figures it draws.");
 });
 
-test("a pane closed, now or since, says so in one sentence; one on a layout not showing is not called closed", async () => {
+test("a pane closed, now or since, says so in one sentence; one on a layout not showing names it and the way back", async () => {
   await open("desk=d&pane=3");
   await until(() => at("body.watchlist") !== null);
   Object.assign(mock().__tree, { "desk/d/layout": holding(1), "desk/d/layout@2": holding(3) });
   await act(async () => mock().__push("changed", { path: "desk/d/layout" }));
   await until(() => at("monitor.gone") !== null);
   expect(at("body.watchlist")).toBeNull();
-  expect(at("monitor.gone")!.textContent).toBe("This pane is on a layout its desk is not showing.");
+  expect(at("monitor.gone")!.textContent).toBe("This pane is on Layout 2, which its desk is not showing. Click that layout's tab on the desk to see it here.");
   mock().__tree["desk/d/layout@2"] = holding(2);
   await act(async () => mock().__push("changed", { path: "desk/d/layouts" }));
   await until(() => at("monitor.gone")?.textContent === "This pane was closed.");

@@ -1,5 +1,5 @@
-// An alert's fire told to the OS: the page toasts it while the window has focus (`plugins/chart/ui/toasts.tsx`), so
-// this speaks only when the window has not.
+// An alert's fire and an act parked for approval told to the OS: the page toasts the one (`plugins/chart/ui/toasts.tsx`) and
+// draws the other's card (`ui/src/shell/Approvals.tsx`) while the window has focus, so this speaks only when it has not.
 export type Watch = {
   id: string;
   /** An item, `equity:AAPL`. */
@@ -29,6 +29,9 @@ export function posts(row: Watch, seen: Seen, focused: boolean): { title: string
   if (focused || !row.notify.toast) return [];
   return fresh.filter((fire) => !fire.muted).map(() => ({ title: row.symbol ? `Alert on ${row.symbol.slice(row.symbol.indexOf(":") + 1)}` : "Alert", body: row.message }));
 }
+
+/** The notification for an act parked for your approval, `title` its `events` row's, as a linked channel previews it; none while the window `focused` shows its card. */
+export const parked = (title: string, focused: boolean): { title: string; body: string }[] => (focused ? [] : [{ title: "Waiting for your approval", body: title }]);
 
 const WATCH = /^desk\/([0-9a-f-]{36})\/watches\/([0-9a-f-]{36})$/;
 

@@ -11,11 +11,13 @@ const pluginRow = (seq: number, notice: boolean) => ({ ...row(seq, "plugin", nul
 /** A kernel of `nodes` by path, a clock moved by hand, and each sound played. */
 function kernel(nodes: Record<string, unknown>) {
   const played: [string, number][] = [];
+  const parked: string[] = [];
   let at = 0;
   const waiting: [number, () => void][] = [];
   const heard = cues(
     async (path) => (path in nodes ? { status: 200, body: nodes[path] } : { status: 404, body: null }),
     (sound, volume) => played.push([sound, volume]),
+    (title) => parked.push(title),
     () => at,
     (ms, then) => void waiting.push([at + ms, then]),
   );
@@ -26,7 +28,7 @@ function kernel(nodes: Record<string, unknown>) {
     at += ms;
     for (const [due, then] of waiting.splice(0).filter(([due, then]) => due > at || void then())) waiting.push([due, then]);
   };
-  return { nodes, played, heard, settle, tick };
+  return { nodes, played, parked, heard, settle, tick };
 }
 
 const linked = () => ({ link: { accounts: [{ id: ACCT }] }, events: { seq: 10, rows: [] } });
@@ -92,6 +94,15 @@ test("a parked act and a relink play nothing; a refusal sounds as a rejection; a
   append(k, row(11, "parked", { Agent: "claude" }), row(12, "relink", null), row(13, "refused", "Human"), pluginRow(14, true));
   await k.settle();
   expect(k.played).toEqual([["Fault", 0.5], ["Alarm Clock", 0.5]]);
+});
+
+test("a parked act is told once, by its title; one parked before the window opened is not", async () => {
+  const k = kernel({ ...linked(), events: { seq: 10, rows: [row(10, "parked", { Agent: "claude" })] } });
+  await k.heard.start();
+  append(k, { ...row(11, "parked", { Agent: "claude" }), title: "Buy 10 AAPL" }, row(12, "filled"));
+  k.heard.frame("changed", { path: "events" });
+  await k.settle();
+  expect(k.parked).toEqual(["Buy 10 AAPL"]);
 });
 
 test("a plugin's row that is no notice plays nothing, however many it adds; its notice plays once", async () => {
@@ -205,6 +216,7 @@ test("a cue naming an own sound plays its file", async () => {
   const heard = cues(
     async (path) => (path in nodes ? { status: 200, body: nodes[path] } : { status: 404, body: null }),
     (sound, volume, file) => void files.push(`${sound} ${volume} ${file}`),
+    () => {},
   );
   await heard.start();
   await heard.refused();

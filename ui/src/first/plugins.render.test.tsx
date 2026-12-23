@@ -37,7 +37,7 @@ test("the four built in, in order, each with its art, name, Built in and its man
   ]);
   for (const one of cards) expect(one.querySelector(".first-plug-art")!.children).toHaveLength(1);
   expect(page.querySelector('[data-eid="first.continue"]')!.textContent).toBe("Open my desk");
-  expect(page.querySelector(".first-status")!.textContent).toBe("Find more in Catalog, any time.");
+  expect(page.querySelector(".first-status")!.textContent).toBe("Find more in Plugins, any time.");
 });
 
 test("the agent app connected writes new ones by name, the ask typed toward the pane it makes; with none, connect one first", () => {

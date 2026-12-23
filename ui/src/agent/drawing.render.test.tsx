@@ -16,9 +16,11 @@ globalThis.ResizeObserver = class {
 } as unknown as typeof ResizeObserver;
 
 type Frames = (event: string, data: unknown) => void;
+/** The chat last followed, and where its frames go. */
+let followed = "";
 let hear!: Frames;
 const host = await import("@taji/plugin/host");
-mock.module("@taji/plugin/host", () => ({ ...host, agentFrames: (_session: string, onFrame: Frames) => void (hear = onFrame) }));
+mock.module("@taji/plugin/host", () => ({ ...host, agentFrames: (session: string, onFrame: Frames) => void ([followed, hear] = [session, onFrame]) }));
 /** The parts each opening of a frame grew. */
 const grown: number[] = [];
 const float = await import("@taji/kit/ui/Float");
@@ -27,15 +29,13 @@ mock.module("@taji/kit/ui/Float", () => ({ ...float, grow: (parts: unknown[]) =>
 const installed = await import("../shell/installed");
 mock.module("../shell/installed", () => ({ ...installed, writtenBy: (kind: string) => (kind === "mine.levels" ? "mine" : null) }));
 
-const { act } = await import("react");
+const { act, useState } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { useNode } = await import("@taji/plugin");
 const { queryClient } = await import("@taji/plugin/window");
 const { default: Answers } = await import("../shell/Answers");
 const { default: Agent } = await import("./Agent");
 const { default: Chat, useChat } = await import("./Chat");
-const { publishDrawing } = await import("./drawing");
-const { EMPTY } = await import("./transcript");
 
 type Param = { type: string; default: unknown; max?: number; options?: { value: string }[] };
 type Shape = { title?: string; params?: { growth: Param; days?: Param }; root: { type: string; children: { label: string }[] } };
@@ -110,7 +110,7 @@ globalThis.fetch = window.fetch = (async (url: string, init?: RequestInit) => {
     if (days?.max !== undefined && (days.default as number) > days.max) return Response.json({ error: "bad_props", reason: `params.days: ${days.default} is outside min and max` }, { status: 400 });
     return Response.json(refused ? { error: "bad_props", reason: "15 is outside min and max" } : {}, { status: refused ? 400 : 200 });
   }
-  if (path === "agent/start") return Response.json({ session: "s1", agent: "claude", config: [] });
+  if (path === "agent/start") return Response.json({ session: JSON.parse(String(init!.body)).desk === "d2" ? "s2" : "s1", agent: "claude", config: [] });
   return Response.json({}, { status: String(url).startsWith("/verb/") ? 200 : 404 });
 }) as unknown as typeof fetch;
 
@@ -137,6 +137,14 @@ const lay = async (next: LayoutNode) => {
   await answered(queryClient);
 };
 
+let show!: (desk: string) => void;
+/** Desk `desk` shown, its chat replayed as `frames`. */
+async function shown(desk: string, ...frames: [string, unknown][]) {
+  followed = "";
+  await act(async () => show(desk));
+  await until(() => followed !== "");
+  await send(["open", {}], ...frames, ["replayed", {}]);
+}
 /** A chat whose turn runs over `at`'s answers; on the window both the desk and the conversation are drawn. */
 async function open(at: LayoutNode = node()) {
   document.body.appendChild(document.createElement("div")).className = "fr-center";
@@ -146,15 +154,20 @@ async function open(at: LayoutNode = node()) {
   queryClient.setQueryData(["read", LAYOUT], at);
   let chat!: ReturnType<typeof useChat>;
   const Probe = () => ((chat = useChat()), null);
-  await mountIn(
-    <QueryClientProvider client={queryClient}>
-      <Chat deskId="d1">
-        <Desk />
-        <Probe />
-        <Agent at={compact ? "sheet" : "float"} shown onAt={() => {}} onClose={() => {}} />
-      </Chat>
-    </QueryClientProvider>,
-  );
+  function Window() {
+    const [desk, setDesk] = useState("d1");
+    show = setDesk;
+    return (
+      <QueryClientProvider client={queryClient}>
+        <Chat deskId={desk}>
+          {desk === "d1" && <Desk />}
+          <Probe />
+          <Agent at={compact ? "sheet" : "float"} shown onAt={() => {}} onClose={() => {}} />
+        </Chat>
+      </QueryClientProvider>
+    );
+  }
+  await mountIn(<Window />);
   await act(async () => void (await chat.start("claude")));
   await send(["open", {}], ["replayed", {}], ["prompt", { text: "Show me gap days" }]);
   // The conversation's own opening.
@@ -385,15 +398,39 @@ for (const [how, on, status, stopReason] of [
     expect([growth().textContent, posts.map((one) => one.props.params!.growth.default)]).toEqual(["15", [15]]);
   });
 
-test("a param you set is still on the drawing where its desk is left and shown again as it is written", async () => {
-  await open();
-  await send(begun(t), grew(t, tuned("a")));
-  await press(growth());
-  await act(async () => publishDrawing("d1", EMPTY, []));
-  expect(front()).toBeNull();
-  await send(grew(t, tuned("a", "b")));
-  expect([front(), growth().textContent]).toEqual(["drawing", "15"]);
-});
+const ASKED: [string, unknown] = ["prompt", { text: "Show me gap days" }];
+const RUNS: [string, unknown] = ["turn", { busy: true, done: null }];
+const OVER: [string, unknown] = ["turn", { busy: false, done: { stopReason: "end_turn" } }];
+for (const other of ["idle", "busy"] as const) {
+  // Of a call still being written, a replay holds its first frame alone.
+  test(`a param you set is still on the drawing where you look at another desk, its chat ${other}, and come back as it is written`, async () => {
+    await open();
+    await send(begun(t), grew(t, tuned("a")));
+    await press(growth());
+    await shown("d2", ...(other === "busy" ? [ASKED, RUNS] : [OVER]));
+    await shown("d1", ASKED, begun(t), RUNS);
+    expect(front()).toBeNull();
+    await send(grew(t, tuned("a", "b")));
+    expect([front(), growth().textContent]).toEqual(["drawing", "15"]);
+    await lay(node([landed(10, tuned("a", "b"))]));
+    await send(ended(t, "completed"));
+    await until(() => front() === "10");
+    expect([growth().textContent, posts.map((one) => one.props.params!.growth.default)]).toEqual(["15", [15]]);
+  });
+
+  for (const turn of [RUNS, OVER])
+    test(`a param you set is on an answer finished while you looked at another desk, its chat ${other}, ${turn === RUNS ? "the turn running on" : "the turn over"}`, async () => {
+      await open();
+      await send(begun(t), grew(t, tuned("a")));
+      await press(growth());
+      await shown("d2", ...(other === "busy" ? [ASKED, RUNS] : [OVER]));
+      queryClient.setQueryData(["read", LAYOUT], node([landed(10, tuned("a", "b"))]));
+      const whole = grew(t, tuned("a", "b"));
+      await shown("d1", ASKED, begun(t), whole, ended(t, "completed"), turn);
+      expect(front()).toBe("10");
+      expect([growth().textContent, posts.map((one) => one.props.params!.growth.default)]).toEqual(["15", [15]]);
+    });
+}
 
 test("a param you set is let go as the next turn begins, its answer not read by then", async () => {
   await open();

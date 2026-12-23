@@ -1,6 +1,7 @@
 // A product's rows as a table that sorts, for a pane that lays out parts. `taji.table` (`plugins/stock/ui/Table.tsx`) is the window's
 // alone: it reads and posts under `desk/`, which a frame may not.
 import { useState } from "react";
+import { rowItem } from "@taji/kit/state/item";
 import KitTable, { type Columns, type Sort } from "@taji/kit/table/Table";
 import { decimalNumber, textOf, useDisplayTz } from "../../index";
 import { dayText, dayZone, onlyDays, printed, viewText, wordsOf, type Format } from "./figures";
@@ -23,7 +24,6 @@ export function Listing({ of, columns, sort: given = null, onSort, onShow = show
   const asked = of.words?.symbols;
   const led = named && !(asked && !asked.includes(",") && data.rows.every((row) => textOf(String(row.symbol ?? "")) === textOf(asked)));
   const wanted: Column[] = columns.length ? columns.filter(({ column }) => !named || column !== "symbol") : names.map((column) => ({ column, format: /_(utc|dt)$/.test(column) ? ("date" as Format) : undefined }));
-  const unitOf = (column: string) => data.fields?.[column]?.unit;
   const daysIn = new Map(
     wanted.flatMap(({ column, format }) => {
       const times = format === "date" ? data.rows.map((row) => decimalNumber(row[column])).filter((at) => at !== null) : [];
@@ -32,7 +32,7 @@ export function Listing({ of, columns, sort: given = null, onSort, onShow = show
   );
   const textIn = (row: Row, column: string, format?: Format) => {
     const [day, at] = [daysIn.get(column), decimalNumber(row[column])];
-    return format === "date" && day && at !== null ? dayText(at, day) : viewText(row[column], format, zone, unitOf(column));
+    return format === "date" && day && at !== null ? dayText(at, day) : viewText(row[column], format, zone, { unit: data.fields?.[column]?.unit, item: rowItem(row.symbol, asked) });
   };
   const tipOf = (row: Row) => {
     const [as, known] = [printed(row.ts_utc, "date", zone), printed(row.knowable_utc, "date", zone)];

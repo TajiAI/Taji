@@ -65,6 +65,13 @@ test("levels sort high to low, each with its signed distance from the last close
   ]);
 });
 
+test("a distance prints at the chart's instrument's own decimals", async () => {
+  close = 1.08525;
+  const props: LevelsProps = { chart: 1, levels: [{ label: "Call wall", tone: "up", product: "taji-gex.levels", column: "call_wall" }] };
+  const reads = { "desk/d/chart/1/view": { symbol: "future:6EZ26" }, "get/taji-gex.levels?symbols=future%3A6EZ26": rows({ call_wall: "1.0881" }), "desk/d/badge?product=taji-gex.levels&column=call_wall": badge("untested", false) };
+  expect(table(await drawn(props, reads))).toEqual([["Call wall", "+0.00285", "untested"]]);
+});
+
 test("an unserved level keeps its row: no row served, or no last close, draws a dash", async () => {
   close = 26_222.25;
   const host = await drawn(PROPS, { ...READS, [`get/taji.sessions?bar=5m&${SYMBOL}`]: rows({}) });

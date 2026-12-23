@@ -159,6 +159,13 @@ test("time and dollars formats: HH:MM:SS in the display zone, a signed compact a
   expect(grid(host)).toEqual([["NQZ26", "10:30:00", "+$1.84B"], ["NQZ26", "10:31:00", "−$2.50M"]]);
 });
 
+test("a price prints at its row's instrument's own decimals, the row naming its item or its text alone", async () => {
+  const of = (symbols: string, rows: object[]) => ({ [`get/bars?${new URLSearchParams({ symbols })}`]: { rows, provider: null, lapsed: null, lost: 0 } });
+  const closes = async (symbols: string, rows: object[]) => grid(await drawn({ source: { product: "bars", words: { symbols } }, columns: [{ column: "close", format: "price" }] } satisfies TableProps, { reads: of(symbols, rows) })).map((row) => row.at(-1));
+  expect(await closes("future:6EZ26", [{ symbol: "6EZ26", close: "1.08525" }])).toEqual(["1.08525"]);
+  expect(await closes("equity:QRV,crypto:SHIB/USD", [{ symbol: "equity:QRV", close: "412.3" }, { symbol: "crypto:SHIB/USD", close: "0.00001234" }])).toEqual(["412.30", "0.00001234"]);
+});
+
 test("a line: the running column over three rows from the regular open; none without line", async () => {
   const words = { symbols: "future:NQZ26" };
   const open = "get/taji.sessions?symbols=future%3ANQZ26&limit=1";

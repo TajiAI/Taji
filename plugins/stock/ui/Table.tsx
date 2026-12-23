@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { act, decimalNumber, mention, Refused, setPaneProps, setSymbol, Unserved, useDisplayTz, useNode, useProduct, useTicks, verb, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { printed, type Format } from "@taji/plugin/kit";
 import { asOfIn } from "@taji/kit/state/time";
-import { textOf } from "@taji/kit/state/item";
+import { rowItem, textOf } from "@taji/kit/state/item";
 import { storedTableNode, type StoredTable } from "@taji/kit/state/study";
 import KitTable, { type Columns, type Sort } from "@taji/kit/table/Table";
 import { Button } from "@taji/kit/liquikit/button";
@@ -84,13 +84,13 @@ function storedGrid(table: StoredTable, wanted: TableProps["columns"], asOf: (t:
       const cell = row.cells[at];
       if (!cell) return null;
       const tip = tipOf([cell.provider ? `From ${cell.provider}` : "Worked out by Taji", `Known at ${asOf(cell.at_utc)}`, column.how, column.origin?.said ?? null]);
-      return { value: cell.value, text: typeof cell.value === "string" ? cell.value : (printed(cell.value, column.format, zone) ?? ""), tip };
+      return { value: cell.value, text: typeof cell.value === "string" ? cell.value : (printed(cell.value, column.format, zone, { item: row.symbol }) ?? ""), tip };
     }),
   }));
   return { columns: columns.map(({ column }) => column), rows, at: table.computed_utc };
 }
 
-function productGrid(body: RowsBody, wanted: TableProps["columns"], asOf: (t: number) => string, zone: string): Grid {
+function productGrid(body: RowsBody, symbols: string | undefined, wanted: TableProps["columns"], asOf: (t: number) => string, zone: string): Grid {
   const names = Object.keys(body.rows[0] ?? {}).filter((name) => !STAMPS.has(name));
   const served = names.map((name) => ({ name, label: name, format: name.endsWith("_utc") ? ("date" as const) : null, how: body.model ?? null, tool: null, origin: null }));
   const columns = picked(served, wanted);
@@ -111,7 +111,7 @@ function productGrid(body: RowsBody, wanted: TableProps["columns"], asOf: (t: nu
       symbol,
       cells: columns.map(({ column }): Cell => {
         const value = row[column.name];
-        const text = printed(value, column.format, zone);
+        const text = printed(value, column.format, zone, { item: rowItem(symbol, symbols) });
         if (text === null) return null;
         return { value: decimalNumber(value) ?? String(value), text: column.format === null ? String(value) : text, tip: tipOf([...stamp, column.how]) };
       }),
@@ -217,7 +217,7 @@ export function StockRows({ deskId, chart, paneId, props: raw, onProps }: Pick<P
   const [said, say] = useSaid();
   const wanted = props?.columns;
   const grid = useMemo(
-    () => (product ? (read.data ? productGrid(read.data, wanted, asOf, zone) : null) : table.data ? storedGrid(table.data, wanted, asOf, zone) : null),
+    () => (product ? (read.data ? productGrid(read.data, product.words?.symbols, wanted, asOf, zone) : null) : table.data ? storedGrid(table.data, wanted, asOf, zone) : null),
     [product, read.data, table.data, wanted, asOf, zone],
   );
 

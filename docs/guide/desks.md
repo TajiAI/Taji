@@ -15,7 +15,7 @@ You end with a desk laid out your way: panes placed, charts synced, layouts name
 3. Drag a pane by its head or a tab onto another pane: drop it on an outer third to place it beside, on the middle to place it above or below, or on the head to stack it as a tab. A preview marks where it lands. **⋮** moves or maximizes it too (**Place** on a popup places it), and **✕** (**⌘ W**) closes it.
 4. Drag the gap between two panes to resize them; double-click it to even them.
 5. With more than one pane, ⌥-click a chart (Toggle maximize chart, **⌥ ↵**) to show the focused pane alone; again to return.
-6. Click **Pop out** in a pane's head to open that pane alone in a small window that stays on top of your other apps; its pin lets it go behind. Up to four at once; each closes with its own title bar and leaves the pane on the desk.
+6. Click **Pop out** in a pane's head to open that pane alone in a small window that stays on top of your other apps; its pin lets it go behind. It draws while the desk shows the layout the pane is on, and otherwise names that layout. Up to four at once; each closes with its own title bar, and all of them with the main window, and leaves the pane on the desk.
 
 Each pane's controls are on its own page:
 

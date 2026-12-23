@@ -50,7 +50,7 @@ export default function Levels({ deskId, props: raw }: PaneProps) {
   }
   return (
     <section className="lvl" data-eid="stock.levels">
-      <LevelTable last={last} rows={rows} />
+      <LevelTable last={last} item={symbol ?? undefined} rows={rows} />
     </section>
   );
 }

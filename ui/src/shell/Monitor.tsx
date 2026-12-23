@@ -48,7 +48,8 @@ function useGone(deskId: string, paneId: number, missing: boolean): string | nul
   const { data, error } = useNode<LayoutRow[]>(missing ? `desk/${deskId}/layouts` : null);
   if (!missing || (!data && !error)) return null;
   // The kernel serves the panes of a desk's active layout alone.
-  return data?.some((row) => !row.active && row.panes.includes(paneId)) ? "This pane is on a layout its desk is not showing." : "This pane was closed.";
+  const on = data?.find((row) => !row.active && row.panes.includes(paneId));
+  return on ? `This pane is on ${on.name}, which its desk is not showing. Click that layout's tab on the desk to see it here.` : "This pane was closed.";
 }
 
 export default function Monitor() {

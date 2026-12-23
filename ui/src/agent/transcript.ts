@@ -300,13 +300,17 @@ export function postedOf(tool: Tool, agent: string | null): Posted | null {
  *  completed its answer's `pane_ids`. */
 export type Drawing = { call: string; title: string | null; props: Record<string, unknown>; panes?: number[] };
 
-/** Desk `desk`'s drawing: the running turn's first call opening a provisional view on it whose answer is not in the layout
+/** What followed the last question, a running turn's or the last one's. */
+const turnOf = (at: Transcript) => at.items.slice(at.items.findLastIndex((item) => item.kind === "user" && !item.steer) + 1);
+
+/** Whether `call` is one of the turn's. */
+export const inTurn = (at: Transcript, call: string): boolean => turnOf(at).some((item) => item.kind === "tool" && item.id === call);
+
+/** Desk `desk`'s drawing: the turn's first call opening a provisional view on it whose answer is not in the layout
  *  yet (`answered`). A completed one is it only while it was already (`held`), until the layout holds what it opened. The
  *  input is read bare, as the kernel frames a call being written; an agent that wraps it sends it whole and draws nothing. */
 export function drawingOf(at: Transcript, desk: string, held: string | null, answered: (call: string) => boolean): Drawing | null {
-  if (!at.busy) return null;
-  const turn = at.items.findLastIndex((item) => item.kind === "user" && !item.steer);
-  for (const item of at.items.slice(turn + 1)) {
+  for (const item of turnOf(at)) {
     if (item.kind !== "tool" || item.status === "failed" || (item.status === "completed" && item.id !== held)) continue;
     const input = record(item.rawInput);
     const body = record(input?.body);

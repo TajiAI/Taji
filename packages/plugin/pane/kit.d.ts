@@ -77,8 +77,8 @@ export function Profile(p: {
 type ProfileColumn = { column: string; label?: string; format?: "price" | "dollars" | "text" };
 /** Named prices high to low, each with its distance from `price`. */
 export function Levels(p: { price: Binding; levels: { label: string; tone?: Tone; value: Binding }[] }): ReactElement;
-/** `Levels` off figures already read; a `badge` stands in the price's place. */
-export function LevelTable(p: { last: number | null; rows: { label: string; tone?: Tone; price: number | null; badge?: { tested: boolean; text: string; short?: string | null; study: string | null; at_utc: number | null } | null }[] }): ReactElement;
+/** `Levels` off figures already read, `item` whose prices they are; a `badge` stands in the price's place. */
+export function LevelTable(p: { last: number | null; item?: string; rows: { label: string; tone?: Tone; price: number | null; badge?: { tested: boolean; text: string; short?: string | null; study: string | null; at_utc: number | null } | null }[] }): ReactElement;
 /** `options/payoff`: at expiry, now and under each what-if. */
 export function Payoff(p: { of: Source }): ReactElement;
 /** `options/surface`: implied volatility by strike; `tenors` adds more expiries and at the money by days. */
@@ -91,8 +91,8 @@ export function Show(p: { symbol: string; onShow?(symbol: string): unknown }): R
 export function AskAgent(p: { text: string; row?: Row }): ReactElement;
 /** Fills the ticket, at the last price without a `price`; needs `[ui] trades` and places nothing. */
 export function DraftOrder(p: { symbol: string; side: "buy" | "sell"; qty?: string; price?: string }): ReactElement;
-/** A served value's words, null where nothing was served; `fraction` prints 0.05 as 5% under `percent`. */
-export function printed(value: unknown, format: Format | null | undefined, zone: string): string | null;
+/** A served value's words, null where nothing was served; `fraction` prints 0.05 as 5% under `percent`, a `price` at the decimals of its `item` (`future:6EZ26`), else a stock's. */
+export function printed(value: unknown, format: Format | null | undefined, zone: string, of?: { item?: string }): string | null;
 /** Round values, about `count` of them, across `[lo, hi]`. */
 export function axisTicks(lo: number, hi: number, count: number): number[];
 

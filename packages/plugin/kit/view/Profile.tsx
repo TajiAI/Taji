@@ -4,7 +4,9 @@
 // a frame), every price sits at that chart's y for it.
 import { useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { usePrices, yOf } from "@taji/kit/chart/prices";
+import { rowItem } from "@taji/kit/state/item";
 import { decimalNumber, Unserved } from "../../index";
+import { priceText } from "./figures";
 import { emptyOf, Served, useSource, whoseOf, type Row, type Source } from "./parts";
 import "./profile.css";
 
@@ -27,7 +29,7 @@ function dollars(value: number): string {
 
 /** A mark's tone from its column's name: a call level up, a put level down, any other accent. */
 const toneOf = (name: string) => (name.startsWith("call") ? "up" : name.startsWith("put") ? "down" : "accent");
-const printed = (c: Column, n: number) => (c.format === "dollars" ? dollars(n) : TWO.format(n));
+const printed = (c: Column, n: number, item?: string) => (c.format === "dollars" ? dollars(n) : c.format === "price" ? priceText(n, item) : TWO.format(n));
 
 export function Profile({ of, columns, marks: marked, line, title }: ProfileProps) {
   const gradient = useId();
@@ -38,6 +40,7 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
   const snap = source.data?.rows.at(-1);
   const values = marks.data?.rows.at(-1);
   const prices = list(snap, "price");
+  const item = rowItem(snap?.symbol, of.words?.symbols);
   const chart = usePrices(of.words?.symbols ?? null);
   const barsRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ top: 0, h: 0 });
@@ -88,7 +91,7 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
 
   const shown = (marked?.columns ?? []).flatMap((c) => {
     const at = decimalNumber(values?.[c.column]);
-    return at === null ? [] : [{ at, price: String(at), word: c.label ?? TWO.format(at).replace(/\.00$/, ""), tone: toneOf(c.column) }];
+    return at === null ? [] : [{ at, price: String(at), word: c.label ?? priceText(at, item).replace(/\.00$/, ""), tone: toneOf(c.column) }];
   });
   const foot = marked?.foot;
   const net = foot ? decimalNumber(values?.[foot.column]) : null;
@@ -103,7 +106,7 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
   const pts = ys.flatMap((p, i) => (i < ls.length ? [[40 + (ls[i]! / reach) * 40, at(p)] as const] : []));
   const path = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(2)} ${y.toFixed(2)}`).join("");
   const split = flip ? (at(flip.at) / span) * 100 : null;
-  const label = `${title ?? of.product}: ${shown.map((m) => `${m.word} ${TWO.format(m.at)}`).join(", ")}`;
+  const label = `${title ?? of.product}: ${shown.map((m) => `${m.word} ${priceText(m.at, item)}`).join(", ")}`;
 
   const held = source.held || marks.held || curve.held;
 
@@ -141,13 +144,13 @@ export function Profile({ of, columns, marks: marked, line, title }: ProfileProp
             {foot && net !== null && (
               <span className="pf-fig">
                 <span>{foot.label ?? foot.column}</span>
-                <b className={net >= 0 ? "pf-up" : "pf-down"}>{printed(foot, net)}</b>
+                <b className={net >= 0 ? "pf-up" : "pf-down"}>{printed(foot, net, item)}</b>
               </span>
             )}
             {aside && extra !== null && (
               <span className="pf-fig pf-aside" data-eid="stock.profile.aside">
                 <span>{aside.label ?? aside.column}</span>
-                <b className={extra >= 0 ? "pf-up" : "pf-down"}>{printed(aside, extra)}</b>
+                <b className={extra >= 0 ? "pf-up" : "pf-down"}>{printed(aside, extra, item)}</b>
               </span>
             )}
           </div>

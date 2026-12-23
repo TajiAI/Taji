@@ -96,7 +96,7 @@ The agent chip counts the turns you have not opened; its menu lists them under *
 | Six turns an hour in all | Not started: "6 turns started in the last hour" |
 | A fault waits 60 s, and longer while you are working with your agent | Nothing starts if a fixed version is seated meanwhile |
 
-With the window closed, Taji in the tray still starts the turn; an approval waits until you open the window. While Taji is quit, nothing fires.
+With the window closed, Taji in the tray still starts the turn; an approval waits until you open the window, and a notification says what waits. While Taji is quit, nothing fires.
 
 ## Talk to it
 
