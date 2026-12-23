@@ -1,6 +1,6 @@
 // A view drawn while its agent writes it, from the chat's frames to the answer: the parts drawn stay the same mounted parts,
 // each read asked once and the frame opened once; what fails or stops leaves nothing; a part added renders nothing else.
-import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
+import { answered, mountIn, press as click, registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { useEffect } from "react";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
@@ -134,6 +134,12 @@ const send = async (...frames: [string, unknown][]) => {
 };
 const lay = async (next: LayoutNode) => {
   await act(async () => void queryClient.setQueryData(["read", LAYOUT], next));
+  await answered(queryClient);
+};
+
+/** A press, and the reads what it opens asks. */
+const press = async (target: Element) => {
+  await click(target);
   await answered(queryClient);
 };
 
