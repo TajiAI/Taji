@@ -33,11 +33,11 @@ const row = (strike: number, right: "call" | "put") =>
 const EXPIRY = { expiry: "2026-11-20", root: "SPY", dte: 3, atm_strike: "602" };
 const SNAPSHOT = Date.parse("2026-11-17T19:45:00Z");
 
-async function shown(held: ChainRow[] = [], fed: Pick<ChainBody, "feed" | "provider" | "delay_s"> = {}) {
+async function shown(held: ChainRow[] = [], { listed = 600, ...fed }: Partial<Pick<ChainBody, "feed" | "provider" | "delay_s" | "spot">> & { listed?: number } = {}) {
   install();
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   const symbols = encodeURIComponent(ITEM);
-  client.setQueryData(["data", `get/chains?symbols=${symbols}&strikes=0`], { spot: 600, expiries: [EXPIRY], rows: [], snapshot: null } satisfies ChainBody);
+  client.setQueryData(["data", `get/chains?symbols=${symbols}&strikes=0`], { spot: listed, expiries: [EXPIRY], rows: [], snapshot: null } satisfies ChainBody);
   const rows = [...[599, 600, 601].flatMap((strike) => [row(strike, "call"), row(strike, "put")]), ...held];
   client.setQueryData(["data", `get/chains?symbols=${symbols}&expiry=2026-11-20&root=SPY`], { spot: 600, expiries: [EXPIRY], rows, snapshot: SNAPSHOT, ...fed } satisfies ChainBody);
   const host = document.body.appendChild(document.createElement("div"));
@@ -172,12 +172,11 @@ const frame = (header: object, rows?: Record<string, unknown>[], at?: number) =>
     live().frame({ id: stream().id, ...header }, rows && chainsArrow({ parts: [{ symbol: ITEM, fetched_at_utc: at && at / 1000, rows: { rows } }] }));
   });
 
-/** SPY's own quote stream framing `last`. */
-const quoted = (last: string, delayed?: true) =>
+/** SPY's own quote stream (alpaca's) framing `last`, traded `after` seconds past the chain's read. */
+const quoted = (last: string, after = 5) =>
   act(async () => {
     const id = sent.findLast((one) => one.type === "stream" && one.product === "quotes")?.id as string;
-    if (delayed) live().frame({ type: "status", id, symbol: "SPY", provider: "yahoo", liveness: "delayed", delay_s: 900 });
-    live().frame({ type: "rows", id, history: false }, dayQuotesArrow([{ symbol: "SPY", last, last_ts: SNAPSHOT / 1000, prev_close: null, change: null, change_pct: null, session: "regular", session_change: null, session_change_pct: null, next: null }]));
+    live().frame({ type: "rows", id, history: false }, dayQuotesArrow([{ symbol: "SPY", last, last_ts: SNAPSHOT / 1000 + after, prev_close: null, change: null, change_pct: null, session: "regular", session_change: null, session_change_pct: null, next: null }]));
   });
 /** The spot in the head and on the pill, the strike the pill stands before, and each strike's shaded side. */
 const money = (host: HTMLElement) => {
@@ -185,29 +184,34 @@ const money = (host: HTMLElement) => {
   return [host.querySelector(".ox-quote")?.textContent, pill.textContent, (pill.nextElementSibling as HTMLElement | null)?.dataset.strike ?? null, ...[...host.querySelectorAll<HTMLElement>(".ox-row")].map((row) => row.dataset.itm ?? null)];
 };
 
-test("the spot, its pill and the in-the-money shading follow the underlying's quote across a strike", async () => {
-  const host = await shown();
+test("the spot, its pill and the in-the-money shading follow a newer trade of the chain's own provider across a strike", async () => {
+  const host = await shown([], { provider: "alpaca" });
   expect(money(host)).toEqual(["600.00", "600.00", "600", "call", null, "put"]);
   await quoted("600.75");
   expect(money(host)).toEqual(["600.75", "600.75", "601", "call", "call", "put"]);
 });
 
-test("a delayed quote never moves the spot of a chain that is not delayed itself", async () => {
-  const host = await shown();
-  await quoted("598.50", true);
+test("a chain read overnight stands at the level its options imply, over its listing's and its quote's last close, until its provider trades again", async () => {
+  const host = await shown([], { provider: "alpaca", spot: 599.4, listed: 600.75 });
+  expect(money(host)[0]).toBe("599.40");
+  await quoted("600.75", -11 * 3600);
+  expect(money(host)).toEqual(["599.40", "599.40", "600", "call", "put", "put"]);
+  await quoted("600.80", 6 * 3600);
+  expect(money(host)[0]).toBe("600.80");
+});
+
+test("another provider's quote never moves the spot, however new", async () => {
+  const host = await shown([], { feed: "delayed", provider: "yahoo", delay_s: 900 });
+  await quoted("598.50", 3600);
   expect(money(host)).toEqual(["600.00", "600.00", "600", "call", null, "put"]);
-  await act(async () => roots.splice(0).forEach((root) => root.unmount()));
-  const late = await shown([], { feed: "delayed", provider: "yahoo", delay_s: 900 });
-  await quoted("598.50", true);
-  expect(money(late)).toEqual(["598.50", "598.50", "599", "put", "put", "put"]);
 });
 
 test("a quote whose feed lapsed leaves the chain at its own spot", async () => {
-  const host = await shown();
+  const host = await shown([], { provider: "alpaca" });
   await quoted("598.50");
   expect(money(host)[0]).toBe("598.50");
   const id = sent.findLast((one) => one.type === "stream" && one.product === "quotes")!.id as string;
-  await act(async () => live().frame({ type: "status", id, symbol: "SPY", provider: "yahoo", liveness: "disconnected", error: "the feed closed" }));
+  await act(async () => live().frame({ type: "status", id, symbol: "SPY", provider: "alpaca", liveness: "disconnected", error: "the feed closed" }));
   expect(money(host)[0]).toBe("600.00");
 });
 

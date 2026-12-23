@@ -190,11 +190,13 @@ export default function SourceMark({ eid, product, item = null, by, delay, plain
   const placed = useContext(PaneSource);
   const at = placed?.product === product ? placed : null;
   const pin = pinOn(placed, product);
-  const words = sourceWords([...by, delay?.provider]) ?? (pin && named(pin));
+  const served = [...by, delay?.provider];
+  const words = sourceWords(served) ?? (pin && named(pin));
+  const pinned = pin !== null && !served.some((one) => one && one !== TAJI && one !== pin);
   if (words === null && !delay) return null;
   const drawn = (
     <>
-      {pin && <Pin className="source-pin" size={12} strokeWidth={2} aria-hidden />}
+      {pinned && <Pin className="source-pin" size={12} strokeWidth={2} aria-hidden />}
       {words}
       {delay && <DelayedChip eid={`${eid}.delay`} delay={delay} />}
     </>
@@ -205,7 +207,7 @@ export default function SourceMark({ eid, product, item = null, by, delay, plain
         {drawn}
       </span>
     );
-  const label = [words, delay && delayedWords(delay), "source", pin && "pinned"].filter(Boolean).join(", ");
+  const label = [words, delay && delayedWords(delay), "source", pinned && "pinned"].filter(Boolean).join(", ");
   return (
     <Menu.Root>
       <Menu.Trigger nativeButton={false} render={<span className="source-mark" aria-label={label} data-eid={eid} />}>

@@ -98,7 +98,7 @@ export const sizesOf = (legs: SpreadLeg[], qty: number) => legs.map((leg) => leg
 
 /** Legs at `sizes` contracts each: the combos their greatest common divisor, the ratios in lowest terms (the kernel's). */
 export function sized(legs: SpreadLeg[], sizes: number[]): { legs: SpreadLeg[]; qty: number } | null {
-  if (sizes.length !== legs.length || sizes.some((n) => !Number.isInteger(n) || n < 1)) return null;
+  if (legs.length === 0 || sizes.length !== legs.length || sizes.some((n) => !Number.isInteger(n) || n < 1)) return null;
   const qty = sizes.reduce(gcd);
   return { legs: legs.map((leg, i) => ({ ...leg, ratio: sizes[i]! / qty })), qty };
 }

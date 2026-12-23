@@ -6,7 +6,7 @@
 // `draft/clear`). A dialog the account or stage moved under closes unsent, saying so. The chain is read by expiry: the
 // listing, then every strike of each leg's.
 import { useEffect, useRef, useState } from "react";
-import { Act, INDICATIVE, Logo, read as readNow, Refused, refusalLine, SourceMark, TAJI, textOf, trackTerms, Updown, useChain, useChainEach, useNode, useScrollRegion, type DraftVerb } from "@taji/plugin";
+import { Act, INDICATIVE, Logo, read as readNow, Refused, refusalLine, SourceMark, TAJI, textOf, trackTerms, Updown, useChain, useChainEach, usePin, usePinnedNode, useScrollRegion, type DraftVerb } from "@taji/plugin";
 import { Camera, ChevronLeft, Dropdown, enter, Eye, EyeOff, Float, Info, Menu, NOT_YET, Pencil, Plus, Popover, Settings, Trash2, useScoped, X, type DraftNode, type SpreadLeg } from "@taji/plugin/kit";
 import BuilderChart, { greekFigure } from "./BuilderChart";
 import { AddPosition, Adjust, WhatIfDialog } from "./BuilderDialogs";
@@ -23,6 +23,8 @@ const NAMES = { add: "Add position", adjust: "Adjust positions" } as const;
 const MODELLED = ["iv", "delta", "theo", "gamma", "vega", "theta", "rho"];
 /** No leg hidden. */
 const SHOWN: ReadonlySet<number> = new Set();
+/** A refused read in the kernel's words; `refusal` the body a chain read names. */
+const wordsOf = (error: Error, refusal?: unknown) => (error instanceof Refused ? refusalLine(error.status, refusal ?? error.body) : error.message);
 
 export default function BuilderEditor({
   underlying: item,
@@ -56,9 +58,11 @@ export default function BuilderEditor({
   const qty = Number(draft?.qty ?? 1) || 1;
   const net = legs.length ? signedNet(draft?.net) : null;
   const path = payoffPath(legs, hidden, draft?.qty ?? null, net, whatIfs, greek);
-  const read = useNode<PayoffAnswer>(path);
+  const pin = usePin("chains");
+  const read = usePinnedNode<PayoffAnswer>("chains", path);
   const answer = path ? (read.data ?? null) : null;
-  const listing = useChain(item, LISTING).data;
+  const listed = useChain(item, LISTING);
+  const listing = listed.data;
   /** An Expiration pick waiting on its expiry's strikes, and what it was picked over. */
   const [moving, setMoving] = useState<({ leg: number; expiry: string } & Asked) | null>(null);
   const held = legs.map((leg) => optionOf(leg)!);
@@ -94,7 +98,7 @@ export default function BuilderEditor({
   const openAdjust = () => {
     const n = ++asking.current;
     setPriced(null);
-    const whole = payoffPath(legs, new Set(), draft?.qty ?? null, net, [], null);
+    const whole = pin(payoffPath(legs, new Set(), draft?.qty ?? null, net, [], null));
     if (whole)
       void readNow(whole).then(
         (answer) => n === asking.current && setPriced(answer as PayoffAnswer),
@@ -102,7 +106,7 @@ export default function BuilderEditor({
       );
     setDialog({ kind: "adjust", ...now });
   };
-  const spot = listing?.spot ?? reads.find((one) => one.data?.spot != null)?.data?.spot ?? null;
+  const spot = [...bodies, listing].find((body) => body?.spot != null)?.spot ?? null;
   const noSpot = legs.length === 0 && spot === null ? `No spot for ${underlying}` : null;
 
   const write = async (act: DraftVerb, patch: Record<string, unknown>) => {
@@ -137,7 +141,7 @@ export default function BuilderEditor({
     setMoving(null);
     const why = notSent(moving, latest.current, "Expiration");
     if (why) return setSaid(why);
-    if (!landed.data) return setSaid(landed.error instanceof Refused ? refusalLine(landed.error.status, landed.refusal) : landed.error!.message);
+    if (!landed.data) return setSaid(wordsOf(landed.error!, landed.refusal));
     const strike = Number(optionOf(legs[moving.leg]!)!.strike);
     const near = strikesOf(legs[moving.leg]!, moving.expiry).reduce<number | null>((best, k) => (best === null || Math.abs(k - strike) < Math.abs(best - strike) ? k : best), null);
     void edit(legs.map((one, k) => (k === moving.leg ? withOption(one, { expiry: moving.expiry, strike: String(near ?? strike) }) : one)));
@@ -351,7 +355,12 @@ export default function BuilderEditor({
     </div>
   );
 
-  const refused = read.error;
+  const refused = read.error && wordsOf(read.error);
+  // The chain's first refusal, but not where the payoff's line says it too, nor a pin not linked, which the pane says.
+  const unread = [listed, ...reads].find((one) => one.error);
+  const unlinked = (unread?.refusal as { error?: unknown } | null | undefined)?.error === "not_linked";
+  const chainSaid = unread?.error && !unlinked ? wordsOf(unread.error, unread.refusal) : null;
+  const line = said ?? (moving ? `Loading ${shortDate(moving.expiry)} strikes` : chainSaid === refused ? null : chainSaid);
   return (
     <div className="ob-editor" data-eid="options.builder.editor">
       <div className="ob-scroll">
@@ -400,7 +409,7 @@ export default function BuilderEditor({
               </button>
             </div>
             {refused ? (
-              <p className="ox-said">{refused instanceof Refused ? refusalLine(refused.status, refused.body) : refused.message}</p>
+              <p className="ox-said">{refused}</p>
             ) : answer ? (
               <BuilderChart answer={answer} whatIfs={whatIfs} greek={greek} height={260} eid="options.builder.chart" />
             ) : path === null ? (
@@ -418,9 +427,9 @@ export default function BuilderEditor({
             Adjust positions
           </Act>
         )}
-        {(said ?? moving) && (
+        {line && (
           <p className="ox-said" data-eid="options.builder.said">
-            {said ?? `Loading ${shortDate(moving!.expiry)} strikes`}
+            {line}
           </p>
         )}
       </div>

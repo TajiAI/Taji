@@ -1,7 +1,7 @@
 // The window's data reads, and the only place a `get/<product>` path is built (`contract.test.ts`). Every read is a `get`
 // on `/ws/market` (`get.ts`): its Arrow decoded here, a product that answers JSON its body as given. Bars and chains
 // are decoded below, quotes streamed (`quotes.ts`).
-import { rereadWhere } from "./store";
+import { rereadWhere, useNode } from "./store";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useId } from "react";
 import { DataType, type Table } from "apache-arrow";
@@ -55,6 +55,27 @@ export const pinOn = (at: PaneSource | null, product: string): string | null => 
 
 /** `query` with the pin, unless it names a provider of its own. */
 const pinned = (query: string, pin: string | null) => (pin === null || new URLSearchParams(query).has("provider") ? query : `${query}${query && "&"}provider=${encodeURIComponent(pin)}`);
+
+/** Puts the pane's pin for `product` on the path of a route that takes `provider=` (`options/payoff`): one naming a
+ *  provider keeps it, null stays null. */
+export function usePin(product: string): (path: string | null) => string | null {
+  const pin = pinOn(useContext(PaneSource), product);
+  return (path) => {
+    if (path === null) return null;
+    const [route, query = ""] = path.split("?");
+    const asked = pinned(query, pin);
+    return asked === query ? path : `${route}?${asked}`;
+  };
+}
+
+/** `useNode` at `path` under the pane's pin for `product`, a pinned read's refusal told to the pane. */
+export function usePinnedNode<T>(product: string, path: string | null): { data: T | undefined; error: Error | null; pending: boolean } {
+  const at = useContext(PaneSource);
+  const asked = usePin(product)(path);
+  const read = useNode<T>(asked);
+  useTold(at, asked === path ? null : read.error);
+  return read;
+}
 
 /** Tells the pane what refused its pinned read, for the one line it shows (`SourceRefused`). */
 export function useTold(at: PaneSource | null, refusal: Error | null): void {

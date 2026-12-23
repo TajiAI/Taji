@@ -3,7 +3,7 @@
 // details (`FinderDetails`), whose Edit strategy stages its legs on the draft: nothing is sent or saved from here.
 import { Fragment, useId, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Said, sortLine, useSaid, type SpreadLeg } from "@taji/plugin/kit";
-import { decimalNumber, INDICATIVE, refusalLine, Refused, SourceMark, textOf, useNode } from "@taji/plugin";
+import { decimalNumber, INDICATIVE, refusalLine, Refused, SourceMark, textOf, usePinnedNode } from "@taji/plugin";
 import FinderDetails from "./FinderDetails";
 import FinderInputs, { ASK, finderPath, type Ask } from "./FinderInputs";
 import { optionOf } from "./legs";
@@ -100,7 +100,7 @@ export const keyOf = (c: Candidate) => `${c.type}|${c.expiry}|${c.legs.map((leg)
 export default function FinderMode({ underlying: item, onUnderlying, onEdited }: { underlying: string; onUnderlying: (item: string) => void; onEdited: () => void }) {
   const underlying = textOf(item);
   const [ask, setAsk] = useState<Ask>(ASK);
-  const read = useNode<Found>(finderPath(item, ask));
+  const read = usePinnedNode<Found>("chains", finderPath(item, ask));
   const found = read.data ?? null;
   const [sort, setSort] = useState<{ id: string; dir: 1 | -1 } | null>(null);
   // The open row is the underlying's it was opened on: another underlying, or this one again later, opens none.

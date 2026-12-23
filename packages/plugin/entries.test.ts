@@ -64,7 +64,7 @@ const INDEX = [
     "providerName", "read", "refusalLine", "rereadChain", "rereadSearches", "rereadWhere", "rowsBodyOf", "rowsFromArrow", "run", "runsBefore", "say",
     "schedule", "searchQuery", "seatAt", "seatSaid", "setChartSymbol", "setPaneProps", "setSymbol", "setView", "setting", "settled", "subscribeBars", "switchDesk", "textOf",
     "trackTerms", "tradingSettings", "unservedWords", "useBars", "useBarsEach", "useBarsPick", "useBook", "useChain", "useChainEach", "useChartBars",
-    "useConnection", "useDayQuote", "useDisplayTz", "useNode", "useNodes", "useOverlay", "usePaneShown", "usePaneState", "usePickedAccount", "usePositions",
+    "useConnection", "useDayQuote", "useDisplayTz", "useNode", "useNodes", "useOverlay", "usePaneShown", "usePaneState", "usePickedAccount", "usePin", "usePinnedNode", "usePositions",
     "useProduct", "useProductEach", "useQuote", "useQuotes", "useRows", "useRowsEach", "useScrollRegion", "useStage", "useStageFailure",
     "useStyledBars", "useTicks", "useTicksEach", "useTradingSettings", "verb", "verbOnLeave", "wallParts", "wallUtc", "wantsWebGL",
     "whenSeen", "written",

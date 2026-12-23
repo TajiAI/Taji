@@ -156,6 +156,19 @@ test("a pinned mark names its pin though nothing was served, shows the pin, and 
   expect(posts).toEqual([{ path: "desk/d/chart/4/set_provider", body: { pane_id: 4, provider: null } }]);
 });
 
+test("the pin is drawn only where nobody but the pinned provider answered, Taji and the unsaid aside", async () => {
+  const drawn = async (by: (string | null)[], delay?: { provider: string | null; delay_s: number | null }) => {
+    const host = await mountIn(<QueryClientProvider client={queryClient}>{inPane("two", <SourceMark eid="x" product="chains" item="equity:SPY" by={by} delay={delay} />)}</QueryClientProvider>);
+    const at = host.querySelector('[data-eid="x"]')!;
+    return [at.getAttribute("aria-label"), at.querySelector("svg.source-pin") !== null];
+  };
+  expect(await drawn(["one"])).toEqual(["One Data, source", false]);
+  expect(await drawn(["two", "one"])).toEqual(["Two Data and One Data, source", false]);
+  expect((await drawn(["two"], { provider: "one", delay_s: 900 }))[1]).toBe(false);
+  expect(await drawn(["two", null, "taji"])).toEqual(["Two Data and Taji, source, pinned", true]);
+  expect((await drawn(["two"], { provider: null, delay_s: null }))[1]).toBe(true);
+});
+
 test("Use for all puts the pinned provider first and keeps the rest of the ranking", async () => {
   reads.link = link(["one", "opened", "two"]);
   await open(inPane("two"));

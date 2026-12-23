@@ -22,7 +22,14 @@ export function useProduct<T = unknown>(product: string, query: string | null): 
 export function useRows(product: string, query: string | null): Answer<RowsBody>;
 export function useBars(q: BarsQuery | null): { data: BarRow[] | undefined; error: Error | null };
 export function useQuotes(items: string[]): (DayQuote | undefined)[];
+export type Quote = {
+  bid: number | null; ask: number | null; bidSize: number | null; askSize: number | null; trade: { price: number; at: number } | null; bookAt?: number;
+  provider?: string; delayed?: true; delay?: { provider: string | null; delay_s: number | null }; stale?: true; refused?: string; refused_code?: string; lapsed?: string;
+};
+export function useQuote(item: string, on: boolean): Quote;
 export function useNode<T = unknown, S = T>(path: string | null, select?: (data: T) => S): { data: S | undefined; error: Error | null; pending: boolean };
+export function usePin(product: string): (path: string | null) => string | null;
+export function usePinnedNode<T>(product: string, path: string | null): { data: T | undefined; error: Error | null; pending: boolean };
 export function read(path: string): Promise<unknown>;
 export class Refused extends Error { constructor(path: string, status: number, body: unknown); readonly path: string; readonly status: number; readonly body: unknown }
 

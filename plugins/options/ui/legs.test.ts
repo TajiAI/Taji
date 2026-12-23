@@ -26,6 +26,7 @@ test("sizes set the combos to their common divisor and the ratios to lowest term
   expect(sized(condor.slice(0, 2), [4, 2])).toEqual({ legs: [{ ...condor[0]!, ratio: 2 }, { ...condor[1]!, ratio: 1 }], qty: 2 });
   expect(sized(condor.slice(0, 2), [3, 3])?.qty).toBe(3);
   expect(sized(condor.slice(0, 2), [0, 3])).toBeNull();
+  expect(sized([], [])).toBeNull();
 });
 
 test("a shift moves a leg along its listed strikes", () => {

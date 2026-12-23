@@ -8,7 +8,7 @@ registerDom();
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("./store");
 const { Refused } = await import("./wire");
-const { PaneSource, rereadChain, rereadRanked, useChain, useChainEach, useProduct, useProductEach, useRows } = await import("./data");
+const { PaneSource, rereadChain, rereadRanked, useChain, useChainEach, usePin, useProduct, useProductEach, useRows } = await import("./data");
 const { useTicks, useTicksEach } = await import("./ticks");
 
 beforeEach(() => {
@@ -68,6 +68,28 @@ test("a pinned product read names the pin after its words, one that names a prov
   await until(() => sent.length >= 9);
   const own = ["A", "B", "C"].flatMap((symbol) => [`details?symbols=equity:${symbol}`, `filings?symbols=equity:${symbol}&provider=own`]);
   expect(asked().sort()).toEqual([...own, "filings?symbols=equity:A&provider=one", "filings?symbols=equity:B", "filings?symbols=equity:C"].sort());
+});
+
+test("a route's path takes the pane's pin for the product it is off: none stays none, its own provider is kept, and Auto's path is untouched", async () => {
+  const paths = [null, "options/surface?symbols=equity%3ASPY&strikes=all", "options/surface?symbols=equity%3ASPY&provider=own", "options/surface?provider=own", "options/surface"];
+  const seen: Record<string, (string | null)[]> = {};
+  const Route = ({ of, product }: { of: string; product: string }) => {
+    seen[of] = paths.map(usePin(product));
+    return null;
+  };
+  await mountIn(
+    <>
+      <PaneSource value={pane(1, "chains", "one")}>
+        <Route of="pinned" product="chains" />
+        <Route of="another product" product="news" />
+      </PaneSource>
+      <PaneSource value={pane(2, "chains", null)}>
+        <Route of="auto" product="chains" />
+      </PaneSource>
+      <Route of="no pane" product="chains" />
+    </>,
+  );
+  expect(seen).toEqual({ pinned: [null, `${paths[1]}&provider=one`, paths[2]!, paths[3]!, "options/surface?provider=one"], "another product": paths, auto: paths, "no pane": paths });
 });
 
 /** Every ask not yet answered, answered with nothing. */

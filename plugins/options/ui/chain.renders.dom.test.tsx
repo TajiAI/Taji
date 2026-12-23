@@ -47,7 +47,7 @@ async function mounted() {
   client.setQueryData(["data", `get/chains?symbols=${symbols}&strikes=0`], { spot: 600.2, expiries: EXPIRIES, rows: [], snapshot: null } satisfies ChainBody);
   for (const expiry of [OPEN, SHUT]) {
     const rows = [598, 599, 600, 601, 602].flatMap((strike) => [row(expiry, strike, "call"), row(expiry, strike, "put")]);
-    client.setQueryData(["data", `get/chains?symbols=${symbols}&expiry=${expiry}&root=SPY`], { spot: 600.2, expiries: EXPIRIES, rows, snapshot: 1 } satisfies ChainBody);
+    client.setQueryData(["data", `get/chains?symbols=${symbols}&expiry=${expiry}&root=SPY`], { spot: 600.2, expiries: EXPIRIES, rows, provider: "alpaca", snapshot: 1 } satisfies ChainBody);
   }
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () =>

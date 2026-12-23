@@ -3,7 +3,7 @@
 // a colour per curve, spot dashed, a hover at a strike. ATM IV term structure: the kernel's tenors 1W to 1Y, a line over
 // its gradient, a tenor the kernel cannot interpolate (`iv: null`) a gap. Drawn in SVG as the builder's payoff is.
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { INDICATIVE, Refused, refusalLine, SourceMark, textOf, useNode } from "@taji/plugin";
+import { INDICATIVE, Refused, refusalLine, SourceMark, textOf, usePinnedNode } from "@taji/plugin";
 import { runs, surfacePath, X, type SurfaceAnswer } from "@taji/plugin/kit";
 import { Filter, Title } from "./Filters";
 import { shortDate, strikeText, today } from "./model";
@@ -17,7 +17,7 @@ const AXIS = 70;
 
 /** The surface read at `path`, the last answer for this underlying kept while a new pick's read is pending. */
 export function useSurface(underlying: string, path: string): { answer: SurfaceAnswer | undefined; error: Error | null } {
-  const read = useNode<SurfaceAnswer>(path);
+  const read = usePinnedNode<SurfaceAnswer>("chains", path);
   const last = useRef<{ of: string; answer: SurfaceAnswer } | null>(null);
   if (read.data) last.current = { of: underlying, answer: read.data };
   const kept = last.current?.of === underlying ? last.current.answer : undefined;

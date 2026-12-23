@@ -6,8 +6,8 @@
 // expiry's `chains` stream, asked the strikes drawn once the read has rows, moves its contracts' cells in place over the
 // read's snapshot, which shows alone while the stream is refused or lapsed (the head names a lapse); the head states when
 // the stalest read expiry stood, advancing with the newest streamed frame, and Refresh reads every one again. The spot,
-// its pill and the shading follow the underlying's own quote stream. An expiry and a strike's row are memoised: a frame
-// renders only the rows whose contracts it moved.
+// its pill and the shading are the chain's own until its provider's quote of the underlying trades later. An expiry and a
+// strike's row are memoised: a frame renders only the rows whose contracts it moved.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import {
   asOfIn,
@@ -28,7 +28,7 @@ import {
   useChain,
   useChainEach,
   useDisplayTz,
-  useQuotes,
+  useQuote,
   useScrollRegion,
   useTicksEach,
   type ChainRow,
@@ -62,7 +62,7 @@ export type ChainView = {
   /** Each streamed date's rows, one array until a frame moves one of them. */
   ticksOf: Map<string, ChainRow[]>;
   lapsed: string | null;
-  /** The underlying's streamed last, else the chain's own. */
+  /** The chain's own, until its provider trades the underlying later. */
   spot: number | null;
   rowOf(occ: string): ChainRow | undefined;
   asOf: number | null;
@@ -124,11 +124,11 @@ export function useChainView(item: string, day?: string | null): ChainView {
   const bodies = [...reads.map((read) => read.data), listing.data];
   const delay = lateOf(bodies);
   const by = bodies.map((body) => body?.provider);
-  // No frame moves the chain's own spot: the listing's, else an expiry read's (a listing without one: Schwab, IBKR, Yahoo).
-  const stated = listing.data?.spot ?? reads.find((one) => one.data?.spot != null)?.data?.spot ?? null;
-  const quote = useQuotes(item === "" ? [] : [item])[0];
-  // A delayed quote is older than a live chain's own spot, and a lapsed one moves no more.
-  const spot = (quote?.lapsed !== undefined || (quote?.delayed && delay === null) ? null : decimalNumber(quote?.last)) ?? stated;
+  // An expiry read's spot before the listing's: overnight a listing may state an index's last close, and never when it was read.
+  const own = bodies.find((body) => body?.spot != null);
+  const { trade, provider, lapsed: ended } = useQuote(item, true);
+  const newer = trade !== null && ended === undefined && provider !== undefined && provider === own?.provider && own.snapshot !== null && trade.at * 1000 > own.snapshot;
+  const spot = newer ? trade.price : (own?.spot ?? null);
   return { item, underlying, listing, expiries, readOf, opened, toggle, day: shown, ticksOf, lapsed, spot, rowOf, asOf, indicative, delay, by };
 }
 
