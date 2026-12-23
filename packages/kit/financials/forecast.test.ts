@@ -41,7 +41,7 @@ test("estimates are a column a period end, oldest first, each line its mean over
     estimate("revenue", "2026-09-30"),
     estimate("eps", "2027-06-30", { period: "quarterly", mean: "1.5" }),
   ];
-  const annual = estimatesOf(rows, "annual")!;
+  const annual = estimatesOf(rows, "annual", "2026-12-01")!;
   expect(annual).toMatchObject({ periods: ["FY 2026", "FY 2027"], ends: ["Sep 2026", "Sep 2027"], dates: ["2026-09-30", "2027-09-30"], currency: "USD" });
   expect(annual.lines).toEqual([
     {
@@ -60,16 +60,18 @@ test("estimates are a column a period end, oldest first, each line its mean over
       ],
     },
   ]);
-  const quarterly = estimatesOf(rows, "quarterly")!;
+  const quarterly = estimatesOf(rows, "quarterly", "2026-12-01")!;
   expect(quarterly.periods).toEqual(["Q ending Jun 2027"]);
   expect(quarterly.ends).toBeUndefined();
   expect(quarterly.lines.map((one) => [one.name, one.unit])).toEqual([["EPS", "price"]]);
-  expect(estimatesOf(rows.slice(0, 1), "quarterly")).toBeNull();
+  expect(estimatesOf(rows.slice(0, 1), "quarterly", "2026-12-01")).toBeNull();
+  // It opens on the period under way, one that ends today still; on its last where every one has ended.
+  expect([annual.opens, estimatesOf(rows, "annual", "2026-09-30")!.opens, estimatesOf(rows, "annual", "2027-10-01")!.opens]).toEqual([1, 0, undefined]);
 });
 
 test("a line names its currency only where it is stated and is not the head's; one of no stated currency leaves the head naming none", () => {
   const named = (units: [Estimate["line"], string | null][]) => {
-    const table = estimatesOf(units.map(([line, unit]) => estimate(line, "2027-03-31", { unit })), "annual")!;
+    const table = estimatesOf(units.map(([line, unit]) => estimate(line, "2027-03-31", { unit })), "annual", "2026-12-01")!;
     return [table.currency, table.lines.map((one) => one.name)];
   };
   expect(named([["revenue", "jpy"], ["eps", "usd"], ["net_income", "jpy"]])).toEqual(["JPY", ["Revenue", "EPS (USD)", "Net income"]]);
@@ -78,7 +80,7 @@ test("a line names its currency only where it is stated and is not the head's; o
 });
 
 test("a rating names its action, and each side it moved from where stated and not the same", () => {
-  expect((["upgrade", "downgrade", "initiate", "maintain", "reiterate", null] as const).map(actionWord)).toEqual(["Upgrade", "Downgrade", "Initiated", "Maintained", "Reiterated", "Target alone"]);
+  expect((["upgrade", "downgrade", "initiate", "maintain", "reiterate", null] as const).map(actionWord)).toEqual(["Upgrade", "Downgrade", "Initiated", "Maintained", "Reiterated", "Target set"]);
   const up = rating({ action: "upgrade", grade_from: "Hold", grade_to: "Buy", target_from: "100", target_to: "125.5" });
   expect([gradeMove(up), targetMove(up)]).toEqual(["Hold → Buy", "100.00 → 125.50"]);
   const same = rating({ grade_from: "Buy", grade_to: "Buy", target_from: "125.5", target_to: "125.50" });

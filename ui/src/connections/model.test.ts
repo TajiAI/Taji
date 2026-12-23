@@ -51,8 +51,8 @@ test("a class's columns: offered or unmeasured venues, linked first; offered fal
 });
 
 test("servers split linked from not", () => {
-  // Every kernel reads EDGAR and Yahoo, keyless.
-  expect(serversOf(NODE, ROWS, "equity")).toEqual({ linked: ["alpaca", "edgar", "yahoo"], others: ["tradestation", "robinhood-agentic", "ibkr", "schwab", "databento", "massive", "unusual-whales", "fmp"] });
+  // Every kernel reads EDGAR, SSGA (its funds' holdings) and Yahoo, keyless.
+  expect(serversOf(NODE, ROWS, "equity")).toEqual({ linked: ["alpaca", "edgar", "ssga", "yahoo"], others: ["tradestation", "robinhood-agentic", "ibkr", "schwab", "databento", "massive", "unusual-whales", "fmp"] });
   expect(serversOf(NODE, ROWS, "future").linked).toEqual(["yahoo"]);
 });
 

@@ -114,7 +114,8 @@ FMP's shapes here are off its docs and clients, for Basic lacks all but one of t
 - An estimate is the consensus as it stands, known when fetched: revenue, EPS, EBITDA, EBIT and net income, each with its low, mean and high. FMP counts analysts for revenue and EPS alone, and states no currency, so `unit` is null.
 - A rating joins a firm's grade and its price target where the firm has exactly one of each that day in New York. A grade on a stock states its day alone, so it is known when that day ends, or when fetched if sooner.
 - FMP's words for an action are free text. One that is not surely an upgrade, downgrade, initiation, maintenance or reiteration is left null.
-- A target is the split-adjusted one where FMP states it. The target before it is never stated.
+- A target is the split-adjusted one where FMP states it, `price_then` the price as it was posted. The target before it is never stated.
+- The market's latest ratings are 100 rows unless you give `limit`, 250 at most. A stock's targets are the newest 250; with `from`, Taji pages back to it, five pages at most.
 - A call (`call=2025Q3`) is FMP's fiscal quarter, a row per speaker's turn. Its text names speakers and not their roles.
 
 ### Not read

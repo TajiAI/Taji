@@ -115,7 +115,7 @@ export default function Forecast({ item }: { item: string }) {
   const [period, setPeriod] = useState<Period>("annual");
   const target = useMemo(() => priceTargetOf(analyst.data), [analyst.data]);
   const views = useMemo(() => viewsOf(analyst.data), [analyst.data]);
-  const table = useMemo(() => estimatesOf(rowsOf<Estimate>(estimates.data), period), [estimates.data, period]);
+  const table = useMemo(() => estimatesOf(rowsOf<Estimate>(estimates.data), period, new Date().toISOString().slice(0, 10)), [estimates.data, period]);
   const estimated = rowsOf<Estimate>(estimates.data).length > 0;
   const changes = rowsOf<Rating>(ratings.data);
   const reads = [estimates, analyst, ratings];

@@ -59,8 +59,8 @@ const LINES: [line: Estimate["line"], name: string, unit: Unit][] = [
 ];
 
 /** `rows` of one `period` kind as a statement table: a column a period end, oldest first, a line its means over its high,
- *  low and analysts; null where the answer holds none. */
-export function estimatesOf(rows: Estimate[], period: Estimate["period"]): Table | null {
+ *  low and analysts, opening on the first period that ends `today` or later; null where the answer holds none. */
+export function estimatesOf(rows: Estimate[], period: Estimate["period"], today: string): Table | null {
   const held = rows.filter((row) => row.period === period);
   const dates = [...new Set(held.map((row) => row.period_end_date))].sort();
   const stated = LINES.flatMap(([line, name, unit]) => {
@@ -70,11 +70,13 @@ export function estimatesOf(rows: Estimate[], period: Estimate["period"]): Table
   if (!stated.length) return null;
   // The head speaks for every line, so one line of no stated currency leaves each other line to name its own.
   const currency = stated.every((one) => one.code) ? stated[0]!.code : null;
+  const ahead = dates.findIndex((date) => date >= today);
   const months = dates.map((date) => MONTH.format(Date.parse(date)));
   return {
     periods: period === "annual" ? dates.map((date) => `FY ${date.slice(0, 4)}`) : months.map((month) => `Q ending ${month}`),
     ...(period === "annual" ? { ends: months } : {}),
     dates,
+    ...(ahead < 0 ? {} : { opens: ahead }),
     currency,
     lines: stated.map(({ name, unit, cells, code }): Line => {
       const providers = cells.map((row) => row?.provider ?? null);
@@ -106,7 +108,7 @@ export type Rating = {
 export const ratingKey = (row: Rating): string => [row.knowable_utc, row.firm, row.grade_to, row.target_to].join("|");
 
 const ACTIONS: Record<NonNullable<Rating["action"]>, string> = { upgrade: "Upgrade", downgrade: "Downgrade", initiate: "Initiated", maintain: "Maintained", reiterate: "Reiterated" };
-export const actionWord = (action: Rating["action"]): string => (action ? ACTIONS[action] : "Target alone");
+export const actionWord = (action: Rating["action"]): string => (action ? ACTIONS[action] : "Target set");
 
 /** `from → to`, the first left out where it is not stated or the same; `—` for a side that is wanted and not stated. */
 const moved = (from: string | null, to: string | null): string => (from === null || from === to ? (to ?? "—") : `${from} → ${to ?? "—"}`);

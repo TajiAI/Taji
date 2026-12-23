@@ -4038,6 +4038,24 @@ mod tests {
         }
     }
 
+    /// Estimates of one `period` are read from whoever reads estimates, Yahoo
+    /// alone among them: a provider that keeps to the word declares it.
+    #[test]
+    fn estimates_of_one_period_are_read_from_every_provider_of_estimates() {
+        let _table = crate::hub::plugin::TABLE.blocking_read();
+        let (fmp, yahoo) = (taji_fmp::provider(), taji_yahoo::provider());
+        let mut g = ask(DataProduct::Estimates, None, AT);
+        for words in [None, Some("annual"), Some("quarterly")] {
+            if let Some(period) = words {
+                g.words.insert("period".into(), period.into());
+            }
+            for linked in [&[yahoo][..], &[fmp, yahoo]] {
+                let got = order(&g, Span::History, Equity, &Policy::default(), &held(linked));
+                assert_eq!(got.ok().as_deref(), Some(linked), "{words:?}");
+            }
+        }
+    }
+
     static DOWN_SRC: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
         id: "down-src",
         reads: &[

@@ -163,7 +163,8 @@
 #
 # The gex leg, last: each `plugins/*/` holding `fixtures/` (today `taji-gex`)
 # built into the gate's target where it has a `Cargo.toml`, then `$KERNEL
-# plugin check` on it FAILs nothing but a `budget` line, this GPU's own ms, printed and not judged, a row each. Then a copy of `taji-gex` gaining
+# plugin check` on it FAILs nothing but a `budget` line, this GPU's own ms, printed and not judged, a row each
+# (`GATE_TIMING=1`, by hand, also times its layers' pans). Then a copy of `taji-gex` gaining
 # `taji-gex.heavy` (`frame_gate.sh`'s `ui/walk/frame/outsider/ui/heavy.*`, a
 # builder's eight rects over the whole view under a costly shader), checked
 # from the source tree: its `budget` line holds its real ms and the verdict those give (SKIP where
@@ -1377,7 +1378,7 @@ for dir in "$ROOT"/plugins/*/; do
   [ -d "$dir/fixtures" ] || continue
   id=$(basename "$dir")
   { [ ! -f "$dir/Cargo.toml" ] || CARGO_TARGET_DIR=$TARGET cargo build --manifest-path "$dir/Cargo.toml"; } > "$OUT/check-$id.out" 2>&1 \
-    && CARGO_TARGET_DIR=$TARGET "$KERNEL" plugin check "$dir" >> "$OUT/check-$id.out" 2>&1
+    && GATE_TIMING=${GATE_TIMING:-0} CARGO_TARGET_DIR=$TARGET "$KERNEL" plugin check "$dir" >> "$OUT/check-$id.out" 2>&1
   # Its exit code is its FAIL count.
   [ $? = "$(grep -c '^FAIL budget: ' "$OUT/check-$id.out")" ]
   check $? "taji plugin check plugins/$id: $(grep -E '^(PASS|FAIL|SKIP) ' "$OUT/check-$id.out" | cut -d: -f1 | paste -sd, -) $(grep -E '^FAIL |^PASS budget: ' "$OUT/check-$id.out" | paste -sd';' -)"

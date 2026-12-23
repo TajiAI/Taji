@@ -21,7 +21,7 @@ export type Line = { name: string; values: (number | null)[]; unit?: Unit; color
  *  (`2025-12-31`), `accessions` the filing that first reported each where the rows name one; `margin` the net margin in
  *  percent, one per period then the last column's (the kernel's `net_margin` line); `currency` the money rows' code
  *  (`JPY`), absent where none is money, null where a money row states none. */
-export type Table = { periods: string[]; ends?: string[]; dates?: string[]; accessions?: (string | null)[]; last?: string; lines: Line[]; margin?: (number | null)[]; currency?: string | null };
+export type Table = { periods: string[]; ends?: string[]; dates?: string[]; opens?: number; accessions?: (string | null)[]; last?: string; lines: Line[]; margin?: (number | null)[]; currency?: string | null };
 
 /** `vintaged` where the rows carry the kernel's `restated` (every vintage a filing source keeps), so As first reported can show. */
 export type Pair = { annual: Table; quarterly: Table; vintaged: boolean };

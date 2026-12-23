@@ -94,12 +94,14 @@ export function FinTable({ table, eid, label, tinted = true, onFiling, pending }
     document.addEventListener("pointerdown", away, { capture: true });
     return () => document.removeEventListener("pointerdown", away, { capture: true });
   }, [note]);
-  // A table opens on its latest periods, the earlier ones scrolled off to the left.
+  // A table opens on its latest periods, or on the one it names, the earlier ones scrolled off to the left.
   const opened = useRef<Table | null>(null);
   useLayoutEffect(() => {
     if (opened.current === table || !box.current) return;
     opened.current = table;
-    box.current.scrollLeft = box.current.scrollWidth;
+    const [label, ...cols] = box.current.querySelectorAll(".fn-thead > span");
+    const first = table.opens === undefined ? undefined : cols[table.opens];
+    box.current.scrollLeft = first && label ? box.current.scrollLeft + first.getBoundingClientRect().left - label.getBoundingClientRect().right : box.current.scrollWidth;
   });
   const cols = table.periods.length + (table.last ? 1 : 0);
   const row = (line: Line, depth: number): ReactNode => {
