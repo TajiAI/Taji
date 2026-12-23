@@ -4171,7 +4171,6 @@ impl App {
     /// framed as one; `false` where it did not apply.
     fn take_step(&mut self, step: &crate::requests::Step) -> bool {
         use crate::requests::Act;
-        use taji_chart_objects::{AgentCommand, SetSymbolCmd, SetTimeframeCmd};
         let desk = step.desk;
         let source = taji_chart_objects::ChartObjectSource {
             owner: taji_chart_objects::ObjectOwner::User,
@@ -4224,30 +4223,25 @@ impl App {
                 self.changed(&format!("desk/{desk}/layout"));
                 true
             }
-            Act::Chart {
-                pane,
-                symbol,
-                timeframe,
-            } => {
-                let (pane_id, timeframe) = (*pane, *timeframe);
-                let bound = |desks: &Desks| {
-                    let chart = desks.active()?.layout.as_grid()?.chart_pane(pane_id)?;
-                    Some((chart.binding().symbol.clone(), chart.binding().timeframe))
-                };
-                // Only what differs: a turn to where it is already would still move its link group.
-                let Some((on, _)) = bound(&self.desks) else {
+            // Not through the hand's seam, which moves whatever is linked or synced with it now.
+            Act::Chart { pane, to } => {
+                let row = self.desks.active();
+                let Some(chart) = row.and_then(|row| row.layout.as_grid()?.chart_pane(*pane))
+                else {
                     return false;
                 };
-                if on != *symbol {
-                    let symbol = symbol.to_string();
-                    let turn = AgentCommand::SetSymbol(SetSymbolCmd { pane_id, symbol });
-                    if self.apply_chart_command(desk, None, None, turn).is_err() {
-                        return false;
-                    }
+                let on = chart.binding();
+                // Its box alone back loads nothing.
+                if on.symbol != to.symbol || on.timeframe != to.timeframe {
+                    self.apply_switch(*pane, to.symbol.clone(), to.timeframe);
                 }
-                let turn = AgentCommand::SetTimeframe(SetTimeframeCmd { pane_id, timeframe });
-                bound(&self.desks).is_some_and(|(_, at)| at == timeframe)
-                    || self.apply_chart_command(desk, None, None, turn).is_ok()
+                if let Some(row) = self.desks.get_mut(desk) {
+                    let view = row.pane_views.entry(*pane).or_default();
+                    (view.box_size, view.legs) = (to.box_size, to.legs);
+                }
+                self.changed(&format!("desk/{desk}/layout"));
+                self.changed(&self.wire_view(desk, *pane));
+                true
             }
             Act::Close { pane } => {
                 let close = crate::wire::AppVerb::ClosePane { desk, pane: *pane };
@@ -4296,6 +4290,8 @@ impl App {
                 lease: lease.clone(),
             });
             row.answer_focus(id, now);
+            row.pane_views.insert(id, pane.view.clone());
+            trim_view(row, id);
             self.answers_ended(ended);
             self.changed(&format!("desk/{desk}/layout"));
             return true;
@@ -23792,9 +23788,17 @@ mod request_tests {
             }
         }
 
+        /// A pane of any of the Desk's layouts.
         fn record(&self, id: PaneId) -> taji_pane_layout::PaneRecord {
-            let mut panes = capture_panes(self.desk()).into_iter();
+            let layouts = self.desk().layouts.iter();
+            let away = layouts.filter_map(|slot| slot.shelved.as_ref());
+            let away = away.flat_map(|shelf| shelf.panes.clone());
+            let mut panes = capture_panes(self.desk()).into_iter().chain(away);
             panes.find(|one| one.pane_id == id).expect("the pane")
+        }
+
+        fn view(&self, id: PaneId) -> taji_pane_layout::PaneView {
+            self.desk().pane_views.get(&id).cloned().unwrap_or_default()
         }
 
         /// A chart's symbol and interval: `equity:AAPL 5m`.
@@ -24255,6 +24259,85 @@ mod request_tests {
         assert_eq!(rig.shows(second), "equity:MSFT 5m");
     }
 
+    /// A chart linked or synced with it since the request is the trader's.
+    #[test]
+    fn request_undo_turns_its_chart_alone() {
+        for join in ["set_link", "set_sync"] {
+            let mut rig = Rig::new();
+            let chart = rig.chart;
+            let turn = [rig.on_chart("set_symbol"), rig.on_chart("set_timeframe")];
+            rig.hand(&turn[0], json!({ "symbol": "equity:TSLA" }));
+            let aapl = json!({ "kind": "chart", "symbol": "equity:AAPL", "timeframe": "15m" });
+            let beside = pane(&rig.hand("layout/add_pane", aapl));
+            rig.agent(A, &turn[0], json!({ "symbol": "equity:NVDA" }));
+            rig.agent(A, &turn[1], json!({ "timeframe": "1m" }));
+            for id in [chart, beside] {
+                let body = match join {
+                    "set_link" => json!({ "pane_id": id, "link": "rhomb" }),
+                    _ => json!({ "symbol": true, "interval": true }),
+                };
+                rig.hand(&format!("layout/{join}"), body);
+            }
+            for (redo, left) in [(false, "equity:TSLA 5m"), (true, "equity:NVDA 1m")] {
+                rig.pressed(A, redo);
+                let shown = (rig.shows(chart), rig.shows(beside));
+                let alone = (left.to_string(), "equity:AAPL 15m".to_string());
+                assert_eq!(shown, alone, "{join}, redo {redo}");
+            }
+        }
+    }
+
+    /// A linked turn moves its group's charts in the layouts not shown too, each the request's.
+    #[test]
+    fn request_undo_takes_a_linked_chart_of_another_layout_once_shown() {
+        let (mut rig, away) = linked();
+        let first = rig.desk().active_layout().expect("a layout");
+        rig.hand("layouts/add", json!({}));
+        let shown = rig.docked()[0];
+        let link = json!({ "pane_id": shown, "link": "rhomb" });
+        rig.hand("layout/set_link", link);
+        rig.agent(A, "chart/set_symbol", json!({ "symbol": "equity:MSFT" }));
+        let turned = "Chart to MSFT, 5m";
+        let left = (turned, "stays", "layout");
+        assert_eq!(told(&rig.row(A)), [left, left, (turned, "ours", "")]);
+        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+        assert_eq!(rig.shows(shown), "equity:AAPL 5m");
+        assert_eq!(away.map(|id| rig.shows(id)), ["equity:MSFT 5m"; 2]);
+        rig.hand("layouts/pick", json!({ "id": first }));
+        assert_eq!(rig.pressed(A, false), (json!(0), json!(2)));
+        assert_eq!(away.map(|id| rig.shows(id)), ["equity:AAPL 5m"; 2]);
+    }
+
+    /// Both are the chart's own, cleared by a turn away, or by one there and back.
+    #[test]
+    fn request_undo_puts_back_the_box_and_legs_its_turn_cleared() {
+        let spread = "spread:buy:1:AAPL270115C00335000,sell:1:AAPL270115C00340000";
+        for turns in [&["equity:NVDA"][..], &["equity:NVDA", spread]] {
+            let mut rig = Rig::new();
+            let chart = rig.chart;
+            let turn = rig.on_chart("set_symbol");
+            rig.hand(&turn, json!({ "symbol": spread }));
+            let picks = json!({ "style": "renko", "box": 2.5, "legs": true });
+            rig.hand(&rig.on_chart("set_view"), picks);
+            let was = (rig.shows(chart), rig.view(chart));
+            for symbol in turns {
+                rig.agent(A, &turn, json!({ "symbol": symbol }));
+            }
+            let left = (rig.shows(chart), rig.view(chart));
+            assert_eq!((left.1.box_size, left.1.legs), (None, false));
+            let load = |rig: &Rig| {
+                let chart = rig.desk().layout.as_grid()?.chart_pane(chart)?;
+                chart.pipeline_request_id()
+            };
+            let loaded = load(&rig);
+            assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+            assert_eq!((rig.shows(chart), rig.view(chart)), was);
+            assert_eq!(load(&rig) == loaded, left.0 == was.0, "a turn alone loads");
+            assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
+            assert_eq!((rig.shows(chart), rig.view(chart)), left);
+        }
+    }
+
     /// Later acts of a request count from what a press while it worked left.
     #[test]
     fn request_undo_while_the_agent_works_takes_what_is_there() {
@@ -24366,6 +24449,76 @@ mod request_tests {
         let mut all = [first, notes, added];
         all.sort_unstable();
         assert_eq!(docked, all);
+    }
+
+    /// With the view the request left it.
+    #[test]
+    fn request_undo_redo_puts_a_docked_charts_view_back() {
+        let mut rig = Rig::new();
+        let msft = json!({ "kind": "chart", "symbol": "equity:MSFT", "timeframe": "15m" });
+        let added = pane(&rig.agent(A, "layout/add_pane", msft));
+        let picks = json!({ "style": "renko", "box": 2.0, "scale": "log" });
+        rig.agent(A, &format!("chart/{added}/set_view"), picks);
+        let left = rig.view(added);
+        assert_eq!(left.box_size, Some(2.0));
+        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
+        assert_eq!(rig.view(added), left);
+    }
+
+    #[test]
+    fn request_undo_redo_puts_a_popup_back_as_one() {
+        let mut rig = Rig::new();
+        let popped = pane(&rig.agent(A, "layout/popup", json!({ "kind": "notes" })));
+        let popup = |rig: &Rig| rig.desk().layout.as_grid().and_then(PaneLayout::popup);
+        assert_eq!(popup(&rig), Some(popped));
+        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+        assert_eq!(popup(&rig), None);
+        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
+        assert_eq!(popup(&rig), Some(popped));
+    }
+
+    /// It takes the place of the answer focused longest ago, as a new one does.
+    #[test]
+    fn request_undo_redo_of_an_answer_ends_one_when_every_place_is_taken() {
+        let mut rig = Rig::new();
+        let shown = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
+        rig.pressed(A, false);
+        let notes = json!({ "kind": "notes", "provisional": true });
+        let mut held = [(); taji_pane_layout::HELD]
+            .map(|()| pane(&rig.hand("layout/add_pane", notes.clone())));
+        rig.hand("layout/focus_pane", json!({ "pane_id": held[0] }));
+        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
+        held[1] = shown;
+        let (mut answers, mut left) = (rig.answers(), held);
+        answers.sort_unstable();
+        left.sort_unstable();
+        assert_eq!(answers, left);
+        assert_eq!(rig.desk().shown(), Some(shown));
+    }
+
+    /// The provider an answer reads is part of it, as a docked pane's is.
+    #[test]
+    fn request_undo_leaves_an_answer_whose_provider_the_trader_picked() {
+        let mut rig = Rig::new();
+        let shown = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
+        let pin = json!({ "pane_id": shown, "provider": "edgar" });
+        rig.hand("chart/set_provider", pin);
+        assert_eq!(told(&rig.row(A)), [("“Vol” view", "stays", "changed")]);
+        rig.nothing_left(A, false);
+        assert_eq!(rig.answers(), [shown]);
+    }
+
+    #[test]
+    fn request_undo_redo_opens_an_answer_on_the_provider_the_request_picked() {
+        let mut rig = Rig::new();
+        let shown = pane(&rig.agent(A, "layout/add_pane", view("Vol")));
+        let pin = json!({ "pane_id": shown, "provider": "edgar" });
+        rig.agent(A, "chart/set_provider", pin);
+        assert_eq!(rig.pressed(A, false), (json!(0), json!(1)));
+        assert_eq!(rig.pressed(A, true), (json!(1), json!(0)));
+        let provider = rig.view(shown).provider.expect("its provider");
+        assert_eq!(provider.wire(), "edgar");
     }
 
     /// A pane goes only from the active Desk, as by hand; the rest goes from any.

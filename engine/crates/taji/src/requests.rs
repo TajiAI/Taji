@@ -73,8 +73,33 @@ enum Held {
     Drawing(Box<Annotation>),
     Indicator(IndicatorRecord),
     Props(PaneKindRecord, Value),
-    Chart(Subject, Timeframe),
+    Chart(Chart),
     Pane(Box<Pane>),
+}
+
+/// What a chart is on, and the picks of its view a turn to another symbol or
+/// interval clears ([`PaneView::switched`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chart {
+    pub symbol: Subject,
+    pub timeframe: Timeframe,
+    pub box_size: Option<f64>,
+    pub legs: bool,
+}
+
+impl Chart {
+    /// Whether it is on `other`'s symbol and interval.
+    fn on(&self, other: &Self) -> bool {
+        self.symbol == other.symbol && self.timeframe == other.timeframe
+    }
+
+    /// Whether it is back on `was`: with its picks, or with them cleared, as a
+    /// hand's own turn leaves them.
+    fn back_on(&self, was: &Self) -> bool {
+        self.on(was)
+            && (self.box_size.is_none() || self.box_size == was.box_size)
+            && (!self.legs || was.legs)
+    }
 }
 
 /// A pane as a request left it, enough to build it again.
@@ -100,32 +125,43 @@ pub enum Seat {
     },
 }
 
+/// Pane `id`'s view, its default where `views` holds none.
+fn view(views: &BTreeMap<u32, PaneView>, id: u32) -> PaneView {
+    PaneView {
+        bars: 0,
+        ..views.get(&id).cloned().unwrap_or_default()
+    }
+}
+
+/// `record`'s pane, by id; `popup` and `views` are its layout's.
+fn seated(record: PaneRecord, popup: Option<u32>, views: &BTreeMap<u32, PaneView>) -> (u32, Pane) {
+    let id = record.pane_id;
+    let pane = Pane {
+        record: PaneRecord {
+            visible_range: None,
+            ..record
+        },
+        view: view(views, id),
+        seat: match popup == Some(id) {
+            true => Seat::Popup,
+            false => Seat::Docked,
+        },
+    };
+    (id, pane)
+}
+
 /// `desk`'s panes, its popup's and its answers', by id.
 fn panes(desk: &Desk) -> BTreeMap<u32, Pane> {
     let popup = desk.layout.as_grid().and_then(PaneLayout::popup);
-    let placed = capture_panes(desk).into_iter().map(|record| {
-        let id = record.pane_id;
-        let view = desk.pane_views.get(&id).cloned().unwrap_or_default();
-        let pane = Pane {
-            record: PaneRecord {
-                visible_range: None,
-                ..record
-            },
-            view: PaneView { bars: 0, ..view },
-            seat: match popup == Some(id) {
-                true => Seat::Popup,
-                false => Seat::Docked,
-            },
-        };
-        (id, pane)
-    });
+    let placed = capture_panes(desk).into_iter();
+    let placed = placed.map(|record| seated(record, popup, &desk.pane_views));
     let answers = desk.answers.iter().map(|answer| {
         let pane = Pane {
             record: PaneRecord {
                 props: answer.props.clone(),
                 ..PaneRecord::of_kind(answer.pane_id, answer.kind.clone())
             },
-            view: PaneView::default(),
+            view: view(&desk.pane_views, answer.pane_id),
             seat: Seat::Answer {
                 chat: answer.chat.clone(),
                 at_utc: answer.at_utc,
@@ -145,14 +181,28 @@ fn shelved(desk: &Desk) -> BTreeSet<u32> {
         .collect()
 }
 
+/// [`shelved`]'s panes, whole.
+fn away(desk: &Desk) -> impl Iterator<Item = (u32, Pane)> {
+    let shelves = desk.layouts.iter().filter_map(|slot| slot.shelved.as_ref());
+    shelves.flat_map(|shelf| {
+        let records = shelf.panes.iter().cloned();
+        records.map(move |record| seated(record, shelf.popup, &shelf.pane_views))
+    })
+}
+
 /// The split tree `desk` shows.
 #[must_use]
 pub fn tree(desk: &Desk) -> Option<&Tree> {
     desk.layout.as_grid().and_then(PaneLayout::tree)
 }
 
-fn chart(record: &PaneRecord) -> Option<Held> {
-    Some(Held::Chart(record.symbol.clone()?, record.timeframe?))
+fn chart(pane: &Pane) -> Option<Held> {
+    Some(Held::Chart(Chart {
+        symbol: pane.record.symbol.clone()?,
+        timeframe: pane.record.timeframe?,
+        box_size: pane.view.box_size,
+        legs: pane.view.legs,
+    }))
 }
 
 fn props(record: &PaneRecord) -> Held {
@@ -204,6 +254,7 @@ pub struct Snapshot {
     layout: Option<u32>,
     shelved: BTreeSet<u32>,
     drawings: BTreeMap<(Subject, ObjectId), Annotation>,
+    /// The shelved ones too: a linked chart's turn moves its group there.
     panes: BTreeMap<u32, Pane>,
 }
 
@@ -221,7 +272,7 @@ impl Snapshot {
             layout: desk.active_layout(),
             shelved: shelved(desk),
             drawings,
-            panes: panes(desk),
+            panes: panes(desk).into_iter().chain(away(desk)).collect(),
         }
     }
 }
@@ -255,7 +306,7 @@ impl<'a> Now<'a> {
             }
             Key::Indicator { pane, id } => indicator(&self.pane(*pane)?.record, *id),
             Key::Props { pane } => Some(props(&self.pane(*pane)?.record)),
-            Key::Chart { pane } => chart(&self.pane(*pane)?.record),
+            Key::Chart { pane } => chart(self.pane(*pane)?),
             Key::Pane { pane } => Some(Held::Pane(Box::new(self.pane(*pane)?.clone()))),
         }
     }
@@ -420,12 +471,13 @@ fn words(
             let name = pane_words(kind, props, titles);
             (format!("Edited {name}"), alone(&name))
         }
-        Held::Chart(symbol, interval) => {
+        Held::Chart(chart) => {
             let from = match before {
-                Some(Held::Chart(from, _)) => Some(from),
+                Some(Held::Chart(from)) if !chart.on(from) => Some(&from.symbol),
                 _ => None,
             };
-            let did = format!("Chart to {}", chart_words(from, symbol, *interval));
+            let to = chart_words(from, &chart.symbol, chart.timeframe);
+            let did = format!("Chart to {to}");
             (did.clone(), did)
         }
         Held::Pane(pane) => {
@@ -442,8 +494,8 @@ fn now_words(after: Option<&Held>, now: Option<&Held>) -> Option<String> {
         (Held::Drawing(after), Held::Drawing(now)) => level(now)
             .filter(|price| Some(*price) != level(after))
             .map(price_words),
-        (after @ Held::Chart(from, _), now @ Held::Chart(symbol, interval)) => {
-            (after != now).then(|| chart_words(Some(from), symbol, *interval))
+        (Held::Chart(after), Held::Chart(now)) => {
+            (!now.on(after)).then(|| chart_words(Some(&after.symbol), &now.symbol, now.timeframe))
         }
         _ => None,
     }
@@ -495,6 +547,14 @@ enum Stand {
 }
 
 impl Part {
+    /// Whether `held` is what the part held before the request.
+    fn back(&self, held: Option<&Held>) -> bool {
+        match (held, &self.before) {
+            (Some(Held::Chart(held)), Some(Held::Chart(before))) => held.back_on(before),
+            (_, before) => same(held, before.as_ref()),
+        }
+    }
+
     /// `now` is `None` once the desk is deleted.
     fn stand(&self, now: Option<&Now<'_>>) -> Stand {
         if self.mixed {
@@ -513,12 +573,16 @@ impl Part {
             (Some(now), _, Some(pane)) => !now.shows(pane),
         };
         let held = now.and_then(|now| now.held(&self.key));
-        if same(held.as_ref(), self.before.as_ref()) {
+        // First: a chart the request turned away and back is `back` as well.
+        let ours = same(held.as_ref(), self.after.as_ref());
+        if !ours && self.back(held.as_ref()) {
             return Stand::Back {
-                redo: self.taken.is_some() && !homeless,
+                redo: self.taken.is_some()
+                    && !homeless
+                    && same(held.as_ref(), self.before.as_ref()),
             };
         }
-        if homeless || !same(held.as_ref(), self.after.as_ref()) {
+        if homeless || !ours {
             return Stand::Stays(Why::Changed);
         }
         match (now, &self.key, &self.before, &held) {
@@ -579,10 +643,9 @@ impl Part {
                 pane: *pane,
                 props: props.clone(),
             },
-            (Key::Chart { pane }, Some(Held::Chart(symbol, timeframe))) => Act::Chart {
+            (Key::Chart { pane }, Some(Held::Chart(to))) => Act::Chart {
                 pane: *pane,
-                symbol: symbol.clone(),
-                timeframe: *timeframe,
+                to: to.clone(),
             },
             (Key::Pane { .. }, Some(Held::Pane(pane))) => Act::Open {
                 pane: pane.clone(),
@@ -676,12 +739,8 @@ pub enum Act {
     },
     /// A pane's or an answer's props, replaced whole.
     Props { pane: u32, props: Value },
-    /// The symbol and interval, set as by hand.
-    Chart {
-        pane: u32,
-        symbol: Subject,
-        timeframe: Timeframe,
-    },
+    /// The chart turned alone, none linked or synced with it.
+    Chart { pane: u32, to: Chart },
     /// The pane closed, or the answer ended.
     Close { pane: u32 },
     /// The pane built again under its id: at [`Place::fits`]'s tree, asked at
@@ -808,8 +867,7 @@ impl Entry {
             return;
         };
         let part = &mut self.parts[at];
-        part.mixed |= !same(found.as_ref(), part.before.as_ref())
-            && !same(found.as_ref(), part.after.as_ref());
+        part.mixed |= !part.back(found.as_ref()) && !same(found.as_ref(), part.after.as_ref());
         part.after = left;
         part.taken = None;
         if let Some(said) = words(part.before.as_ref(), part.after.as_ref(), titles) {
@@ -827,7 +885,7 @@ impl Entry {
         for pane in &ids(before) | &ids(after) {
             let (was, is) = (before.panes.get(&pane), after.panes.get(&pane));
             // A pane of a layout put away or brought out neither came nor went.
-            if was == is || before.shelved.contains(&pane) || after.shelved.contains(&pane) {
+            if was == is || before.shelved.contains(&pane) != after.shelved.contains(&pane) {
                 continue;
             }
             let key = Key::Pane { pane };
@@ -853,10 +911,14 @@ impl Entry {
                     ));
                 }
                 (Some(old), Some(new)) => {
-                    let changes = edits(pane, &old.record, &new.record);
-                    filed |= !changes.is_empty();
-                    for (key, found, left) in changes {
-                        self.touch(after, key, found, left, titles);
+                    for (key, found, left) in edits(pane, old, new) {
+                        // A chart's picks alone make no part, but go with one the request turned.
+                        let picks = matches!((&found, &left),
+                            (Some(Held::Chart(a)), Some(Held::Chart(b))) if a.on(b));
+                        filed |= !picks;
+                        if !picks || self.at(after.desk, &key).is_some() {
+                            self.touch(after, key, found, left, titles);
+                        }
                     }
                     continue;
                 }
@@ -907,11 +969,13 @@ fn on<'a, 'b>(desks: &'a [Now<'b>], desk: DeskId) -> Option<&'a Now<'b>> {
 
 /// What differs on a pane that was there before: its chart, its props, its
 /// indicators.
-fn edits(pane: u32, old: &PaneRecord, new: &PaneRecord) -> Vec<(Key, Option<Held>, Option<Held>)> {
+fn edits(pane: u32, old: &Pane, new: &Pane) -> Vec<(Key, Option<Held>, Option<Held>)> {
+    let charts = (chart(old), chart(new));
+    let (old, new) = (&old.record, &new.record);
     let bound = old.indicators.iter().chain(&new.indicators);
     let ids: BTreeSet<ObjectId> = bound.map(|one| one.id).collect();
     let ends = [
-        (Key::Chart { pane }, chart(old), chart(new)),
+        (Key::Chart { pane }, charts.0, charts.1),
         (Key::Props { pane }, Some(props(old)), Some(props(new))),
     ];
     (ends.into_iter())
@@ -1228,9 +1292,22 @@ mod tests {
         }
 
         fn turn(&mut self, pane: u32, symbol: &str, timeframe: Timeframe) {
-            let grid = self.desk().layout.as_grid_mut().expect("a grid");
+            let (desk, symbol) = (self.desk(), crate::it(symbol));
+            desk.pane_views.entry(pane).or_default().switched(&symbol);
+            let grid = desk.layout.as_grid_mut().expect("a grid");
             (grid.chart_pane_mut(pane).expect("a chart"))
-                .set_binding(taji_chart::ChartBinding::new(crate::it(symbol), timeframe));
+                .set_binding(taji_chart::ChartBinding::new(symbol, timeframe));
+        }
+
+        /// Chart `pane`'s box and legs picked in its view.
+        fn pick(&mut self, pane: u32, box_size: Option<f64>, legs: bool) {
+            let view = self.desk().pane_views.entry(pane).or_default();
+            (view.box_size, view.legs) = (box_size, legs);
+        }
+
+        fn picks(&mut self) -> (Option<f64>, bool) {
+            let view = &self.desks.active().expect("the desk").pane_views[&self.chart];
+            (view.box_size, view.legs)
         }
 
         fn add_chart(&mut self) -> u32 {
@@ -1286,11 +1363,10 @@ mod tests {
                         commands.iter().for_each(|one| self.on_chart(*pane, one));
                     }
                     Act::Props { pane, props } => self.set_props(*pane, props.clone()),
-                    Act::Chart {
-                        pane,
-                        symbol,
-                        timeframe,
-                    } => self.turn(*pane, &symbol.to_string(), *timeframe),
+                    Act::Chart { pane, to } => {
+                        self.turn(*pane, &to.symbol.to_string(), to.timeframe);
+                        self.pick(*pane, to.box_size, to.legs);
+                    }
                     Act::Close { pane } => self.close(*pane),
                     Act::Open { pane, place } => self.open(pane, place.as_ref()),
                 }
@@ -1326,6 +1402,7 @@ mod tests {
         fn open(&mut self, pane: &Pane, place: Option<&Place>) {
             let (id, record) = (pane.record.pane_id, &pane.record);
             let desk = self.desk();
+            desk.pane_views.insert(id, pane.view.clone());
             if let Seat::Answer {
                 chat,
                 at_utc,
@@ -1365,7 +1442,6 @@ mod tests {
                         .expect("room for the pane");
                 }
             }
-            desk.pane_views.insert(id, pane.view.clone());
         }
 
         fn alert_on(&mut self, id: ObjectId, state: &str) {
@@ -1496,6 +1572,128 @@ mod tests {
             (bound.symbol, bound.timeframe),
             (crate::it(SYMBOL), Timeframe::FiveMinute)
         );
+    }
+
+    /// Undo would turn the chart and clear what the hand picked, and so would Redo.
+    #[test]
+    fn a_chart_whose_box_or_legs_a_hand_picked_since_stays() {
+        for (box_size, legs) in [(Some(1.0), false), (None, true)] {
+            let mut rig = Rig::new();
+            let chart = rig.chart;
+            let turn = |rig: &mut Rig, symbol| rig.turn(chart, symbol, Timeframe::FiveMinute);
+            rig.asks(A, |rig| turn(rig, "equity:MSFT"));
+            rig.pick(chart, box_size, legs);
+            let stays = [("Chart to MSFT, 5m", Stays, Some(Why::Changed), None)];
+            assert_eq!(told(&rig.row(A)), stays);
+            assert!(rig.press(A, false).is_empty());
+
+            rig.pick(chart, None, false);
+            rig.press(A, false);
+            assert_eq!(rig.counts(A), (0, 1));
+            rig.pick(chart, box_size, legs);
+            rig.log.moved(rig.desks.all());
+            assert_eq!(rig.counts(A), (0, 0));
+            rig.asks(A, |rig| turn(rig, "equity:QQQ"));
+            assert_eq!(rig.counts(A), (0, 0), "picked between two touches");
+        }
+    }
+
+    /// The hand's turn cleared the box again, which is no pick of it.
+    #[test]
+    fn a_chart_turned_back_by_hand_is_back_without_its_box() {
+        let mut rig = Rig::new();
+        let chart = rig.chart;
+        let turn = |rig: &mut Rig, symbol| rig.turn(chart, symbol, Timeframe::FiveMinute);
+        rig.pick(chart, Some(2.5), false);
+        rig.asks(A, |rig| turn(rig, "equity:MSFT"));
+        turn(&mut rig, SYMBOL);
+        assert_eq!(told(&rig.row(A)), [("Chart to MSFT, 5m", Back, None, None)]);
+        rig.asks(A, |rig| turn(rig, "equity:QQQ"));
+        rig.press(A, false);
+        assert_eq!((rig.picks(), rig.counts(A)), ((Some(2.5), false), (0, 1)));
+        rig.pick(chart, None, false);
+        assert_eq!(rig.counts(A), (0, 0), "cleared by hand since");
+    }
+
+    /// Alone it is a view's pick, whose line is the caller's.
+    #[test]
+    fn a_box_the_request_picks_on_a_chart_it_turned_is_its_own() {
+        let mut rig = Rig::new();
+        let chart = rig.chart;
+        let picks = |rig: &mut Rig, size| rig.asks(A, |rig| rig.pick(chart, Some(size), false)).1;
+        assert!(!picks(&mut rig, 2.5));
+        assert!(rig.log.row(A, rig.desks.all()).is_none());
+        rig.asks(A, |rig| {
+            rig.turn(chart, "equity:MSFT", Timeframe::FiveMinute);
+        });
+        assert!(!picks(&mut rig, 1.0));
+        assert_eq!(rig.counts(A), (1, 0));
+        rig.press(A, false);
+        assert_eq!(rig.picks(), (Some(2.5), false));
+        rig.press(A, true);
+        assert_eq!((rig.picks(), rig.counts(A)), ((Some(1.0), false), (1, 0)));
+    }
+
+    #[test]
+    fn a_chart_the_request_turned_away_and_back_gets_its_box_back() {
+        let mut rig = Rig::new();
+        let chart = rig.chart;
+        rig.pick(chart, Some(2.5), false);
+        for symbol in ["equity:MSFT", SYMBOL] {
+            rig.asks(A, |rig| {
+                rig.turn(chart, symbol, Timeframe::FiveMinute);
+            });
+        }
+        assert_eq!(told(&rig.row(A)), [("Chart to AAPL, 5m", Ours, None, None)]);
+        rig.press(A, false);
+        assert_eq!((rig.picks(), rig.counts(A)), ((Some(2.5), false), (0, 1)));
+    }
+
+    #[test]
+    fn a_restyled_drawing_goes_back_whole() {
+        let mut rig = Rig::new();
+        let id = rig.draw(100.0, ObjectOwner::User);
+        let held = |rig: &mut Rig| {
+            let store = AnnotationStore::new(&rig.desk().annotations[&crate::it(SYMBOL)]);
+            store.get(id).expect("the level").clone()
+        };
+        let was = held(&mut rig);
+        let patches = [
+            AnnotationPatch {
+                style: Some(AnnotationStyle {
+                    width: 4.0,
+                    ..was.style.clone()
+                }),
+                ..AnnotationPatch::default()
+            },
+            AnnotationPatch {
+                visible: Some(false),
+                ..AnnotationPatch::default()
+            },
+            AnnotationPatch {
+                z_index: Some(7),
+                ..AnnotationPatch::default()
+            },
+            AnnotationPatch {
+                group: Some(ClearableLabel::Set("Highs".into())),
+                ..AnnotationPatch::default()
+            },
+        ];
+        for (request, patch) in (10..).map(Uuid::from_u128).zip(patches) {
+            rig.asks(request, |rig| {
+                rig.edit(&ChartCommand::UpdateAnnotation { id, patch });
+            });
+            let left = held(&mut rig);
+            assert_eq!(
+                told(&rig.row(request)),
+                [("Edited a level at 100.00", Ours, None, None)]
+            );
+            rig.press(request, false);
+            assert_eq!(held(&mut rig), was);
+            rig.press(request, true);
+            assert_eq!(held(&mut rig), left);
+            rig.press(request, false);
+        }
     }
 
     #[test]
@@ -1744,14 +1942,17 @@ mod tests {
         let old = rig.draw(90.0, ObjectOwner::User);
         let (new, _) = rig.asks(A, |rig| rig.draw(100.0, ObjectOwner::Agent));
         rig.asks(A, |rig| rig.drag(old, 95.0));
-        rig.alert_on(new, "active");
-        assert_eq!(
-            told(&rig.row(A)),
-            [
-                ("Level at 100.00", Stays, Some(Why::Alert), None),
-                ("Moved a level to 95.00", Ours, None, None),
-            ]
-        );
+        for state in ["active", "paused"] {
+            rig.alert_on(new, state);
+            assert_eq!(
+                told(&rig.row(A)),
+                [
+                    ("Level at 100.00", Stays, Some(Why::Alert), None),
+                    ("Moved a level to 95.00", Ours, None, None),
+                ],
+                "{state}"
+            );
+        }
         rig.alert_on(old, "active");
         assert_eq!(rig.counts(A), (2, 0), "it is moved back, not removed");
         rig.alert_on(new, "triggered");
