@@ -9658,6 +9658,11 @@ export interface components {
             line_state: (components["schemas"]["LineState"] | null);
             /** Whether that row trades real money. */
             live: boolean;
+            /**
+             * Whether a reprice or a cancel of it is out: while `true` the row may read
+             * ended though an order is about to work in its stead.
+             */
+            moving: boolean;
             /** The price it rests at, `null` on one that rests at none (a market order). */
             price_now: (string | null);
             /** Each replace, oldest first, UTC seconds; a retired replace's excluded. */

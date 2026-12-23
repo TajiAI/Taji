@@ -792,8 +792,10 @@ mod tests {
 
     /// The backend nodes pressed, in order.
     fn pressed(chrome: &Chrome) -> Vec<i64> {
-        (chrome.of("DOM.getBoxModel").iter())
-            .filter_map(|(p, _)| p["backendNodeId"].as_i64())
+        chrome
+            .aimed()
+            .iter()
+            .filter_map(serde_json::Value::as_i64)
             .collect()
     }
 

@@ -31829,6 +31829,10 @@
             "description": "Whether that row trades real money.",
             "type": "boolean"
           },
+          "moving": {
+            "description": "Whether a reprice or a cancel of it is out: while `true` the row may read\nended though an order is about to work in its stead.",
+            "type": "boolean"
+          },
           "price_now": {
             "description": "The price it rests at, `null` on one that rests at none (a market order).",
             "pattern": "^-?\\d+(\\.\\d+)?$",
@@ -31912,6 +31916,7 @@
           "account",
           "live",
           "route_why",
+          "moving",
           "successor",
           "avg_fill_price",
           "fees"

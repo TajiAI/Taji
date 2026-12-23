@@ -50,6 +50,9 @@ type Capability = {
   capabilities?: { orders?: { kinds?: string[]; tifs?: string[]; sessions?: Record<string, boolean> } };
 };
 
+/** A Modify whose order is not working any more. */
+const GONE = "The order you are modifying is no longer working";
+
 /** The ticket's tabs: three, then the kinds the row offers beyond them. */
 const TABS: { type: string; word: string }[] = [
   { type: "market", word: "Market" },
@@ -325,7 +328,8 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const opens = useOpensTicket(draft ? `${draft.symbol}|${draft.replaces ?? ""}` : null);
   const capability = useNode<Capability>(account ? `trading/${account}/capability` : null).data;
   const money = useNode<{ money?: { buying_power: string | null; equity: string | null } | null }>(account ? `trading/${account}/account` : null).data?.money;
-  const working = orderList(useNode<unknown>(account && draft?.replaces ? `trading/${account}/orders?working=1` : null).data);
+  const works = useNode<unknown>(account && draft?.replaces ? `trading/${account}/orders?working=1` : null).data;
+  const working = orderList(works);
   const stage = useStage();
   const stageFailure = useStageFailure();
   const cls = ticket ? classWord(ticket.class) : null;
@@ -730,8 +734,11 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
   const line = spread
     ? (ticket.send.split(" — ")[1] ?? ticket.send)
     : placeLine(crypto ? units(draft.qty) : groupText(draft.qty), name, priced ? groupText(draft.price) : null, ticket.order_type, draft.limit ? groupText(draft.limit) : null);
-  const sendable = ticket.can_send && settled && out.length === 0 && halted === null;
-  const why = said?.text ?? heldReason(ticket);
+  // Filled or cancelled since the Modify opened: the kernel refuses its place.
+  const gone = draft.replaces !== undefined && draft.replaces !== null && works !== undefined && modifying === null && !placing;
+  const sendable = ticket.can_send && settled && out.length === 0 && halted === null && !gone;
+  const blocked = heldReason(ticket) ?? (gone ? GONE : null);
+  const why = said?.text ?? blocked;
   /** Where the order goes, under the Buy and Sell halves (or a modify's or spread's head): the account `place` sends to,
    *  or Intelligent routing only while the draft sits where the router answered for it (never a modify or a spread,
    *  which the router is not asked for). */
@@ -1075,7 +1082,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
           data-tone={why ? "bad" : ticket.notice ? "warn" : undefined}
           said={said}
         >
-          {heldReason(ticket) ?? ticket.notice}
+          {blocked ?? ticket.notice}
         </Said>
 
         {sheet ? (
@@ -1215,7 +1222,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
               <div className="tk-foot">
                 <Halted account={account} />
                 <Said as="div" className="tk-note" data-eid="tk.said" data-tone={why ? "bad" : ticket.notice ? "warn" : undefined} said={said}>
-                  {heldReason(ticket) ?? ticket.notice}
+                  {blocked ?? ticket.notice}
                 </Said>
                 {down.line}
                 <Act variant={side === "buy" ? "prominent" : "danger"} className="tk-commit" data-commit eid="tk.review.commit" disabled={placing || came !== null || !sendable || down.refused} {...down.describe} onClick={() => void commit()}>

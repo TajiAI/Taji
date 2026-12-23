@@ -3945,6 +3945,11 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        /// The controls aimed at ([`legend::tests::aims`]).
+        pub(crate) fn aimed(&self) -> Vec<Value> {
+            legend::tests::aims(self.sent.lock().unwrap().iter())
+        }
+
         /// Whether the page's last tree read was not let go of.
         pub(crate) fn keeps_tree(&self) -> bool {
             let methods = self.methods();
@@ -5135,9 +5140,7 @@ pub(crate) mod tests {
             }]),
         );
         to_ready(&chrome).await;
-        let pressed = (chrome.of("DOM.getBoxModel").iter())
-            .map(|(p, _)| p["backendNodeId"].clone())
-            .collect();
+        let pressed = chrome.aimed();
         (shared, pressed)
     }
 
@@ -5929,9 +5932,7 @@ pub(crate) mod tests {
             Ok(()),
             "the watchlists' rows are not charts"
         );
-        let pressed = (legend::tests::of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let pressed = legend::tests::aimed(&log);
         let made = made.lock().unwrap().clone();
         (bound, made, making.at, pressed)
     }
@@ -5962,9 +5963,7 @@ pub(crate) mod tests {
             &p.nodes().await.unwrap(),
             list_rows::NAME
         ));
-        let pressed: Vec<Value> = (legend::tests::of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let pressed: Vec<Value> = legend::tests::aimed(&log);
         assert_eq!(
             pressed,
             [json!(5), json!(6)],
@@ -6042,9 +6041,7 @@ pub(crate) mod tests {
         };
         let bound = add_watchlists(&p, 1, &mut making).await.unwrap();
         assert_eq!(bound, [true, false]);
-        let pressed: Vec<Value> = (legend::tests::of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let pressed: Vec<Value> = legend::tests::aimed(&log);
         assert_eq!(
             pressed,
             [json!(5), json!(6), json!(102), json!(203)],
@@ -6166,9 +6163,7 @@ pub(crate) mod tests {
         let picked = pick_unmade(&p, [true, true], &mut making).await.unwrap();
         assert_eq!(picked, [true, true]);
         assert_eq!(*made.lock().unwrap(), ["Taji", "Taji 2"]);
-        let pressed: Vec<Value> = (legend::tests::of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let pressed: Vec<Value> = legend::tests::aimed(&log);
         assert_eq!(
             pressed,
             [json!(102), json!(201), json!(112), json!(202)],
@@ -6236,9 +6231,7 @@ pub(crate) mod tests {
             repick(&p, &s, &mut rows, before).await.unwrap(),
             [true, true]
         );
-        let pressed: Vec<Value> = (legend::tests::of(&log, "DOM.getBoxModel").iter())
-            .map(|p| p["backendNodeId"].clone())
-            .collect();
+        let pressed: Vec<Value> = legend::tests::aimed(&log);
         assert_eq!(
             pressed,
             [json!(112), json!(202)],
@@ -6563,9 +6556,7 @@ pub(crate) mod tests {
 
     /// The backend nodes pressed, in order.
     fn pressed(chrome: &Chrome) -> Vec<i64> {
-        (chrome.of("DOM.getBoxModel").iter())
-            .filter_map(|(p, _)| p["backendNodeId"].as_i64())
-            .collect()
+        chrome.aimed().iter().filter_map(Value::as_i64).collect()
     }
 
     fn feed(symbol: &str) -> String {

@@ -126,7 +126,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
   const base = rule ? `trading/${rule.id}` : null;
   const working = useNode<unknown>(base && `${base}/orders?working=1`).data;
   const on = useMemo(() => orderList(working).map(orderOf).filter((o) => o.symbol === symbol), [working, symbol]);
-  const mine = useMemo(() => on.filter((o) => o.cancelable), [on]);
+  const mine = useMemo(() => on.filter((o) => o.cancelable && !o.held), [on]);
   const [buys, sells] = useMemo(() => [mine.filter((o) => o.side === "Buy"), mine.filter((o) => o.side === "Sell")], [mine]);
   const [held] = usePositions(rule ? [rule.id] : []);
   const oneClick = useTradingSettings().one_click;

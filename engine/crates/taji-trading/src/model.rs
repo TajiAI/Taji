@@ -1590,7 +1590,7 @@ pub fn default_tif(item: &Subject) -> Tif {
 }
 
 /// The order a market send is: one market entry at the instrument's default
-/// TIF. `effect` rides an option alone.
+/// TIF. `effect` rides an equity or an option alone.
 #[must_use]
 pub fn market_kind(
     instrument: Instrument,
@@ -1600,7 +1600,12 @@ pub fn market_kind(
 ) -> OrderKind {
     let tif = default_tif(&Subject::Instrument(instrument.clone()));
     OrderKind::Order {
-        effect: effect.filter(|_| instrument.class() == InstrumentClass::Option),
+        effect: effect.filter(|_| {
+            matches!(
+                instrument.class(),
+                InstrumentClass::Equity | InstrumentClass::Option
+            )
+        }),
         instrument,
         side,
         qty,
@@ -5301,8 +5306,9 @@ impl TradingModel {
         self.open_seeded_plans();
     }
 
-    /// [`Self::place_at_market`] with an option's open or close named, by
-    /// [`Self::name_closes`] where `effect` is not, sent no later than `expires`.
+    /// [`Self::place_at_market`] with an equity's or option's open or close
+    /// named, an option's by [`Self::name_closes`] where `effect` is not, sent no
+    /// later than `expires`.
     #[allow(clippy::too_many_arguments)] // the order's terms, its sender and its id
     async fn send_at_market(
         &self,
@@ -5446,11 +5452,13 @@ impl TradingModel {
     }
 
     /// The order [`Self::place_order`] would send, its options' effects named
-    /// ([`Self::name_closes`]), composed and priced: `ref_price` the caller's,
-    /// else the premium a one-contract option names, else the contract's own
-    /// quote, a future option's mid × its point value, else the symbol's spot
-    /// or quote; a hedged option also carries its underlying's quote. A typed
-    /// price is dated now, the spot or a read one at its own instant.
+    /// ([`Self::name_closes`]), composed and priced: `ref_price` the caller's
+    /// unless [`Self::sim_fills_at`] it, else the premium a one-contract option
+    /// names, else the contract's own quote, a future option's mid × its point
+    /// value, else the symbol's spot or quote, a fresh one where the order is
+    /// sized or its first stop set by it; a hedged option also carries its
+    /// underlying's quote. A typed price is dated now, the spot or a read one at
+    /// its own instant.
     async fn intent_of(
         &self,
         mut kind: OrderKind,
@@ -5459,7 +5467,9 @@ impl TradingModel {
         intent_id: Uuid,
     ) -> Result<HumanIntent, TradingError> {
         self.name_closes(&mut kind).await?;
-        let (ref_price, quoted_at) = match ref_price.or_else(|| named_premium(&kind)) {
+        let at_it = self.sim_fills_at(&kind);
+        let stated = ref_price.filter(|_| !at_it);
+        let (ref_price, quoted_at) = match stated.or_else(|| named_premium(&kind)) {
             Some(price) => (price, None),
             None => match (&kind, kind.instrument()) {
                 (OrderKind::Spread { .. }, _) => (spread_ref_price(&kind)?, None),
@@ -5482,8 +5492,8 @@ impl TradingModel {
                     (price, Some(at))
                 }
                 _ => {
-                    let at_it = self.sim_fills_at(&kind);
-                    let (price, at) = self.ref_price(&priced_symbol(&kind), at_it).await?;
+                    let fresh = at_it || sized_or_stopped_at(&kind);
+                    let (price, at) = self.ref_price(&priced_symbol(&kind), fresh).await?;
                     (price, Some(at))
                 }
             },
@@ -5572,13 +5582,20 @@ impl TradingModel {
     }
 
     /// Whether this is the simulator and it fills `kind` at the order's own
-    /// price: a future's market order, or an equity's at an auction.
+    /// price, a future's market order or an equity's at an auction, or sizes a
+    /// dollar order by it.
     fn sim_fills_at(&self, kind: &OrderKind) -> bool {
         self.arm == Arm::Sim
-            && kind.entry().is_some_and(|exec| match exec {
+            && (matches!(
+                kind,
+                OrderKind::Order {
+                    notional: Some(_),
+                    ..
+                }
+            ) || kind.entry().is_some_and(|exec| match exec {
                 intent::Exec::Market => kind.class() == InstrumentClass::Future,
                 exec => exec.is_auction(),
-            })
+            }))
     }
 
     /// The venue's quote for `symbol`.
@@ -11748,12 +11765,15 @@ impl TradingModel {
             let cost: Decimal = entries.iter().map(|f| f.price * f.qty.abs()).sum();
             (cost / qty).normalize()
         });
+        // Read before `successor`: a fallback names it, then lets the lane go.
+        let moving = self.reprice_in_flight(id);
         Placement {
             chase,
             exits,
             account: self.account.clone(),
             live: self.is_live(),
             route_why,
+            moving,
             successor: self.successor(id),
             avg_fill_price,
             fees: (fills.iter())
@@ -12920,10 +12940,10 @@ impl TradingModel {
     /// venue's own quote, else the newest fill while it is no older than a quote
     /// the simulator fills at ([`stadium::sim::QUOTE_STALE`]), else the newest
     /// close the device's store holds, dated at its bar's start, else
-    /// [`Self::venue_fill`]. Where `at_it` says the order fills at this price
-    /// ([`Self::sim_fills_at`]) the spot must be as fresh, and the last two price
-    /// nothing; any other order waits for no quote while a spot is known. A price
-    /// read here marks nothing: the next order reads again.
+    /// [`Self::venue_fill`]. Where `fresh` says the price is used for more than
+    /// the gate (a fill, a size, a first stop) the spot must be as fresh, and the
+    /// last two price nothing; any other order waits for no quote while a spot is
+    /// known. A price read here marks nothing: the next order reads again.
     ///
     /// # Errors
     /// [`TradingError::Refused`] when nothing prices the symbol: no mark, no
@@ -12931,11 +12951,11 @@ impl TradingModel {
     async fn ref_price(
         &self,
         symbol: &str,
-        at_it: bool,
+        fresh: bool,
     ) -> Result<(Decimal, jiff::Timestamp), TradingError> {
-        let fresh = |at| self.root.now().duration_since(at) <= stadium::sim::QUOTE_STALE;
+        let recent = |at| self.root.now().duration_since(at) <= stadium::sim::QUOTE_STALE;
         let spot = self.read_state().spots.get(symbol).copied();
-        let spot = spot.filter(|(spot, at)| *spot > Decimal::ZERO && (!at_it || fresh(*at)));
+        let spot = spot.filter(|(spot, at)| *spot > Decimal::ZERO && (!fresh || recent(*at)));
         if let Some(spot) = spot {
             return Ok(spot);
         }
@@ -12950,9 +12970,9 @@ impl TradingModel {
                 None
             }
         };
-        let quoted = quoted.or_else(|| self.last_fill(symbol).filter(|(_, at)| fresh(*at)));
+        let quoted = quoted.or_else(|| self.last_fill(symbol).filter(|(_, at)| recent(*at)));
         let priced = match quoted {
-            None if !at_it => {
+            None if !fresh => {
                 let stored = stored_close(&*self.quotes, symbol).await;
                 stored
                     .filter(|(px, _)| *px > Decimal::ZERO)
@@ -13044,10 +13064,21 @@ impl TradingModel {
     }
 
     /// [`Self::last_fill`] of any age on a venue, where a price only gates the
-    /// order; `None` on the simulator, which fills at it.
+    /// order, else the price the venue lists its position at, or its average
+    /// entry, dated when the listing was read; `None` on the simulator, which
+    /// fills at it.
     fn venue_fill(&self, symbol: &str) -> Option<(Decimal, jiff::Timestamp)> {
-        self.last_fill(symbol)
-            .filter(|(px, _)| self.arm != Arm::Sim && *px > Decimal::ZERO)
+        if self.arm == Arm::Sim {
+            return None;
+        }
+        let above = |px: &Decimal| *px > Decimal::ZERO;
+        let filled = self.last_fill(symbol).filter(|(px, _)| above(px));
+        filled.or_else(|| {
+            let (at, listed) = self.root.read_model().listing(&self.account)?;
+            let held = (listed.into_iter()).find(|row| row.instrument.id() == symbol)?;
+            let px = (held.mark.filter(above)).or_else(|| held.basis.filter(above))?;
+            Some((px, at))
+        })
     }
 
     /// Signed net held on `symbol`, long positive.
@@ -13565,6 +13596,9 @@ pub struct Placement {
     pub live: bool,
     /// Why the router chose the account, `null` on an order that named it.
     pub route_why: Option<String>,
+    /// Whether a reprice or a cancel of it is out: while `true` the row may read
+    /// ended though an order is about to work in its stead.
+    pub moving: bool,
     /// The id of the order now working where a reprice placed it anew.
     #[schemars(with = "Option<String>")]
     pub successor: Option<Uuid>,
@@ -13998,6 +14032,22 @@ fn priced_symbol(kind: &OrderKind) -> String {
         InstrumentClass::Crypto => kind.instrument().id().replace('-', "/"),
         _ => kind.instrument().id(),
     }
+}
+
+/// Whether a venue takes more than the gate's check off `kind`'s price: the
+/// size of a dollar market order, or a trailing stop-limit's first stop.
+fn sized_or_stopped_at(kind: &OrderKind) -> bool {
+    matches!(
+        kind,
+        OrderKind::Order {
+            entry: Some(intent::Exec::Market),
+            notional: Some(_),
+            ..
+        } | OrderKind::Order {
+            entry: Some(intent::Exec::TrailingStopLimit { .. }),
+            ..
+        }
+    )
 }
 
 /// The premium per share a one-contract option order names: its limit, else
@@ -18193,6 +18243,53 @@ mod tests {
         assert_eq!(*instrument, contract);
         assert_eq!(*effect, Some(PositionIntentEffect::Close));
         assert_eq!(stadium::projection::underlying_key(close), "AMD");
+    }
+
+    /// A stock's close and the opening half of its reverse say so to the venue,
+    /// which spells a buy-to-cover and a short sale off it; a pair's and a
+    /// future's carry no effect.
+    #[tokio::test]
+    async fn a_stocks_close_and_reverse_name_their_effect_to_the_venue() {
+        use taji_brokerage::intent::PositionIntentEffect::{Close, Open};
+        let (buy, sell) = (Side::Buy, Side::Sell);
+        for (on, opened, reverse, want) in [
+            ("equity:AMD", sell, false, vec![(buy, Some(Close))]),
+            ("equity:AMD", buy, false, vec![(sell, Some(Close))]),
+            (
+                "equity:AMD",
+                buy,
+                true,
+                vec![(sell, Some(Close)), (sell, Some(Open))],
+            ),
+            ("crypto:BTC/USD", buy, false, vec![(sell, None)]),
+            ("future:ESZ26", buy, false, vec![(sell, None)]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::Nothing);
+            let model = launch(dir.path(), &ops).await;
+            let on = item(on);
+            let symbol = on.key();
+            model.mark(&symbol, SPOT, taji_types::clock::now());
+            (model.place_at_market(&on, opened, d(1, 0), false).await)
+                .expect("the sim fills at market");
+            model.settle().await;
+            gate.sent.lock().unwrap().clear();
+
+            let id = taji_types::ids::mint("intent");
+            let acted = if reverse {
+                (model.reverse_position(&symbol, false, &Actor::Human, id)).await
+            } else {
+                (model.close_position(&symbol, false, &Actor::Human, id)).await
+            };
+            acted.expect("it goes out");
+            let sent: Vec<_> = (gate.sent.lock().unwrap().iter())
+                .map(|kind| match kind {
+                    OrderKind::Order { side, effect, .. } => (*side, *effect),
+                    OrderKind::Spread { .. } => panic!("no spread: {kind:?}"),
+                })
+                .collect();
+            assert_eq!(sent, want, "{symbol} {opened:?}, reverse {reverse}");
+        }
     }
 
     /// A held pair closes as the pair, GTC: as an `Equity` on `BTC/USD`, Day, it
@@ -23596,6 +23693,38 @@ mod tests {
         cancelled.expect("the cancel waits out the fallback and follows it");
         model.settle().await;
         assert!(!model.is_working(next));
+    }
+
+    /// An order a fallback cancelled reads `moving` while the place in its stead
+    /// is out, and neither order does once the move has settled.
+    #[tokio::test]
+    async fn moving_reads_true_through_a_fallback_and_false_once_it_settles() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, gate, id) = held_fallback(dir.path()).await;
+        let row = |id: Uuid| {
+            model
+                .read(&format!("trading/{ACCOUNT}/orders/{id}"))
+                .unwrap()
+        };
+        assert_eq!(row(id)["moving"], false);
+        let during = async {
+            fallback_cancelled(&model, id).await;
+            let old = row(id);
+            assert!(old["ended_utc"].is_number(), "{old}");
+            assert_eq!(old["moving"], true, "{old}");
+            gate.open.add_permits(1);
+        };
+        let (repriced, ()) = tokio::join!(
+            model.reprice(id, None, d(19900, 2), false, Actor::Human),
+            during
+        );
+        let Ok(RepriceAnswer::Fallback { intent_id: next }) = repriced else {
+            panic!("{repriced:?}");
+        };
+        assert_eq!(
+            [id, next].map(|id| row(id)["moving"].clone()),
+            [false, false]
+        );
     }
 
     /// A `HeldPlace` model with one limit of AMD resting at 200: the limit's
@@ -31686,6 +31815,185 @@ mod tests {
                 let at = jiff::Timestamp::from_second(fill.at).unwrap();
                 assert_eq!((sent.ref_price, sent.ref_price_asof), (fill.price, at));
             }
+        }
+    }
+
+    /// `symbol` bought at `exec`, one unit, or `dollars` of it.
+    fn buy_kind(symbol: &str, exec: intent::Exec, dollars: Option<Decimal>) -> OrderKind {
+        let on = Instrument::of_symbol(symbol).expect("a symbol");
+        let mut kind = market_kind(on, Side::Buy, d(1, 0), None);
+        if let OrderKind::Order {
+            entry,
+            qty,
+            notional,
+            ..
+        } = &mut kind
+        {
+            *entry = Some(exec);
+            if dollars.is_some() {
+                (*qty, *notional) = (Decimal::ZERO, dollars);
+            }
+        }
+        kind
+    }
+
+    /// The simulator fills a future's market order and an auction order at the
+    /// order's price and sizes dollars by it, so a price the caller states is
+    /// never that one: the kernel's is, and with none the order is refused. A
+    /// caller's price still gates any other order, and every venue's.
+    #[tokio::test]
+    async fn the_sim_never_fills_or_sizes_at_a_callers_price() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = crate::hub::tests::open_clock();
+        let mut model = model_at(dir.path(), Clock::Virtual(clock.clone())).await;
+        let at = clock.now().as_second();
+        let (quoted, stated) = (d(604_000, 2), Decimal::ONE);
+        model.quotes = Arc::new(Rowed(quote_row(quoted, at, Some(at))));
+        let future = buy_kind("ESZ26", intent::Exec::Market, None);
+        let id = taji_types::ids::mint("intent");
+        (model
+            .place_order(future.clone(), Some(stated), Actor::Human, false, None, id)
+            .await)
+            .expect("the sim fills at market");
+        model.settle().await;
+        let filled: Vec<Decimal> = (model.root.read_model().fills(ACCOUNT).iter())
+            .map(|fill| fill.price)
+            .collect();
+        assert_eq!(filled, [quoted]);
+
+        let owned = [
+            future,
+            buy_kind("QQQ", intent::Exec::Moc, None),
+            buy_kind("QQQ", intent::Exec::Market, Some(d(1000, 0))),
+            buy_kind("QQQ", intent::Exec::Limit(d(600_000, 2)), Some(d(1000, 0))),
+        ];
+        let gated = buy_kind("QQQ", intent::Exec::Market, None);
+        let paper = Arm::Venue {
+            venue: taji_alpaca::venue(),
+            env: crate::config::Env::Paper,
+        };
+        for (arm, priced) in [(Arm::Sim, quoted), (paper, stated)] {
+            model.arm = arm;
+            for (kind, priced) in (owned.iter().map(|k| (k, priced))).chain([(&gated, stated)]) {
+                let sent = model
+                    .intent_of(kind.clone(), Some(stated), &Actor::Human, Uuid::nil())
+                    .await
+                    .expect("priced");
+                assert_eq!(sent.intent().ref_price, priced, "{arm:?} {kind:?}");
+            }
+        }
+
+        model.arm = Arm::Sim;
+        model.quotes = Quoting::nothing();
+        clock.advance(6);
+        for kind in &owned {
+            let refused = model
+                .intent_of(kind.clone(), Some(stated), &Actor::Human, Uuid::nil())
+                .await
+                .expect_err("only the caller prices it")
+                .to_string();
+            let symbol = kind.instrument().id();
+            assert!(
+                refused.contains(&format!("no price for {symbol}")),
+                "{refused}"
+            );
+        }
+    }
+
+    /// A dollar order's shares and a trailing stop-limit's first stop are taken
+    /// off its price, so a mark a pane left an hour ago is not it on a venue: the
+    /// quote is, and with none the order is refused. The mark still gates a
+    /// plain market order.
+    #[tokio::test]
+    async fn an_order_sized_or_stopped_off_its_price_takes_a_fresh_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = crate::hub::tests::open_clock();
+        let mut model = model_at(dir.path(), Clock::Virtual(clock.clone())).await;
+        model.arm = Arm::Venue {
+            venue: taji_alpaca::venue(),
+            env: crate::config::Env::Paper,
+        };
+        let (old, now) = (d(10_000, 2), d(12_000, 2));
+        model.mark("QQQ", old, clock.now());
+        clock.advance(3600);
+        let at = clock.now().as_second();
+        model.quotes = Arc::new(Rowed(quote_row(now, at, Some(at))));
+        let trailing = intent::Exec::TrailingStopLimit {
+            trail: intent::Trail::Amount(d(5, 0)),
+            limit_offset: d(1, 0),
+        };
+        let used = [
+            buy_kind("QQQ", intent::Exec::Market, Some(d(1000, 0))),
+            buy_kind("QQQ", trailing, None),
+        ];
+        let gated = buy_kind("QQQ", intent::Exec::Market, None);
+        for (kind, priced) in [(&used[0], now), (&used[1], now), (&gated, old)] {
+            let sent = model
+                .intent_of(kind.clone(), None, &Actor::Human, Uuid::nil())
+                .await
+                .expect("priced");
+            assert_eq!(sent.intent().ref_price, priced, "{kind:?}");
+        }
+
+        model.quotes = Quoting::nothing();
+        for kind in used {
+            let refused = model
+                .intent_of(kind, None, &Actor::Human, Uuid::nil())
+                .await
+                .expect_err("nothing quotes it")
+                .to_string();
+            assert!(refused.contains("no price for QQQ"), "{refused}");
+        }
+    }
+
+    /// A position opened outside Taji that nothing prices closes on a venue at
+    /// the listing's own price, else its average entry, dated when the listing
+    /// was read; the simulator would fill at it, so it refuses.
+    #[tokio::test]
+    async fn a_close_of_an_unpriced_outside_position_takes_the_venues_listed_price() {
+        let paper = Arm::Venue {
+            venue: taji_alpaca::venue(),
+            env: crate::config::Env::Paper,
+        };
+        let (entry, current) = (d(10, 0), d(12, 0));
+        for (arm, listed, want) in [
+            (paper, Some(current), Some(current)),
+            (paper, None, Some(entry)),
+            (Arm::Sim, Some(current), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = crate::hub::tests::open_clock();
+            let (mut model, sim, _ops) = model_with(
+                dir.path(),
+                crate::arms::Refuses::Nothing,
+                Clock::Virtual(clock.clone()),
+            )
+            .await;
+            model.arm = arm;
+            model.quotes = Quoting::nothing();
+            sim.set_positions(
+                ACCOUNT,
+                vec![taji_brokerage::execution::InstrumentPosition {
+                    instrument_id: "PFE".to_string(),
+                    side_quantity: d(2, 0),
+                    avg_entry_price: Some(entry),
+                    current_price: listed,
+                }],
+            );
+            model.root.sighted(ACCOUNT).await.expect("a pass");
+            let read = (model.root.read_model().listed_at(ACCOUNT)).expect("a listing");
+            clock.advance(60);
+
+            let id = taji_types::ids::mint("intent");
+            let closed = model.close_position("PFE", false, &Actor::Human, id).await;
+            let Some(price) = want else {
+                let refused = closed.expect_err("nothing prices it").to_string();
+                assert!(refused.contains("no price for PFE"), "{refused}");
+                continue;
+            };
+            closed.expect("the close goes out");
+            let sent = model.order_view(id).expect("sent").intent;
+            assert_eq!((sent.ref_price, sent.ref_price_asof), (price, read));
         }
     }
 
