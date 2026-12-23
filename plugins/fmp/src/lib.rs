@@ -20,6 +20,7 @@
 
 mod bars;
 mod calendar;
+mod disclosures;
 mod lookup;
 mod market;
 mod offer;
@@ -83,6 +84,9 @@ const HOLD_MAX_S: u64 = 86_400;
 const RETRIES: u32 = 5;
 
 const RETRY_WAIT: Duration = Duration::from_secs(2);
+
+/// The most pages one paged ask reads.
+const PAGES: u32 = 5;
 
 /// How a 402 for a route the plan lacks begins; any other 402 is about the
 /// ask's own values.
@@ -316,6 +320,32 @@ impl Client {
         };
         (self.ceilings.lock().unwrap_or_else(PoisonError::into_inner)).insert(route, most);
         ask(most).await
+    }
+
+    /// `route`'s rows page by page, newest first, each page [`Self::limited`] to
+    /// `want`: through one that holds fewer or that `reaches` says is far enough,
+    /// [`PAGES`] at most. A later page the plan refuses ends them there.
+    pub(crate) async fn paged(
+        &self,
+        route: &'static str,
+        query: &[(&str, String)],
+        want: u32,
+        reaches: impl Fn(&[Value]) -> bool,
+    ) -> Result<Vec<Value>, FmpError> {
+        let mut found = Vec::new();
+        for page in 0..PAGES {
+            let query = [query, &[("page", page.to_string())]].concat();
+            let rows = match self.limited(route, &query, want).await {
+                Err(FmpError::NoSource(_) | FmpError::PlanRefused(_)) if page > 0 => break,
+                answer => answer?,
+            };
+            let last = rows.len() < self.limit(route, want) as usize || reaches(&rows);
+            found.extend(rows);
+            if last {
+                break;
+            }
+        }
+        Ok(found)
     }
 
     async fn once(

@@ -12,7 +12,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference::{insider_trades::Row, knowable};
 use taji_plugin::vendor::brokerage::traits::Raw;
-use taji_plugin::vendor::filings::{holdings_change, insider_kind};
+use taji_plugin::vendor::filings::{holdings_change, insider_kind, untitled_role};
 
 use super::Edgar;
 use super::filings::{indexed, latest_indexed, latest_of};
@@ -199,18 +199,8 @@ pub(crate) fn insider_trades_rows(raw: &Value, first_seen: i64) -> Vec<Row> {
         let accepted = f["accepted"].as_str().and_then(crate::accepted_utc);
         let owner = &f["owner"];
         let flag = |name: &str| owner[name].as_bool();
-        let role = text(&owner["title"]).or_else(|| {
-            Some(
-                if flag("director") == Some(true) {
-                    "Director"
-                } else if flag("ten_percent") == Some(true) {
-                    "10% owner"
-                } else {
-                    "Other"
-                }
-                .to_string(),
-            )
-        });
+        let role = text(&owner["title"])
+            .unwrap_or_else(|| untitled_role(flag("director"), flag("ten_percent")).to_string());
         let lines = f["lines"].as_array().into_iter().flatten();
         for (line, l) in (1..).zip(lines) {
             let code = text(&l["code"]).unwrap_or_default();
@@ -231,7 +221,7 @@ pub(crate) fn insider_trades_rows(raw: &Value, first_seen: i64) -> Vec<Row> {
                 form: form.clone(),
                 insider_name: text(&owner["name"]).unwrap_or_default(),
                 insider_cik: text(&owner["cik"]),
-                insider_role: role.clone(),
+                insider_role: Some(role.clone()),
                 director: flag("director"),
                 officer: flag("officer"),
                 ten_percent: flag("ten_percent"),

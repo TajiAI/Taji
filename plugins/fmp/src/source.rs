@@ -21,7 +21,7 @@ use taji_plugin::vendor::{
 };
 
 use crate::bars::traded;
-use crate::{Client, FmpError, calendar, lookup, market, provider, spell, statements};
+use crate::{Client, FmpError, calendar, disclosures, lookup, market, provider, spell, statements};
 
 const EQUITY: InstrumentClass = InstrumentClass::Equity;
 const INDEX: InstrumentClass = InstrumentClass::Index;
@@ -45,13 +45,20 @@ pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (EQUITY, DataProduct::CorporateActions, Span::History),
     (EQUITY, DataProduct::News, Span::History),
     (EQUITY, DataProduct::Screener, Span::History),
+    (EQUITY, DataProduct::InsiderTrades, Span::History),
+    (EQUITY, DataProduct::PoliticalTrades, Span::History),
+    (EQUITY, DataProduct::ExecutiveComp, Span::History),
+    (INDEX, DataProduct::Constituents, Span::Now),
 ];
 
-/// The products it reads without `symbols`, off its calendars and its latest news.
+/// The products it reads without `symbols`, off its calendars, its latest news
+/// and the latest disclosures.
 const MARKET_WIDE: &[DataProduct] = &[
     DataProduct::Earnings,
     DataProduct::CorporateActions,
     DataProduct::News,
+    DataProduct::InsiderTrades,
+    DataProduct::PoliticalTrades,
 ];
 
 /// What it reads with no class: its IPO calendar.
@@ -167,6 +174,61 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Screener,
         &["name", "last", "change", "change_pct", "volume", "list"],
     ),
+    (
+        EQUITY,
+        DataProduct::InsiderTrades,
+        &[
+            "symbol",
+            "filed",
+            "insider_cik",
+            "insider_role",
+            "director",
+            "officer",
+            "ten_percent",
+            "date",
+            "kind",
+            "security",
+            "shares",
+            "price",
+            "value",
+            "owned_after",
+            "direct",
+            "pct_holdings_change",
+            "url",
+        ],
+    ),
+    (
+        EQUITY,
+        DataProduct::PoliticalTrades,
+        &[
+            "chamber",
+            "symbol",
+            "filed",
+            "date",
+            "kind",
+            "asset",
+            "amount_min",
+            "amount_max",
+            "source",
+        ],
+    ),
+    (
+        EQUITY,
+        DataProduct::ExecutiveComp,
+        &[
+            "filed",
+            "year",
+            "title",
+            "salary",
+            "bonus",
+            "stock_awards",
+            "option_awards",
+            "non_equity",
+            "other",
+            "total",
+        ],
+    ),
+    (INDEX, DataProduct::Constituents, &["name"]),
 ];
 
 static CAP: ProviderCap = ProviderCap {
@@ -208,8 +270,9 @@ static CAP: ProviderCap = ProviderCap {
 };
 
 /// What FMP declares: daily bars and quotes of stocks, indices, coins and
-/// currency pairs, minutes of the first two, a stock's reference data and the
-/// market's calendars, news and screens. Its plans gate routes and symbols, not
+/// currency pairs, minutes of the first two, a stock's reference data, the
+/// market's calendars, news and screens, insiders' and Congress's disclosures
+/// and three indices' members. Its plans gate routes and symbols, not
 /// classes, so each is learned off FMP's own refusal.
 pub static FACTS: Facts = Facts {
     id: crate::ID,
@@ -252,7 +315,12 @@ fn rows(product: DataProduct, raw: &Value, seen: i64) -> Rows {
         DataProduct::Ipos => Rows::Ipos(calendar::ipos_rows(raw, seen)),
         DataProduct::News => Rows::News(market::news_rows(raw, seen)),
         DataProduct::Screener => Rows::Screener(market::screener_rows(raw, seen)),
-        _ => Rows::None,
+        DataProduct::InsiderTrades => Rows::InsiderTrades(disclosures::insider_rows(raw, seen)),
+        DataProduct::PoliticalTrades => {
+            Rows::PoliticalTrades(disclosures::political_rows(raw, seen))
+        }
+        DataProduct::ExecutiveComp => Rows::ExecutiveComp(disclosures::comp_rows(raw, seen)),
+        _ => (Facts::NONE.rows)(product, raw, seen),
     }
 }
 
@@ -419,6 +487,10 @@ pub async fn answer(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
         (EQUITY, DataProduct::Ipos) => calendar::ipos(client, ask).await,
         (EQUITY, DataProduct::News) => market::news(client, ask).await,
         (EQUITY, DataProduct::Screener) => market::screener(client, ask).await,
+        (EQUITY, DataProduct::InsiderTrades) => disclosures::insiders(client, ask).await,
+        (EQUITY, DataProduct::PoliticalTrades) => disclosures::political(client, ask).await,
+        (EQUITY, DataProduct::ExecutiveComp) => disclosures::comp(client, ask).await,
+        (INDEX, DataProduct::Constituents) => disclosures::constituents(client, ask).await,
         (_, product) => Err(VendorError::NoSource(format!(
             "fmp reads no {} {}",
             ask.class.wire(),

@@ -6,7 +6,9 @@
 
 use taji_brokerage::egress::{Egress, Grant};
 use taji_brokerage::reference::corporate_actions::Row as Action;
+use taji_brokerage::reference::insider_trades::Row as Trade;
 use taji_brokerage::reference::ipos::Row as Offering;
+use taji_brokerage::reference::political_trades::Row as Disclosed;
 use taji_brokerage::reference::{Caev, Line};
 use taji_brokerage::{BrokerageError, DataProduct, InstrumentClass, Subject};
 use taji_fmp::source::{FACTS, answer};
@@ -464,6 +466,148 @@ async fn screen() {
         assert!(row.last.is_some_and(|last| last >= 100.into()), "{row:?}");
     }
     cell("screen", "PASS");
+}
+
+/// `ask`'s insiders' trades, each known by now and some a buy or a sale; `None`
+/// as [`mapped`]'s.
+async fn insider_trades(word: &str, ask: &Unit) -> Option<Vec<Trade>> {
+    let Rows::InsiderTrades(rows) = mapped(word, ask).await? else {
+        panic!("not insiders' trades");
+    };
+    let now = taji_plugin::clock::now().as_second();
+    assert!(!rows.is_empty(), "{word} is empty");
+    for row in &rows {
+        assert!(row.knowable_utc <= now && row.filed.is_some(), "{row:?}");
+        assert!(row.insider_cik.is_some(), "{row:?}");
+    }
+    let dealt = |row: &Trade| row.code == "P" || row.code == "S";
+    assert!(rows.iter().any(dealt), "{rows:?}");
+    cell(word, "PASS");
+    Some(rows)
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn insider_trades_of_a_stock() {
+    let ask = ask(DataProduct::InsiderTrades, &[]);
+    insider_trades("insider_trades", &ask).await;
+}
+
+/// The market's latest, then the first insider's of it.
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn insider_trades_of_the_market_and_an_insider() {
+    let latest = Unit {
+        asked: None,
+        ..ask(DataProduct::InsiderTrades, &[])
+    };
+    let Some(rows) = insider_trades("insider_trades_latest", &latest).await else {
+        return;
+    };
+    let dealer = (rows.iter()).find(|row| row.code == "P" || row.code == "S");
+    let cik = dealer.and_then(|row| row.insider_cik.clone());
+    let cik = cik.expect("an insider who dealt");
+    let own = Unit {
+        asked: None,
+        ..ask(DataProduct::InsiderTrades, &[("insider", &cik)])
+    };
+    let word = "insider_trades_of_an_insider";
+    let Some(rows) = insider_trades(word, &own).await else {
+        return;
+    };
+    assert!(
+        rows.iter()
+            .all(|row| row.insider_cik.as_ref() == Some(&cik))
+    );
+}
+
+/// `ask`'s disclosed trades, each known by now and some with an amount; `None`
+/// as [`mapped`]'s.
+async fn political_trades(word: &str, ask: &Unit) -> Option<Vec<Disclosed>> {
+    let Rows::PoliticalTrades(rows) = mapped(word, ask).await? else {
+        panic!("not Congress's trades");
+    };
+    let now = taji_plugin::clock::now().as_second();
+    assert!(!rows.is_empty(), "{word} is empty");
+    assert!(rows.iter().all(|row| row.knowable_utc <= now), "{rows:?}");
+    assert!(rows.iter().any(|row| row.amount_min.is_some()), "{rows:?}");
+    Some(rows)
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn political_trades_of_a_stock() {
+    let word = "political_trades";
+    let ask = ask(DataProduct::PoliticalTrades, &[]);
+    if political_trades(word, &ask).await.is_some() {
+        cell(word, "PASS");
+    }
+}
+
+/// Both chambers' latest, then the first member's of them by name.
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn political_trades_of_the_market_and_a_member() {
+    let word = "political_trades_latest";
+    let latest = Unit {
+        asked: None,
+        ..ask(DataProduct::PoliticalTrades, &[])
+    };
+    let Some(rows) = political_trades(word, &latest).await else {
+        return;
+    };
+    for chamber in ["senate", "house"] {
+        let of = |row: &Disclosed| row.chamber.as_deref() == Some(chamber);
+        assert!(rows.iter().any(of), "none of the {chamber}");
+    }
+    cell(word, "PASS");
+    let (word, name) = ("political_trades_of_a_member", &rows[0].politician);
+    let own = Unit {
+        asked: None,
+        ..ask(DataProduct::PoliticalTrades, &[("politician", name)])
+    };
+    let Some(rows) = political_trades(word, &own).await else {
+        return;
+    };
+    assert!(rows.iter().any(|row| row.politician == *name), "{name}");
+    cell(word, "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn executive_comp() {
+    let word = "executive_comp";
+    let got = mapped(word, &ask(DataProduct::ExecutiveComp, &[])).await;
+    let Some(Rows::ExecutiveComp(rows)) = got else {
+        return;
+    };
+    assert!(!rows.is_empty(), "no pay in five years");
+    assert!(rows.iter().all(|row| row.year.is_some()), "{rows:?}");
+    assert!(rows.iter().any(|row| row.title.is_some()), "{rows:?}");
+    assert!(rows.iter().any(|row| row.total.is_some()), "{rows:?}");
+    cell(word, "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn constituents() {
+    for (index, word, least) in [
+        ("index:$SPX", "index constituents", 490),
+        ("index:$NDX", "index constituents_ndx", 95),
+        ("index:$DJI", "index constituents_dji", 30),
+    ] {
+        let ask = Unit {
+            class: InstrumentClass::Index,
+            asked: Some(index.parse().expect("an item")),
+            ..ask(DataProduct::Constituents, &[])
+        };
+        let Some(Rows::Constituents(rows)) = mapped(word, &ask).await else {
+            continue;
+        };
+        assert!(rows.len() >= least, "{index}: {} members", rows.len());
+        assert!(rows.iter().all(|row| row.name.is_some()), "{rows:?}");
+        cell(word, "PASS");
+    }
 }
 
 #[tokio::test]
