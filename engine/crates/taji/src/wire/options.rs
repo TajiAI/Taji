@@ -61,8 +61,9 @@ pub struct PricedSpread {
     /// How many seconds late, as a quote row's `delay_s`; `null` live or where the provider
     /// states none.
     pub delay_s: Option<i64>,
-    /// The underlying's last trade the legs were modelled at; `null` where
-    /// nothing printed one.
+    /// The price the legs were modelled at: the underlying's last trade, or the
+    /// one parity implies for an index's option quoted since the index shut, as
+    /// on `get/chains`; `null` with none.
     pub spot: Option<Decimal>,
     pub quote: SpreadQuote,
     /// The signed per-share price the payoff is bought at (`net`, default the

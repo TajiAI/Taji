@@ -220,7 +220,7 @@ impl Hub {
         if let Some(legs) = legs {
             return match legs {
                 Ok(legs) => self
-                    .priced_legs(&legs)
+                    .priced_legs(&legs, taji_types::clock::now())
                     .await
                     .map(|net| net_answer(&legs, net)),
                 Err(e) => Err(e),

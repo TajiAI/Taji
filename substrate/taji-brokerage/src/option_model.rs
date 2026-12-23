@@ -6,8 +6,9 @@
 //! expiry, a price no caller holds. [`complete`] fills each figure a vendor
 //! left out of a [`ChainRow`] and names it in `computed`; a vendor's figure is
 //! never overwritten but by [`complete_all`], which prices an index's options
-//! quoted since the index shut off their own put-call parity. Which figures,
-//! from which, is [`crate::derived::DERIVED`].
+//! quoted since the index shut off their own put-call parity, nor dropped but
+//! by it and [`complete_live`]. Which figures, from which, is
+//! [`crate::derived::DERIVED`].
 
 use std::collections::BTreeMap;
 
@@ -19,7 +20,7 @@ use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use crate::InstrumentClass;
 use crate::calendar::{SessionCalendar, close_lag};
 use crate::chain::{ChainRow, Probability};
-use crate::facts::{Settlement, Style, is_european_root};
+use crate::facts::{Facts, Settlement, Style, is_european_root};
 use crate::intent::{Instrument, OptionRight};
 
 /// The US Treasury's Daily Par Yield Curve 3-month rate, a US government
@@ -318,13 +319,21 @@ fn index_shut(now: Timestamp) -> Option<Shut> {
 
 /// Whether `row` is a modelled index's option quoted since `shut`, so no price of the index is as
 /// new; a row that states no `ts` is quoted now, but for a series settled at the next open, whose
-/// last trade was before.
+/// last trade was before. Its settlement is the vendor's, else [`Facts::table`]'s.
 fn outlives(row: &ChainRow, shut: Option<Shut>) -> bool {
     let Some(shut) = shut else { return false };
+    let settlement =
+        || (row.facts.settlement).or_else(|| Facts::table(&row.instrument()).settlement);
     is_european_root(&row.root)
         && !is_vix(&row.root)
-        && (row.facts.settlement != Some(Settlement::Am) || row.expiry > shut.next)
         && row.ts.is_none_or(|ts| ts > shut.at)
+        && (row.expiry > shut.next || settlement() != Some(Settlement::Am))
+}
+
+/// Whether [`complete_all`] at `now` prices `row` by put-call parity, not at its index's own price.
+#[must_use]
+pub fn by_parity(row: &ChainRow, now: Timestamp) -> bool {
+    outlives(row, index_shut(now))
 }
 
 /// How many strikes' parity [`parity_spot`] takes the median of.
@@ -369,7 +378,7 @@ fn parity_spot<'a>(rows: impl Iterator<Item = &'a ChainRow>, now: Timestamp) -> 
 /// One underlying's `rows`, each [`complete`]d at `spot`; answers the price their figures are at.
 /// An index's options quoted since the index shut are instead all priced at their
 /// [`parity_spot`], a vendor's own IV and what follows from it, solved at the last close, dropped;
-/// with no such price those figures are empty.
+/// with no such price those figures are empty and `None` is answered.
 pub fn complete_all(
     rows: &mut [ChainRow],
     spot: Option<Decimal>,
@@ -377,19 +386,35 @@ pub fn complete_all(
 ) -> Option<Decimal> {
     let shut = index_shut(now);
     let implied = parity_spot(rows.iter().filter(|r| outlives(r, shut)), now);
+    let mut priced = spot;
     for row in rows {
         if outlives(row, shut) {
-            (row.iv, row.bid_iv, row.ask_iv) = (None, None, None);
-            (row.delta, row.gamma, row.theta) = (None, None, None);
-            (row.vega, row.rho, row.theo) = (None, None, None);
-            (row.std_dev, row.probability) = (None, None);
+            drop_modelled(row);
             model(row, implied, now);
+            priced = implied;
         } else {
             model(row, spot, now);
         }
         complete_spotless(row);
     }
-    implied.or(spot)
+    priced
+}
+
+/// A live chain line's fill at `now`, which has no spot: [`complete_spotless`]'s, a vendor's IV and
+/// what follows from it dropped where the line is priced [`by_parity`].
+pub fn complete_live(row: &mut ChainRow, now: Timestamp) {
+    if by_parity(row, now) {
+        drop_modelled(row);
+    }
+    complete_spotless(row);
+}
+
+/// `row` without its IV and every figure that follows from it.
+fn drop_modelled(row: &mut ChainRow) {
+    (row.iv, row.bid_iv, row.ask_iv) = (None, None, None);
+    (row.delta, row.gamma, row.theta) = (None, None, None);
+    (row.vega, row.rho, row.theo) = (None, None, None);
+    (row.std_dev, row.probability) = (None, None);
 }
 
 /// `row`'s missing figures off its [`inputs`] at `spot`, to [`years_to`] its
@@ -402,10 +427,9 @@ pub fn complete(row: &mut ChainRow, spot: Option<Decimal>, now: Timestamp) {
     complete_spotless(row);
 }
 
-/// `row`'s figures that need no spot, so a live chain line gets them too: the
-/// kernel's `breakeven` off the mid where the vendor states none, and a
-/// `be_iv`'s short complement.
-pub fn complete_spotless(row: &mut ChainRow) {
+/// `row`'s figures that need no spot: the kernel's `breakeven` off the mid
+/// where the vendor states none, and a `be_iv`'s short complement.
+fn complete_spotless(row: &mut ChainRow) {
     if row.breakeven.is_none()
         && let Some(breakeven) = row.model_breakeven()
     {
@@ -803,22 +827,29 @@ mod tests {
     }
 
     /// 03:11 ET on a third Friday: SPX's monthly, settled at the open, last traded the day before.
-    /// Its frozen quotes, at parity 7349.47, price nothing, and its vendor's IV stands; the
-    /// SPXW mids are Black-Scholes at 7332.75, σ 0.174, 4.34% and 12h49m.
+    /// Its frozen quotes, at parity 7349.47, price nothing, and its vendor's IV stands, whether or
+    /// not its vendor states the settlement; the SPXW mids are Black-Scholes at 7332.75, σ 0.174,
+    /// 4.34% and 12h49m.
     #[test]
     fn a_series_that_settles_at_the_next_open_implies_no_price() {
+        for (am, pm) in [(Some(Settlement::Am), Some(Settlement::Pm)), (None, None)] {
+            settles_at_the_next_open(am, pm);
+        }
+    }
+
+    fn settles_at_the_next_open(am: Option<Settlement>, pm: Option<Settlement>) {
         let quoted = |contract: &str, mid: i64, settlement| {
             let mut row = ChainRow::listing("SPX", contract).unwrap();
-            row.facts.settlement = Some(settlement);
+            row.facts.settlement = settlement;
             row.mid = Some(Decimal::new(mid, 2));
             row.iv = Some(Decimal::new(63, 3));
             row
         };
         let mut rows = [
-            quoted("SPX261218C07335000", 2600, Settlement::Am),
-            quoted("SPX261218P07335000", 1130, Settlement::Am),
-            quoted("SPXW261218C07335000", 1859, Settlement::Pm),
-            quoted("SPXW261218P07335000", 2037, Settlement::Pm),
+            quoted("SPX261218C07335000", 2600, am),
+            quoted("SPX261218P07335000", 1130, am),
+            quoted("SPXW261218C07335000", 1859, pm),
+            quoted("SPXW261218P07335000", 2037, pm),
         ];
         let now = "2026-12-18T08:11:00Z".parse().unwrap();
         let spot = complete_all(&mut rows, Some(Decimal::new(734_916, 2)), now);

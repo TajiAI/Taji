@@ -303,14 +303,15 @@ pub fn schema(product: DataProduct) -> Option<SchemaRef> {
 }
 
 /// One live chain line of `provider` as its frame on the chains schema,
-/// snapshot at `ts` (UTC seconds), [`taji_brokerage::option_model::complete_spotless`]d,
+/// snapshot at `ts` (UTC seconds), completed ([`taji_brokerage::option_model::complete_live`]),
 /// its IV and greeks [`super::options::model_places`]d.
 pub(super) fn chain_frame(
     provider: ProviderId,
     mut row: taji_brokerage::chain::ChainRow,
     ts: i64,
 ) -> Option<TickEvent> {
-    taji_brokerage::option_model::complete_spotless(&mut row);
+    let now = jiff::Timestamp::from_second(ts).ok()?;
+    taji_brokerage::option_model::complete_live(&mut row, now);
     super::options::model_places(&mut row);
     let meta = taji_brokerage::read::ChainMeta {
         underlying: row.underlying.clone(),
@@ -1803,6 +1804,64 @@ mod tests {
         };
         assert_eq!(at("breakeven"), Some(Decimal::new(50540, 2)));
         assert_eq!(at("p_be_short_iv"), Some(Decimal::new(65, 2)));
+    }
+
+    /// At 03:11 ET an SPX line's IV and greeks are the vendor's off the last close: the line drops
+    /// them and keeps its quote, where a SPY line's, and SPX's in session, stand.
+    #[test]
+    fn a_live_index_line_overnight_states_no_figure_of_the_vendors() {
+        let sent = |underlying: &str, contract: &str, at: &str| {
+            let at = at.parse::<jiff::Timestamp>().unwrap().as_second();
+            let mut row = taji_brokerage::chain::ChainRow::listing(underlying, contract).unwrap();
+            row.ts = jiff::Timestamp::from_second(at).ok();
+            row.mid = Some(Decimal::new(1859, 2));
+            let v = Some(Decimal::new(63, 3));
+            (row.iv, row.delta, row.gamma, row.theta) = (v, v, v, v);
+            (row.vega, row.rho, row.theo, row.std_dev) = (v, v, v, v);
+            row.probability = Some(taji_brokerage::chain::Probability {
+                itm: v,
+                otm: v,
+                be: v,
+                itm_iv: v,
+                otm_iv: v,
+                be_iv: v,
+                be_short_iv: None,
+            });
+            let frame = chain_frame(taji_alpaca::provider(), row, at);
+            let Some(TickEvent::Batch(batch)) = frame else {
+                panic!("a chain frame");
+            };
+            let stated = |name: &&str| {
+                let column = batch.column_by_name(name).expect(name);
+                !arrow::array::Array::is_null(column, 0)
+            };
+            let figures = [
+                "iv",
+                "delta",
+                "gamma",
+                "theta",
+                "vega",
+                "rho",
+                "theo",
+                "std_dev",
+                "p_itm",
+                "p_otm",
+                "p_be",
+                "p_itm_iv",
+                "p_otm_iv",
+                "p_be_iv",
+                "p_be_short_iv",
+            ];
+            (
+                figures.into_iter().filter(stated).count(),
+                stated(&"mid") && stated(&"breakeven"),
+            )
+        };
+        let night = "2026-12-22T08:11:00Z";
+        assert_eq!(sent("SPX", "SPXW261222C07335000", night), (0, true));
+        assert_eq!(sent("SPY", "SPY261222C00735000", night), (15, true));
+        let day = "2026-12-22T15:00:00Z";
+        assert_eq!(sent("SPX", "SPXW261222C07335000", day), (15, true));
     }
 
     #[test]

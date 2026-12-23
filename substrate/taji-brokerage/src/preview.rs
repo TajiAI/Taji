@@ -62,7 +62,7 @@ pub struct Greeks {
 pub struct LegGreeks {
     /// The leg's OCC-21 compact id.
     pub contract: String,
-    /// Each figure the vendor's unless named in `computed` (Taji's model as on `get/chains` rows, spot the underlying's live last trade), `null` where neither gives it.
+    /// Each figure the vendor's unless named in `computed` (Taji's model as on `get/chains` rows, spot the underlying's live last trade or its parity price), `null` where neither gives it.
     pub iv: Option<Decimal>,
     /// Per share: the option's price change for a 1.00 move in the underlying.
     pub delta: Option<Decimal>,
