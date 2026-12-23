@@ -5,7 +5,9 @@
 //! `check` sends a made-up key and needs none.
 
 use taji_brokerage::egress::{Egress, Grant};
-use taji_brokerage::reference::Line;
+use taji_brokerage::reference::corporate_actions::Row as Action;
+use taji_brokerage::reference::ipos::Row as Offering;
+use taji_brokerage::reference::{Caev, Line};
 use taji_brokerage::{BrokerageError, DataProduct, InstrumentClass, Subject};
 use taji_fmp::source::{FACTS, answer};
 use taji_fmp::{BASE_URL, Client, FmpError, parse_bars};
@@ -208,6 +210,19 @@ fn ask(product: DataProduct, words: &[(&str, &str)]) -> Unit {
     }
 }
 
+/// `product` of AAPL, or of the market over its last `market` days.
+fn spanning(product: DataProduct, market: Option<i64>) -> Unit {
+    let aapl = ask(product, &[]);
+    let Some(days) = market else { return aapl };
+    let to = taji_plugin::clock::now().as_second();
+    Unit {
+        asked: None,
+        from: Some(to - days * 86_400),
+        to: Some(to),
+        ..aapl
+    }
+}
+
 /// `ask`'s answer mapped as the hub maps it; `None`, its cell written, without
 /// a key or where the plan lacks it.
 async fn mapped(word: &str, ask: &Unit) -> Option<Rows> {
@@ -295,6 +310,77 @@ async fn fundamentals_cash_flow() {
 #[ignore = "needs FMP_API_KEY"]
 async fn fundamentals_float() {
     fundamentals("float", Line::Float).await;
+}
+
+/// AAPL's reports, or a week of the market's: each known by now, one of them out.
+async fn earnings(word: &str, market: Option<i64>) {
+    let got = mapped(word, &spanning(DataProduct::Earnings, market)).await;
+    let Some(Rows::Earnings(rows)) = got else {
+        return;
+    };
+    let now = taji_plugin::clock::now().as_second();
+    assert!(rows.iter().all(|row| row.knowable_utc <= now), "{rows:?}");
+    assert!(rows.iter().any(|row| row.eps_actual.is_some()), "{rows:?}");
+    assert!(rows.iter().any(|row| row.timing.is_some()), "{rows:?}");
+    cell(word, "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn earnings_of_a_stock() {
+    earnings("earnings", None).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn earnings_of_the_market() {
+    earnings("earnings_market", Some(7)).await;
+}
+
+/// AAPL's actions, or a month of the market's: a dividend paid and a split of
+/// two share counts among them.
+async fn corporate_actions(word: &str, market: Option<i64>) {
+    let got = mapped(word, &spanning(DataProduct::CorporateActions, market)).await;
+    let Some(Rows::CorporateActions(rows)) = got else {
+        return;
+    };
+    let now = taji_plugin::clock::now().as_second();
+    assert!(rows.iter().all(|row| row.knowable_utc <= now), "{rows:?}");
+    let any = |caevs: &[Caev], stated: fn(&Action) -> bool| {
+        (rows.iter()).any(|row| row.caev.is_some_and(|caev| caevs.contains(&caev)) && stated(row))
+    };
+    assert!(any(&[Caev::Dvca], |row| row.amount.is_some()), "{rows:?}");
+    let shares = |row: &Action| row.ratio_from.is_some() && row.ratio_to.is_some();
+    assert!(any(&[Caev::Splf, Caev::Splr], shares), "{rows:?}");
+    cell(word, "PASS");
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn corporate_actions_of_a_stock() {
+    corporate_actions("corporate_actions", None).await;
+}
+
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn corporate_actions_of_the_market() {
+    corporate_actions("corporate_actions_market", Some(30)).await;
+}
+
+/// A month's offerings, some with a company, a status and a price: the fields
+/// are read off FMP's client types, not a measured answer.
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn ipos() {
+    let got = mapped("ipos", &spanning(DataProduct::Ipos, Some(30))).await;
+    let Some(Rows::Ipos(rows)) = got else {
+        return;
+    };
+    assert!(rows.iter().any(|row| row.company.is_some()), "{rows:?}");
+    assert!(rows.iter().any(|row| row.status.is_some()), "{rows:?}");
+    let priced = |row: &Offering| row.price_low.is_some() || row.offer_price.is_some();
+    assert!(rows.iter().any(priced), "{rows:?}");
+    cell("ipos", "PASS");
 }
 
 /// A week's stories, none published later than now: read as New York time, a

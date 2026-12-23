@@ -1,0 +1,35 @@
+http GET /stable/dividends-calendar?from=2026-12-14&to=2026-12-18
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/dividends?symbol=BRK-B&limit=1000
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/earnings-calendar?includeReportTimes=true&from=2026-12-14&to=2026-12-18
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/earnings?includeReportTimes=true&symbol=BRK-B&limit=200
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/ipos-calendar?from=2026-12-14&to=2026-12-18
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/splits-calendar?from=2026-12-14&to=2026-12-18
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/splits?symbol=BRK-B&limit=1000
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
