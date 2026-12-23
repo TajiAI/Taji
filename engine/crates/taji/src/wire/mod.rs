@@ -6045,7 +6045,14 @@ fn withdrawn(
             match leg {
                 // A leg's cancel drops its pair.
                 Some((plan, tranche)) => exits.legs(plan, |leg| leg["tranche"] == tranche),
-                None => exits.order(&read(&format!("orders/{id}"))),
+                None => {
+                    let row = read(&format!("orders/{id}"));
+                    // The cancel goes to the order working in `id`'s stead.
+                    exits.order(&match row["successor"].as_str() {
+                        Some(live) => read(&format!("orders/{live}")),
+                        None => row,
+                    });
+                }
             }
         }
         _ => {}
@@ -7308,6 +7315,8 @@ fn verb(
     }
     let aliased = venue_alias(trading, node).filter(|_| trading.read(node).is_none());
     let node = aliased.as_deref().unwrap_or(node);
+    let live = live_order(trading, node);
+    let node = live.as_deref().unwrap_or(node);
     // The account in the path decides which book acts: one process holds
     // several, and a verb reaches the one it names or nothing at all.
     let Some((model, tail)) = trading.model_of(node) else {
@@ -9624,6 +9633,7 @@ fn working_verb(
             {
                 Err(Reply::refusal(word.into(), detail))
             }
+            Ok((price, ..)) if let Some(why) = model.off_tick(id, price) => Err(declined(why)),
             Ok((price, live, at)) => {
                 let (model, by) = (model.clone(), by.clone());
                 started(spawn, async move {
@@ -9646,6 +9656,15 @@ fn venue_alias(trading: &TradingNode, node: &str) -> Option<String> {
         .filter(|id| !id.is_empty() && !id.contains('/'))?;
     let intent = model.order_by_venue_id(id)?;
     Some(format!("{}{intent}", node.strip_suffix(id)?))
+}
+
+/// `trading/<acct>/orders/<id>` as the node of the order working in `<id>`'s
+/// stead, where a reprice placed one.
+fn live_order(trading: &TradingNode, node: &str) -> Option<String> {
+    let (model, tail) = trading.model_of(node)?;
+    let id = tail.strip_prefix("orders/")?;
+    let live = model.successor(Uuid::parse_str(id).ok()?)?;
+    Some(format!("{}{live}", node.strip_suffix(id)?))
 }
 
 /// A venue-held ORDER, by the venue's own id: `reprice` and `cancel` adopt it
@@ -9674,7 +9693,7 @@ fn venue_order_verb(
             live_ok(&model, live)?;
             Ok((repricing.priced()?, live, repricing.held_at()?))
         }) {
-            Ok((price, live, at)) => match model.venue_repriceable(&order_id, at) {
+            Ok((price, live, at)) => match model.venue_repriceable(&order_id, at, price) {
                 Ok(()) => started(spawn, async move {
                     let _ = model
                         .reprice_venue_held(&order_id, at, price, live, by)
@@ -9683,6 +9702,7 @@ fn venue_order_verb(
                 Err(taji_trading::TradingError::Break { word, detail }) => {
                     Err(Reply::refusal(word.into(), detail))
                 }
+                Err(taji_trading::TradingError::Refused(why)) => Err(declined(why)),
                 Err(err) => Err(declined(err)),
             },
             Err(reply) => Err(reply),

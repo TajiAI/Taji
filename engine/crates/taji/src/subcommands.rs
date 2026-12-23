@@ -481,8 +481,8 @@ fn up(state: &Path) -> Result<u16, String> {
 }
 
 /// Where a kernel `taji ui` started writes its stderr: the reason it left,
-/// when it left before its log opened (a port another program holds, another
-/// Taji on the state dir).
+/// when it left before it answered (a port another program holds, another Taji
+/// on the state dir, a store that would not open).
 fn boot_err(state: &Path) -> PathBuf {
     state.join("boot.err")
 }

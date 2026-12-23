@@ -38,8 +38,8 @@ pub fn aggregate_from(
         let source_interval = bars[1].time - bars[0].time;
         let target_seconds = timeframe.seconds();
         if source_interval > 0 && target_seconds < source_interval {
-            eprintln!(
-                "[taji-types] warning: aggregating into {timeframe} (~{target_seconds}s) \
+            log::warn!(
+                "aggregating into {timeframe} (~{target_seconds}s) \
                  from coarser source interval ({source_interval}s); result may be ragged"
             );
         }
@@ -175,6 +175,36 @@ mod tests {
         assert_eq!(result[0].trade_count, Some(d(30.0)));
         assert_eq!(result[0].up_volume, Some(d(18.0)));
         assert_eq!(result[0].down_volume, Some(d(12.0)));
+    }
+
+    /// Run again as a child whose stderr is closed, which `eprintln!` panics on.
+    #[test]
+    fn heavy_a_coarser_source_aggregates_with_no_stderr() {
+        use std::process::{Command, Stdio};
+        const CHILD: &str = "NO_STDERR_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // Ends once the parent has closed its end of stderr.
+            std::io::read_to_string(std::io::stdin()).unwrap();
+            let hours = [0, 3600].map(|time| bar(time, 1.0, 1.0, 1.0, 1.0, 1.0));
+            assert_eq!(aggregate(&hours, Timeframe::OneMinute).len(), 2);
+            return;
+        }
+        crate::stage::heavy("a test process");
+        let name = "aggregate::tests::heavy_a_coarser_source_aggregates_with_no_stderr";
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stderr.take());
+        drop(child.stdin.take());
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
     }
 
     #[test]
