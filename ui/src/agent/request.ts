@@ -17,19 +17,19 @@ export const requestLine = ({ redo, changed, stays }: Request): string => {
   return `Changed ${n} ${n === 1 ? "thing" : "things"}`;
 };
 
-/** The one press of a request's button: which act is on its way, the refusal in the kernel's words, and `press`, true once done. */
+/** The one press of a request's button: which act is on its way, the refusal in the kernel's words, and `press`, which answers the row as the act left it, null where it was refused. */
 export function useTakeBack(request: string) {
   const [sent, setSent] = useState<"undo" | "redo" | null>(null);
   const [refusal, say] = useSaid();
-  const press = async (redo: boolean): Promise<boolean> => {
-    if (sent) return false;
+  const press = async (redo: boolean): Promise<Request | null> => {
+    if (sent) return null;
     say(null);
     setSent(redo ? "redo" : "undo");
     const { status, body } = await verb("agent/undo", { request, ...(redo && { redo }) });
     if (status === 200) await invalidate("agent/requests");
     else say(said(body, status));
     setSent(null);
-    return status === 200;
+    return status === 200 ? (body as Request) : null;
   };
   return { sent, refusal, say, press };
 }

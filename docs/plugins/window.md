@@ -90,7 +90,7 @@ One `MessagePort` joins the frame and the window. The window posts it on load wi
 | Name | Arguments | Does |
 |---|---|---|
 | `mount` | `region, id, props` | Draws the region's contribution, `id` the pane's `kind`; answers once it has drawn: its first commit in, its reads in or 2 s passed, a kept scroll offset restored |
-| `props` | `props` | Draws it again with new props |
+| `props` | `props` | Draws it again with new props; before the body is first drawn, they take the place of `mount`'s |
 | `closeTopmost` | none | Closes the frame's topmost overlay, on Esc |
 | `item` | `slot, id, payload` | Runs the plugin's item. The payload is a `MenuAt` for `chart.menu@1` and `{arg, at}` for `composer.command@1`; a `chart.menu@1` rejection is said through `say`, any other rejects to the caller |
 | `rendered` | none | Answers `{text, labels, truncated}`: the frame's `innerText`, the `aria-label` of each visible element, and whether either was cut (text at 64 KiB, 2,000 labels of 200 characters). It waits up to 2 s for the frame's reads to land |

@@ -9,7 +9,7 @@
 // `notices`, what boot could not resume): in a browser this page
 // decides; in Taji's window the window's process does, open or closed, and this page only tells it of its own
 // refusals (`cueBridge`). An agent's desk write (`acted`) toasts its mark and name over what its request changed, one toast a
-// request, with Undo and its count (`agent/Changed.tsx`). One with no request toasts the act, a repeat folding in as ×N,
+// request, with Undo and its count (`agent/Changed.tsx`), which closes it once nothing is left to undo. One with no request toasts the act, a repeat folding in as ×N,
 // with Undo (the desk's `chart/undo`) while no later undo frame on its desk says another change stands above it. A
 // plugin's row toasts only as a notice, which the kernel marks on at most one row in 30 s of a plugin declaring
 // `notices`: headed by its id and the plugin mark, which none of Taji's own notices carry, never by the name it chose.
@@ -18,7 +18,7 @@ import { Check } from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { Button } from "@taji/kit/liquikit/button";
 import { Toast } from "@base-ui/react/toast";
-import Said from "@taji/kit/ui/Said";
+import Said, { useSaid } from "@taji/kit/ui/Said";
 import ToastStack from "@taji/kit/ui/ToastStack";
 import { avgPrice, orderAt, sentence, sideQty } from "@taji/kit/book/rows";
 import type { KernelInstrument } from "@taji/kit/chart/instrument";
@@ -30,6 +30,7 @@ import { onPhone, onRefused } from "@taji/plugin/host";
 import { undoChart } from "@taji/plugin/window";
 import { stamp } from "../connections/Channels";
 import { sessionName, type RemoteNode } from "../connections/Remote";
+import { refusal } from "../link/forms";
 import { type Box, stackBeside } from "../agent/takeaway/route";
 import { onGone, onShown, working } from "../agent/takeaway/working";
 import { requestLine, useRequest, useTakeBack } from "../agent/request";
@@ -174,21 +175,51 @@ const pluginNotice = (row: Row) => ({
   description: row.words && <span className="nt-words">{row.words}</span>,
 });
 
-/** What the agent's request `id` changed, and Undo with its count, gone once pressed; `act` its last act, which the kernel may keep no row for (a pane focused). */
+/** What the agent's request `id` changed, and Undo with its count, `onUndone` once nothing is left to take back; `act` its last act, which the kernel may keep no row for (a pane focused). */
 function RequestNotice({ id, act, onUndone }: { id: string; act: string; onUndone: () => void }) {
   const row = useRequest(id);
-  const { sent, refusal, press } = useTakeBack(id);
+  const { sent, refusal, say, press } = useTakeBack(id);
+  const undo = async () => {
+    const left = await press(false);
+    if (left?.undo === 0) onUndone();
+    else if (left) say("The rest is on another desk or layout.");
+  };
   return (
     <>
       <span className="nt-line">{row ? requestLine(row) : sentence(act)}</span>
       <Said role="alert" className="nt-words" data-eid="notice.said" said={refusal} />
       {row && row.undo > 0 && (
         <span className="nt-do">
-          <Button size="small" data-eid="notice.undo" aria-disabled={sent !== null} onClick={() => void press(false).then((done) => done && onUndone())}>
+          <Button size="small" data-eid="notice.undo" aria-disabled={sent !== null} onClick={() => void undo()}>
             {sent ? "Undoing…" : `Undo ${row.undo}`}
           </Button>
         </span>
       )}
+    </>
+  );
+}
+
+/** Sign out of the phone's session `session`, `onTaken` once the kernel has; until then its toast stays, saying a refusal. */
+function SignOut({ session, onTaken }: { session: string; onTaken: () => void }) {
+  const [sent, setSent] = useState(false);
+  const [refused, say] = useSaid();
+  const press = async () => {
+    if (sent) return;
+    say(null);
+    setSent(true);
+    const { status, body } = await verb("remote/sign_out", { session });
+    setSent(false);
+    if (status === 200) onTaken();
+    else say(refusal(status, body));
+  };
+  return (
+    <>
+      <Said role="alert" className="nt-words" data-eid="notice.said" said={refused} />
+      <span className="nt-do">
+        <Button size="small" data-eid="notice.sign_out" aria-disabled={sent} onClick={() => void press()}>
+          {sent ? "Signing out…" : "Sign out"}
+        </Button>
+      </span>
     </>
   );
 }
@@ -285,16 +316,17 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
   };
   const zone = useRef("UTC");
   zone.current = useDisplayTz();
-  /** Each phone's sign-in toast still up, by id, and how many sign-ins it holds. */
-  const signIns = useRef(new Map<string, number>());
+  /** Each phone's sign-in toast still up, by id, and the sessions it holds. */
+  const signIns = useRef(new Map<string, Row["session"][]>());
   /** A phone's new session, Google's and Apple's new-sign-in alert: when, which browser, from where, and Sign out
    *  (the window's alone: a phone signs out only its own sessions); a phone's repeats fold into its one toast. */
   const addSignedIn = async (row: Row) => {
     const node = (await read("remote").catch(() => null)) as RemoteNode | null;
     const session = node?.devices.flatMap((one) => one.sessions).find((one) => one.id === row.session);
     const id = `signed_in:${row.title}`;
-    const n = (signIns.current.get(id) ?? 0) + 1;
-    signIns.current.set(id, n);
+    const held = [...(signIns.current.get(id) ?? []), row.session];
+    signIns.current.set(id, held);
+    const n = held.length;
     const toast = {
       title: (
         <span className="nt-head" data-kind="signed_in">
@@ -308,18 +340,8 @@ function Stack({ open, onOpen }: { open: boolean; onOpen: (open: boolean) => voi
           <span className="nt-cap">{[stamp(row.at_utc, zone.current), session && sessionName(session)].filter(Boolean).join(" · ")}</span>
           {row.words && <span className="nt-words">{row.words}</span>}
           {session && !onPhone() && (
-            <span className="nt-do">
-              <Button
-                size="small"
-                data-eid="notice.sign_out"
-                onClick={() => {
-                  manager.current.close(id);
-                  void verb("remote/sign_out", { session: session.id });
-                }}
-              >
-                Sign out
-              </Button>
-            </span>
+            // A sign-in folded in since keeps the toast: it offers that one's Sign out.
+            <SignOut session={session.id} onTaken={() => signIns.current.get(id) === held && manager.current.close(id)} />
           )}
         </>
       ),

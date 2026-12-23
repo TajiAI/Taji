@@ -31,22 +31,26 @@ export function offerOf(plugin: Plugin): Offer {
   return { id: plugin.id, panes: (plugin.panes ?? []).map((pane) => pane.kind).sort(), items: (plugin.items ?? []).map((item) => `${item.slot}/${item.id}`).sort() };
 }
 
-/** What the frame answers the host: `mount` draws a region's body once `ready` and answers once it has drawn (`drawn`), `props` draws it again, `closeTopmost` its Esc,
+/** What the frame answers the host: `mount` draws a region's body once `ready` and answers once it has drawn (`drawn`), `props` draws it again (heard before the
+ *  body is drawn, they take the place of `mount`'s), `closeTopmost` its Esc,
  *  `item` runs the plugin's item `<slot>`/`<id>` with the slot's payload object (`MenuAt` for `chart.menu@1`, `{arg, at}` for
  *  `composer.command@1`; `chart.menu@1` rejections go through `say`, others reject back to the caller), `rendered` what the frame
  *  draws once its reads are in, or after `RENDERED_WAIT_MS` with some still out. */
 export function served(plugin: Plugin | Promise<Plugin>, draw: (body: Body | null, props: Record<string, unknown>) => void | Promise<void>, ready: Promise<void>) {
   let body: Body | null = null;
+  let newest: Record<string, unknown> = {};
   return {
     async mount(region: Region, id: string, props: Record<string, unknown>) {
+      newest = props;
       await ready;
       body = region === "home" ? null : bodyOf(await plugin, id);
-      await draw(body, props);
+      await draw(body, newest);
       await drawn();
     },
     async props(next: Record<string, unknown>) {
+      newest = next;
       await ready;
-      void draw(body, next);
+      if (body) void draw(body, next);
     },
     closeTopmost: () => closeTopmost(),
     async item(slot: string, id: string, payload: unknown) {

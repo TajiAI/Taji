@@ -1,4 +1,5 @@
 // Yours: what this Taji holds, each row with its state and its switch; what else can be done to a plugin is in its detail.
+// A connection's read that is refused or still out says so among the connected, never that nothing is there.
 import type { ReactNode } from "react";
 import { RowList } from "../../connections/Row";
 import { Agents, PHONE, Providers, Reaches, Voices } from "./Connected";
@@ -6,6 +7,9 @@ import { Part, Reading, Refusal } from "./Discover";
 import { held, rowTool, SOURCE, type Row, type Tool } from "./model";
 import type { Reads } from "./reads";
 import { PluginLine } from "./Tools";
+
+/** The reads the connected rows are drawn from, by category. */
+const CONNECTS = ["data", "agents", "phone", "reach", "voice"] as const;
 
 export default function Yours({ reads }: { reads: Reads }) {
   const { waits } = reads;
@@ -38,11 +42,19 @@ export default function Yours({ reads }: { reads: Reads }) {
     reaches.length > 0 && <Reaches key="reaches" ids={reaches} />,
     voices.length > 0 && <Voices key="voices" reads={reads} ids={voices} />,
   ].filter(Boolean);
+  const refused = CONNECTS.filter((id) => waits[id].refused);
+  const reading = CONNECTS.some((id) => waits[id].reading && !waits[id].refused);
   const parts = [
     source("written"),
-    connected.length > 0 && (
+    (connected.length > 0 || reading || refused.length > 0) && (
       <Part key="connected" id="connected" name="Connected">
-        <div className="pl-rows">{connected}</div>
+        {connected.length > 0 && <div className="pl-rows">{connected}</div>}
+        {reading && <Reading />}
+        {refused.map((id) => (
+          <Refusal key={id} eid={`apps.${id}.refused`}>
+            {waits[id].refused}
+          </Refusal>
+        ))}
       </Part>
     ),
     source("installed"),

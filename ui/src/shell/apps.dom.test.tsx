@@ -1,6 +1,6 @@
 // The Plugins sheet in a DOM, found by role and name: the search over every section and its ask of the agent, a row's page,
 // a tool's detail and its Add, Yours and its acts, and where the focus and Escape go.
-import { answered, press, registerDom, until } from "@taji/kit/test/dom";
+import { answered, press, quiet, registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import coverage from "../../../engine/crates/taji/tests/fixtures/wire/data-coverage.json";
 import forms from "../../../engine/crates/taji/tests/fixtures/wire/link-forms.json";
@@ -10,24 +10,30 @@ import wire from "../../../engine/crates/taji/tests/fixtures/wire/root.json";
 registerDom("http://localhost/app/");
 const DESK = wire.active;
 const CHART = `desk/${DESK}/chart/1`;
-/** What each read answers: `{status, body}` in `refused`, else its value, else a 404; `held` ones never answer. */
+/** What each read answers: `{status, body}` in `refused`, else its value, else a 404; `held` ones answer once `release`d. */
 let reads: Record<string, unknown> = {};
 let refused: Record<string, { status: number; body: unknown }> = {};
 let held: string[] = [];
+const waiting: (() => void)[] = [];
+const release = () => {
+  held = [];
+  for (const go of waiting.splice(0)) go();
+};
 const posts: { route: string; body: unknown }[] = [];
 /** The looks for agent apps installed since Taji started. */
 let detects = 0;
 /** The kernel's answer to a post, by route; any other is 200. */
-let answers: Record<string, () => { status: number; body: unknown }> = {};
+type Answer = { status: number; body: unknown };
+let answers: Record<string, () => Answer | Promise<Answer>> = {};
 globalThis.fetch = (async (input: string, init?: RequestInit) => {
   const [, kind, path] = /\/(read|verb)\/(.*)$/.exec(String(input))!;
   if (kind === "verb") {
     if (path === "agent/detect") detects += 1;
     else if (path !== "ui/settings/set") posts.push({ route: path!, body: JSON.parse(String(init!.body)) });
-    const { status, body } = answers[path!]?.() ?? { status: 200, body: {} };
+    const { status, body } = (await answers[path!]?.()) ?? { status: 200, body: {} };
     return Response.json(body, { status });
   }
-  if (held.includes(path!)) return new Promise<Response>(() => {});
+  if (held.includes(path!)) await new Promise<void>((go) => waiting.push(go));
   const no = refused[path!];
   if (no) return Response.json(no.body, { status: no.status });
   return Response.json(reads[path!] ?? { error: "not_found" }, { status: reads[path!] === undefined ? 404 : 200 });
@@ -116,19 +122,21 @@ const WORLD = {
 
 let root: ReturnType<typeof createRoot> | null = null;
 const views: string[] = [];
+/** What the host's note said. */
+const notes: string[] = [];
 let unbind = () => {};
 beforeEach(() => {
   queryClient.clear();
   document.body.innerHTML = "";
-  for (const list of [opened, posts, pages, views]) list.length = 0;
+  for (const list of [opened, posts, pages, views, notes]) list.length = 0;
   reads = structuredClone(WORLD);
   setProviders(WORLD.plugins as never);
   refused = {};
-  held = [];
+  release();
   answers = {};
   detects = 0;
   keepDraft(DESK, { text: "" });
-  unbind = bindShell({ openView: (next: string) => void views.push(next) } as never);
+  unbind = bindShell({ openView: (next: string) => void views.push(next), say: (note: string) => void notes.push(note) } as never);
 });
 afterEach(async () => {
   unbind();
@@ -164,6 +172,7 @@ const click = async (role: keyof typeof TAGS, name: Name, within?: ParentNode) =
   await settle();
 };
 const field = () => get("searchbox", "Search, or say what you want made") as HTMLInputElement;
+const typed = () => (query("searchbox", "Search, or say what you want made") as HTMLInputElement | null)?.value;
 const type = async (words: string) => {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), words);
@@ -309,6 +318,30 @@ test("a pane's Open places it on the desk and leaves for it", async () => {
   expect(posts[0]!.body).toMatchObject({ kind: "brief.today" });
   expect(views).toEqual(["desk"]);
   expect(open()).toBe(false);
+});
+
+test("an Open answered once its page is left moves nobody, and its refusal is the host's note", async () => {
+  const PLACE = `desk/${DESK}/layout/add_pane`;
+  const leaves = { back: () => click("button", "Results"), close: () => press(document.querySelector('[data-eid="apps.close"]')!), link: () => press(get("button", "Remove")) };
+  const REFUSED = { status: 409, body: { error: "full", reason: "this layout holds its 16 panes" } };
+  await show();
+  for (const answer of [{ status: 200, body: {} }, REFUSED])
+    for (const leave of Object.values(leaves)) {
+      const { promise, resolve } = Promise.withResolvers<Answer>();
+      answers[PLACE] = () => promise;
+      await act(async () => openApps());
+      await type("brief");
+      await click("button", /^Brief/);
+      await press(get("button", "Open Today's brief"));
+      await leave();
+      const stood = [open(), typed()];
+      await act(async () => resolve(answer));
+      await settle();
+      expect([open(), typed()]).toEqual(stood);
+      await act(async () => setLinking(false));
+    }
+  expect(views).toEqual([]);
+  expect(notes).toEqual(Array(3).fill("This layout holds its 16 panes"));
 });
 
 test("a detail says what the tool is, adds and may do; its picture opens full size and Escape gives the focus back to it", async () => {
@@ -464,6 +497,81 @@ test("a refused list or index says the kernel's sentence; no registry set up say
   await click("tab", "Tools");
   expect(text("apps.foot")).toBe("Need something else? Ask your agent to write a plugin.");
   expect(has("alert", /./)).toBe(false);
+});
+
+/** A Taji that holds nothing and is connected to nothing, its phone's link never set up. */
+const bare = () =>
+  Object.assign(reads, {
+    plugins: [],
+    "link/forms": { ...forms, forms: [...forms.forms, { ...forms.forms.at(-1)!, form: "tailscale", plugin: "tailscale", post: { route: "remote/link", body: {} } }] },
+    remote: { state: "unset", via: "Tailscale", error: null, host: null, owner: null, expires_utc: null, open: null, devices: [] },
+    agent: { ...wire.agent, platforms: wire.agent.platforms.map((one) => ({ ...one, current: false })) },
+    channels: [channel("slack", "Slack", "unlinked")],
+    voice: [],
+  });
+const NOTHING = "Nothing installed or connected yet.";
+const alerts = () => [...document.querySelectorAll('[data-eid="apps"] [role="alert"]')].map((one) => one.textContent).filter(Boolean);
+const down = (reason: string) => ({ status: 503, body: { error: "busy", reason } });
+
+test("Yours says each read refused, once, beside what the others hold, and never that nothing is there", async () => {
+  bare();
+  refused = { "data/coverage": down("no coverage"), agent: down("no apps"), channels: down("no channels"), voice: down("no voices"), remote: down("no remote") };
+  await show();
+  await click("tab", "Yours");
+  expect(alerts()).toEqual([
+    "Taji could not read what your providers offer: No coverage",
+    "Taji could not read your agent apps: No apps",
+    "Taji could not read Remote Control: No remote",
+    "Taji could not read its channels: No channels",
+    "Taji could not read its voice providers: No voices",
+  ]);
+  expect(document.body.textContent).not.toContain(NOTHING);
+  refused = { voice: down("no voices") };
+  reads.channels = [channel("discord", "Discord", "linked")];
+  await act(async () => void queryClient.invalidateQueries());
+  await settle();
+  expect(text("apps.sec.connected")).toContain("Discord");
+  expect(alerts()).toEqual(["Taji could not read its voice providers: No voices"]);
+});
+
+test("Yours keeps its rows' places while a read is out, and says nothing is there only once all are in", async () => {
+  bare();
+  await show();
+  await click("tab", "Yours");
+  const seen = () => [document.querySelectorAll("[data-pending]").length, document.body.textContent!.includes(NOTHING)];
+  expect(seen()).toEqual([0, true]);
+  for (const path of ["data/coverage", "agent", "channels", "voice", "remote"]) {
+    held = [path];
+    await act(async () => void queryClient.resetQueries({ queryKey: ["read", path] }));
+    await quiet(() => document.body.textContent!);
+    expect([path, ...seen()]).toEqual([path, 1, false]);
+    release();
+    await settle();
+    expect([path, ...seen()]).toEqual([path, 0, true]);
+  }
+});
+
+test("a search says a section's refused read under its matches, once, and holds Return while a section is refused or out", async () => {
+  refused = { "data/coverage": down("no coverage"), voice: down("no voices") };
+  await show();
+  await type("discord");
+  expect(heads()).toEqual(["Reach you"]);
+  const lines = ["Taji could not read what your providers offer: No coverage", "Taji could not read its voice providers: No voices"];
+  expect(alerts()).toEqual(lines);
+  expect(get("region", "Reach you").compareDocumentPosition(get("alert", lines[0]!)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await type("alert me when IV rank crosses 50");
+  expect(alerts()).toEqual(lines);
+  await press(field(), "Enter");
+  expect([open(), document.querySelector("[data-lone]") === null]).toEqual([true, true]);
+  refused = {};
+  held = ["voice"];
+  await act(async () => void queryClient.resetQueries({ queryKey: ["read", "voice"] }));
+  await act(async () => void queryClient.invalidateQueries({ queryKey: ["read", "data/coverage"] }));
+  await quiet(() => document.body.textContent!);
+  expect([alerts(), document.querySelector("[data-lone]") === null]).toEqual([[], true]);
+  release();
+  await settle();
+  expect(document.querySelector("[data-lone]") === null).toBe(false);
 });
 
 test("a picked plugin gone from the rows shows the list again", async () => {

@@ -1,14 +1,14 @@
 // `frame(loader)`: the port is connected before the loader runs, so a module that fails to load leaves a frame that
 // still answers the host, having said no `hello`, and the fault is reported instead, marked `render`. A body that throws, and an unhandled
 // rejection, are reported once per message too, the body's marked `render` once nothing of it is drawn. The frame takes the pane's declared state at boot, and `mount` answers once drawn.
-// A body reads `usePaneShown` false while the host says the pane is hidden.
+// A body reads `usePaneShown` false while the host says the pane is hidden, and is first drawn with the last props heard before it was.
 import { afterAll, expect, test } from "bun:test";
 import type { Plugin } from "../plugin";
 import { registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
 const { act, useState } = await import("react");
-const { frame } = await import("./boot");
+const { frame, served } = await import("./boot");
 const { connect } = await import("./channel");
 const { setTransport } = await import("../state/transport");
 const { usePaneState } = await import("../state/paneState");
@@ -134,6 +134,21 @@ test("a body told it is hidden reads usePaneShown false, is not handed the prop,
   await until(() => text() !== "false chart 0");
   expect(text()).toBe("true chart 0");
   host.close();
+});
+
+test("props that change before the body is drawn are the ones it is drawn with, once", async () => {
+  const plugin = { id: "s7", panes: [{ kind: "shown", Body: () => null }] } as unknown as Plugin;
+  const booted = Promise.withResolvers<void>();
+  const drawn: unknown[] = [];
+  const { mount, props } = served(Promise.resolve(plugin), (_body, given) => void drawn.push(given), booted.promise);
+  // Its tab opened while the frame still boots.
+  const mounting = mount("panes", "shown", { chart: "a", hidden: true });
+  const told = [props({ chart: "b", hidden: true }), props({ chart: "b" })];
+  booted.resolve();
+  await Promise.all([mounting, ...told]);
+  expect(drawn).toEqual([{ chart: "b" }]);
+  await props({ chart: "c" });
+  expect(drawn).toEqual([{ chart: "b" }, { chart: "c" }]);
 });
 
 test("a body reading handed state draws it on its first commit", async () => {

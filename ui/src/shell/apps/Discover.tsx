@@ -117,6 +117,9 @@ function othersOf(reads: Reads): Section[] {
   });
 }
 
+/** Whether a section before `section` says its refusal: a read several categories wait on is refused once. */
+const repeats = (sections: Section[], section: Section) => !!section.refused && sections.find((one) => one.refused === section.refused) !== section;
+
 const Rows = ({ section, ids }: { section: Section; ids: string[] }) => (section.id === "tools" ? section.draw(ids) : <div className="pl-rows">{section.draw(ids)}</div>);
 
 export default function Discover({ reads, category }: { reads: Reads; category: Category }) {
@@ -129,8 +132,7 @@ export default function Discover({ reads, category }: { reads: Reads; category: 
     const few = all && section.id === "tools" && ids.length > FEW;
     const tools = section.id === "tools";
     const none = ids.length === 0 && !section.reading && !section.refused && !(section.id === "data" && free.length > 0);
-    // A read several categories wait on is refused once.
-    if (all && section.refused && sections.find((one) => one.refused === section.refused) !== section) return null;
+    if (all && repeats(sections, section)) return null;
     if (none && all && !(tools && (reads.indexRefused || reads.unset))) return null;
     return (
       <Part
@@ -162,7 +164,8 @@ export default function Discover({ reads, category }: { reads: Reads; category: 
 }
 
 export function Results({ reads, query, connected }: { reads: Reads; query: string; connected: Connected }) {
-  const sections = [...sectionsOf(reads, useDisplayTz()), ...othersOf(reads)]
+  const all = [...sectionsOf(reads, useDisplayTz()), ...othersOf(reads)];
+  const sections = all
     .map((section) => {
       const ranked = section.found.flatMap((one) => {
         const rank = rankOf(query, one, section.name);
@@ -179,13 +182,22 @@ export function Results({ reads, query, connected }: { reads: Reads; query: stri
           <Rows section={section} ids={ids} />
         </Part>
       ))}
-      <Ask words={query.trim()} desk={reads.desk} connected={connected} lone={sections.length === 0} />
+      {all.map(
+        (section) =>
+          section.refused &&
+          !repeats(all, section) && (
+            <Refusal key={section.id} eid={`apps.${section.id}.refused`}>
+              {section.refused}
+            </Refusal>
+          ),
+      )}
+      <Ask words={query.trim()} desk={reads.desk} connected={connected} lone={sections.length === 0 && !all.some((one) => one.refused || one.reading)} />
     </>
   );
 }
 
 /** The search's last row: `words` go before the desk's draft in the composer, unsent, and the conversation shows. `lone`, nothing
- *  matched, it is the page's one act, which Return presses. */
+ *  matched with every section read, it is the page's one act, which Return presses. */
 function Ask({ words, desk, connected, lone }: { words: string; desk: string | null; connected: Connected; lone: boolean }) {
   const at = useAgentAt();
   const placed = usePlacedPane(true);

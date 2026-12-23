@@ -1,8 +1,8 @@
 // A tool opened: its picture beside its mark, name, line, state and acts, then what it puts on the chart and the desk, each
 // with the act that does it; under those what today's manifest says of it, and three more tools.
 import { Dialog } from "@base-ui/react/dialog";
-import { useState, type ReactNode } from "react";
-import { invalidate, useNode, verb } from "@taji/plugin";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { invalidate, say as note, useNode, verb } from "@taji/plugin";
 import { openView } from "@taji/plugin/window";
 import { linkForm, notFor, readyOn, turnedOff, type Readiness } from "@taji/kit/connections/readiness";
 import { named } from "@taji/kit/link/forms";
@@ -173,14 +173,21 @@ function Layers({ layers, on, reads }: { layers: Layer[]; on: boolean; reads: Re
   );
 }
 
-/** Each pane with Open, which places it as the pane gallery does and leaves for the desk. */
+/** Each pane with Open, which places it as the pane gallery does and leaves for the desk; answered once this page is left, it moves
+ *  nobody and a refusal is the host's note. */
 function Panes({ panes, desk }: { panes: Pane[]; desk: string | null }) {
   const [opening, setOpening] = useState(false);
   const [said, say] = useSaid();
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => void (left.current = true);
+  }, []);
   const open = async (kind: string) => {
     setOpening(true);
     say(null);
     const refused = await addKind(desk!, kind);
+    if (left.current) return refused === null ? undefined : note(refused);
     setOpening(false);
     if (refused) return say(refused);
     closeApps();

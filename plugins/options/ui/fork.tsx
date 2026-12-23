@@ -2,7 +2,7 @@
 // finder, Volatility, Volume) from the same files over the same reads. A Bid or Ask in Chain stages a one-leg draft in
 // Taji's ticket; the fork never sends it, sending is yours there. The kernel sets `ID` to the fork's id when it forks.
 import { useState } from "react";
-import { definePlugin, draft, keep, pickSymbol, Refused, refusalLine, setChartSymbol, setting, STAGE_LOADING, trackTerms, useDisplayTz, useNode, usePickedAccount, useProduct, useStage, type PaneProps } from "@taji/plugin";
+import { definePlugin, draft, keep, pickSymbol, Refused, refusalLine, say, setChartSymbol, setting, STAGE_LOADING, trackTerms, useDisplayTz, useNode, usePickedAccount, useProduct, useStage, type PaneProps } from "@taji/plugin";
 import { Tabs } from "@taji/plugin/kit";
 import Builder from "./Builder";
 import { ChainTable, useChainView } from "./chain";
@@ -32,6 +32,9 @@ const MODES = [
   { id: "volume", name: "Volume" },
 ] as const;
 
+/** A refusal in its own words. */
+const wordsOf = (error: unknown) => (error instanceof Refused ? refusalLine(error.status, error.body) : error instanceof Error ? error.message : String(error));
+
 /** The `statistics` strip for `item`: the read's refusal in its own words where it is refused. */
 function Stats({ item }: { item: string }) {
   const read = useProduct<StatRead>("statistics", `symbols=${encodeURIComponent(item)}`);
@@ -39,7 +42,7 @@ function Stats({ item }: { item: string }) {
   if (read.error)
     return (
       <p className="oxs oxs-need" data-eid="options.stats.refused">
-        {read.error instanceof Refused ? refusalLine(read.error.status, read.error.body) : read.error.message}
+        {wordsOf(read.error)}
       </p>
     );
   return <Strip read={read.data ?? null} ready={null} sources={[]} zone={zone} now={Date.now()} />;
@@ -87,7 +90,7 @@ function Body({ chart, linked }: PaneProps) {
   const charted = seen?.instrument?.underlying ?? seen?.symbol ?? null;
   const item = linked ? charted : (own ?? charted);
   const pick = (next: string) => {
-    if (linked) return void setChartSymbol(next);
+    if (linked) return void setChartSymbol(next).catch((error: unknown) => say(wordsOf(error)));
     setOwn(next);
     keep(UNDERLYING, next);
   };

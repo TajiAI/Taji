@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { registerDom, until } from "@taji/kit/test/dom";
 import { bindShell, install } from "@taji/plugin/test";
 import { chooseBook, queryClient } from "@taji/plugin/window";
-import type { ChainBody, ChainRow, PaneProps } from "@taji/plugin";
+import { Refused, type ChainBody, type ChainRow, type PaneProps } from "@taji/plugin";
+import { setTransport } from "../../../packages/plugin/state/transport";
 import chain from "./plugin";
 
 // `fork.tsx` is typed against the frame API by the kernel's check, not this tsconfig (it excludes it): a path tsc does not follow.
@@ -112,6 +113,25 @@ test("with no account at the stage that trades options, a Bid or Ask says so and
   await act(async () => cell(host, "ask").click());
   await until(() => host.textContent!.includes("No paper account trades options"));
   expect(posts).toEqual([]);
+});
+
+test("a symbol the linked chart refuses is said in the kernel's words on the host's note", async () => {
+  const said: string[] = [];
+  const quiet = { read: () => new Promise(() => {}), openSocket: () => ({ send() {}, close() {} }), picked: () => () => {} };
+  setTransport({
+    ...quiet,
+    pickSymbol: async () => "equity:NOPE",
+    setChartSymbol: async () => Promise.reject(new Refused(`${CHART}/set_symbol`, 404, { error: "unknown_symbol", reason: "no provider lists NOPE" })),
+    say: (note: string) => void said.push(note),
+  } as never);
+  try {
+    const host = await pane();
+    await act(async () => host.querySelector<HTMLElement>('[data-eid="options.underlying"]')!.click());
+    await until(() => said.length > 0);
+    expect(said).toEqual(["404 · unknown_symbol: no provider lists NOPE"]);
+  } finally {
+    setTransport(null);
+  }
 });
 
 test("each mode renders on the kernel's nodes: Builder, Finder, Volatility and Volume under the mode switch", async () => {

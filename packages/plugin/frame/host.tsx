@@ -417,7 +417,8 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
   props.current = given;
   // Null once this mount's frame has drawn.
   const [step, setStep] = useState<Step | null>("Starting");
-  const live = useRef<{ channel: Channel; sockets: Set<{ close(): void }>; mounted: boolean; following: Map<(account: Picked) => unknown, Following> } | null>(null);
+  // `told`: the props the frame was last handed, null before its `mount`.
+  const live = useRef<{ channel: Channel; sockets: Set<{ close(): void }>; told: Record<string, unknown> | null; following: Map<(account: Picked) => unknown, Following> } | null>(null);
   const pickOf = usePicks();
   const picks = useRef(pickOf);
   picks.current = pickOf;
@@ -441,7 +442,11 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
   // While the frame has an overlay open, the host's Esc stack holds one entry that closes the frame's topmost.
   useOverlay(() => void live.current?.channel.call("closeTopmost"), depth > 0 && !p.next && !p.hidden);
   useEffect(() => {
-    if (live.current?.mounted) void live.current.channel.call("props", given);
+    const open = live.current;
+    // A hello heard between this change's commit and this effect was answered with it.
+    if (!open?.told || open.told === given) return;
+    open.told = given;
+    void open.channel.call("props", given);
   }, [given]);
   const shut = () => {
     clearTimeout(silent.current);
@@ -506,8 +511,8 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
           setStep(null);
           settle();
         };
-        channel.call("mount", p.region, p.id, props.current).then(drew, (error: unknown) => void (error instanceof Gone || drew()));
-        open.mounted = true;
+        open.told = props.current;
+        channel.call("mount", p.region, p.id, open.told).then(drew, (error: unknown) => void (error instanceof Gone || drew()));
         if (canStop()) beat.current = watch(() => channel.call("ping"), () => void stopped(p.plugin));
       },
       off(sentence) {
@@ -536,7 +541,7 @@ function Frame(p: Framing & { kept: Holding; next: boolean; onSettled?: () => vo
       keep: (snapshot) => p.kept.keep(seat, snapshot),
     };
     const channel = connect(port1, serve(seat, sockets));
-    const open = { channel, sockets, mounted: false, following: new Map<(account: Picked) => unknown, Following>() };
+    const open = { channel, sockets, told: null as Record<string, unknown> | null, following: new Map<(account: Picked) => unknown, Following>() };
     live.current = open;
     FRAMES.set(frame, { channel, plugin: p.plugin, grant: p.grant });
     if (p.region === "home") HOMES.set(p.plugin, channel);

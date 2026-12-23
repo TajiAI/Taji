@@ -40,13 +40,16 @@ let baselineRows: unknown[] = [];
 let remote: unknown = null;
 let plugins: unknown = null;
 let exits: unknown = null;
-/** What the kernel holds of each question's changes, and its refusal of `agent/undo`. */
+/** What the kernel holds of each question's changes, the row an `agent/undo` leaves and answers, and its refusal of one. */
 let requests: unknown[] = [];
+let undone: unknown = null;
 let undoRefused: unknown = null;
 let undoBodies: unknown[] = [];
 /** Each bound account's `halt_reason`, by id. */
 let halts: Record<string, string | null> = {};
 let posts: string[] = [];
+/** The kernel's answer to `remote/sign_out`; one that throws is a dropped request. */
+let signOut: () => Response | Promise<Response> = () => Response.json({});
 let root: ReturnType<typeof createRoot> | null = null;
 beforeEach(() => {
   posts = [];
@@ -55,8 +58,10 @@ beforeEach(() => {
   plugins = null;
   exits = null;
   requests = [];
+  undone = null;
   undoRefused = null;
   undoBodies = [];
+  signOut = () => Response.json({});
   halts = {};
   queryClient.clear();
   document.body.innerHTML = "";
@@ -76,6 +81,8 @@ beforeEach(() => {
     posts.push(path);
     if (path === "/verb/agent/undo") undoBodies.push(JSON.parse(String(init?.body)));
     if (path === "/verb/agent/undo" && undoRefused) return Response.json(undoRefused, { status: 404 });
+    if (path === "/verb/agent/undo") return Response.json((requests = [undone])[0]);
+    if (path === "/verb/remote/sign_out") return signOut();
     return Response.json({ node: "desk/d1/chart", act: "add annotation" });
   }) as typeof fetch;
 });
@@ -187,6 +194,7 @@ test("one question's acts are one toast of what they changed, its Undo with the 
 
 test("the toast's Undo posts its request, not the desk's chart undo, and the toast leaves", async () => {
   requests = [REQUEST];
+  undone = { ...REQUEST, undo: 0, redo: 3, changed: REQUEST.changed.map((one) => ({ ...one, state: "back" })) };
   const [toast] = await toasted([asked(2, "add annotation")]);
   await act(async () => undoButton(toast!)!.click());
   await until(() => posts.length > 0);
@@ -194,6 +202,19 @@ test("the toast's Undo posts its request, not the desk's chart undo, and the toa
   expect(posts).toEqual(["/verb/agent/undo"]);
   expect(undoBodies).toEqual([{ request: "r1" }]);
   expect(document.querySelectorAll(".toast")).toHaveLength(0);
+});
+
+test("an Undo that leaves a change on another desk keeps its toast, with what is left and where", async () => {
+  requests = [REQUEST];
+  undone = { ...REQUEST, undo: 1, redo: 2, changed: [part("Level at 151.00", "back"), part("Level at 138.50", "back"), { ...part("Chart to 5m"), desk: "d2" }] };
+  const [toast] = await toasted([asked(2, "add annotation")]);
+  await act(async () => undoButton(toast!)!.click());
+  await until(() => posts.length > 0);
+  await quiet(() => String(document.querySelectorAll(".toast").length));
+  expect(document.querySelectorAll(".toast")).toHaveLength(1);
+  expect(toast!.querySelector(".nt-line")!.textContent).toBe("Took back 2");
+  expect(toast!.querySelector('[data-eid="notice.said"]')!.textContent).toBe("The rest is on another desk or layout.");
+  expect(undoButton(toast!)!.textContent).toBe("Undo 1");
 });
 
 test("a refused Undo keeps its toast and says the kernel's words on it", async () => {
@@ -232,6 +253,56 @@ test("a phone's sign-in toasts when, its browser and where from, and Sign out si
   await act(async () => [...toast!.querySelectorAll("button")].find((one) => one.textContent === "Sign out")!.click());
   await until(() => posts.length > 0);
   expect(posts).toEqual(["/verb/remote/sign_out"]);
+});
+
+const signOutButton = (toast: Element) => toast.querySelector<HTMLButtonElement>('[data-eid="notice.sign_out"]')!;
+
+test("a sign-in's toast stays until its Sign out is taken, which takes one press while on its way", async () => {
+  remote = { state: "on", devices: [{ id: "dev_2", name: "Work phone", sessions: [phoneSession("s_new")] }] };
+  const { promise, resolve } = Promise.withResolvers<Response>();
+  signOut = () => promise;
+  const [toast] = await toasted([signedIn(2, "s_new")]);
+  for (const _ of [1, 2]) await act(async () => signOutButton(toast!).click());
+  await quiet(() => String(document.querySelectorAll(".toast").length));
+  expect(document.querySelectorAll(".toast")).toHaveLength(1);
+  expect([signOutButton(toast!).textContent, signOutButton(toast!).getAttribute("aria-disabled")]).toEqual(["Signing out…", "true"]);
+  await act(async () => resolve(Response.json({})));
+  await quiet(() => String(document.querySelectorAll(".toast").length));
+  expect(document.querySelectorAll(".toast")).toHaveLength(0);
+  expect(posts).toEqual(["/verb/remote/sign_out"]);
+});
+
+test("a Sign out refused, then unanswered, keeps the toast and says so, the button free again", async () => {
+  remote = { state: "on", devices: [{ id: "dev_2", name: "Work phone", sessions: [phoneSession("s_new")] }] };
+  const [toast] = await toasted([signedIn(2, "s_new")]);
+  const answers: (typeof signOut)[] = [
+    () => Response.json({ error: "io", reason: "the sessions could not be written" }, { status: 500 }),
+    () => Promise.reject(new TypeError("Failed to fetch")),
+  ];
+  const said: (string | null)[] = [];
+  for (signOut of answers) {
+    await act(async () => signOutButton(toast!).click());
+    await quiet(() => document.body.textContent!);
+    said.push(document.querySelector('[data-eid="notice.said"]')?.textContent ?? null);
+  }
+  expect(said).toEqual(["The sessions could not be written", "Taji did not answer"]);
+  expect([signOutButton(toast!).textContent, signOutButton(toast!).getAttribute("aria-disabled")]).toEqual(["Sign out", "false"]);
+  expect(posts).toHaveLength(2);
+});
+
+test("a sign-in folded in while another's Sign out is on its way keeps the toast that offers its own", async () => {
+  remote = { state: "on", devices: [{ id: "dev_2", name: "Work phone", sessions: [phoneSession("s_1"), phoneSession("s_2")] }] };
+  const { promise, resolve } = Promise.withResolvers<Response>();
+  signOut = () => promise;
+  const [toast] = await toasted([signedIn(2, "s_1")]);
+  await act(async () => signOutButton(toast!).click());
+  rows = [signedIn(3, "s_2")];
+  await act(async () => heard("changed", { type: "changed", paths: [{ path: "events" }] }));
+  await settle();
+  await act(async () => resolve(Response.json({})));
+  await quiet(() => String(document.querySelectorAll(".toast").length));
+  expect(document.querySelector(".toast .nt-head")!.textContent).toBe("Work phone signed in to Remote Control ×2");
+  expect(signOutButton(document.querySelector(".toast")!).textContent).toBe("Sign out");
 });
 
 test("a phone's repeated sign-ins fold into its one toast as ×N", async () => {

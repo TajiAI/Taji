@@ -52,7 +52,8 @@ export function useReads() {
   const voicesRead = useNode<VoiceRow[]>("voice");
   const voices = voicesRead.data ?? [];
   const phoneForm = forms?.find((one) => one.post?.route === "remote/link");
-  const phone = useNode<RemoteNode>(phoneForm ? "remote" : null).data;
+  const phoneRead = useNode<RemoteNode>(phoneForm ? "remote" : null);
+  const phone = phoneRead.data;
   const desk = useNode<DeskRow[]>("desks").data?.find((one) => one.active)?.id ?? null;
 
   const plugins = read.data as (Row & Carded)[] | undefined;
@@ -82,8 +83,8 @@ export function useReads() {
   const offers: Wait = { reading: !rows, refused: waits.forms.refused ?? waits.offers.refused ?? waits.tools.refused };
   return {
     plugins,
-    /** Each category's reads, out or refused. */
-    waits: { tools: waits.tools, brokers: offers, data: offers, agents: wait("your agent apps", agent), reach: wait("its channels", channelsRead), voice: wait("its voice providers", voicesRead) },
+    /** Each category's reads, out or refused, and the phone's. */
+    waits: { tools: waits.tools, brokers: offers, data: offers, agents: wait("your agent apps", agent), phone: wait("Remote Control", phoneRead), reach: wait("its channels", channelsRead), voice: wait("its voice providers", voicesRead) },
     /** The index's refusal, but that no registry is set up: `unset`. */
     indexRefused: unset ? null : index.error,
     unset,
