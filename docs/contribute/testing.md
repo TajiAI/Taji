@@ -118,7 +118,7 @@ It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`,
 | `written_gate.sh` on a staged package | `platforms`: `package-macos`, `package-linux` and, its refusal, `gates-windows`; `release`: `windows-smoke` on the installed Windows package, its refusal | the written-plugin row |
 | `taji`'s tests of a written plugin's write (in `written.rs` and `wire/tests.rs`) that lay from a registry | `test-linux`'s first shard, the step `registry` | the written-plugin row |
 | `generative_gate.sh` | not run | the `generative_gate.sh` gate |
-| `strategy_gate.sh` | `test-extras`, beside the other gates; its rows also run in `test-linux` as `heavy_headless` tests | the strategy gate |
+| `strategy_gate.sh`'s rows, less `door`, which prints a time | `test-linux`, and `platforms` on macOS, as `unit` and `heavy` tests | the strategy gate |
 | Live suites, `python_gate.sh` with `GATE_ONLINE=1` | not run | the provider and Python rows |
 
 No pixel baseline is committed: pixels depend on the machine and the Chrome build, and the `scenes` job runs a sample, not every scene. Both scene jobs are too heavy for every pull request: a release runs them, so run the scene rows yourself over the scenes you touched. A plugin's `check` holds its layers and panes to structure alone and writes their shots under `target/check/` for a person to look at.

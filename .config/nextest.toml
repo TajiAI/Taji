@@ -38,6 +38,15 @@ default-filter = "not (binary(/^heavy_/) | test(/(^|::)heavy_/))"
 inherits = "ci"
 default-filter = "binary(/^heavy_/) | test(/(^|::)heavy_/)"
 
+# The ignored tests that run Python on Taji's interpreter (python_gate.sh's cargo legs), with `--run-ignored only`; not those that lay from PyPI (`network::`).
+[profile.python]
+inherits = "ci"
+default-filter = """
+(binary_id(taji-host::python) & !test(/^network::/)) | (package(taji-host) & kind(lib) & test(/^registry::/))
+| (package(taji) & kind(lib) & (test(/^plugin_check::/) | test(/^written::tests::heavy_routes::with_no_checkers_laid_and_no_network_a_python_write/)))
+| ((package(taji-edgar) | package(taji-yahoo)) & kind(lib))
+"""
+
 # The headless suite boots the `headless` example, which an archive holds only when named; one OS's spelling is absent.
 # taji-script's build.rs lays `taji-rustc/` and `taji-native/` beside the binaries; an archive holds their files, not
 # `taji-rustc/`'s links into the toolchain (nextest follows a link), which platforms.yml's test jobs lay again.

@@ -9,8 +9,8 @@
 // opened again at `BUDGET`, the largest the window draws, and redrawn 100 times (one-pixel pans) before its `data-shader-ms`
 // is read. A `taji.heatmap`, `taji.bubbles` or `taji.footprint` layer is shot once the canvas's `data-layer-shapes` names its
 // raster, circles or box texts, its line carries them, and it is panned the same 100 times at `BUDGET` for the p95 of the work
-// (CPU, then GPU) of the frames the pans land in. A custom layer's bundle is served from `input.packed`
-// (`bun run ui/pack.ts <dir> --out <dir>`).
+// (CPU, then GPU) of the frames the pans land in; under `GATE_TIMING=0` one pan there and back, untimed. A custom layer's
+// bundle is served from `input.packed` (`bun run ui/pack.ts <dir> --out <dir>`).
 //
 // An input whose `plugin` has `panes` (`PaneInput`, the `pane` step's) draws each pane alone instead, its pack served as the
 // kernel serves a window half (`/plugin/<id>/frame`, `ui/index.js`, `ui/index.css`), and prints `PANE <json>` a pane: its
@@ -43,6 +43,8 @@ mkdirSync(outDir, { recursive: true });
 
 const PANE = '.pane[data-kind="chart"]';
 const REDRAWS = 100;
+/** `GATE_TIMING=0` (outsider_gate.sh): a time nothing judges is not taken. The pans alternate, so two draw every view the 100 do. */
+const TIMING = process.env.GATE_TIMING !== "0";
 /** The renderers whose layers are panned for a frame p95 (`PANNED` in `plugin_check/draw.rs`). */
 const PANNED = ["taji.heatmap", "taji.bubbles", "taji.footprint", "taji.volume_profile"];
 const VIEWPORT = { width: 960, height: 600 };
@@ -296,7 +298,8 @@ try {
             }),
         );
         const landed: number[] = [];
-        for (let n = 0; n < REDRAWS; n++) {
+        const timing = TIMING || (!!module && seen.timestampQuery);
+        for (let n = 0; n < (timing ? REDRAWS : 2); n++) {
           await page.mouse.wheel(n % 2 ? -1 : 1, 0);
           // The loop's index of the first frame after the wheel. Two rAF callbacks of one frame need not share a timestamp
           // (Playwright's clock), so the frame is named by the loop's own count.
@@ -319,7 +322,7 @@ try {
           return { start: w.__start, end: w.__end };
         });
         const took = landed.map((k) => end[k]! - start[k]!).sort((a, b) => a - b);
-        panP95 = took[Math.min(took.length - 1, Math.floor(took.length * 0.95))]!;
+        panP95 = timing ? took[Math.min(took.length - 1, Math.floor(took.length * 0.95))]! : null;
         const timed = await page.evaluate(sight, PANE);
         seen = { ...seen, shaderMs: timed.shaderMs, fault: timed.fault };
       }

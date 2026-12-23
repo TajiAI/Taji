@@ -130,9 +130,9 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.152
-      # An uncached workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
+      # An uncached workspace build fills a small runner's disk: there, drop the preinstalled SDKs it never uses.
       - if: needs.changes.outputs.setup == 'true'
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+        run: df -h / && [ "$(df --output=avail -BG / | tr -dc 0-9)" -ge 60 ] || sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       # docs/guide/install.md's Linux packages; the sandbox needs bubblewrap, slirp4netns, iptables and iproute2.
       - if: needs.changes.outputs.setup == 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bubblewrap slirp4netns iptables iproute2 ca-certificates curl git xz-utils unzip
@@ -178,12 +178,9 @@ jobs:
           path: target/nextest/*/junit.xml
           retention-days: 14
           if-no-files-found: ignore
-      # The tests that run Python (python_gate.sh's cargo legs), on Taji's interpreter; not those that lay from PyPI
-      # (`network::`), which the registry step runs.
+      # The tests that run Python (python_gate.sh's cargo legs), less those that lay from PyPI, which the registry step runs.
       - if: needs.changes.outputs.warm != 'true' && needs.changes.outputs.setup == 'true'
-        env:
-          PYTHON_TESTS: (binary_id(taji-host::python) & !test(/^network::/)) | (package(taji-host) & kind(lib) & test(/^registry::/)) | (package(taji) & kind(lib) & test(/^plugin_check::/)) | (package(taji) & kind(lib) & test(/^written::tests::heavy_routes::with_no_checkers_laid_and_no_network_a_python_write/)) | (package(taji-edgar) & kind(lib)) | (package(taji-yahoo) & kind(lib))
-        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --partition "$PARTITION" --no-tests=warn --run-ignored only -E "($PYTHON_TESTS)${FILTER:+ & ($FILTER)}"
+        run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile python "${scope[@]}" --partition "$PARTITION" --no-tests=warn --run-ignored only ${FILTER:+-E "$FILTER"}
       # `[process.bun]` plugins on .mise.toml's Bun under bubblewrap, in one shard so one log holds the suite; it runs
       # whatever the shards said.
       - name: bun
@@ -235,8 +232,7 @@ jobs:
     needs: changes
     if: (needs.changes.outputs.code == 'true' || needs.changes.outputs.gates == 'true' || needs.changes.outputs.substrate == 'true') && needs.changes.outputs.warm != 'true'
     runs-on: ubuntu-latest
-    # strategy_gate.sh builds taji's and taji-open's tests on top of the gates before it.
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       RUSTC_WRAPPER: sccache
       SCOPE: ${{ needs.changes.outputs.scope }}
@@ -265,8 +261,8 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.152
-      # An uncached workspace build fills the runner's disk: drop the preinstalled SDKs it never uses.
-      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      # An uncached workspace build fills a small runner's disk: there, drop the preinstalled SDKs it never uses.
+      - run: df -h / && [ "$(df --output=avail -BG / | tr -dc 0-9)" -ge 60 ] || sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       # docs/guide/install.md's Linux packages; the sandbox needs bubblewrap, slirp4netns, iptables and iproute2.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bubblewrap slirp4netns iptables iproute2 ca-certificates curl git xz-utils unzip
       # Ubuntu 24.04 refuses unprivileged user namespaces to unprofiled programs; bwrap needs them.
@@ -281,29 +277,25 @@ jobs:
       - if: needs.changes.outputs.substrate == 'true'
         run: cargo test --locked --no-run
         working-directory: substrate/taji-sdk
-      # The doc tests' dependencies, which no build above fetched, and the SDK's own workspace, which taji-script's
-      # build script builds for wasm.
-      - if: needs.changes.outputs.code == 'true'
-        run: cargo fetch --locked && (cd substrate/taji-sdk && cargo fetch --locked)
+      # What no build above fetched: the crates the doc tests and python_gate.sh's `cargo tree` read, and the SDK's own
+      # workspace, which taji-script's build script builds for wasm.
+      - run: cargo fetch --locked && (cd substrate/taji-sdk && cargo fetch --locked)
       # The sidecars example's, which sidecar_gate.sh builds offline: its own workspace.
       - if: needs.changes.outputs.gates == 'true'
         run: cargo fetch --locked
         working-directory: docs/plugins/examples/sidecars/sidecars
-      # strategy_gate.sh's: the root's dev-dependencies, as it builds taji-open's headless example and tests, and the
-      # strategy example's, which its rows build offline.
-      - if: needs.changes.outputs.gates == 'true'
-        run: cargo fetch --locked && (cd docs/plugins/examples/strategy/strategy && cargo fetch --locked)
       - *offline
       - if: needs.changes.outputs.code == 'true'
         run: read -ra scope <<< "$SCOPE" && offline cargo test --locked --doc "${scope[@]}"
       # The release profile's own tests (`cfg(not(debug_assertions))`), which every debug run compiles out: a release
       # kernel's written plugin names no address (decision 14), and a release sidecar runs no checkout source and no Bun
-      # from PATH. Filtered, as taji's release write routes need a staged taji-process.js beside the test binary.
+      # from PATH. Unoptimized: which code the cfg keeps is what they test, and optimizing taji alone took 20 minutes.
+      # Filtered, as taji's release write routes need a staged taji-process.js beside the test binary.
       - if: needs.changes.outputs.code == 'true'
-        run: >-
-          offline cargo test --release --locked -p taji-host --lib hosts
-          && offline cargo test --release --locked -p taji-host --test heavy_sidecar a_release_build
-          && offline cargo test --release --locked -p taji --lib written::tests::admits::a_release_build
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+        run: offline cargo nextest run --cargo-profile release --locked --profile ci -p taji-host -p taji --lib --test heavy_sidecar -E 'test(a_release_build)'
       - if: needs.changes.outputs.substrate == 'true'
         run: offline cargo nextest run --locked --profile ci --workspace && offline cargo test --locked --doc --workspace
         working-directory: substrate
@@ -323,10 +315,6 @@ jobs:
       # fewer. It runs on /tmp: `offline` is setuid `sg`, which drops TMPDIR.
       - if: needs.changes.outputs.gates == 'true'
         run: offline bash engine/crates/taji/scripts/sidecar_gate.sh
-      # A strategy proposed, armed, trading on taji_sim, halted, crashed and tampered with, its armed child under
-      # bubblewrap; it builds and tests taji-open, taji and taji-trading itself.
-      - if: needs.changes.outputs.gates == 'true'
-        run: offline bash engine/crates/taji/scripts/strategy_gate.sh
       - run: git diff --exit-code
       - *sccache-stats
 
