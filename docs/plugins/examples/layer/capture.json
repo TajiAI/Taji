@@ -1,10 +1,10 @@
 {
   "date": "2026-12-04",
-  "commit": "1cf3b7aaa398d9608593df38ff2ecbc07a21d26f",
+  "commit": "f29f0ad1983a01266220068eed1274d543b9c228",
   "ran": "Darwin 27.2.0 arm64",
   "sources": {
     "calls.json": "79e032a260e50e2ef993751ae8d586b21a07381a502b8c1ad1cd01215ae34994",
-    "ladder/ladder.py": "857c675bb6d74fd95a740e67ef3efdd54e7556a914df4d5dcb96fe091e6c894f",
+    "ladder/ladder.py": "97dd914312deac0cdd76479172facf3d7444f49918f901254baeac017d702dcc",
     "ladder/taji-plugin.toml": "d8260e143fc1a924fcc5debe989fca5b3560437cdbf7d940c667b01838be57fb",
     "ladder/ui/ladder.wgsl": "f779dd36a8566175339278074966163457c11ab86b43ee587da4ed3aaeb39b12",
     "plugins": "98134ce84c4beafc539f6bc92da0d50745f180bed91ffc45194c4ae5b4307398"
