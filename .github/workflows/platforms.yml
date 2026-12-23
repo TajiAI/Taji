@@ -248,7 +248,8 @@ jobs:
   # The macOS package release.yml's mac-sign signs, then its kernel's gates.
   package-macos:
     if: ${{ !inputs.windows-checks-only }}
-    runs-on: macos-latest
+    # The variable names a maintainer's own Mac for a release GitHub has no macOS runner for (docs/contribute/ci.md).
+    runs-on: ${{ vars.TAJI_MAC_RUNNER || 'macos-latest' }}
     timeout-minutes: 150
     steps:
       - *checkout
