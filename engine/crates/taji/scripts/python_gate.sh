@@ -24,8 +24,8 @@
 #     from PyPI) against `fake_vendor.py`, a key the gate makes and never prints: its row enabled, `link/data/link`
 #     200, its January read answers the vendor's rows, `index:$WS` gets three frames within 60 s, the key is in no
 #     file under its plugin dir, and its log holds no `refused`. The vendor is stopped on exit.
-# A given `KERNEL` skips (a) and (d)'s tree, which hold the workspace; `GATE_CARGO_TESTS=0` (CI, whose test-linux runs
-# them) skips (a)'s cargo tests.
+# A given `KERNEL` skips (a) and (d)'s tree, which hold the workspace; `GATE_CARGO_TESTS=0` (CI, which runs
+# them as nextest's `python` profile) skips (a)'s cargo tests.
 # Builds nothing but (a)'s tests. Exit code = FAIL count.
 # Under Git Bash `C:/…`, the one spelling bash, the kernel and a native Python all read.
 ROOT=$(cd "$(dirname "$0")/../../../.." && { pwd -W 2>/dev/null || pwd; })

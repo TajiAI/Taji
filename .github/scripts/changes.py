@@ -9,7 +9,7 @@ Reads changed paths on stdin, one per line; prints `key=value` lines for $GITHUB
   substrate  substrate/'s own workspace runs
   ts         the TypeScript tests, type-check and lint run
   ts_full    every TypeScript test runs; false narrows them to those importing a changed `.ts`/`.tsx` (`bun test --changed`)
-  gates      the kernel-booting gates run: every test runs, or a gate script, a plugin's Python, or the sidecars or strategy example changed
+  gates      the kernel-booting gates run: every test runs, or a gate script, a plugin's Python, or the sidecars example changed
   docs       the docs site builds and tests
   workspaces the separate Cargo workspaces under WORKSPACES run
   code       clippy and the doc tests run: a changed path ends `.rs`, `.toml` or `.lock`, or every test runs
@@ -78,12 +78,13 @@ TS_READS = (
 )
 # The sidecars example: its own workspace, which sidecar_gate.sh builds and boots.
 SIDECARS_EXAMPLE = "docs/plugins/examples/sidecars/sidecars/*"
-# The strategy example: its own workspace, which strategy_gate.sh builds.
+# The strategy example: its own workspace, a copy of which each of STRATEGY_TESTS builds, installs and arms.
 STRATEGY_EXAMPLE = "docs/plugins/examples/strategy/strategy/*"
-# What python_gate.sh, desk_gate.sh, register_gate.sh, sidecar_gate.sh and strategy_gate.sh run beyond a plugin's Python and the scripts' own `.py`.
-GATES = tuple(SCRIPTS + name for name in ("boot.sh", "python_gate.sh", "desk_gate.sh", "register_gate.sh", "sidecar_gate.sh", "strategy_gate.sh")) + (
+STRATEGY_TESTS = "(binary_id(taji-open::heavy_headless) & test(/^strategies::/))"
+# What python_gate.sh, desk_gate.sh, register_gate.sh and sidecar_gate.sh run beyond a plugin's Python and the scripts' own `.py`.
+GATES = tuple(SCRIPTS + name for name in ("boot.sh", "python_gate.sh", "desk_gate.sh", "register_gate.sh", "sidecar_gate.sh")) + (
     "plugins/*/scripts/python_gate.sh", "engine/crates/taji/src/plugin_dev/replay.py", "engine/crates/taji/src/plugin_dev/replay_test.py",
-    "agent/src/register.ts", "agent/src/mcp/*", "agent/skills/*", "packages/taji-py/now_test.py", SIDECARS_EXAMPLE, STRATEGY_EXAMPLE,
+    "agent/src/register.ts", "agent/src/mcp/*", "agent/skills/*", "packages/taji-py/now_test.py", SIDECARS_EXAMPLE,
 )
 # Their own Cargo workspaces and lockfiles, which no root run reaches: the `workspaces` job's (ci.yml lists the same).
 WORKSPACES = ("packages/taji-rs/*", "plugins/taji-gex/*", "plugins/taji-darkpool/*", "plugins/taji-orderflow/*", SIDECARS_EXAMPLE, STRATEGY_EXAMPLE)
@@ -204,6 +205,9 @@ def suites(paths, packages, graph):
             workspaces = True
             # taji-host builds taji-sdk as a path dependency outside the workspace, which `dependents` does not follow.
             full = full or path.startswith("packages/taji-rs/")
+            if matches(path, (STRATEGY_EXAMPLE,)):
+                tests.add(STRATEGY_TESTS)
+                alone.add("taji-open")
             continue
         readers = {name for patterns, name in READERS if matches(path, patterns)}
         owner = max((d for d in packages if path.startswith(d)), key=len, default=None)
