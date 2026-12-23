@@ -20,7 +20,7 @@ import { boxStyle, dragPane, drawDrop, pct } from "./dragPane";
 import Answers from "./Answers";
 import Gallery from "./Gallery";
 import PaneHead, { told } from "./PaneHead";
-import { PaneUnder, propsOf } from "./PaneState";
+import { drawnState, PaneUnder, propsOf } from "./PaneState";
 import { drawnAgentOf, publishSlot } from "../agent/place";
 
 /** Whether an ⌥-click on `target` is the Toggle maximize chart. */
@@ -84,7 +84,7 @@ function treeTabs(node: Node): { ids: number[]; activeTabs: Set<number> } {
 let pageDesks: Set<string> | null = null;
 
 /** The panes of `node` that draw their kind's body: neither not built nor of a kind no plugin registers. */
-const builtOf = (node: LayoutNode) => new Set(node.panes.filter((pane) => pane.state !== "not_built" && panes().some((one) => one.kind === pane.kind)).map((pane) => pane.paneId));
+const builtOf = (node: LayoutNode) => new Set(node.panes.filter((pane) => drawnState(pane) !== "not_built" && panes().some((one) => one.kind === pane.kind)).map((pane) => pane.paneId));
 
 /** A desk's layout as it is drawn. */
 type Drawn = { deskId: string; node: LayoutNode };
@@ -413,7 +413,7 @@ export default function Canvas({
             data-kind={kind}
             data-active={!away && paneId === active}
             data-popup={isPopup || undefined}
-            data-state={record?.state ?? undefined}
+            data-state={drawnState(record)}
             data-enter={enters(paneId) || undefined}
             data-foot={(!away && paneId === foot) || undefined}
             inert={!shown}

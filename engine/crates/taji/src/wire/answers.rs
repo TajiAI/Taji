@@ -256,7 +256,7 @@ pub const TYPED: &[Typed] = &[
     typed::<super::Panes>("POST /verb/desk/<id>/layout/resize", 200),
     typed::<super::Panes>("POST /verb/desk/<id>/layout/set_kind", 200),
     typed::<super::Panes>("POST /verb/desk/<id>/layout/set_layout", 200),
-    changed("POST /verb/desk/<id>/layout/set_props", 200),
+    typed::<super::PropsSet>("POST /verb/desk/<id>/layout/set_props", 200),
     changed("POST /verb/desk/<id>/layout/set_link", 200),
     changed("POST /verb/desk/<id>/layout/set_sync", 200),
     typed::<crate::tree::NewLayout>("POST /verb/desk/<id>/layouts/add", 200),

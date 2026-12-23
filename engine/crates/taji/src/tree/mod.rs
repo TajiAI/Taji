@@ -184,9 +184,9 @@ pub struct ArrangedAnswer {
     pub badge: Option<crate::badge::Badge>,
     /// The written plugin version whose product it shows (a `taji.table` or `taji.card` over the product, or a lease layer of its `[[ui.layers]]`): its `<id>@N` and the hosts it reaches, `badge` `null`; `null` for any other, and where the tree embeds the layout (`GET /`).
     pub origin: Option<crate::badge::Sourced>,
-    /// For a `taji.table` or `taji.card` over a written plugin's product, as a pane's `state` says it (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `null` for any other, and where the tree embeds the layout (`GET /`).
+    /// As a pane's `state` says it, for a `taji.view` (`ready`, `no_data`, `not_built`) and a `taji.table` or `taji.card` over a written plugin's product (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `null` for any other, and where the tree embeds the layout (`GET /`).
     pub state: Option<crate::recipe::State>,
-    /// The fault's or the wait's words, as a pane's `sentence`; `null` while `live` and as `state` is.
+    /// As a pane's `sentence`: a view's, or the fault's or the wait's words; `null` while `live` and as `state` is.
     pub sentence: Option<String>,
     /// The agent thread that asked, where the wire knew it (`x-taji-chat`).
     pub chat: Option<String>,
@@ -252,7 +252,7 @@ pub struct ArrangedPane {
     pub badge: Option<crate::badge::Badge>,
     /// The written plugin version whose product it shows (a `taji.table` or `taji.card` over the product, or a chart layer of its `[[ui.layers]]`, the first in definition order): its `<id>@N` and the hosts it reaches, `badge` `null`; `null` for any other, and where the tree embeds the layout (`GET /`).
     pub origin: Option<crate::badge::Sourced>,
-    /// Whether its data is linked, as the Desk's own recipe's `GET /read/desk/<id>/recipe` item for it judges (`ready`, `no_data`, `not_built`); for a `taji.table` or `taji.card` over a written plugin's product, `checking` while a write of it checks (its sentence naming the version checked, `mine@4: checking`), `waiting` while its `[sign_in]` is unlinked, `stale` where its version seated no longer loads, `fault` where its health reads `fault`, or where that version threw since its seat on a read of the pane's product and words (`symbols` among them) and no such read was served after, `no_data` and `not_built` as judged (a disabled plugin's pane among them, never `fault`), else `live`; `null` for a pane no item judges (the popup, or any pane where that recipe does not check) and where the tree embeds the layout (`GET /`).
+    /// Whether its data is linked, as the Desk's own recipe's `GET /read/desk/<id>/recipe` item for it judges (`ready`, `no_data`, `not_built`), a `taji.view`, the popup too, on its parts, `not_built` where nobody holds what one reads; for a `taji.table` or `taji.card` over a written plugin's product, `checking` while a write of it checks (its sentence naming the version checked, `mine@4: checking`), `waiting` while its `[sign_in]` is unlinked, `stale` where its version seated no longer loads, `fault` where its health reads `fault`, or where that version threw since its seat on a read of the pane's product and words (`symbols` among them) and no such read was served after, `no_data` and `not_built` as judged (a disabled plugin's pane among them, never `fault`), else `live`; `null` for a pane no item judges (any other popup, or any pane where that recipe does not check) and where the tree embeds the layout (`GET /`).
     pub state: Option<crate::recipe::State>,
     /// That item's sentence, `Needs order book on equities: link Schwab`; a written plugin's pane's the fault's or the wait's words (`mine@3 threw at main.py:12: ZeroDivisionError: division by zero`), `null` while `live`; `null` as `state` is.
     pub sentence: Option<String>,

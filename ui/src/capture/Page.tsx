@@ -7,7 +7,7 @@ import { activeLayout, answer, settled, type Ask, type Drawn } from "./answer";
 import NotBuilt from "../shell/NotBuilt";
 import PaneHead from "../shell/PaneHead";
 import { serial } from "../shell/capture";
-import { pinOf, propsOf, Sourced } from "../shell/PaneState";
+import { drawnState, pinOf, propsOf, Sourced } from "../shell/PaneState";
 import "../shell/shell.css";
 import "../shell/frame.css";
 import "./capture.css";
@@ -37,7 +37,7 @@ export default function CapturePage() {
   const record = node.panes.find((pane) => pane.paneId === paneId);
   const kind = record?.kind ?? "chart";
   const one = panes().find((pane) => pane.kind === kind);
-  const body = !one || record?.state === "not_built" ? (
+  const body = !one || drawnState(record) === "not_built" ? (
     <NotBuilt kind={kind} sentence={record?.sentence} />
   ) : (
     <Contained key={kind}>

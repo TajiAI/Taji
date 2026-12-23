@@ -57,6 +57,7 @@ register([
         Tools: ({ paneId, active }) => <i data-eid="plain.tools" data-pane={paneId} data-active={String(active)} />,
       },
       { kind: "taji.table", label: "Table", Icon: () => <i />, Body: ({ props }) => <i data-eid="table.body" data-props={JSON.stringify(props)} /> },
+      { kind: "taji.view", label: "View", Icon: () => <i />, Body: () => <i data-eid="plain.body" /> },
     ],
   },
 ]);
@@ -258,6 +259,22 @@ test("a no_data pane that is not a chart fills with its needs: the sentence and 
   await until(() => host.querySelector('[data-eid="probe.sheet"]') !== null);
 });
 
+test("a view is drawn whatever its parts lack, each of which says its own: no line, no Not built, its body where a ready one's lies", async () => {
+  await renderCanvas({
+    ...base,
+    layout: { kind: "tree", value: { focused: 1, root: split(10, "row", 8, stack([1]), stack([2])) } },
+    panes: [
+      { paneId: 1, kind: "taji.view", state: "not_built", sentence: "Not built: no product acme.flow" },
+      { paneId: 2, kind: "taji.view", state: "no_data", sentence: "Needs economic releases: link FRED", would: ["fred"] },
+    ],
+  });
+  for (const id of [1, 2]) {
+    const pane = host.querySelector<HTMLElement>(`[data-eid="pane"][data-pane-id="${id}"]`)!;
+    const drawn = ["plain.body", "pane.state", "pane.missing"].map((eid) => pane.querySelector(`[data-eid="${eid}"]`) !== null);
+    expect([...drawn, pane.dataset.state]).toEqual([true, false, false, undefined]);
+  }
+});
+
 test("a no_data chart keeps its body and its one line, with the Link provider menu when providers would serve it", async () => {
   const fred = forms.forms.find((one) => one.plugin === "fred")!;
   client.setQueryData(["read", "link/forms"], { forms: [{ ...fred, plugin: "unusual-whales", form: "unusual-whales", title: "Unusual Whales" }] });
@@ -301,7 +318,7 @@ test("an empty layout draws the gallery in place under Add a pane", async () => 
   await renderCanvas({ ...base, layout: { kind: "empty" }, panes: [] });
   const empty = host.querySelector('[data-eid="canvas.empty"]');
   expect(empty?.querySelector("h2")?.textContent).toBe("Add a pane");
-  expect([...empty!.querySelectorAll(".gal-card")].map((card) => card.getAttribute("data-eid"))).toEqual(["gallery.card.chart", "gallery.card.watchlist", "gallery.card.outsider.frame", "gallery.card.taji.table"]);
+  expect([...empty!.querySelectorAll(".gal-card")].map((card) => card.getAttribute("data-eid"))).toEqual(["gallery.card.chart", "gallery.card.watchlist", "gallery.card.outsider.frame", "gallery.card.taji.table", "gallery.card.taji.view"]);
   expect(host.querySelectorAll('[data-eid="pane"]').length).toBe(0);
   expect(host.querySelector(".drop")?.hasAttribute("hidden")).toBe(true);
 });
