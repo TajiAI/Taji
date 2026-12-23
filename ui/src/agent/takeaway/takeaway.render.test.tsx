@@ -2,7 +2,7 @@
 // and nothing else, its facts revealed in turn (at once under reduced motion), Dismiss and Escape clearing it, and the
 // island's cards: the working card over the proposal, the proposal beside the takeaway, which folds where no dock clears it; a note fact pinned beside its found anchor, and bars.
 import { mountIn, press, reduceMotion, registerDom, until } from "@taji/kit/test/dom";
-import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, setSystemTime, test } from "bun:test";
 import type { AccountRow } from "@taji/plugin";
 import type { components } from "@taji/wire";
 
@@ -148,6 +148,13 @@ test("dockOf narrows a dock off a strip its rows meet, its docked edge kept, and
   expect(dockOf([420, 200], CANVAS, 800, [[500, 650, 50, 50]], [], [[300, 0, 60, 800]], 320)).toEqual({ dock: "right", width: 420 });
 });
 
+test("dockOf drops a dock over more than a quarter of a pane the card is about, and docks over a quarter or less", () => {
+  // Center covers 100×200 of the pane, 90,000 px² where it is 300 high and 75,000 where 250.
+  expect(dockOf([420, 200], CANVAS, 800, [], [], [], 320, [], [[710, 500, 300, 300]])?.dock).toBe("center");
+  expect(dockOf([420, 200], CANVAS, 800, [], [], [], 320, [], [[710, 550, 300, 250]])?.dock).toBe("left");
+  expect(dockOf([420, 200], CANVAS, 800, [], [], [], 320, [], [[0, 550, 1200, 250]])).toBeNull();
+});
+
 test("litOf: nothing without a spotlight; with one, it and each anchored pane, once", () => {
   expect(litOf({ ...HELD, spotlight: [] })).toEqual([]);
   expect(litOf({ ...HELD, spotlight: [1, 2], facts: [...HELD.facts, { tone: "down", label: "Flow", value: "puts", to: [{ pane: 3, price: null }, { pane: 2, price: null }], note: false, bars: [], sketch: null }] })).toEqual([1, 2, 3]);
@@ -244,7 +251,7 @@ test("Spotlight dims nothing on a grid that shows none of its lit panes: a held 
   expect(await dimmedOf([5])).toEqual([]);
 });
 
-const LIVE: Turn = { live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [2], at: null, answered: false, sourced: false, images: [], chat: { session: "s1", agent: "claude" } };
+const LIVE: Turn = { live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [2], wrote: [], at: null, answered: false, sourced: false, images: [], chat: { session: "s1", agent: "claude" } };
 
 test("a live turn with a row draws the working card with its ask and lights its panes; beside the conversation, neither", async () => {
   await mount(UNSET, "d1", LIVE);
@@ -409,7 +416,25 @@ test("a staged draft and a held takeaway: both cards show", async () => {
 
 test("the takeaway's head names its chat's agent, else Agent", async () => {
   await mount({ ...HELD, chat: { agent: "antigravity", name: "Antigravity", session: "s1" } });
-  expect(card()!.querySelector(".ta-head")!.firstElementChild!.textContent).toBe("Antigravity");
+  expect(card()!.querySelector(".ta-who")!.firstChild!.textContent).toBe("Antigravity");
+});
+
+test("the head says when the takeaway was posted, never the time it is: its time where that is today, else its day; the full date on its tip", async () => {
+  const at = Date.UTC(2026, 8, 30, 19, 45) / 1000;
+  const when = () => card()!.querySelector<HTMLElement>(".ta-head .ta-when")!;
+  try {
+    setSystemTime(new Date((at + 3_600) * 1000));
+    seed("ui", { stage: "paper", display_tz: "America/New_York" });
+    await mount({ ...HELD, at_utc: at });
+    expect(when().textContent).toBe("3:45 PM");
+    expect(when().dataset.tip).toBe("Wed, Sep 30 · 3:45 PM");
+    expect(when().closest(".ta-who")!.textContent).toBe("Agent3:45 PM");
+    await act(async () => queryClient.setQueryData(["read", "desk/d1/takeaway"], { ...HELD, at_utc: at - 86_400 }));
+    await until(() => when().textContent !== "3:45 PM");
+    expect(when().textContent).toBe("Sep 29");
+  } finally {
+    setSystemTime();
+  }
 });
 
 test.each([
@@ -643,6 +668,104 @@ test("opening a card folded in place docks it at the least covered dock, unseate
     expect(rows()).toHaveLength(0);
     expect(ringsOn()).toBeGreaterThan(0);
     expect(posted.filter(({ path }) => path === "/verb/ui/takeaway")).toHaveLength(0);
+  } finally {
+    restore();
+  }
+});
+
+/** The canvas of the audit's runs, 176–810 px across at half scale, its pane 2 at `box`; a card 420×278 at its foot, 90 px tall folded. */
+const ranOver = (box: DOMRect) =>
+  lay([
+    [".fr-center", () => new DOMRect(352, 50, 1268, 910)],
+    [".pane", () => box],
+    [".ta[data-folded]", () => new DOMRect(776, 870, 420, 90)],
+    [".ta", () => new DOMRect(776, 682, 420, 278)],
+  ]);
+/** A turn of `CHAT` that posted its takeaway and is over, having written `wrote`. */
+const wroteTurn = (...wrote: number[]): Turn => ({ ...LIVE, live: false, answered: true, lit: wrote, wrote });
+/** HELD by `CHAT`, pointing at nothing; each test its own `at_utc`, which what a turn wrote is kept by. */
+const plain = (at_utc: number): Node => ({ ...HELD, facts: [HELD.facts[1]!], spotlight: [], chat: CHAT, at_utc });
+
+test("over a full-width pane its turn made at the canvas's foot, the takeaway folds in place, and opens on a press", async () => {
+  canvas();
+  const restore = ranOver(new DOMRect(352, 640, 1268, 320));
+  try {
+    await mount(plain(3_001), "d1", wroteTurn(2));
+    expect(card()!.dataset.folded).toBe("anchor");
+    expect(rows()).toHaveLength(0);
+    expect(card()!.querySelector(".ta-next")!.textContent).toBe("→ 1 fact · open");
+    await press(opener()!);
+    expect(card()!.dataset.folded).toBeUndefined();
+    expect(rows()).toHaveLength(1);
+  } finally {
+    restore();
+  }
+});
+
+test("beside a pane its turn made in the canvas's right half, the takeaway docks left, open", async () => {
+  canvas();
+  const restore = ranOver(new DOMRect(990, 505, 630, 455));
+  try {
+    await mount(plain(3_002), "d1", wroteTurn(2));
+    expect(card()!.dataset.dock).toBe("left");
+    expect(card()!.dataset.folded).toBeUndefined();
+  } finally {
+    restore();
+  }
+});
+
+test("with no pane its turn wrote, or one another chat's turn wrote, the takeaway docks center, open", async () => {
+  canvas();
+  const restore = ranOver(new DOMRect(352, 640, 1268, 320));
+  try {
+    await mount(plain(3_003), "d1", wroteTurn());
+    expect(card()!.dataset.dock).toBe("center");
+    expect(card()!.dataset.folded).toBeUndefined();
+    await mount(plain(3_004), "d2", { ...wroteTurn(2), chat: { session: "s2", agent: "claude" } });
+    const other = [...document.querySelectorAll<HTMLElement>('[data-eid="agent.takeaway"]')].at(-1)!;
+    expect(other.dataset.dock).toBe("center");
+    expect(other.dataset.folded).toBeUndefined();
+  } finally {
+    restore();
+  }
+});
+
+test("a pane the takeaway spotlights is docked off as one its turn made is", async () => {
+  canvas();
+  const restore = ranOver(new DOMRect(990, 505, 630, 455));
+  try {
+    await mount({ ...plain(3_005), spotlight: [2] });
+    expect(card()!.dataset.dock).toBe("left");
+  } finally {
+    restore();
+  }
+});
+
+test("the panes a takeaway's turn wrote are kept for its life: past the next turn, and a desk switched away and back", async () => {
+  canvas();
+  const restore = ranOver(new DOMRect(990, 505, 630, 455));
+  islandReads();
+  queryClient.setQueryData(["read", "desk/d1/takeaway"], plain(3_006));
+  queryClient.setQueryData(["read", "desk/d2/takeaway"], UNSET);
+  let set!: (at: { desk: string; turn?: Turn }) => void;
+  const Held = () => {
+    const [{ desk, turn }, setAt] = useState<{ desk: string; turn?: Turn }>({ desk: "d1", turn: wroteTurn(2) });
+    set = setAt;
+    return <Takeaway key={desk} deskId={desk} turn={turn} onShow={onShow} onOpen={() => {}} />;
+  };
+  try {
+    await mountIn(
+      <QueryClientProvider client={queryClient}>
+        <Held />
+      </QueryClientProvider>,
+    );
+    expect(card()!.dataset.dock).toBe("left");
+    await act(async () => set({ desk: "d1", turn: { ...LIVE, live: false, wrote: [] } }));
+    expect(card()!.dataset.dock).toBe("left");
+    await act(async () => set({ desk: "d2" }));
+    expect(card()).toBeNull();
+    await act(async () => set({ desk: "d1" }));
+    expect(card()!.dataset.dock).toBe("left");
   } finally {
     restore();
   }
