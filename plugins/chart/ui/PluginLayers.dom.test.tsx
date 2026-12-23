@@ -1,6 +1,6 @@
 // With no layer bound, `useLayers` renders its pane for nothing: its list is empty whatever the renderer does. The shown
 // answer's lease layers draw beside the chart's bindings, on the lease's chart and symbol only, and leave when another is recalled.
-import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { tableFromArrays, tableToIPC } from "apache-arrow";
 import * as windowSdk from "@taji/plugin/window";
 import { answered, registerDom } from "@taji/kit/test/dom";
@@ -23,6 +23,11 @@ const { renderToStaticMarkup } = await import("react-dom/server");
 const { bodyShare, drawnShare, labeledDiscs, LayerLabels, LayerTags, leasedOf, shareOf, useLayers } = await import("./PluginLayers");
 const { signal } = await import("./frames");
 const { documentPalette } = await import("./palette");
+
+// A build is held to 50 ms by `performance.now()`: here each read of it is `tick` ms after the last, whatever the machine takes.
+let [clock, tick] = [0, 0];
+const now = spyOn(performance, "now").mockImplementation(() => (clock += tick));
+afterAll(() => now.mockRestore());
 
 const real = globalThis.fetch;
 beforeAll(() => {
@@ -191,7 +196,11 @@ test("hovering a merged level tag opens a card naming each level with its layer,
   await act(async () => root.unmount());
 });
 
-test("a history-only layer whose read answers rows opens no stream, and nothing faults its legend row", async () => {
+test.each([
+  [0, null],
+  [60, "built in 60 ms; the cap is 50 ms"],
+])("a history-only layer whose read answers rows opens no stream; built %d ms on, its legend row's fault is %p", async (ms, fault) => {
+  sent.length = 0;
   const OPEN = Date.UTC(2026, 8, 29, 13, 30) / 1000;
   const bars = [0, 1, 2].map((k) => OPEN + k * 300);
   const view = { view: { x0: OPEN * 1000, x1: (OPEN + 900) * 1000, y0: 90, y1: 110 }, lod: { msPerPx: 1000, pricePerPx: 0.01 } };
@@ -208,10 +217,12 @@ test("a history-only layer whose read answers rows opens no stream, and nothing 
   // The hub refuses a history-only product's stream: where one was asked, its refusal comes back.
   for (const ask of sent.filter((msg) => msg.type === "stream")) await act(async () => hear!.frame({ type: "error", id: ask.id, status: 501, error: { error: "not_served", reason: "taji: streams no equity taji.sessions" } } as never, null));
   const rows = tableFromArrays({ ts_utc: Float64Array.of(OPEN), knowable_utc: Float64Array.of(OPEN), prior_close: Float64Array.of(100) });
+  tick = ms;
   await act(async () => hear!.frame({ type: "rows", id: got.id, seq: 1 } as never, tableToIPC(rows)));
+  tick = 0;
   expect(sent.filter((msg) => msg.type === "stream")).toEqual([]);
-  // The legend's `.lg-fault` is a layer's `error` or `need` (Legend.tsx): neither is set.
-  expect(drawn.map((one) => [one.id, one.error, one.need])).toEqual([["b1", null, null]]);
+  // The legend's `.lg-fault` is a layer's `error` or `need` (Legend.tsx).
+  expect(drawn.map((one) => [one.id, one.error, one.need])).toEqual([["b1", fault, null]]);
   await act(async () => root.unmount());
 });
 
