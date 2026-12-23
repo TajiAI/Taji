@@ -149,7 +149,7 @@ if steps == ["done"]:
     steps = ["ask", "plan", "shell", "diff", "todo", "image", "queue", "slash"]
 token = open(f"{state}/wire-token").read().strip()
 base = f"http://127.0.0.1:{port}"
-# What an agent's ACP does not offer, so its step is skipped: measured on its own, never a Taji fault.
+# What an agent's ACP does not offer, or Taji withholds from it, so its step is skipped: never a Taji fault.
 LACKS = {
     "antigravity": {
         # agy 1.5.12, 2026-11-19.
@@ -165,6 +165,10 @@ LACKS = {
     "cursor": {
         "foreign": "cursor-agent 2026.11.19 loads every server of the user's ~/.cursor/mcp.json beside the session's, and its"
         " ACP and CLI offer no switch to load the session's alone (cursor.com/docs/cli/acp, cursor.com/docs/cli/mcp)",
+    },
+    "muse": {
+        "chat": "Taji offers no `allow_always` on Muse's cards: the shape of its tool calls is not measured",
+        "grant": "Taji offers no `allow_always` on Muse's cards: the shape of its tool calls is not measured",
     },
 }
 # MCP servers an agent brings itself: Codex's apps connector, on in the default features Taji keeps; Grok's `tasks`, its
