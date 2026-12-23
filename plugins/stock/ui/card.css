@@ -2,6 +2,9 @@
    Numbers tabular; the figures' marks in one series colour, the bands as two strengths of it. */
 /* every state of the pane in one root, the first paint's */
 .stock-pane{display:flex;flex-direction:column;min-width:0;height:100%}
+/* the table a study was run over, at its own height over the card; past ten rows or so it scrolls under its head */
+.stock-pane>.stk{flex:none;margin-bottom:var(--sp-16)}
+.stock-pane>.stk>.tbl{max-height:24rem}
 /* the card's tables size each column to its words and wrap a cell rather than cut it: a 301px pane keeps every unit */
 .stock-card .tbl table{table-layout:auto}
 .stock-card .tbl :is(th,td){white-space:normal;overflow:visible}

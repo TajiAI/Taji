@@ -2255,6 +2255,7 @@ mod tests {
             Err(Unread {
                 why: "offline".into(),
                 tried: Vec::new(),
+                unserved: false,
             })
         };
         runs.refresh(
@@ -2344,6 +2345,7 @@ mod tests {
             Err(Unread {
                 why: "offline".into(),
                 tried: Vec::new(),
+                unserved: false,
             })
         };
         let view = Kept::Study(first.id.clone());

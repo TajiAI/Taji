@@ -965,7 +965,7 @@ fn lock(held: &Mutex<Playing>) -> std::sync::MutexGuard<'_, Playing> {
 }
 
 /// The `layout/add_pane` body of `ran`'s view on `setup`'s desk: a card on
-/// its last study, its table beside it and the recipe's `card.layers` leased
+/// its last study, its table above it and the recipe's `card.layers` leased
 /// on `chart`, each taking the study as its `study` word where it reads one,
 /// on the symbol the study's bands are of; else a table pane on its last
 /// table; `None` with neither.
@@ -1582,7 +1582,7 @@ fn said(one: &Read, value: &Value, now: i64) -> String {
 /// `one`'s value: its rows as objects, or its column of the latest row. A
 /// read that fails is a gap on each symbol it names, with the providers tried.
 fn read(one: &Read, setup: &Setup) -> Result<Value, Vec<Gap>> {
-    let gaps = |Unread { why, tried }: Unread| {
+    let gaps = |Unread { why, tried, .. }: Unread| {
         let symbols: Vec<Option<&Subject>> = match one.symbols.as_slice() {
             [] => vec![None],
             symbols => symbols.iter().map(Some).collect(),
@@ -2261,6 +2261,7 @@ mod tests {
                     Err(Unread {
                         why: "vendor down".into(),
                         tried: refused.clone(),
+                        unserved: false,
                     })
                 }),
             },

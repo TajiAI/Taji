@@ -2680,6 +2680,8 @@ pub fn read_bars(
 pub struct Unread {
     pub why: String,
     pub tried: Vec<taji_brokerage::read::Tried>,
+    /// No source serves it: none was asked and failed.
+    pub unserved: bool,
 }
 
 impl Unread {
@@ -2691,6 +2693,7 @@ impl Unread {
         Self {
             why: crate::wire::data::refusal_words(refused, read),
             tried: serde_json::from_value(body["tried"].clone()).unwrap_or_default(),
+            unserved: body["error"] == crate::wire::Code::NotServed.as_str(),
         }
     }
 }
@@ -2706,6 +2709,7 @@ impl From<String> for Unread {
         Self {
             why,
             tried: Vec::new(),
+            unserved: false,
         }
     }
 }

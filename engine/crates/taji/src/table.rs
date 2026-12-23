@@ -1148,7 +1148,12 @@ fn items(rows: &[Map<String, Value>]) -> Result<Vec<Subject>, String> {
         .collect()
 }
 
-fn gap(need: Need, symbol: Option<&Subject>, Unread { why, tried }: Unread, world: &World) -> Gap {
+fn gap(
+    need: Need,
+    symbol: Option<&Subject>,
+    Unread { why, tried, .. }: Unread,
+    world: &World,
+) -> Gap {
     Gap {
         symbol: symbol.map(ToString::to_string),
         why,
@@ -1430,7 +1435,11 @@ impl One<'_> {
                     why: format!("answered through {}", card::date(newest)),
                 })
                 .collect();
-            return Err(Unread { why, tried });
+            return Err(Unread {
+                why,
+                tried,
+                unserved: false,
+            });
         }
         Ok(Closed {
             key,
@@ -1450,11 +1459,14 @@ impl One<'_> {
     }
 
     /// `product`'s rows on this symbol knowable by the instant, `names` read.
+    fn read(&self, product: DataProduct, g: &Get, names: &[&str]) -> Result<Vec<Rec>, Unread> {
+        let parts = self.served.rows(g)?;
+        records(&parts, product, names, self.at).map_err(Unread::from)
+    }
+
+    /// [`Self::read`], a refusal a gap.
     fn rows(&mut self, product: DataProduct, g: Get, names: &[&str]) -> Option<Vec<Rec>> {
-        let read = self
-            .served
-            .rows(&g)
-            .and_then(|parts| records(&parts, product, names, self.at).map_err(Unread::from));
+        let read = self.read(product, &g, names);
         read.map_err(|unread| self.gap(product, unread)).ok()
     }
 
@@ -1519,7 +1531,8 @@ impl One<'_> {
         }
     }
 
-    /// `line` as the latest `details` row knowable by the instant states it.
+    /// `line` as the latest `details` row knowable by the instant states it;
+    /// where no source serves one, the line's own gap says what is missing.
     fn detail(&mut self, line: &str) -> Option<TableCell> {
         if !Line::of_word(line).is_some_and(in_details) {
             return None;
@@ -1528,8 +1541,11 @@ impl One<'_> {
             at: Some(self.at),
             ..Get::new(DataProduct::Details, vec![self.symbol.clone()], self.at)
         };
-        let rows = self.rows(DataProduct::Details, g, &[line])?;
-        (rows.iter().rev()).find_map(|rec| {
+        let rows = match self.read(DataProduct::Details, &g, &[line]) {
+            Err(unread) if unread.unserved => return None,
+            read => read.map_err(|unread| self.gap(DataProduct::Details, unread)),
+        };
+        (rows.ok()?.iter().rev()).find_map(|rec| {
             Some(TableCell {
                 value: rec.num(line)?,
                 provider: rec.stated_by(line),
@@ -2425,6 +2441,56 @@ mod tests {
         );
         let how = &table.columns[0].how;
         assert!(how.contains("; with none, details' own."), "{how}");
+    }
+
+    /// A plane of no rows, a `details` read refused as `0` says.
+    struct Unprofiled(fn(&Get) -> ReadError);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Unprofiled {
+        async fn get(
+            &self,
+            g: &Get,
+            _: &Policy,
+            _: i64,
+        ) -> Result<Result<Answer, Miss>, ReadError> {
+            match g.product {
+                DataProduct::Details => Err(self.0(g)),
+                product => Ok(Ok(Answer {
+                    product,
+                    parts: Vec::new(),
+                    missing: Vec::new(),
+                })),
+            }
+        }
+    }
+
+    /// A replayed year's P/E, which `details` states for now alone, is a gap
+    /// of the line, not of a profile no source could have served; one its
+    /// vendor failed says so.
+    #[test]
+    fn a_line_no_details_source_serves_is_its_own_gap() {
+        let table = |refused| {
+            let spec = json!({"universe": {"list": ["equity:SIMA"]}, "columns": [{"line": "pe"}]});
+            let gaps = computed(&Unprofiled(refused), spec).gaps;
+            (gaps.into_iter())
+                .map(|gap| gap.need.product)
+                .collect::<Vec<_>>()
+        };
+        let unserved = |g: &Get| ReadError::NotServed {
+            product: g.product,
+            class: None,
+            skipped: Vec::new(),
+            reason: "details is now-only on yahoo".into(),
+            tried: Vec::new(),
+        };
+        let failed = |g: &Get| ReadError::Vendor {
+            provider: provider(),
+            reason: g.product.wire().into(),
+            tried: Vec::new(),
+        };
+        assert_eq!(table(unserved), ["fundamentals"]);
+        assert_eq!(table(failed), ["details", "fundamentals"]);
     }
 
     #[test]

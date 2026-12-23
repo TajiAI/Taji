@@ -1569,6 +1569,7 @@
                 },
                 "table": {
                   "default": null,
+                  "description": "The table it was run over, `GET /read/desk/<id>/tables/<table>`, drawn\nabove the whole card.",
                   "type": [
                     "string",
                     "null"

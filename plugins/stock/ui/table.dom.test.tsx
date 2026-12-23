@@ -13,6 +13,7 @@ const { invalidate, useNode } = await import("@taji/plugin");
 const { bindShell, install, live, queryClient, ROW_ARROWS, sent } = await import("@taji/plugin/test");
 const { asOfIn } = await import("@taji/kit/state/time");
 const { default: StockTable } = await import("./Table");
+const { default: Card } = await import("./Card");
 
 const NOW = 1_796_398_200;
 const STORED: StoredTable = {
@@ -126,6 +127,21 @@ test("the stored table is read off its route on the desk", async () => {
   const host = await mount();
   expect(reads).toContain("/read/desk/d/tables/t1");
   expect(order(host)).toEqual(["QRV", "ZLM"]);
+});
+
+test("a sort of the table over a card is this look's alone: the card's props are never posted over", async () => {
+  const card = { study: "s1", table: "t1" };
+  const host = await mountIn(
+    <QueryClientProvider client={queryClient}>
+      <Card deskId="d" chart={CHART} place="d/7" paneId={7} props={card} active maximized={false} onMaximize={null} linked={false} />
+    </QueryClientProvider>,
+  );
+  await until(() => order(host).length === 2);
+  await answered(queryClient);
+  await press(head(host, "Last").querySelector("button.th-sort")!);
+  expect(head(host, "Last").getAttribute("aria-sort")).toBe("ascending");
+  expect(order(host)).toEqual(["ZLM", "QRV"]);
+  expect(posts).toEqual([]);
 });
 
 /** `t3` as its run left it after `done` of 8 symbols, the kernel's `changed` frame heard. */

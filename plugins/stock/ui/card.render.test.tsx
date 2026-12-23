@@ -322,6 +322,20 @@ test("a card with no props, or props of neither form, is one line saying so", ()
   for (const props of [undefined, null, { columns: [] }]) expect(text(shown(props)).trim()).toBe("No study or product chosen for this card.");
 });
 
+test("a card over a table draws the table above it, before its study is read; a part of the card draws none", () => {
+  const { rows, columns } = { rows: [{ symbol: "equity:QRV", cells: [{ value: 9.8, provider: "yahoo", at_utc: 1_783_026_000 }] }], columns: [{ name: "pe", label: "P/E", unit: "ratio", how: "", origin: null }] };
+  const table = { id: "t1", title: "Cheap names", computed_utc: 1_783_026_000, columns, rows, filtered: 0, gaps: [], assumed: [], reading: null };
+  const seeded = { "desk/d/tables/t1": table };
+  const waiting = shown({ study: ABOVE.id, table: "t1" }, seeded);
+  expect(text(waiting)).toContain("QRV");
+  expect(waiting.indexOf('data-eid="stock.table"')).toBeLessThan(waiting.indexOf('data-eid="stock.card.pending"'));
+  const whole = shown({ study: ABOVE.id, table: "t1" }, { ...seeded, [`desk/d/studies/${ABOVE.id}`]: ABOVE });
+  expect(whole.indexOf('data-eid="stock.table"')).toBeGreaterThan(-1);
+  expect(whole.indexOf('data-eid="stock.table"')).toBeLessThan(whole.indexOf('data-eid="stock.card"'));
+  const part = shown({ study: ABOVE.id, table: "t1", part: "distribution" }, { ...seeded, [`desk/d/studies/${ABOVE.id}`]: ABOVE });
+  expect(part).not.toContain('data-eid="stock.table"');
+});
+
 test("a study card's props keep the table it was run over", () => {
   expect(cardProps({ study: "s1", table: "t1" })).toEqual({ study: "s1", table: "t1" });
   expect(cardProps({ study: "s1" })).toEqual({ study: "s1" });

@@ -20,11 +20,6 @@ export type Edge = Schemas["Edge"];
 export type Net = Schemas["Net"];
 export type Spec = Schemas["Spec"];
 
-/** The read a `taji.card` pane's props name for a study, `desk/<id>/studies/<sid>`; null for a card on none. */
-export function studyNode(deskId: string | null | undefined, props: unknown): string | null {
-  return deskId && props !== null && typeof props === "object" && "study" in props && typeof props.study === "string" ? `desk/${deskId}/studies/${props.study}` : null;
-}
-
 /** The read a `taji.table` pane's props name for a stored table, `desk/<id>/tables/<tid>`; null for a product's rows or none. */
 export function storedTableNode(deskId: string | null | undefined, props: unknown): string | null {
   const source = props !== null && typeof props === "object" && "source" in props ? props.source : null;

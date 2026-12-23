@@ -193,7 +193,13 @@ export function useTape(product: { product: string; words?: Record<string, strin
   useEffect(() => () => clearTimeout(timer.current), []);
 }
 
-export default function StockTable({ deskId, chart, paneId, props: raw }: PaneProps) {
+export default function StockTable(pane: PaneProps) {
+  const { deskId, paneId } = pane;
+  return <StockRows {...pane} onProps={(next) => deskId && void setPaneProps(deskId, paneId, next)} />;
+}
+
+/** The pane's rows, wherever they are drawn; `onProps` takes the props a sort makes. */
+export function StockRows({ deskId, chart, paneId, props: raw, onProps }: Pick<PaneProps, "deskId" | "chart" | "paneId" | "props"> & { onProps: (next: TableProps) => void }) {
   const props = propsOf(raw);
   const source = props?.source ?? null;
   const product = source && isProduct(source) ? source : null;
@@ -292,7 +298,7 @@ export default function StockTable({ deskId, chart, paneId, props: raw }: PanePr
   const sort: Sort | null = props.sort ? { id: props.sort.column, dir: props.sort.dir === "asc" ? 1 : -1 } : null;
   const onSort = (to: Sort | null) => {
     const next: TableProps["sort"] = to ? { column: to.id.split("#")[0]!, dir: to.dir === 1 ? "asc" : "desc" } : null;
-    if (deskId) void setPaneProps(deskId, paneId, { ...props, sort: next });
+    onProps({ ...props, sort: next });
   };
   const pick = (row: Row) => {
     if (!chart || !row.symbol || row.symbol === current) return;

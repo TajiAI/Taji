@@ -4,18 +4,16 @@
 // Escape and the shown chip hide the frame and post nothing, so a passing look costs nothing, and an answer an installed or written
 // plugin draws stays mounted, inert, while hidden, so it comes back as it was (`installed.tsx` `KEPT_MAX`); Ask mentions it, as a pane head does; Dismiss ends the answer,
 // Keep docks it. A view its agent is still writing (`agent/drawing.ts`) floats there over any answer, its chip last, its body
-// inert and its head without Ask, Keep and Dismiss; its answer then takes its place in the same elements. A card that takes
-// its table's place (`playbooks/run`) draws once its study is read, the table until then. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`), a framed one's frame its own (`FrameFault`). The rectangle is
+// inert and its head without Ask, Keep and Dismiss; its answer then takes its place in the same elements. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`), a framed one's frame its own (`FrameFault`). The rectangle is
 // this component's, gone with a reload. On the phone the chips follow the pane strip's (`Phone.tsx`) and an answer opens
 // in a sheet carrying Keep and Dismiss.
 import { Minus, X } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { say, useNode, usePaneShown } from "@taji/plugin";
+import { say, usePaneShown } from "@taji/plugin";
 import { panes, PaneShown, useRegistry } from "@taji/plugin/host";
 import { tipKeys } from "@taji/kit/shell/keymap";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
-import { studyNode } from "@taji/kit/state/study";
 import Act from "@taji/kit/ui/Act";
 import Badge from "@taji/kit/ui/Badge";
 import Corner, { type Size } from "@taji/kit/ui/Corner";
@@ -68,20 +66,10 @@ function useOpened(key: string | null) {
 /** The answer as `Fault` and `AskPane` take a pane. */
 const paneOf = (answer: Answer) => ({ paneId: answer.pane_id, kind: answer.kind, props: answer.props, title: answer.title, origin: answer.origin, state: answer.state, sentence: answer.sentence });
 
-/** `answer` as its body draws it: a card in a table's place, that table until the card's study is read. */
-function useWhole(deskId: string, answer: Answer): Answer {
-  const [drawn, setDrawn] = useState(answer);
-  const { pending } = useNode(answer.kind === "taji.card" && drawn.kind === "taji.table" ? studyNode(deskId, answer.props) : null);
-  if (pending) return drawn;
-  if (drawn !== answer) setDrawn(answer);
-  return answer;
-}
-
 /** The answer's pane body, as the canvas draws a pane's: its condition's line (`PaneState`), a fault's view, or with Show as
  *  table its stored rows. The shown answer's frame is open here, so its keys act on it: each act names its key. Memoised:
  *  a drawing's growth renders no other answer. */
-const Body = memo(function Body({ deskId, node, answer: seated, shown, writing = false }: { deskId: string; node: LayoutNode; answer: Answer; shown: boolean; writing?: boolean }) {
-  const answer = useWhole(deskId, seated);
+const Body = memo(function Body({ deskId, node, answer, shown, writing = false }: { deskId: string; node: LayoutNode; answer: Answer; shown: boolean; writing?: boolean }) {
   useTabled();
   useRegistry();
   const pane = paneOf(answer);
