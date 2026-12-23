@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { setProviders } from "@taji/kit/link/forms";
 import type { Tab } from "@taji/kit/financials/rows";
@@ -8,25 +9,27 @@ import { Refused } from "@taji/plugin";
 import { earningsAnswer, type Quarter } from "@taji/plugin/test";
 import { inOrder, quarterWords } from "./Earnings";
 import Financials from "./Financials";
+import { DetailsSections } from "./Sections";
 
-beforeAll(() => setProviders([{ id: "one", name: "One Data" }]));
+beforeAll(() => setProviders([{ id: "one", name: "One Data" }, { id: "two", name: "Two Views" }]));
 afterAll(() => setProviders([]));
 
 // Every test's clock stands at Dec 16, 2026.
 const ITEM = "equity:QLPT";
 const ASKED = `symbols=${encodeURIComponent(ITEM)}`;
-const [REPORTS, CALLS, ACTIONS] = [`get/earnings?${ASKED}&from=2021-12-16&to=2027-04-15`, `get/transcripts?${ASKED}`, `get/corporate_actions?${ASKED}&from=2021-12-16`];
+const [REPORTS, CALLS, ACTIONS, AHEAD] = [`get/earnings?${ASKED}&from=2021-12-16&to=2027-04-15`, `get/transcripts?${ASKED}`, `get/corporate_actions?${ASKED}&from=2021-12-16&to=2026-12-16`, `get/corporate_actions?${ASKED}&from=2026-12-17&to=2027-04-15`];
 const refused = (product: string) => new Refused(`get/${product}`, 501, { error: "not_served", product, class: "equity", skipped: [], reason: "" });
 
-/** `tab` of a stock over a kernel whose reads at the seeded keys answered (an `Error` refused it); every other read pending. */
-function shown(tab: Tab, answers: Record<string, unknown>) {
+/** `page` about a stock over a kernel whose reads at the seeded keys answered (an `Error` refused it); every other read pending. */
+function draw(page: ReactNode, answers: Record<string, unknown>) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   for (const [path, answer] of Object.entries({ [`get/details?${ASKED}`]: { name: "Quill Point", kind: "stock" }, ...answers })) {
     if (answer instanceof Error) client.getQueryCache().build(client, { queryKey: ["read", path] }).setState({ status: "error", error: answer, fetchStatus: "idle" });
     else client.setQueryData(["read", path], answer);
   }
-  return renderToStaticMarkup(<QueryClientProvider client={client}><Financials item={ITEM} tab={tab} onTab={() => {}} /></QueryClientProvider>);
+  return renderToStaticMarkup(<QueryClientProvider client={client}>{page}</QueryClientProvider>);
 }
+const shown = (tab: Tab, answers: Record<string, unknown>) => draw(<Financials item={ITEM} tab={tab} onTab={() => {}} />, answers);
 const words = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 const rowsIn = (html: string) => html.split("<tbody>")[1]!.split("</tbody>")[0]!.split("</tr>").map((row) => words(row).trim()).filter(Boolean);
 const unserved = (html: string) => html.match(/class="unserved"/g)?.length ?? 0;
@@ -111,7 +114,7 @@ test("unanswered, each tab draws its cards, pending, and says nothing is not ser
 const paid = (id: string, ex_date: string, amount: string, more: object = {}) => ({ id, symbol: "QLPT", item: ITEM, knowable_utc: 1, caev: "DVCA", ex_date, pay_date: "2026-09-14", record_date: "2026-08-11", announce_date: "2026-07-30", amount, currency: "USD", provider: "one", ...more });
 
 test("a dividend is a bar and a row, the latest first, two of one day kept apart and an amount never rounded; a split is neither", () => {
-  const html = shown("Dividends", { [ACTIONS]: { rows: [paid("a", "2026-05-11", "0.255"), paid("b", "2026-08-10", "0.26"), paid("c", "2026-08-10", "1.5", { pay_date: null, currency: null }), paid("d", "2026-06-01", "2", { caev: "SPLF", amount: null, ratio_from: "1", ratio_to: "2" })] } });
+  const html = shown("Dividends", { [AHEAD]: { rows: [] }, [ACTIONS]: { rows: [paid("a", "2026-05-11", "0.255"), paid("b", "2026-08-10", "0.26"), paid("c", "2026-08-10", "1.5", { pay_date: null, currency: null }), paid("d", "2026-06-01", "2", { caev: "SPLF", amount: null, ratio_from: "1", ratio_to: "2" })] } });
   expect(rowsIn(html).sort()).toEqual(["Aug 10, 2026 0.26 USD Sep 14, 2026 Aug 11, 2026 Jul 30, 2026", "Aug 10, 2026 1.50 — Aug 11, 2026 Jul 30, 2026", "May 11, 2026 0.255 USD Sep 14, 2026 Aug 11, 2026 Jul 30, 2026"]);
   expect(rowsIn(html).at(-1)).toStartWith("May 11, 2026");
   expect(html.match(/class="fc-bar"/g)).toHaveLength(3);
@@ -120,8 +123,37 @@ test("a dividend is a bar and a row, the latest first, two of one day kept apart
 });
 
 test("dividends refused say so; a company that paid none is told as one", () => {
-  expect(words(shown("Dividends", { [ACTIONS]: refused("corporate_actions") }))).toContain("Dividends is not served by your linked providers");
-  const none = shown("Dividends", { [ACTIONS]: { rows: [] } });
+  expect(words(shown("Dividends", { [ACTIONS]: refused("corporate_actions"), [AHEAD]: refused("corporate_actions") }))).toContain("Dividends is not served by your linked providers");
+  const none = shown("Dividends", { [ACTIONS]: { rows: [] }, [AHEAD]: { rows: [] } });
   expect(words(none)).toContain("No dividends from QLPT in the last five years.");
   expect(unserved(none)).toBe(0);
+});
+
+test("a dividend declared ahead leads the table, marked Upcoming, and ends the bars; where none could be read the past ones stand", () => {
+  const past = { rows: [paid("a", "2026-08-10", "0.26")] };
+  const html = shown("Dividends", { [ACTIONS]: past, [AHEAD]: { rows: [paid("n", "2027-02-09", "0.27")] } });
+  expect(rowsIn(html).map((row) => row.slice(0, 26))).toEqual(["Feb 9, 2027 Upcoming 0.27 ", "Aug 10, 2026 0.26 USD Sep "]);
+  expect(words(html)).toContain("Aug &#x27;26 Feb &#x27;27");
+  expect(rowsIn(shown("Dividends", { [ACTIONS]: past, [AHEAD]: refused("corporate_actions") }))).toHaveLength(1);
+});
+
+test("a tab's foot names every provider of what it draws, and one that served nothing of it is not named", () => {
+  const foot = (html: string) => words(html.match(/data-eid="financials\.source"[^>]*>(.*?)<\/span>/s)?.[1] ?? "").trim();
+  const calls = { rows: [{ ...call(2026, 3, "2026-10-27"), provider: "two" }] };
+  expect(foot(shown("Earnings", { [REPORTS]: REPORTED, [CALLS]: calls }))).toBe("One Data and Two Views");
+  expect(foot(shown("Earnings", { [REPORTS]: refused("earnings"), [CALLS]: calls }))).toBe("Two Views");
+  const ratings = { rows: [{ symbol: "QLPT", item: ITEM, knowable_utc: 1, firm: "Firm", action: "up", grade_to: "Buy", provider: "two" }] };
+  expect(foot(shown("Forecast", { [`get/estimates?${ASKED}`]: refused("estimates"), [`get/ratings?${ASKED}`]: ratings }))).toBe("Two Views");
+});
+
+test("Details draws the last reports and dividends with a way to the rest, and says why where nothing serves them", () => {
+  const details = (answers: Record<string, unknown>) => draw(<DetailsSections item={ITEM} keyStats={false} shown={new Set(["Earnings", "Dividends"])} />, answers);
+  const served = details({ [REPORTS]: REPORTED, [ACTIONS]: { rows: [paid("a", "2026-08-10", "0.26")] }, [AHEAD]: { rows: [] } });
+  expect(served.match(/data-tip="Reported /g)).toHaveLength(2);
+  expect(served).toContain('data-tip="Amount 0.26"');
+  for (const more of ["More earnings", "More dividends"]) expect(served).toContain(more);
+  expect(unserved(served)).toBe(0);
+  const none = details({ [REPORTS]: refused("earnings"), [ACTIONS]: refused("corporate_actions"), [AHEAD]: refused("corporate_actions") });
+  expect(unserved(none)).toBe(2);
+  expect(none).not.toContain("More ");
 });

@@ -6,7 +6,7 @@ import { Unserved, type RowsBody } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import PageHead from "@taji/kit/ui/PageHead";
 import "./filings.css";
-import { rowsOf } from "@taji/kit/filings/rows";
+import { providersOf, rowsOf } from "@taji/kit/filings/rows";
 import type { Shown } from "@taji/kit/filings/rows";
 import Foot from "../Foot";
 import { itemOf } from "@taji/kit/state/item";
@@ -25,7 +25,7 @@ export function Page({ eid, label, symbol, name, word, acts, of, after, children
     <div className="nw-page fl-page gpage" data-eid={eid} role="region" aria-label={label}>
       <PageHead symbol={symbol} name={name} word={word} acts={acts} />
       <div className="fl-body">{children}</div>
-      {of && <Foot eid={`${eid}.source`} product={of.product} item={symbol ? itemOf("equity", symbol) : undefined} answer={of.data} />}
+      {of && <Foot eid={`${eid}.source`} product={of.product} item={symbol ? itemOf("equity", symbol) : undefined} by={providersOf(of.data)} />}
       {after}
     </div>
   );

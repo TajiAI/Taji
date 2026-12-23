@@ -15738,6 +15738,7 @@ const QLPT_DIVIDENDS = {
       const ex = new Date(Date.UTC(2021, 10 + i * 3, 12)).toISOString().slice(0, 10);
       return actionRow("QLPT", "DVCA", ex, { announce_date: dayPlus(ex, -20), record_date: dayPlus(ex, 1), pay_date: dayPlus(ex, 21), amount: (0.18 + Math.floor(i / 4) * 0.015).toFixed(3), provider: "massive" });
     }),
+    actionRow("QLPT", "DVCA", "2026-11-12", { announce_date: "2026-09-24", record_date: "2026-11-13", pay_date: "2026-12-03", amount: "0.255", provider: "massive" }),
     actionRow("QLPT", "DVCA", "2024-11-12", { id: "QLPT-special", announce_date: "2024-10-23", record_date: "2024-11-13", pay_date: "2024-12-03", amount: "0.75", provider: "massive" }),
   ].reverse(),
 };
@@ -15774,6 +15775,8 @@ const FUND_HELD = (
   sources: [{ column: "weight", provider: "fmp" }, ...(last === null ? [] : ["last", "change_pct"].map((column) => ({ column, provider: "alpaca" })))],
 }));
 const HELD = { "get/constituents?symbols=equity:HBRG&limit=100": { rows: FUND_HELD }, "get/constituents?symbols=equity:HBRG&limit=10": { rows: FUND_HELD.slice(0, 10) } };
+/** The fund's dividends, each quarter's. */
+const FUND_PAID = { "get/corporate_actions": { rows: ["2025-09-19", "2025-12-19", "2026-03-20", "2026-06-19", "2026-09-18"].map((ex, i) => actionRow("HBRG", "DVCA", ex, { amount: (0.91 + i * 0.024).toFixed(4), provider: "fmp" })) } };
 const FUND_DETAILS = { "get/details?symbols=equity:HBRG": details("HBRG", { name: "Harbor Grain Infrastructure ETF", kind: "etf", exchange: "ARCA" }, { avg_volume_30d: "1200000", dividend_yield: "1.6", high_52w: "280.00", low_52w: "198.00" }) };
 /** `UNSERVED` without the reads a scene serves. */
 const unservedBut = (served: Tree) => Object.fromEntries(Object.entries(UNSERVED).filter(([read]) => !Object.keys(served).some((key) => key.split("?")[0] === read)));
@@ -15785,7 +15788,7 @@ SCENES.push(
       ["financials-earnings-served", "Earnings on QLPT: reported and estimated EPS by fiscal quarter, the reports with the next one first, Upcoming, each surprise signed, and the calls", { "get/earnings": stated(QLPT_REPORTS, "fmp"), "get/transcripts?symbols=equity:QLPT": QLPT_CALLS }, ["Earnings"]],
       ["financials-earnings-reports", "Earnings on QLPT off Yahoo alone, which states no fiscal period: the bars by the month reported, a dash for each period, and the calls saying they are not served", { "get/earnings": stated(QLPT_REPORTS.map(({ fiscal: _, revenueActual: __, ...one }) => ({ ...one, ...(one.revenueEstimate && { revenueEstimate: { ...one.revenueEstimate, by: "yahoo" } }) })), "yahoo") }, ["Earnings"]],
       ["financials-transcript", "An earnings call opened from Earnings: QLPT's Q2 2026 call in the right drawer, its day and source, each speaker over what they said", { "get/earnings": stated(QLPT_REPORTS, "fmp"), "get/transcripts?symbols=equity:QLPT": QLPT_CALLS, "get/transcripts?symbols=equity:QLPT&call=2026Q2": QLPT_TURNS }, ["Earnings", "Q2 2026 earnings call"]],
-      ["financials-dividends-served", "Dividends on QLPT: five years of cash dividends by ex-date, a special one on a regular one's day a bar and a row of its own", { "get/corporate_actions": QLPT_DIVIDENDS }, ["Dividends"]],
+      ["financials-dividends-served", "Dividends on QLPT: five years of cash dividends by ex-date and the next one, Upcoming, a special one on a regular one's day a bar and a row of its own", { "get/corporate_actions": QLPT_DIVIDENDS }, ["Dividends"]],
     ] as const
   ).map(
     ([id, title, served, press]): Scene => ({
@@ -15802,7 +15805,7 @@ SCENES.push(
     [
       ["financials-holdings-served", "Financials on HBRG, a fund: the tabs Holdings and Dividends, what it holds by weight, one with no price", HELD, "financials"],
       ["financials-holdings", "Financials on HBRG with nothing served: Holdings' empty state, naming no provider", {}, "financials"],
-      ["details-fund", "HBRG's details: Holdings, its ten largest each a bar and a weight, over More holdings; no Income statement and no Analyst rating", HELD, "details"],
+      ["details-fund", "HBRG's details: its last five dividends as bars, and Holdings, its ten largest each a bar and a weight; no Income statement and no Analyst rating", { ...HELD, ...FUND_PAID }, "details"],
     ] as const
   ).map(
     ([id, title, served, pane]): Scene => ({
@@ -15811,7 +15814,7 @@ SCENES.push(
       url: "?view=desk",
       get tree() { return besideChart({ ...SEC_KIT.base("HBRG", "Harbor Grain Infrastructure ETF"), ...FUND_DETAILS, "trading/exits": { rows: [], notices: [] }, ...served }, [pane], pane === "details" ? 19 : undefined); },
       book: PAPER,
-      unread: UNSERVED,
+      unread: unservedBut(served),
     }),
   ),
 );

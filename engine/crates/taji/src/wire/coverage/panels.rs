@@ -255,11 +255,15 @@ pub const PANELS: &[Panel] = &[
         files: &[
             "../../plugins/watchlist/ui/Details.tsx",
             "../../plugins/reference/ui/Sections.tsx",
+            "../../plugins/reference/ui/Earnings.tsx",
+            "../../plugins/reference/ui/Dividends.tsx",
             "../../plugins/reference/ui/Holdings.tsx",
         ],
         reads: &[
             (DataProduct::Details, ANY),
             (DataProduct::Fundamentals, EQUITY),
+            (DataProduct::Earnings, EQUITY),
+            (DataProduct::CorporateActions, EQUITY),
             (DataProduct::Constituents, EQUITY),
         ],
         page: None,

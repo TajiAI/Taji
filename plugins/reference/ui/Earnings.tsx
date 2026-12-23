@@ -1,6 +1,6 @@
 // The Financials' Earnings tab: each quarter's EPS and revenue beside what analysts expected, the next report first
 // (`get/earnings`), and the company's earnings calls (`get/transcripts`), each opening its transcript; every figure and
-// surprise the kernel's.
+// surprise the kernel's. Details draws the last of the bars.
 import { useMemo, useState } from "react";
 import { addDays, earningsOf, isAhead, type Earning } from "@taji/kit/calendar/rows";
 import { dayWords, rowsOf } from "@taji/kit/filings/rows";
@@ -75,35 +75,43 @@ const CALLS: Columns<Call> = [
 const placed = (row: Earning, i: number) => `${row.date}|${i}`;
 const callKey = (row: Call, i: number) => `${callName(row)}|${row.date}|${i}`;
 
+/** `item`'s reports, the oldest first. */
+export function useReports(item: string): { rows: Earning[]; pending: boolean; error: Error | null } {
+  const { data, pending, error } = useRows("earnings", reportsAsk(item));
+  return { rows: useMemo(() => (earningsOf(data) ?? []).sort((a, b) => a.date.localeCompare(b.date)), [data]), pending, error };
+}
+
+/** Each report's EPS beside what was expected, the last `shown` at a time. */
+export const PerShare = ({ rows, shown }: { rows: Earning[]; shown?: number }) => (
+  <Chart
+    periods={quarterWords(rows)}
+    series={[
+      { name: "Reported", color: 0, unit: "price", values: rows.map((row) => row.epsActual) },
+      { name: "Estimated", color: 1, unit: "price", values: rows.map((row) => row.epsEstimate) },
+    ]}
+    shown={shown}
+    eid="financials.earnings.chart"
+  />
+);
+
+/** No report drawn: why none was served, or that the company made none. */
+export const NoReports = ({ item, error }: { item: string; error: Error | null }) =>
+  error ? <Unserved label="Earnings" product="earnings" error={error} /> : <p className="fo-none">No earnings reported by {textOf(item)} in the last five years.</p>;
+
 export default function Earnings({ item }: { item: string }) {
   const { today } = fiveYears();
-  const answer = useRows("earnings", reportsAsk(item));
+  const answer = useReports(item);
   const listed = useRows("transcripts", symbolsWord(item));
   const [open, setOpen] = useState<Call | null>(null);
-  const rows = useMemo(() => inOrder(earningsOf(answer.data) ?? [], today), [answer.data, today]);
+  const rows = useMemo(() => inOrder(answer.rows, today), [answer.rows, today]);
   const heads = useMemo(() => columns(today), [today]);
-  const byDate = useMemo(() => [...rows].sort((a, b) => a.date.localeCompare(b.date)), [rows]);
   const calls = rowsOf<Call>(listed.data);
   if (!rows.length && !calls.length && answer.error && listed.error && !broke(answer.error) && !broke(listed.error))
     return <Empty item={item} label="Earnings" product="earnings" error={answer.error} eid="financials.unserved" />;
-  const none = answer.error ? <Unserved label="Earnings" product="earnings" error={answer.error} /> : <p className="fo-none">No earnings reported by {textOf(item)} in the last five years.</p>;
   return (
     <div className="fn-stack">
       <Block title="Earnings per share" eid="financials.earnings.eps" pending={answer.pending}>
-        {rows.length ? (
-          <Chart
-            periods={quarterWords(byDate)}
-            series={[
-              { name: "Reported", color: 0, unit: "price", values: byDate.map((row) => row.epsActual) },
-              { name: "Estimated", color: 1, unit: "price", values: byDate.map((row) => row.epsEstimate) },
-            ]}
-            eid="financials.earnings.chart"
-          />
-        ) : answer.pending ? (
-          <div className="fn-plot-empty" />
-        ) : (
-          none
-        )}
+        {rows.length ? <PerShare rows={answer.rows} /> : answer.pending ? <div className="fn-plot-empty" /> : <NoReports item={item} error={answer.error} />}
       </Block>
       {(rows.length > 0 || answer.pending) && (
         <Block title="Reports" eid="financials.earnings.reports" pending={answer.pending}>

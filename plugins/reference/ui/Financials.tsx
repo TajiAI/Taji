@@ -4,17 +4,17 @@
 import { Tabs } from "@base-ui/react/tabs";
 import { ChevronRight, Search, Share } from "lucide-react";
 import { useMemo, useState } from "react";
-import { rowsOf, type Filing } from "@taji/kit/filings/rows";
+import { providersOf, rowsOf, type Filing } from "@taji/kit/filings/rows";
 import { Overlay, Viewer } from "./filings/Viewer";
 import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
-import { Unserved, useProduct, useRows, type DetailsRow, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
+import { Unserved, useProduct, useProductEach, useRows, type DetailsRow, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import Flip from "@taji/kit/ui/Flip";
 import Card from "@taji/kit/ui/Card";
 import TabBar from "@taji/kit/ui/TabBar";
 import PageHead from "@taji/kit/ui/PageHead";
 import { Chart, type Series, Waterfall } from "@taji/kit/financials/Chart";
-import Dividends, { dividendsAsk } from "./Dividends";
+import Dividends, { aheadAsk, paidAsk } from "./Dividends";
 import Earnings, { reportsAsk } from "./Earnings";
 import Empty from "./Empty";
 import Executives from "./Executives";
@@ -270,14 +270,16 @@ export function FinancialsPane({ chart }: PaneProps) {
   return <Financials item={item} chart={chart} tab={tab} onTab={onTab} />;
 }
 
-/** The read a tab's body draws that its foot names the provider of; null for the statements' own (`kindOf`). */
-function sourceOf(tab: Tab, item: string): [product: Product, query: string] | null {
-  if (tab === "Holdings") return ["constituents", holdingsAsk(item)];
-  if (tab === "Dividends") return ["corporate_actions", dividendsAsk(item)];
-  if (tab === "Earnings") return ["earnings", reportsAsk(item)];
-  if (tab === "Forecast") return ["estimates", symbolsWord(item)];
-  if (tab === "Executives") return ["executive_comp", symbolsWord(item)];
-  return null;
+/** The reads a tab draws, whose providers its foot names together; `kind` its statements' (`kindOf`). */
+function readsOf(tab: Tab, kind: string | null, item: string): { product: Product; query: string }[] {
+  const symbols = symbolsWord(item);
+  if (kind) return [{ product: "fundamentals", query: asked(item, kind) }];
+  if (tab === "Holdings") return [{ product: "constituents", query: holdingsAsk(item) }];
+  if (tab === "Dividends") return [paidAsk(item), aheadAsk(item)].map((query) => ({ product: "corporate_actions", query }));
+  if (tab === "Earnings") return [{ product: "earnings", query: reportsAsk(item) }, { product: "transcripts", query: symbols }];
+  if (tab === "Forecast") return [{ product: "estimates", query: symbols }, { product: "ratings", query: symbols }, { product: "fundamentals", query: asked(item, "analyst") }];
+  if (tab === "Executives") return [{ product: "executive_comp", query: symbols }];
+  return [];
 }
 
 /** `wanted` is the tab asked for: one the symbol lacks, a fund's Statements or a company's Holdings, shows its first. */
@@ -289,8 +291,10 @@ export default function Financials({ item, chart = null, tab: wanted, onTab }: {
   const [statement, setStatement] = useState<Statement>("income");
   const kind = kindOf(tab, statement);
   const answer = useProduct<unknown>("fundamentals", kind && asked(item, kind));
-  const [product, query] = sourceOf(tab, item) ?? (["fundamentals", null] as const);
-  const sourced = useProduct<RowsBody>(product, query).data;
+  const reads = readsOf(tab, kind, item);
+  const served = useProductEach<RowsBody>(reads)
+    .map(({ data }, i) => ({ product: reads[i]!.product, by: providersOf(tab === "Holdings" ? holdingsBy(data) : data) }))
+    .filter(({ by }) => by.length);
   const name = about?.name ?? symbol;
   const pickTab = onTab ?? ((next: Tab) => showFinancials(item, next));
   const bodyScroll = useScrollRegion(`${symbol} ${tab.toLowerCase()}`);
@@ -312,7 +316,7 @@ export default function Financials({ item, chart = null, tab: wanted, onTab }: {
       <div className="fn-body" key={tab} {...bodyScroll}>
         <Body item={item} chart={chart} answer={answer} tab={tab} statement={statement} onStatement={setStatement} onTab={pickTab} />
       </div>
-      <Foot eid="financials.source" product={product} item={item} answer={product === "fundamentals" ? (answer.data as RowsBody | undefined) : product === "constituents" ? holdingsBy(sourced) : sourced} />
+      <Foot eid="financials.source" product={served[0]?.product ?? "fundamentals"} item={item} by={served.flatMap(({ by }) => by)} />
     </div>
   );
 }

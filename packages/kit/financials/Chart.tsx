@@ -87,7 +87,8 @@ export function Chart({ periods, series, stacked, shown = 7, eid }: { periods: s
   const slot = 100 / n;
   const width = stacked ? slot * 0.55 : (slot * 0.7) / Math.max(1, bars.length);
   return (
-    <div className="fc" data-eid={eid}>
+    // A narrow pane draws every other label longer than a year's.
+    <div className="fc" data-long={at.some((period) => period.length > 4) || undefined} data-eid={eid}>
       <div className="fc-row">
         <IconAct className="fc-page" label="Earlier periods" eid="financials.chart.earlier" icon={ChevronLeft} disabled={from === 0} onClick={() => setBack(back + 1)} />
         {lineScale && bars.length > 0 && <Axis s={lineScale} unit={lines[0]!.unit ?? "ratio"} side="l" />}

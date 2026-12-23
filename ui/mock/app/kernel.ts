@@ -1883,9 +1883,11 @@ export function install(scene: Scene): () => void {
     const tick = Number(barsOfItem(scene.tree, item)?.instrument?.facts.ticks?.[0]?.increment);
     return tick > 0 ? tick : undefined;
   };
-  /** `get/depth`'s answer folded as `query`'s `ticks` and `levels` ask (the kernel's `DepthFold`), on the symbol's tick; any other answer as it is. */
+  /** `get/depth`'s answer folded as `query`'s `ticks` and `levels` ask (the kernel's `DepthFold`), on the symbol's tick, and
+   *  `get/corporate_actions`' the ex-dates of its `from` and `to`; any other answer as it is. */
   const folded = (at: string, answer: { rows?: Record<string, unknown>[] }, query: URLSearchParams) => {
-    const [ticks, levels] = [query.get("ticks"), query.get("levels")];
+    const [ticks, levels, from, to] = ["ticks", "levels", "from", "to"].map((word) => query.get(word));
+    if (at === "get/corporate_actions" && answer.rows && from && to) return { ...answer, rows: answer.rows.filter(({ ex_date }) => typeof ex_date !== "string" || (from <= ex_date && ex_date <= to)) };
     return at === "get/depth" && answer.rows && (ticks !== null || levels !== null)
       ? { ...answer, rows: foldDepth(answer.rows, Number(ticks ?? 1), levels === null ? undefined : Number(levels), tickOf(query.get("symbols"))) }
       : answer;

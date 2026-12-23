@@ -8,6 +8,7 @@ import Card from "@taji/kit/ui/Card";
 import PageHead from "@taji/kit/ui/PageHead";
 import Article from "@taji/kit/ui/Article";
 import "./news.css";
+import { providersOf } from "@taji/kit/filings/rows";
 import { ago, latestNews, storiesOf, type Story } from "@taji/kit/news/rows";
 import { Logos } from "@taji/kit/ui/Logos";
 import Foot from "../Foot";
@@ -65,7 +66,7 @@ export default function NewsPage({ symbol }: { symbol: string }) {
           </Card>
         )}
       </div>
-      <Foot eid="news.source" product="news" item={symbol ? itemOf("equity", symbol) : undefined} answer={answer} />
+      <Foot eid="news.source" product="news" item={symbol ? itemOf("equity", symbol) : undefined} by={providersOf(answer)} />
       <Article rows={rows} at={open} onAt={setOpen} />
     </div>
   );

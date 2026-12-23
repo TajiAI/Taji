@@ -7,6 +7,8 @@ import { isFund } from "@taji/kit/advanced/rows";
 import { symbolsWord } from "@taji/kit/state/item";
 import { Unserved, useProduct, type DetailsRow } from "@taji/plugin";
 import { Chart } from "@taji/kit/financials/Chart";
+import { Amounts, NoDividends, useDividends } from "./Dividends";
+import { NoReports, PerShare, useReports } from "./Earnings";
 import { performance, showFinancials, useFinancials, type Read } from "./Financials";
 import { Largest, NoHoldings, useHoldings } from "./Holdings";
 import Options from "./Options";
@@ -50,11 +52,31 @@ function PriceTarget({ price, upside }: Target) {
 }
 
 /** A section nothing serves: its title over the empty state. */
-const Unread = ({ title, eid, product = null, error = null }: { title: string; eid: string; product?: string | null; error?: unknown }) => (
+const Unread = ({ title, eid }: { title: string; eid: string }) => (
   <Section title={title} eid={eid}>
-    <Unserved label={title} product={product} error={error} />
+    <Unserved label={title} />
   </Section>
 );
+
+/** The last reports' earnings per share. */
+function Reported({ item }: { item: string }) {
+  const { rows, pending, error } = useReports(item);
+  return (
+    <Section title="Earnings" eid="details.earnings" more={rows.length ? { label: "More earnings", tab: "Earnings", item } : undefined}>
+      {rows.length ? <PerShare rows={rows} shown={5} /> : pending ? <div className="fn-plot-empty" /> : <NoReports item={item} error={error} />}
+    </Section>
+  );
+}
+
+/** The last dividends a share. */
+function Paid({ item }: { item: string }) {
+  const { rows, pending, error } = useDividends(item);
+  return (
+    <Section title="Dividends" eid="details.dividends" more={rows.length ? { label: "More dividends", tab: "Dividends", item } : undefined}>
+      {pending ? <div className="fn-plot-empty" /> : rows.length ? <Amounts rows={rows} shown={5} /> : error ? <Unserved label="Dividends" product="corporate_actions" error={error} /> : <NoDividends item={item} />}
+    </Section>
+  );
+}
 
 /** A fund's ten largest holdings. */
 function Held({ item }: { item: string }) {
@@ -69,13 +91,13 @@ function Held({ item }: { item: string }) {
 export function SectionsOf({ item, keyStats, shown: on, read, fund = false }: { item: string; keyStats: boolean; shown: ReadonlySet<string>; read: Read; fund?: boolean }) {
   const { income, target, pending, error } = read;
   const [period, setPeriod] = useState<"annual" | "quarterly">("annual");
-  const show = (name: string) => on.has(name) && (fund ? name !== "Financials" && name !== "Analysts" : name !== "Holdings");
+  const show = (name: string) => on.has(name) && (fund ? !["Earnings", "Financials", "Analysts"].includes(name) : name !== "Holdings");
   if (on.size === 0) return null;
   return (
     <div className="ds" data-eid="details.fundamentals">
       {!pending && keyStats && show("Key stats") && <Unread title="Key stats" eid="details.keystats" />}
-      {!pending && show("Earnings") && <Unread title="Earnings" eid="details.earnings" product="earnings" />}
-      {!pending && show("Dividends") && <Unread title="Dividends" eid="details.dividends" />}
+      {show("Earnings") && <Reported item={item} />}
+      {show("Dividends") && <Paid item={item} />}
       {show("Holdings") && <Held item={item} />}
       {!pending && show("Financials") && (
         <Section

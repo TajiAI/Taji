@@ -123,7 +123,7 @@
 .fc-grid{position:absolute;left:0;right:0;height:1px;background:var(--line)}
 .fc-grid[data-zero]{background:var(--line-strong)}
 .fc-bar{position:absolute;display:block;border-radius:var(--r-mark) var(--r-mark) 0 0}
-.fc-x{position:absolute;bottom:0;height:18px;text-align:center;font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
+.fc-x{position:absolute;bottom:0;height:18px;display:flex;justify-content:center;text-align:center;font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
 .fc-plot:has(.fc-x-wrap){margin-bottom:var(--sp-4)}
 .fc-x-wrap{height:32px;white-space:normal;line-height:14px;font-size:var(--fs-micro)}
 .fc-lines{position:absolute;top:0;left:0;width:100%;overflow:visible;pointer-events:none}
@@ -215,7 +215,7 @@
   .fn-body{padding:var(--sp-12)}
   .fn-cards{grid-template-columns:1fr}
   /* a quarter's or a month's label is wider than its slot: every other one, the newest kept */
-  .fn-stack .fc-plot>div:nth-last-of-type(even)>.fc-x{display:none}
+  .fc[data-long] .fc-plot>div:nth-last-of-type(even)>.fc-x{display:none}
 }
 /* forced colours drop the charted row's fill and its series bar: a Highlight ring marks it */
 @media (forced-colors:active){.fn-tr[data-lit]{outline:2px solid Highlight;outline-offset:-2px}}
