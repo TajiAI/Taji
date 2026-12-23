@@ -65,14 +65,15 @@ afterEach(async () => {
   unmount = async () => {};
 });
 
-/** The ladder on AAPL over a paper row, One-click trading on, unmounted after the test. */
-async function mounted() {
+/** The ladder on AAPL over a paper row with its `orders`, One-click trading on, unmounted after the test. */
+async function mounted(orders: unknown[] = []) {
   previewTrading({ ...TRADING, one_click: true });
   sent.length = 0;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(["read", `${CHART}/view`], AAPL);
   client.setQueryData(["read", "ui"], { stage: "paper" });
   client.setQueryData(["read", "link"], { accounts: [PAPER] });
+  client.setQueryData(["read", `trading/${PAPER.id}/orders?working=1`], { rows: orders });
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () =>
     root.render(
@@ -383,5 +384,16 @@ test("the header names the one venue a book's scope states, and none otherwise",
   expect(venue()).toBe("1 venue · XNAS");
   await act(async () => live().frame({ type: "rows", id: depth().id, history: false, scope: { levels: null, venues: ["XNAS", "ARCX"] } } as never, rows()));
   expect(venue()).toBeNull();
+  untall();
+});
+
+test("an order Taji holds for a rule rests at no row; one the venue works sits in its own", async () => {
+  const untall = tall();
+  const limit = (price: string) => ({ Order: { instrument: { Equity: { symbol: "AAPL" } }, side: "Buy", qty: "1", entry: { Limit: price }, tif: "Day" } });
+  const works = { intent_id: "w", account: PAPER.id, intent: { kind: limit("94.99") }, state: "Acked", line_state: "WORKING", resting_qty: "1" };
+  const waits = { intent_id: "h", account: PAPER.id, symbol: "AAPL", kind: limit("94.98"), state: "held", held_by: "taji" };
+  await mounted([works, waits]);
+  await act(async () => print("95.00"));
+  expect([...document.querySelectorAll<HTMLElement>('[data-eid="ladder.order"]')].map((one) => [one.dataset.key, one.dataset.price])).toEqual([["w", "94.99"]]);
   untall();
 });
