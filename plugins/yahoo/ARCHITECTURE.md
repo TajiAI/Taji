@@ -1,6 +1,6 @@
 # Yahoo Finance: how it works
 
-Yahoo Finance is Taji's keyless default data source. From it Taji takes delayed and real-time bars, quotes, option chains, open interest, corporate actions, earnings, statements, short interest, analyst targets, news, search, predefined screens, and the market's earnings, splits, IPO and economic calendars. It needs no account and no key. The crate is `plugins/yahoo` (`taji-yahoo`), a data source only, with no venue and no link form. Its reads call the Python library yfinance in a confined worker process. Its live prints come off Yahoo's streamer socket, which the crate reads in Rust.
+Yahoo Finance is Taji's keyless default data source. From it Taji takes delayed and real-time bars, quotes, option chains, open interest, corporate actions, earnings, statements, short interest, analyst targets, analysts' estimates and rating changes, news, search, predefined screens, and the market's earnings, splits, IPO and economic calendars. It needs no account and no key. The crate is `plugins/yahoo` (`taji-yahoo`), a data source only, with no venue and no link form. Its reads call the Python library yfinance in a confined worker process. Its live prints come off Yahoo's streamer socket, which the crate reads in Rust.
 
 ## The vendor
 
@@ -26,7 +26,7 @@ A response of 400 or more switches strategy, fetches a fresh cookie and crumb, a
 | Family | Yahoo endpoint | yfinance call |
 |---|---|---|
 | Chart | `query2…/v8/finance/chart/{symbol}` (`scrapers/history.py:282`) | `Ticker.history` |
-| Quote summary | `query2…/v10/finance/quoteSummary` (`scrapers/quote.py:43`) | `Ticker.info`, `calendar`, `analyst_price_targets`, `recommendations`, `upgrades_downgrades` |
+| Quote summary | `query2…/v10/finance/quoteSummary` (`scrapers/quote.py:43`) | `Ticker.info`, `calendar`, `analyst_price_targets`, `recommendations`, `upgrades_downgrades`; `earningsTrend` through `Analysis._fetch_earnings_trend` (`scrapers/analysis.py:239`), as the frames yfinance builds of it drop `endDate` |
 | Quote | `query1…/v7/finance/quote?symbols=` (`scrapers/quote.py:671`), many symbols a request | `YfData().get_raw_json`, the call `Ticker.info` adds |
 | Options | `query2…/v7/finance/options/{ticker}` (`ticker.py:48`) | `Ticker.options`, `option_chain` |
 | Fundamentals timeseries | `query2…/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}` (`scrapers/fundamentals.py:125`) | `get_income_stmt`, `get_balance_sheet`, `get_cash_flow` |
@@ -60,8 +60,8 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/yahoo
 | A contract's `change`, `percentChange`, `inTheMoney`, `contractSize` and `currency`: `chain_row` reads the book, last, volume, open interest and implied volatility, and `chains` holds no column for the rest (its `multiplier` stays null). Yahoo states no greeks | `query2…/v7/finance/options/{ticker}`, `Ticker.option_chain` | `ticker.py:65-79`, 2026-12-04 |
 | A quote's `bidSize` and `askSize` (read, no unit stated, so `bid_size` and `ask_size` stay null) and `quoteSourceName` (read as `source`, used nowhere) | `query1…/v7/finance/quote` | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html) names no quote field; `yahoo.py` `quotes`, README [Quotes](README.md#quotes) |
 | The streamer frame's `exchange`, `change`, `change_percent` and `day_volume` (in the frame under Examples) and the rest of `PricingData`: a bid and ask with sizes, open, previous close, day high and low, currency, quote type, market hours, 24-hour volume, an option's strike, expiry and open interest, a coin's supply and market cap. `stream::decode` reads five fields, and no measured frame carries a bid or ask | `wss://streamer.finance.yahoo.com/?version=2` | `pricing.proto`, 2026-12-04 |
-| Analyst detail: `analyst_price_targets`' `current`, `high`, `low` and `median`, `recommendations`' counts (`strongBuy` to `strongSell`), each grade change's `firm`, `toGrade`, `fromGrade`, `action`, prior target and target action. `yahoo.py` `analyst` reads them all; `snapshot_rows` keeps the mean target and each change's target. Short interest's `shortPercentOfFloat` is read and dropped the same way | `quoteSummary` via `Ticker.analyst_price_targets`, `.recommendations`, `.upgrades_downgrades`, `.info` | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), 2026-12-04 |
-| Earnings estimates and surprise past the `Surprise(%)` the calendar page and the market's calendar state, which is read: `earnings_history` (`epsEstimate`, `epsActual`, `epsDifference`, `surprisePercent`), and `earnings_estimate`, `revenue_estimate`, `eps_trend`, `eps_revisions`, `growth_estimates` by period (`0q`, `+1q`, `0y`, `+1y`) | `Ticker` properties | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), 2026-12-04 |
+| Analyst detail: `analyst_price_targets`' `current`, `high`, `low` and `median`, `recommendations`' counts (`strongBuy` to `strongSell`) and each grade change's target action (`priceTargetAction`). `yahoo.py` `analyst` reads them all; `snapshot_rows` keeps the mean target and each change's target, `ratings` the rest of a change. Short interest's `shortPercentOfFloat` is read and dropped the same way | `quoteSummary` via `Ticker.analyst_price_targets`, `.recommendations`, `.upgrades_downgrades`, `.info` | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), 2026-12-04 |
+| Earnings estimates and surprise past the `Surprise(%)` the calendar page and the market's calendar state, which is read: `earnings_history` (`epsEstimate`, `epsActual`, `epsDifference`, `surprisePercent`), and by period (`0q`, `+1q`, `0y`, `+1y`) `eps_trend`, `eps_revisions`, `growth_estimates` and the year-ago figure and growth of `earnings_estimate` and `revenue_estimate`, whose low, mean, high and analysts `estimates` reads | `Ticker` properties | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), 2026-12-04 |
 | Holders and insiders: `major_holders`, `institutional_holders`, `mutualfund_holders`, `insider_purchases`, `insider_transactions`, `insider_roster_holders` | `Ticker` properties | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), 2026-12-04 |
 | `sec_filings`, `valuation` (nine measures by period), `shares`, `sustainability`, `funds_data` and `isin` | `Ticker` properties (`sec_filings`: `quoteSummary`'s `secFilings`) | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), `scrapers/quote.py`, 2026-12-04 |
 | Capital gains of a fund or ETF: `Ticker.capital_gains`, and the `Capital Gains` column of `history` | chart, `Ticker.history` | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), `scrapers/history.py`, 2026-12-04 |
@@ -133,9 +133,9 @@ There is no `VenueReads`, `ExecutionOps`, `ReconcileOps`, `Auth`, `VenueFacts` o
 | `own_details`, `details_from` | Its own `details` of every class it serves them for (equity, index, future, crypto), from `info`, read at the moment of asking. |
 | `sessions` | Equity bars take `session=extended` (yfinance `prepost`). |
 | `unranged` | `news`: a capped answer. |
-| `now_only` | `search`, `details`, `instrument`, `fundamentals`, `screener`, `ipos` and `statistics`, each for the classes it reads them for: Yahoo dates none of them. |
+| `now_only` | `search`, `details`, `instrument`, `fundamentals`, `estimates`, `screener`, `ipos` and `statistics`, each for the classes it reads them for: Yahoo dates none of them. |
 | `permits` | `SOCKETS` (16), the gate's default for a vendor that states no concurrency limit. |
-| `formats`, `parse`, `rows`, `bars` | The ten `yahoo.*.v1` formats and `yahoo.bars.v1`, each with its parser. |
+| `formats`, `parse`, `rows`, `bars` | The twelve `yahoo.*.v1` formats and `yahoo.bars.v1`, each with its parser. |
 | `bars_cap` | `CAP`: the classes, Taji's intervals, the `split` basis alone, `CostClass::Free`, `rate_per_min` 0 (unpublished), and the native intervals per class and session. |
 | `releases` | `Role::Calendar(HEADLINE)`: Yahoo's names for the kernel's headline economic events. |
 
@@ -170,6 +170,8 @@ There is no `VenueReads`, `ExecutionOps`, `ReconcileOps`, `Auth`, `VenueFacts` o
 | `kind=float`, `short_interest`, `analyst` | `Ticker.info`; `analyst_price_targets`, `recommendations`, `upgrades_downgrades` | `yahoo.py` `info`, `shorts`, `analyst` |
 | `GET /get/corporate_actions?symbols=…` | `Ticker.dividends`, `.splits` | `yahoo.py` `actions`; `corporate_actions_rows` |
 | `GET /get/earnings?symbols=…` | `get_earnings_dates(limit=100)`, `Ticker.calendar`, then `actions` | `yahoo.py` `earnings`, `actions`; `earnings_rows` |
+| `GET /get/estimates?symbols=…` | `quoteSummary` `earningsTrend` | `yahoo.py` `estimates`; `estimate_body_rows`, `estimates_rows` |
+| `GET /get/ratings?symbols=…` | `Ticker.upgrades_downgrades` | `yahoo.py` `ratings`; `rating_body_rows`, `ratings_rows` |
 | `get/earnings`, `get/corporate_actions` without `symbols`; `GET /get/ipos` | `Calendars.get_earnings_calendar`, `get_splits_calendar`, `get_ipo_info_calendar` | `calendar_pages` → `Client::calendar_pages` → `yahoo.py` `calendar` |
 | `GET /get/economic` | POST visualization, `entityIdType: economic_event` | `source.rs` `read` → `Client::economic` → `yahoo.py` `economic` |
 | `GET /get/news?symbols=…` | `yf.Search(symbol, news_count≤25).news` | `yahoo.py` `news`; `news_rows` |
@@ -276,7 +278,7 @@ Decoded against `pricing.proto`, it holds `id` "AAPL", `price` 100.5 (float32), 
  "provider": "yahoo",
  "rate_per_min": 0,
  "reads": {
-  "history": ["bars", "details", "instrument", "screener", "corporate_actions", "earnings", "news", "search", "fundamentals"],
+  "history": ["bars", "details", "instrument", "screener", "corporate_actions", "earnings", "estimates", "ratings", "news", "search", "fundamentals"],
   "live": ["quotes", "trades"],
   "more": ["bars session=extended", "fundamentals kind"],
   "realtime": ["quotes"]
@@ -293,7 +295,7 @@ Decoded against `pricing.proto`, it holds `id` "AAPL", `price` 100.5 (float32), 
 |---|---|---|
 | Offline unit tests: mapping, parsing, spelling, the stream's redial over a local socket | `cargo test -p taji-yahoo --lib` | nothing |
 | Python tests: `yahoo.py` over a fake yfinance on `Worker::direct` | `cargo test -p taji-yahoo --lib -- --ignored`, or `engine/crates/taji/scripts/python_gate.sh` (it sources `plugins/yahoo/scripts/python_gate.sh`) | `make setup` (`.python`) |
-| Live suite against Yahoo: info, bars, actions, earnings, chains, search, quotes, an unknown symbol, fundamentals, economic, calendars, native 60m and 4h | `cargo test -p taji-yahoo --test live -- --ignored --test-threads=1 [filter]` | Python, network; no key |
+| Live suite against Yahoo: info, bars, actions, earnings, estimates, ratings, chains, search, quotes, an unknown symbol, fundamentals, economic, calendars, native 60m and 4h | `cargo test -p taji-yahoo --test live -- --ignored --test-threads=1 [filter]` | Python, network; no key |
 | Every Yahoo read over the wire on a scratch kernel | `engine/crates/taji-open/scripts/vendor_live.sh yahoo` | Python, network; no key |
 | Forex bars through `hub::serve` | `cargo test -p taji-open --test yahoo_forex_live -- --ignored --nocapture --test-threads=1` | Python, network |
 | Native tiers against the 1m fold | `cargo test -p taji-open --test tier_native_live -- --ignored --nocapture --test-threads=1` | Python; the other vendors' keys for their legs |

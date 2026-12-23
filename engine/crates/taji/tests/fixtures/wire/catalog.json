@@ -57966,7 +57966,14 @@
         }
       ],
       "origin": "taji",
-      "readiness": [],
+      "readiness": [
+        {
+          "class": "equity",
+          "missing": [],
+          "sentence": "Ready: analysts' estimates from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
+        }
+      ],
       "schema": {
         "additionalProperties": false,
         "properties": {
@@ -58128,7 +58135,14 @@
         }
       ],
       "origin": "taji",
-      "readiness": [],
+      "readiness": [
+        {
+          "class": "equity",
+          "missing": [],
+          "sentence": "Ready: analysts' ratings from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
+        }
+      ],
       "schema": {
         "additionalProperties": false,
         "properties": {

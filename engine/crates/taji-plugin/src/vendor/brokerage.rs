@@ -150,8 +150,8 @@ pub mod read {
 /// As `taji_brokerage::reference`.
 pub mod reference {
     pub use taji_brokerage::reference::{
-        Caev, Currency, FundamentalKind, Line, Period, SCANS, Stat, TickRung, Unit, knowable,
-        new_york,
+        Caev, Currency, EstimateLine, FundamentalKind, Line, Period, RatingAction, SCANS, Stat,
+        TickRung, Unit, knowable, new_york,
     };
 
     /// As `taji_brokerage::reference::constituents`.

@@ -27,8 +27,8 @@ Adapter: built
 | ownership_stakes | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | executive_comp | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | political_trades | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
-| estimates | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
-| ratings | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| estimates | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| ratings | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | transcripts | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
 | search | sent / — / — | sent / — / — | sent / — / — | — / — / — | sent / — / — | — / — / — | offered / — / — |
 | statistics | — / — / — | — / — / — | sent / — / — | sent / — / — | — / — / — | — / — / — | — / — / — |
@@ -82,10 +82,12 @@ The optional columns of a product's rows it fills, where it has declared them; a
 - equity corporate_actions: ex_date, effective_date, amount, currency, ratio_from, ratio_to
 - equity details: name, kind, exchange, currency, country, sector, industry, description, ceo, headquarters, employees, homepage, price_decimals, session_time_zone, market_cap, pe, float, high_52w, dividend_yield, dividend_per_share, ex_dividend_date, next_earnings
 - equity earnings: report_date, timing, eps_estimate, eps_actual, eps_surprise_pct, revenue_estimate
+- equity estimates: low, mean, high, analysts, unit
 - equity fundamentals: period_end_date, fiscal_year, fiscal_quarter, value
 - equity instrument: class, kind, exchange, currency, listed_date
 - equity news: url, source
 - equity quotes: bid, ask, delayed, last, prev_close, change, change_pct
+- equity ratings: date, action, grade_from, grade_to, target_from, target_to
 - equity screener: name, last, change, change_pct, volume, list
 - equity search: provider, name, class, kind, exchange
 - equity trades: size, delayed

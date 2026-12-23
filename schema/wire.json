@@ -55583,7 +55583,9 @@
           "Market data"
         ],
         "x-taji": {
-          "classes": [],
+          "classes": [
+            "equity"
+          ],
           "columns": [
             {
               "name": "symbol",
@@ -61250,7 +61252,9 @@
           "Market data"
         ],
         "x-taji": {
-          "classes": [],
+          "classes": [
+            "equity"
+          ],
           "columns": [
             {
               "name": "symbol",

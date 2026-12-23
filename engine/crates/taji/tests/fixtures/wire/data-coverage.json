@@ -6810,6 +6810,13 @@
           "eps_surprise_pct",
           "revenue_estimate"
         ],
+        "estimates": [
+          "low",
+          "mean",
+          "high",
+          "analysts",
+          "unit"
+        ],
         "fundamentals": [
           "period_end_date",
           "fiscal_year",
@@ -6835,6 +6842,14 @@
           "prev_close",
           "change",
           "change_pct"
+        ],
+        "ratings": [
+          "date",
+          "action",
+          "grade_from",
+          "grade_to",
+          "target_from",
+          "target_to"
         ],
         "screener": [
           "name",
@@ -6882,6 +6897,8 @@
           "bars",
           "corporate_actions",
           "earnings",
+          "estimates",
+          "ratings",
           "fundamentals",
           "search",
           "details",
@@ -6913,6 +6930,8 @@
           "screener",
           "corporate_actions",
           "earnings",
+          "estimates",
+          "ratings",
           "news",
           "search",
           "fundamentals"

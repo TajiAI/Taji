@@ -162,6 +162,10 @@ pub static BUILD: Ties = Ties {
             None,
             &["robinhood-agentic", "fmp"],
         ),
+        // FMP states more periods and lines.
+        (DataProduct::Estimates, None, &["fmp", "yahoo"]),
+        // Yahoo states each action's instant and prior target.
+        (DataProduct::Ratings, None, &["yahoo", "fmp"]),
         // SSGA files its own funds and dates them.
         (DataProduct::Constituents, None, &["ssga", "fmp"]),
         (
