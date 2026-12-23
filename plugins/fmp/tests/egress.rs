@@ -340,7 +340,6 @@ async fn bars() {
         ("index:$SPX", T::OneMinute, Adjustment::SplitSpinoff),
         ("equity:AAPL", T::OneMinute, Adjustment::SplitSpinoff),
         ("equity:AAPL", T::FiveMinute, Adjustment::Raw),
-        ("equity:AAPL", T::FifteenMinute, Adjustment::SplitSpinoff),
         ("equity:AAPL", T::ThirtyMinute, Adjustment::Raw),
     ];
     let client = client(&up);

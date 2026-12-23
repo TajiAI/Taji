@@ -20,11 +20,12 @@ const ASKED = `symbols=${encodeURIComponent(ITEM)}`;
 const [REPORTS, CALLS, ACTIONS, AHEAD] = [`get/earnings?${ASKED}&from=2021-12-16&to=2027-04-15`, `get/transcripts?${ASKED}`, `get/corporate_actions?${ASKED}&from=2021-12-16&to=2026-12-16`, `get/corporate_actions?${ASKED}&from=2026-12-17&to=2027-04-15`];
 const refused = (product: string) => new Refused(`get/${product}`, 501, { error: "not_served", product, class: "equity", skipped: [], reason: "" });
 
-/** `page` about a stock over a kernel whose reads at the seeded keys answered (an `Error` refused it); every other read pending. */
+/** `page` about a stock over a kernel whose reads at the seeded keys answered (an `Error` refused it, `[rows, Error]` answered and then refused a reread); every other read pending. */
 function draw(page: ReactNode, answers: Record<string, unknown>) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   for (const [path, answer] of Object.entries({ [`get/details?${ASKED}`]: { name: "Quill Point", kind: "stock" }, ...answers })) {
-    if (answer instanceof Error) client.getQueryCache().build(client, { queryKey: ["read", path] }).setState({ status: "error", error: answer, fetchStatus: "idle" });
+    if (Array.isArray(answer)) client.getQueryCache().build(client, { queryKey: ["read", path] }).setState({ status: "error", data: answer[0], error: answer[1], fetchStatus: "idle" });
+    else if (answer instanceof Error) client.getQueryCache().build(client, { queryKey: ["read", path] }).setState({ status: "error", error: answer, fetchStatus: "idle" });
     else client.setQueryData(["read", path], answer);
   }
   return renderToStaticMarkup(<QueryClientProvider client={client}>{page}</QueryClientProvider>);
@@ -150,6 +151,12 @@ test("the past dividends unread, one declared ahead stands and the tab and Detai
   const details = draw(<DetailsSections item={ITEM} keyStats={false} shown={new Set(["Dividends"])} />, answers);
   expect(words(details)).toContain("The last five years of dividends could not be read One: 502");
   expect(details).not.toContain("fc-bar");
+  // Five years already read stay drawn where only a reread of them failed.
+  const kept = { [ACTIONS]: [{ rows: [paid("p", "2026-08-10", "0.27")] }, broke], [AHEAD]: { rows: [] } };
+  for (const page of [shown("Dividends", kept), draw(<DetailsSections item={ITEM} keyStats={false} shown={new Set(["Dividends"])} />, kept)]) {
+    expect(page).toContain("fc-bar");
+    expect(words(page)).not.toContain("could not be read");
+  }
 });
 
 test("a tab's foot names every provider of what it draws, and one that served nothing of it is not named", () => {

@@ -60,7 +60,6 @@ fn route(
     let route = match timeframe {
         Timeframe::OneMinute => "/stable/historical-chart/1min",
         Timeframe::FiveMinute => "/stable/historical-chart/5min",
-        Timeframe::FifteenMinute => "/stable/historical-chart/15min",
         Timeframe::ThirtyMinute => "/stable/historical-chart/30min",
         _ => return None,
     };

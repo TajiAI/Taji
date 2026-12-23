@@ -328,7 +328,6 @@ async fn each_intraday_size_and_basis_is_asked_as_fmp_names_it() {
     for (item, timeframe, basis) in [
         ("equity:ZZZ", T::OneMinute, A::SplitSpinoff),
         ("equity:ZZZ", T::FiveMinute, A::Raw),
-        ("equity:ZZZ", T::FifteenMinute, A::SplitSpinoff),
         ("index:$SPX", T::ThirtyMinute, A::Raw),
         ("index:$SPX", T::Daily, A::Split),
         ("crypto:BTC/USD", T::Daily, A::Raw),
@@ -344,7 +343,6 @@ async fn each_intraday_size_and_basis_is_asked_as_fmp_names_it() {
         [
             format!("/stable/historical-chart/1min?symbol=ZZZ&{on}"),
             format!("/stable/historical-chart/5min?symbol=ZZZ&{on}&nonadjusted=true"),
-            format!("/stable/historical-chart/15min?symbol=ZZZ&{on}"),
             format!("/stable/historical-chart/30min?symbol=%5EGSPC&{on}"),
             format!("/stable/historical-price-eod/full?symbol=%5EGSPC&{on}"),
             format!("/stable/historical-price-eod/full?symbol=BTCUSD&{on}"),

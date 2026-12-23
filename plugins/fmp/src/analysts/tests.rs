@@ -332,36 +332,51 @@ async fn another_day_another_firm_or_a_second_target_is_not_joined() {
     );
 }
 
-/// A grade states its day alone, so today's is known once read, and a read at a
-/// past instant leaves out that day's: the target it would join stays, known at
-/// its own instant, and an older action takes its place under a `limit`.
-#[test]
-fn a_past_read_holds_the_actions_known_by_then() {
-    let read = |by| {
-        let rows = actions(
-            vec![
-                grade("2026-12-18", "Zed Research"),
-                grade("2026-12-15", "Example Bank"),
-            ],
-            vec![target("2026-12-18T09:30:00.000Z", "Zed Research")],
-            &Days::of(None, None),
-            (by, NOON),
-        );
-        ratings_rows(&json!({ "rows": rows }), NOON)
-            .into_iter()
-            .inspect(|row| assert!(row.knowable_utc <= by, "known by the read: {row:?}"))
-            .map(|row| (row.firm, row.action.is_some(), row.target_to.is_some()))
-            .collect::<Vec<_>>()
-    };
+/// A grade states its day alone, so a read at a past instant, of a span or not,
+/// leaves out that day's: the target it would join stays, known at its own
+/// instant, and an older action takes its place under a `limit`.
+#[tokio::test]
+async fn a_past_read_holds_the_actions_known_by_then() {
     let of = |firm: &str, graded, targeted| (firm.to_string(), graded, targeted);
     let older = of("Example Bank", true, false);
-    assert_eq!(read(NOON), [of("Zed Research", true, true), older.clone()]);
-    let afternoon = at("2026-12-18", "15:00:00");
-    assert_eq!(
-        read(afternoon),
-        [of("Zed Research", false, true), older.clone()]
-    );
-    assert_eq!(read(at("2026-12-18", "09:00:00")), [older]);
+    let apart = vec![of("Zed Research", false, true), older.clone()];
+    let since = Some(ended("2026-11-30"));
+    let afternoon = at("2026-12-11", "15:00:00");
+    for (from, to, held) in [
+        (None, at("2026-12-11", "09:00:00"), vec![older.clone()]),
+        (None, afternoon, apart.clone()),
+        (since, afternoon + 1, apart),
+        // A span's last day is whole.
+        (
+            since,
+            ended("2026-12-11"),
+            vec![of("Zed Research", true, true), older],
+        ),
+    ] {
+        let ask = Unit {
+            from,
+            to: Some(to),
+            ..of_zzz(DataProduct::Ratings, &[])
+        };
+        let rows = rated(
+            &ask,
+            json!([
+                grade("2026-12-11", "Zed Research"),
+                grade("2026-12-08", "Example Bank")
+            ]),
+            json!([target("2026-12-11T09:30:00.000Z", "Zed Research")]),
+        )
+        .await;
+        assert!(rows.iter().all(|row| row.knowable_utc <= to), "{rows:?}");
+        let rows: Vec<_> = (rows.into_iter())
+            .map(|row| (row.firm, row.action.is_some(), row.target_to.is_some()))
+            .collect();
+        assert_eq!(rows, held, "{from:?} to {to}");
+    }
+}
+
+#[test]
+fn todays_grade_is_known_once_read() {
     let today = actions(
         vec![grade("2026-12-21", "Zed Research")],
         Vec::new(),
@@ -378,23 +393,23 @@ async fn the_markets_latest_are_us_stocks_known_at_their_new_york_instants() {
     let rows = rated(
         &ask,
         json!([
-            told("ZZZ-B", "2026-12-18T10:00:00.000Z", "Zed Research"),
-            told("ZZZ.L", "2026-12-18T09:45:00.000Z", "Zed Research"),
+            told("ZZZ-B", "2026-12-11T10:00:00.000Z", "Zed Research"),
+            told("ZZZ.L", "2026-12-11T09:45:00.000Z", "Zed Research"),
         ]),
-        json!([target("2026-12-18T09:30:00.000Z", "Zed Research")]),
+        json!([target("2026-12-11T09:30:00.000Z", "Zed Research")]),
     )
     .await;
     assert_eq!(rows.len(), 1, "a foreign listing is none");
     let row = &rows[0];
-    assert_eq!((row.symbol.as_str(), row.date), ("ZZZ.B", on("2026-12-18")));
+    assert_eq!((row.symbol.as_str(), row.date), ("ZZZ.B", on("2026-12-11")));
     assert_eq!(
         row.knowable_utc,
-        at("2026-12-18", "10:00:00"),
+        at("2026-12-11", "10:00:00"),
         "the later of the two, in New York for all its Z"
     );
     assert_eq!((row.action, &row.grade_from), (None, &None));
 
-    let alone = json!([told("ZZZ-B", "2026-12-18T10:00:00.000Z", "Zed Research")]);
+    let alone = json!([told("ZZZ-B", "2026-12-11T10:00:00.000Z", "Zed Research")]);
     let rows = rated(&ask, alone, json!([])).await;
     assert_eq!(rows[0].price_then, dec("20.5"));
     assert_eq!(rows[0].url.as_deref(), Some("https://zed.example/grade"));
@@ -691,6 +706,9 @@ fn a_speaker_is_a_short_capitalised_name_and_no_sentence() {
         ("Pat Sample, Jr.", true),
         ("Pat Sample, CFA", true),
         ("Pat van der Sample", true),
+        ("Pat du Sample", true),
+        ("Pat dos Sample e Example", true),
+        ("Pat ten Sample", true),
         ("Pat Sample and Lee Example", true),
         ("My second question", false),
         ("Fiscal 2027", false),

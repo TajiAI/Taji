@@ -28,11 +28,6 @@ accept: */*
 accept-encoding: gzip
 apikey: fmp-TEST
 
-http GET /stable/historical-chart/15min?symbol=AAPL&from=2026-12-14&to=2026-12-18
-accept: */*
-accept-encoding: gzip
-apikey: fmp-TEST
-
 http GET /stable/historical-chart/30min?symbol=AAPL&from=2026-12-14&to=2026-12-18&nonadjusted=true
 accept: */*
 accept-encoding: gzip

@@ -54,11 +54,11 @@ const columns = (today: string): Columns<Dividend> => [
 // A regular and a special dividend may share a day: a row's place tells them apart.
 const placed = (row: Dividend, i: number) => `${row.date}|${i}`;
 
-/** `item`'s dividends, the oldest first; `error` where the past ones were refused. */
+/** `item`'s dividends, the oldest first; `error` where the past ones were refused, none read before. */
 export function useDividends(item: string): { rows: Dividend[]; pending: boolean; error: Error | null } {
   const [paid, ahead] = [useRows("corporate_actions", paidAsk(item)), useRows("corporate_actions", aheadAsk(item))];
   const rows = useMemo(() => [paid.data, ahead.data].flatMap((one) => dividendsOf(one) ?? []).sort((a, b) => a.date.localeCompare(b.date)), [paid.data, ahead.data]);
-  return { rows, pending: paid.pending || ahead.pending, error: paid.error };
+  return { rows, pending: paid.pending || ahead.pending, error: paid.data === undefined ? paid.error : null };
 }
 
 /** The dividends as bars, the last `shown` at a time. */

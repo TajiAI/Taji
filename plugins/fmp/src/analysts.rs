@@ -28,8 +28,9 @@ const PAGE: u32 = 250;
 const NAME: usize = 60;
 
 /// The words of a name that start in lower case.
-const JOINING: [&str; 14] = [
-    "al", "and", "bin", "da", "de", "del", "den", "der", "di", "la", "le", "of", "van", "von",
+const JOINING: [&str; 27] = [
+    "al", "and", "ben", "bin", "da", "das", "de", "del", "den", "der", "di", "do", "dos", "du",
+    "e", "el", "ibn", "la", "le", "of", "te", "ten", "ter", "van", "von", "y", "zu",
 ];
 
 /// What follows a comma in a name.
@@ -156,16 +157,17 @@ pub(crate) async fn ratings(client: &Client, ask: &Unit) -> Result<Value, Vendor
     if ask.asked.is_some() && grades.is_empty() && targets.is_empty() {
         return Err(lacked.map_or_else(|| none(ask), one_of));
     }
-    // A span's end bounds the days of its actions, not when they were known.
-    let by = ask.to.filter(|_| ask.from.is_none()).unwrap_or_else(now);
-    let rows = actions(grades, targets, &days, (by, now()));
+    let seen = now();
+    let by = read::unit_at(ask, seen).unwrap_or(seen);
+    let rows = actions(grades, targets, &days, (by, seen));
     listed_body(ask, rows, graded.max(targeted), &days)
 }
 
 /// The actions `grades` and `targets`, read at `seen`, state of US stocks in
-/// `days`, known `by` then, the newest first: a firm's one grade and one target of a stock on one
-/// day are one action, any more of either each its own. The hub cuts an answer
-/// to its `limit` as it comes, before it drops what is not known yet.
+/// `days`, known `by` then, the newest first: a firm's one grade and one target
+/// of a stock on one day are one action, any more of either each its own. The
+/// hub cuts an answer to its `limit` as it comes, before it drops what is not
+/// known yet.
 fn actions(
     grades: Vec<Value>,
     targets: Vec<Value>,
