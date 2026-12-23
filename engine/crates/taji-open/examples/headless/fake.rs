@@ -12,8 +12,8 @@
 //! ([`gap_bars`]) and its `fake.levels` ([`levels`]), and two of
 //! [`SYMBOL`]'s; the planted
 //! breakouts', volatility's and VIX stand-in's bars ([`scheduled`]), the volatility's `iv` each
-//! session; and [`drift::SLOW`]'s, [`SLOW_BY`] late, and
-//! [`drift::SILENT`]'s, never. [`chains`] lists the same chain on every
+//! session; and [`drift::SLOW`]'s, once [`drift::RELEASE`]
+//! exists, and [`drift::SILENT`]'s, never. [`chains`] lists the same chain on every
 //! planted symbol.
 
 use std::future::Future;
@@ -168,9 +168,6 @@ fn vol_closes() -> Vec<f64> {
         })
         .collect()
 }
-
-/// How late each of [`drift::SLOW`]'s bars reads answers.
-const SLOW_BY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The breakout symbol `key` names, `k` of `FAKEBO<k>`.
 fn breakout_key(key: &str) -> Option<usize> {
@@ -782,8 +779,8 @@ impl HistoricalData for Bars {
         let silent = item.key() == drift::SILENT;
         let bars = bars(item, timeframe, start, end);
         Box::pin(async move {
-            if slow {
-                tokio::time::sleep(SLOW_BY).await;
+            while slow && !std::path::Path::new(drift::RELEASE).exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             if silent {
                 std::future::pending::<()>().await;

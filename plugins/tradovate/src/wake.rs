@@ -6,11 +6,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, Stream, StreamExt};
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::egress::Frame;
 use tokio::sync::broadcast;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::{ACCESS_TOKEN, Session};
 
@@ -91,6 +91,20 @@ struct Ended {
     ticket: Option<Value>,
 }
 
+/// The socket's next frame, any kind, `heard` moved to it; `Err` once none
+/// came within `deadline` of the last.
+async fn next_frame(
+    socket: &mut (impl Stream<Item = tungstenite::Result<Message>> + Unpin),
+    heard: &mut tokio::time::Instant,
+    deadline: Duration,
+) -> Result<Message, String> {
+    let frame = tokio::time::timeout_at(*heard + deadline, socket.next())
+        .await
+        .map_err(|_| format!("no frame in {deadline:?}"))?;
+    *heard = tokio::time::Instant::now();
+    frame.ok_or("closed")?.map_err(|e| e.to_string())
+}
+
 /// One connection until it drops; its sync request carries `ticket`.
 async fn sync(
     session: &Session,
@@ -114,11 +128,7 @@ async fn sync(
         // The token leaves only as the login's own auth frame, so the socket
         // is read whole until the server's `o` asks for it.
         loop {
-            let frame = tokio::time::timeout_at(heard + deadline, socket.ws().next())
-                .await
-                .map_err(|_| format!("no frame in {deadline:?}"))?;
-            heard = tokio::time::Instant::now();
-            let text = match frame.ok_or("closed")?.map_err(|e| e.to_string())? {
+            let text = match next_frame(socket.ws(), &mut heard, deadline).await? {
                 Message::Text(text) => text,
                 Message::Close(_) => return Err("closed".to_string()),
                 _ => continue,
@@ -141,12 +151,9 @@ async fn sync(
                     sink.send(Message::text("[]")).await.map_err(|e| e.to_string())?;
                     continue;
                 }
-                frame = tokio::time::timeout_at(heard + deadline, stream.next()) => {
-                    frame.map_err(|_| format!("no frame in {deadline:?}"))?
-                }
+                frame = next_frame(&mut stream, &mut heard, deadline) => frame?,
             };
-            heard = tokio::time::Instant::now();
-            let text = match frame.ok_or("closed")?.map_err(|e| e.to_string())? {
+            let text = match frame {
                 Message::Text(text) => text,
                 Message::Close(_) => return Err("closed".to_string()),
                 _ => continue,
@@ -319,30 +326,21 @@ mod tests {
     }
 
     /// Heartbeats, which are frames, hold a socket past the deadline.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn heartbeats_hold_the_socket_past_the_deadline() {
-        let rest = MockServer::start().await;
-        let session = session_on(&rest, "t1").await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/v1/websocket", listener.local_addr().unwrap());
-        let (deadline, floor) = (Duration::from_millis(300), Duration::from_millis(10));
-        let mut woke = wake_within(session, url, 41, deadline, floor);
-
-        let mut ws = synced_socket(&listener).await;
-        tokio::time::timeout(HANG, woke.recv())
-            .await
-            .expect("the sync wakes")
-            .unwrap();
-        for _ in 0..4 {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            ws.send(Message::text("h")).await.unwrap();
+        let beats = futures_util::stream::iter(0..5).then(|_| async {
+            tokio::time::sleep(READ_DEADLINE * 2 / 3).await;
+            Ok(Message::text("h"))
+        });
+        let mut socket = Box::pin(beats.chain(futures_util::stream::pending()));
+        let mut heard = tokio::time::Instant::now();
+        for _ in 0..5 {
+            let frame = next_frame(&mut socket, &mut heard, READ_DEADLINE).await;
+            assert_eq!(frame, Ok(Message::text("h")), "a heartbeat holds it");
         }
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), ws.next())
-                .await
-                .is_err(),
-            "heartbeats hold the socket past the deadline"
-        );
+        let lost = next_frame(&mut socket, &mut heard, READ_DEADLINE).await;
+        assert!(lost.is_err(), "{lost:?}");
+        assert_eq!(heard.elapsed(), READ_DEADLINE);
     }
 
     /// A `p-ticket` where the sync answer belongs was not handled.

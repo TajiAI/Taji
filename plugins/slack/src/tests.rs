@@ -694,6 +694,7 @@ async fn a_slow_api_call_times_out() {
     );
 }
 
+/// An hour's wait holds every call; one of 0 s has passed.
 #[tokio::test]
 async fn a_429_refuses_every_call_unsent_until_its_retry_after() {
     let server = MockServer::start().await;
@@ -703,15 +704,17 @@ async fn a_429_refuses_every_call_unsent_until_its_retry_after() {
         &server,
     )
     .await;
-    Mock::given(path("/chat.postMessage"))
-        .respond_with(
-            ResponseTemplate::new(429)
-                .insert_header("retry-after", "1")
-                .set_body_json(json!({ "ok": false, "error": "ratelimited" })),
-        )
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
+    for wait in ["3600", "0"] {
+        Mock::given(path("/chat.postMessage"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("retry-after", wait)
+                    .set_body_json(json!({ "ok": false, "error": "ratelimited" })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+    }
     Mock::given(path("/chat.postMessage"))
         .respond_with(ok(json!({ "ts": "1700000000.000100" })))
         .mount(&server)
@@ -722,19 +725,23 @@ async fn a_429_refuses_every_call_unsent_until_its_retry_after() {
         image: None,
     };
     match slack.send(&secret(), "U1", &text("a")).await {
-        Err(Failed::Unreached(why)) => assert!(why.contains("1 s"), "{why}"),
+        Err(Failed::Unreached(why)) => assert!(why.contains("waits 3600 s"), "{why}"),
         other => panic!("{other:?}"),
     }
     let sent = server.received_requests().await.unwrap().len();
     match slack.send(&secret(), "U1", &text("b")).await {
-        Err(Failed::Unreached(why)) => assert!(why.contains("again in 1 s"), "{why}"),
+        Err(Failed::Unreached(why)) => assert!(why.contains("it sends again in"), "{why}"),
         other => panic!("{other:?}"),
     }
     let ended = slack.run(secret(), Inbox::new(|_| {})).await;
     assert!(matches!(ended, Failed::Unreached(_)), "{ended:?}");
     assert_eq!(server.received_requests().await.unwrap().len(), sent);
 
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let slack = Slack::at(&server.uri());
+    match slack.send(&secret(), "U1", &text("a")).await {
+        Err(Failed::Unreached(why)) => assert!(why.contains("waits 0 s"), "{why}"),
+        other => panic!("{other:?}"),
+    }
     assert_eq!(
         slack.send(&secret(), "U1", &text("c")).await.unwrap(),
         "1700000000.000100"

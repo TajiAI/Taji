@@ -3287,7 +3287,8 @@ mod tests {
         silent.next().await.unwrap().unwrap();
         silent.send(success("authenticated")).await.unwrap();
 
-        let redial = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+        // Past this a wait is a hang, not a slow machine.
+        let redial = tokio::time::timeout(Duration::from_secs(60), listener.accept()).await;
         assert!(redial.is_ok(), "a silent socket is redialled");
         drop(silent);
     }

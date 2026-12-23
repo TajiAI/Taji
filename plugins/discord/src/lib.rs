@@ -438,22 +438,25 @@ mod tests {
         assert_eq!(opened_dms(&server.received_requests().await.unwrap()), 2);
     }
 
+    /// An hour's wait holds every call; one of 0 s has passed.
     #[tokio::test]
     async fn a_429_refuses_every_call_unsent_until_its_retry_after() {
         let server = MockServer::start().await;
         dm_opened(&server).await;
-        Mock::given(method("POST"))
-            .and(path("/channels/900/messages"))
-            .respond_with(
-                ResponseTemplate::new(429)
-                    .insert_header("Retry-After", "1")
-                    .set_body_json(json!({
-                        "message": "You are being rate limited.", "retry_after": 0.64, "global": false,
-                    })),
-            )
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
+        for wait in ["3600", "0"] {
+            Mock::given(method("POST"))
+                .and(path("/channels/900/messages"))
+                .respond_with(
+                    ResponseTemplate::new(429)
+                        .insert_header("Retry-After", wait)
+                        .set_body_json(json!({
+                            "message": "You are being rate limited.", "retry_after": 0.64, "global": false,
+                        })),
+                )
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
         Mock::given(method("POST"))
             .and(path("/channels/900/messages"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "777" })))
@@ -461,12 +464,12 @@ mod tests {
             .await;
         let discord = Discord::at(&server.uri());
         match discord.send(&secret(), "42", &text("a")).await {
-            Err(Failed::Unreached(why)) => assert!(why.contains("1 s"), "{why}"),
+            Err(Failed::Unreached(why)) => assert!(why.contains("waits 3600 s"), "{why}"),
             other => panic!("{other:?}"),
         }
         let sent = server.received_requests().await.unwrap().len();
         match discord.send(&secret(), "42", &text("b")).await {
-            Err(Failed::Unreached(why)) => assert!(why.contains("again in 1 s"), "{why}"),
+            Err(Failed::Unreached(why)) => assert!(why.contains("it sends again in"), "{why}"),
             other => panic!("{other:?}"),
         }
         assert!(matches!(
@@ -475,7 +478,11 @@ mod tests {
         ));
         assert_eq!(server.received_requests().await.unwrap().len(), sent);
 
-        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let discord = Discord::at(&server.uri());
+        match discord.send(&secret(), "42", &text("a")).await {
+            Err(Failed::Unreached(why)) => assert!(why.contains("waits 0 s"), "{why}"),
+            other => panic!("{other:?}"),
+        }
         assert_eq!(
             discord.send(&secret(), "42", &text("c")).await.unwrap(),
             "777"
