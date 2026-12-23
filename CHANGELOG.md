@@ -88,6 +88,39 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - **Undo** under an answer reaches your last 20 requests and forgets them when Taji restarts.
 - With TradeStation as the source of option chains, GEX draws nothing on an index or a busy ETF and says to pick another source: TradeStation gives no open interest on a read of over 500 contracts. A chain opened before its options are quoted (a stock's, overnight) draws once most of it is.
 
+## [0.5.2] - 2026-12-23
+
+Fixes since 0.5.1. Update before you trade real money: 0.5.1 sends a plain buy to close a stock short at Schwab or TradeStation, and lets an agent cancel every order unasked while an exit is being repriced. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+
+### Changed
+
+- A reprice to a price off the instrument's tick is refused; it was rounded without saying so, so a client that relied on that now sends a price on the tick. Wire 0.12.0, additive: `orders/<id>/reprice` answers it 409 `declined`.
+- A dollar-sized market order and a trailing stop-limit take a fresh price for their size and first stop, and are refused with `no price for <symbol>` where nothing quotes the symbol.
+- Wire 0.12.0, additive: an order row carries `moving`, true while a reprice or a cancel of it is out.
+
+### Fixed
+
+- Closing a stock short at Schwab or TradeStation is sent as buy to cover, and reversing a long as a short sale; they went out as a plain buy and a plain sell.
+- An agent's cancel that lands while a protective exit is being repriced waits for approval; `cancel_all` went out unasked.
+- A position opened outside Taji that nothing prices closes at the venue's own listed price; the close was refused.
+- A reprice or cancel by the id of an order a reprice replaced acts on the order it became.
+- An option exercise whose answer was lost is no longer recorded as refused.
+- The simulator fills and sizes at the kernel's own price, never at a `ref_price` the caller states.
+- An order Taji holds for a price rule has a Cancel in the order tables.
+- A Modify ticket whose order filled or was cancelled elsewhere says so and holds Confirm.
+- A click in Robinhood's Legend window checks its target again right before the press.
+- While an index is shut and its options trade, an option ticket, a payoff and a live chain line no longer carry figures solved at the index's last close: a ticket and a payoff are priced at put-call parity, as a chain already was, and are empty where the other side has no quote.
+- A bar folded from finer bars that lack one (2h, 3h, weekly, 15m, a future's regular hours) names the hole in its series' `gaps`, asks for it again and is sent whole.
+- The first run fits a phone's width: the plugin cards stand two by two and Quit Taji is whole. The Trade page's symbol view shows a working order's type uncut.
+- Linking an account again keeps its file that does not read as `<id>.json.bad`.
+- `taji.log` names a store file set aside at start.
+- On Windows a damaged store file and a full disk are recognised in the system's own language.
+
+### Known limits
+
+- [0.5.1's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.1) still hold.
+- A 4h bar built from 1h bars with an hour missing does not say so.
+
 ## [0.5.1] - 2026-12-22
 
 The first public release of Taji: a trading terminal that runs on your machine, with two equal clients, you in its window and your AI agent over MCP. It installs on macOS 27 or later (Apple Silicon), Windows 11 24H2 or later (x64), and Debian 13 or Ubuntu 26.04 or later (x64).
@@ -631,4 +664,5 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
+[0.5.2]: https://github.com/TajiAI/Taji/releases/tag/v0.5.2
 [0.5.1]: https://github.com/TajiAI/Taji/releases/tag/v0.5.1
