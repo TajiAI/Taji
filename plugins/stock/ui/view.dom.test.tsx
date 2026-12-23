@@ -185,6 +185,8 @@ test("a figure of a symbol nobody lists says so, never a wait with no end", asyn
   await until(() => sent.some((one) => one.type === "get" && one.product === "quotes"));
   await act(async () => live().frame({ type: "status", id: sent.findLast((one) => one.type === "stream")!.id, symbol: "equity:ZLM", provider: "yahoo", liveness: "live", delay_s: null }));
   await act(async () => live().frame({ type: "error", id: sent.findLast((one) => one.type === "get" && one.product === "quotes")!.id, status: 502, error: { error: "vendor", reason: "yahoo answered no quote for ZLM" } }));
+  // The sentence reads who else serves it.
+  await answered(queryClient);
   expect([...host.querySelectorAll(".unserved p")].map((line) => line.textContent)).toEqual(["Last could not be read", "Yahoo answered no quote for ZLM"]);
 });
 
