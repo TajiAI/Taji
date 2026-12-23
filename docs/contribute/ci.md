@@ -14,7 +14,7 @@ flowchart LR
     rel --> draft[Draft release]
 ```
 
-A pull request and a push to `main` run `ci.yml` on Linux. `platforms.yml` runs on its own schedule, on dispatch, and on a push to `main` (`windows` job: `clippy-windows` and `ts-windows` alone). `release.yml` builds nothing: it signs the packages of a passed `platforms.yml` run on the same commit, once `ci.yml` passed there too.
+A pull request and a push to `main` run `ci.yml` on Linux. `platforms.yml` runs on its own schedule, on dispatch, and on a push to `main` (`windows` job: `clippy-windows` and `ts-windows` alone). `release.yml` builds nothing: it signs the packages `platforms.yml` built on the same commit, once every part of it and `ci.yml` passed there.
 
 ## What runs on a pull request?
 
@@ -95,7 +95,7 @@ flowchart LR
     sandbox[sandbox-windows: arm64]
 ```
 
-GitHub's macOS runners are scarce, so macOS asks for two at once, the package's and the tests', and whatever Linux can decide runs there. A second run of a commit waits for the first:
+GitHub's macOS runners are scarce, so macOS asks for two at once, the package's and the tests', and whatever Linux can decide runs there. A dispatch takes a `part`, which the run's name carries: `macos-tests` (`macos-due` and `test-macos`), `macos-package` (`package-macos`), `rest` (every other job), or `all`, the default and what the nightly runs. A second run of a commit's part waits for the first:
 
 - `macos-due` runs on a dispatch alone, and leaves `test-macos` out when its last run on this commit passed, or on an ancestor since which only the version and `CHANGELOG.md` changed (`.github/scripts/macos_due.py`).
 - `test-macos` runs the root workspace's nextest suite (`unit`, then `heavy`), clippy for the macOS-only code, `make test`, then the gates that need Seatbelt, a person's agent configs, WebGPU or the window server: `python_gate.sh`, `desk_gate.sh`, `register_gate.sh`, `outsider_gate.sh` and `frame_gate.sh`. Each step runs whatever an earlier one said, so one run names every failure.
@@ -110,9 +110,15 @@ GitHub's macOS runners are scarce, so macOS asks for two at once, the package's 
 
 No workflow measures time: a shared runner's timings are noise. `frame_gate.sh` times pan, typing and the ticket, and `outsider_gate.sh` a plugin's layers' pans, only under `GATE_TIMING=1`, by hand on a machine with a GPU.
 
-GitHub cancels a job no runner took within 15 minutes. `retry.yml` reruns those jobs of `platforms.yml` and `release.yml` once their run ends, up to 12 attempts. It never retries a run with a failed job, nor one a person cancelled.
+GitHub cancels a job no runner took within 15 minutes. `retry.yml` reruns those jobs of `platforms.yml` and `release.yml` once their run ends, up to 12 attempts: a macOS job alone in its run is asked for again at once, one in `all` when every other job is done. It never retries a run with a failed job, nor one a person cancelled.
 
 ## What happens when I tag a release?
+
+Before the tag, a maintainer starts `platforms.yml` on `main` as three runs, so a macOS job no runner took waits for no other job:
+
+```sh
+for part in macos-tests macos-package rest; do gh workflow run platforms.yml --ref main -f part=$part; done
+```
 
 A tag `v*` on `main` runs `release.yml`; a dispatch of it signs and notarizes for real, but drafts and attests nothing.
 
@@ -129,9 +135,9 @@ flowchart LR
 - the commit is an ancestor of `origin/main`;
 - for a tag, its signature verifies against `.github/allowed_signers` as `main` holds it, so a tag cannot bring its own signers, and the version in the root `Cargo.toml`, in `package.json` and in a `## [<version>] - ` section of `CHANGELOG.md` equals the tag's;
 - the Electron pin is its line's latest release;
-- a `ci.yml` run and a `platforms.yml` run of `main`'s passed on the same SHA: the push's own for `ci.yml`, a nightly's or a dispatch's for `platforms.yml`.
+- on the same SHA, a `ci.yml` run of `main`'s passed, the push's own, and so did each part of `platforms.yml`, in a run of that part or of `all`, a nightly's or a dispatch's. A refusal names the missing part and the command that runs it.
 
-No job here builds or tests again: each sign job downloads the package that `platforms.yml` run built and gated, by the run's id. The package jobs run the toolchains and every dependency's build scripts, and hold no secret, environment or token; the sign jobs hold the keys and run no toolchain (`package.sh`'s `build` and `sign` steps). Packages expire after 7 days: for an older commit, dispatch `platforms.yml` again.
+No job here builds or tests again: each sign job downloads its package from the newest passed `platforms.yml` run that built and gated it, by the run's id. The package jobs run the toolchains and every dependency's build scripts, and hold no secret, environment or token; the sign jobs hold the keys and run no toolchain (`package.sh`'s `build` and `sign` steps). Packages expire after 7 days: for an older commit, dispatch `platforms.yml` again.
 
 - **macOS.** `mac-sign`, in the `release` environment, imports the Developer ID certificate into a temporary keychain, signs, notarizes (an App Store Connect API key) and staples, verifies with `codesign`, `stapler` and `spctl`, and deletes the keychain. The disk image is `Taji-macos-arm64.dmg`.
 - **Windows.** `windows-sign`, in the `release` environment, signs every PE file and the NSIS installer through Azure Trusted Signing (jsign, after an Azure login by federated identity), then checks the Authenticode signature with osslsigncode against Microsoft's identity root, whose digest the job pins. The installer is `Taji-windows-x64-setup.exe`.
@@ -140,7 +146,7 @@ No job here builds or tests again: each sign job downloads the package that `pla
 - **Smoke.** `mac-smoke` mounts the signed disk image and `windows-smoke` runs the installer silently; each boots the installed kernel headless, then quits it. `windows-smoke` then runs `written_gate.sh` on the installed package with `WRITTEN_GATE_SANDBOX=refused`: Windows Server lacks the process security environment, so the kernel's sandbox gate refuses each write, and the gate holds that refusal. `linux-smoke` installs the `.deb` with `apt` on a stock runner (the user-namespace restriction on), boots its kernel and checks that `taji-gex` runs under `bwrap`, then opens the window under Xvfb with Chromium's sandbox on, its kernel under the window's profile and a Python data worker, a network process, under Ubuntu's `unpriv_bwrap`. They hold no secret.
 - **Draft.** `draft` runs only on a tag push, when the three smokes passed. It uploads the three installers to the tag's release, creating it as a draft first if none exists. It never publishes.
 
-By hand, a maintainer: runs `engine/crates/taji/scripts/tag.sh <version> <out dir>` on a clean checkout of a commit on `main` once `platforms.yml` and a `ci.yml` run with its tests have passed on that commit (the script refuses otherwise), which signs the tag locally and writes the notes and a signed source tarball but pushes nothing; pushes the tag; waits for the run; downloads and verifies the installers against their attestations; signs `SHA256SUMS` over the tarball and installers; uploads those, with the notes, to the draft; checks it holds seven assets; and publishes it. Publishing makes the release immutable, so the script's closing lines are the steps to follow, not these. [`CONTRIBUTING.md`](../../CONTRIBUTING.md#releases) holds how a bad release is replaced and how the signing key rotates.
+By hand, a maintainer: runs `engine/crates/taji/scripts/tag.sh <version> <out dir>` on a clean checkout of a commit on `main` once every part of `platforms.yml` and a `ci.yml` run with its tests have passed on that commit (the script refuses otherwise), which signs the tag locally and writes the notes and a signed source tarball but pushes nothing; pushes the tag; waits for the run; downloads and verifies the installers against their attestations; signs `SHA256SUMS` over the tarball and installers; uploads those, with the notes, to the draft; checks it holds seven assets; and publishes it. Publishing makes the release immutable, so the script's closing lines are the steps to follow, not these. [`CONTRIBUTING.md`](../../CONTRIBUTING.md#releases) holds how a bad release is replaced and how the signing key rotates.
 
 ## How do tests run?
 

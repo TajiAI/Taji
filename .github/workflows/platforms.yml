@@ -1,12 +1,15 @@
 name: platforms
+# release.yml's check and tag.sh read the part here.
+run-name: platforms (${{ inputs.part || 'all' }})
 
 # What ci.yml (Linux, per change) leaves out, nightly: macOS and Windows tests, the plugin gates and the window's scenes on
-# Linux, and each OS's package, built once and gated. release.yml signs the packages of a run here that passed on
+# Linux, and each OS's package, built once and gated. release.yml signs the packages of runs here that passed on
 # main, and runs no test again.
 # macOS runners are scarce, so macOS asks for two and no more, at once: the package's and the tests', and the tests' only
-# when due (macos_due.py). One that finds none free is rerun alone (retry.yml). On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a nextest
-# archive and three shards run it. The test jobs of an OS share a rust-cache entry, saved by main's runs alone, and a
-# prefix in sccache's bucket.
+# when due (macos_due.py). One that finds none free is rerun once its run ends (retry.yml), so a release dispatches three
+# parts, each macOS job a run of its own. On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a
+# nextest archive and three shards run it. The test jobs of an OS share a rust-cache entry, saved by main's runs alone,
+# and a prefix in sccache's bucket.
 # No package job holds a secret or reads the bucket, which a pull request can write: a poisoned cache would reach the
 # release. Each restores a cache of its own, an entry only its runs on main write (release_test.py).
 on:
@@ -14,6 +17,11 @@ on:
   schedule:
     - cron: "23 7 * * *"
   workflow_dispatch:
+    inputs:
+      part:
+        type: choice
+        options: [all, macos-tests, macos-package, rest]
+        default: all
   workflow_call:
     inputs:
       # ci.yml's push to main: the Windows clippy and TypeScript legs alone.
@@ -30,9 +38,9 @@ on:
 permissions:
   contents: read
 
-# A second run of a commit waits for the first.
+# A second run of a commit's part waits for the first.
 concurrency:
-  group: platforms-${{ github.sha }}-${{ inputs.windows-checks-only }}
+  group: platforms-${{ github.sha }}-${{ inputs.windows-checks-only }}-${{ inputs.part || 'all' }}
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -46,7 +54,7 @@ env:
 jobs:
   # A dispatch leaves test-macos out where an earlier pass stands for this commit; the nightly never does.
   macos-due:
-    if: ${{ !inputs.windows-checks-only && github.event_name == 'workflow_dispatch' }}
+    if: ${{ !inputs.windows-checks-only && github.event_name == 'workflow_dispatch' && contains(fromJSON('["all", "macos-tests"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # The tests run when this has no answer.
@@ -68,7 +76,7 @@ jobs:
   # person's agent configs, WebGPU or the window server. The other gates run in gates-linux.
   test-macos:
     needs: macos-due
-    if: ${{ !cancelled() && !inputs.windows-checks-only && needs.macos-due.outputs.due != 'false' }}
+    if: ${{ !cancelled() && !inputs.windows-checks-only && needs.macos-due.outputs.due != 'false' && contains(fromJSON('["all", "macos-tests"]'), inputs.part || 'all') }}
     # The macOS floor is 27 (README, .cargo/config.toml).
     runs-on: macos-latest
     timeout-minutes: 180
@@ -165,7 +173,7 @@ jobs:
 
   # The gates no OS's sandbox or window decides, on Linux for its runners: plugins built, installed and refused, and the page served.
   gates-linux:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -218,7 +226,7 @@ jobs:
   # A sample of the scenes, not every one (a full run is minutes): `reach.ts` exits with its FAIL count.
   # docs/contribute/testing.md names the globs. Too heavy for every pull request.
   scenes:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -247,7 +255,7 @@ jobs:
 
   # Every scene plays and settles in the production build: `eiddump.ts` exits 1 on any `!error` row.
   eiddump:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -267,7 +275,7 @@ jobs:
 
   # The macOS package release.yml's mac-sign signs, then its kernel's gates.
   package-macos:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "macos-package"]'), inputs.part || 'all') }}
     runs-on: macos-latest
     timeout-minutes: 150
     steps:
@@ -323,7 +331,7 @@ jobs:
 
   # The .deb release.yml's linux-attest attests (dpkg checks no signature), then its kernel's gates under bubblewrap.
   package-linux:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     # glibc 2.39: Debian 13 has 2.41, and a kernel linked on ubuntu-latest starts there no more.
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -379,7 +387,7 @@ jobs:
 
   # The Windows package release.yml's windows-sign signs, cross-built with cargo-xwin and the image's LLVM 21.
   package-windows:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -418,7 +426,7 @@ jobs:
           overwrite: true
 
   build-windows:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-latest
     timeout-minutes: 60
     env: &windows-env
@@ -468,7 +476,7 @@ jobs:
   # The unsigned Windows package's kernel writes a Rust indicator on its own taji-rustc/, and a Python and a TypeScript
   # backend, with none of their tools on PATH, and walks a person's first hour.
   gates-windows:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     needs: package-windows
     runs-on: windows-latest
     timeout-minutes: 60
@@ -507,7 +515,7 @@ jobs:
         run: bash engine/crates/taji/scripts/package_gate.sh "$STAGE"
 
   test-windows:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     needs: build-windows
     runs-on: windows-latest
     timeout-minutes: 45
@@ -586,6 +594,7 @@ jobs:
 
   # The lint job is Linux's: this lints the Windows-only code. Substrate's tests ride along: the archive holds the root workspace alone.
   clippy-windows:
+    if: ${{ contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-latest
     timeout-minutes: 45
     env: *windows-env
@@ -613,6 +622,7 @@ jobs:
       - *sccache-stats
 
   ts-windows:
+    if: ${{ contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults: *windows-defaults
@@ -629,7 +639,7 @@ jobs:
       - run: git diff --exit-code
 
   sandbox-windows:
-    if: ${{ !inputs.windows-checks-only }}
+    if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-11-arm
     timeout-minutes: 60
     steps:

@@ -2,12 +2,14 @@
 """release.yml keeps the signing keys out of the build, no run: `python3 release_test.py`. A job that runs a
 toolchain (whose build scripts and packages are third-party code) holds no environment, id-token or secret, and a job
 that holds one runs no toolchain; a package job reads no cache another job writes; only a verified tag on main whose commit passed
-platforms.yml is signed, from that run's packages, and attested on a push alone; the app is notarized and stapled before the image carries it."""
-import re, unittest
+every part of platforms.yml is signed, from those runs' packages, and attested on a push alone; the app is notarized and stapled before the image carries it."""
+import os, re, subprocess, tempfile, textwrap, unittest
 from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parents[4] / ".github/workflows"
 PACKAGES = ("package-macos", "package-linux", "package-windows")
+PARTS = ("macos-tests", "macos-package", "rest")
+PART = re.compile(r"(?m)^    if: \$\{\{ (?:.* && )?contains\(fromJSON\('\[\"all\", \"([\w-]+)\"\]'\), inputs\.part \|\| 'all'\) \}\}$")
 PACKAGE = Path(__file__).with_name("package.sh")
 TOOLCHAIN = re.compile(r"(^|[\s;&|(])(cargo|rustup|pnpm|npm|npx|node|bun|bunx|go|uv|uvx|make)(\s|$)"
                        r"|package\.sh \w+( build)?\s*$")
@@ -56,6 +58,29 @@ def steps(job):
     return re.split(r"(?m)^      - ", job)[1:]
 
 
+def part_of(job):
+    """The one part of platforms.yml, besides `all`, that runs the job; None where its `if` names none."""
+    named = PART.search(job)
+    return named and named[1]
+
+
+def checked(*runs):
+    """check's step over platforms.yml's passed runs, newest first, each (id, title[, branch]): its outputs, or its refusal."""
+    step = next(s for s in steps(read("release.yml")["check"]) if "id: runs\n" in s)
+    listed = ", ".join('{"id": %d, "display_title": "%s", "head_branch": "%s", "head_repository": {"full_name": "TajiAI/Taji"}}'
+                       % (*run, "main")[:3] for run in runs)
+    with tempfile.TemporaryDirectory() as tmp:
+        gh, output = Path(tmp, "gh"), Path(tmp, "output")
+        gh.write_text('#!/bin/sh\ncase "$2" in */ci.yml/*) runs=$CI ;; */platforms.yml/*) runs=$PLATFORMS ;; esac\necho "$runs" | jq -r "$4"\n')
+        gh.chmod(0o755)
+        output.touch()
+        env = {"PATH": f"{tmp}:{os.environ['PATH']}", "REPO": "TajiAI/Taji", "GITHUB_SHA": "a", "GITHUB_OUTPUT": str(output),
+               "CI": '{"workflow_runs": [{"id": 1, "display_title": "a commit", "head_branch": "main", "head_repository": {"full_name": "TajiAI/Taji"}}]}',
+               "PLATFORMS": f'{{"workflow_runs": [{listed}]}}'}
+        ran = subprocess.run(("bash", "-eo", "pipefail", "-c", textwrap.dedent(step.split("run: |\n", 1)[1])), env=env, capture_output=True, text=True)
+        return dict(line.split("=") for line in output.read_text().splitlines()) if ran.returncode == 0 else ran.stdout + ran.stderr
+
+
 class Release(unittest.TestCase):
     def test_no_job_both_builds_and_holds_a_key(self):
         for name, job in jobs().items():
@@ -101,13 +126,37 @@ class Release(unittest.TestCase):
         self.assertRegex(job, r"(?m)^    runs-on: ubuntu-24\.04$")
         self.assertRegex(job, r"debian:13 bash -euc '.*taji --version'")
 
+    def test_each_job_of_platforms_runs_in_one_part(self):
+        text, platforms = (WORKFLOWS / "platforms.yml").read_text(), read("platforms.yml")
+        self.assertEqual(re.findall(r"(?m)^        options: \[(.*)\]$", text), [", ".join(("all", *PARTS))])
+        # check and tag.sh read a run's part from its name.
+        self.assertEqual(re.findall(r"(?m)^run-name: (.*)$", text), ["platforms (${{ inputs.part || 'all' }})"])
+        for name, job in platforms.items():
+            with self.subTest(job=name):
+                self.assertIn(part_of(job), PARTS, f"{name} is not in one part")
+                # A job waiting on another part's would be skipped, and its run pass without it.
+                for need in re.findall(r"(?m)^    needs: (.*)$", job):
+                    self.assertEqual(part_of(platforms[need]), part_of(job), f"{name} waits on {need}, of another part")
+        self.assertEqual({part_of(job) for job in platforms.values()}, set(PARTS))
+
+    def test_check_requires_every_part(self):
+        parts = [(10 + n, f"platforms ({part})") for n, part in enumerate(PARTS)]
+        self.assertEqual(checked(*parts), {"macos-tests": "10", "macos-package": "11", "rest": "12"})
+        self.assertEqual(checked((9, "platforms (all)")), dict.fromkeys(PARTS, "9"))
+        self.assertEqual(checked((20, "platforms (rest)"), (9, "platforms (all)"), *parts), {"macos-tests": "9", "macos-package": "9", "rest": "20"})
+        for run, part in zip(parts, PARTS):
+            with self.subTest(missing=part):
+                others = [r for r in parts if r != run]
+                for refusal in (checked(*others), checked(*others, (*run, "a-branch"))):
+                    self.assertIn(f"passed {part} on a: gh workflow run platforms.yml --ref main -f part={part}\n", refusal)
+
     def test_only_a_checked_commits_tested_packages_are_signed(self):
         all_jobs = jobs()
         for name, os in (("mac-sign", "macos"), ("windows-sign", "windows"), ("linux-attest", "linux")):
             with self.subTest(job=name):
                 self.assertRegex(all_jobs[name], r"(?m)^    needs: check$", f"{name} does not wait for check")
                 fetched = next(s for s in steps(all_jobs[name]) if "download-artifact" in s)
-                self.assertIn("run-id: ${{ needs.check.outputs.run }}", fetched)
+                self.assertIn(f"run-id: ${{{{ needs.check.outputs.{part_of(all_jobs[f'package-{os}'])} }}}}\n", fetched)
                 package = re.search(r"(?m)^          name: (.*)$", fetched)[1]
                 self.assertIn(f"path: target/{package}\n", all_jobs[f"package-{os}"], f"no package-{os} uploads {package}")
         for name in read("release.yml"):

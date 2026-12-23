@@ -2,8 +2,8 @@
 # Taji-macos-arm64.dmg, Taji-windows-x64-setup.exe and Taji-linux-x64.deb on a draft release; a dispatch signs and
 # notarizes for real but drafts and attests nothing.
 # A `check` job first requires the commit on main and, for a tag, its signature against main's .github/allowed_signers
-# and the tag's version in taji-open's Cargo.toml, package.json and CHANGELOG.md, a passed ci.yml run and a passed
-# platforms.yml run of main's on the commit, whose packages the sign jobs download by that run's id (kept 7 days).
+# and the tag's version in taji-open's Cargo.toml, package.json and CHANGELOG.md, and, of main's runs on the commit, a passed
+# ci.yml and each part of platforms.yml passed, whose packages the sign jobs download by their run's id (kept 7 days).
 # Each signed installer is installed and its kernel booted headless and quit, and the Windows one's refuses a written
 # plugin with its sandbox gate's sentence; the draft waits for all.
 # Nothing here builds: platforms.yml's package jobs run the toolchains, and with them every dependency's build scripts,
@@ -41,8 +41,9 @@ jobs:
       contents: read
       actions: read
     outputs:
-      # platforms.yml's passed run, which holds the packages.
-      run: ${{ steps.runs.outputs.run }}
+      # platforms.yml's passed runs: the one that holds the macOS package, and the one that holds the others.
+      macos-package: ${{ steps.runs.outputs.macos-package }}
+      rest: ${{ steps.runs.outputs.rest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,15 +78,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # main's own runs alone, newest first.
+          # main's own runs alone, newest first, each its id and its name.
           passed() {
             gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" --jq \
-              '[.workflow_runs[] | select(.head_repository.full_name == env.REPO and .head_branch == "main")][0].id // empty'
+              '.workflow_runs[] | select(.head_repository.full_name == env.REPO and .head_branch == "main") | "\(.id) \(.display_title)"'
           }
           [ -n "$(passed ci.yml)" ] || { echo "::error::no ci.yml run of main's passed on $GITHUB_SHA: gh workflow run ci.yml --ref main"; exit 1; }
-          run="$(passed platforms.yml)"
-          [ -n "$run" ] || { echo "::error::no platforms.yml run of main's passed on $GITHUB_SHA: gh workflow run platforms.yml --ref main"; exit 1; }
-          echo "run=$run" >> "$GITHUB_OUTPUT"
+          runs="$(passed platforms.yml)"
+          for part in macos-tests macos-package rest; do
+            run="$(sed -nE "/ platforms \((all|$part)\)$/{s/ .*//p;q;}" <<< "$runs")"
+            [ -n "$run" ] || { echo "::error::no platforms.yml run of main's passed $part on $GITHUB_SHA: gh workflow run platforms.yml --ref main -f part=$part"; exit 1; }
+            echo "$part=$run" >> "$GITHUB_OUTPUT"
+          done
 
   mac-sign:
     needs: check
@@ -107,7 +111,7 @@ jobs:
         with:
           name: Taji-mac-unsigned.tar
           path: target
-          run-id: ${{ needs.check.outputs.run }}
+          run-id: ${{ needs.check.outputs.macos-package }}
           github-token: ${{ github.token }}
       - run: tar -xf target/Taji-mac-unsigned.tar -C target
       - name: Configure signing keychain and notary credentials
@@ -202,7 +206,7 @@ jobs:
         with:
           name: Taji-windows-unsigned.tar
           path: target
-          run-id: ${{ needs.check.outputs.run }}
+          run-id: ${{ needs.check.outputs.rest }}
           github-token: ${{ github.token }}
       - run: tar -xf target/Taji-windows-unsigned.tar -C target
       # makensis 3 for the installer and osslsigncode to verify it.
@@ -324,7 +328,7 @@ jobs:
         with:
           name: Taji-linux-x64.deb.unattested
           path: target
-          run-id: ${{ needs.check.outputs.run }}
+          run-id: ${{ needs.check.outputs.rest }}
           github-token: ${{ github.token }}
       - name: The root-run files are the commit's
         run: |

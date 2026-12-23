@@ -55,11 +55,17 @@ package_version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json | head 
 bash "$scripts/electron_pin.sh" || refuse "bump Electron first"
 # release.yml's own rule, met before the tag exists: a tag on a commit platforms.yml never passed found its breaks at release.
 sha="$(git rev-parse HEAD)"
-for workflow in ci platforms; do
-  passed="$(curl -fsS "https://api.github.com/repos/TajiAI/Taji/actions/workflows/$workflow.yml/runs?branch=main&head_sha=$sha&status=success&per_page=1")" \
-    || refuse "could not read $workflow.yml's runs"
-  grep -Eq '"total_count": *[1-9]' <<< "$passed" \
-    || refuse "$workflow.yml has not passed on $sha: gh workflow run $workflow.yml --ref main, then tag once it is green"
+passed() {
+  curl -fsS "https://api.github.com/repos/TajiAI/Taji/actions/workflows/$1.yml/runs?branch=main&head_sha=$sha&status=success&per_page=100" \
+    || refuse "could not read $1.yml's runs"
+}
+runs="$(passed ci)"
+grep -Eq '"total_count": *[1-9]' <<< "$runs" \
+  || refuse "ci.yml has not passed on $sha: gh workflow run ci.yml --ref main, then tag once it is green"
+runs="$(passed platforms)"
+for part in macos-tests macos-package rest; do
+  grep -Eq "\"display_title\": *\"platforms \((all|$part)\)\"" <<< "$runs" \
+    || refuse "platforms.yml's $part has not passed on $sha: gh workflow run platforms.yml --ref main -f part=$part, then tag once it is green"
 done
 
 # The release page links its own heading, so the section's link definitions stay out of the notes.
