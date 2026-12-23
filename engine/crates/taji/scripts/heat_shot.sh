@@ -21,6 +21,7 @@ SPAN=${SPAN:-300}
 TIMEFRAME=${TIMEFRAME:-1m}
 WAIT=${WAIT:-240}
 source "$ROOT/engine/crates/taji/scripts/boot.sh"
+unset TAJI_CLOCK # a live book, on the real clock
 [ $# -eq 1 ] || { echo "usage: heat_shot.sh <out.png>"; exit 2; }
 OUT=$1
 case $OUT in /*) ;; *) OUT=$PWD/$OUT ;; esac

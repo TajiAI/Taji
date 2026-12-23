@@ -58,7 +58,6 @@ Write the program beside the manifest:
 
 ```python file="examples/layer/ladder/ladder.py" title="ladder.py"
 import asyncio
-import time
 
 import taji
 
@@ -78,7 +77,7 @@ def row(ts, spot):
 @p.read("ladder.strikes")
 def read(ask):
     spot = float(ask["words"]["spot"])
-    hi = min(ask["to"] or 2**62, int(time.time()) + 1)
+    hi = min(ask["to"] or 2**62, int(taji.now()) + 1)
     lo = ask["from"] if ask["from"] is not None else hi - 24 * HOUR
     rows = [row(ts, spot) for ts in range((lo + HOUR - 1) // HOUR * HOUR, hi, HOUR)]
     return rows[: ask["limit"]] if ask["limit"] is not None else rows
@@ -88,7 +87,7 @@ def read(ask):
 async def stream(sub):
     spot = float(sub["words"]["spot"])
     while True:
-        p.push(sub["sub"], [row(int(time.time()), spot)])
+        p.push(sub["sub"], [row(int(taji.now()), spot)])
         await asyncio.sleep(60)
 
 

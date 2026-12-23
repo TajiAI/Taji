@@ -200,3 +200,40 @@ test("the sheet's forms are imported outside `ui/src/sheet/` by `link/Sheet.tsx`
   expect(importers.map(at)).toEqual(["ui/src/link/Sheet.tsx"]);
   expect(imports(importers[0]!, false).some((spec) => resolveSpec(importers[0]!, spec) === FORMS)).toBe(false);
 });
+
+test("every bun suite starts on the test clock, never the real one", () => {
+  const suites = ["", "agent", "packages/kit", "packages/plugin", "packages/taji-ts", "plugins", "ui", "window"];
+  const manifests = execFileSync("git", ["ls-files", "package.json", "*/package.json"], { cwd: REPO, encoding: "utf8" }).trim().split("\n");
+  const scripted = manifests.filter((file) => /"test": "[^"]*bun test/.test(readFileSync(join(REPO, file), "utf8"))).map((file) => toPosix(dirname(file)));
+  // The root's own suite is `make test`'s `bun test engine/crates/taji/scripts/`.
+  expect(["", ...scripted].sort()).toEqual(suites);
+  for (const dir of suites) expect(readFileSync(join(REPO, dir, "bunfig.toml"), "utf8")).toContain("kit/test/clock.ts".replace(dir === "packages/kit" ? "kit/" : "", ""));
+});
+
+test("every `cargo test` CI or a gate runs is on the test clock, which only nextest's setup script sets by itself", () => {
+  const CARGO_TEST = /\bcargo test\b(?!.*--no-run)/;
+  const lines = (text: string) => text.split("\n").filter((line) => !line.trimStart().startsWith("#"));
+  for (const file of ["ci", "platforms", "release"]) {
+    const { jobs } = Bun.YAML.parse(readFileSync(join(REPO, `.github/workflows/${file}.yml`), "utf8")) as { jobs: Record<string, { steps?: { run?: string }[] }> };
+    for (const [name, { steps = [] }] of Object.entries(jobs)) {
+      const runs = steps.map((step) => step.run ?? "");
+      const [clock, test] = [runs.findIndex((run) => run.includes(".config/test_clock.sh")), runs.findIndex((run) => CARGO_TEST.test(run))];
+      if (test >= 0) expect({ job: `${file}.${name}`, pinned: clock >= 0 && clock < test }).toEqual({ job: `${file}.${name}`, pinned: true });
+    }
+  }
+  const scripts = execFileSync("git", ["ls-files", "*.sh"], { cwd: REPO, encoding: "utf8" }).trim().split("\n");
+  const unpinned = scripts.filter((file) => {
+    const text = lines(readFileSync(join(REPO, file), "utf8"));
+    return text.some((line) => CARGO_TEST.test(line)) && !text.some((line) => /scripts\/boot\.sh|\.config\/test_clock\.sh/.test(line));
+  });
+  // The live legs read a vendor's own now; a plugin's python_gate.sh is sourced by the kernel's, which pins it.
+  expect(unpinned).toEqual(["engine/crates/taji-open/scripts/vendor_live.sh", "plugins/edgar/scripts/python_gate.sh", "plugins/yahoo/scripts/python_gate.sh"]);
+});
+
+test("a plugin's Python reads the kernel's clock, `taji.now()`, so a test's pin reaches it", () => {
+  const sources = execFileSync("git", ["ls-files", "plugins/*.py", "docs/*.py", "ui/walk/frame/*.py"], { cwd: REPO, encoding: "utf8" }).trim().split("\n");
+  // A plugin's `scripts/` are its gates and live walks, run beside a kernel and never by one.
+  const programs = sources.filter((file) => !file.includes("/scripts/"));
+  expect(programs).toContain("plugins/yahoo/src/yahoo.py");
+  expect(programs.filter((file) => /\btime\.time(_ns)?\(|\bdatetime\.(now|utcnow|today)\(|\bdate\.today\(/.test(readFileSync(join(REPO, file), "utf8")))).toEqual([]);
+});

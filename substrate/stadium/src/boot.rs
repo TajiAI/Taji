@@ -1287,10 +1287,7 @@ mod tests {
     /// Under the human's policy the confirming boot adopts the venue and halts nothing.
     #[tokio::test]
     async fn a_human_break_at_boot_adopts_under_the_human_policy() {
-        let dir = std::env::temp_dir().join(format!(
-            "boot_human_adopt_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         let journal = Arc::new(crate::journal::mem::MemJournal::new());
         let mut rows = vec![human_policy()];
         rows.extend(human_holds_ten(taji_brokerage::ids::mint("intent")));
@@ -1312,10 +1309,7 @@ mod tests {
     /// break stays open for the operator to adopt.
     #[tokio::test]
     async fn a_halting_human_break_at_boot_latches_nothing() {
-        let dir = std::env::temp_dir().join(format!(
-            "boot_human_halt_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         let journal = Arc::new(crate::journal::mem::MemJournal::new());
         journal
             .append_money(&human_holds_ten(taji_brokerage::ids::mint("intent")))
@@ -1355,10 +1349,7 @@ mod tests {
     /// the operator adopts it, with no relaunch.
     #[tokio::test]
     async fn a_seat_break_lifts_once_adopted() {
-        let dir = std::env::temp_dir().join(format!(
-            "boot_seat_lift_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         let journal = Arc::new(crate::journal::mem::MemJournal::new());
         journal
             .append_money(&holds_ten(
@@ -1491,10 +1482,7 @@ mod tests {
     /// Two accounts whose listings each take a second boot in one second, not two.
     #[tokio::test(start_paused = true)]
     async fn a_boot_takes_its_slowest_venue_not_the_sum() {
-        let dir = std::env::temp_dir().join(format!(
-            "boot_slowest_{}",
-            taji_brokerage::ids::mint("test")
-        ));
+        let dir = tempfile::tempdir().unwrap().keep();
         let journal = Arc::new(crate::journal::mem::MemJournal::new());
         let halt = Arc::new(HaltController::new(
             journal.clone(),

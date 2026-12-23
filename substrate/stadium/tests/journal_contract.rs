@@ -753,10 +753,7 @@ pub async fn assert_contradiction_escalates<J: Journal + 'static>(journal: Arc<J
         .await
         .unwrap();
 
-    let dir = std::env::temp_dir().join(format!(
-        "stadium_contract_halt_{}",
-        taji_brokerage::ids::mint("test")
-    ));
+    let dir = tempfile::tempdir().unwrap().keep();
     let halt = HaltController::new(journal.clone(), dir.clone(), Clock::Wall);
 
     // The writer sequence every terminal writer runs (actor/reconcile_pass).

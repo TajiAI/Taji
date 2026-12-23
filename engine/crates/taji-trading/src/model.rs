@@ -24407,7 +24407,7 @@ mod tests {
         );
     }
 
-    /// Every intent the venue was sent on this account, oldest first.
+    /// Every intent the venue was sent on this account, by id: a kind's oldest first.
     fn sent_kinds(model: &TradingModel) -> Vec<OrderKind> {
         model
             .root
@@ -39497,7 +39497,7 @@ mod tests {
         (model, journal)
     }
 
-    /// Every plain market sell sent, a close's or an exit's, oldest first.
+    /// Every plain market sell sent, a close's or an exit's, in [`sent_kinds`]' order.
     fn market_sells(model: &TradingModel) -> Vec<Decimal> {
         (sent_kinds(model).iter())
             .filter(|kind| {
@@ -39943,6 +39943,7 @@ mod tests {
     /// sized after it: never over the share the exit sold.
     #[tokio::test]
     async fn a_close_waits_for_an_exit_in_flight_and_sizes_after_it() {
+        use stadium::journal::Journal;
         let dir = tempfile::tempdir().unwrap();
         let (model, _) = held_pairs(dir.path(), crate::arms::Refuses::Nothing).await;
         let exits = model.root.exits().clone();
@@ -39968,11 +39969,27 @@ mod tests {
         closing.await.expect("the close ran").expect("it closes");
         model.settle().await;
 
-        assert_eq!(
-            market_sells(&model),
-            vec![d(1, 0), d(2, 0)],
-            "SL2, then the close"
-        );
+        // The journal's order: an id's is its time's only on a clock no test runs on.
+        let events = model
+            .root
+            .journal()
+            .events_since(ACCOUNT, None)
+            .await
+            .unwrap();
+        let sold: Vec<_> = (events.iter())
+            .filter_map(|e| match &e.kind {
+                stadium::event::EventKind::IntentReceived { intent } => match &intent.kind {
+                    kind @ OrderKind::Order {
+                        side: Side::Sell,
+                        qty,
+                        ..
+                    } if kind.entry() == Some(&intent::Exec::Market) => Some(*qty),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sold, vec![d(1, 0), d(2, 0)], "SL2, then the close");
         assert_eq!(model.held("AMD"), Decimal::ZERO, "flat, never short");
     }
 

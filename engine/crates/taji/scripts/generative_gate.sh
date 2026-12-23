@@ -93,6 +93,7 @@
 # Needs cargo; builds the example and the suite.
 # Exit code = FAIL count.
 ROOT=$(cd "$(dirname "$0")/../../../.." && { pwd -W 2>/dev/null || pwd; })
+export "$(bash "$ROOT/.config/test_clock.sh")"
 GATE=$(mktemp -d)
 trap 'rm -rf "$GATE"' EXIT
 

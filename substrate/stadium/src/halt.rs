@@ -1556,13 +1556,8 @@ mod tests {
     }
 
     /// An empty halt directory of this test's own.
-    fn fresh(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "stadium_halt_{tag}_{}",
-            taji_brokerage::ids::mint("test")
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn fresh() -> PathBuf {
+        tempfile::tempdir().unwrap().keep()
     }
 
     const EVERY: [HaltTaxonomy; 16] = [
@@ -2077,7 +2072,7 @@ mod tests {
     /// row for them: a rebuilt root and a restarted kernel are both such a controller.
     #[tokio::test]
     async fn a_new_controller_holds_every_halt_its_record_holds() {
-        let dir = fresh("restore");
+        let dir = fresh();
         let journal = Arc::new(MemJournal::new());
         let writer = HaltController::new(journal.clone(), dir.as_path(), Clock::Wall);
         writer
@@ -2136,7 +2131,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_resume_lifts_what_stops_the_persons_orders_and_nothing_else() {
-        let dir = fresh("resume");
+        let dir = fresh();
         let journal = Arc::new(MemJournal::new());
         let hc = HaltController::new(journal.clone(), dir.clone(), Clock::Wall);
         let seat = HaltScope::Source("seat:beta".into());
@@ -2175,7 +2170,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_resume_says_why_and_lifts_nothing() {
-        let dir = fresh("resume_refused");
+        let dir = fresh();
         let hc = HaltController::new(Arc::new(MemJournal::new()), dir.clone(), Clock::Wall);
         let asked = async || panic!("the journal is asked only for a halt that could lift");
         assert_eq!(
@@ -2222,7 +2217,7 @@ mod tests {
     #[tokio::test]
     async fn no_resume_after_a_task_died_until_the_next_controller() {
         for died in [HaltTaxonomy::ActorTaskDied, HaltTaxonomy::VenueRelayStopped] {
-            let dir = fresh("resume_died");
+            let dir = fresh();
             let journal = Arc::new(MemJournal::new());
             let hc = HaltController::new(journal.clone(), dir.clone(), Clock::Wall);
             hc.latch(
@@ -2250,7 +2245,7 @@ mod tests {
     /// A lift rewrites the record, so the next controller holds what is left and no more.
     #[tokio::test]
     async fn a_lifted_halt_stays_lifted_on_the_next_controller() {
-        let dir = fresh("lifted");
+        let dir = fresh();
         let journal = Arc::new(MemJournal::new());
         let seat = HaltScope::Source("seat:alpha".into());
         let writer = HaltController::new(journal.clone(), dir.as_path(), Clock::Wall);
@@ -2277,7 +2272,7 @@ mod tests {
     /// is the one writer of both.
     #[tokio::test]
     async fn a_retired_controller_writes_no_file() {
-        let dir = fresh("retired");
+        let dir = fresh();
         let journal = Arc::new(MemJournal::new());
         let seat = HaltScope::Source("seat:alpha".into());
         let old = HaltController::new(journal, dir.as_path(), Clock::Wall);
@@ -2308,7 +2303,7 @@ mod tests {
     /// would drop every hold the next one made.
     #[tokio::test]
     async fn a_retired_controller_writes_no_holds_file() {
-        let dir = fresh("retired_holds");
+        let dir = fresh();
         let old = controller(&dir);
         assert!(old.hold("alpha", Holder::Person, "mine").await.unwrap());
         old.retire();
@@ -2347,7 +2342,7 @@ mod tests {
     /// the hold alone and a lift the halt alone.
     #[tokio::test]
     async fn a_restart_keeps_a_seats_halt_and_its_hold_apart() {
-        let dir = fresh("halt_and_hold");
+        let dir = fresh();
         let seat = HaltScope::Source("seat:a".into());
         let first = controller(&dir);
         first
@@ -2393,7 +2388,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_record_write_leaves_the_next_controller_halted() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = fresh("unwritable");
+        let dir = fresh();
         let journal = Arc::new(MemJournal::new());
         let hc = HaltController::new(journal.clone(), dir.as_path(), Clock::Wall);
         hc.halt(
@@ -2424,7 +2419,7 @@ mod tests {
     /// the file its bytes were moved to.
     #[tokio::test]
     async fn an_unreadable_record_is_a_global_halt() {
-        let dir = fresh("unreadable");
+        let dir = fresh();
         std::fs::write(dir.as_path().join("HALTED"), "{\"halts\":[{\"scope\":").unwrap();
 
         let hc = HaltController::new(Arc::new(MemJournal::new()), dir.as_path(), Clock::Wall);
@@ -2553,7 +2548,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_hold_neither_masks_nor_lifts_a_latched_halt() {
-        let dir = fresh("hold_over_latch");
+        let dir = fresh();
         let hc = controller(&dir);
         let scope = HaltScope::Source("seat:a".into());
         let mut rx = hc.changes();
@@ -2591,7 +2586,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_release_leaves_an_integrity_halt() {
-        let dir = fresh("release_under_latch");
+        let dir = fresh();
         let hc = controller(&dir);
         let scope = HaltScope::Source("seat:a".into());
         hc.halt(
@@ -2612,7 +2607,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_hold_appends_one_halted_row() {
-        let dir = fresh("hold_row");
+        let dir = fresh();
         let journal = Arc::new(MemJournal::new());
         let hc = HaltController::new(journal.clone(), dir.clone(), Clock::Wall);
         let mut rx = hc.changes();
@@ -2654,7 +2649,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_sources_release_leaves_a_persons_hold() {
-        let dir = fresh("source_release");
+        let dir = fresh();
         let hc = controller(&dir);
         assert!(hc.hold("a", Holder::Person, "mine").await.unwrap());
         assert!(hc.hold("a", Holder::Source, "its own").await.unwrap());
@@ -2671,7 +2666,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_release_by_one_holder_leaves_anothers() {
-        let dir = fresh("one_release");
+        let dir = fresh();
         let hc = controller(&dir);
         assert!(hc.hold("a", Holder::Agent, "agent's").await.unwrap());
         assert!(hc.hold("a", Holder::Kernel, "kernel's").await.unwrap());
@@ -2690,7 +2685,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_controller_on_the_dir_restores_its_holds() {
-        let dir = fresh("holds_restored");
+        let dir = fresh();
         {
             let first = controller(&dir);
             assert!(first.hold("a", Holder::Person, "mine").await.unwrap());
@@ -2714,7 +2709,7 @@ mod tests {
     /// again writes the file once the directory takes it.
     #[tokio::test]
     async fn a_hold_the_file_cannot_show_answers_the_write_error() {
-        let dir = fresh("hold_unwritten");
+        let dir = fresh();
         // A directory where the file goes: the rename onto it fails.
         std::fs::create_dir_all(dir.join("holds.json")).unwrap();
         let hc = controller(&dir);
@@ -2739,7 +2734,7 @@ mod tests {
     #[tokio::test]
     async fn a_release_the_file_cannot_show_is_held_again_after_a_restart() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = fresh("release_unwritten");
+        let dir = fresh();
         let hc = controller(&dir);
         hc.hold("a", Holder::Person, "stop").await.unwrap();
         let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
@@ -2763,7 +2758,7 @@ mod tests {
     /// A write that fails leaves no temp file behind it.
     #[test]
     fn a_failed_write_leaves_no_temp_file() {
-        let dir = fresh("write_failed");
+        let dir = fresh();
         std::fs::create_dir_all(dir.join("holds.json")).unwrap();
         assert!(write_whole(&dir, "holds.json", "{}").is_err());
         let left: Vec<_> = std::fs::read_dir(&dir)
@@ -2777,7 +2772,7 @@ mod tests {
     #[test]
     fn an_unreadable_holds_file_holds_every_given_seat() {
         let seats = ["a".to_string(), "b".to_string()];
-        let dir = fresh("holds_unreadable");
+        let dir = fresh();
         let hc = controller(&dir);
         hc.restore_holds(&seats);
         assert!(hc.held("seat:a").is_empty(), "no holds file is no holds");
@@ -2810,7 +2805,7 @@ mod tests {
     /// same reason, once: a seat whose Kernel hold was released is not held again.
     #[tokio::test]
     async fn a_seat_given_after_an_unreadable_holds_file_is_held() {
-        let dir = fresh("holds_unreadable_later");
+        let dir = fresh();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("holds.json"), r#"{"seat:c":{"robot":"x"}}"#).unwrap();
         let hc = controller(&dir);
@@ -2828,7 +2823,7 @@ mod tests {
             "a seat given once is not held again"
         );
 
-        let readable = controller(&fresh("holds_absent_later"));
+        let readable = controller(&fresh());
         readable.restore_holds(&["a".to_string()]);
         readable.hold_unrestored(&["c".to_string()]);
         assert!(
@@ -2840,7 +2835,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreadable_holds_files_bytes_survive_a_later_hold() {
-        let dir = fresh("holds_kept_aside");
+        let dir = fresh();
         std::fs::create_dir_all(&dir).unwrap();
         // An unknown holder makes the file unparsable; seat:c, held by a person, is no given seat.
         let bad = r#"{"seat:c":{"person":"mine"},"seat:a":{"robot":"x"}}"#;

@@ -26,6 +26,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use taji_host::{Asks, Ceiling, Gate, Hosted, Kind, Process, Told};
 use taji_plugin::Manifest;
+use taji_types::clock;
 use taji_types::testing::until_async;
 
 #[path = "common/alive.rs"]
@@ -354,15 +355,15 @@ fn write(files: &[String]) -> ! {
 #[cfg(unix)]
 fn serve() -> ! {
     let listener = std::os::unix::net::UnixListener::bind("s").unwrap();
-    hello(&listener);
+    let (stream, _) = listener.accept().unwrap();
+    hello(stream);
     std::process::exit(0)
 }
 
-/// `hello` said to `listener`'s first connection, then a wait until it is
-/// read: a macOS mirror relays nothing from a socket whose binder has exited.
+/// `hello`, then held until its reader has it and closes: the relay checks who
+/// answered (`child/mirror.rs`), and a process gone by then is refused.
 #[cfg(unix)]
-fn hello(listener: &std::os::unix::net::UnixListener) {
-    let (mut stream, _) = listener.accept().unwrap();
+fn hello(mut stream: std::os::unix::net::UnixStream) {
     let _ = stream.write_all(b"hello");
     let _ = stream.shutdown(std::net::Shutdown::Write);
     let _ = std::io::copy(&mut stream, &mut std::io::sink());
@@ -389,7 +390,8 @@ fn fork_serve(relisten: bool) -> ! {
             let go = made_go();
             std::fs::write("held", "").unwrap();
             go();
-            hello(&listener);
+            let (stream, _) = listener.accept().unwrap();
+            hello(stream);
         }
         std::process::exit(0);
     }
@@ -401,27 +403,12 @@ fn fork_serve(relisten: bool) -> ! {
 }
 
 /// A pipe `go` made in its working directory, and what blocks until the
-/// test's [`go`].
+/// test opens it to write.
 #[cfg(unix)]
 fn made_go() -> impl FnOnce() {
-    use std::io::Read;
     // SAFETY: mkfifo(2) on a NUL-terminated path.
     assert_eq!(unsafe { libc::mkfifo(c"go".as_ptr(), 0o600) }, 0);
-    || {
-        let mut go = std::fs::File::open("go").unwrap();
-        go.read_exact(&mut [0]).unwrap();
-    }
-}
-
-/// Child 1's `go` written, its pipe open until the caller drops it: macOS
-/// never wakes a reader whose writer closed before the reader's open returned.
-#[cfg(unix)]
-fn go(state: &Path) -> std::fs::File {
-    let mut pipe = (std::fs::OpenOptions::new().read(true).write(true))
-        .open(home(state, "children/1/go"))
-        .unwrap();
-    pipe.write_all(b"\n").unwrap();
-    pipe
+    || drop(std::fs::read("go").unwrap())
 }
 
 /// A socket `s` bound in its working directory, swapped for a link to `to`
@@ -942,7 +929,7 @@ fn a_socket_whose_binder_left_is_reached_on_linux_and_refused_on_macos() {
             })
             .await;
         } else {
-            let _go = go(&state);
+            std::fs::write(home(&state, "children/1/go"), "").unwrap();
             let said = process.call("connect", json!(format!("{sockets}/s"))).await;
             assert_eq!(said.unwrap(), json!("hello"));
             assert_eq!(lines(&state, "run/child-1.log", refused), 0);
@@ -959,7 +946,7 @@ fn a_socket_its_holder_listens_on_again_is_reached() {
     hosted(&code, &state, Kind::Installed, false, async |hosted| {
         let process = hosted.process();
         let sockets = forked(&state, process, &["relisten"]).await;
-        let _go = go(&state);
+        std::fs::write(home(&state, "children/1/go"), "").unwrap();
         let said = process.call("connect", json!(format!("{sockets}/s"))).await;
         assert_eq!(said.unwrap(), json!("hello"));
         assert_eq!(lines(&state, "run/child-1.log", "answered from outside"), 0);
@@ -996,7 +983,7 @@ fn a_childs_socket_swapped_for_a_link_out_is_never_relayed() {
         let process = hosted.process();
         let argv = json!(["code/child", "swap", outside]);
         let sockets = socket_of(&state, process, argv).await;
-        let _go = go(&state);
+        std::fs::write(home(&state, "children/1/go"), "").unwrap();
         let swapped = home(&state, "children/1/swapped");
         until_async("its socket swapped", || swapped.exists()).await;
         let said = process.call("connect", json!(format!("{sockets}/s"))).await;
@@ -1396,6 +1383,8 @@ fn a_child_is_handed_no_token_and_no_state_path() {
                 *name != "SHELL" || cfg!(target_os = "linux") || env[*name] != json!("/bin/sh")
             })
             .filter(|name| *name != "__CF_USER_TEXT_ENCODING" || !cfg!(target_os = "macos"))
+            // A debug kernel hands its clock on.
+            .filter(|name| *name != "TAJI_CLOCK" || env[*name] != json!(clock::start()))
             .collect();
         names.sort_unstable();
         assert_eq!(

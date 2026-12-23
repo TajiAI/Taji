@@ -43,13 +43,8 @@ const ACCOUNT_B: &str = "ACCT-BETA";
 const SOURCE_A: &str = "seat:alpha";
 const SOURCE_B: &str = "seat:beta";
 
-fn halt_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "boot_halt_scope_{tag}_{}",
-        taji_brokerage::ids::mint("test")
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+fn halt_dir() -> std::path::PathBuf {
+    tempfile::tempdir().unwrap().keep()
 }
 
 /// One boot over `journal`; returns `account`'s label.
@@ -198,7 +193,7 @@ async fn seed_held_share(
 /// boots_does_not_halt` is the other side of that.
 #[tokio::test]
 async fn a_boot_human_flatten_on_one_account_halts_that_seat_and_leaves_the_other_admissible() {
-    let dir = halt_dir("humanflatten");
+    let dir = halt_dir();
     let journal = Arc::new(MemJournal::new());
     seed_held_share(
         &journal,
@@ -382,7 +377,7 @@ impl Journal for CountingJournal {
 /// gap: the boot latches the halt off the open break and writes no second confirmation.
 #[tokio::test]
 async fn a_relaunch_over_a_confirmed_halt_halts_without_confirming_again() {
-    let dir = halt_dir("reconfirm");
+    let dir = halt_dir();
     let inner = Arc::new(MemJournal::new());
     seed_held_share(
         &inner,
@@ -452,7 +447,7 @@ async fn a_relaunch_over_a_confirmed_halt_halts_without_confirming_again() {
 #[tokio::test]
 async fn a_boot_confirmation_the_owner_adopts_halts_nothing() {
     use stadium::discrepancy::{Action, DiscrepancyPolicy, PageSeverity, Rule};
-    let dir = halt_dir("adopt");
+    let dir = halt_dir();
     let journal = Arc::new(MemJournal::new());
     let at: jiff::Timestamp = "2026-08-17T13:30:00Z".parse().unwrap();
     seed_held_share(&journal, ACCOUNT_A, "alpha", "QQQ", at).await;
@@ -528,7 +523,7 @@ async fn a_boot_confirmation_the_owner_adopts_halts_nothing() {
 /// `Global` the first time it has a finding.
 #[tokio::test]
 async fn an_account_with_no_declared_source_refuses_the_boot() {
-    let dir = halt_dir("unattributed");
+    let dir = halt_dir();
     let journal = Arc::new(MemJournal::new());
     let sim = Arc::new(SimBroker::new());
     let brokers: BTreeMap<String, Arc<dyn ExecutionOps>> =
@@ -673,7 +668,7 @@ async fn a_finding_on_a_leg_nobody_owns_halts_every_source_on_the_account() {
 /// `scopes_for` with the PRE-pass fold.
 #[tokio::test]
 async fn a_boot_flatten_of_one_co_tenants_leg_leaves_the_other_co_tenant_admissible() {
-    let dir = halt_dir("cotenant");
+    let dir = halt_dir();
     let journal = Arc::new(MemJournal::new());
     let at: jiff::Timestamp = "2026-08-17T13:30:00Z".parse().unwrap();
     seed_held_share(&journal, ACCOUNT_A, "alpha", "QQQ", at).await;
@@ -859,7 +854,7 @@ impl ExecutionOps for MovingVenue {
 /// the second un-halted, because a gap that changed under us is not evidence of anything.
 #[tokio::test]
 async fn a_boot_gap_that_moves_between_two_boots_does_not_halt() {
-    let dir = halt_dir("moving");
+    let dir = halt_dir();
     let journal = Arc::new(MemJournal::new());
     seed_held_share(
         &journal,

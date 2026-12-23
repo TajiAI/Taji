@@ -15,6 +15,7 @@ use taji_brokerage::egress::LoginId;
 use taji_host::proxy::Hosts;
 use taji_host::relay::{PING, Relay};
 use taji_host::{Backend, Gate, Process, Spec, sandbox};
+use taji_types::clock;
 
 #[path = "common/alive.rs"]
 mod alive;
@@ -687,6 +688,10 @@ fn a_spawned_child_sees_only_the_policys_env() {
     if let Some(arch) = arch::here() {
         expected["PROCESSOR_ARCHITECTURE"] = json!(arch);
     }
+    // A debug kernel hands its clock on.
+    if let Some(pin) = clock::start() {
+        expected["TAJI_CLOCK"] = json!(pin);
+    }
     assert_eq!(Value::Object(env), expected);
 }
 
@@ -771,9 +776,7 @@ fn stop_leaves_no_grandchild() {
     let pids = [&pids["pid"], &pids["grandchild"]]
         .map(|pid| u32::try_from(pid.as_u64().unwrap()).unwrap());
     assert_ne!(pids[0], pids[1]);
-    for pid in pids {
-        assert!(!alive::alive(pid), "{pid} outlives the stop");
-    }
+    alive::until_gone(&pids);
 }
 
 /// A runner killed with its process running: the process and what it started

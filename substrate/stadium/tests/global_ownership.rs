@@ -85,10 +85,7 @@ fn rig() -> Rig {
     let journal = Arc::new(MemJournal::new());
     let halt = Arc::new(HaltController::new(
         journal.clone(),
-        std::env::temp_dir().join(format!(
-            "global_ownership_{}",
-            taji_brokerage::ids::mint("test")
-        )),
+        tempfile::tempdir().unwrap().keep(),
         Clock::Wall,
     ));
     let (sim_a, sim_b) = (Arc::new(SimBroker::new()), Arc::new(SimBroker::new()));

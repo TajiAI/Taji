@@ -1,5 +1,14 @@
 # The root's default and ci profiles (../../.config/nextest.toml), which this workspace cannot load: nextest refuses its stage filters' binary(/^heavy_/) where no target matches.
 nextest-version = { required = "0.9.115" }
+experimental = ["setup-scripts"]
+
+# No test runs on the real clock: taji_types::clock ends a debug test's process that reads it unpinned.
+[scripts.setup.clock]
+command = "bash ../.config/test_clock.sh"
+
+[[profile.default.scripts]]
+filter = "all()"
+setup = "clock"
 
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 3 }

@@ -152,10 +152,10 @@ test("a body reading handed state draws it on its first commit", async () => {
 test("mount does not answer while a read is out, and does within RENDERED_WAIT_MS", async () => {
   const Reads = () => <p>{String(useNode("held").data ?? "pending")}</p>;
   const { host } = await up({ id: "s3", panes: [{ kind: "reads", Body: Reads }] } as unknown as Plugin, { ...holding(null).serve, read: (path: string) => (path === "held" ? new Promise(() => {}) : {}) });
-  const began = Date.now();
+  const began = performance.now();
   let answered = 0;
-  const mounting = host.call("mount", "panes", "reads", {}).then(() => void (answered = Date.now()));
-  await until(() => Date.now() - began > 300);
+  const mounting = host.call("mount", "panes", "reads", {}).then(() => void (answered = performance.now()));
+  await until(() => performance.now() - began > 300);
   expect(answered).toBe(0);
   await until(() => answered > 0);
   await mounting;

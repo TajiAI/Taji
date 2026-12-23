@@ -120,9 +120,9 @@ test("stopNow sends ui/quit under the token and returns once the listener has cl
 
 test("stopNow gives up at its bound on a kernel that stays up, and reports a port nothing listens on as stopped", async () => {
   const { child, port } = await listener(true);
-  const began = Date.now();
+  const began = performance.now();
   expect(stopNow(port, "tok", 600)).toBe(false);
-  expect(Date.now() - began).toBeGreaterThanOrEqual(550);
+  expect(performance.now() - began).toBeGreaterThanOrEqual(550);
   child.kill();
   await child.exited;
   expect(stopNow(port, "tok", 60_000)).toBe(true);
