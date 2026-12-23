@@ -10,8 +10,8 @@ run-name: platforms (${{ inputs.part || 'all' }})
 # run ends (retry.yml), so a release dispatches three parts, each macOS job a run of its own. On Windows (after Codex's rust-ci-full-nextest-platform.yml) one job builds a
 # nextest archive and three shards run it. The test jobs of an OS share a rust-cache entry, saved by main's runs alone,
 # and a prefix in sccache's bucket.
-# No package job holds a secret or reads the bucket, which a pull request can write: a poisoned cache would reach the
-# release. Each restores a cache of its own, an entry only its runs on main write (release_test.py).
+# The package jobs compile through the bucket and restore no Actions cache: main's runs alone write the bucket, so no
+# unmerged branch reaches the release through it, and no package job holds another secret (release_test.py).
 on:
   # Nightly, so a platform break shows before a release finds it.
   schedule:
@@ -80,6 +80,10 @@ jobs:
     if: ${{ !cancelled() && !inputs.windows-checks-only && needs.macos-due.outputs.due != 'false' && contains(fromJSON('["all", "macos-tests"]'), inputs.part || 'all') }}
     # The macOS floor is 27 (README, .cargo/config.toml).
     runs-on: macos-latest
+    # The bucket's write key is this environment's, main's alone; elsewhere the repository's key reads it.
+    environment: &main-cache
+      name: ${{ github.ref == 'refs/heads/main' && 'main-cache' || '' }}
+      deployment: false
     timeout-minutes: 180
     env:
       RUSTC_WRAPPER: sccache
@@ -115,7 +119,7 @@ jobs:
           SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE: "true"
           AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_S3_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_S3_SECRET }}
-        run: SCCACHE_S3_KEY_PREFIX="$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
+        run: SCCACHE_S3_KEY_PREFIX="main-$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
       - &setup
         run: make setup
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -181,6 +185,7 @@ jobs:
   gates-linux:
     if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
+    environment: *main-cache
     timeout-minutes: 90
     env:
       RUSTC_WRAPPER: sccache
@@ -283,7 +288,10 @@ jobs:
   package-macos:
     if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "macos-package"]'), inputs.part || 'all') }}
     runs-on: macos-latest
+    environment: *main-cache
     timeout-minutes: 150
+    env:
+      RUSTC_WRAPPER: sccache
     steps:
       - *checkout
       # Node, Bun, pnpm, Go and Rust at .mise.toml's lines, verified against mise.lock.
@@ -294,15 +302,9 @@ jobs:
           install_args: --locked
       - *uv
       - *toolchain
+      - *sccache-action
+      - *sccache-server
       - *setup
-      # The release build's dependencies and cargo-about, after Goose's bundle-macos.yml. Its own entry: the other jobs'
-      # hold objects from the shared bucket, which a pull request can write.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: package-macos
-          env-vars: ImageOS
-          add-job-id-key: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       # stage.sh's notices.
       - &cargo-about
         run: cargo install --locked --features cli cargo-about@0.9.3
@@ -334,27 +336,27 @@ jobs:
         env:
           PACKAGE_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/package_gate.sh target/Taji.app
+      - *sccache-stats
 
   # The .deb release.yml's linux-attest attests (dpkg checks no signature), then its kernel's gates under bubblewrap.
   package-linux:
     if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     # glibc 2.39: Debian 13 has 2.41, and a kernel linked on ubuntu-latest starts there no more.
     runs-on: ubuntu-24.04
+    environment: *main-cache
     timeout-minutes: 150
+    env:
+      RUSTC_WRAPPER: sccache
     steps:
       - *checkout
       - *mise-locked
       - *uv
       - *toolchain
+      - *sccache-action
+      - *sccache-server
       - *free-disk
       - *linux-packages
       - *setup
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: package-linux
-          env-vars: ImageOS
-          add-job-id-key: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - *cargo-about
       - *userns
       - id: packaged
@@ -390,13 +392,16 @@ jobs:
         env:
           PACKAGE_GATE_SANDBOX: required
         run: bash engine/crates/taji/scripts/package_gate.sh target/Taji-linux-x64/resources
+      - *sccache-stats
 
   # The Windows package release.yml's windows-sign signs, cross-built with cargo-xwin and the image's LLVM 21.
   package-windows:
     if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: ubuntu-latest
+    environment: *main-cache
     timeout-minutes: 120
     env:
+      RUSTC_WRAPPER: sccache
       XWIN_VERSION: "17"
       XWIN_SDK_VERSION: "10.0.26100"
       XWIN_CRT_VERSION: "14.44.17.14"
@@ -405,17 +410,13 @@ jobs:
       - *mise-locked
       - *uv
       - *toolchain
+      - *sccache-action
+      - *sccache-server
       # cargo-xwin builds for it; rust-toolchain.toml does not list it.
       - run: rustup target add x86_64-pc-windows-msvc
       - *free-disk
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git xz-utils unzip
       - *setup
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: package-windows
-          env-vars: ImageOS XWIN
-          add-job-id-key: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - *cargo-about
       - run: cargo install --locked cargo-xwin@0.24.1
       # The image's LLVM 21: clang-cl and lld-link (the MSVC STL wants 19 or later, stage.sh), and llvm-21's llvm-lib.
@@ -430,10 +431,12 @@ jobs:
           archive: false
           retention-days: 7
           overwrite: true
+      - *sccache-stats
 
   build-windows:
     if: ${{ !inputs.windows-checks-only && contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-latest
+    environment: *main-cache
     timeout-minutes: 60
     env: &windows-env
       # Short, and on D: beside the checkout (D:\a\<repo>\<repo>). Shards extract the archive's target\ into D:\, the
@@ -602,6 +605,7 @@ jobs:
   clippy-windows:
     if: ${{ contains(fromJSON('["all", "rest"]'), inputs.part || 'all') }}
     runs-on: windows-latest
+    environment: *main-cache
     timeout-minutes: 45
     env: *windows-env
     defaults: *windows-defaults
