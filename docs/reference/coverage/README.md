@@ -19,6 +19,7 @@ Every provider against every class and data product in one grid: `docs/reference
 | databento | built | — | — | `docs/reference/coverage/databento.md` | `plugins/databento/README.md` |
 | massive | built | — | — | `docs/reference/coverage/massive.md` | `plugins/massive/README.md` |
 | unusual-whales | built | — | — | `docs/reference/coverage/unusual-whales.md` | `plugins/unusual-whales/README.md` |
+| fmp | built | — | — | `docs/reference/coverage/fmp.md` | `plugins/fmp/README.md` |
 | edgar | built | — | — | `docs/reference/coverage/edgar.md` | `plugins/edgar/README.md` |
 | fred | built | — | — | `docs/reference/coverage/fred.md` | `plugins/fred/README.md` |
 | yahoo | built | — | — | `docs/reference/coverage/yahoo.md` | `plugins/yahoo/README.md` |
@@ -49,6 +50,7 @@ Every provider against every class and data product in one grid: `docs/reference
 | robinhood-agentic | sent | sent | sent | sent | sent | — | — |
 | massive | sent | sent | sent | sent | sent | — | sent |
 | unusual-whales | sent | offered | offered | sent | not measured | not measured | not measured |
+| fmp | sent | offered | — | not measured | offered | not measured | offered |
 | ibkr | sent | sent | sent | sent | sent | sent | sent |
 | schwab | sent | sent | sent | sent | — | sent | — |
 | tradovate | not measured | not measured | sent | not measured | not measured | sent | not measured |

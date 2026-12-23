@@ -52,6 +52,7 @@
       "expired": false,
       "tier": "plan"
     },
+    "fmp": null,
     "fred": null,
     "massive": null,
     "unusual-whales": null

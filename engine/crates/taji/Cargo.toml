@@ -171,6 +171,7 @@ taji-bitstamp = { workspace = true }
 taji-massive = { workspace = true }
 taji-fred = { workspace = true }
 taji-unusual-whales = { workspace = true }
+taji-fmp = { workspace = true }
 taji-databento = { workspace = true }
 taji-yahoo = { workspace = true }
 taji-edgar = { workspace = true }

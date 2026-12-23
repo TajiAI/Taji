@@ -12,12 +12,12 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | equity | bars | history | 30m | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
 | equity | bars | history | 1h | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
 | equity | bars | history | 4h | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
-| equity | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, yahoo, databento |
+| equity | bars | history | D | robinhood-agentic, schwab, tradestation, massive, ibkr, alpaca, fmp, yahoo, databento |
 | equity | bars | live | — | databento, massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca |
 | equity | trades | history | — | massive, ibkr, alpaca, databento |
 | equity | trades | live | — | massive, tradestation, robinhood-agentic, ibkr, alpaca, yahoo |
 | equity | quotes | history | — | massive, ibkr, alpaca, databento |
-| equity | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, yahoo |
+| equity | quotes | now | — | tradestation, robinhood-agentic, massive, schwab, ibkr, alpaca, fmp, yahoo |
 | equity | quotes | live | — | massive, tradestation, robinhood-agentic, ibkr, schwab, alpaca, yahoo |
 | equity | depth | history | — | databento |
 | equity | depth | now | — | robinhood-agentic |

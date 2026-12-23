@@ -1292,6 +1292,7 @@ mod tests {
             link["data"],
             json!({
                 "databento": null,
+                "fmp": null,
                 "fred": null,
                 "massive": null,
                 "unusual-whales": null

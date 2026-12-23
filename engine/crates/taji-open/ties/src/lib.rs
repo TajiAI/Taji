@@ -14,6 +14,7 @@ pub static BUILD: Ties = Ties {
     seat: &[
         "massive",
         "unusual-whales",
+        "fmp",
         "ibkr",
         "alpaca",
         "fred",
@@ -40,6 +41,7 @@ pub static BUILD: Ties = Ties {
         "databento",
         "massive",
         "unusual-whales",
+        "fmp",
         "fred",
         "edgar",
         "cboe-daily",
@@ -59,6 +61,7 @@ pub static BUILD: Ties = Ties {
         "databento",
         "massive",
         "unusual-whales",
+        "fmp",
         "edgar",
         "fred",
         "cboe-daily",
@@ -75,6 +78,7 @@ pub static BUILD: Ties = Ties {
         "robinhood-agentic",
         "massive",
         "unusual-whales",
+        "fmp",
         "ibkr",
         "schwab",
         "tradovate",
@@ -94,12 +98,13 @@ pub static BUILD: Ties = Ties {
         ("robinhood-agentic", 0),
         ("massive", 0),
         ("unusual-whales", 0),
+        ("fmp", 3), // No book, and few calls a day on its free plan: after every venue's own data.
         ("ibkr", 1), // A point waits up to 5 s on its snapshot.
         ("schwab", 0),
         ("tradovate", 0),
         ("edgar", 0),
         ("fred", 0),
-        ("yahoo", 3), // Unofficial: after every other.
+        ("yahoo", 4), // Unofficial: after every other.
         ("cboe-daily", 0),
         ("ssga", 0),
         ("coinbase", 0),

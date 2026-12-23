@@ -61419,6 +61419,18 @@
       "version": "0.1.0"
     },
     {
+      "about": "Financial Modeling Prep's stock data on your own API key: daily bars as traded, adjusted for splits and spin-offs, or for dividends too, and last-price quotes.",
+      "id": "fmp",
+      "kind": "plugin",
+      "needs": [],
+      "origin": "taji",
+      "plugin": "fmp",
+      "readiness": [],
+      "title": "Financial Modeling Prep",
+      "uses": [],
+      "version": "0.1.0"
+    },
+    {
       "about": "Pay-as-you-go market data: bars, trades and quotes for stocks, options and futures.",
       "id": "databento",
       "kind": "plugin",

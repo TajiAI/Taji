@@ -4059,6 +4059,313 @@
     },
     {
       "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "equity",
+      "cost": "free",
+      "depth": {
+        "D": null
+      },
+      "fills": {
+        "bars": [],
+        "quotes": [
+          "last",
+          "volume",
+          "prev_close",
+          "change",
+          "change_pct"
+        ]
+      },
+      "grant": null,
+      "intervals": [
+        "D"
+      ],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": {
+        "as_of": "2026-12-22",
+        "history": [
+          "bars",
+          "quotes",
+          "news",
+          "earnings",
+          "fundamentals",
+          "corporate_actions",
+          "ipos",
+          "screener",
+          "filings",
+          "insider_trades",
+          "holdings",
+          "political_trades",
+          "executive_comp"
+        ],
+        "live": [
+          "quotes",
+          "trades"
+        ],
+        "more": [],
+        "note": null,
+        "realtime": [],
+        "source": "https://site.financialmodelingprep.com/developer/docs/stable"
+      },
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [
+          "bars"
+        ],
+        "live": [],
+        "more": [],
+        "realtime": [
+          "quotes"
+        ]
+      },
+      "sampled": [],
+      "serves": true,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "index",
+      "cost": "free",
+      "depth": {},
+      "fills": {},
+      "grant": null,
+      "intervals": [],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": {
+        "as_of": "2026-12-22",
+        "history": [
+          "bars",
+          "quotes"
+        ],
+        "live": [],
+        "more": [],
+        "note": null,
+        "realtime": [],
+        "source": "https://site.financialmodelingprep.com/developer/docs/stable"
+      },
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [],
+        "live": [],
+        "more": [],
+        "realtime": []
+      },
+      "sampled": [],
+      "serves": false,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "future",
+      "cost": "free",
+      "depth": {},
+      "fills": {},
+      "grant": null,
+      "intervals": [],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": {
+        "as_of": "2026-12-22",
+        "history": [],
+        "live": [],
+        "more": [],
+        "note": "FMP lists continuous commodity symbols only, no dated contract",
+        "realtime": [],
+        "source": "https://site.financialmodelingprep.com/developer/docs/stable"
+      },
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [],
+        "live": [],
+        "more": [],
+        "realtime": []
+      },
+      "sampled": [],
+      "serves": false,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "option",
+      "cost": "free",
+      "depth": {},
+      "fills": {},
+      "grant": null,
+      "intervals": [],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": null,
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [],
+        "live": [],
+        "more": [],
+        "realtime": []
+      },
+      "sampled": [],
+      "serves": false,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "crypto",
+      "cost": "free",
+      "depth": {},
+      "fills": {},
+      "grant": null,
+      "intervals": [],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": {
+        "as_of": "2026-12-22",
+        "history": [
+          "bars",
+          "quotes"
+        ],
+        "live": [],
+        "more": [],
+        "note": null,
+        "realtime": [],
+        "source": "https://site.financialmodelingprep.com/developer/docs/stable"
+      },
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [],
+        "live": [],
+        "more": [],
+        "realtime": []
+      },
+      "sampled": [],
+      "serves": false,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "future_option",
+      "cost": "free",
+      "depth": {},
+      "fills": {},
+      "grant": null,
+      "intervals": [],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": null,
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [],
+        "live": [],
+        "more": [],
+        "realtime": []
+      },
+      "sampled": [],
+      "serves": false,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "forex",
+      "cost": "free",
+      "depth": {},
+      "fills": {},
+      "grant": null,
+      "intervals": [],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": {
+        "as_of": "2026-12-22",
+        "history": [
+          "bars",
+          "quotes"
+        ],
+        "live": [],
+        "more": [],
+        "note": null,
+        "realtime": [],
+        "source": "https://site.financialmodelingprep.com/developer/docs/stable"
+      },
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [],
+        "live": [],
+        "more": [],
+        "realtime": []
+      },
+      "sampled": [],
+      "serves": false,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
         "split",
         "split-dividend-spinoff"
       ],

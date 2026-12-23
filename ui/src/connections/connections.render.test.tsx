@@ -366,7 +366,7 @@ test("with nothing linked every brokerage and data row with a form says Link, on
   for (const form of ["alpaca-live", "ibkr-live", "tradovate-live"]) expect(all).not.toContain(`data-form="${form}"`);
   // no switch on any row
   expect(all).not.toContain('role="switch"');
-  expect([...all.matchAll(/<button[^>]*data-form="[^"]*"[^>]*>/g)].length).toBe(10);
+  expect([...all.matchAll(/<button[^>]*data-form="[^"]*"[^>]*>/g)].length).toBe(11);
 
   // Keyless providers linked (as a fresh kernel answers) are the free line's, with no Link.
   const freshCov = JSON.parse(JSON.stringify(coverage));
