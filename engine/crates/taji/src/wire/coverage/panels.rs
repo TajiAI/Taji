@@ -172,6 +172,7 @@ pub const PANELS: &[Panel] = &[
         #[cfg(test)]
         files: &[
             "../../plugins/reference/ui/Financials.tsx",
+            "../../plugins/reference/ui/Forecast.tsx",
             "../../plugins/reference/ui/Executives.tsx",
             "../../plugins/reference/ui/Empty.tsx",
         ],
@@ -179,6 +180,9 @@ pub const PANELS: &[Panel] = &[
             (DataProduct::Fundamentals, EQUITY),
             (DataProduct::Details, EQUITY),
             (DataProduct::Filings, EQUITY),
+            (DataProduct::Quotes, EQUITY),
+            (DataProduct::Estimates, EQUITY),
+            (DataProduct::Ratings, EQUITY),
             (DataProduct::ExecutiveComp, EQUITY),
         ],
         page: Some(("Financials", &[DataProduct::Fundamentals])),

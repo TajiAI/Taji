@@ -12638,6 +12638,75 @@ const SERVED_RATIOS = {
   ).map(([line, unit, value]) => ({ symbol: "SPY", knowable_utc: NOW, kind: "ratios", period: unit === "percent" ? "ttm" : "snapshot", period_end_date: null, fiscal_year: null, fiscal_quarter: null, line, value, unit, growth_pct: null })),
 };
 
+/** AAPL's `get/fundamentals?kind=analyst` as the kernel serves it: the target's mean, ends and upside, the count of each view, and one firm's own dated target. */
+const SERVED_ANALYST = {
+  rows: (
+    [
+      ["target_price", "usd", "285", 0],
+      ["target_low", "usd", "225", 0],
+      ["target_high", "usd", "330", 0],
+      ["analyst_buy", "count", "21", 0],
+      ["analyst_hold", "count", "8", 0],
+      ["analyst_sell", "count", "2", 0],
+      ["target_price", "usd", "310", 2],
+      ["target_upside", "percent", "8.41", 0],
+    ] as const
+  ).map(([line, unit, value, days]) => ({ symbol: "AAPL", knowable_utc: NOW - days * 86_400, kind: "analyst", period: "snapshot", line, value, unit, provider: line === "target_upside" ? "taji" : "fmp" })),
+};
+/** AAPL's `get/estimates` as the kernel serves it: three fiscal years and four quarters of every line, low and high about the mean, the last quarter's EBIT stated by nobody. */
+const SERVED_ESTIMATES = {
+  provider: "fmp",
+  rows: (
+    [
+      ["annual", "2026-12-31", 1, 31],
+      ["annual", "2027-12-31", 1.08, 29],
+      ["annual", "2028-12-31", 1.17, 14],
+      ["quarterly", "2026-09-30", 0.25, 27],
+      ["quarterly", "2026-12-31", 0.28, 27],
+      ["quarterly", "2027-03-31", 0.24, 22],
+      ["quarterly", "2027-06-30", 0.26, 19],
+    ] as const
+  ).flatMap(([period, period_end_date, scale, analysts]) =>
+    (
+      [
+        ["revenue", 452e9, analysts],
+        ["eps", 9.4, analysts - 1],
+        ["ebitda", 155e9, null],
+        ["ebit", 140e9, null],
+        ["net_income", 118e9, null],
+      ] as const
+    ).flatMap(([line, mean, of]) => {
+      if (line === "ebit" && period_end_date === "2027-06-30") return [];
+      const at = (k: number) => (line === "eps" ? (mean * scale * k).toFixed(2) : String(Math.round(mean * scale * k)));
+      return [{ symbol: "AAPL", knowable_utc: NOW, period, period_end_date, line, low: at(0.94), mean: at(1), high: at(1.07), analysts: of, unit: "usd", provider: "fmp" }];
+    }),
+  ),
+};
+/** AAPL's `get/ratings` as the kernel serves it, newest first: firms, people and targets made up; one a target alone. */
+const SERVED_RATINGS = {
+  provider: "yahoo",
+  rows: (
+    [
+      [1, "Harrow & Pine", "Mara Ellison", "upgrade", "Hold", "Buy", "270", "310"],
+      [6, "Coldwater Securities", "Idris Vance", "maintain", "Overweight", "Overweight", "290", "295"],
+      [13, "Bright Quay Research", "Tomas Oyelaran", null, null, null, null, "280"],
+      [27, "Larkspur Capital Markets", null, "downgrade", "Outperform", "Market Perform", "300", "265"],
+      [41, "Fennimore & Co.", "Petra Lindqvist", "initiate", null, "Buy", null, "300"],
+      [58, "Stonebridge Equity", "Anselm Okafor", "reiterate", "Neutral", "Neutral", "260", "260"],
+      [73, "Tarn Valley Partners", "Noor Castellan", "downgrade", "Hold", "Sell", "250", "225"],
+    ] as const
+  ).map(([days, firm, analyst, action, grade_from, grade_to, target_from, target_to]) => ({
+    symbol: "AAPL",
+    knowable_utc: NOW - days * 86_400,
+    date: new Date((NOW - days * 86_400) * 1000).toISOString().slice(0, 10),
+    firm, analyst, action, grade_from, grade_to, target_from, target_to,
+    provider: "yahoo",
+  })),
+};
+/** AAPL's last trade, at the last close `eventsScene` charts. */
+const AAPL_TRADE = quoteBody("AAPL", "equity", { price: "262.88", size: "100" }, null);
+const NO_FORECAST = Object.fromEntries(["estimates", "ratings"].map((product) => [`get/${product}`, { status: 501, body: { error: "not_served", product, class: "equity", skipped: [], reason: "" } }]));
+
 const INCOME_LINES = ["revenue", "cost_of_revenue", "gross_profit", "operating_income", "income_before_income_taxes", "income_taxes", "consolidated_net_income_loss"] as const;
 
 /** A symbol's annual `kind=income` rows in the kernel's shape: per fiscal year its end and each line's value
@@ -12720,6 +12789,23 @@ SCENES.push(
       book: PAPER,
       unread: UNSERVED,
       press: [...press],
+    }),
+  ),
+  ...(
+    [
+      ["financials-forecast-served", "Forecast on AAPL, all three reads served: the price target's track with the mean and the last price on it, the analysts' views, the annual estimates, the rating changes", { "get/fundamentals?symbols=equity:AAPL&kind=analyst": SERVED_ANALYST, "get/estimates": SERVED_ESTIMATES, "get/ratings": SERVED_RATINGS }, []],
+      ["financials-forecast", "Forecast on AAPL with nothing served: one empty state for the tab", {}, ["get/estimates", "get/ratings"]],
+      ["financials-forecast-partial", "Forecast on AAPL with the ratings alone served: the rating changes, each other block saying it is not served", { "get/ratings": SERVED_RATINGS }, ["get/estimates"]],
+    ] as const
+  ).map(
+    ([id, title, served, refused]): Scene => ({
+      id,
+      title,
+      url: "?view=desk",
+      get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "get/quotes?symbols=equity:AAPL": AAPL_TRADE, "trading/exits": { rows: [], notices: [] }, ...served }, ["financials"]); },
+      book: PAPER,
+      unread: { ...UNSERVED, ...Object.fromEntries(refused.map((read) => [read, NO_FORECAST[read]!])) },
+      press: ["Forecast"],
     }),
   ),
   ...(

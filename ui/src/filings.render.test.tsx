@@ -8,7 +8,7 @@ const { act, createElement, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { Viewer } = await import("../../plugins/reference/ui/filings/Viewer");
-const { FinTable } = await import("../../plugins/reference/ui/Financials");
+const { FinTable } = await import("../../plugins/reference/ui/parts");
 const { closeTopmost } = await import("@taji/plugin/host");
 
 const realFetch = globalThis.fetch;

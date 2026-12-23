@@ -332,8 +332,8 @@ export type SearchRow = {
 
 // Row products.
 
-/** The products whose Arrow rows the window reads as plain rows: ticks, the book, a symbol's status, news, corporate actions, earnings, movers, SEC filings, IPOs, insider trades, executive pay, 13F holdings, 13D/13G stakes, an index's constituents. */
-export type RowProduct = "trades" | "depth" | "status" | "news" | "corporate_actions" | "earnings" | "screener" | "economic" | "filings" | "filing_sections" | "ipos" | "insider_trades" | "executive_comp" | "holdings" | "ownership_stakes" | "constituents";
+/** The products whose Arrow rows the window reads as plain rows: ticks, the book, a symbol's status, news, corporate actions, earnings, movers, SEC filings, IPOs, insider trades, executive pay, 13F holdings, 13D/13G stakes, an index's constituents, analysts' estimates and rating changes. */
+export type RowProduct = "trades" | "depth" | "status" | "news" | "corporate_actions" | "earnings" | "screener" | "economic" | "filings" | "filing_sections" | "ipos" | "insider_trades" | "executive_comp" | "holdings" | "ownership_stakes" | "constituents" | "estimates" | "ratings";
 /** `provider` (a live read's word, or a page's by-symbol JSON), falling back to `source`, read as that one word
  *  where every symbol shares it, else its text. */
 function providerOf(meta: Map<string, string>): string | null {
@@ -401,6 +401,8 @@ const DECODERS: Partial<Record<Product, (table: Table) => unknown>> = {
   holdings: rowsBodyOf,
   ownership_stakes: rowsBodyOf,
   constituents: rowsBodyOf,
+  estimates: rowsBodyOf,
+  ratings: rowsBodyOf,
 };
 
 // Every other product.
@@ -432,6 +434,8 @@ export type Product =
   | "holdings"
   | "ownership_stakes"
   | "constituents"
+  | "estimates"
+  | "ratings"
   | OwnProduct;
 
 /** `query` is the URL query without its `?`. */
