@@ -1,21 +1,20 @@
 # How Taji is built, tested and released
 
-Five events start Taji's CI, and each runs a different slice of the suite: a pull request runs what its change can break, the merge queue runs everything, Windows clippy and TypeScript included, a push to `main` builds to save the caches, a nightly run tests macOS and Windows and builds the packages, and a version tag signs those packages and drafts a release. You will know which one runs your change, what it can miss, and how to rerun a job on your machine. Source of truth: the files in `.github/workflows/`, `.github/scripts/changes.py` and `.config/nextest.toml`; why the shape is this one: [0011](../decisions/0011-ci-tests-what-a-change-can-break.md).
+Four events start Taji's CI, and each runs a different slice of the suite: a pull request runs what its change can break, a push to `main` runs everything, Windows clippy and TypeScript included, a nightly run tests macOS and Windows and builds the packages, and a version tag signs those packages and drafts a release. You will know which one runs your change, what it can miss, and how to rerun a job on your machine. Source of truth: the files in `.github/workflows/`, `.github/scripts/changes.py` and `.config/nextest.toml`; why the shape is this one: [0011](../decisions/0011-ci-tests-what-a-change-can-break.md).
 
 ```mermaid
 flowchart LR
     pr[Pull request] --> ci[ci.yml: what the change can break]
-    queue[Merge queue] --> ciQueue[ci.yml: everything, on the commit main would become]
-    push[Push to main] --> warm[ci.yml: build, save the caches]
-    queue --> winq[platforms.yml: Windows clippy and TypeScript]
+    push[Push to main] --> ciMain[ci.yml: everything, and the caches saved]
+    push --> winq[platforms.yml: Windows clippy and TypeScript]
     cron[Nightly] --> plat[platforms.yml: macOS, Windows, the packages]
     tag[Tag v*] --> rel[release.yml]
-    rel -->|requires green on the same commit| ciQueue
+    rel -->|requires green on the same commit| ciMain
     rel -->|signs the same commit's packages| plat
     rel --> draft[Draft release]
 ```
 
-A pull request, the merge queue and a push to `main` run `ci.yml` on Linux. `platforms.yml` runs on its own schedule, on dispatch, and in the merge queue (`windows` job: `clippy-windows` and `ts-windows` alone). `release.yml` builds nothing: it signs the packages of a passed `platforms.yml` run on the same commit, once `ci.yml` passed there too.
+A pull request and a push to `main` run `ci.yml` on Linux. `platforms.yml` runs on its own schedule, on dispatch, and on a push to `main` (`windows` job: `clippy-windows` and `ts-windows` alone). `release.yml` builds nothing: it signs the packages of a passed `platforms.yml` run on the same commit, once `ci.yml` passed there too.
 
 ## What runs on a pull request?
 
@@ -45,22 +44,22 @@ flowchart LR
 - A change under `substrate/` also runs `substrate/`'s own workspace and `substrate/taji-sdk`'s, the indicator SDK, which no root run reaches, and everything in the root workspace.
 - A change to the Makefile, a lockfile, `Cargo.toml`, the toolchain pins, `.github/workflows/`, `.github/scripts/`, `.cargo/` or `.config/`, and any path no rule names, runs everything. A pull request that touches 3,000 files or more, where the files API stops, does too. An unknown path costs time, never a miss.
 
-`licences` (cargo-deny's bans, licences and sources, cargo-vet, and the notices tests) and `workflows` (zizmor, actionlint, `changes_test.py`) have no switch: they run on every pull request. `sidecar` (the Tailscale sidecar's Go checks) runs on a pull request that changes the sidecar and in the merge queue. Advisories (osv-scanner, cargo-deny's advisories and yanked crates over every lockfile, and `govulncheck` over the sidecar) are `advisories.yml`'s and gate no merge: they turn red without a commit, which made `main` red three times in a day over a yanked `serde`. The exception is `workspaces`, whose `cargo deny check` reads advisories too, for each workspace of its own. It runs daily, opening or updating an issue when red, and on a pull request that touches a manifest or lockfile, where its red shows beside `ci-pass`. `lint` runs rustfmt and clippy over the root workspace (narrowed like the tests), `substrate/`, `substrate/taji-sdk`, `plugins/outsider` and `plugins/keyed`, when `code` is set. `test-extras` runs when `code`, `gates` or `substrate` is: its doc tests and the release profile's tests (a written plugin's hosts, a sidecar's start) on `code`, the gates on `gates`, `substrate/` on `substrate`.
+`licences` (cargo-deny's bans, licences and sources, cargo-vet, and the notices tests) and `workflows` (zizmor, actionlint, `changes_test.py`) have no switch: they run on every pull request. `sidecar` (the Tailscale sidecar's Go checks) runs on a pull request that changes the sidecar and on a push to `main`. Advisories (osv-scanner, cargo-deny's advisories and yanked crates over every lockfile, and `govulncheck` over the sidecar) are `advisories.yml`'s and gate no merge: they turn red without a commit, which made `main` red three times in a day over a yanked `serde`. The exception is `workspaces`, whose `cargo deny check` reads advisories too, for each workspace of its own. It runs daily, opening or updating an issue when red, and on a pull request that touches a manifest or lockfile, where its red shows beside `ci-pass`. `lint` runs rustfmt and clippy over the root workspace (narrowed like the tests), `substrate/`, `substrate/taji-sdk`, `plugins/outsider` and `plugins/keyed`, when `code` is set. `test-extras` runs when `code`, `gates` or `substrate` is: its doc tests and the release profile's tests (a written plugin's hosts, a sidecar's start) on `code`, the gates on `gates`, `substrate/` on `substrate`.
 
-What a narrowed run cannot catch, and the merge queue's full run then does, macOS aside (and Windows, beyond its clippy and TypeScript legs):
+What a narrowed run cannot catch, and `main`'s full run then does, macOS aside (and Windows, beyond its clippy and TypeScript legs):
 
-- A break that shows only under the whole workspace's Cargo feature unification. A narrowed run unifies features over its packages alone, so that break shows in the merge queue's full run, not on the pull request.
+- A break that shows only under the whole workspace's Cargo feature unification. A narrowed run unifies features over its packages alone, so that break shows on `main`, not on the pull request.
 - A dependency Cargo does not record. `changes.py` follows `path` dependencies between members and the reads its `READERS` names; any other test that runs another crate's binary or reads another crate's files, with no Cargo edge, is not followed.
-- macOS, and Windows tests. A break there shows in the nightly or at release; the queue runs only Windows clippy and TypeScript, so a break those catch stops in the queue, not on the pull request.
+- macOS, and Windows tests. A break there shows in the nightly or at release; `main` runs only Windows clippy and TypeScript, so a break those catch shows with its commit.
 - A file an import graph does not reach, beside those `TS_READS` names. `bun --changed` follows imports alone.
 
 `changes_test.py` holds the rules above, and the `workflows` job runs it. A newer push to a pull request cancels its earlier run.
 
-## What runs in the merge queue and on a push to main?
+## What runs on a push to main?
 
-The merge queue runs everything. It and a maintainer's dispatch of `ci.yml` read no changed paths: every switch is on, `test-linux` runs four shards, and its `--workspace` run covers every crate.
+Everything. A push to `main` and a maintainer's dispatch of `ci.yml` read no changed paths: every switch is on, `test-linux` runs four shards, and its `--workspace` run covers every crate.
 
-The queue also calls `platforms.yml` with `windows-checks-only`, which runs `clippy-windows` and `ts-windows` and skips every other job there; `ci-pass` requires it. A push to `main` lands the commit the queue just tested, so it tests nothing again: `changes` sets `warm`, `test-linux` builds in one shard without running a test, `lint` and `workspaces` run, and every other job is skipped (`sidecar` included). It exists to save the caches below. Each commit on `main` is its own concurrency group, so none is cancelled or dropped by a later one.
+A push also calls `platforms.yml` with `windows-checks-only`, which runs `clippy-windows` and `ts-windows` and skips every other job there; `ci-pass` requires it. Each commit on `main` is its own concurrency group, so none is cancelled or dropped by a later one, and any that passed can be released. A red `main` is fixed or reverted before anything else merges.
 
 `main` is also the only writer of the Actions build cache: `test-linux`'s first shard saves it and `lint` saves its own, while every other job and every pull request only reads, so a pull request cannot write an Actions cache entry `main` would read. The sccache bucket is different: a pull request from a branch of this repository writes it too (below), so anyone with write access can put an entry there.
 
@@ -68,7 +67,7 @@ The queue also calls `platforms.yml` with `windows-checks-only`, which runs `cli
 
 `ci-pass` is a job that waits on every other job (`changes`, `test-linux`, `test-extras`, `test-ts`, `docs`, `lint`, `workspaces`, `licences`, `sidecar`, `workflows`, `windows`) and fails if any ended other than success or skipped. A job a narrowed pull request does not need is skipped, which is why a docs-only change passes without a Rust test. A cancelled or failed job fails it. The ruleset requires `ci-pass`, so a job added to `ci.yml` must be added to its `needs`, or nothing gates on it.
 
-The `main` ruleset is a GitHub setting, not a file in the tree: it takes squash merges only, keeps a linear history, requires `ci-pass`, and merges through the merge queue. A pull request whose own `ci-pass` is green joins the queue; the queue builds the squash commit on top of `main` and everything ahead of it, runs `ci.yml` in full there, and merges only on its `ci-pass`. What a narrowed run missed stops the pull request in the queue, never on `main`. [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests) tells a contributor the same, and that `main` stays one commit per change.
+The `main` ruleset is a GitHub setting, not a file in the tree: it takes squash merges only, keeps a linear history and requires `ci-pass`. What a narrowed run missed shows on `main`, whose run tests everything. [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests) tells a contributor the same, and that `main` stays one commit per change.
 
 ## What scans the code?
 
@@ -130,7 +129,7 @@ flowchart LR
 - the commit is an ancestor of `origin/main`;
 - for a tag, its signature verifies against `.github/allowed_signers` as `main` holds it, so a tag cannot bring its own signers, and the version in the root `Cargo.toml`, in `package.json` and in a `## [<version>] - ` section of `CHANGELOG.md` equals the tag's;
 - the Electron pin is its line's latest release;
-- a `ci.yml` run and a `platforms.yml` run of this repository passed on the same SHA, neither a push's: a push to `main` runs no test, so a commit merged past the queue needs `gh workflow run ci.yml --ref main`.
+- a `ci.yml` run and a `platforms.yml` run of `main`'s passed on the same SHA: the push's own for `ci.yml`, a nightly's or a dispatch's for `platforms.yml`.
 
 No job here builds or tests again: each sign job downloads the package that `platforms.yml` run built and gated, by the run's id. The package jobs run the toolchains and every dependency's build scripts, and hold no secret, environment or token; the sign jobs hold the keys and run no toolchain (`package.sh`'s `build` and `sign` steps). Packages expire after 7 days: for an older commit, dispatch `platforms.yml` again.
 

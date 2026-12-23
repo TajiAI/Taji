@@ -117,9 +117,14 @@ class Release(unittest.TestCase):
                      "[workspace.package]", "package.json", "CHANGELOG.md", "passed ci.yml", "passed platforms.yml",
                      "head_sha=$GITHUB_SHA", ".head_repository.full_name == env.REPO", '.head_branch == "main"'):
             self.assertIn(what, check, f"check does not run `{what}`")
-        # A push to main runs ci.yml without a test (its `changes` job): it passed on 2026-12-22 on a commit nothing had tested.
-        events = re.search(r"\.event \| IN\(([^)]*)\)", check)
-        self.assertEqual(re.findall(r'"(\w+)"', events[1]), ["schedule", "workflow_dispatch", "merge_group"])
+
+    def test_a_push_to_main_runs_every_test(self):
+        # release.yml and tag.sh take that run's pass; on 2026-12-22 one passed on a commit nothing had tested, for it only built.
+        ci = read("ci.yml")
+        self.assertIn('[ -n "$PR" ] || { everything; exit 0; }', commands(ci["changes"]))
+        for name, job in ci.items():
+            self.assertNotRegex(job, r"event_name != 'push'|EVENT_NAME\" != push|outputs\.warm", f"{name} leaves something out on a push")
+        self.assertRegex(ci["windows"], r"(?m)^    if: github\.event_name == 'push'$")
 
     def test_attestation_is_on_push_only(self):
         attests = [s for job in jobs().values() for s in steps(job) if "attest-build-provenance" in s]

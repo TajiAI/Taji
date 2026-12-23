@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
-      # ci.yml's merge queue: the Windows clippy and TypeScript legs alone, which a Linux queue cannot catch.
+      # ci.yml's push to main: the Windows clippy and TypeScript legs alone.
       windows-checks-only:
         type: boolean
         default: false

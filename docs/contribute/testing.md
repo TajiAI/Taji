@@ -93,7 +93,7 @@ It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`,
 
 ## What CI covers
 
-[`ci.yml`](../../.github/workflows/ci.yml) runs on Linux on every pull request into `main` (what its changed files can break) and in the merge queue (everything); a push to `main` runs no tests, only `lint`, `workspaces` and the builds that save the caches; [`platforms.yml`](../../.github/workflows/platforms.yml) tests macOS and Windows and builds the packages nightly, and runs Windows clippy and TypeScript in the merge queue. [How Taji is built, tested and released](ci.md) holds the triggers, the narrowing, the test rules, the caches and the release; this table says which job runs which check.
+[`ci.yml`](../../.github/workflows/ci.yml) runs on Linux on every pull request into `main` (what its changed files can break) and on every push to `main` (everything); [`platforms.yml`](../../.github/workflows/platforms.yml) tests macOS and Windows and builds the packages nightly, and runs Windows clippy and TypeScript on every push to `main`. [How Taji is built, tested and released](ci.md) holds the triggers, the narrowing, the test rules, the caches and the release; this table says which job runs which check.
 
 | Check | CI | You |
 |---|---|---|

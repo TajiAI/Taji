@@ -24,16 +24,13 @@ ssh-keygen -q -t ed25519 -N '' -f "$HOME/release_key"
 mkdir -p "$tmp/bin"
 printf '#!/bin/sh\n[ "$*" = "view electron dist-tags.45-x-y" ] && echo 45.6.2\n' > "$tmp/bin/npm"
 chmod +x "$tmp/bin/npm"
-# curl stands in for the Actions API: platforms.yml passed on the commit unless PLATFORMS_RED is set, and ci.yml by
-# dispatch, or on a push alone when CI_PUSH_ONLY is set.
+# curl stands in for the Actions API: both workflows passed on main at the commit, but the one RED names.
 cat > "$tmp/bin/curl" <<'STUB'
 #!/bin/sh
-event=workflow_dispatch
 case "$*" in
-  */ci.yml/*) [ -z "$CI_PUSH_ONLY" ] || event=push ;;
-  *) [ -z "$PLATFORMS_RED" ] || { echo '{"total_count": 0, "workflow_runs": []}'; exit; } ;;
+  */"$RED".yml/*) echo '{"total_count": 0}' ;;
+  *"/runs?branch=main&"*) echo '{"total_count": 1}' ;;
 esac
-echo "{\"total_count\": 1, \"workflow_runs\": [{\"event\": \"$event\"}]}"
 STUB
 chmod +x "$tmp/bin/curl"
 export PATH="$tmp/bin:$PATH"
@@ -72,10 +69,10 @@ git -C "$tmp/bad" config user.signingkey '~/no_such_key'
 (cd "$tmp/bad" && bash "$here/tag.sh" 0.1.0 "$tmp/out2") >/dev/null 2>&1 && fail "an unreadable signing key was accepted"
 git -C "$tmp/bad" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after the key was refused"
 git clone -q --no-hardlinks "$tmp/upstream.git" "$tmp/red"
-(cd "$tmp/red" && PLATFORMS_RED=1 bash "$here/tag.sh" 0.1.0 "$tmp/out-red") >/dev/null 2>&1 && fail "a commit platforms.yml has not passed was accepted"
-git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after platforms.yml's red was refused"
-(cd "$tmp/red" && CI_PUSH_ONLY=1 bash "$here/tag.sh" 0.1.0 "$tmp/out-push") >/dev/null 2>&1 && fail "a commit whose ci.yml ran no tests was accepted"
-git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after ci.yml's push run was refused"
+for red in ci platforms; do
+  (cd "$tmp/red" && RED=$red bash "$here/tag.sh" 0.1.0 "$tmp/out-$red") >/dev/null 2>&1 && fail "a commit $red.yml has not passed on main was accepted"
+  git -C "$tmp/red" rev-parse -q --verify refs/tags/v0.1.0 >/dev/null && fail "the tag exists after $red.yml's red was refused"
+done
 # main may move on while a release's runs finish; a commit off it is no release.
 git clone -q --bare "$tmp/upstream.git" "$tmp/moved-upstream.git"
 git clone -q --no-hardlinks "$tmp/moved-upstream.git" "$tmp/moved"
