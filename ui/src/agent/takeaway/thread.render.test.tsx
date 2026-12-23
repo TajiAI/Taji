@@ -69,7 +69,7 @@ const rowEls = () => [...section().querySelectorAll<HTMLElement>(".ta-row")];
 test("the card heads Agent and the ask; a running row draws dots, a done one a check; a new row keeps the last, leaving, with neither dots nor an eid", async () => {
   let set!: (turn: Turn) => void;
   const Held = () => {
-    const [shown, setShown] = useState<Turn>({ live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [], at: null, answered: false, sourced: false, images: [], chat: null });
+    const [shown, setShown] = useState<Turn>({ live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [], wrote: [], at: null, answered: false, sourced: false, images: [], chat: null });
     set = setShown;
     return <Thread turn={shown} onOpen={() => {}} />;
   };
@@ -82,12 +82,12 @@ test("the card heads Agent and the ask; a running row draws dots, a done one a c
   expect(row!.querySelector(".cp-dots")).not.toBeNull();
   expect(row!.querySelector("svg")).toBeNull();
 
-  await act(async () => set({ live: true, ask: "Where is support?", row: { text: "Reading bars", running: false }, lit: [], at: null, answered: false, sourced: false, images: [], chat: null }));
+  await act(async () => set({ live: true, ask: "Where is support?", row: { text: "Reading bars", running: false }, lit: [], wrote: [], at: null, answered: false, sourced: false, images: [], chat: null }));
   expect(rowEls()).toHaveLength(1);
   expect(rowEls()[0]!.querySelector(".cp-dots")).toBeNull();
   expect(rowEls()[0]!.querySelector("svg")).not.toBeNull();
 
-  await act(async () => set({ live: true, ask: "Where is support?", row: { text: "Finding the walls", running: true }, lit: [], at: null, answered: false, sourced: false, images: [], chat: null }));
+  await act(async () => set({ live: true, ask: "Where is support?", row: { text: "Finding the walls", running: true }, lit: [], wrote: [], at: null, answered: false, sourced: false, images: [], chat: null }));
   const [gone, now] = rowEls();
   expect(gone!.textContent).toBe("Reading bars");
   expect(gone!.hasAttribute("data-gone")).toBe(true);
@@ -141,9 +141,22 @@ test("a token that moves nothing the card draws leaves its turn as it was", asyn
   expect(Object.is(turn, before)).toBe(true);
 });
 
+test("the turn names the panes its posts wrote, one the layout has not told of yet included, and still does once it is over", async () => {
+  await follow([hand("s1", "working")]);
+  await frame("open", {});
+  await frame("replayed", {});
+  await frame("prompt", { text: "Show me flow", mentions: [] });
+  const text = JSON.stringify({ node: "desk/a/layout", pane_ids: [9] });
+  await update({ sessionUpdate: "tool_call", toolCallId: "t", title: "mcp__taji__call", status: "completed", rawInput: { route: "verb/desk/a/layout/add_pane", body: { kind: "taji.view" } }, content: [{ type: "content", content: { type: "text", text } }] });
+  expect(turn).toMatchObject({ live: true, lit: [], wrote: [9] });
+  await frame("done", {});
+  await hands(hand("s1", "done"));
+  expect(turn.wrote).toEqual([9]);
+});
+
 test("the card counts as on screen until it has faded out, not from the render its turn's row goes", async () => {
   let set!: (turn: Turn) => void;
-  const live: Turn = { live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [], at: null, answered: false, sourced: false, images: [], chat: null };
+  const live: Turn = { live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [], wrote: [], at: null, answered: false, sourced: false, images: [], chat: null };
   const Held = () => {
     const [shown, setShown] = useState<Turn>(live);
     set = setShown;

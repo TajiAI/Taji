@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { components } from "@taji/wire";
 import type { Item, PlanEntry, Tool } from "../transcript";
-import { atOf, IDLE, panesOf, postedIn, rowOf, turnOf, waitingOf } from "./turn";
+import { atOf, IDLE, panesOf, postedIn, rowOf, turnOf, waitingOf, wroteOf } from "./turn";
 
 type Approval = components["schemas"]["Approval"];
 
@@ -52,6 +52,20 @@ test("the lit panes are every call's named panes the shown layout holds, first n
   ];
   expect(panesOf(items, "claude", "d", [1, 2, 3])).toEqual([3, 1]);
   expect(panesOf(items, "claude", "d", [])).toEqual([]);
+});
+
+test("the panes a turn wrote are those its posts added or changed, once each: not one it read, focused or was refused", () => {
+  const items: Item[] = [
+    call("read/desk/d/chart/3/indicators"),
+    call("verb/desk/d/layout/add_pane", { kind: "taji.view" }, { pane_ids: [9] }),
+    call("verb/desk/d/layout/set_props", { pane_id: 9, edits: [] }, { pane_ids: [] }),
+    call("verb/desk/d/chart/add_indicator", { name: "vwap" }),
+    call("verb/desk/d/layout/focus_pane", { pane_id: 5 }),
+    { ...call("verb/desk/d/layout/set_kind", { pane_id: 6, kind: "chain" }), status: "failed" },
+    call("verb/desk/e/layout/set_kind", { pane_id: 7, kind: "chain" }),
+  ];
+  expect(wroteOf(items, "claude", "d", 4)).toEqual([9, 4]);
+  expect(wroteOf(items, "claude", "d")).toEqual([9]);
 });
 
 test("a chart route naming no pane lights the desk's one chart, and only that route", () => {

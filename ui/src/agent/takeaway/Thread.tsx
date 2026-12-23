@@ -16,7 +16,7 @@ import { followChat } from "../stream";
 import { EMPTY, type Transcript } from "../transcript";
 import type { components } from "@taji/wire";
 import { show } from "./working";
-import { atOf, HUSH_MS, IDLE, panesOf, postedIn, type Row, rowOf, type Turn, turnOf, waitingOf } from "./turn";
+import { atOf, HUSH_MS, IDLE, panesOf, postedIn, type Row, rowOf, type Turn, turnOf, waitingOf, wroteOf } from "./turn";
 
 type Followed = { session: string; agent: string };
 type Approval = components["schemas"]["Approval"];
@@ -85,6 +85,7 @@ export function useTurn(deskId: string): Turn {
     ask,
     row: waiting !== null ? { text: waiting, running: false, waiting: true } : rowOf(items, hand?.last?.text ?? null),
     lit: panesOf(items, source.agent, deskId, panes, chart),
+    wrote: wroteOf(items, source.agent, deskId, chart),
     at: atOf(items, source.agent, deskId, panes, chart),
     answered: postedIn(items, source.agent, "ui/takeaway"),
     sourced: postedIn(items, source.agent, "ui/sources"),
