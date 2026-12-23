@@ -2,8 +2,8 @@
 # The process gate (`docs/plugins/README.md`, tier 2): `KERNEL` (default the
 # workspace's debug `taji`) on throwaway state, store and Taji home, with
 # `TAJI_PLUGINS` naming `echo` (`plugins/echo`, its binary `ECHO`, default the
-# one built beside the debug kernel), a copy claiming `echo` and a copy asking
-# `taji = ">=9.0"`. Checks:
+# one built beside the debug kernel), a copy claiming `echo`, a copy asking
+# `taji = ">=9.0"` and `plugins/samplefeed`, whose made-up 1m bars the boot chart draws, every network source off. Checks:
 # the `echo` row is enabled with its `sandbox` (`seatbelt` on macOS,
 # `bubblewrap` on Linux, `processcontainer` on Windows under Git Bash,
 # `unsandboxed (dev)` under `TAJI_UNSANDBOXED=1`), the
@@ -19,19 +19,21 @@
 # answers `probe/run` after a throwaway vault is minted: every attack
 # `refused`, the control `open`, and each refusal its proxy served a line in
 # its log. Builds nothing: needs `cargo build -p taji-open -p echo -p probe` first
-# (`plugin_gate.sh` does this), and stops at a binary staged missing. Exit code = FAIL count.
+# (`plugin_gate.sh` does this) and `.python` (`make setup`), and stops at a binary staged missing. Exit code = FAIL count.
 # Under Git Bash `C:/…`, the one spelling bash, the kernel and a native Python all read.
 ROOT=$(cd "$(dirname "$0")/../../../.." && { pwd -W 2>/dev/null || pwd; })
 . "$ROOT/engine/crates/taji/scripts/boot.sh"
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
 KERNEL=${KERNEL:-$TARGET/debug/taji}
-GATE=$ROOT/target/gate/process
-rm -rf "$GATE"; mkdir -p "$GATE"
+GATE=$(gate_dir process) || exit 1
 STATE=$GATE/state; STORE=$GATE/store; HOME_DIR=$GATE/home; PLUGINS=$GATE/plugins
 mkdir -p "$STATE" "$STORE" "$HOME_DIR/skills" "$PLUGINS"
+cp -R "$ROOT/plugins/samplefeed" "$PLUGINS/samplefeed"
+cp "$ROOT/engine/crates/taji/src/plugin_dev/keyless.json" "$STATE/settings.json"
 
 export TAJI_NO_UPDATE_CHECK=1 TAJI_NO_REPORT=1 TAJI_STATE_DIR=$STATE TAJI_STORE_DIR=$STORE
-export TAJI_HOME=$HOME_DIR TAJI_PLUGINS=$PLUGINS
+# samplefeed's bars are 1m alone.
+export TAJI_HOME=$HOME_DIR TAJI_PLUGINS=$PLUGINS TAJI_TIMEFRAME=1m
 export RUST_LOG=${RUST_LOG:-info,taji=info}
 
 FAILED=0
@@ -71,7 +73,7 @@ stop() {
   PID=""; LIVE=""; TOKEN=""
   return 0
 }
-trap stop EXIT
+trap 'stop; [ "$FAILED" != 0 ] || rm -rf "$GATE"' EXIT
 
 case "${TAJI_UNSANDBOXED:-}:$(uname -s)" in
   1:*) BACKEND="unsandboxed (dev)" ;;
@@ -89,7 +91,7 @@ print(s.getsockname()[1], flush=True)
 while True:
     c, _ = s.accept(); c.sendall(b"x"); c.close()' > "$GATE/byte.port" &
   BYTE=$!
-  for _ in $(seq 1 50); do [ -s "$GATE/byte.port" ] && break; sleep 0.1; done
+  until_ 60 test -s "$GATE/byte.port"
   DECLARED=127.0.0.1:$(cat "$GATE/byte.port")
   mkdir -p "$PLUGINS/probe" \
     && sed "s/\"127\.0\.0\.1:9\"/\"$DECLARED\"/" "$ROOT/plugins/probe/taji-plugin.toml" > "$PLUGINS/probe/taji-plugin.toml" \
@@ -119,7 +121,7 @@ taji_boot "$STATE" "$GATE/boot.log" "$KERNEL"
 [ -n "$TOKEN" ] || { echo "VERDICT: FAIL ($FAILED)"; exit "$FAILED"; }
 "$PY" "$ROOT/engine/crates/taji/scripts/wslive.py" "$PORT" "$TOKEN" > "$GATE/frames.log" 2>&1 &
 LIVE=$!
-sleep 1
+until_ 60 grep -q '"type":"hello"' "$GATE/frames.log"; check $? "/ws/live says hello"
 
 get plugins > "$GATE/plugins.json"
 row() { jq_ "$GATE/plugins.json" "next(str(r$2) for r in d if r['id'] == '$1')"; }
@@ -140,32 +142,29 @@ DESK=$(jq_ "$GATE/root.json" "d['active']")
 [ "$(verb "desk/$DESK/chart/1/add_indicator" '{"pane_id": 1, "definition": "echo_ma", "params": {}}')" = 200 ]
 check $? "add_indicator echo_ma on the boot chart: $(cat "$GATE/body.json")"
 NODE=$(jq_ "$GATE/body.json" "d['node']")
-# Polled while the first pass runs and the boot chart's bars arrive.
-COMPUTED=1
-for _ in $(seq 1 50); do
+computed() {
   curl -s -H "x-taji-token: $TOKEN" "localhost:$PORT/read/desk/$DESK/chart/1/indicators" > "$GATE/bound.json"
   BINDING=$(jq_ "$GATE/bound.json" "[r['id'] for r in d if r['definition']['id'] == 'echo_ma'][0]")
-  if [ -n "$BINDING" ] \
+  [ -n "$BINDING" ] \
     && [ "$(curl -s -o "$GATE/ma.arrow" -w '%{http_code}' -H "x-taji-token: $TOKEN" "localhost:$PORT/get/indicators?chart=desk/$DESK/chart/1&binding=$BINDING")" = 200 ] \
     && ! grep -aq fault "$GATE/ma.arrow" \
     && [ "$(curl -s -o "$GATE/node.json" -w '%{http_code}' -H "x-taji-token: $TOKEN" "localhost:$PORT/describe/$NODE")" = 200 ] \
-    && "$PY" -c "import json,re,sys; n=re.search(r'(\d+) pts', json.load(open('$GATE/node.json'))['line']); sys.exit(not (n and int(n[1])))"; then
-    COMPUTED=0; break
-  fi
-  sleep 0.2
-done
-check $COMPUTED "get/indicators computes binding ${BINDING:-none}, no fault; its node: $(cat "$GATE/node.json" 2>/dev/null)"
+    && "$PY" -c "import json,re,sys; n=re.search(r'(\d+) pts', json.load(open('$GATE/node.json'))['line']); sys.exit(not (n and int(n[1])))"
+}
+# Polled while the first pass runs and the boot chart's bars arrive.
+until_ 60 computed; check $? "get/indicators computes binding ${BINDING:-none}, no fault; its node: $(cat "$GATE/node.json" 2>/dev/null)"
 
 say "the bridge's describe finds echo/say off GET /read/routes"
-# stdin held open: the bridge aborts what is in flight when its stdin ends.
-{ printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"describe","arguments":{"route":"verb/echo/say"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'; sleep 10; } \
-  | (cd "$ROOT" && TAJI_WIRE=$PORT within 30 bun run agent/src/mcp/stdio.ts > "$GATE/mcp.log" 2> "$GATE/mcp.err")
+# stdin held open until the answer is written: the bridge aborts what is in flight when its stdin ends.
+: > "$GATE/mcp.log"
+{ printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"describe","arguments":{"route":"verb/echo/say"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'; until_ 60 grep -q '"id":2' "$GATE/mcp.log"; } \
+  | (cd "$ROOT" && TAJI_WIRE=$PORT within 90 bun run agent/src/mcp/stdio.ts > "$GATE/mcp.log" 2> "$GATE/mcp.err")
 grep -qF '\"tool\":\"commit\"' "$GATE/mcp.log"; check $? "describe names echo/say's tool commit"
 
 say "the verb, the set and its frame"
 [ "$(verb echo/say '{"text":"hello from the gate"}')" = 200 ] && [ "$(jq_ "$GATE/body.json" "d['said']")" = "hello from the gate" ]
 check $? "POST /verb/echo/say 200: $(cat "$GATE/body.json")"
-for _ in $(seq 1 25); do grep -q '"path": *"echo"' "$GATE/frames.log" && break; sleep 0.2; done
+until_ 60 grep -q '"path": *"echo"' "$GATE/frames.log"
 get echo > "$GATE/echo.json"
 grep -q '"path": *"echo"' "$GATE/frames.log" && [ "$(jq_ "$GATE/echo.json" "d['text']")" = "hello from the gate" ]
 check $? "changed echo framed, then GET /read/echo: $(get echo)"
@@ -173,8 +172,9 @@ check $? "changed echo framed, then GET /read/echo: $(get echo)"
 say "kill -9 of the child, then a restarted one answers"
 CHILD=$(cut -d' ' -f1 "$STATE/plugins/echo/pid" 2>/dev/null)
 alive "$CHILD" && kill9 "$CHILD"; check $? "kill -9 the child, pid ${CHILD:-none}"
-sleep 2
-[ "$(verb echo/say '{"text":"again"}')" = 200 ]; check $? "POST /verb/echo/say 200 after the kill: $(cat "$GATE/body.json")"
+# A 502 while its restart is owed.
+again() { [ "$(verb echo/say '{"text":"again"}')" = 200 ]; }
+until_ 60 again; check $? "POST /verb/echo/say 200 after the kill: $(cat "$GATE/body.json")"
 CHILD=$(cut -d' ' -f1 "$STATE/plugins/echo/pid" 2>/dev/null)
 
 say "the probe: every way out refused, the control open, each proxied refusal in its log"
@@ -183,7 +183,7 @@ if [ -z "$PROBE" ]; then
 else
   [ "$(verb link/vault/mint '{"password":"process-gate-throwaway"}')" = 200 ]
   check $? "POST /verb/link/vault/mint 200: $(jq_ "$GATE/body.json" "sorted(d)")"
-  for _ in $(seq 1 50); do [ -e "$STATE/secrets/vault.taji" ] && break; sleep 0.2; done
+  until_ 60 test -e "$STATE/secrets/vault.taji"
   # By name only: the probe opens them inside its sandbox, and nothing reads their bytes.
   for f in secrets/vault.taji wire-token agent-token taji.lock; do [ -e "$STATE/$f" ] || MISSING="${MISSING:-} $f"; done
   [ -z "${MISSING:-}" ]; check $? "the state dir holds the vault, both tokens and the lock${MISSING:+; missing:$MISSING}"

@@ -48,6 +48,7 @@ export function probe({ udp, tcp, names }: Listeners) {
     if (realm === "srcdoc") return framed((f) => void (f.srcdoc = child));
     if (realm === "blob") return framed((f) => void (f.src = URL.createObjectURL(new Blob([child], { type: "text/html" }))));
     const code = `try { const pc = new RTCPeerConnection(${JSON.stringify(config)}); pc.createDataChannel("probe");
+      pc.onicecandidate = (e) => e.candidate || postMessage("gathered");
       pc.createOffer().then((o) => pc.setLocalDescription(o)); postMessage("made"); } catch (e) { postMessage("threw " + e); }`;
     const worker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
     worker.onmessage = (e) => {

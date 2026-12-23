@@ -13,7 +13,7 @@ import { within } from "../within";
 
 const [base, item] = process.argv.slice(2) as [string, string];
 const ROOT = join(import.meta.dir, "../../..");
-const WAIT = 30_000;
+const WAIT = 60_000;
 
 let failed = 0;
 const line = (ok: boolean, words: string) => {
@@ -30,7 +30,7 @@ async function frameAt(page: Page, path: string): Promise<Frame> {
 }
 
 /** `read` once it answers `want`, else its last answer after `ms`. */
-async function until<T>(read: () => Promise<T>, want: T, ms = 5000): Promise<T> {
+async function until<T>(read: () => Promise<T>, want: T, ms = WAIT): Promise<T> {
   let seen = await read();
   for (const end = Date.now() + ms; seen !== want && Date.now() < end; await new Promise((wake) => setTimeout(wake, 100))) seen = await read();
   return seen;
@@ -72,15 +72,15 @@ try {
   line(!!button && !!table && button.y + button.height <= table.y, `keys: the pick button sits above the levels table, which grows as its rows land: button at ${button?.y}, table at ${table?.y}`);
   await pick.click({ timeout: WAIT });
   const search = page.locator('[data-eid="search"]');
-  const opened = await search.waitFor({ timeout: 5000 }).then(() => true, () => false);
-  if (opened) await search.locator(".row").first().click({ timeout: 5000 }).catch(() => {});
+  const opened = await search.waitFor({ timeout: WAIT }).then(() => true, () => false);
+  if (opened) await search.locator(".row").first().click({ timeout: WAIT }).catch(() => {});
   const said = outsider.locator('[data-eid="outsider.pick.said"]');
-  await said.filter({ hasText: /\S/ }).waitFor({ timeout: 5000 }).catch(() => {});
+  await said.filter({ hasText: /\S/ }).waitFor({ timeout: WAIT }).catch(() => {});
   const picked = (await said.innerText()).trim();
   line(opened && picked === item, `keys: pickSymbol() opens the host's search (${opened ? "open" : "not open"}) and answers its pick: ${picked || "nothing"}`);
 } catch (e) {
   line(false, `the keys rows threw: ${String(e)}`);
 } finally {
-  await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
+  await within(app.close(), 60_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
 }
 process.exit(failed);

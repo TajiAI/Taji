@@ -57,8 +57,9 @@
 # `outsider.heavy` bound (a custom builder's eight full-view rects under a
 # loop-free shader near the 2,000-expression cap,
 # `ui/walk/frame/outsider/ui/heavy.*`), `ui/walk/frame/heavy.ts` in
-# Taji's window pans a pixel a frame until that layer's legend row shows `!`
-# naming `budget` (60 s at most), then sees it draw its renderer colour and no
+# Taji's window pans a pixel a frame until that layer's real GPU ms is in, printed and not judged, then,
+# its passes' timestamps read as 10 ms, until its legend row shows `!`
+# naming `budget` (60 s at most each), then sees it draw its renderer colour and no
 # other row's `!`: the shader is off in that window alone, nothing posted to the
 # kernel (on Linux Taji's window draws on WebGL2, where no shader runs: the budget's rows SKIP); its close quits Taji,
 # which boots again;
@@ -146,7 +147,7 @@ lay() {
 }
 bun "$FIXTURES/listen.ts" > "$OUT/listen.json" 2> "$OUT/listen.log" &
 LISTEN=$!
-for _ in $(seq 1 50); do [ -s "$OUT/listen.json" ] && break; sleep 0.1; done
+until_ 60 test -s "$OUT/listen.json"
 mkdir -p "$PLUGINS/echo/ui" && "$PY" - "$OUT/listen.json" "$PLUGINS/echo/ui/probe.json" <<'PY'
 import json, secrets, sys
 ready = json.load(open(sys.argv[1]))

@@ -77,11 +77,6 @@ health() {
   call "$TOKEN" GET /read/plugins/sidecars/health > /dev/null
   "$PY" -c "import json,sys; d=json.load(open(sys.argv[1])); p=[r['name'] for r in d['processes']]; print($1)" "$GATE/body.json" 2>/dev/null
 }
-# until_ <seconds> <command…>: whether the command succeeds within the seconds, tried every 0.2 s.
-until_() {
-  local end=$((SECONDS + $1)); shift
-  until "$@"; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 0.2; done
-}
 # nonce <verb>: the nonce `ui/<verb>` mints; buy <verb>: the token it buys at `/app/token`.
 nonce() {
   curl -s -H "x-taji-token: $TOKEN" -X POST "localhost:$PORT/verb/ui/$1" --data-binary '{}' \

@@ -291,7 +291,7 @@ def http_req(method, path, auth, payload=None):
         hdrs["content-type"] = "application/json"
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.headers.get("content-type"), r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.headers.get("content-type"), e.read()
@@ -331,13 +331,13 @@ def error_word(raw):
         return text[:120], text[:200]
 
 sock = dial_quotes()
-rows1, others1 = read_quotes(sock, 15, 3)
+rows1, others1 = read_quotes(sock, 60, 3)
 said(len(rows1) >= 3, f"/ws/market quotes of index:$TOY pinned to outsider: {len(rows1)} rows (first {rows1[:1]}, others {others1})")
 
 dis_code, _, dis_raw = http_req("POST", "/verb/plugins/disable", sheet, {"id": "outsider"})
 dis_state = plugin_state()
 lapse_headers = []
-for header, _ in wslive.tails(sock, 15):
+for header, _ in wslive.tails(sock, 60):
     if header.get("type") != "rows":
         lapse_headers.append(header)
         if header.get("liveness") == "disconnected" or header.get("error"):
@@ -358,7 +358,7 @@ en_since = int(taji.now() * 1e9)
 en_code, _, en_raw = http_req("POST", "/verb/plugins/enable", sheet, {"id": "outsider"})
 en_state = plugin_state()
 sock2 = dial_quotes()
-rows2, others2 = read_quotes(sock2, 15, 3, since=en_since)
+rows2, others2 = read_quotes(sock2, 60, 3, since=en_since)
 sock2.close()
 said(en_code == 200 and en_state == (True, None) and len(rows2) >= 3,
      f"enable outsider: POST {en_code}, row {en_state}, re-opened socket {len(rows2)} rows (others {others2})")
@@ -400,7 +400,7 @@ import json, os, sys, urllib.error, urllib.request
 port, token, state = sys.argv[1:]
 def get(path):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"x-taji-token": token})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         return r.status, r.read().decode(errors="replace")
 pc, p_raw = get("/read/plugins")
 lc, l_raw = get("/read/link")

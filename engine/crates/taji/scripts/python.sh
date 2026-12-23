@@ -61,7 +61,7 @@ uv_pinned() { # <triple> → its uv archive's sha256
 fetch() { # <file> <url> <sha256>: <cache>/<file>, downloaded once and checked
     mkdir -p "$CACHE"
     if [[ ! -s "$CACHE/$1" ]]; then
-        curl -fsSL -o "$CACHE/$1.part" "$2"
+        curl -fsSL --retry 5 --retry-all-errors -o "$CACHE/$1.part" "$2"
         mv "$CACHE/$1.part" "$CACHE/$1"
     fi
     [[ "$(sha256 "$CACHE/$1")" == "$3" ]] || { rm -f "$CACHE/$1"; echo "python.sh: $1's sha256 is not the pinned one; removed, run again" >&2; exit 1; }
