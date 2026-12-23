@@ -19804,7 +19804,7 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
     // TradeStation's index bars are measured on `$SPX.X`;
     // databento's by resolve, counts and cost;
     // schwab's by `pricehistory` on `$SPX`;
-    // robinhood-agentic, massive, ibkr and yahoo serve them
+    // robinhood-agentic, massive, fmp, ibkr and yahoo serve them
     // unmeasured, and no other source claims any.
     let index_bars = row(data, "provider", "tradestation", "index");
     assert_eq!(index_bars["serves"], true, "{index_bars}");
@@ -19820,6 +19820,7 @@ fn coverage_answers_both_halves_on_a_keyless_launch() {
                 && row["provider"] != "databento"
                 && row["provider"] != "robinhood-agentic"
                 && row["provider"] != "massive"
+                && row["provider"] != "fmp"
                 && row["provider"] != "ibkr"
                 && row["provider"] != "schwab"
                 && row["provider"] != "yahoo")
@@ -21713,7 +21714,7 @@ fn an_index_ask_names_who_serves_the_class() {
     );
     assert!(
         words.contains(
-            "tradestation and databento and robinhood-agentic and massive and ibkr and schwab and yahoo serves index"
+            "tradestation and databento and robinhood-agentic and massive and fmp and ibkr and schwab and yahoo serves index"
         ),
         "{words}"
     );
@@ -25617,7 +25618,8 @@ fn a_missing_entry_is_its_own_refusal() {
 
 /// Each refusal of `get/constituents` at its status, in its sentence, through
 /// the Local hub, which links no member source: the words the route does not take (the
-/// wire's), more than one index, and an index no source states (the hub's).
+/// wire's), more than one item, one that is no index or stock, and an index no source states (the
+/// hub's).
 #[test]
 fn constituents_refuses_what_it_does_not_state() {
     let cache = tempfile::tempdir().expect("a temp cache");
@@ -25630,7 +25632,18 @@ fn constituents_refuses_what_it_does_not_state() {
     assert_eq!(body["product"], "constituents", "{body}");
     let (status, body) = read("symbols=index:%24SPX,index:%24NDX");
     assert_eq!(status, 400, "{body}");
-    assert_eq!(body["reason"], "get/constituents reads one index", "{body}");
+    assert_eq!(
+        body["reason"], "get/constituents reads one index or fund",
+        "{body}"
+    );
+    let (status, body) = read("symbols=crypto:BTC/USD");
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["reason"], "get/constituents reads an index: or a fund's equity: item",
+        "{body}"
+    );
+    let (status, body) = read("symbols=equity:XLK&limit=10");
+    assert_eq!(status, 501, "{body}");
     for word in ["at", "from", "to"] {
         let (status, body) = read(&format!("symbols=index:%24SPX&{word}=1780272000"));
         assert_eq!(status, 400, "{word}: {body}");

@@ -1,5 +1,5 @@
 //! What insiders, members of Congress and companies disclose, and who an index
-//! holds: `insider_trades`, `political_trades`, `executive_comp` and
+//! or a fund holds: `insider_trades`, `political_trades`, `executive_comp` and
 //! `constituents`. A body is `{symbol, rows}`: the asked symbol, null for the
 //! market or a person, and FMP's rows disclosed inside the ask's span.
 
@@ -216,14 +216,40 @@ pub(crate) async fn constituents(client: &Client, ask: &Unit) -> Result<Value, V
         )));
     };
     let (_, found) = client.get(route, &[]).await.map_err(one_of)?;
-    let now = now();
-    let rows: Vec<Value> = (found.iter())
-        .filter_map(|row| {
-            let symbol = stock(&row["symbol"])?;
-            Some(json!({ "symbol": symbol, "name": row["name"], "knowable_utc": now }))
-        })
-        .collect();
+    Ok(json!({ "rows": members(&found, "symbol") }))
+}
+
+/// The US-listed holdings of the asked fund as they stand; a stock is no fund,
+/// so it holds none.
+pub(crate) async fn fund(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
+    let symbol =
+        asked(ask)?.ok_or_else(|| VendorError::Ask("constituents needs symbols".into()))?;
+    let route = "/stable/etf/holdings";
+    let (_, found) = client.get(route, &[symbol]).await.map_err(one_of)?;
+    let rows = members(&found, "asset");
+    if rows.is_empty() {
+        let fund = ask.symbol().unwrap_or_default();
+        return Err(VendorError::NoSource(format!(
+            "fmp lists no US-listed holding of {fund}"
+        )));
+    }
     Ok(json!({ "rows": rows }))
+}
+
+/// Each of `found` whose `field` is a US stock, known now; an index's state no
+/// weight.
+fn members(found: &[Value], field: &str) -> Vec<Value> {
+    let now = now();
+    (found.iter())
+        .filter_map(|row| {
+            Some(json!({
+                "symbol": stock(&row[field])?,
+                "name": read::text(&row["name"]),
+                "weight": px::from_json(&row["weightPercentage"]),
+                "knowable_utc": now,
+            }))
+        })
+        .collect()
 }
 
 fn now() -> i64 {

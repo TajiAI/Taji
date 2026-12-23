@@ -586,10 +586,11 @@ pub fn parse_product(
         _ => (None, words.seconds("to")?),
     };
     // A text search keeps its own cut (25), the insider feed its own count
-    // (100 filings) and a fund's holdings its whole report, unless `limit` is
-    // named.
+    // (100 filings), and a fund's holdings its whole report and an index or a
+    // fund its every member, unless `limit` is named.
     let found = (product == DataProduct::Search && text
         || product == DataProduct::InsiderTrades
+        || product == DataProduct::Constituents
         || product == DataProduct::Holdings && words.field("filer").is_some())
         && words.field("limit").is_none();
     // A filings page is the hundred newest, EFTS's page; a stakes page a
@@ -10448,6 +10449,18 @@ pub(super) mod tests {
         assert_eq!(
             parse("symbols=equity:AAPL").expect("a symbol").0.limit,
             Some(DEFAULT_LIMIT)
+        );
+    }
+
+    #[test]
+    fn an_indexs_or_a_funds_members_are_all_of_them_unless_limit_is_named() {
+        let parse = |query| parse_product(DataProduct::Constituents, query, NOW, no_state());
+        let limit = |query| parse(query).expect("a fund").0.limit;
+        assert_eq!(limit("symbols=equity:SIMF"), None);
+        assert_eq!(limit("symbols=equity:SIMF&limit=7"), Some(7));
+        assert_eq!(
+            parse("symbols=equity:SIMF&limit=0").unwrap_err().status,
+            400
         );
     }
 

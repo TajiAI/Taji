@@ -509,6 +509,7 @@
   },
   {
     "classes": [
+      "equity",
       "index"
     ],
     "product": "constituents",
@@ -516,7 +517,8 @@
       "symbols"
     ],
     "takes": [
-      "symbols"
+      "symbols",
+      "limit"
     ]
   },
   {

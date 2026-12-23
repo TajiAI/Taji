@@ -47,6 +47,7 @@ Off `hub/source.rs` `order`. Keys in order: plan first in bars and now (`grants:
 | equity | details.profile | history | — | robinhood-agentic, massive, ibkr, fmp, yahoo, listings |
 | equity | details.contract | history | — | tradestation, ibkr, alpaca, schwab, massive, robinhood-agentic, fmp, yahoo |
 | equity | details.stats | history | — | robinhood-agentic, schwab, massive, tradestation, fmp, yahoo |
+| equity | constituents | now | — | ssga, fmp |
 | index | bars | history | 1s | massive, ibkr, databento |
 | index | bars | history | 1m | robinhood-agentic, schwab, tradestation, massive, ibkr, yahoo, fmp, databento |
 | index | bars | history | 5m | robinhood-agentic, schwab, tradestation, massive, ibkr, yahoo, fmp, databento |

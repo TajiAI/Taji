@@ -52,6 +52,7 @@ pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (EQUITY, DataProduct::PoliticalTrades, Span::History),
     (EQUITY, DataProduct::ExecutiveComp, Span::History),
     (INDEX, DataProduct::Constituents, Span::Now),
+    (EQUITY, DataProduct::Constituents, Span::Now),
 ];
 
 /// The products it reads without `symbols`, off its calendars, its latest news
@@ -235,6 +236,7 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         ],
     ),
     (INDEX, DataProduct::Constituents, &["name"]),
+    (EQUITY, DataProduct::Constituents, &["name", "weight"]),
 ];
 
 static CAP: ProviderCap = ProviderCap {
@@ -277,8 +279,8 @@ static CAP: ProviderCap = ProviderCap {
 
 /// What FMP declares: daily bars and quotes of stocks, indices, coins and
 /// currency pairs, minutes of the first two, a stock's reference data, the
-/// market's calendars, news and screens, insiders' and Congress's disclosures
-/// and three indices' members. Its plans gate routes and symbols, not
+/// market's calendars, news and screens, insiders' and Congress's disclosures,
+/// and three indices' and a fund's members. Its plans gate routes and symbols, not
 /// classes, so each is learned off FMP's own refusal.
 pub static FACTS: Facts = Facts {
     id: crate::ID,
@@ -499,6 +501,7 @@ pub async fn answer(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
         (EQUITY, DataProduct::PoliticalTrades) => disclosures::political(client, ask).await,
         (EQUITY, DataProduct::ExecutiveComp) => disclosures::comp(client, ask).await,
         (INDEX, DataProduct::Constituents) => disclosures::constituents(client, ask).await,
+        (EQUITY, DataProduct::Constituents) => disclosures::fund(client, ask).await,
         (_, product) => Err(VendorError::NoSource(format!(
             "fmp reads no {} {}",
             ask.class.wire(),

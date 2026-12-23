@@ -1,10 +1,10 @@
-//! `get/constituents`: an index's members, joined by the kernel. A member
-//! source states each member's symbol, weight and name, read down the walk
-//! as a now answer like any product ([`super::reference`] types it);
-//! [`Hub::constituents`] joins on `listings` (name, sector, industry: one
-//! taxonomy on every row) and one now `quotes` read of the members, each
-//! quote with its day figures as `get/quotes` states them
-//! ([`crate::quotes::figures`]). A member no quote answers keeps its row,
+//! `get/constituents`: an index's or a fund's members, joined by the kernel.
+//! A member source states each member's symbol, weight and name, read down the
+//! walk as a now answer like any product ([`super::reference`] types it);
+//! [`Hub::constituents`] keeps the `limit` largest, then joins on `listings`
+//! (name, sector, industry: one taxonomy on every row) and one now `quotes`
+//! read of the members, each quote with its day figures as `get/quotes` states
+//! them ([`crate::quotes::figures`]). A member no quote answers keeps its row,
 //! its day figures null. `sources` names who gave each column, as `details`
 //! does; rows run largest `weight` first, then by symbol.
 
@@ -29,8 +29,8 @@ const LISTINGS: &str = "listings";
 /// Members' days read at once, as a native read's symbols are.
 const DAYS_PARALLEL: usize = 8;
 
-/// Refuses a `constituents` ask that is not today's members of one index:
-/// the member source states no other day.
+/// Refuses a `constituents` ask that is not today's members of one index or
+/// fund: the member source states no other day.
 ///
 /// # Errors
 /// `BadAsk` naming why.
@@ -40,8 +40,12 @@ pub(super) fn asked(g: &Get) -> Result<(), ReadError> {
             reason: reason.into(),
         })
     };
-    if g.symbols.len() != 1 {
-        return bad("get/constituents reads one index");
+    let [item] = g.symbols.as_slice() else {
+        return bad("get/constituents reads one index or fund");
+    };
+    let classes = [InstrumentClass::Index, InstrumentClass::Equity];
+    if !item.class().is_some_and(|class| classes.contains(&class)) {
+        return bad("get/constituents reads an index: or a fund's equity: item");
     }
     if g.from.is_some() || g.at.is_some() || g.words.contains_key("to") {
         return bad("get/constituents states today's members: it takes no at, from or to");
@@ -61,6 +65,18 @@ struct Quoted {
     knowable_utc: i64,
 }
 
+/// `rows` largest `weight` first, then by symbol, a weightless one last; the
+/// first `limit` of them, else all.
+fn largest(mut rows: Vec<Row>, limit: Option<usize>) -> Vec<Row> {
+    rows.sort_by(|a, b| {
+        (b.weight.is_some().cmp(&a.weight.is_some()))
+            .then(b.weight.cmp(&a.weight))
+            .then(a.symbol.cmp(&b.symbol))
+    });
+    rows.truncate(limit.unwrap_or(usize::MAX));
+    rows
+}
+
 /// `members`, a member source's rows, each with its listing and quote: per
 /// column the one input that states it (`name` the listing's, else the
 /// member source's), known when the latest of its inputs was, and every
@@ -72,7 +88,7 @@ fn compose(
     quoted: &HashMap<String, Quoted>,
     cut: i64,
 ) -> Vec<Row> {
-    let mut rows: Vec<Row> = (members.into_iter())
+    (members.into_iter())
         .map(|member| {
             let listing = listed.get(&member.symbol);
             let quote = quoted.get(&member.symbol);
@@ -125,13 +141,7 @@ fn compose(
                 sources,
             }
         })
-        .collect();
-    rows.sort_by(|a, b| {
-        (b.weight.is_some().cmp(&a.weight.is_some()))
-            .then(b.weight.cmp(&a.weight))
-            .then(a.symbol.cmp(&b.symbol))
-    });
-    rows
+        .collect()
 }
 
 /// `batch`, the member source's [`typed`] rows, as rows.
@@ -159,10 +169,10 @@ fn members(batch: &RecordBatch) -> Vec<Row> {
 }
 
 impl Hub {
-    /// `batch`, the members of one index as `member_source` states them,
-    /// joined at `cut` ([`compose`]) on their listings and one now quotes
-    /// read through this hub's walk, unpinned; a quote read refused whole
-    /// leaves every member's day figures null.
+    /// `batch`, the members of one index or fund as `member_source` states
+    /// them, the `limit` [`largest`] joined at `cut` ([`compose`]) on their
+    /// listings and one now quotes read through this hub's walk, unpinned; a
+    /// quote read refused whole leaves every member's day figures null.
     ///
     /// # Errors
     /// A joined row the schema refuses, in words.
@@ -170,10 +180,11 @@ impl Hub {
         &self,
         batch: &RecordBatch,
         member_source: Option<ProviderId>,
+        limit: Option<usize>,
         cut: i64,
         policy: &Policy,
     ) -> Result<RecordBatch, String> {
-        let members = members(batch);
+        let members = largest(members(batch), limit);
         let symbols: Vec<String> = members.iter().map(|m| m.symbol.clone()).collect();
         let listed = listings::profiles(&self.store, symbols.clone()).unwrap_or_else(|why| {
             log::warn!("constituents: no listings: {why}");
@@ -303,19 +314,14 @@ mod tests {
                 knowable_utc: 150,
             },
         )]);
-        let rows = compose(
-            vec![
-                member("ZZZ", Some("0.5"), None),
-                member("BRK.B", Some("1.6"), Some("BERKSHIRE HATHAWAY INC CL B")),
-                member("AAPL", Some("6.9"), Some("APPLE INC")),
-                member("NOW", None, None),
-                member("ABC", Some("0.5"), None),
-            ],
-            Some(ssga),
-            &listed,
-            &quoted,
-            120,
-        );
+        let members = vec![
+            member("ZZZ", Some("0.5"), None),
+            member("BRK.B", Some("1.6"), Some("BERKSHIRE HATHAWAY INC CL B")),
+            member("AAPL", Some("6.9"), Some("APPLE INC")),
+            member("NOW", None, None),
+            member("ABC", Some("0.5"), None),
+        ];
+        let rows = compose(largest(members, None), Some(ssga), &listed, &quoted, 120);
         let symbols: Vec<&str> = rows.iter().map(|r| r.symbol.as_str()).collect();
         assert_eq!(symbols, ["AAPL", "BRK.B", "ABC", "ZZZ", "NOW"]);
         let aapl = &rows[0];
@@ -395,12 +401,19 @@ mod tests {
         forms_day: false,
     };
 
-    /// A member source of `$SPX` alone, as `ssga` answers it.
+    /// A member source of `$SPX` and the fund `SIMF`, as `ssga` answers them.
     struct Members;
 
     static MEMBERS: Facts = Facts {
         id: "toy-members",
-        reads: &[(InstrumentClass::Index, DataProduct::Constituents, Span::Now)],
+        reads: &[
+            (InstrumentClass::Index, DataProduct::Constituents, Span::Now),
+            (
+                InstrumentClass::Equity,
+                DataProduct::Constituents,
+                Span::Now,
+            ),
+        ],
         permits: 2,
         bars_cap: Some(&NO_BARS),
         ..Facts::NONE
@@ -439,11 +452,12 @@ mod tests {
         }
         async fn read(&self, _: &Cx, ask: &Unit) -> Result<serde_json::Value, VendorError> {
             let asked = ask.symbol().unwrap_or_default();
-            if asked != "$SPX" {
+            if asked != "$SPX" && asked != "SIMF" {
                 return Err(VendorError::NoSource(format!(
-                    "toy-members reads $SPX, not {asked}"
+                    "toy-members reads $SPX and SIMF, not {asked}"
                 )));
             }
+            assert_eq!(ask.limit, None, "the source is never told the cut");
             Ok(serde_json::json!({"rows": [
                 {"symbol": "BRK.B", "name": "BERKSHIRE HATHAWAY INC CL B", "weight": "1.62",
                  "knowable_utc": 100},
@@ -472,15 +486,28 @@ mod tests {
     }
 
     fn get(rt: &tokio::runtime::Runtime, hub: &Hub, symbols: &[&str]) -> Result<Answer, ReadError> {
+        cut(rt, hub, symbols, None)
+    }
+
+    fn cut(
+        rt: &tokio::runtime::Runtime,
+        hub: &Hub,
+        symbols: &[&str],
+        limit: Option<usize>,
+    ) -> Result<Answer, ReadError> {
         let now = taji_types::clock::now().as_second();
         let symbols = symbols.iter().map(|s| s.parse().unwrap()).collect();
-        let g = Get::new(DataProduct::Constituents, symbols, now);
+        let g = Get {
+            limit,
+            ..Get::new(DataProduct::Constituents, symbols, now)
+        };
         let answer = rt.block_on(hub.get(&g, &Policy::default(), now))?;
         Ok(answer.expect("rows, not a miss"))
     }
 
     /// Through the hub: the member source's rows down the walk, joined on the
-    /// listings and the quotes; an index it does not state is `not_served`
+    /// listings and the quotes, a fund's as an index's; `limit` is the largest
+    /// by weight, no other quoted; an index it does not state is `not_served`
     /// naming it and why; two indices are the ask's fault.
     #[test]
     fn a_member_source_is_joined_through_the_hub() {
@@ -579,6 +606,17 @@ mod tests {
         assert!(quoted.contains(&("last".into(), "toy-quotes".into())));
         assert!(quoted.contains(&("sector".into(), "listings".into())));
 
+        let symbols = |limit| -> Vec<String> {
+            let answer = cut(&rt, &hub, &["equity:SIMF"], limit).expect("answered");
+            let column = answer.parts[0].rows.batch().unwrap().column(0).clone();
+            let column = column.as_string::<i32>();
+            column.iter().map(|v| v.unwrap().to_string()).collect()
+        };
+        let asked = hub.quote_asks().len();
+        assert_eq!(symbols(Some(1)), ["AAPL"], "the file lists BRK.B first");
+        assert_eq!(hub.quote_asks()[asked..], [["AAPL"]]);
+        assert_eq!(symbols(None), ["AAPL", "BRK.B", "ZZZZQ"]);
+
         match get(&rt, &hub, &["index:$NDX"]) {
             Err(ReadError::NotServed { skipped, .. }) => assert!(
                 skipped
@@ -595,11 +633,28 @@ mod tests {
     }
 
     #[test]
-    fn constituents_ask_one_index_now() {
+    fn constituents_ask_one_index_or_fund_now() {
         let spx: Subject = "index:$SPX".parse().unwrap();
         let ndx: Subject = "index:$NDX".parse().unwrap();
         let g = Get::new(DataProduct::Constituents, vec![spx.clone()], 10);
         assert!(asked(&g).is_ok());
+        let of = |item: &str| {
+            asked(&Get::new(
+                DataProduct::Constituents,
+                vec![item.parse().unwrap()],
+                10,
+            ))
+        };
+        assert!(of("equity:XLK").is_ok());
+        for other in ["crypto:BTC/USD", "forex:EUR/USD", "future:ESZ26"] {
+            match of(other) {
+                Err(ReadError::BadAsk { reason }) => assert!(
+                    reason.contains("index:") && reason.contains("equity:"),
+                    "{other}: {reason}"
+                ),
+                other => panic!("a 400: {other:?}"),
+            }
+        }
         for refused in [
             Get::new(DataProduct::Constituents, vec![spx.clone(), ndx], 10),
             Get::new(DataProduct::Constituents, Vec::new(), 10),

@@ -126,7 +126,7 @@ pub enum Universe {
     },
     /// A hotlist's equities as ranked at the table's instant (`screener?list=`).
     Hotlist { hotlist: String },
-    /// An index's members, today's alone: `assumed` says so.
+    /// An index's or a fund's members, today's alone: `assumed` says so.
     Constituents {
         #[schemars(with = "String")]
         constituents: Subject,
@@ -1038,7 +1038,7 @@ fn need(product: DataProduct, symbol: Option<&Subject>) -> Need {
 }
 
 /// The class a universe's equity rows are of: the one a hotlist's screener
-/// is read on and an index's members are.
+/// is read on and an index's or a fund's members are.
 const LISTED: InstrumentClass = InstrumentClass::Equity;
 
 /// What `spec` reads, derived from it so the list cannot disagree with what
@@ -2926,6 +2926,11 @@ mod tests {
                 DataProduct::Constituents,
                 "index:SIMX",
                 constituents::to_batch(&[member("SIMC"), member("SIMA")]).unwrap(),
+            )
+            .rows(
+                DataProduct::Constituents,
+                "equity:SIMF",
+                constituents::to_batch(&[member("SIMB")]).unwrap(),
             );
         let lists = [
             ("Main".to_owned(), vec![crate::it("equity:SIMA")]),
@@ -2949,6 +2954,8 @@ mod tests {
         let (hot, table) = rows_of(json!({"hotlist": "volume_gainers"}));
         assert_eq!(hot, ["equity:SIMB", "equity:SIMA"]);
         assert_eq!(table.title, "Hotlist volume_gainers");
+        let (members, _) = rows_of(json!({"constituents": "equity:SIMF"}));
+        assert_eq!(members, ["equity:SIMB"], "a fund's");
         let (members, table) = rows_of(json!({"constituents": "index:SIMX"}));
         assert!(table.gaps.is_empty(), "{:?}", table.gaps);
         assert_eq!(members, ["equity:SIMC", "equity:SIMA"]);
@@ -2965,7 +2972,7 @@ mod tests {
             .filter(|g| g.at != Some(at()))
             .map(|g| g.product)
             .collect();
-        assert_eq!(unpinned, [DataProduct::Constituents]);
+        assert_eq!(unpinned, [DataProduct::Constituents; 2]);
         let missing = on(
             &plane,
             json!({"universe": {"watchlist": "Nope"}, "columns": []}),
@@ -2974,7 +2981,7 @@ mod tests {
             dir.path(),
         );
         assert_eq!(missing.unwrap_err(), "no watchlist Nope on this desk");
-        // A hotlist or an index served empty is a gap naming the read.
+        // A hotlist, an index or a fund served empty is a gap naming the read.
         for (universe, why) in [
             (
                 json!({"hotlist": "volume_gainers"}),
@@ -2982,6 +2989,10 @@ mod tests {
             ),
             (
                 json!({"constituents": "index:SIMY"}),
+                "constituents served no symbol",
+            ),
+            (
+                json!({"constituents": "equity:SIMG"}),
                 "constituents served no symbol",
             ),
         ] {
@@ -3151,6 +3162,7 @@ mod tests {
         for universe in [
             json!({"hotlist": "volume_gainers"}),
             json!({"constituents": "index:SIMX"}),
+            json!({"constituents": "equity:SIMF"}),
         ] {
             let plane = Planted::default();
             let table = json!({"universe": universe, "columns": []});
@@ -3205,6 +3217,23 @@ mod tests {
                 (Some("equity:SIMB"), vec![provider()])
             ]
         );
+    }
+
+    #[test]
+    fn a_refused_member_read_is_a_gap_naming_the_index_or_the_fund() {
+        for asked in ["index:$SIMX", "equity:SIMF"] {
+            let table = computed(
+                &Refusing,
+                json!({"universe": {"constituents": asked}, "columns": []}),
+            );
+            assert!(table.rows.is_empty());
+            let [gap] = table.gaps.as_slice() else {
+                panic!("{asked}: {:?}", table.gaps);
+            };
+            assert_eq!(gap.symbol.as_deref(), Some(asked));
+            assert_eq!(gap.need.product, "constituents");
+            assert_eq!(gap.tried[0].provider, provider(), "{:?}", gap.tried);
+        }
     }
 
     /// Bars that stop sessions before the last the calendar closes by the

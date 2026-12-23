@@ -22,7 +22,7 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("POST /fetch", "Fetch data into the local store"),
     ("GET /get/bars", "Get bars"),
     ("GET /get/chains", "Get option chains"),
-    ("GET /get/constituents", "List index constituents"),
+    ("GET /get/constituents", "List index or fund members"),
     ("GET /get/corporate_actions", "List corporate actions"),
     ("GET /get/depth", "Get order book depth"),
     ("GET /get/details", "Get instrument details"),

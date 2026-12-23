@@ -59656,7 +59656,7 @@
       "uses": []
     },
     {
-      "about": "An index's members and their weights.",
+      "about": "An index's or a fund's members and their weights.",
       "columns": [
         {
           "name": "symbol",
@@ -59736,6 +59736,12 @@
       "origin": "taji",
       "readiness": [
         {
+          "class": "equity",
+          "missing": [],
+          "sentence": "Ready: index members from SSGA",
+          "short": "Ready · SSGA"
+        },
+        {
           "class": "index",
           "missing": [],
           "sentence": "Ready: index members from SSGA",
@@ -59761,6 +59767,12 @@
           "cursor": {
             "description": "A page's `cursor` metadata, alone: the next page of the read that minted it.",
             "type": "string"
+          },
+          "limit": {
+            "description": "Rows per page (per symbol on a span, default 5,000); on a point product a top-N.",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
           },
           "provider": {
             "description": "One source alone: a provider word (`x-taji.words.provider`) or an account handle off `link.accounts`.",
@@ -61339,7 +61351,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "State Street's free daily holdings file of its SPDR S&P 500 ETF, with no account: the members of the S&P 500 and each one's weight, as of the last business day.",
+      "about": "State Street's free daily holdings files of its SPDR funds, with no account: the US-listed stocks a fund such as XLK holds and each one's weight, and off SPY's the members of the S&P 500, as of the last business day.",
       "id": "ssga",
       "kind": "plugin",
       "needs": [],

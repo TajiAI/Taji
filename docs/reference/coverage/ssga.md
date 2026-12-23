@@ -34,7 +34,7 @@ Adapter: built
 | instrument | not measured | not measured | not measured | not measured | not measured | not measured | not measured |
 | details | not measured | not measured | not measured | not measured | not measured | not measured | not measured |
 | index_daily | not measured | not measured | not measured | not measured | not measured | not measured | not measured |
-| constituents | not measured | not measured / not measured / sent | not measured | not measured | not measured | not measured | not measured |
+| constituents | not measured / not measured / sent | not measured / not measured / sent | not measured | not measured | not measured | not measured | not measured |
 | option_flow | not measured | not measured | not measured | not measured | not measured | not measured | not measured |
 | bars session=extended | not measured | not measured | not measured | not measured | not measured | not measured | not measured |
 | bars session=24h | not measured | not measured | not measured | not measured | not measured | not measured | not measured |
@@ -75,4 +75,5 @@ Adapter: built
 
 The optional columns of a product's rows it fills, where it has declared them; any other it leaves null. A product not listed has not been declared yet.
 
+- equity constituents: name, weight
 - index constituents: name, weight

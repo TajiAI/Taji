@@ -809,7 +809,7 @@
       "skill": [],
       "source": "build",
       "spent_usd": "0",
-      "terms": "SSGA's disclosure says its holdings content may not be reproduced, copied or transmitted without its written consent, and says nothing of automated reads; Taji fetches the public file once a day for your own screen and keeps no copy outside this device. Connections turns it off.",
+      "terms": "SSGA's disclosure says its holdings content may not be reproduced, copied or transmitted without its written consent, and says nothing of automated reads; Taji fetches a fund's public file once a day for your own screen and keeps no copy outside this device. Connections turns it off.",
       "verbs": [],
       "version": "0.1.0",
       "written": null

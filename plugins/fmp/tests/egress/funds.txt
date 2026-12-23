@@ -1,0 +1,5 @@
+http GET /stable/etf/holdings?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
