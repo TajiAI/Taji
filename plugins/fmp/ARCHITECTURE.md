@@ -90,12 +90,12 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/fmp.m
 
 **Link form.** The manifest's one form, `fmp` (`kind = "fields"`), takes one secret field, `key`; its steps are the manifest's ([`taji-plugin.toml`](taji-plugin.toml)).
 
-**Order among providers.** `engine/crates/taji-open/ties/src/lib.rs` writes it: FMP comes after each exchange-fed vendor and before Yahoo, except that it leads `economic`, whose estimates Yahoo leaves empty; EDGAR's own filings lead its copies of them.
+**Order among providers.** `engine/crates/taji-open/ties/src/lib.rs` writes it: FMP comes after each exchange-fed vendor and before Yahoo; EDGAR's own filings lead its copies of them. It leads `economic`, whose estimates Yahoo leaves empty, and its fundamentals come before Robinhood's, which state no balance sheet or cash flow. Its quote states no book, so it comes after every venue's on any plan, a delayed one too (`now_last`). Its volume leaders state no volume, so they come after Yahoo's (`HOTLISTS`, `market.rs`).
 
 | Taji surface | Vendor call | Made in |
 |---|---|---|
 | `GET /get/bars`, daily | `historical-price-eod/{full,non-split-adjusted,dividend-adjusted}` | `bars.rs` |
-| `GET /get/bars`, 1m to 4h | `historical-chart/{1min,5min,15min,30min}`; the kernel folds the other sizes | `bars.rs` |
+| `GET /get/bars`, 1m to 4h | `historical-chart/{1min,5min,30min}`; the kernel folds the other sizes | `bars.rs` |
 | The forming daily bar | `quote` | `Fmp::forming_day` (`source.rs`) |
 | `GET /get/quotes` | `quote` for one symbol, `batch-quote` for more | `quotes` (`source.rs`) |
 | `GET /get/{search,instrument,details}` | `search-symbol`, `search-name`; `profile` | `lookup.rs` |

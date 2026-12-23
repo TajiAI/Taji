@@ -539,7 +539,7 @@ fn listed<'a>(words: &'a BTreeMap<String, String>, word: &str) -> Option<Vec<&'a
 
 /// `batch`, a `political_trades` part, kept by the ask's words: `kinds` a comma
 /// list, a row kept by any; `politician` the words a member's name holds, in
-/// any order and case.
+/// any order, case and punctuation (`Hagerty, IV`).
 fn asked_trades(batch: &RecordBatch, words: &BTreeMap<String, String>) -> RecordBatch {
     let column = |name: &str| {
         let column = batch.column_by_name(name).expect("a column of the schema");
@@ -547,12 +547,19 @@ fn asked_trades(batch: &RecordBatch, words: &BTreeMap<String, String>) -> Record
     };
     let (names, stated) = (column("politician"), column("kind"));
     let kinds = listed(words, "kinds");
-    let asked = words.get("politician").map(|name| name.to_lowercase());
+    let spelled = |name: &str| -> Vec<String> {
+        (name.to_lowercase().split_whitespace())
+            .map(|word| {
+                word.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_string()
+            })
+            .filter(|word| !word.is_empty())
+            .collect()
+    };
+    let asked = words.get("politician").map(|name| spelled(name));
     let named = |name: &str| {
-        let name = name.to_lowercase();
-        (asked.as_deref()).is_none_or(|asked| {
-            (asked.split_whitespace()).all(|word| name.split_whitespace().any(|part| part == word))
-        })
+        let name = spelled(name);
+        (asked.as_ref()).is_none_or(|asked| asked.iter().all(|word| name.contains(word)))
     };
     let keep: BooleanArray = (names.iter().zip(stated.iter()))
         .map(|(name, kind)| {
@@ -2601,6 +2608,7 @@ mod tests {
                 trade("Ada B. Member", "BUY"),
                 trade("Bo Member", "SELL"),
                 trade("Cy Other", "SELL"),
+                trade("Di Comma, IV", "SELL"),
             ];
             let body = json!({ "symbol": "AAPL", "provider": "robinhood-agentic", "fetched_at_utc": AT,
                 "vendor": [{ "result": { "structuredContent": { "data": { "trades": trades } } } }] });
@@ -2636,13 +2644,15 @@ mod tests {
                 .map(str::to_string)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(answer(&[]).len(), 3);
+        assert_eq!(answer(&[]).len(), 4);
         assert_eq!(answer(&[("kinds", "buy")]), ["Ada B. Member"]);
         assert_eq!(
             answer(&[("kinds", "buy,sell"), ("politician", "bo")]),
             ["Bo Member"]
         );
         assert_eq!(answer(&[("politician", "ada member")]), ["Ada B. Member"]);
+        assert_eq!(answer(&[("politician", "Di Comma")]), ["Di Comma, IV"]);
+        assert_eq!(answer(&[("politician", "Comma, Di")]), ["Di Comma, IV"]);
         assert_eq!(
             answer(&[("politician", "member"), ("kinds", "sell")]),
             ["Bo Member"]

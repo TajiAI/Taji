@@ -1356,10 +1356,11 @@ fn joins_quotes(ask: &Unit) -> bool {
 /// [`native_part`], a `trades` span's prints sided against `quotes` too
 /// ([`taji_brokerage::side::class_span`]).
 fn sided_part(ask: &Unit, body: Value, quotes: &[QuoteTick]) -> Part {
+    let provider = body["provider"].as_str().and_then(ProviderId::from_wire);
     let mut part = Part {
         symbol: ask.asked.clone(),
         class: Some(ask.class),
-        provider: body["provider"].as_str().and_then(ProviderId::from_wire),
+        provider,
         source: if body["source"] == "cache" {
             Source::Store
         } else {
@@ -1370,7 +1371,11 @@ fn sided_part(ask: &Unit, body: Value, quotes: &[QuoteTick]) -> Part {
         count: 1,
         clamped: body["clamped"] == true,
         rows: Rows::Native(Vec::new()),
-        error: None,
+        error: (provider.zip(body["error"].as_str())).map(|(provider, why)| ReadError::Vendor {
+            tried: Vec::new(),
+            provider,
+            reason: why.to_string(),
+        }),
         cost_usd: None,
         segments: serde_json::from_value(body["segments"].clone()).unwrap_or_default(),
         tried: serde_json::from_value(body["tried"].clone()).unwrap_or_default(),
@@ -3286,6 +3291,32 @@ mod tests {
 
     use super::*;
     use InstrumentClass::{Crypto, Equity};
+
+    /// The vendor's refusal of the rest of a span rides beside the rows held:
+    /// without it the part reads as whole.
+    #[test]
+    fn a_native_parts_error_is_its_bodys() {
+        let asked = Unit {
+            product: DataProduct::News,
+            class: Equity,
+            asked: Some("equity:AAPL".parse().expect("an item")),
+            from: Some(NOW - 60),
+            to: Some(NOW),
+            limit: None,
+            words: BTreeMap::new(),
+            refresh: false,
+        };
+        let alpaca = taji_alpaca::provider();
+        let body = json!({ "provider": alpaca.wire(), "rows": [], "error": "alpaca: 429" });
+        let part = native_part(&asked, body);
+        assert!(
+            matches!(&part.error, Some(ReadError::Vendor { provider, reason, .. })
+                if *provider == alpaca && reason == "alpaca: 429"),
+            "{:?}",
+            part.error
+        );
+        assert!(native_part(&asked, json!({ "rows": [] })).error.is_none());
+    }
 
     /// A walk no provider answered refuses on the wire as its first failure,
     /// `tried` naming every provider and why.

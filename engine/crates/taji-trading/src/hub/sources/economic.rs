@@ -616,7 +616,7 @@ async fn answer_with(
     );
     let listed = match (listed, calendar) {
         (Some(Err(e)), Some(p)) if values.is_none() || !ask.us() => {
-            return Err(refusal(
+            let mut refused = refusal(
                 DataProduct::Economic,
                 p,
                 Some(InstrumentClass::Equity),
@@ -624,7 +624,11 @@ async fn answer_with(
                 &[],
                 unseated,
                 now,
-            ));
+            );
+            if let Some(slot) = refused.tried_mut() {
+                slot.extend(tried);
+            }
+            return Err(refused);
         }
         (Some(Err(e)), p) => {
             log::warn!("economic: the calendar failed ({e}); the values source's dates stand in");
@@ -813,17 +817,17 @@ async fn rows(
         // In the headline event's own unit, as the values source's are.
         let headline = matched.map(|(r, i)| &HEADLINE[r].events[i]);
         let per = (e.measure.and(headline)).and_then(|event| ones(event.unit));
+        let stated = |text: Option<&String>| figure(text).filter(|_| !hidden);
         let value = |text: Option<&String>| {
-            let stated = figure(text).filter(|_| !hidden)?;
+            let stated = stated(text)?;
             Some(per.map_or(stated, |per| (stated / per).normalize()))
         };
         let unit = |m: Measure| headline.map_or(m.word(), |event| event.unit);
         let figures = [&e.actual, &e.estimate, &e.prior, &e.revised_from];
         let places = (figures.into_iter())
-            .filter_map(|text| figure(text.as_ref()))
+            .filter_map(|text| stated(text.as_ref()))
             .map(|figure| i64::from(figure.normalize().scale()))
-            .max()
-            .unwrap_or_default();
+            .max();
         let (event, title, release, release_id, order) = match matched {
             Some((r, i)) => {
                 let release = &HEADLINE[r];
@@ -864,7 +868,8 @@ async fn rows(
                 headline: Some(matched.is_some()),
                 values: ask.calendar.map(|(p, _)| p.wire().into()),
                 unit: e.measure.map(|m| unit(m).into()),
-                decimals: (e.measure).map(|_| headline.map_or(places, |event| event.decimals)),
+                decimals: (e.measure)
+                    .and_then(|_| headline.map_or(places, |event| Some(event.decimals))),
                 ..economic::Row::default()
             },
         ));
@@ -1845,6 +1850,17 @@ mod tests {
         let keyless = rows_of(None, &events, &cpi_at(1_791_982_800)).await;
         assert_eq!(keyless[0].actual, Some(dec("0.6")));
 
+        // Nor does a row's `decimals` tell how a figure not out yet is written.
+        let mut g = get("2026-10-12", "2026-10-19", &[]);
+        g.at = Some(1_791_979_200);
+        let hidden = [releases::Event {
+            actual: Some("1.234".into()),
+            measure: Some(Measure::Percent),
+            ..yahoo("Widget Index", "US", CPI_AT, "Sep")
+        }];
+        let rows = rows_of(None, &hidden, &Ask::of(&g, &*KEYLESS).unwrap()).await;
+        assert_eq!((rows[0].actual, rows[0].decimals), (None, None));
+
         // An `at` in the future reads as now.
         let ahead = rows_of(Some(&s.fred), &events, &cpi_at(NOW + 86_400)).await;
         let now = rows_of(Some(&s.fred), &events, &cpi_at(NOW)).await;
@@ -2311,6 +2327,27 @@ mod tests {
             .unwrap_err();
         let refused = format!("{refused:?}");
         assert!(refused.contains("yahoo.economic was asked"), "{refused}");
+    }
+
+    /// Every calendar refusing with no values source is the last one's refusal,
+    /// naming each asked before it.
+    #[tokio::test]
+    async fn calendars_that_all_refuse_are_each_named() {
+        let mut ask = ask("2026-10-12", "2026-10-19", &[]);
+        ask.values = None;
+        let passed = vec![Tried {
+            provider: taji_fmp::provider(),
+            why: "fmp: out of requests".into(),
+        }];
+        let down = Ok(Err(TradingError::Vendor("yahoo is down".into())));
+        let refused = answer_with(None, down, passed.clone(), &ask, NOW, &[]).await;
+        let ReadError::Vendor {
+            provider, tried, ..
+        } = refused.unwrap_err()
+        else {
+            panic!("a vendor's refusal");
+        };
+        assert_eq!((provider, tried), (taji_yahoo::provider(), passed));
     }
 
     fn pinned(provider: ProviderId, words: &[(&str, &str)]) -> Get {

@@ -67,7 +67,8 @@ const SPLITS: Events = Events {
     report_times: false,
 };
 
-/// Rows as [`stamped`], and the oldest one's instant where a `limit` cut them.
+/// Rows as [`stamped`] and, where a `limit` cut them, the end of the oldest
+/// one's day, which the cut may have split.
 type Held = (Vec<Value>, Option<i64>);
 
 impl Events {
@@ -86,16 +87,16 @@ impl Events {
         query.push(("symbol", symbol));
         let found = client.limited(self.stock, &query, self.want).await;
         let found = found.map_err(one_of)?;
-        let cut = found.len() >= client.limit(self.stock, self.want) as usize;
+        let cut = client.full(self.stock, self.want, &found);
         let rows = stamped(found, self.kind, Some(&item.key()));
         let oldest = rows.iter().filter_map(|row| row["ts_utc"].as_i64()).min();
-        Ok((rows, oldest.filter(|_| cut)))
+        Ok((rows, oldest.filter(|_| cut).map(|day| day + 86_400)))
     }
 }
 
 /// Every row `route` dates in the days given, the latest first, asked a [`WINDOW`] at a
 /// time and, below a [`LONG`] answer, again from its oldest day, which the cut
-/// may have split.
+/// may have split. FMP gives no more than that of one day.
 pub(crate) async fn calendar(
     client: &Client,
     route: &'static str,
@@ -108,10 +109,14 @@ pub(crate) async fn calendar(
         let days = [("from", from.to_string()), ("to", last.to_string())];
         let (_, mut rows) = client.get(route, &[query, &days].concat()).await?;
         let oldest = rows.iter().filter_map(|row| date(&row["date"])).min();
-        last = match oldest.filter(|oldest| rows.len() >= LONG && *oldest < last) {
-            Some(oldest) => {
+        last = match oldest.filter(|_| rows.len() >= LONG) {
+            Some(oldest) if oldest < last => {
                 rows.retain(|row| date(&row["date"]) != Some(oldest));
                 oldest
+            }
+            Some(_) => {
+                log::warn!("fmp GET {route}: {last} fills an answer, so it may list more that day");
+                last - Days::new(1)
             }
             None => from - Days::new(1),
         };
@@ -151,23 +156,16 @@ fn stamped(found: Vec<Value>, kind: &str, of: Option<&str>) -> Vec<Value> {
         .collect()
 }
 
-/// The body of `rows` inside the ask's span; `NoSource` where a `limit` cut
-/// them to ones all past it, for FMP may hold older.
-fn body(ask: &Unit, (mut rows, reach): Held) -> Result<Value, VendorError> {
+/// The body of `rows` inside the ask's span.
+fn body(ask: &Unit, (mut rows, reach): Held) -> Value {
     let (from, to) = (ask.from.unwrap_or(i64::MIN), ask.to.unwrap_or(i64::MAX));
-    if reach.is_some_and(|reach| to <= reach) {
-        return Err(VendorError::NoSource(format!(
-            "fmp: the {} its limit allows all follow the span asked",
-            ask.product.wire()
-        )));
-    }
     rows.retain(|row| (row["ts_utc"].as_i64()).is_some_and(|at| (from..to).contains(&at)));
     rows.sort_by_key(|row| row["ts_utc"].as_i64());
     let mut body = json!({ "rows": rows });
     if let Some(reach) = reach.filter(|reach| from < *reach) {
         body["reach_utc"] = reach.into();
     }
-    Ok(body)
+    body
 }
 
 /// The asked stock's reports, or the market's.
@@ -176,7 +174,7 @@ pub(crate) async fn earnings(client: &Client, ask: &Unit) -> Result<Value, Vendo
     if let (Some(item), true) = (&ask.asked, held.0.is_empty()) {
         return Err(VendorError::NoSource(format!("fmp: no earnings of {item}")));
     }
-    body(ask, held)
+    Ok(body(ask, held))
 }
 
 /// The asked stock's dividends and splits, or the market's; one route's refusal
@@ -185,13 +183,14 @@ pub(crate) async fn actions(client: &Client, ask: &Unit) -> Result<Value, Vendor
     let ((mut rows, paid), (splits, split)) =
         tokio::try_join!(DIVIDENDS.read(client, ask), SPLITS.read(client, ask))?;
     rows.extend(splits);
-    body(ask, (rows, paid.max(split)))
+    Ok(body(ask, (rows, paid.max(split))))
 }
 
 /// The market's offerings.
 pub(crate) async fn ipos(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
     let found = calendar(client, "/stable/ipos-calendar", &[], days(ask)?).await;
-    body(ask, (stamped(found.map_err(trading)?, "ipo", None), None))
+    let rows = stamped(found.map_err(trading)?, "ipo", None);
+    Ok(body(ask, (rows, None)))
 }
 
 fn date(value: &Value) -> Option<NaiveDate> {

@@ -83,6 +83,7 @@ mod tests {
             ),
         ],
         last: &["a"],
+        now_last: &["b"],
         live_first: &["b"],
         ..Ties::NONE
     };
@@ -104,6 +105,7 @@ mod tests {
             None
         );
         assert!(AB.last("a") && !AB.last("b"));
+        assert!(AB.now_last("b") && !AB.now_last("a"));
     }
 
     #[test]

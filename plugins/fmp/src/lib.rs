@@ -298,6 +298,12 @@ impl Client {
         ceilings.get(route).map_or(want, |most| want.min(*most))
     }
 
+    /// Whether `found` fills the `limit` `route` is asked at for `want` rows, so
+    /// that FMP may hold older ones.
+    pub(crate) fn full(&self, route: &str, want: u32, found: &[Value]) -> bool {
+        found.len() >= self.limit(route, want) as usize
+    }
+
     /// `route`'s latest rows, `want` of them or the most the plan allows: a
     /// refusal naming that most is resent once at it, and the route's every
     /// later ask goes out at it.
@@ -326,14 +332,15 @@ impl Client {
 
     /// `route`'s rows page by page, newest first, each page [`Self::limited`] to
     /// `want`: through one that holds fewer or that `reaches` says is far enough,
-    /// [`PAGES`] at most. A later page the plan refuses ends them there.
+    /// [`PAGES`] at most; and whether FMP may hold older. A later page the plan
+    /// refuses ends them there.
     pub(crate) async fn paged(
         &self,
         route: &'static str,
         query: &[(&str, String)],
         want: u32,
         reaches: impl Fn(&[Value]) -> bool,
-    ) -> Result<Vec<Value>, FmpError> {
+    ) -> Result<(Vec<Value>, bool), FmpError> {
         let mut found = Vec::new();
         for page in 0..PAGES {
             let query = [query, &[("page", page.to_string())]].concat();
@@ -341,13 +348,16 @@ impl Client {
                 Err(FmpError::NoSource(_) | FmpError::PlanRefused(_)) if page > 0 => break,
                 answer => answer?,
             };
-            let last = rows.len() < self.limit(route, want) as usize || reaches(&rows);
+            let (full, far) = (self.full(route, want, &rows), reaches(&rows));
             found.extend(rows);
-            if last {
+            if !full {
+                return Ok((found, false));
+            }
+            if far {
                 break;
             }
         }
-        Ok(found)
+        Ok((found, true))
     }
 
     async fn once(

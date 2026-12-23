@@ -1880,8 +1880,8 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
             },
             (Filings, Equity) => mcp::filings::index_raw(session, &rh.filings, symbol).await,
             (PoliticalTrades, Equity) => {
-                let call = mcp::calls::PoliticianTrades::new(None, Some(symbol))
-                    .map(DataCall::PoliticianTrades);
+                let call =
+                    politician_trades(symbol, word("politician")).map(DataCall::PoliticianTrades);
                 single(mcp::political_trades::FORMAT, call).await
             }
             (Search, class) => {
@@ -1931,6 +1931,16 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
         raw.map_err(mcp_vendor_error)
     })
     .await
+}
+
+/// The trades disclosed in `symbol`, `politician`'s by the last word of the name:
+/// the tool matches part of one, and the kernel keeps the rest.
+fn politician_trades(
+    symbol: &str,
+    politician: Option<&str>,
+) -> Result<mcp::calls::PoliticianTrades, String> {
+    let surname = politician.and_then(|name| name.split_whitespace().last());
+    mcp::calls::PoliticianTrades::new(surname, Some(symbol))
 }
 
 /// An MCP refusal as the hub reads it: the throttle keeps its wait, a spent sign-in stays one, the rest is the vendor's words.
@@ -3863,6 +3873,21 @@ pub(crate) mod tests {
             matches!(&many, Ok(many) if many.is_empty()),
             "{:?}",
             many.err()
+        );
+    }
+
+    /// A page is 25 rows, so the member asked for goes out with the symbol: kept
+    /// after the fact, a page of others would read as none.
+    #[test]
+    fn a_politician_is_asked_for_by_last_name_beside_the_symbol() {
+        let arguments = |politician: Option<&str>| {
+            let call = politician_trades("NVDA", politician).expect("a call");
+            DataCall::PoliticianTrades(call).arguments()
+        };
+        assert_eq!(arguments(None), json!({"equity_symbol": "NVDA"}));
+        assert_eq!(
+            arguments(Some("nancy pelosi")),
+            json!({"equity_symbol": "NVDA", "politician_name": "pelosi"})
         );
     }
 

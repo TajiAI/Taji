@@ -1374,10 +1374,11 @@ fn restated(
 /// answers what is held, with the refusal under `error`. `fetch` answers its
 /// rows and, where the vendor holds none before a start past the piece's
 /// (a session source's 8 quarters), that reach: nothing before it is claimed, so a
-/// store-only read there stays a miss.
+/// store-only read there stays a miss, and an ask wholly before it is refused.
 ///
 /// # Errors
-/// The vendor's refusal where nothing is held, the store's words, or
+/// The vendor's refusal where nothing is held, [`TradingError::NoSource`] for an
+/// ask before the reach with no row held, the store's words, or
 /// [`TradingError::FetchFirst`] where a metered vendor restated the overlap.
 pub(crate) async fn serve_range<
     F: Future<Output = Result<(Vec<Value>, Option<i64>), TradingError>>,
@@ -1580,7 +1581,16 @@ pub(crate) async fn serve_range<
     union.extend(fetched);
     union.sort();
     union.dedup();
-    Ok(range_body(ask, &union, provider.wire(), now))
+    let body = range_body(ask, &union, provider.wire(), now);
+    if let Some(reach) = reach.filter(|reach| to <= *reach && body["count"] == 0) {
+        return Err(TradingError::NoSource(format!(
+            "{} holds no {} before {}",
+            provider.wire(),
+            ask.product.wire(),
+            super::source::utc_day(reach),
+        )));
+    }
+    Ok(body)
 }
 
 /// Each row stamped `ts_utc` as the store's text, ascending.
@@ -4998,6 +5008,35 @@ mod tests {
             ),
             Some((quarter(5), quarter(3)))
         );
+    }
+
+    /// A span wholly before the reach is no answer, for an empty one would say
+    /// the vendor lists none there; with rows held in it, they answer.
+    #[test]
+    fn a_span_wholly_before_the_reach_is_no_source_unless_rows_are_held() {
+        let (_tmp, store) = store();
+        let old = ask(DataProduct::Earnings, Some(quarter(6)), Some(quarter(4)));
+        let rows = [(quarter(3), "1"), (quarter(2), "1"), (quarter(1), "1")];
+        let refused = serve_quarters(&old, &store, &rows).expect_err("no answer");
+        assert!(
+            matches!(&refused, TradingError::NoSource(why) if why.contains("before")),
+            "{refused:?}"
+        );
+
+        let wide = ask(
+            DataProduct::Earnings,
+            Some(quarter(5)),
+            Some(quarter(2) + DAY),
+        );
+        serve_quarters(&wide, &store, &rows).expect("held from the third back");
+        let moved = [(quarter(2), "1"), (quarter(1), "1")];
+        let held = ask(
+            DataProduct::Earnings,
+            Some(quarter(5)),
+            Some(quarter(3) + DAY),
+        );
+        let body = serve_quarters(&held, &store, &moved).expect("the held quarter");
+        assert_eq!(stamps(&body), [quarter(3)], "{body}");
     }
 
     /// A reach past the held span's end leaves a gap no row can fill: the old

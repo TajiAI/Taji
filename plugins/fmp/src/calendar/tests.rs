@@ -376,10 +376,28 @@ async fn a_market_span_past_what_one_answer_holds_is_read_whole() {
     assert_eq!(named.len(), all, "a row twice");
 }
 
+/// One day that fills an answer hides every one before it in the days asked.
+#[tokio::test]
+async fn a_day_that_fills_an_answer_leaves_the_days_before_it_read() {
+    let mut rows = vec![report("ZZZ", "2026-10-27")];
+    rows.extend((0..LONG).map(|n| report(&format!("Z{n}"), "2026-10-28")));
+    let server = MockServer::start().await;
+    Mock::given(path("/stable/earnings-calendar"))
+        .respond_with(Calendar { rows, most: LONG })
+        .mount(&server)
+        .await;
+    let span = Some((utc("2026-10-20T00:00:00Z"), utc("2026-10-29T00:00:00Z")));
+    let ask = ask(DataProduct::Earnings, None, span);
+    let body = answer(&client(&server), &ask).await.unwrap();
+    assert_eq!(days_of(&body)[0], "2026-10-27");
+    assert_eq!(body["rows"].as_array().unwrap().len(), LONG + 1);
+}
+
 fn text_of(value: &Value) -> String {
     value.as_str().unwrap().to_string()
 }
 
+/// The cut may split the oldest row's day, so the reach is its end.
 #[tokio::test]
 async fn a_stocks_events_are_clipped_and_reach_as_far_as_the_learned_limit() {
     let server = MockServer::start().await;
@@ -405,15 +423,19 @@ async fn a_stocks_events_are_clipped_and_reach_as_far_as_the_learned_limit() {
     };
     let cut = read("2025-01-01").await;
     assert_eq!(days_of(&cut), ["2026-10-29"]);
-    assert_eq!(cut["reach_utc"], utc("2026-10-29T00:00:00Z"));
-    let whole = read("2026-10-29").await;
-    assert_eq!(days_of(&whole), ["2026-10-29"]);
+    assert_eq!(cut["reach_utc"], utc("2026-10-30T00:00:00Z"));
+    let whole = read("2026-10-30").await;
+    assert!(days_of(&whole).is_empty());
     assert_eq!(whole.get("reach_utc"), None);
 
     let before = Some((utc("2025-01-01T00:00:00Z"), utc("2026-01-01T00:00:00Z")));
     let ask = ask(DataProduct::Earnings, Some("equity:ZZ.B"), before);
-    let got = answer(&c, &ask).await;
-    assert!(matches!(got, Err(VendorError::NoSource(_))), "{got:?}");
+    let older = answer(&c, &ask).await.unwrap();
+    assert!(days_of(&older).is_empty());
+    assert_eq!(
+        older["reach_utc"], cut["reach_utc"],
+        "the kernel's to pass on or to answer off rows it holds"
+    );
 }
 
 #[tokio::test]
@@ -443,7 +465,7 @@ async fn actions_reach_as_far_as_their_nearer_route() {
     let ask = ask(DataProduct::CorporateActions, Some("equity:ZZZ"), span);
     let got = answer(&client(&server), &ask).await.unwrap();
     assert_eq!(days_of(&got), ["2021-08-02", "2026-08-10", "2026-11-10"]);
-    assert_eq!(got["reach_utc"], utc("2026-08-10T00:00:00Z"));
+    assert_eq!(got["reach_utc"], utc("2026-08-11T00:00:00Z"));
 }
 
 #[tokio::test]

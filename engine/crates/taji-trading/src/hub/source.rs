@@ -1088,7 +1088,8 @@ fn why_not_live(
 /// last, the plan only breaking ties: a market-data plan says nothing of
 /// contract facts. Then its [`Ties::place`] among equals (inside the
 /// bars key, after cost and volume). One in [`Ties::last`] is after every
-/// other provider on any plan in every read but a bars one. A live product a
+/// other provider on any plan in every read but a bars one, and one in
+/// [`Ties::now_last`] before it in a read at now alone. A live product a
 /// provider polls (`Facts::polled`) is
 /// after every pushed one, and one it samples (`Facts::sampled`) after every
 /// whole one and before a polled one.
@@ -1114,7 +1115,9 @@ fn rank(
                 None,
             ),
         },
-        Span::Now => (if last { u8::MAX } else { plan }, 0, place, None),
+        Span::Now if last => (u8::MAX, 0, place, None),
+        Span::Now if ties.now_last(id) => (u8::MAX - 1, plan, place, None),
+        Span::Now => (plan, 0, place, None),
         // A polled stream after every pushed one on any plan.
         Span::Live
             if super::plugin::facts(p).is_some_and(|facts| facts.polled.contains(&g.product)) =>
@@ -1172,19 +1175,21 @@ pub fn serving(class: InstrumentClass) -> Vec<ProviderId> {
         .collect()
 }
 
+/// `secs`'s UTC day, `2026-10-28`; one no date holds as it is.
+pub(super) fn utc_day(secs: i64) -> String {
+    chrono::DateTime::from_timestamp(secs, 0)
+        .map_or_else(|| secs.to_string(), |t| t.format("%Y-%m-%d").to_string())
+}
+
 /// `AAPL 1m 2023-04-03..2024-04-01 raw`.
 #[must_use]
 pub fn spoken(req: &DataRequest) -> String {
-    let day = |secs| {
-        chrono::DateTime::from_timestamp(secs, 0)
-            .map_or_else(|| secs.to_string(), |t| t.format("%Y-%m-%d").to_string())
-    };
     format!(
         "{} {} {}..{} {}",
         req.item.key(),
         req.interval.wire(),
-        day(req.start),
-        day(req.end),
+        utc_day(req.start),
+        utc_day(req.end),
         adjustment_word(req.adjustment)
     )
 }
@@ -2376,6 +2381,35 @@ mod tests {
                 taji_schwab::provider(),
                 taji_alpaca::provider()
             ]
+        );
+    }
+
+    /// FMP's quote states no book and not how late it is, so it is asked after
+    /// a venue's own on any plan, and before Yahoo's.
+    #[test]
+    fn a_quote_now_asks_fmp_after_every_venue_on_any_plan() {
+        let mut set = held(&[
+            taji_fmp::provider(),
+            taji_yahoo::provider(),
+            taji_alpaca::provider(),
+        ]);
+        set.grants = alpaca(false);
+        let quotes = ask(DataProduct::Quotes, None, AT);
+        assert_eq!(
+            ordered(&quotes, Equity, &Policy::default(), &set),
+            Ok(vec![
+                taji_alpaca::provider(),
+                taji_fmp::provider(),
+                taji_yahoo::provider()
+            ])
+        );
+        let lifted = Policy {
+            prefer: Some(taji_fmp::provider()),
+            ..Policy::default()
+        };
+        assert_eq!(
+            ordered(&quotes, Equity, &lifted, &set).expect("served")[0],
+            taji_fmp::provider()
         );
     }
 

@@ -184,7 +184,7 @@ The traits themselves live in `substrate/taji-brokerage/src/traits/` and `engine
 | `GET /get/screener` (`scan`) | `get_scans`, `run_scan` | `src/mcp/market.rs` |
 | `GET /get/filings` (by symbol; the index's first page) | `get_sec_filing_index` | `src/mcp/filings.rs` |
 | `GET /get/filing_sections` (by `accession`, with `section` for its text; only a filing the index states `has_content`, listed on a symbol's first page by an earlier filings read this run) | `get_sec_filing_index`, `get_sec_filing` | `src/mcp/filings.rs` |
-| `GET /get/political_trades` (by symbol; the first 25) | `get_politician_trades` | `src/mcp/political_trades.rs` |
+| `GET /get/political_trades` (by symbol, and a `politician`'s last name; the first 25) | `get_politician_trades` | `src/mcp/political_trades.rs` |
 | `GET /get/search`, `GET /get/instrument`, `GET /get/details` | `search`, `get_equity_tradability`, `get_currency_pairs` | `src/mcp/market.rs` |
 
 **A read, end to end.** Take `GET /get/bars?symbols=equity:AAPL&provider=robinhood-agentic`. The hub serves from its store first. For a gap, it asks `Source::history`, which returns a `WindowBars` whose equity asks go to an `RhAgenticBars` on the login's one `McpSession`.
