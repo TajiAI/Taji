@@ -7,6 +7,7 @@ use taji_brokerage::egress::{Egress, Grant};
 use taji_fmp::source::answer;
 use taji_fmp::{Client, FmpError};
 use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
+use taji_plugin::vendor::releases::events_ask;
 use taji_plugin::vendor::types::{Adjustment, Timeframe};
 use taji_plugin::vendor::{Unit, VendorError};
 use zeroize::Zeroizing;
@@ -114,7 +115,8 @@ async fn statements() {
     );
 }
 
-/// Reports and actions of a stock, then the market's and its offerings.
+/// Reports and actions of a stock, then the market's, its offerings and the
+/// economic calendar, whose countries FMP is not told.
 #[tokio::test]
 async fn calendar() {
     let up = Upstream::start().await;
@@ -139,6 +141,10 @@ async fn calendar() {
         };
         answer(&client, &market).await.expect("a week of none");
     }
+    up.answer(200, "[]").await;
+    let day = |text: &str| text.parse().expect("a date");
+    let week = events_ask(day("2026-12-14"), day("2026-12-18"), &["US".into()]);
+    answer(&client, &week).await.expect("a week of none");
     // Corporate actions' two routes are asked at once, in no set order.
     let mut sent = up.sent().await;
     sent.sort_by_key(|sent| match sent {

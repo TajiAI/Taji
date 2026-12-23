@@ -1,9 +1,9 @@
 use taji_plugin::vendor::brokerage::DataProduct::{
-    Bars, CorporateActions, Earnings, ExecutiveComp, Filings, Fundamentals, Holdings,
+    Bars, CorporateActions, Earnings, Economic, ExecutiveComp, Filings, Fundamentals, Holdings,
     InsiderTrades, Ipos, News, PoliticalTrades, Quotes, Screener, Trades,
 };
 use taji_plugin::vendor::brokerage::InstrumentClass;
-use taji_plugin::vendor::offer::{DataOffered, Offer};
+use taji_plugin::vendor::offer::{Classless, DataOffered, Offer};
 
 /// What FMP's docs offer, for `data/coverage`; what Taji reads of it is
 /// `source::READS` (`plugins/fmp/ARCHITECTURE.md` § Offered, not read).
@@ -12,8 +12,15 @@ pub static OFFER: Offer = Offer {
     reach: &[],
     fresh: None,
     unclassed: &[],
-    classless: &[],
+    classless: CLASSLESS,
 };
+
+const CLASSLESS: &[Classless] = &[Classless {
+    product: Economic,
+    source: SOURCE,
+    as_of: AS_OF,
+    note: "each country's releases, their estimates and units, from the Starter plan",
+}];
 
 const SOURCE: &str = "https://site.financialmodelingprep.com/developer/docs/stable";
 

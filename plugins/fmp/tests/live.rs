@@ -11,6 +11,7 @@ use taji_brokerage::reference::{Caev, Line};
 use taji_brokerage::{BrokerageError, DataProduct, InstrumentClass, Subject};
 use taji_fmp::source::{FACTS, answer};
 use taji_fmp::{BASE_URL, Client, FmpError, parse_bars};
+use taji_plugin::vendor::releases::{Event, Role, events_ask, events_of};
 use taji_plugin::vendor::types::{Adjustment, Timeframe};
 use taji_plugin::vendor::{Rows, Unit, VendorError};
 use zeroize::Zeroizing;
@@ -474,4 +475,33 @@ async fn check() {
         other => panic!("expected Refused, got {other:?}"),
     }
     cell("check", "PASS");
+}
+
+/// The US calendar of the last 31 days: each headline event a month holds is
+/// there by FMP's name, some with an estimate in a unit.
+#[tokio::test]
+#[ignore = "needs FMP_API_KEY"]
+async fn economic() {
+    let word = "economic";
+    let Some(client) = client(word) else { return };
+    let now = taji_plugin::clock::now().as_second();
+    let day = |at: i64| (chrono::DateTime::from_timestamp(at, 0).expect("a day")).date_naive();
+    let ask = events_ask(day(now - 31 * 86_400), day(now), &["US".into()]);
+    let body = match answer(&client, &ask).await {
+        Ok(body) => body,
+        Err(VendorError::PlanRefused(_)) => return cell(word, "SKIP plan"),
+        Err(e) => panic!("{e:?}"),
+    };
+    let events = events_of(&body).expect("events");
+    let Some(Role::Calendar(names)) = FACTS.releases else {
+        panic!("no calendar");
+    };
+    let monthly = |key: &str| !matches!(key, "eci.qoq" | "gdp.qoq" | "fomc.rate");
+    for (key, names) in names.iter().filter(|(key, _)| monthly(key)) {
+        let held = (events.iter()).any(|event| names.contains(&event.name.as_str()));
+        assert!(held, "{key}: none named {names:?}");
+    }
+    let judged = |event: &Event| event.estimate.is_some() && event.measure.is_some();
+    assert!(events.iter().any(judged), "no estimate in a unit");
+    cell(word, "PASS");
 }

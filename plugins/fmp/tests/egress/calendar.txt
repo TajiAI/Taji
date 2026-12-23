@@ -18,6 +18,11 @@ accept: */*
 accept-encoding: gzip
 apikey: fmp-TEST
 
+http GET /stable/economic-calendar?from=2026-12-14&to=2026-12-18
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
 http GET /stable/ipos-calendar?from=2026-12-14&to=2026-12-18
 accept: */*
 accept-encoding: gzip

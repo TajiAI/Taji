@@ -350,7 +350,7 @@ impl wiremock::Respond for Calendar {
     }
 }
 
-/// Ten months a week apart, then 900 rows on each of three days: more than one
+/// Ten months a week apart, then 1,800 rows on each of three days: more than one
 /// answer holds, cut inside a day.
 #[tokio::test]
 async fn a_market_span_past_what_one_answer_holds_is_read_whole() {
@@ -358,12 +358,12 @@ async fn a_market_span_past_what_one_answer_holds_is_read_whole() {
     let weekly = first.iter_weeks().take_while(|day| *day <= last);
     let mut rows: Vec<Value> = (weekly.map(|day| report("ZZZ", &day.to_string()))).collect();
     for day in ["2026-10-27", "2026-10-28", "2026-10-29"] {
-        rows.extend((0..900).map(|n| report(&format!("Z{n}"), day)));
+        rows.extend((0..1_800).map(|n| report(&format!("Z{n}"), day)));
     }
     let all = rows.len();
     let server = MockServer::start().await;
     Mock::given(path("/stable/earnings-calendar"))
-        .respond_with(Calendar { rows, most: 2_000 })
+        .respond_with(Calendar { rows, most: LONG })
         .mount(&server)
         .await;
     let span = Some((utc("2026-03-01T00:00:00Z"), utc("2026-12-19T00:00:00Z")));

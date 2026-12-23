@@ -14,6 +14,7 @@ use taji_plugin::vendor::brokerage::queue::Spend;
 use taji_plugin::vendor::brokerage::{
     BrokerageError, DataProduct, EquitySession, InstrumentClass, QuoteTick, ReadError, Subject,
 };
+use taji_plugin::vendor::releases::Role;
 use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, bar_start, px};
 use taji_plugin::vendor::{
     CHECK_TIMEOUT, Day, Facts, KeyVerdict, Pair, Plan, Pulled, Rows, Seat, Seated, Source, Span,
@@ -21,7 +22,7 @@ use taji_plugin::vendor::{
 };
 
 use crate::bars::traded;
-use crate::{Client, FmpError, calendar, lookup, market, provider, spell, statements};
+use crate::{Client, FmpError, calendar, economic, lookup, market, provider, spell, statements};
 
 const EQUITY: InstrumentClass = InstrumentClass::Equity;
 const INDEX: InstrumentClass = InstrumentClass::Index;
@@ -54,8 +55,11 @@ const MARKET_WIDE: &[DataProduct] = &[
     DataProduct::News,
 ];
 
-/// What it reads with no class: its IPO calendar.
-pub(crate) const UNCLASSED: &[(DataProduct, Span)] = &[(DataProduct::Ipos, Span::History)];
+/// What it reads with no class: its IPO and economic calendars.
+pub(crate) const UNCLASSED: &[(DataProduct, Span)] = &[
+    (DataProduct::Ipos, Span::History),
+    (DataProduct::Economic, Span::History),
+];
 
 const WORDS: &[(DataProduct, Span, &str)] = &[
     (DataProduct::Fundamentals, Span::History, "kind"),
@@ -237,6 +241,7 @@ pub static FACTS: Facts = Facts {
     bars: Some((crate::BARS_FORMAT, bars)),
     bars_cap: Some(&CAP),
     offer: Some(&crate::offer::OFFER),
+    releases: Some(Role::Calendar(economic::HEADLINE)),
     ..Facts::NONE
 };
 
@@ -417,6 +422,7 @@ pub async fn answer(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
         (EQUITY, DataProduct::Earnings) => calendar::earnings(client, ask).await,
         (EQUITY, DataProduct::CorporateActions) => calendar::actions(client, ask).await,
         (EQUITY, DataProduct::Ipos) => calendar::ipos(client, ask).await,
+        (EQUITY, DataProduct::Economic) => economic::read(client, ask).await,
         (EQUITY, DataProduct::News) => market::news(client, ask).await,
         (EQUITY, DataProduct::Screener) => market::screener(client, ask).await,
         (_, product) => Err(VendorError::NoSource(format!(

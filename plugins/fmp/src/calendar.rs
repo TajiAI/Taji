@@ -19,9 +19,9 @@ use crate::{Client, FmpError, spell, stock};
 /// answered 200 without them.
 const WINDOW: Days = Days::new(90);
 
-/// An answer of this many rows may be one FMP cut at its oldest: its price
-/// history is, at 5,000, and a calendar's most is unmeasured.
-const LONG: usize = 1_000;
+/// The most rows a calendar answers, its oldest dropped without a word
+/// (`earnings-calendar`, measured).
+const LONG: usize = 4_000;
 
 /// The words `ipos.status` takes.
 const STATUSES: [&str; 5] = ["filed", "expected", "priced", "withdrawn", "postponed"];
@@ -93,10 +93,10 @@ impl Events {
     }
 }
 
-/// Every row `route` dates in `days`, the latest first, asked a [`WINDOW`] at a
+/// Every row `route` dates in the days given, the latest first, asked a [`WINDOW`] at a
 /// time and, below a [`LONG`] answer, again from its oldest day, which the cut
 /// may have split.
-async fn calendar(
+pub(crate) async fn calendar(
     client: &Client,
     route: &'static str,
     query: &[(&'static str, String)],
@@ -195,7 +195,7 @@ pub(crate) async fn ipos(client: &Client, ask: &Unit) -> Result<Value, VendorErr
 }
 
 fn date(value: &Value) -> Option<NaiveDate> {
-    value.as_str()?.parse().ok()
+    value.as_str()?.get(..10)?.parse().ok()
 }
 
 fn body_rows(raw: &Value) -> impl Iterator<Item = &Value> {

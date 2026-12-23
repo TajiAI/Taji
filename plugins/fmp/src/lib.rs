@@ -20,6 +20,7 @@
 
 mod bars;
 mod calendar;
+mod economic;
 mod lookup;
 mod market;
 mod offer;
