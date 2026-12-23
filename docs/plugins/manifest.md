@@ -453,7 +453,7 @@ A `Word` row, also a layer's `style` row.
 
 | Key | Type | Required | Rule |
 |---|---|---|---|
-| `name` | string | required | `^[a-z_]+$`; a product's word is none the kernel reads on a read: `symbols`, `from`, `to`, `limit`, `provider`, `class`, `refresh`, `wait`, `at`, `cursor`, `store_only`, `timeframe`, `session`, `adjustment`, `first`, `stype`, `legs`, `names`, `desk_id`, `dry_run`, `product`, `type`, `id`, `accounts`, `chart`, `style`, `box`, `reversal`, `lines`, `one_step_back`, `ticks`, `levels`, `every`, `running`, `min_size`, `grid`, `where`, `sort_by` |
+| `name` | string | required | `^[a-z_]+$`; a product's word is none the kernel reads on a read: `symbols`, `from`, `to`, `limit`, `provider`, `class`, `refresh`, `wait`, `at`, `cursor`, `store_only`, `timeframe`, `session`, `adjustment`, `first`, `stype`, `legs`, `names`, `desk_id`, `dry_run`, `product`, `type`, `id`, `accounts`, `chart`, `style`, `box`, `reversal`, `lines`, `one_step_back`, `ticks`, `levels`, `every`, `running`, `min_size`, `grid`, `where`, `sort_by`, `calc` |
 | `type` | `int`, `float`, `bool`, `string` | required | the value's type; a product read naming a word outside its `type`, `min`, `max` or `values` is `400 bad_ask` |
 | `default` | of `type` | required | within `min` and `max`; an `int`'s is an integer |
 | `min`, `max` | number | none | on `int` and `float` alone, inclusive, with `min <= default <= max` |

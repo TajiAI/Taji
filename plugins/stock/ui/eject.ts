@@ -217,8 +217,11 @@ const drafts = (node: ViewNode) => "action" in node && node.action?.type === "st
 /** Whether the ejected pane needs `[ui] trades`: an act of it drafts an order. */
 export const tradesOf = ({ root }: ViewProps): boolean => nodesOf(root).some(drafts);
 
-/** The products the ejected pane asks for, `[grants] reads`; a `/read/` route (`options/payoff`) needs none. A part that follows a symbol's price
- *  streams its quote. */
+/** Whether the sum a read asks (`calc`) names a quote: `quotes.last`, `quotes[symbols=…].last`. */
+const sumsQuotes = (calc = "") => /(?<![\w.])quotes\s*[.[]/.test(calc);
+
+/** The products the ejected pane asks for, `[grants] reads`; a `/read/` route (`options/payoff`) needs none. A part that follows a symbol's price,
+ *  or a sum's quotes, streams them. */
 export function readsOf({ root }: ViewProps): string[] {
   const products = nodesOf(root).flatMap((node) => {
     const reads = [
@@ -228,7 +231,7 @@ export function readsOf({ root }: ViewProps): string[] {
       ...(node.type === "profile" ? [node.marks, node.line] : []),
       ...(node.type === "levels" ? [node.price, ...node.levels.map((level) => level.value)] : []),
     ];
-    const follows = reads.some((read) => read?.words?.symbols && (read.product?.includes("/") || moves(read)));
+    const follows = reads.some((read) => sumsQuotes(read?.words?.calc) || (read?.words?.symbols && (read.product?.includes("/") || moves(read))));
     return [...reads.map((read) => read?.product), ...(follows || drafts(node) ? ["quotes"] : [])];
   });
   return [...new Set(products)].filter((product) => product != null && !product.includes("/")).sort() as string[];

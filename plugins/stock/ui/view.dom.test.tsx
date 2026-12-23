@@ -878,6 +878,87 @@ test("a figure of a symbol's details is its one row's, by the source of that col
   expect([...host.querySelectorAll(".vw-stat-by")].map((one) => one.textContent)).toEqual(["Yahoo Finance · 12:59 PM", "FRED · 12:59 PM"]);
 });
 
+/** How far two names stand off their highs, as Taji works it out: the answer's rows, whose quotes it read and who served what. */
+const PAIR = { symbols: "equity:NVDA,equity:AMD", calc: "off_high = quotes.last / high_52w - 1" };
+const OFF_HIGH = "quotes.last / high_52w - 1";
+const summed = (more: Partial<RowsBody> = {}): Partial<RowsBody> => ({ provider: '{"equity:NVDA":["yahoo","tradestation"],"equity:AMD":["yahoo"]}', follows: ["equity:NVDA", "equity:AMD"], fields: { high_52w: { unit: "price", decimal: true }, off_high: { calc: OFF_HIGH } }, ...more });
+const offHigh = () =>
+  serve("details", PAIR, [
+    { symbol: "NVDA", knowable_utc: NOW - 60, high_52w: "212.19", off_high: -0.0525, sources: [{ column: "high_52w", provider: "yahoo" }] },
+    { symbol: "AMD", knowable_utc: NOW - 60, high_52w: "267.08", off_high: null, sources: [{ column: "high_52w", provider: "yahoo" }] },
+  ], summed());
+/** The words of each part of `host` that says `formula` on hover (`data-tip`), on focus and to a screen reader. */
+const says = (host: HTMLElement, formula: string) =>
+  [...host.querySelectorAll<HTMLElement>("[data-tip]")].filter((one) => one.dataset.tip === formula && one.tabIndex === 0 && one.getAttribute("aria-description") === formula).map((one) => one.textContent);
+
+test("a sum's column head says its formula, a served column's says none, and the line under says who worked it out off whom", async () => {
+  offHigh();
+  const host = await mount(root({ type: "table", source: { product: "details", words: PAIR }, columns: [{ column: "high_52w", label: "High" }, { column: "off_high", label: "Off high", format: "fraction" }] }));
+  expect([...host.querySelectorAll("tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent))).toEqual([["NVDA", "212.19", "−5.25%"], ["AMD", "267.08", ""]]);
+  expect(says(host, OFF_HIGH)).toEqual(["Off high"]);
+  expect([...host.querySelectorAll("thead [data-tip]")].map((one) => [one.tagName, one.textContent])).toEqual([["BUTTON", "Off high"]]);
+  expect(whose(host)).toEqual(["Worked out by Taji · Yahoo Finance, TradeStation · 12:59 PM"]);
+});
+
+test("a stat, its change, a tick and a repeated row's figure say how each is worked out, one with no answer too; a served figure keeps its own line", async () => {
+  offHigh();
+  const of = { product: "details", words: PAIR };
+  const [high, off]: { column: string }[] = [{ column: "high_52w" }, { column: "off_high" }];
+  const host = await mount(
+    root({
+      type: "stack",
+      children: [
+        { type: "stat", label: "Off high", value: { ...of, ...off! }, format: "fraction" },
+        { type: "stat", label: "High", value: { ...of, ...high! } },
+        { type: "repeat", source: of, template: { type: "stack", children: [{ type: "stat", label: "Row", value: high!, delta: off, delta_format: "fraction" }, { type: "tick", value: off!, format: "fraction" }] } },
+      ],
+    }),
+  );
+  expect(says(host, OFF_HIGH)).toEqual(["—", "−5.25%", "−5.25%", "—"]);
+  expect(stat(host, "High")).toBe("267.08");
+  expect(whose(host)).toEqual(["Worked out by Taji · Yahoo Finance, TradeStation · 12:59 PM", "Yahoo Finance · 12:59 PM", "Worked out by Taji · Yahoo Finance, TradeStation · 12:59 PM"]);
+});
+
+test("sums alone follow the items whose quotes they read, 15 s after one moves and never in a still market; sums of no quote follow none", async () => {
+  const [size, fixed] = [{ calc: "size = floor(500 / quotes[symbols=equity:SZE].last)" }, { calc: "risk = 50000 * 1%" }];
+  serve("calc", size, [{ size: 48, knowable_utc: NOW - 60 }], { follows: ["equity:SZE"], fields: { size: { unit: "shares", calc: "floor(500 / quotes[symbols=equity:SZE].last)" } } });
+  serve("calc", fixed, [{ risk: 500 }], { provider: null, fields: { risk: { calc: "50000 * 1%" } } });
+  const host = await mount(root({ type: "stack", children: [{ type: "stat", label: "Shares", value: { product: "calc", words: size, column: "size" } }, { type: "stat", label: "Risk", value: { product: "calc", words: fixed, column: "risk" } }] }));
+  expect([stat(host, "Shares"), stat(host, "Risk"), whose(host)]).toEqual(["48", "500", ["Worked out by Taji · Yahoo Finance · 12:59 PM", "Worked out by Taji"]]);
+  const id = await streamOf("equity:SZE");
+  expect(sent.filter((one) => one.type === "stream").flatMap((one) => one.symbols)).toEqual(["equity:SZE"]);
+  await clocked(async (later) => {
+    await later(600_000);
+    expect(gets("calc")).toBe(0);
+    await tick(id, "equity:SZE", "10.25");
+    await later(14_999);
+    expect(gets("calc")).toBe(0);
+    await later(1);
+    expect(sent.filter((one) => one.type === "get" && one.product === "calc").map((one) => new URLSearchParams(one.query).get("calc"))).toEqual([size.calc]);
+    await refuse("the vendor is out");
+  });
+});
+
+test("a sum over quotes moves the answer it is on, though the product itself stands for the day", async () => {
+  offHigh();
+  await mount(root({ type: "table", source: { product: "details", words: PAIR }, columns: [{ column: "off_high" }] }));
+  const id = await streamOf("equity:AMD");
+  await clocked(async (later) => {
+    await tick(id, "equity:AMD", "251.10");
+    await later(15_000);
+    expect(gets("details")).toBe(1);
+    await refuse("the vendor is out");
+  });
+});
+
+test("details of several symbols are a row each, under the line of who stated them", async () => {
+  const words = { symbols: "equity:NVDA,equity:AMD" };
+  serve("details", words, [{ symbol: "NVDA", pe: "40.1", sources: [{ column: "pe", provider: "yahoo" }] }, { symbol: "AMD", pe: "90.2", sources: [{ column: "pe", provider: "fred" }] }], { provider: null });
+  const host = await mount(root({ type: "table", source: { product: "details", words }, columns: [{ column: "pe" }] }));
+  expect([...host.querySelectorAll("tbody tr")].map((tr) => tr.textContent)).toEqual(["NVDA40.1", "AMD90.2"]);
+  expect(whose(host)).toEqual(["Yahoo Finance, FRED"]);
+});
+
 test("several curves are named over their plot, which a short pane cuts at its foot, and one is not", async () => {
   serve("a.lines", SPY, [1, 2, 3].map((n) => ({ start_dt: NOW - (4 - n) * 86_400, one: n, two: 2 * n, three: 3 * n })));
   const lines = (...columns: string[]): ViewNode => ({ type: "paths", source: of("a.lines"), columns: columns.map((column) => ({ column })) });

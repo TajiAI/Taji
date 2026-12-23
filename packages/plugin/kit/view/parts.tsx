@@ -5,15 +5,16 @@ import { useProviders } from "@taji/kit/link/forms";
 import type { SurfaceAnswer } from "@taji/kit/options/surface";
 import { rowItem } from "@taji/kit/state/item";
 import { extendedWords, type Delay } from "@taji/kit/state/quote";
-import { moves, type DetailsRow } from "@taji/kit/state/rows";
+import { followed, summed, type DetailsRow } from "@taji/kit/state/rows";
 import { clockIn, useNow } from "@taji/kit/state/time";
 import { said } from "@taji/kit/trade/refusal";
 import { delayedWords, OffChip } from "@taji/kit/ui/DelayedChip";
 import Segmented from "@taji/kit/ui/Segmented";
 import Tick from "@taji/kit/ui/Tick";
+import Tipped from "@taji/kit/ui/Tipped";
 import { Card as KitCard, Grid, Stack, Stat, TakeawayRow, type CardProps } from "@taji/kit/ui/view/index";
 import { Chart } from "../../chart/index";
-import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, rereadWhere, say, sayRefused, setChartSymbol, STAGE_LOADING, textOf, trackTerms, Unserved, useDisplayTz, usePaneShown, usePickedAccount, usePin, usePinnedNode, useQuotes, useRows, useStage, type RowsBody } from "../../index";
+import { Act, ask, classOf, decimalNumber, DelayedChip, draft, INDICATIVE, providerName, QUOTED, Refused, rereadWhere, say, sayRefused, setChartSymbol, STAGE_LOADING, TAJI, textOf, trackTerms, Unserved, useDisplayTz, usePaneShown, usePickedAccount, usePin, usePinnedNode, useQuotes, useRows, useStage, type RowsBody } from "../../index";
 import { axisDay, axisText, axisTicks, dayText, dayZone, plain, priceText, printed, roundStep, roundText, ticksBy, viewText, whenText, wordsOf, type Format } from "./figures";
 
 export type Row = Record<string, unknown>;
@@ -94,11 +95,11 @@ function useFollow(path: string | null, items: string[], every: number): void {
   );
 }
 
-/** `details` answers its one row flat, each column's provider in its `sources`. */
+/** `details` of one symbol answers its row flat. */
 function bodyOf(data: RowsBody | DetailsRow | null): RowsBody {
   if (data && "rows" in data) return data;
   const { fields, ...row } = data ?? {};
-  return { rows: data ? [row] : [], provider: data?.sources ? JSON.stringify(Object.fromEntries(data.sources.map(({ column, provider }) => [column, provider]))) : null, lapsed: null, lost: 0, fields };
+  return { rows: data ? [row] : [], provider: null, lapsed: null, lost: 0, fields };
 }
 
 export function useSource(of: Source | null) {
@@ -108,7 +109,8 @@ export function useSource(of: Source | null) {
   const body = useMemo(() => (data === undefined ? undefined : bodyOf(data)), [data]);
   const late = useMemo(() => body !== undefined && delayOf(body) !== null, [body]);
   const path = usePin(product)(`get/${product}${query && `?${query}`}`);
-  useFollow(of && moves(of) ? path : null, words.symbols?.split(",") ?? [], late ? LATE_REREAD_MS : REREAD_MS);
+  const items = of ? followed(of, body?.follows) : [];
+  useFollow(items.length ? path : null, items, late ? LATE_REREAD_MS : REREAD_MS);
   const { data: shown, lapsed, ...read } = useHeld(of, { data: body, error, pending });
   return { ...read, data: useMemo(() => (shown && lapsed !== null ? { ...shown, lapsed } : shown), [shown, lapsed]) };
 }
@@ -118,9 +120,12 @@ const STREAMED = ["last", "prev_close", "change", "change_pct", "session_close",
 
 const NOTHING: Binding = { row: {}, column: "" };
 
-/** The providers a body names: one word, by symbol or column where they differ, else its rows' own. */
+/** A `details` row's stated columns, each with its provider. */
+const sourcesOf = (row?: Row) => (row?.sources as DetailsRow["sources"] | undefined) ?? [];
+
+/** The providers a body names: one word, by symbol where they differ, else its rows' own. */
 function providersOf({ provider, rows }: RowsBody): string[] {
-  const named = provider?.startsWith("{") ? Object.values(JSON.parse(provider) as Record<string, string | string[] | null>).flat() : provider ? [provider] : rows.map((row) => row.provider);
+  const named = provider?.startsWith("{") ? Object.values(JSON.parse(provider) as Record<string, string | string[] | null>).flat() : provider ? [provider] : rows.flatMap((row) => [row.provider, ...sourcesOf(row).map((one) => one.provider)]);
   return [...new Set(named.filter((one) => typeof one === "string"))];
 }
 
@@ -130,8 +135,11 @@ const feedsOf = ({ feed = {}, rows }: RowsBody) => [...Object.values(feed), ...r
 /** `by`, and that an indicative feed's prices are not the market's. */
 const quotedBy = (by: string | null, feeds: unknown[]) => [by, feeds.includes("indicative") && INDICATIVE].filter(Boolean).join(" · ") || null;
 
-/** Who served `body`: its providers, else the plugin that computed it. */
-const servedBy = (body: RowsBody) => quotedBy(providersOf(body).map(providerName).join(", ") || (body.computed_by?.plugin ?? null), feedsOf(body));
+/** Who served `body`: its providers, else the plugin that computed it; `sum`, that Taji worked it out off what they served. */
+function servedBy(body: RowsBody, sum: boolean) {
+  const names = (sum ? providersOf(body).filter((one) => one !== TAJI) : providersOf(body)).map(providerName).join(", ") || (body.computed_by?.plugin ?? null);
+  return quotedBy(sum ? ["Worked out by Taji", names].filter(Boolean).join(" · ") : names, feedsOf(body));
+}
 
 /** When a row is from, UTC seconds: when it was known, else its own time. */
 const timeOf = (row: Row): number | null => {
@@ -160,11 +168,12 @@ function delayOf(body: RowsBody): Delay | null {
   return latestDelay([fed, ...body.rows.map((row) => lateOf(row, one))]);
 }
 
-export function whoseOf(body: RowsBody): Whose {
+/** `sum`: whether what is drawn of `body` is a sum's, as it is where the answer holds one. */
+export function whoseOf(body: RowsBody, sum = summed(body)): Whose {
   const times = body.rows.map(timeOf).filter((at) => at !== null);
   const now = Date.now() / 1000;
   return {
-    by: servedBy(body),
+    by: servedBy(body, sum),
     // A bar still forming is known at its close, which is to come.
     at: latest(times.filter((at) => at <= now)) ?? latest(times),
     delay: delayOf(body),
@@ -330,20 +339,22 @@ function streamed(quote: ReturnType<typeof useQuotes>[number], column: string, i
   const who = delay?.provider ?? quote?.provider;
   const by = who ? providerName(who) : at === null ? null : "Quote";
   const lapsed = quote?.lapsed ?? null;
-  return { value, error: value === null && quote?.refused ? new Error(said({ reason: quote.refused })) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, decimal: true, item, held: false, day: column === "last" ? quote : undefined };
+  return { value, error: value === null && quote?.refused ? new Error(said({ reason: quote.refused })) : null, pending: !quote, whose: { by, at, delay, lapsed, streamed: true } as Whose, lapsed, unit: undefined, calc: undefined, decimal: true, item, held: false, day: column === "last" ? quote : undefined };
 }
 
 function served({ data, error, pending, held }: ReturnType<typeof useSource>, binding: Binding, told: Told | null) {
   const { row, column } = binding;
   const from = row ?? (data && figureRow(data.rows, binding));
   const body = from && { ...(data ?? { provider: null, lapsed: null, lost: 0 }), rows: [from] };
-  const all = body && whoseOf(body);
-  const own = (from?.sources as DetailsRow["sources"] | undefined)?.find((one) => one.column === column)?.provider ?? from?.provider;
+  const field = (row ? told : data)?.fields?.[column];
+  const all = body && whoseOf(body, Boolean(field?.calc));
+  // A sum on a provider's row is off every provider read, not that row's alone.
+  const own = field?.calc ? null : (sourcesOf(from).find((one) => one.column === column)?.provider ?? from?.provider);
   const whose: Whose | null = !all ? null : row ? { by: null, at: null, delay: told === null ? all.delay : null } : { ...all, by: typeof own === "string" ? quotedBy(providerName(own), feedsOf(body)) : all.by };
-  return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, ...(row ? told : data)?.fields?.[column], item: rowItem(from?.symbol, row ? (told?.symbols ?? "") : binding.words?.symbols), held, day: undefined };
+  return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, ...field, item: rowItem(from?.symbol, row ? (told?.symbols ?? "") : binding.words?.symbols), held, day: undefined };
 }
 
-/** A figure with its change, and outside a card who served it and when. A day's last trading past its session is that session's
+/** A figure with its change, a sum's formula its tip, and outside a card who served it and when. A day's last trading past its session is that session's
  *  close, the price its change is of, over the extended price and move. */
 export function Figure({ label, value, format, delta, deltaFormat }: { label: string; value: Binding; format?: Format; delta?: Binding; deltaFormat?: Format }) {
   const zone = useDisplayTz();
@@ -353,13 +364,15 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
   const day = figure.day?.session_close != null && figure.day.session_change !== null ? figure.day : null;
   const lapsed = figure.lapsed ?? change.lapsed;
   const own = !figure.carded && figure.whose && !saysNothing(figure.whose) ? figure.whose : null;
+  // A symbol's details are sizes: a market cap has no direction for a plus to say.
+  const text = figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure, format === "fraction" || value.product === "details");
   return (
     <Stat
       label={label}
       className={figure.held || change.held ? "vw-held" : undefined}
-      // A symbol's details are sizes: a market cap has no direction for a plus to say.
-      value={figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure, format === "fraction" || value.product === "details")}
+      value={figure.calc ? <Tipped tip={figure.calc}>{text ?? "—"}</Tipped> : text}
       delta={printed(change.value, deltaFormat, zone, change)}
+      deltaTip={change.calc}
       source={
         (lapsed !== null || own) && (
           <>
@@ -378,14 +391,16 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
   );
 }
 
-/** A figure whose moves flash. */
+/** A figure whose moves flash, a sum's formula its tip. */
 export function Live({ value, format }: { value: Binding; format?: Format }) {
   const zone = useDisplayTz();
   const figure = useFigure(value);
   if (figure.error) return <Unserved label={wordsOf(value.column)} product={value.product} error={figure.error} />;
   return (
     <span className={figure.held ? "num vw-held" : "num"} style={{ fontSize: "var(--fs-title)", fontWeight: 600 }}>
-      <Tick value={decimalNumber(figure.value)}>{figure.pending ? "…" : (viewText(figure.value, format, zone, figure) ?? "—")}</Tick>
+      <Tipped tip={figure.calc}>
+        <Tick value={decimalNumber(figure.value)}>{figure.pending ? "…" : (viewText(figure.value, format, zone, figure) ?? "—")}</Tick>
+      </Tipped>
       {figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} short /> : !figure.carded && figure.whose?.delay && <DelayedChip eid="view.delayed" delay={figure.whose.delay} short />}
     </span>
   );

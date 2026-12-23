@@ -915,7 +915,7 @@ Added right of the desk's chart, it draws in Taji's window:
 1. **`import { Row } from "./row"`** names its own file with no extension. Its sources sit flat in `ui/`, and `<dir>/ui/row.tsx` is served as the module `row.js`.
 2. **`useQuotes(ITEMS)`** streams each item's day over the window's market socket, in the order asked, each `undefined` until its first row. The picture was taken at the pane's first paint, before either item's first row landed, so both rows still read `…`.
 3. **`definePlugin`** names the plugin and its pane, whose `kind` is the manifest's. A written pane has no `Icon`: the window draws its glyph.
-4. **`Row`** lays out the figures the kernel computed, as text. A pane formats; it never computes a figure with trading meaning ([C1](../architecture/constraints.md#c1-the-kernel-computes-every-figure-with-trading-meaning)).
+4. **`Row`** lays out the figures the kernel computed, as text. A pane formats; it never computes a figure with trading meaning ([C1](../architecture/constraints.md#c1-the-kernel-computes-every-figure-with-trading-meaning)): a sum of served figures is [the word `calc`](../reference/wire.md#sums) on its read.
 
 The write answered `moves@1`, seated. `packages` found none declared, its `pane` line ran beside `lint` and `types`, and with no process `manifest` was the only fixture step:
 

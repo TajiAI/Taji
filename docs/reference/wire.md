@@ -27,7 +27,7 @@ Reads answer every scope, except `GET /read/plugins/index` and `GET /read/agent/
 ## Requests and answers
 
 - `GET /` is the root snapshot. `GET /read/<node>` reads a node of the state tree, `GET /describe/<node>` answers `{"line"}`.
-- `GET /get/<product>?...` reads market data ([data](../architecture/data.md)), `GET /held` what the store holds, `POST /fetch` buys. An item is `kind:text` (`equity:AAPL`). A `get` of `quotes` with a `limit` and no `from` is a tail: the newest `limit` quotes at or before `to`, oldest first, the limit carried to the vendor; a source with no newest-first read answers from the last seconds before `to`; where the recorder's tape holds a row at `to` the store answers it, unbilled. `tape=1s` with `from` and `to` on `get/quotes`, `get/depth` or `get/trades` reads the tape (`GET /read/recorder` lists what it holds), a row a recorded second, off the store alone.
+- `GET /get/<product>?...` reads market data ([data](../architecture/data.md)), `GET /held` what the store holds, `POST /fetch` buys. An item is `kind:text` (`equity:AAPL`). A `get` of `quotes` with a `limit` and no `from` is a tail: the newest `limit` quotes at or before `to`, oldest first, the limit carried to the vendor; a source with no newest-first read answers from the last seconds before `to`; where the recorder's tape holds a row at `to` the store answers it, unbilled. `tape=1s` with `from` and `to` on `get/quotes`, `get/depth` or `get/trades` reads the tape (`GET /read/recorder` lists what it holds), a row a recorded second, off the store alone. The word `calc` adds columns worked out from the rest ([Sums](#sums)).
 - `POST /verb/<node>/<verb>` takes a JSON object. A plain verb answers 200 `Changed`, `{"node", "seq"?}`; a route that names its own type answers that; 202 is an outcome that arrives later on `/ws/live`, or `Awaiting`, a verb parked for approval.
 - Times are UTC. A field ending `_utc` is Unix seconds, but `ReportRecord`'s `at_utc`, an RFC 3339 string as `report.json` holds it. One ending `_ms` is milliseconds: an instant in an order's `expires_ms`, a span elsewhere. One ending `_at` is Unix seconds where its schema says `integer` (`Approval.expires_at`) and RFC 3339 where it says `string` (`BreakRow.opened_at`), as `ts`, `last_ts` and `ref_price_asof` are. An Arrow `ts_init` is nanoseconds.
 - A price or size is a decimal string, and a body may send a number for one. JSON numbers alone are the prices of an alert (`watches/add`'s `price` refuses a string; `WatchRow.spot`, `Fired.price`), of the pointer (`Cursor.price`, `Crosshair.price`), and of drawings, studies and chart settings. Absent is `null`.
@@ -55,7 +55,33 @@ Every refusal is `{"error": <code>, "reason": <prose>}` plus the fields a row na
 
 ## Arrow answers
 
-The typed data products (the header's `GET /get/<word>` rows, one per product) answer 200 `application/vnd.apache.arrow.stream`: one IPC stream of one batch, an empty answer a zero-row batch. Prices, sizes and volumes are `Decimal128(38,10)`. Schema metadata carries `source` and `provider` per item, `summary`, `missing` beside served rows, and `cursor` on a clamped page, read again as `GET /get/<product>?cursor=<id>`; `get/bars` adds `timeframe` and `adjustment`. `engine/crates/taji/scripts/wirearrow.py` is a pyarrow reader.
+The typed data products (the header's `GET /get/<word>` rows, one per product) answer 200 `application/vnd.apache.arrow.stream`: one IPC stream of one batch, an empty answer a zero-row batch. Prices, sizes and volumes are `Decimal128(38,10)`. Schema metadata carries `source` and `provider` per item, `summary`, `missing` beside served rows, `cursor` on a clamped page, read again as `GET /get/<product>?cursor=<id>`, and `follows`, a JSON list of the items whose quotes a sum read; `get/bars` adds `timeframe` and `adjustment`. `engine/crates/taji/scripts/wirearrow.py` is a pyarrow reader.
+
+## Sums
+
+`calc` on any `GET /get/<product>` is `name = formula`, more joined by `;`. Each adds a number column to every row, and a later formula may use an earlier name. A name is `[a-z_][a-z0-9_]*` and no column of the product. `GET /get/calc?calc=…` answers one row of nothing but its sums. A formula is percent-encoded in the query as any value is, its `%`, `+` and `&` included:
+
+```sh
+curl -s -G -H "x-taji-token: $(cat "$TAJI_STATE_DIR/wire-token")" "http://127.0.0.1:$(cat "$TAJI_STATE_DIR/wire-port")/get/calc" \
+  --data-urlencode 'calc=risk = usd(100000) * 1%; size = floor(risk / (price(450) - price(440)))' -o size.arrow
+```
+
+| In a formula | Is |
+|---|---|
+| `0.5`, `1e6`, `3%` | A number; `3%` is three percent |
+| `high_52w` | This row's column, or an earlier name |
+| `quotes.last` | Another product's column for this row's symbol, its latest row |
+| `bars[symbols=equity:SPY&timeframe=D&limit=20].close` | That read's latest row, the words in the brackets not encoded again, `calc` among them |
+| `+ - * / ^`, `< <= > >= == !=`, `and or not` | Arithmetic, comparison and logic |
+| `abs sqrt ln exp floor ceil`, `round(x, digits)`, `min(a, b, …)`, `max(a, b, …)`, `if(test, a, b)` | A function of one row's values |
+| `sum avg stdev highest lowest first last count`, `prev(x)`, `prev(x, n)` | A function over one symbol's rows, or one bracketed read's column. `first`, `last` and `prev` follow time, and are refused on rows with no order in it (`details`, `quotes` now, `chains`, `screener`) |
+| `price() usd() shares() contracts() ratio() percent()` | What a plain number counts; `number()` drops a unit |
+
+Units are checked. The same unit adds to itself, and a plain number takes the unit beside it. A percent and a plain number under `+`, `-` or a comparison are refused with the fix (`write 1% or ratio(1)`), as are two different stated units, by name, and a column that states no unit beside one that does; a percent and a ratio are a ratio. A price by shares is money, and money over a price is shares.
+
+A null input makes a sum null, `count` aside, and so do a division by zero and an overflow: no zero stands in for a missing figure. A function over rows is refused on a page the hub cut (`cursor`), and any sum on a list, a text or a date. A read inside a sum that is refused refuses the whole. One ask holds at most 2,000 characters, 16 sums and 8 other reads. It joins on the symbol alone and has no text, dates, loops or functions of your own: a [plugin's product](../plugins/written.md) does those.
+
+A sum's field metadata holds `calc`, its formula as asked, and `unit` where it has one. `provider` names every provider of every read under it. A process plugin may not ask for one (400).
 
 ## WebSocket feeds
 

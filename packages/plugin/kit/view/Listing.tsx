@@ -53,7 +53,7 @@ export function Listing({ of, columns, sort: given = null, onSort, onShow = show
           </span>
         );
       },
-      meta: { n: format !== "date" && decimalNumber(data.rows[0]?.[column]) !== null },
+      meta: { n: format !== "date" && decimalNumber(data.rows[0]?.[column]) !== null, tip: data.fields?.[column]?.calc },
     }),
   );
   const symbols: Columns<Row> = led ? [{ id: "symbol", header: "Symbol", accessorFn: (row) => String(row.symbol ?? ""), cell: ({ row }) => textOf(String(row.original.symbol ?? "")) }] : [];

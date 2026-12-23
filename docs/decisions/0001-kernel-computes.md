@@ -18,6 +18,7 @@ A figure with trading meaning (a price, P&L, a greek, a rank, a filter's result)
 ## Consequences
 
 - A new figure is kernel work, tested in the kernel.
+- A sum one view, pane or read wants of served figures is its read's `calc` word, worked out in the kernel with its units checked, never arithmetic in the client.
 - A domain formula in `ui/src` is a defect, whatever it draws.
 
 ## Held by
