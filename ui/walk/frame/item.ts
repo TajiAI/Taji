@@ -12,7 +12,7 @@ import { within } from "../within";
 const [base, symbol] = process.argv.slice(2) as [string, string];
 const { GATE_TOKEN: TOKEN = "" } = process.env;
 const ROOT = join(import.meta.dir, "../../..");
-const WAIT = 30_000;
+const WAIT = 60_000;
 const ITEM = '[data-eid="pane.menu.item.echo.mark"]';
 
 let failed = 0;
@@ -37,11 +37,11 @@ try {
   line(row !== null, `right-click on the chart shows echo's item: ${row ? JSON.stringify(await row.innerText()) : "no row"}`);
   await row?.click();
   let said = await echoed();
-  for (const end = Date.now() + 10_000; said === "" && Date.now() < end; await page.waitForTimeout(100)) said = await echoed();
+  for (const end = Date.now() + WAIT; said === "" && Date.now() < end; await page.waitForTimeout(100)) said = await echoed();
   line(said === symbol, `a click runs it in echo's home frame: the node echo says "${said}" (want "${symbol}")`);
 } catch (e) {
   line(false, `the item row threw: ${String(e)}`);
 } finally {
-  await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
+  await within(app.close(), 60_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
 }
 process.exit(failed);

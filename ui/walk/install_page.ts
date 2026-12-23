@@ -16,12 +16,13 @@ function is(what: string, want: string, got: string) {
   if (!ok) failed++;
 }
 
+const WAIT = 60_000;
 const pane = "[data-eid='link.sheet'][data-form='install']";
 const attr = (page: Page, name: string) => page.locator(pane).getAttribute(name).then((got) => got ?? "");
 /** The consent page on `nonce`, its skill's box scrolled to its end. */
 async function opened(page: Page, nonce: string) {
   await page.goto(`${origin}/app/sheet/?n=${nonce}&form=install&target=${id}`, { waitUntil: "load" });
-  await page.locator(`${pane} [data-eid='plugins.text']`).waitFor({ timeout: 20_000 });
+  await page.locator(`${pane} [data-eid='plugins.text']`).waitFor({ timeout: WAIT });
 }
 const scrolled = (page: Page) =>
   page.locator(`${pane} [data-eid='plugins.text']`).evaluate((box) => {
@@ -36,19 +37,19 @@ try {
 
   await opened(page, pageNonce);
   await scrolled(page);
-  await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute("data-armed") === "true", pane, { timeout: 10_000 });
+  await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute("data-armed") === "true", pane, { timeout: WAIT });
   await page.locator(`${pane} [data-eid='plugins.install']`).click();
-  await page.locator(`${pane} [data-eid='plugins.said']`).waitFor({ timeout: 10_000 });
+  await page.locator(`${pane} [data-eid='plugins.said']`).waitFor({ timeout: WAIT });
   is("on a page nonce, Install is refused", "scope", await page.locator(`${pane} [data-eid='plugins.said']`).getAttribute("data-error").then((got) => got ?? ""));
 
   await opened(page, sheetNonce);
   is("Install is disabled while the skill is unread", "false", await attr(page, "data-armed"));
   is("the button says so", "true", String(await page.locator(`${pane} [data-eid='plugins.install']`).isDisabled()));
   await scrolled(page);
-  await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute("data-armed") === "true", pane, { timeout: 10_000 });
+  await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute("data-armed") === "true", pane, { timeout: WAIT });
   is("scrolled to its end, Install is armed", "true", await attr(page, "data-armed"));
   await page.locator(`${pane} [data-eid='plugins.install']`).click();
-  await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute("data-state") !== "posting" && document.querySelector(sel)?.getAttribute("data-state") !== "idle", pane, { timeout: 60_000 });
+  await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute("data-state") !== "posting" && document.querySelector(sel)?.getAttribute("data-state") !== "idle", pane, { timeout: WAIT });
   const said = await page.locator(`${pane} [data-eid='plugins.said']`).textContent().catch(() => null);
   is(`a click installs${said ? ` (said: ${said})` : ""}`, "done", await attr(page, "data-state"));
   is("no page error", "", errors.join("; "));

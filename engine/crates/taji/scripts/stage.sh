@@ -310,7 +310,7 @@ done
 cp -R "$TOOLCHAIN/share/doc/rust" "$META/rust-doc"
 bash engine/crates/taji/scripts/bundle.sh "$DIR/plugins" "$OUTDIR" "${CARGO[@]}"
 # One pinned, integrity-checked Bun runtime per target; the five programs below are plain bundles it runs.
-curl -fsSL "https://registry.npmjs.org/@oven/${BUN_PKG}/-/${BUN_PKG}-${BUN_VERSION}.tgz" -o "$META/${BUN_PKG}.tgz"
+curl -fsSL --retry 5 --retry-all-errors "https://registry.npmjs.org/@oven/${BUN_PKG}/-/${BUN_PKG}-${BUN_VERSION}.tgz" -o "$META/${BUN_PKG}.tgz"
 GOT_SHA512="sha512-$(python3 -I -c 'import base64, hashlib, sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1], "rb").read()).digest()).decode())' "$META/${BUN_PKG}.tgz")"
 [[ $GOT_SHA512 == "$BUN_SHA512" ]] ||
     { echo "stage.sh: @oven/${BUN_PKG}@${BUN_VERSION} integrity mismatch: got $GOT_SHA512" >&2; exit 1; }
@@ -441,7 +441,7 @@ cargo about generate --format json -c about.toml -m "$META"/uv-*/crates/uv/Cargo
 while read -r name version strip manifest sha url; do
     src=$META/checkers/$name-$version
     mkdir -p "$src"
-    curl -fsSL "$url" -o "$META/checkers/$name.tar.gz"
+    curl -fsSL --retry 5 --retry-all-errors "$url" -o "$META/checkers/$name.tar.gz"
     [[ $(sha256 < "$META/checkers/$name.tar.gz") == "$sha" ]] || { echo "stage.sh: $url's sha256 is not $sha" >&2; exit 1; }
     tar -xzf "$META/checkers/$name.tar.gz" -C "$src" --strip-components "$strip"
     cargo about generate --format json -c "$META/checkers-about.toml" -m "$src/$manifest" --locked --fail -o "$META/checkers/$name.json" < /dev/null
@@ -452,7 +452,7 @@ biome 2.6.10 1 crates/biome_cli/Cargo.toml a506b66b050358b98cc55b1de030557a455d5
 SOURCES
 # The shipped bin/bun runtime (equal to the host's by the version check) and its licence text at that tag.
 printf '%s\n%s\n' "$(bun --revision)" "$(bun -e 'console.log(process.versions.webkit)')" > "$META/bun.version"
-curl -fsSL "https://raw.githubusercontent.com/oven-sh/bun/bun-v$(bun --version)/LICENSE.md" -o "$META/bun-LICENSE.md"
+curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/oven-sh/bun/bun-v$(bun --version)/LICENSE.md" -o "$META/bun-LICENSE.md"
 cp target/window-main.json "$META/window.json"
 pnpm licenses list --prod --json --filter '@taji/ui...' --filter '@taji/plugins...' > "$META/page.json"
 cp NOTICE LICENSE-APACHE "$DIR/"

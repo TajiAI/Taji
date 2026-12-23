@@ -89,7 +89,7 @@ jobs:
 
   mac-sign:
     needs: check
-    runs-on: ${{ vars.TAJI_MAC_RUNNER || 'macos-latest' }}
+    runs-on: macos-latest
     timeout-minutes: 60
     environment: release
     permissions:
@@ -134,7 +134,6 @@ jobs:
 
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
-          security default-keychain -d user | tr -d ' "' > "$RUNNER_TEMP/default-keychain"
           # shellcheck disable=SC2046 # one keychain path per line, no spaces on the runner
           security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
           security default-keychain -d user -s "$KEYCHAIN_PATH"
@@ -181,8 +180,6 @@ jobs:
         run: |
           if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then
             security delete-keychain "$RUNNER_TEMP/signing.keychain-db"
-            # A maintainer's Mac outlives the job.
-            security default-keychain -d user -s "$(cat "$RUNNER_TEMP/default-keychain")"
           fi
 
   windows-sign:
@@ -212,7 +209,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis osslsigncode
       - name: Install jsign
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/jsign_7.6_all.deb" https://github.com/ebourg/jsign/releases/download/7.6/jsign_7.6_all.deb
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/jsign_7.6_all.deb" https://github.com/ebourg/jsign/releases/download/7.6/jsign_7.6_all.deb
           echo "0fef4c11fde986d04134bd59d9bb241226170c84fd14c5285811ca27ee0c6dbc  $RUNNER_TEMP/jsign_7.6_all.deb" | sha256sum -c -
           sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/jsign_7.6_all.deb"
       # package.sh fetches its Trusted Signing token from this session.
@@ -228,7 +225,7 @@ jobs:
       - name: Verify the installer's Authenticode signature
         run: |
           ROOT="$RUNNER_TEMP/ms-identity-root-2020"
-          curl -fsSL -o "$ROOT.crt" "https://www.microsoft.com/pkiops/certs/Microsoft%20Identity%20Verification%20Root%20Certificate%20Authority%202020.crt"
+          curl -fsSL --retry 5 --retry-all-errors -o "$ROOT.crt" "https://www.microsoft.com/pkiops/certs/Microsoft%20Identity%20Verification%20Root%20Certificate%20Authority%202020.crt"
           echo "5367f20c7ade0e2bca790915056d086b720c33c1fa2a2661acf787e3292e1270  $ROOT.crt" | sha256sum -c -
           openssl x509 -inform DER -in "$ROOT.crt" -out "$ROOT.pem"
           osslsigncode verify -CAfile "$ROOT.pem" -TSA-CAfile "$ROOT.pem" -in target/Taji-Setup.exe
@@ -247,7 +244,7 @@ jobs:
   # runs nowhere one is held.
   mac-smoke:
     needs: mac-sign
-    runs-on: ${{ vars.TAJI_MAC_RUNNER || 'macos-latest' }}
+    runs-on: macos-latest
     timeout-minutes: 15
     permissions:
       contents: read

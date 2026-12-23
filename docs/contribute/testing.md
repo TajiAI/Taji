@@ -65,7 +65,7 @@ Gate scripts are in `engine/crates/taji/scripts/` and exit non-zero on failure, 
 | `frame_gate.sh` | installed plugins' window halves, framed | the built kernel, `bun`, headless Chromium |
 | `ui_gate.sh` | the window: the bundle, the routes a browser asks for, the embedded copy | builds the page, then `cargo build -p taji-open` itself |
 | `plugin_gate.sh` | the plugin seam, proven by `plugins/hello`; runs `process_gate.sh` | builds what it boots |
-| `process_gate.sh` | a process plugin: its row, its sandbox, a restart after `kill -9` | `cargo build -p taji-open -p echo -p probe` first |
+| `process_gate.sh` | a process plugin: its row, its sandbox, a restart after `kill -9` | `cargo build -p taji-open -p echo -p probe` first; `.python` |
 | `outsider_gate.sh` | plugins built and run as an outsider builds them | the built kernel; Chrome with WebGPU, which it has on macOS; a check needing a regular US session SKIPs outside one |
 | `plugin_install_gate.sh` | installing a plugin from a signed registry | `cargo build -p taji-open -p echo` first; headless Chromium |
 | `sidecar_gate.sh` | `docs/plugins/examples/sidecars`, a process plugin that runs from boot: laid as the bundled plugin of a stand-in package beside the kernel, it waits for a consent no script can give, and a `TAJI_PLUGINS` copy of its id is refused; run as `TAJI_PLUGINS` holds it, its sidecar runs in the sandbox, its child answers, and a killed kernel's programs are killed by the next boot | `cargo build -p taji-open` first (it builds the example); `.python`; Linux; a `TMPDIR` whose real path is 48 bytes or fewer |

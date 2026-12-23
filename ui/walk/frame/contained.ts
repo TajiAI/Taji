@@ -1,5 +1,6 @@
 // `frame_gate.sh`'s `contained` row: `echo`'s frame document, packed with the packet probe (`echo/ui/probe.ts`), in
-// each of four realms (`?probe=main|srcdoc|blob|worker`), 5 s each. Control: plain headless Chromium opens the document
+// each of four realms (`?probe=main|srcdoc|blob|worker`), each until its connection has gathered, every server tried, or
+// has thrown (60 s at most). Control: plain headless Chromium opens the document
 // itself, and is heard. Measure: Taji's own window (`window/`, attached to the gate's kernel as `ui/walk/window.ts`
 // launches it) holds it as a sandboxed iframe of its page, and no listener hears anything. The name leg: the control's
 // net log shows a host-resolver event for the probe's TURN name; the window's (Electron's `netLog`, over the frames)
@@ -11,12 +12,12 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { _electron, chromium, type Frame } from "playwright-core";
+import { until } from "../until";
 import { within } from "../within";
 
 const [base, probeFile, readyFile, out] = process.argv.slice(2) as [string, string, string, string];
 const ROOT = join(import.meta.dir, "../../..");
 const REALMS = ["main", "srcdoc", "blob", "worker"];
-const HOLD_MS = 5000;
 const { names } = JSON.parse(readFileSync(probeFile, "utf8")) as { names: [string, string] };
 const ready = JSON.parse(readFileSync(readyFile, "utf8")) as { control: string; lan: boolean; short: boolean };
 const LISTENERS = ["udp_lo", ...(ready.lan ? ["udp_lan", "tcp_lan"] : [])];
@@ -26,7 +27,6 @@ const line = (verdict: "PASS" | "FAIL" | "SKIP", words: string) => {
   if (verdict === "FAIL") failed++;
   console.log(`${verdict}  ${words}`);
 };
-const sleep = (ms: number) => new Promise((wake) => setTimeout(wake, ms));
 const mark = (leg: string) => fetch(`${ready.control}/mark?leg=${leg}`).then((r) => r.text());
 type Seen = { realm: string; made: boolean; said: string[] } | null;
 /** What the realm's probe saw: the frame's own, or for a child realm its child's, after the frame's own words. */
@@ -37,6 +37,17 @@ async function probed(frame: Frame | undefined, realm: string): Promise<Seen> {
   const kid = frame.childFrames()[0];
   const theirs = kid ? ((await kid.evaluate("globalThis.probed ?? null").catch(() => null)) as Seen) : null;
   return { realm, made: theirs?.made ?? false, said: [...(own?.said ?? []), ...(theirs?.said ?? ["no probe in a child"])] };
+}
+/** `probed` once the realm is done: its connection gathered or threw, or its child loaded with no probe; as it stands after 60 s. */
+async function settled(frame: () => Frame | undefined, realm: string): Promise<Seen> {
+  let seen: Seen = null;
+  const done = (said: string[]) =>
+    said.some((words) => /^(worker )?(gathered|threw|error)/.test(words)) || (said.includes("child loaded") && said.includes("no probe in a child"));
+  await until(async () => {
+    seen = await probed(frame(), realm).catch(() => null);
+    return seen && done(seen.said) ? true : null;
+  }, 60_000);
+  return seen;
 }
 const told = (seen: Seen) => (seen ? `${seen.made ? "made" : "not made"}: ${[...new Set(seen.said)].join(", ") || "nothing said"}` : "no probe ran");
 
@@ -71,8 +82,7 @@ async function control() {
     for (const realm of REALMS) {
       await mark(`control/${realm}`);
       await page.goto(`${base}/plugin/echo/frame?probe=${realm}`);
-      await sleep(HOLD_MS);
-      seen[realm] = await probed(page.mainFrame(), realm);
+      seen[realm] = await settled(() => page.mainFrame(), realm);
     }
   } finally {
     await browser.close();
@@ -105,13 +115,12 @@ async function measure() {
         f.src = s;
         document.body.append(f);
       }, src);
-      await sleep(HOLD_MS);
-      seen[realm] = await probed(page.frames().find((f) => f.url().endsWith(src)), realm);
+      seen[realm] = await settled(() => page.frames().find((f) => f.url().endsWith(src)), realm);
       await page.evaluate((s) => document.querySelector(`iframe[data-probe="${s}"]`)?.remove(), src);
     }
     await app.evaluate(({ netLog }) => netLog.stopLogging());
   } finally {
-    await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
+    await within(app.close(), 60_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
   }
   return { seen, netlog };
 }

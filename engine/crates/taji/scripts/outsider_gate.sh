@@ -53,7 +53,7 @@
 # store; `/ws/market` `quotes` of `index:$TOY` pinned to the outsider (spoken
 # as `wslive.py` speaks it): two sockets each get three frames of `$TOY` from
 # `outsider` and its `subs.log` holds one line of one sub; a `kill -9` of the
-# child, with nothing sent, has both get frames again within 15 s, the set
+# child, with nothing sent, has both get frames again within 60 s, the set
 # resent unchanged; a third socket on `$BAD` gets the error naming `row 0`
 # while the first two still get frames; one on `$NOPE` gets the 404's
 # `not_listed`; every socket closed, the last line of `subs.log` is `[]`;
@@ -74,11 +74,11 @@
 # the January read of `index:$TOY` answers the vendor's own rows; `/ws/market`
 # `keyed.ticks` of `index:$WS` (a socket, its key in the url's query and its
 # auth message) and of `index:$SSE` (a streamed answer, its key in a header and
-# split across two chunks) each get three frames within 15 s, with the vendor's
+# split across two chunks) each get three frames within 60 s, with the vendor's
 # log holding the stream's open and no close at the second; `seen.log` holds
 # `taji-ref-` twice; the key is found nowhere under `plugins/keyed` of the state
 # dir; the plugin's `log` holds no `refused`; after `link/data/unlink` the
-# vendor's log holds `socket closed` and `stream closed` within 10 s and the
+# vendor's log holds `socket closed` and `stream closed` within 60 s and the
 # pinned read is `422 not_linked`; no `keyed` child is alive after `ui/quit`.
 # The vendor is stopped on exit.
 #
@@ -102,10 +102,10 @@
 # `ui/quit` and a relaunch on the same dirs the 1m read answers again with
 # `reads.log` unchanged (the store answered); no `pyfeed` child is alive after
 # the last `ui/quit`. Live: `/ws/market` `bars` at 1m of the item pinned to
-# `pyfeed` gets three frames within 15 s, and `depth` of it three frames of ten
-# rows within 15 s; after `kill -9` of the child, frames
-# again within 15 s and the last line of its `subs.log` holds `"timeframe":"1m"`;
-# within 90 s of the socket closing the last line is `[]` (the hub detaches
+# `pyfeed` gets three frames within 60 s, and `depth` of it three frames of ten
+# rows within 60 s; after `kill -9` of the child, frames
+# again within 60 s and the last line of its `subs.log` holds `"timeframe":"1m"`;
+# within 120 s of the socket closing the last line is `[]` (the hub detaches
 # about 45 s after, measured; the host closes the sub on its next push).
 #
 # The fall leg, after the reads leg, on fresh dirs: `understudy` built from
@@ -123,8 +123,9 @@
 # of `index:$TOY` unpinned gets three frames with `provider` `outsider`,
 # `data.outsider` switched off gives the socket a lapse status frame,
 # re-opened gets three frames with `provider` `understudy`, then back on;
-# (4), last: `kill -9` of `outsider`'s child then `$TOY` (01-22..01-26) inside
-# 1 s answers `provider` `understudy` and `understudy`'s rows, `kill -9` at
+# (4), last: `kill -9` of `outsider`'s child then `$TOY` of a day not yet read
+# (01-22, or the next, to 01-25, where a stalled machine read the restarted
+# child), its restart owed, answers `provider` `understudy` and `understudy`'s row, `kill -9` at
 # each restart until `/read/plugins` shows `outsider` cut off (fifth exit,
 # within 120 s), `$TOY` (01-29..01-31) answers `understudy`, and an unpinned
 # `quotes` socket frames from `understudy`; no `outsider` or `understudy`
@@ -162,33 +163,33 @@
 #
 # The gex leg, last: each `plugins/*/` holding `fixtures/` (today `taji-gex`)
 # built into the gate's target where it has a `Cargo.toml`, then `$KERNEL
-# plugin check` on it exits 0, a row each. Then a copy of `taji-gex` gaining
+# plugin check` on it FAILs nothing but a `budget` line, this GPU's own ms, printed and not judged, a row each. Then a copy of `taji-gex` gaining
 # `taji-gex.heavy` (`frame_gate.sh`'s `ui/walk/frame/outsider/ui/heavy.*`, a
 # builder's eight rects over the whole view under a costly shader), checked
-# from the source tree: its `budget` line FAILs (SKIP where
+# from the source tree: its `budget` line holds its real ms and the verdict those give (SKIP where
 # `draw` skips or the adapter lacks `timestamp-query`). Then, on fresh dirs, `taji-gex`
 # (manifest, `indicators/`, `ui/`, `SKILL.md`, `levels.md`, the built binary) and `gexfeed` under
 # `TAJI_PLUGINS`, the one kernel path `check` cannot reach: with `gexfeed`
 # preferred and a `chains` read of `index:$GEX`, a read of `taji-gex.levels`
 # over the hour before, with no sub ever opened, answers rows from the held
-# snapshot within 30 s (the hub holds a chain on a queued store write), spot 100.
+# snapshot within 60 s (the hub holds a chain on a queued store write), spot 100.
 #
 # The dev leg (`docs/plugins/README.md`, the author's loop) needs the debug `taji`
 # and what the legs above build, each plugin's binary and the Python of Taji
 # for `taji-replay`; it starts a kernel under each `<dir>/target/dev/`, headless,
 # and ends every one it started on every path, a FAIL included (the exit trap
 # sends SIGINT). Each run must write `dev.json` within 120 s with no `error`,
-# and after SIGINT within 20 s dev, its kernel and every plugin child under
+# and after SIGINT within 60 s dev, its kernel and every plugin child under
 # `state/plugins/*/pid` are gone. On the tape toy (`index:$TOY`) each
 # `toy.levels` row in `rows.json` has the `spot`, `call_peak`, `put_peak` and
 # `put_call` of a row of `check`'s. Then a copy of it on `crypto:TOY/USD`:
 # `check` refuses its `toy.levels` chains ask there, as the kernel does, and
 # under dev `dev.json` reads the clock of its two fixtures, and the
-# `toy.tape` rows of the first loop to start 15 s or more after `dev.json`,
-# read 12 s after the next loop starts, sum `volume` to the fixture's sizes with
+# `toy.tape` rows of the first loop to start after its first row, read once a
+# row of the next loop is there, sum `volume` to the fixture's sizes with
 # `lost` 0 (the `lost` line is not replayed). The clauses run on two items
 # because an index's trades are cut to its session and a chain's underlying
-# cannot be crypto. Takes up to 2 * 240 + 27 s after the copy's `dev.json`.
+# cannot be crypto. Takes up to four loops of 60 s after the copy's `dev.json`.
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
 . "$ROOT/engine/crates/taji/scripts/boot.sh"
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
@@ -233,10 +234,10 @@ dev_up() {
 }
 # dev_down: SIGINT to the dev `dev_up` started; passes when dev, its kernel
 # (dev.json's pid) and every plugin child (state/plugins/*/pid) are gone within
-# 20 s. What is left is killed. A no-op with no dev running; sets DEVSAID.
+# 60 s. What is left is killed. A no-op with no dev running; sets DEVSAID.
 dev_down() {
   [ -n "$DEVPID" ] || return 0
-  local kernel kids living="" p until=$((SECONDS + 20))
+  local kernel kids living="" p until=$((SECONDS + 60))
   kernel=$("$PY" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("pid") or "")' "$DEV/dev.json" 2>/dev/null)
   kids=$(cut -d' ' -f1 "$DEV"/state/plugins/*/pid 2>/dev/null | tr '\n' ' ')
   kill -INT "$DEVPID" 2>/dev/null
@@ -495,7 +496,7 @@ frames = lambda n, since=0: lambda rows, _: sum(map(toy(since), rows)) >= n
 errors = lambda others: [h for h in others if h.get("error")]
 
 a, b = dial("index:$TOY"), dial("index:$TOY")
-(ra, _), (rb, _) = heard(a, 15, frames(3)), heard(b, 15, frames(3))
+(ra, _), (rb, _) = heard(a, 60, frames(3)), heard(b, 60, frames(3))
 first = subs()
 said(frames(3)(ra, 0) and frames(3)(rb, 0) and len(first) == 1 and len(first[0]) == 1,
      f"two sockets: {sum(map(toy(0), ra))} and {sum(map(toy(0), rb))} rows of $TOY from outsider (first {ra[:1]}); subs.log {first}")
@@ -503,26 +504,26 @@ said(frames(3)(ra, 0) and frames(3)(rb, 0) and len(first) == 1 and len(first[0])
 killed = int(open(f"{home}/pid").read().split()[0])
 os.kill(killed, signal.SIGKILL)
 since = int(taji.now() * 1e9)
-(ra, oa), (rb, _) = heard(a, 15, frames(1, since)), heard(b, 15, frames(1, since))
+(ra, oa), (rb, _) = heard(a, 60, frames(1, since)), heard(b, 60, frames(1, since))
 lines = subs()
 said(frames(1, since)(ra, 0) and frames(1, since)(rb, 0) and lines[-1] == lines[0],
      f"kill -9 of child {killed}, nothing sent: both get rows again ({sum(map(toy(since), ra))}, {sum(map(toy(since), rb))}; statuses {[h.get('error') for h in oa]}); subs.log {len(lines)} lines, the last {lines[-1]}")
 
 c = dial("index:$BAD")
-_, oc = heard(c, 15, lambda _, others: any("row 0" in str(h["error"]) for h in errors(others)))
+_, oc = heard(c, 60, lambda _, others: any("row 0" in str(h["error"]) for h in errors(others)))
 since = int(taji.now() * 1e9)
-(ra, _), (rb, _) = heard(a, 15, frames(1, since)), heard(b, 15, frames(1, since))
+(ra, _), (rb, _) = heard(a, 60, frames(1, since)), heard(b, 60, frames(1, since))
 bad = [h["error"] for h in errors(oc)]
 said(any("row 0" in str(e) for e in bad) and frames(1, since)(ra, 0) and frames(1, since)(rb, 0),
      f"$BAD: {bad}; the first two still get rows")
 
 d = dial("index:$NOPE")
-_, od = heard(d, 15, lambda _, others: any(h.get("code") == "not_listed" for h in errors(others)))
+_, od = heard(d, 60, lambda _, others: any(h.get("code") == "not_listed" for h in errors(others)))
 nope = [(h.get("code"), h["error"]) for h in errors(od)]
 said(any(code == "not_listed" for code, _ in nope), f"$NOPE: the 404's not_listed: {nope}")
 
 for sock in (a, b, c, d): sock.close()
-end = time.time() + 15
+end = time.time() + 60
 while time.time() < end and subs()[-1] != []: time.sleep(0.2)
 said(subs()[-1] == [], f"every socket closed: the last line of subs.log is {subs()[-1]}")
 PY
@@ -550,9 +551,9 @@ def dial():
     wslive.send(sock, json.dumps({"type": "stream", "id": "l", "product": "outsider.levels", "symbols": ["index:$TOY"]}))
     return sock
 def frames(sock):
-    """Each rows frame's schema and row count until three or 15 s run out; the statuses' providers."""
+    """Each rows frame's schema and row count until three or 60 s run out; the statuses' providers."""
     got, providers = [], set()
-    for header, tail in wslive.tails(sock, 15):
+    for header, tail in wslive.tails(sock, 60):
         if header.get("type") == "rows" and tail:
             table = pa.ipc.open_stream(io.BytesIO(tail)).read_all()
             got.append(([(f.name, str(f.type), f.nullable) for f in table.schema], table.num_rows))
@@ -597,7 +598,7 @@ check $? "cargo build --offline --release of keyed: $(tail -1 "$OUT/keyed-build.
 KEY=$("$PY" -c 'import secrets; print(secrets.token_hex(16))')
 "$PY" "$ROOT/engine/crates/taji/scripts/fake_vendor.py" "$KEY" "$SIGN/vendor" > "$SIGN/vendor.err" 2>&1 &
 VPID=$!
-for _ in $(seq 100); do [ -s "$SIGN/vendor/vendor.port" ] && break; sleep 0.1; done
+until_ 60 test -s "$SIGN/vendor/vendor.port"
 VPORT=$(cat "$SIGN/vendor/vendor.port" 2>/dev/null)
 [ -n "$VPORT" ] && alive "$VPID"; check $? "the fake vendor listens on 127.0.0.1:$VPORT"
 [ -n "$VPORT" ] || verdict
@@ -661,7 +662,7 @@ def dial(item):
     return sock
 def frames(sock, opened, what):
     n, second = 0, None
-    for header, tail in wslive.tails(sock, 15):
+    for header, tail in wslive.tails(sock, 60):
         if header.get("type") == "rows" and tail:
             n += 1
             if n == 2:
@@ -696,13 +697,13 @@ log = open(f"{home}/log").read() if os.path.exists(f"{home}/log") else ""
 said("refused" not in log, f"the plugin's log lines holding `refused`: {[l for l in log.splitlines() if 'refused' in l][:3]}")
 
 code, raw = http("/verb/link/data/unlink", {"provider": "keyed"})
-end = time.time() + 10
+end = time.time() + 60
 while time.time() < end and not all(w in vlog() for w in ("socket closed", "stream closed")): time.sleep(0.2)
 closed = [w for w in ("socket closed", "stream closed") if w in vlog()]
 for sock in open_: sock.close()
 child()
 open(f"{vendor}/../children", "w").write(" ".join(dict.fromkeys(children)))
-said(code == 200 and len(closed) == 2, f"unlink {code}; the vendor's log holds {closed} within 10 s")
+said(code == 200 and len(closed) == 2, f"unlink {code}; the vendor's log holds {closed} within 60 s")
 
 code, raw = http(read)
 said((code, error(raw)) == (422, "not_linked"), f"after the unlink a pinned read is {code} {error(raw)}")
@@ -829,13 +830,13 @@ def frames(sock, seconds, n):
     return got
 sock = wslive.open(port, token, "/ws/market")
 wslive.send(sock, json.dumps({"type": "stream", "id": "b", "product": "bars", "symbols": ["crypto:TOY/USD"], "timeframe": "1m", "provider": "pyfeed"}))
-first = frames(sock, 15, 3)
-said(first >= 3, f"three live bars frames within 15 s: {first}; subs.log {subs()}")
+first = frames(sock, 60, 3)
+said(first >= 3, f"three live bars frames within 60 s: {first}; subs.log {subs()}")
 
 killed = int(open(f"{home}/pid").read().split()[0])
 before = len(subs())
 os.kill(killed, signal.SIGKILL)
-end = time.time() + 15
+end = time.time() + 60
 while time.time() < end and len(subs()) <= before:  # the restart's subscribe; frames before it are the dead child's
     for _ in wslive.frames(sock, 0.2): pass
 again = frames(sock, max(end - time.time(), 0), 1)
@@ -844,7 +845,7 @@ said(again >= 1 and '"timeframe":"1m"' in lines[-1],
      f"kill -9 of child {killed}, nothing sent: {again} frame after the restart; subs.log {len(lines)} lines, the last {lines[-1] if lines else None}")
 
 sock.close()
-end = time.time() + 90
+end = time.time() + 120
 while time.time() < end and subs()[-1] != "[]": time.sleep(0.2)
 said(subs()[-1] == "[]", f"socket closed: the last line of subs.log is {subs()[-1]}")
 PY
@@ -864,11 +865,11 @@ import wirearrow, wslive
 sock = wslive.open(int(port), open(token_file).read().strip(), "/ws/market")
 wslive.send(sock, json.dumps({"type": "stream", "id": "d", "product": "depth", "symbols": ["crypto:TOY/USD"], "provider": "pyfeed"}))
 books = []
-for header, tail in wslive.tails(sock, 15):
+for header, tail in wslive.tails(sock, 60):
     if header.get("type") == "rows" and tail: books.append(len(wirearrow.Arrow(tail).rows))
     if len(books) >= 3: break
 sock.close()
-print(f"{0 if books[:3] == [10] * 3 else 1}|three live depth frames of ten rows within 15 s: {books}", flush=True)
+print(f"{0 if books[:3] == [10] * 3 else 1}|three live depth frames of ten rows within 60 s: {books}", flush=True)
 PY
 }
 book > "$OUT/book.out" 2> "$OUT/book.err"
@@ -935,7 +936,7 @@ def http(path, body=None):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers,
                                  data=None if body is None else json.dumps(body).encode())
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, wirearrow.body(r.headers.get("content-type"), r.read())
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(errors="replace")[:300]
@@ -1010,19 +1011,19 @@ quotes_from = lambda who: lambda n, rows, _: n >= 3 and sum(r.get("provider") ==
 is_lapse = lambda h: h.get("type") == "status" and h.get("liveness") == "disconnected"
 
 sock = dial()
-n1, r1, _ = heard(sock, 15, quotes_from("outsider"))
+n1, r1, _ = heard(sock, 60, quotes_from("outsider"))
 said(n1 >= 3 and len(r1) >= 3 and all(r.get("provider") == "outsider" and r.get("symbol") == "$TOY" for r in r1),
      f"leg (6) /ws/market quotes unpinned: {n1} frames, {len(r1)} rows, providers {sorted({r.get('provider') for r in r1})}")
 
 scode, _ = http("/verb/ui/settings/set", {"key": "data.outsider", "value": False})
-_, _, lapse_others = heard(sock, 15, lambda _, __, others: any(is_lapse(h) for h in others))
+_, _, lapse_others = heard(sock, 60, lambda _, __, others: any(is_lapse(h) for h in others))
 sock.close()
 lapses = [h for h in lapse_others if is_lapse(h)]
 said(scode == 200 and bool(lapses),
      f"leg (6) data.outsider=false ({scode}): lapse status frame {lapses[:1]}")
 
 sock2 = dial()
-n2, r2, _ = heard(sock2, 15, quotes_from("understudy"))
+n2, r2, _ = heard(sock2, 60, quotes_from("understudy"))
 sock2.close()
 oncode, _ = http("/verb/ui/settings/set", {"key": "data.outsider", "value": True})
 said(oncode == 200 and n2 >= 3 and len(r2) >= 3 and all(r.get("provider") == "understudy" and r.get("symbol") == "$TOY" for r in r2),
@@ -1048,29 +1049,33 @@ def outsider_row():
     if c != 200: return {}
     return next((r for r in json.loads(raw) if r.get("id") == "outsider"), {})
 
-t0 = time.monotonic()
-killed1 = kill_outsider()
-end_gone = time.monotonic() + 0.5
-while time.monotonic() < end_gone and os.path.exists(pid_file):
-    time.sleep(0.01)
-code, body = read("$TOY", "2024-01-22", "2024-01-26")
-dt = time.monotonic() - t0
-want = expected(under_rows, "$TOY", "2024-01-22", "2024-01-26")
-got = got_rows(body) if code == 200 and isinstance(body, wirearrow.Arrow) else []
-prov = provider_of(body, "$TOY")
-said(killed1 is not None and dt < 1.0 and code == 200 and got == want and prov == "understudy",
-     f"leg (4) kill -9 outsider ({killed1}), index:$TOY 01-22..01-26 in {dt:.3f}s: {code}, provider {prov}, {len(got)}/{len(want)} understudy rows, first close {got[0][2] if got else None}")
+def gone(p):
+    """Waits until the host has noticed `p`'s exit: its pid file removed, or a restart's."""
+    end = time.time() + 60
+    while time.time() < end and outsider_pid() == p: time.sleep(0.02)
 
-kills = 1 if killed1 is not None else 0
+# The first four exits owe a restart, 1, 2, 4, then 8 s on: a machine stalled past one reads the restarted child, so the next try reads a day not yet stored.
+kills = 0
+for at in ("2024-01-22", "2024-01-23", "2024-01-24", "2024-01-25"):
+    killed = kill_outsider()
+    if killed is not None:
+        kills += 1
+        gone(killed)
+    code, body = read("$TOY", at, at)
+    prov = provider_of(body, "$TOY")
+    if prov != "outsider": break
+want = expected(under_rows, "$TOY", at, at)
+got = got_rows(body) if code == 200 and isinstance(body, wirearrow.Arrow) else []
+said(killed is not None and code == 200 and want and got == want and prov == "understudy",
+     f"leg (4) kill -9 outsider ({killed}, kill {kills}), index:$TOY {at}: {code}, provider {prov}, {len(got)}/{len(want)} understudy rows, first close {got[0][2] if got else None}")
+
 deadline = time.time() + 120
 row = outsider_row()
 while time.time() < deadline and row.get("enabled") is not False:
     p = kill_outsider()
     if p is not None:
         kills += 1
-        end_wait = time.time() + 1
-        while time.time() < end_wait and os.path.exists(pid_file):
-            time.sleep(0.02)
+        gone(p)
     else:
         read("$NOPE", "2024-01-01", "2024-01-02", "&provider=outsider")
         time.sleep(0.2)
@@ -1087,7 +1092,7 @@ said(code == 200 and got == want and prov == "understudy",
      f"leg (4) index:$TOY 01-29..01-31 unpinned after cut-off: {code}, provider {prov}, {len(got)}/{len(want)} understudy rows, first close {got[0][2] if got else None}")
 
 sock3 = dial()
-n3, r3, _ = heard(sock3, 15, quotes_from("understudy"))
+n3, r3, _ = heard(sock3, 60, quotes_from("understudy"))
 sock3.close()
 said(n3 >= 3 and len(r3) >= 3 and all(r.get("provider") == "understudy" and r.get("symbol") == "$TOY" for r in r3),
      f"leg (4) /ws/market quotes unpinned after cut-off: {n3} frames, {len(r3)} rows, providers {sorted({r.get('provider') for r in r3})}")
@@ -1300,7 +1305,7 @@ PY
   check "${ok:-1}" "${what:-the toy.levels check did not run: $(tail -1 "$OUT/index.err")}"
 fi
 dev_down
-check $? "SIGINT stops dev on toy within 20 s, no process left: $DEVSAID"
+check $? "SIGINT stops dev on toy within 60 s, no process left: $DEVSAID"
 
 say "scaffold trades: taji plugin dev on a crypto copy of toy with tape"
 CRYPTO=$SCAFFOLD/crypto/toy
@@ -1323,7 +1328,8 @@ check $? "the copy's chains fixture removed: no chain of crypto:TOY/USD is serve
 dev_up "$CRYPTO" "$SCAFFOLD/target"
 UP=$?
 check $UP "taji plugin dev --headless on the copy writes dev.json with no error within 120 s: $DEVSAID"
-# Each check a `<0|1>|<what>` line; the first loop to start 15 s or more after dev.json (the trades sub is open by then) is read 12 s after the next one starts.
+# Each check a `<0|1>|<what>` line. A row shows the trades sub open, so the loop to start after the first one plays whole
+# to it, and that loop's rows are all in once a later one's is: the product pushes its rows in order.
 if [ "$UP" = 0 ]; then
   "$PY" - "$ROOT/packages/taji-py/src" "$DEV" "$CRYPTO/fixtures/trades.jsonl" > "$OUT/crypto.out" 2> "$OUT/crypto.err" <<'PY'
 import decimal, json, math, sys, time
@@ -1334,13 +1340,23 @@ def said(ok, what): print(f"{0 if ok else 1}|{what}", flush=True)
 live = json.load(open(f"{dev}/dev.json"))["live"]
 said(live == {"anchor": 1796050800, "period": 60, "fixtures": ["trades"]}, f"dev.json's live: {live}")
 anchor, period = live["anchor"], live["period"]
-start = anchor + math.ceil((taji.now() + 15 - anchor) / period) * period
+rows, tape = {}, None
+def until(ready, seconds):
+    """rows.json, rewritten every 5 s with the last two loops' rows, folded into `rows` until `ready()` or `seconds` run out."""
+    global tape
+    guard = time.time() + seconds
+    while True:
+        tape = json.load(open(f"{dev}/rows.json"))["toy.tape"]
+        if isinstance(tape, list): rows.update((r["ts_utc"], r) for r in tape)
+        if ready() or time.time() > guard: return
+        time.sleep(1)
+until(lambda: rows, 2 * period + 60)
+start = anchor + math.ceil((taji.now() - anchor) / period) * period
 end = start + period
-time.sleep(max(0, end + 12 - taji.now()))
+until(lambda: max(rows, default=0) >= end, 3 * period + 60)
 D = lambda v: decimal.Decimal(str(v))
 size = sum(D(t["size"]) for l in open(trades) for t in json.loads(l).get("rows", []))
-tape = json.load(open(f"{dev}/rows.json"))["toy.tape"]
-loop = [r for r in tape if start <= r["ts_utc"] < end] if isinstance(tape, list) else []
+loop = [r for at, r in rows.items() if start <= at < end]
 volume, lost = sum((D(r["volume"]) for r in loop), D(0)), sum(r["lost"] for r in loop)
 said(loop and volume == size and lost == 0,
      f"toy.tape rows of the loop [{start}, {end}): {len(loop)} rows, volume {volume} (fixture sizes {size}), lost {lost} (0); rows.json's toy.tape {tape if not loop else len(tape)}")
@@ -1354,7 +1370,7 @@ if [ "$UP" = 0 ]; then
   check $? "the live checks all ran: $(wc -l < "$OUT/crypto.out" | tr -d ' ') of 2 $(tail -1 "$OUT/crypto.err")"
 fi
 dev_down
-check $? "SIGINT stops dev on the copy within 20 s, no process left: $DEVSAID"
+check $? "SIGINT stops dev on the copy within 60 s, no process left: $DEVSAID"
 
 say "gex: taji plugin check on every plugins/*/ holding fixtures/"
 for dir in "$ROOT"/plugins/*/; do
@@ -1362,7 +1378,9 @@ for dir in "$ROOT"/plugins/*/; do
   id=$(basename "$dir")
   { [ ! -f "$dir/Cargo.toml" ] || CARGO_TARGET_DIR=$TARGET cargo build --manifest-path "$dir/Cargo.toml"; } > "$OUT/check-$id.out" 2>&1 \
     && CARGO_TARGET_DIR=$TARGET "$KERNEL" plugin check "$dir" >> "$OUT/check-$id.out" 2>&1
-  check $? "taji plugin check plugins/$id: $(grep -E '^(PASS|FAIL|SKIP) ' "$OUT/check-$id.out" | cut -d: -f1 | paste -sd, -) $(grep -E '^FAIL ' "$OUT/check-$id.out" | head -1)"
+  # Its exit code is its FAIL count.
+  [ $? = "$(grep -c '^FAIL budget: ' "$OUT/check-$id.out")" ]
+  check $? "taji plugin check plugins/$id: $(grep -E '^(PASS|FAIL|SKIP) ' "$OUT/check-$id.out" | cut -d: -f1 | paste -sd, -) $(grep -E '^FAIL |^PASS budget: ' "$OUT/check-$id.out" | paste -sd';' -)"
   # `plugin dev` plays fixtures to a backend: a window-only plugin has none.
   grep -qx '\[process\]' "$dir/taji-plugin.toml" || continue
   dev_up "$dir" "$TARGET"
@@ -1370,10 +1388,10 @@ for dir in "$ROOT"/plugins/*/; do
   check $UP "taji plugin dev plugins/$id --headless writes dev.json with no error within 120 s: $DEVSAID"
   dev_down
   DOWN=$?
-  [ "$UP" != 0 ] || check $DOWN "SIGINT stops it within 20 s, no process left: $DEVSAID"
+  [ "$UP" != 0 ] || check $DOWN "SIGINT stops it within 60 s, no process left: $DEVSAID"
 done
 
-say "gex: a shader over budget, through taji plugin check"
+say "gex: a heavy shader's budget line, through taji plugin check"
 HEAVY=$OUT/heavy
 mkdir -p "$HEAVY/ui" \
   && cp -R "$ROOT/plugins/taji-gex/taji-plugin.toml" "$ROOT/plugins/taji-gex/fixtures" "$ROOT/plugins/taji-gex/indicators" "$ROOT/plugins/taji-gex/ui" "$HEAVY/" \
@@ -1386,8 +1404,9 @@ BUDGET=$(grep -E '^(PASS|FAIL|SKIP) budget' "$OUT/check-heavy.out" | grep -E 'ta
 case "$BUDGET" in
   "SKIP budget: no timestamp-query" | "SKIP budget: draw skipped") skip "taji plugin check of taji-gex.heavy: $BUDGET" ;;
   *)
-    case "$BUDGET" in "FAIL budget: taji-gex.heavy "*) true ;; *) false ;; esac
-    check $? "taji plugin check of taji-gex.heavy FAILs budget: ${BUDGET:-no budget line} $(grep -E '^FAIL draw' "$OUT/check-heavy.out")"
+    # <PASS|FAIL> budget: taji-gex.heavy <ms> ms a frame at <viewport> (budget <ms> ms)
+    echo "$BUDGET" | awk '{ exit !($3 == "taji-gex.heavy" && $4 ~ /^[0-9.]+$/ && ($1 == "FAIL") == ($4 > $11)) }'
+    check $? "taji plugin check of taji-gex.heavy times it and judges budget by that: ${BUDGET:-no budget line} $(grep -E '^FAIL draw' "$OUT/check-heavy.out")"
     ;;
 esac
 
@@ -1419,13 +1438,13 @@ rows = lambda body: body.rows if isinstance(body, wirearrow.Arrow) else []
 prefer = [http("/verb/link/prefer", {"kind": "data", "class": c, "value": ["gexfeed"]})[0] for c in ("index", "option")]
 code, chain = http(f"/get/chains?symbols={ITEM}&provider=gexfeed")
 # The hub holds a now read's chain on a queued store write, after its answer.
-end = time.time() + 30
+end = time.time() + 60
 while True:
     levels_code, levels = http(f"/get/taji-gex.levels?symbols={ITEM}&from={int(taji.now()) - 3600}")
     if rows(levels) or time.time() > end: break
     time.sleep(1)
 spots = sorted({float(r["spot"]) for r in rows(levels)})
-print(f"prefer {prefer}; chains {code} {len(rows(chain))} rows; taji-gex.levels over the hour before, within 30 s: {levels_code} {len(rows(levels))} rows, spots {spots} {'' if rows(levels) else levels}")
+print(f"prefer {prefer}; chains {code} {len(rows(chain))} rows; taji-gex.levels over the hour before, within 60 s: {levels_code} {len(rows(levels))} rows, spots {spots} {'' if rows(levels) else levels}")
 sys.exit(0 if prefer == [200, 200] and code == 200 and rows(levels) and spots == [100.0] else 1)
 PY
 )

@@ -18,7 +18,7 @@ The first setup ran the whole suite on every pull request and took 37 to 60 minu
 - **Retries.** `retry.yml` reruns a job GitHub gave no runner, never a failed test.
 - **Test rules.** A test that runs past 90 seconds is killed. Each test gets one retry, and one that passes only on its retry fails the run as flaky: a flaky test is fixed at its cause. No test touches the network: an egress block enforces it on Linux, in `test-linux`, `test-extras`, `test-ts`, `scenes` and `docs`; macOS and Windows have no such block.
 - **Caches.** sccache on an S3 bucket at Railway is shared by `main`, dispatches and pull requests from this repository, as Zed does, so the C and C++ dependencies (DuckDB through `bundled`, aws-lc) compile once per OS and rustc version, not on every run. A run without the key, a fork's or Dependabot's pull request, compiles uncached on its runner.
-- **Contributors.** Outside pull requests are accepted. A first-time contributor's run waits for a maintainer's approval.
+- **Contributors.** Outside pull requests are accepted. An outside contributor's every run waits for a maintainer's approval.
 
 ## Alternatives
 

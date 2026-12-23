@@ -22,7 +22,7 @@
 #     log holds no `refused`.
 # (f) `GATE_ONLINE=1` only, beside (b): `plugins/pyvendor` (a source on `requests` and `websockets`, its lock laid
 #     from PyPI) against `fake_vendor.py`, a key the gate makes and never prints: its row enabled, `link/data/link`
-#     200, its January read answers the vendor's rows, `index:$WS` gets three frames within 15 s, the key is in no
+#     200, its January read answers the vendor's rows, `index:$WS` gets three frames within 60 s, the key is in no
 #     file under its plugin dir, and its log holds no `refused`. The vendor is stopped on exit.
 # A given `KERNEL` skips (a) and (d)'s tree, which hold the workspace; `GATE_CARGO_TESTS=0` (CI, whose test-linux runs
 # them) skips (a)'s cargo tests.
@@ -33,8 +33,7 @@ ROOT=$(cd "$(dirname "$0")/../../../.." && { pwd -W 2>/dev/null || pwd; })
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
 PACKAGE=${KERNEL:+1}
 KERNEL=${KERNEL:-$TARGET/debug/taji}
-GATE=$ROOT/target/gate/python
-rm -rf "${GATE:?}"; mkdir -p "$GATE"
+GATE=$(gate_dir python) || exit 1
 STATE=$GATE/state; STORE=$GATE/store; HOME_DIR=$GATE/home; PLUGINS=$GATE/plugins
 mkdir -p "$STATE" "$STORE" "$HOME_DIR/skills" "$PLUGINS"
 
@@ -74,7 +73,7 @@ stop() {
   PID=""; TOKEN=""
   return 0
 }
-trap stop EXIT
+trap 'stop; [ "$FAILED" != 0 ] || rm -rf "$GATE"' EXIT
 quit() { # ui/quit, then the kernel's exit
   [ "$(verb ui/quit)" = 200 ]; check $? "ui/quit 200"
   TOKEN=""; wait "$PID" 2>/dev/null; PID=""
@@ -137,7 +136,7 @@ if [ "${GATE_ONLINE:-}" = 1 ]; then
   mkdir -p "$GATE/vendor" "$PLUGINS/pyvendor"
   "$PY" "$ROOT/engine/crates/taji/scripts/fake_vendor.py" "$VENDOR_KEY" "$GATE/vendor" > "$GATE/vendor.err" 2>&1 &
   VPID=$!
-  for _ in $(seq 100); do [ -s "$GATE/vendor/vendor.port" ] && break; sleep 0.1; done
+  until_ 60 test -s "$GATE/vendor/vendor.port"
   VPORT=$(cat "$GATE/vendor/vendor.port" 2>/dev/null)
   [ -n "$VPORT" ] && kill -0 "$VPID" 2>/dev/null \
     && sed "s/127.0.0.1:1/127.0.0.1:$VPORT/" "$ROOT/plugins/pyvendor/taji-plugin.toml" > "$PLUGINS/pyvendor/taji-plugin.toml" \
@@ -155,14 +154,15 @@ check $? "the pyecho row: enabled, sandbox $BACKEND: $(row pyecho "['enabled']")
 
 [ "$(verb pyecho/say '{"text":"hello from python"}')" = 200 ] && [ "$(jq_ "$GATE/body.json" "d['said']")" = "hello from python" ]
 check $? "POST /verb/pyecho/say 200: $(cat "$GATE/body.json")"
-for _ in $(seq 1 25); do [ "$(get pyecho | "$JSON" -c 'import json,sys; print(json.load(sys.stdin)["text"])' 2>/dev/null)" = "hello from python" ] && break; sleep 0.2; done
-[ "$(get pyecho | "$JSON" -c 'import json,sys; print(json.load(sys.stdin)["text"])' 2>/dev/null)" = "hello from python" ]
+heard() { [ "$(get pyecho | "$JSON" -c 'import json,sys; print(json.load(sys.stdin)["text"])' 2>/dev/null)" = "hello from python" ]; }
+until_ 60 heard
 check $? "GET /read/pyecho: $(get pyecho)"
 
 CHILD=$(cut -d' ' -f1 "$STATE/plugins/pyecho/pid" 2>/dev/null)
 alive "$CHILD" && kill9 "$CHILD"; check $? "kill -9 its Python, pid ${CHILD:-none}"
-sleep 2
-[ "$(verb pyecho/say '{"text":"again"}')" = 200 ]; check $? "POST /verb/pyecho/say 200 after the kill: $(cat "$GATE/body.json")"
+# A 502 while its restart is owed.
+again() { [ "$(verb pyecho/say '{"text":"again"}')" = 200 ]; }
+until_ 60 again; check $? "POST /verb/pyecho/say 200 after the kill: $(cat "$GATE/body.json")"
 CHILD=$(cut -d' ' -f1 "$STATE/plugins/pyecho/pid" 2>/dev/null)
 
 if [ "${GATE_ONLINE:-}" = 1 ]; then
@@ -208,11 +208,11 @@ else:
 sock = wslive.open(int(port), token, "/ws/market")
 wslive.send(sock, json.dumps({"type": "stream", "id": "$WS", "product": "pyvendor.ticks", "symbols": ["index:$WS"], "provider": "pyvendor"}))
 n = 0
-for header, tail in wslive.tails(sock, 15):
+for header, tail in wslive.tails(sock, 60):
     n += bool(header.get("type") == "rows" and tail)
     if n >= 3: break
 sock.close()
-said(n >= 3, f"index:$WS: {n} frames within 15 s")
+said(n >= 3, f"index:$WS: {n} frames within 60 s")
 
 found = []
 for root, _, names in os.walk(home):

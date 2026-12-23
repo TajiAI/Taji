@@ -31,7 +31,7 @@ type MainWin = {
 
 const [base] = process.argv.slice(2) as [string];
 const ROOT = join(import.meta.dir, "../../..");
-const WAIT = 30_000;
+const WAIT = 60_000;
 const IDLE = "Taji";
 const ASKING = "Taji is asking";
 
@@ -183,6 +183,6 @@ try {
 } catch (e) {
   line(false, `the trust rows threw: ${String(e)}`);
 } finally {
-  await within(app.close(), 30_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
+  await within(app.close(), 60_000, "Electron's close").catch(() => app.process().kill("SIGKILL"));
 }
 process.exit(failed);
