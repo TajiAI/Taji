@@ -1077,8 +1077,8 @@ import pandas
 NAN = float("nan")
 
 
-class time:
-    time = staticmethod(lambda: 1_796_083_200)
+class taji:
+    now = staticmethod(lambda: 1_796_083_200)
 
 
 def frame(rows, start, end, keepna):

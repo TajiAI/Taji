@@ -17,6 +17,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::egress::{Login, LoginId, SendError};
+use taji_plugin::vendor::brokerage::number;
 use taji_plugin::vendor::brokerage::queue::{self, Admitted, Budget, Charge, Kind, Spend};
 
 use crate::TradovateError;
@@ -693,8 +694,11 @@ pub async fn accounts(session: &Session) -> Result<Vec<Account>> {
         .iter()
         .filter(|row| row["active"].as_bool() != Some(false))
         .filter_map(|row| {
+            // A path carries the id as others carry the number, so an error or a log line may name it.
+            let id = row["id"].as_i64()?;
+            number::know(&id.to_string());
             Some(Account {
-                id: row["id"].as_i64()?,
+                id,
                 name: row["name"].as_str()?.to_string(),
                 kind: row["accountType"]
                     .as_str()
@@ -892,6 +896,36 @@ pub(crate) mod tests {
         let again = Session::shared(&format!("{}/v1", server.uri()), login, None);
         assert!(Arc::ptr_eq(&session, &again));
         accounts(&again).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_listed_accounts_id_shows_its_last_four_alone() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(token_json("t1", SignedDuration::from_mins(90))),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/account/list"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([account_row(
+                8_123_456,
+                "DEMO1112223",
+                true
+            )])))
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/order/deps"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>down</html>"))
+            .mount(&server)
+            .await;
+        let session = Session::shared(&format!("{}/v1", server.uri()), login("ids", "p"), None);
+        accounts(&session).await.unwrap();
+        let err = (session.get("/order/deps?masterid=8123456").await).unwrap_err();
+        let said = err.to_string();
+        let said = taji_brokerage::number::masked(&said);
+        assert!(said.contains("/order/deps?masterid=****3456"), "{said}");
     }
 
     #[tokio::test]

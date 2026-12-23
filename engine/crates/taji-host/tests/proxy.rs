@@ -392,10 +392,32 @@ fn a_quiet_tunnel_outlives_30_s() {
     });
 }
 
+/// Whether this process holds a socket on `at`, by its own descriptors: a
+/// freed port may already be another process's listener.
+#[cfg(unix)]
+fn holds(at: SocketAddr) -> bool {
+    use std::os::fd::FromRawFd;
+    std::fs::read_dir("/dev/fd")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .any(|fd| {
+            // SAFETY: only asked its address, an `Err` from any other kind of descriptor, and never closed here.
+            let socket = std::mem::ManuallyDrop::new(unsafe { TcpListener::from_raw_fd(fd) });
+            socket.local_addr().is_ok_and(|bound| bound == at)
+        })
+}
+
+/// Windows has no `/dev/fd`, so there the port is asked.
+#[cfg(windows)]
+fn holds(at: SocketAddr) -> bool {
+    std::net::TcpStream::connect(at).is_ok()
+}
+
 fn dropping_the_proxy_closes_its_tunnels() {
     let state = tempfile::tempdir().unwrap();
     block_on(async {
         let (p, proxy, pid) = started(state.path(), &[literal(echo())]).await;
+        assert!(holds(proxy), "its listener is open");
         let mut s = tunnel(proxy, echo()).await;
         ping(&mut s).await;
         p.stop().await;
@@ -403,9 +425,6 @@ fn dropping_the_proxy_closes_its_tunnels() {
         let mut rest = Vec::new();
         let closed = tokio::time::timeout(HANG, s.read_to_end(&mut rest)).await;
         assert!(closed.is_ok(), "the tunnel outlived its proxy");
-        assert!(
-            TcpStream::connect(proxy).await.is_err(),
-            "its listener is closed"
-        );
+        assert!(!holds(proxy), "its listener is closed");
     });
 }

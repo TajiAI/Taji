@@ -90,7 +90,7 @@ A process plugin that signs in gets a marker (`taji-ref-<32 hex>`) for each fiel
 A venue's account number is read off its listing at link and at bind and never written down. In an error, a log line, a journal row or a problem report it is `****` and its last four, whatever the venue's own words or URL said.
 
 - **Why.** A vendor's error quotes the request that failed, so its text can hold a number you would then paste into an issue.
-- **Enforced by.** `taji_brokerage::number`: `know`, called wherever a listed number is hashed or matched, and `masked`, which `Queued` and `Masked` put on every error of a bound venue, and `CappedLog` on every line of `taji.log`.
+- **Enforced by.** `taji_brokerage::number`: `know`, called wherever a listed number is hashed or matched, and `masked`, which `Queued` and `Masked` put on every error and every order's refusal of a bound venue, and `CappedLog` on every line of `taji.log`.
 - **Held by.** `a_bound_arms_error_names_an_account_by_its_last_four` in `engine/crates/taji-trading/src/arms.rs`; `the_log_names_an_account_by_its_last_four` in `engine/crates/taji/src/kernel.rs`; `a_report_of_an_older_log_names_an_account_by_its_last_four` in `engine/crates/taji/src/report.rs`.
 - **Known gap.** A broker a process plugin signs in to is no venue, so Taji never learns its numbers.
 

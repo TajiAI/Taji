@@ -592,6 +592,18 @@ impl std::io::Write for CappedLog {
     }
 }
 
+/// Keeps the modules of tungstenite that trace a request's headers and a frame's payload at info, whatever
+/// `RUST_LOG` says: a vendor's key or access token is in both.
+fn hush_sockets(log: &mut env_logger::Builder) {
+    for module in [
+        "tungstenite::handshake::client",
+        "tungstenite::protocol",
+        "tungstenite::protocol::frame",
+    ] {
+        log.filter_module(module, log::LevelFilter::Info);
+    }
+}
+
 /// `info` unless `RUST_LOG` says otherwise, to `file` when it opens, else
 /// stderr: a detached spawn's stderr goes nowhere. `rotate` keeps the previous
 /// run's as `<file>.1`, so a crash's log survives the relaunch; both modes
@@ -602,8 +614,7 @@ fn init_log(file: Option<std::path::PathBuf>, rotate: bool) {
     // The loop's timing lines (`telemetry::TIMING`): RUST_LOG=info,crate::timing=debug.
     // The exit line is what the window reads to tell a quit from a crash, whatever RUST_LOG says.
     log.filter_module("crate::exit_trace", log::LevelFilter::Info);
-    // Tungstenite's handshake trace prints the request's headers, keys included, whatever RUST_LOG says.
-    log.filter_module("tungstenite::handshake::client", log::LevelFilter::Info);
+    hush_sockets(&mut log);
     if let Some(path) = file {
         match CappedLog::open(path.clone(), LOG_CAP, rotate) {
             Ok(file) => {
@@ -23424,6 +23435,29 @@ mod commit_bench {
             std::fs::read_to_string(&path).unwrap(),
             "http transport: /accounts/****4567/orders\n"
         );
+    }
+
+    #[test]
+    fn no_rust_log_traces_a_sockets_headers_or_frames() {
+        let modules = [
+            "tungstenite::handshake::client",
+            "tungstenite::protocol",
+            "tungstenite::protocol::frame",
+        ];
+        let asked: Vec<String> = modules.iter().map(|m| format!("{m}=trace")).collect();
+        for rust_log in ["trace", "tungstenite=trace", &asked.join(",")] {
+            let mut log = env_logger::Builder::new();
+            log.parse_filters(rust_log);
+            hush_sockets(&mut log);
+            let log = log.build();
+            for module in modules {
+                let line = log::Metadata::builder()
+                    .level(log::Level::Debug)
+                    .target(module)
+                    .build();
+                assert!(!log::Log::enabled(&log, &line), "{rust_log}: {module}");
+            }
+        }
     }
 
     #[test]

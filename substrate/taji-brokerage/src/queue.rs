@@ -45,7 +45,7 @@ impl WriteSlot {
     }
 }
 
-/// An adapter whose every write holds its login's [`WriteSlot`] and whose every error is
+/// An adapter whose every write holds its login's [`WriteSlot`], and whose every error and order is
 /// [masked](BrokerageError::masked).
 pub struct Queued<T: ?Sized> {
     inner: Arc<T>,
@@ -117,11 +117,13 @@ impl ExecutionOps for Queued<dyn ExecutionOps> {
     }
 
     fn place_order(&self, token: &str, intent: &OrderIntent) -> Fut<'_, OrderSnapshot> {
-        Box::pin(self.write(self.inner.place_order(token, intent)))
+        let call = self.inner.place_order(token, intent);
+        Box::pin(async move { self.write(call).await.map(OrderSnapshot::masked) })
     }
 
     fn order_status(&self, token: &str, order_id: &str) -> Fut<'_, OrderSnapshot> {
-        said(self.inner.order_status(token, order_id))
+        let call = said(self.inner.order_status(token, order_id));
+        Box::pin(async move { call.await.map(OrderSnapshot::masked) })
     }
 
     fn orders_since(
@@ -130,7 +132,11 @@ impl ExecutionOps for Queued<dyn ExecutionOps> {
         account: &str,
         since: jiff::Timestamp,
     ) -> Fut<'_, Vec<OrderSnapshot>> {
-        said(self.inner.orders_since(token, account, since))
+        let call = said(self.inner.orders_since(token, account, since));
+        Box::pin(async move {
+            let listed = call.await?;
+            Ok(listed.into_iter().map(OrderSnapshot::masked).collect())
+        })
     }
 
     fn positions(&self, token: &str, account: &str) -> Fut<'_, Vec<InstrumentPosition>> {
@@ -864,7 +870,16 @@ mod tests {
         ) -> Fut<'_, Vec<OrderSnapshot>> {
             Box::pin(async move {
                 self.log.lock().unwrap().push("list");
-                Ok(Vec::new())
+                Ok(vec![OrderSnapshot {
+                    order_id: "O".into(),
+                    native_id: None,
+                    ref_id: None,
+                    state: "rejected".into(),
+                    cancelable: false,
+                    legs: Vec::new(),
+                    asked: None,
+                    why: Some("account QUEUE1234567 is restricted".into()),
+                }])
             })
         }
         fn positions(&self, _: &str, _: &str) -> Fut<'_, Vec<InstrumentPosition>> {
@@ -956,13 +971,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_names_an_account_by_its_last_four() {
+    async fn an_error_and_an_orders_refusal_name_an_account_by_its_last_four() {
         let (_, ops) = queued();
         crate::number::know("QUEUE1234567");
         let e = ops.order_status("t", "O").await.unwrap_err();
         assert_eq!(
             e.to_string(),
             "not found: order O is not on account ****4567"
+        );
+        let listed = (ops.orders_since("t", "A", jiff::Timestamp::UNIX_EPOCH)).await;
+        assert_eq!(
+            listed.unwrap()[0].why.as_deref(),
+            Some("account ****4567 is restricted")
         );
     }
 
