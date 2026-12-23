@@ -11,7 +11,7 @@ import { said } from "@taji/kit/trade/refusal";
 import { socketGet } from "./get";
 import { NO_QUOTE, useStreamedQuote, type Quote } from "./quotes";
 import { Refused } from "./wire";
-import type { ArrowRow, RowsBody, DetailsRow, FundamentalRow } from "@taji/kit/state/rows";
+import { summed, type ArrowRow, type RowsBody } from "@taji/kit/state/rows";
 
 /** An answer's `missing` metadata: each symbol not served beside the served ones, with what it alone answers. */
 export function missingOf(table: Table): { symbol: string; status: number; error: unknown }[] {
@@ -333,8 +333,8 @@ export type SearchRow = {
 
 // Row products.
 
-/** The products whose Arrow rows the window reads as plain rows: ticks, the book, a symbol's status, news, corporate actions, earnings, movers, SEC filings, IPOs, insider trades, executive pay, 13F holdings, 13D/13G stakes, an index's constituents, analysts' estimates and rating changes, earnings calls. */
-export type RowProduct = "trades" | "depth" | "status" | "news" | "corporate_actions" | "earnings" | "screener" | "economic" | "filings" | "filing_sections" | "ipos" | "insider_trades" | "executive_comp" | "holdings" | "ownership_stakes" | "constituents" | "estimates" | "ratings" | "transcripts";
+/** The products whose Arrow rows the window reads as plain rows: ticks, the book, a symbol's status, news, corporate actions, earnings, movers, SEC filings, IPOs, insider trades, executive pay, 13F holdings, 13D/13G stakes, an index's constituents, analysts' estimates and rating changes, earnings calls, and `calc`, sums alone. */
+export type RowProduct = "calc" | "trades" | "depth" | "status" | "news" | "corporate_actions" | "earnings" | "screener" | "economic" | "filings" | "filing_sections" | "ipos" | "insider_trades" | "executive_comp" | "holdings" | "ownership_stakes" | "constituents" | "estimates" | "ratings" | "transcripts";
 /** `provider` (a live read's word, or a page's by-symbol JSON), falling back to `source`, read as that one word
  *  where every symbol shares it, else its text. */
 function providerOf(meta: Map<string, string>): string | null {
@@ -356,12 +356,12 @@ function rowless(table: Table, rows: ArrowRow[]): NonNullable<RowsBody["missing"
   return missingOf(table).flatMap(({ symbol, error }) => (held.has(symbol) || held.has(textOf(symbol)) ? [] : [{ symbol, reason: said(error) }]));
 }
 
-/** What each column's field states of it: its unit, its meaning and that it is a decimal. */
+/** What each column's field states of it: its unit, its meaning, that it is a decimal and a sum's formula. */
 const factsOf = (table: Table): NonNullable<RowsBody["fields"]> =>
   Object.fromEntries(
     table.schema.fields.flatMap(({ name, type, metadata }) => {
-      const [unit, doc, decimal] = [metadata.get("unit"), metadata.get("doc"), DataType.isDecimal(type)];
-      return unit || doc || decimal ? [[name, { ...(unit && { unit }), ...(doc && { doc }), ...(decimal && { decimal }) }]] : [];
+      const [unit, doc, decimal, calc] = [metadata.get("unit"), metadata.get("doc"), DataType.isDecimal(type), metadata.get("calc")];
+      return unit || doc || decimal || calc ? [[name, { ...(unit && { unit }), ...(doc && { doc }), ...(decimal && { decimal }), ...(calc && { calc }) }]] : [];
     }),
   );
 
@@ -375,20 +375,29 @@ export function rowsBodyOf(table: Table): RowsBody {
   const model = meta.get("model");
   const missing = rowless(table, rows);
   const fields = factsOf(table);
-  const [feed, delay_s] = [meta.get("feed"), meta.get("delay_s")];
-  return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }), ...(missing.length === 0 ? {} : { missing }), ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(feed === undefined ? {} : { feed: JSON.parse(feed) as Record<string, string> }), ...(delay_s === undefined ? {} : { delay_s: JSON.parse(delay_s) as Record<string, number> }) };
+  const [feed, delay_s, follows] = [meta.get("feed"), meta.get("delay_s"), meta.get("follows")];
+  return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }), ...(missing.length === 0 ? {} : { missing }), ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(follows === undefined ? {} : { follows: JSON.parse(follows) as string[] }), ...(feed === undefined ? {} : { feed: JSON.parse(feed) as Record<string, string> }), ...(delay_s === undefined ? {} : { delay_s: JSON.parse(delay_s) as Record<string, number> }) };
 }
 
-/** The products that answer Arrow through `useProduct`, each as its readers take it: `{rows}`, details its one row
- *  (null where the answer holds none), a row product its `RowsBody`. */
+/** An answer's `{rows}` alone, or its whole `RowsBody` where a sum is among them, whose reader says how it was worked out. */
+function bareOf(table: Table): { rows: ArrowRow[] } {
+  const body = rowsBodyOf(table);
+  return summed(body) ? body : { rows: body.rows };
+}
+
+/** The products that answer Arrow through `useProduct`, each as its readers take it: `bareOf`, details its one row
+ *  (null where the answer holds none) or, of several symbols or with a sum, its `RowsBody`, a row product its `RowsBody`. */
 const DECODERS: Partial<Record<Product, (table: Table) => unknown>> = {
-  search: (table) => ({ rows: rowsFromArrow<SearchRow>(table) }),
-  instrument: (table) => ({ rows: rowsFromArrow(table) }),
-  fundamentals: (table) => ({ rows: rowsFromArrow<FundamentalRow>(table) }),
+  search: bareOf,
+  instrument: bareOf,
+  fundamentals: bareOf,
   details: (table) => {
-    const [row] = rowsFromArrow<DetailsRow>(table);
-    return row ? { ...row, fields: factsOf(table) } : null;
+    const body = rowsBodyOf(table);
+    if (summed(body) || body.rows.length + (body.missing?.length ?? 0) > 1) return body;
+    const [row] = body.rows;
+    return row ? { ...row, fields: body.fields ?? {} } : null;
   },
+  calc: rowsBodyOf,
   trades: rowsBodyOf,
   depth: rowsBodyOf,
   status: rowsBodyOf,
@@ -417,6 +426,7 @@ export type OwnProduct = `${string}.${string}`;
 
 /** Every product but bars, quotes and chains, plus a plugin's own `<plugin>.<name>`. */
 export type Product =
+  | "calc"
   | "trades"
   | "depth"
   | "corporate_actions"

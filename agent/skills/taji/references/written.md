@@ -1,6 +1,6 @@
 # Writing a plugin
 
-A plugin you write is files you post: a `taji-plugin.toml` and a script, Python under `[process.python]` or TypeScript under `[process.bun]`, a pane beside either, or a pane alone (§ A pane). Taji lays its packages, lints and type-checks it, runs it on fixtures under its sandbox, stores it as `<id>@N` and starts it. A **backend** computes a product from hub data and reaches no host. A **source** (`[grants.net] hosts`, or `[sign_in]` for a keyed vendor) fetches one from a vendor through its own proxy.
+A plugin you write is files you post: a `taji-plugin.toml` and a script, Python under `[process.python]` or TypeScript under `[process.bun]`, a pane beside either, or a pane alone (§ A pane). A sum of figures Taji serves (a size, a distance from a high, a ratio) needs none: it is the word `calc` on the read, in a `taji.view` or a pane (`references/view.md`, Sums). Taji lays its packages, lints and type-checks it, runs it on fixtures under its sandbox, stores it as `<id>@N` and starts it. A **backend** computes a product from hub data and reaches no host. A **source** (`[grants.net] hosts`, or `[sign_in]` for a keyed vendor) fetches one from a vendor through its own proxy.
 
 ## The routes
 
@@ -177,7 +177,7 @@ A tool no stock pane shows is a pane you write: `[[ui.panes]]` (`kind` `<id>.<wo
   ```
   A plain table of a product's rows is the kit's `Listing` (`references/view-kit.md`), not `Table`.
 - Declared state survives your next version: `usePaneState(key, initial)` is `useState` whose value the pane's next frame starts from, and a `useScrollRegion(label)` box keeps its scroll offset under its label. One key, one JSON shape: when a value's shape changes, rename its key (a body that throws on handed state draws once more without it). At most 64 KiB in all; plain `useState` starts over.
-- A pane formats, never computes: its figures are a product's rows (`useRows`, `useProduct`), computed by a backend you write or Taji's, never in the pane.
+- A pane formats, never computes: its figures are a product's rows (`useRows`, `useProduct`), Taji's or a backend's you write. It does no sum of its own on a served figure: it asks for it with the word a view does (`references/view.md`, Sums), as `useRows("calc", new URLSearchParams({calc: "size = floor(usd(50000) * " + risk + "% / price(" + stop + "))"}).toString())`, which spells its `+`, `%` and `&` for the query, or as a kit part's `words: {calc}`; an answer's `fields[<name>]` holds its `unit` and `calc`, the formula.
 - The check's `pane` step reports each `transform` finding (a syntax error at Bun's position, a bare import its environment lacks, a `react/…` Taji does not serve), then `lint` and `types` as for any TypeScript; beside Python, ruff's and ty's findings on the backend share those lines. A pane's packages need the network once per new lock.
 - Not served to the paired phone: there its tool is the stock table over its first own product.
 - The user sees it marked as written by their agent. A written pane can draw anything in its frame, a form that looks like Taji's included, and Taji asks for a key or password only while its title bar reads “Taji is asking”: never ask for one in a pane.

@@ -303,3 +303,46 @@ test("details' one row keeps what each of its columns counts", async () => {
   expect(row).toMatchObject({ symbol: "AAPL", market_cap: "3318000123904" });
   expect([row.fields?.market_cap, row.fields?.pe, row.fields?.name]).toEqual([{ unit: "usd", decimal: true }, { decimal: true }, undefined]);
 });
+
+/** `rows` as Arrow, the last column a sum over quotes: its field says how it is worked out, the metadata who served it and whose quotes it read. */
+const summed = (rows: Record<string, string[] | Float64Array>) => {
+  const { schema, batches } = tableFromArrays(rows);
+  const fields = schema.fields.map((field, i, all) => (i === all.length - 1 ? field.clone({ metadata: new Map([["calc", "quotes.last / high_52w - 1"]]) }) : field));
+  const meta = new Map([["provider", JSON.stringify({ "equity:NVDA": ["yahoo", "tradestation"] })], ["follows", JSON.stringify(["equity:NVDA"])]]);
+  const said = new Schema(fields, meta);
+  return new Table(said, batches.map((batch) => new RecordBatch(said, batch.data)));
+};
+
+test("rowsBodyOf keeps how a sum is worked out beside its unit, and the items whose quotes it read", () => {
+  const body = rowsBodyOf(summed({ high_52w: Float64Array.of(212), off_high: Float64Array.of(-0.05) }));
+  expect([body.fields, body.follows, body.provider]).toEqual([{ off_high: { calc: "quotes.last / high_52w - 1" } }, ["equity:NVDA"], '{"equity:NVDA":["yahoo","tradestation"]}']);
+  const unit = new Field("size", new Utf8(), true, new Map([["unit", "shares"], ["calc", "floor(risk / stop)"]]));
+  expect(rowsBodyOf(new Table(new Schema([unit]))).fields).toEqual({ size: { unit: "shares", calc: "floor(risk / stop)" } });
+  expect(rowsBodyOf(new Table(new Schema([unit])))).not.toHaveProperty("follows");
+});
+
+test("a sum on details, fundamentals or alone keeps what the answer says of it; without one details is its one row and fundamentals {rows}", async () => {
+  const read = async (product: "details" | "fundamentals" | "calc", table: Table) => {
+    const asked = sent.length;
+    const answer = getProduct<unknown>(product, `symbols=equity:NVDA&asked=${asked}`);
+    await until(() => sent.length > asked);
+    live().frame({ type: "rows", id: sent.at(-1)!.id, cursor: null }, tableToIPC(table));
+    return answer;
+  };
+  const row = { symbol: ["NVDA"], off_high: Float64Array.of(-0.05) };
+  for (const product of ["details", "fundamentals", "calc"] as const) expect([product, await read(product, summed(row))]).toMatchObject([product, { rows: [{ symbol: "NVDA", off_high: -0.05 }], fields: { off_high: { calc: "quotes.last / high_52w - 1" } }, follows: ["equity:NVDA"] }]);
+  expect(await read("details", tableFromArrays(row))).toMatchObject({ symbol: "NVDA", off_high: -0.05 });
+  expect(Object.keys((await read("fundamentals", tableFromArrays(row))) as object)).toEqual(["rows"]);
+});
+
+test("details of several symbols are a row each, and say which has none", async () => {
+  const read = async (symbols: string[], missing: string[]) => {
+    const asked = sent.length;
+    const answer = getProduct<RowsBody>("details", `symbols=${[...symbols, ...missing]}`);
+    await until(() => sent.length > asked);
+    live().frame({ type: "rows", id: sent.at(-1)!.id, cursor: null }, partly(symbols, missing));
+    return answer;
+  };
+  expect((await read(["NVDA", "AMD"], [])).rows.map((row) => row.symbol)).toEqual(["NVDA", "AMD"]);
+  expect(await read(["NVDA"], ["equity:ZZZQ"])).toMatchObject({ rows: [{ symbol: "NVDA" }], missing: [{ symbol: "equity:ZZZQ" }] });
+});

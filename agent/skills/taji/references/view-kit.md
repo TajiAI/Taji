@@ -40,12 +40,12 @@ One set of parts draws both a `taji.view` and a pane you write. Take the lowest 
 ```
 
 - **`onCommit`** hears the value the user let go at (pointer or key up, Enter, leaving), once. Put the read or the draft there; the part shows the value on the way itself.
-- **Figures are served.** P&L, a greek, a sum with trading meaning is a product's column, never worked out in the pane. Name each figure's source and time, and say delayed where the row does.
+- **Figures are served.** P&L, a greek, a sum with trading meaning is a product's column, never worked out in the pane: a sum no column holds is the word `calc` on the read (`references/view.md`, Sums), whose formula the part says on hover. Name each figure's source and time, and say delayed where the row does.
 - **`TakeawayRow`** sets the row's name alone, one to a pane, at most 40 characters. A price level is a chart's to anchor. A written pane draws in its own frame, where a takeaway finds no row: point its fact at `{pane}`.
 
 ## The trading parts
 
-Same import. Each reads its product itself (`of={{ product, words }}`, or a `value` binding with a `column`) and says so where nothing serves it: grant the product in `[grants] reads`. A `taji.view` ejected to TSX is these parts. While shown, a figure that moves with a symbol's price is read again as it moves, so write no timer: at most every 15 s, a minute off a delayed feed. Grant `quotes` beside the product of any part that names `symbols` and moves with their price (options, chains, bars, statistics, trades, a plugin's own): without it the part never hears the price move.
+Same import. Each reads its product itself (`of={{ product, words }}`, or a `value` binding with a `column`) and says so where nothing serves it: grant the product in `[grants] reads`. A `taji.view` ejected to TSX is these parts. While shown, a figure that moves with a symbol's price is read again as it moves, so write no timer: at most every 15 s, a minute off a delayed feed. Grant `quotes` beside the product of any part that names `symbols` and moves with their price (options, chains, bars, statistics, trades, a plugin's own) or whose `calc` reads quotes: without it the part never hears the price move.
 
 | Part | Reads |
 |---|---|

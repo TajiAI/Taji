@@ -21,7 +21,19 @@ const PARTS: Record<string, ViewNode> = {
   levels: { type: "levels", price: { product: "a.b", column: "c" }, levels: [{ label: "Wall", tone: "up", value: { product: "a.b", column: "d" } }] },
   repeat: { type: "repeat", source: { product: "a.b" }, template: { type: "tick", value: { column: "c" } } },
 };
-const VIEWS: Record<string, ViewProps> = { UC1: GAMMA, UC5: EARNINGS, UC6: VALUATION, UC9: CONDOR, UC11: LIKE_THIS, everything: EVERYTHING, ...Object.fromEntries(Object.entries(PARTS).map(([name, root]) => [name, { root }])) };
+/** A sum of a param, and one beside a symbol's details. */
+const SUMS: ViewProps = {
+  params: { risk: { type: "number", min: 0.25, max: 3, step: 0.25, default: 1 } },
+  root: {
+    type: "stack",
+    children: [
+      { type: "slider", param: "risk", label: "Risk %" },
+      { type: "stat", label: "Shares", value: { product: "calc", words: { calc: "risk = 50000 * $risk%; size = floor(risk / (quotes[symbols=equity:NVDA].last - 170))" }, column: "size" } },
+      { type: "table", source: { product: "details", words: { symbols: "equity:NVDA,equity:AMD", calc: "off_high = quotes.last / high_52w - 1" } }, columns: [{ column: "off_high", format: "fraction" }] },
+    ],
+  },
+};
+const VIEWS: Record<string, ViewProps> = { UC1: GAMMA, UC5: EARNINGS, UC6: VALUATION, UC9: CONDOR, UC11: LIKE_THIS, everything: EVERYTHING, sums: SUMS, ...Object.fromEntries(Object.entries(PARTS).map(([name, root]) => [name, { root }])) };
 
 let dir: string;
 beforeAll(() => {
@@ -57,6 +69,13 @@ export default definePlugin({
 `);
 });
 
+test("a sum is written as any other word is, a param in it read as it stands", () => {
+  const tsx = ejectViewToTsx(SUMS, "view-size");
+  expect(tsx).toContain('const calc = { product: "calc", words: { calc: `risk = 50000 * ${risk}%; size = floor(risk / (quotes[symbols=equity:NVDA].last - 170))` } };');
+  expect(tsx).toContain('<Figure label="Shares" value={{ ...calc, column: "size" }} />');
+  expect(tsx).toContain('words: { symbols: "equity:NVDA,equity:AMD", calc: "off_high = quotes.last / high_52w - 1" }');
+});
+
 test("it writes no part out, imports what a pane may, and never places an order", () => {
   for (const [name, props] of Object.entries(VIEWS)) {
     const tsx = ejectViewToTsx(props);
@@ -86,6 +105,13 @@ test("a part that follows a symbol's price asks for its quote, and one that foll
   const SPY = { symbols: "equity:SPY" };
   expect([table("bars", SPY), table("a.b", SPY), table("chains", { symbols: "$pick" })]).toEqual([["bars", "quotes"], ["a.b", "quotes"], ["chains", "quotes"]]);
   expect([table("bars", { ...SPY, to: "2026-09-18" }), table("news", SPY), table("a.b")]).toEqual([["bars"], ["news"], ["a.b"]]);
+});
+
+test("a sum over quotes asks for them, wherever it is asked, and one over none does not", () => {
+  const stat = (words: Record<string, string>, product = "calc") => readsOf({ root: { type: "stat", label: "Sum", value: { product, words, column: "x" } } });
+  expect(readsOf(SUMS)).toEqual(["calc", "details", "quotes"]);
+  expect([stat({ calc: "x = 2 * quotes[symbols=equity:SPY].last" }), stat({ calc: "x = abs( quotes.last )" }, "details")]).toEqual([["calc", "quotes"], ["details", "quotes"]]);
+  expect([stat({ calc: "x = 50000 * 1%" }), stat({ calc: "x = old_quotes / my.quotes.last" }, "details")]).toEqual([["calc"], ["details"]]);
 });
 
 test("words in a view stay words in its code: none runs, and none makes an element", () => {

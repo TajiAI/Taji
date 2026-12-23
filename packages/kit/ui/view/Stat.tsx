@@ -1,5 +1,6 @@
 // One figure as the kernel served it: label, value and unit, its change, and where and when it is from.
 import type { ReactNode } from "react";
+import Tipped from "../Tipped";
 import { changeOf, numberText } from "./figure";
 import "./view.css";
 
@@ -10,6 +11,8 @@ export type StatProps = {
   unit?: ReactNode;
   /** The change, served signed: `"-1.25%"`, `0.4`. */
   delta?: number | string | null;
+  /** What more `delta` says of itself: a sum's formula. */
+  deltaTip?: string;
   /** Where `value` is a session's close: the session trading now, its price and its signed move. */
   extended?: { session: string; price: ReactNode; move: string | null } | null;
   source?: ReactNode;
@@ -17,7 +20,7 @@ export type StatProps = {
   className?: string;
 };
 
-export default function Stat({ label, value, unit, delta, extended, source, asOf, className }: StatProps) {
+export default function Stat({ label, value, unit, delta, deltaTip, extended, source, asOf, className }: StatProps) {
   const change = delta == null || delta === "" ? null : changeOf(delta);
   const move = extended?.move ? changeOf(extended.move) : null;
   const none = value == null || value === "";
@@ -30,7 +33,7 @@ export default function Stat({ label, value, unit, delta, extended, source, asOf
       </dd>
       {change && (
         <dd className="num vw-stat-d" data-direction={change.direction}>
-          {change.text}
+          <Tipped tip={deltaTip}>{change.text}</Tipped>
         </dd>
       )}
       {extended && (

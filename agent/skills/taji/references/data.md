@@ -58,6 +58,7 @@ Each example is its route and query as one URL. `read {route: "read/catalog", qu
 | ipos | the market's IPOs, 31 days at most | `get/ipos?from=2026-12-01&to=2026-12-31` |
 | taji.sessions | each session's gap and prior, week, month and swing levels | `get/taji.sessions?symbols=equity:SPY` |
 | taji.paths | a path study's bands and paths | `get/taji.paths?symbols=equity:SPY&study=<id>` |
+| calc | one row of sums Taji works out, on no product's rows; the word `calc` on any other read adds them to its rows (`references/view.md`, Sums) | `get/calc?calc=size = floor(usd(500) / (price(450) - price(440)))` |
 
 ## Before anything is linked
 
