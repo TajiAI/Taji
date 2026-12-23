@@ -41,11 +41,19 @@ export type ViewProps = { title?: string | null; params?: Record<string, ViewPar
 /** `raw` as the props' object, or null where the pane holds none. */
 export const viewOf = (raw: unknown): ViewProps | null => (raw !== null && typeof raw === "object" && "root" in raw ? (raw as ViewProps) : null);
 
-/** `$<name>` in a word: a param where one is declared, else the word's own (`index:$SPX`). */
-export const REFERENCE = /\$([a-z_][a-z0-9_]*)/g;
+/** The params `word` names, and where: `$<name>` is the longest declared that nothing or the word's own digits follow
+ *  (`C00$strike000`); any other `$` is the word's own (`index:$SPX`). */
+export const named = (word: string, params: Record<string, ViewParam>): { name: string; at: number; end: number }[] =>
+  [...word.matchAll(/\$([a-z_][a-z0-9_]*)/g)].flatMap(({ 1: said = "", index: at }) => {
+    const [name] = Object.keys(params)
+      .filter((param) => said.startsWith(param) && /^\d*$/.test(said.slice(param.length)))
+      .sort((a, b) => b.length - a.length);
+    return name === undefined ? [] : [{ name, at, end: at + 1 + name.length }];
+  });
 
 /** `word` with each param at its value. */
-export const filled = (word: string, params: Record<string, ViewParam>): string => word.replace(REFERENCE, (whole, name: string) => (Object.hasOwn(params, name) ? String(params[name]!.default) : whole));
+export const filled = (word: string, params: Record<string, ViewParam>): string =>
+  named(word, params).reduceRight((out, { name, at, end }) => `${out.slice(0, at)}${params[name]!.default}${out.slice(end)}`, word);
 
 /** A number param's step: its own, else whole numbers, or hundredths of a range too short for them. */
 export const stepOf = ({ min, max, step }: { min?: number | null; max?: number | null; step?: number | null }): number => step ?? (min != null && max != null && max - min <= 5 ? (max - min) / 100 : 1);

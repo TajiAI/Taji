@@ -19,7 +19,9 @@ test("nothing in the page is inline that its policy refuses: no script body, han
   const policy = read("../../engine/crates/taji/src/wire/mod.rs").match(/"default-src 'self'; script-src [^"]*"/)?.[0] ?? "";
   expect(policy).toContain("style-src 'self';");
   expect(policy).not.toContain("unsafe-inline");
-  expect([...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((one) => one[1]!.trim())).toEqual([""]);
+  let [scripts, body] = [0, ""];
+  new HTMLRewriter().on("script", { element: () => void scripts++, text: (one) => void (body += one.text) }).transform(html);
+  expect([scripts, body.trim()]).toEqual([1, ""]);
   expect(html).not.toMatch(/<style\b|\sstyle=|\son\w+=|javascript:/i);
 });
 

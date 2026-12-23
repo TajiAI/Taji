@@ -48,6 +48,12 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
+- A view, pane or answer this Taji cannot read, one a newer version saved, say, is kept as it was and says so in its place: the next save of its desk erased it.
+- An approval takes no press in its first half second, so a double click no longer approves the order that opens under the first. One that Taji could not send says so, and why, on a notice and your phone: its card went without a word.
+- Closing the window lets your agent finish what it is doing: it was stopped mid-answer.
+- Your agent sees its work while Taji's window is hidden: each look failed after five seconds.
+- "Always allow" is offered only for an agent whose tool calls Taji can read: from Muse it could have covered an order.
+- Your agent's card keeps off the pane it is about, folding where there is no room beside it, and says when it was written.
 - Details' **Analyst rating** shows the 1 year price target and how many analysts say buy, hold or sell, where a provider serves either: it said none did.
 - The premium playbook starts on the S&P 500 index, whose implied volatility a new install reads with no key, where SPY's needs a linked source; and an agent asked to show or compare puts the answer on the desk, not in a text table.
 - A table's company figures and the value screen fill in: the read behind each (`{"line": "return_on_equity"}`) named no kind of statement, so every provider refused it and each cell was blank. A fold over `fundamentals` names its `line`. A table with a filter says how many names it read and left out (`filtered`), beside its gaps.

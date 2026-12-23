@@ -2,7 +2,7 @@
 // window draws it with, each param a `usePaneState`. The same props give the same text.
 import { moves } from "@taji/kit/state/rows";
 import type * as Kit from "@taji/plugin/kit";
-import { REFERENCE, stepOf, type ParamValue, type ViewAction, type ViewBinding, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
+import { named, stepOf, type ParamValue, type ViewAction, type ViewBinding, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
 
 const RESERVED = "break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield await row undefined arguments eval definePlugin usePaneState".split(" ");
 
@@ -81,13 +81,13 @@ class Writer {
 
   /** A word with its params in it: `` `${days}:${iv}` ``. */
   private word(word: string): string {
-    const declared = [...word.matchAll(REFERENCE)].filter(([, name]) => Object.hasOwn(this.params, name!));
+    const declared = named(word, this.params);
     if (declared.length === 0) return json(word);
     let [out, at] = ["", 0];
     const plain = (piece: string) => piece.replace(/[\\`]|\$(?=\{)/g, "\\$&");
     for (const found of declared) {
-      out += `${plain(word.slice(at, found.index))}\${${this.param(found[1]!)}}`;
-      at = found.index + found[0].length;
+      out += `${plain(word.slice(at, found.at))}\${${this.param(found.name)}}`;
+      at = found.end;
     }
     return `\`${out}${plain(word.slice(at))}\``;
   }
