@@ -1,20 +1,20 @@
 {
   "date": "2026-12-04",
-  "commit": "ce071d110a37b5acfef30847197a4fc32634f3ea",
+  "commit": "51d567315e8761cd0f4407bcd7217dd437792df5",
   "ran": "Darwin 27.2.0 arm64",
   "sources": {
     "calls.json": "79e032a260e50e2ef993751ae8d586b21a07381a502b8c1ad1cd01215ae34994",
-    "ladder/ladder.py": "857c675bb6d74fd95a740e67ef3efdd54e7556a914df4d5dcb96fe091e6c894f",
+    "ladder/ladder.py": "97dd914312deac0cdd76479172facf3d7444f49918f901254baeac017d702dcc",
     "ladder/taji-plugin.toml": "d8260e143fc1a924fcc5debe989fca5b3560437cdbf7d940c667b01838be57fb",
     "ladder/ui/ladder.wgsl": "f779dd36a8566175339278074966163457c11ab86b43ee587da4ed3aaeb39b12",
     "plugins": "98134ce84c4beafc539f6bc92da0d50745f180bed91ffc45194c4ae5b4307398"
   },
   "outputs": {
     "bars.json": "9b8bad27f179e50ba8cb8e8a54b9666e83ebd0722961c41114de8ce0b1c282b9",
-    "bind.json": "ddfdbbfb4a12b0a27410d92c5fc8a04975247ccbbc14d31e70ea9195e6812e71",
-    "shot.png": "d72be1768be179ba80b9d4352743725eb518f8010c2541e1ec9d306a6255d7ef",
+    "bind.json": "03c2672b98e68e649d43581d9bec0d85798bebc5310a581b4c9f8dc9ec30ad7a",
+    "shot.png": "213e31dcf7a8c5bbb7d0ceba459650cf7f72a0e0ef02e7119d0ca0e9dad9d67b",
     "strikes.json": "7d29c1326fdd8d52d64c6686a5f0322292f2e9fc993fe40c418fd070fb2a073c",
-    "symbol.json": "9a031ab6520664ce87a077c1791a41fb0b8ec35c7e2fb383d686410cb77131a1",
-    "timeframe.json": "506a99dd04d4b97798995fe87c442b9b1030a2f2abc00bc96e8420df6f3c9634"
+    "symbol.json": "70a55615141f8f8d069040f23de0af3f8281c633f16af183b69cb3dddf68f17a",
+    "timeframe.json": "b20c937e345c89a9269d8d4ba5f6288ef8daf90d97551aa6e7ab73b3cd1dd940"
   }
 }
