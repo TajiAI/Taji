@@ -9,7 +9,7 @@ use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::{Unit, VendorError, read};
 
 use crate::source::trading;
-use crate::{Client, provider, spell};
+use crate::{Client, provider, spell, stock};
 
 /// The rows a search asks for: FMP lists other markets' beside the US's, so
 /// fewer would leave no US one.
@@ -35,9 +35,8 @@ pub(crate) async fn search(client: &Client, ask: &Unit) -> Result<Value, VendorE
 /// A search row's symbol in Taji's spelling; `None` for another market's (a
 /// `.` suffix, `AAPL.DE`) or another class's.
 fn listed(row: &Value) -> Option<String> {
-    let symbol = read::text(&row["symbol"])?;
     let equity = !matches!(row["exchange"].as_str()?, "CRYPTO" | "FOREX" | "INDEX");
-    (equity && !symbol.contains(['.', '^'])).then(|| symbol.replace('-', "."))
+    stock(&row["symbol"]).filter(|_| equity)
 }
 
 /// Each `search` body row, known when fetched. FMP says no kind.

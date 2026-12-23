@@ -21,7 +21,7 @@ use taji_plugin::vendor::{
 };
 
 use crate::bars::traded;
-use crate::{Client, FmpError, lookup, provider, spell, statements};
+use crate::{Client, FmpError, lookup, market, provider, spell, statements};
 
 const EQUITY: InstrumentClass = InstrumentClass::Equity;
 const INDEX: InstrumentClass = InstrumentClass::Index;
@@ -41,6 +41,16 @@ pub const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (EQUITY, DataProduct::Instrument, Span::History),
     (EQUITY, DataProduct::Details, Span::History),
     (EQUITY, DataProduct::Fundamentals, Span::History),
+    (EQUITY, DataProduct::News, Span::History),
+    (EQUITY, DataProduct::Screener, Span::History),
+];
+
+const WORDS: &[(DataProduct, Span, &str)] = &[
+    (DataProduct::Fundamentals, Span::History, "kind"),
+    (DataProduct::Screener, Span::History, "scan"),
+    (DataProduct::Screener, Span::History, "filter"),
+    (DataProduct::Screener, Span::History, "list"),
+    (DataProduct::Screener, Span::History, "market"),
 ];
 
 const DAY_AND_LAST: &[&str] = &["last", "prev_close", "change", "change_pct"];
@@ -106,9 +116,17 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
         DataProduct::Fundamentals,
         &["period_end_date", "fiscal_year", "fiscal_quarter", "value"],
     ),
+    (
+        EQUITY,
+        DataProduct::News,
+        &["summary", "url", "source", "image_url"],
+    ),
+    (
+        EQUITY,
+        DataProduct::Screener,
+        &["name", "last", "change", "change_pct", "volume", "list"],
+    ),
 ];
-
-const WORDS: &[(DataProduct, Span, &str)] = &[(DataProduct::Fundamentals, Span::History, "kind")];
 
 static CAP: ProviderCap = ProviderCap {
     classes: &[EQUITY, INDEX, CRYPTO, FOREX],
@@ -159,13 +177,18 @@ pub static FACTS: Facts = Facts {
     fills: FILLS,
     words: WORDS,
     kinds: statements::KINDS,
+    market_wide: &[DataProduct::News],
+    hotlists: market::HOTLISTS,
     quote_batch: 100,
     details_from: &[DataProduct::Instrument],
     now_only: &[
         (EQUITY, DataProduct::Search),
         (EQUITY, DataProduct::Instrument),
         (EQUITY, DataProduct::Details),
+        (EQUITY, DataProduct::Screener),
     ],
+    // A capped answer.
+    unranged: &[DataProduct::News],
     rows,
     bars: Some((crate::BARS_FORMAT, bars)),
     bars_cap: Some(&CAP),
@@ -180,6 +203,8 @@ fn rows(product: DataProduct, raw: &Value, seen: i64) -> Rows {
         DataProduct::Instrument => Rows::Instrument(lookup::instrument_rows(raw, seen)),
         DataProduct::Details => Rows::Details(lookup::details_rows(raw, seen)),
         DataProduct::Fundamentals => Rows::Fundamentals(statements::rows(raw, seen)),
+        DataProduct::News => Rows::News(market::news_rows(raw, seen)),
+        DataProduct::Screener => Rows::Screener(market::screener_rows(raw, seen)),
         _ => Rows::None,
     }
 }
@@ -342,6 +367,8 @@ pub async fn answer(client: &Client, ask: &Unit) -> Result<Value, VendorError> {
         (EQUITY, DataProduct::Search) => lookup::search(client, ask).await,
         (EQUITY, DataProduct::Instrument) => lookup::profile(client, ask).await,
         (EQUITY, DataProduct::Fundamentals) => statements::read(client, ask).await,
+        (EQUITY, DataProduct::News) => market::news(client, ask).await,
+        (EQUITY, DataProduct::Screener) => market::screener(client, ask).await,
         (_, product) => Err(VendorError::NoSource(format!(
             "fmp reads no {} {}",
             ask.class.wire(),

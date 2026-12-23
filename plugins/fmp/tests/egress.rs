@@ -2,7 +2,7 @@
 //! the goldens its `Egress` client keeps byte-identical, the redirect its
 //! client never follows, and the hosts its key may reach.
 
-use taji_brokerage::egress::harness::{Upstream, fixed, golden};
+use taji_brokerage::egress::harness::{Sent, Upstream, fixed, golden};
 use taji_brokerage::egress::{Egress, Grant};
 use taji_fmp::source::answer;
 use taji_fmp::{Client, FmpError};
@@ -110,6 +110,56 @@ async fn statements() {
             "/plugins/fmp/tests/egress/statements.txt"
         ),
         &up.sent().await,
+    );
+}
+
+/// A symbol's news and releases, the market's latest, each hotlist, a screen,
+/// then a screen by a tag FMP does not know, unsent.
+#[tokio::test]
+async fn market() {
+    let up = Upstream::start().await;
+    for _ in 0..7 {
+        up.answer(200, "[]").await;
+    }
+    let client = client(&up);
+    let news = Unit {
+        from: Some(WEEK.0),
+        to: Some(WEEK.1),
+        limit: Some(20),
+        ..ask(DataProduct::News, &[])
+    };
+    answer(&client, &news).await.expect("the symbol's");
+    let latest = Unit {
+        asked: None,
+        ..news
+    };
+    answer(&client, &latest).await.expect("the market's");
+    let screen = |words: &[(&str, &str)]| Unit {
+        asked: None,
+        ..ask(DataProduct::Screener, words)
+    };
+    for scan in ["gainers", "losers", "most_actives"] {
+        let hotlist = screen(&[("scan", scan)]);
+        answer(&client, &hotlist).await.expect("the list");
+    }
+    let filter = "marketCapMoreThan=1000000000;sector=Consumer Cyclical;isEtf=false";
+    let filtered = screen(&[("scan", "screen"), ("filter", filter)]);
+    answer(&client, &filtered).await.expect("the screen");
+    let unknown = screen(&[("scan", "screen"), ("filter", "abovePrice=10")]);
+    let none = answer(&client, &unknown).await;
+    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
+    let mut sent = up.sent().await;
+    // The symbol's two run at once and arrive in either order.
+    sent[..2].sort_by_key(|sent| match sent {
+        Sent::Http { target, .. } => target.clone(),
+        _ => String::new(),
+    });
+    golden(
+        concat!(
+            env!("TAJI_CHECKOUT"),
+            "/plugins/fmp/tests/egress/market.txt"
+        ),
+        &sent,
     );
 }
 

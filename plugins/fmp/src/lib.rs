@@ -19,6 +19,7 @@
 
 mod bars;
 mod lookup;
+mod market;
 mod offer;
 pub mod source;
 mod statements;
@@ -405,6 +406,14 @@ pub fn spell(item: &Subject) -> Option<String> {
         Subject::Instrument(Instrument::Index { .. }) => index(&item.key()).map(str::to_string),
         _ => None,
     }
+}
+
+/// FMP's stock `symbol` in Taji's spelling, [`spell`] read back; `None` for
+/// another market's, which has a `.` suffix (`ZZZ.L`).
+fn stock(symbol: &Value) -> Option<String> {
+    (symbol.as_str())
+        .filter(|symbol| !symbol.is_empty() && !symbol.contains('.'))
+        .map(|symbol| symbol.replace('-', "."))
 }
 
 /// FMP's own sentence out of a refusal (`Error Message`), else the body, else
