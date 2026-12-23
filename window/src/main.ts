@@ -52,7 +52,7 @@ import { escape, LATE_MS, page, startingHtml, stepOf } from "./starting";
 import { heldRefusal } from "../../ui/src/shell/running";
 import { asked, IDLE, rectOf, scaleRect, sheets, snapshotAsk } from "./sheet";
 import { ASK_MS, bootedPid, end, ended, PATIENT_MS, watchAnswers } from "./silent";
-import { unthrottledWhileAudible } from "./throttle";
+import { throttled } from "./throttle";
 import { inTurn } from "./turn";
 
 const USAGE = "usage: taji ui [--background] [--gl] [--form <form>] [--target <desk_id>/<name>]";
@@ -162,6 +162,8 @@ const taji = wire(port, wireToken);
 const brisk = wire(port, wireToken, undefined, undefined, () => ASK_MS);
 const patient = wire(port, wireToken, undefined, undefined, () => PATIENT_MS);
 let win: BrowserWindow | null = null;
+/** Holds the window's page awake while hidden, or lets it be throttled again. */
+let awake: ((on: boolean) => void) | null = null;
 /** The window's starting page, then its own: a running kernel answers before the first has loaded. */
 let load: ((url: string) => Promise<unknown>) | null = null;
 /** The link sheet over the main page's pane (`sheet.ts`), made with the window. */
@@ -453,7 +455,7 @@ function open() {
   if (at.maximized) made.maximize();
   if (at.fullScreen) made.setFullScreen(true);
   keepPlace(PLACE, made, at);
-  unthrottledWhileAudible(made.webContents);
+  awake = throttled(made.webContents);
   made.on("page-title-updated", (e) => e.preventDefault());
   guard(made, made, (why) => void recover(why));
   sheet = sheets({ session, WebContentsView }, made, taji, (to) => void leave(to, made), () => pageGl, key);
@@ -472,6 +474,7 @@ function open() {
   });
   made.on("closed", () => {
     win = null;
+    awake = null;
     load = null;
     sheet = null;
     // A closed window takes its agent with it, the popped-out Agent's too: no dock.
@@ -509,7 +512,7 @@ async function openAgent() {
     backgroundColor: "#0f0f0f",
     webPreferences: PAGE,
   });
-  unthrottledWhileAudible(made.webContents);
+  throttled(made.webContents);
   guard(made, made, (why) => void loadAgent(why));
   made.on("page-title-updated", (e) => e.preventDefault());
   made.on("close", () => void keepAgentBounds());
@@ -1083,6 +1086,8 @@ else proxied.then(() => {
     if (scale < 1) image = image.resize({ width: Math.round(width * scale), height: Math.round(height * scale) });
     return image.toPNG().toString("base64");
   });
+  // The page answers a capture in frames it paints, which it does not while hidden and throttled.
+  ipcMain.handle("snapshot.awake", (e, on: unknown) => void (main(e) && awake?.(on === true)));
   session.defaultSession.setPermissionRequestHandler(async (_wc, permission, cb, details) => {
     const media = "mediaTypes" in details ? details.mediaTypes : undefined;
     if (!granted(permission, details.requestingUrl.startsWith(APP), media)) return cb(false);

@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld("taji", {
   snapshot: {
     /** The rectangle's PNG as base64 (null rect: the whole page), its long edge at most `maxEdge`; null when refused. */
     png: (rect: Rect | null, opts?: { maxEdge?: number }): Promise<string | null> => ipcRenderer.invoke("snapshot.png", rect, opts),
+    /** `on` while a capture is taken: the page paints even with its window hidden. */
+    awake: (on: boolean): Promise<void> => ipcRenderer.invoke("snapshot.awake", on),
   },
   agent: {
     /** Opens the Agent's own window, or fronts it. */
