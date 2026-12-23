@@ -73,6 +73,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - With no brokerage linked, the simulator still refuses option orders: Yahoo dates no option quote.
 - The value screen reads a company's filings from the SEC the first time it meets one, 15 to 30 s each, so eight new names take a few minutes; its rows fill in as they land. Its yearly record needs a source with past ratios: with no key it says it has none.
 - **Undo** under an answer reaches your last 20 requests and forgets them when Taji restarts.
+- With TradeStation as the source of option chains, GEX draws nothing on an index or a busy ETF and says to pick another source: TradeStation gives no open interest on a read of over 500 contracts. A chain opened before its options are quoted (a stock's, overnight) draws once most of it is.
 
 ## [0.5.1] - 2026-12-22
 

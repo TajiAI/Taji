@@ -88,6 +88,7 @@ pub fn opts(
     }
 }
 
+/// `c` as the model's, one that states no open interest at 0.
 fn contract(c: &Chain) -> Option<model::Contract> {
     let right = match c.right.to_ascii_lowercase().as_str() {
         "call" => model::Right::Call,
@@ -104,7 +105,7 @@ fn contract(c: &Chain) -> Option<model::Contract> {
         expiry,
         expires_utc: model::expires_at(expiry, last_trade_at, am),
         iv: c.iv.and_then(|v| f64::try_from(v).ok()),
-        oi: f64::try_from(c.open_interest?).ok()?,
+        oi: f64::try_from(c.open_interest.unwrap_or_default()).ok()?,
         multiplier: c
             .multiplier
             .map_or(Some(100.0), |m| f64::try_from(m).ok())?,
@@ -154,19 +155,40 @@ impl Day {
         }
     }
 
+    /// The contracts not expired at `ts_utc`, or what the chart says where the exposure of those priced
+    /// is not the chain's: less than half of them state an open interest, or less than half of what is
+    /// stated is priced, as overnight, when a few far contracts alone may be quoted.
+    fn live(&self, ts_utc: i64) -> Result<Vec<model::Contract>, &'static str> {
+        let (mut stated, mut live) = (0, Vec::new());
+        for row in &self.rows {
+            if let Some(c) = contract(row).filter(|c| c.expires_utc > ts_utc) {
+                stated += usize::from(row.open_interest.is_some());
+                live.push(c);
+            }
+        }
+        if stated < live.len().div_ceil(2) {
+            return Err(UNSTATED);
+        }
+        let held: f64 = live.iter().map(|c| c.oi).sum();
+        let priced: f64 = (live.iter().filter(|c| c.iv.is_some())).map(|c| c.oi).sum();
+        if live.is_empty() || priced < held / 2.0 {
+            return Err(UNQUOTED);
+        }
+        Ok(live)
+    }
+
+    /// What the chart says of a day that prices nothing.
+    #[must_use]
+    pub fn unpriced(&self) -> &'static str {
+        let newest = self.snapshot_dt.div_euclid(1_000_000);
+        self.live(newest).err().unwrap_or(UNQUOTED)
+    }
+
     /// The day so far at `ts_utc`, at its newest snapshot's spot, `spot` where its rows state
-    /// none; `None` with no spot, or with less than half its open interest priced: overnight a few far
-    /// contracts alone may be quoted, and their exposure is not the chain's.
+    /// none; `None` with no spot, or of too little of its chain ([`Self::live`]).
     fn price(&self, spot: Option<Decimal>, ts_utc: i64, opts: &model::Opts) -> Option<Priced> {
         let spot = self.spot.or(spot)?;
-        let contracts: Vec<_> = self.rows.iter().filter_map(contract).collect();
-        let held: f64 = contracts.iter().map(|c| c.oi).sum();
-        let priced: f64 = (contracts.iter().filter(|c| c.iv.is_some()))
-            .map(|c| c.oi)
-            .sum();
-        if priced < held / 2.0 {
-            return None;
-        }
+        let contracts = self.live(ts_utc).ok()?;
         let snapshot = model::snapshot(&contracts, f64::try_from(spot).ok()?, ts_utc, opts)?;
         Some(Priced {
             ts_utc,
@@ -279,8 +301,8 @@ pub fn read_whole(cx: &Cx, item: &str) -> Result<Batch<Chains>, Refusal> {
 }
 
 /// A live batch, as late as its `delay_s`, over its New York `day` so far, which begins with `whole()`,
-/// the chain at every strike: a stream may bring only the strikes near the spot. A chain only a stream
-/// serves begins with the batch.
+/// the chain at every strike: a stream may bring only the strikes near the spot. It is read once those
+/// are quoted, and by each batch until most of it is. A chain only a stream serves begins with the batch.
 ///
 /// # Errors
 /// Any other refusal `whole` answers; the next batch asks again.
@@ -291,15 +313,19 @@ pub fn price_batch(
     opts: &model::Opts,
 ) -> Result<Option<Priced>, Refusal> {
     let date = ny_date(batch.knowable_utc)?;
-    if day.whole != Some(date) {
+    let begun = day.whole == Some(date);
+    if !begun {
         *day = Day::default();
+    }
+    batch.rows.into_iter().for_each(|c| day.take(c));
+    if !begun && day.live(batch.knowable_utc).is_ok() {
         match whole() {
             Err(r) if fetch_first(&r) || r.is_unserved() => {}
             read => read?.rows.into_iter().for_each(|c| day.take(c)),
         }
-        day.whole = Some(date);
+        let unquoted = day.live(batch.knowable_utc) == Err(UNQUOTED);
+        day.whole = (!unquoted).then_some(date);
     }
-    batch.rows.into_iter().for_each(|c| day.take(c));
     let ts_utc = batch
         .knowable_utc
         .max(day.snapshot_dt.div_euclid(1_000_000));
@@ -473,6 +499,10 @@ pub fn unheld() -> Refusal {
         "Taji has read no option chain of this symbol yet. GEX starts from the first one it reads: no source sells an earlier day.",
     )
 }
+
+/// What the chart says of a chain whose source gives most of it no open interest, as TradeStation's over
+/// 500 contracts.
+pub const UNSTATED: &str = "The source of this symbol's option chain gives most of it no open interest, so GEX has no levels to draw. In an Options pane, click the source's name and use another for option chains everywhere.";
 
 /// What the chart says of a live chain with too few quotes to price.
 pub const UNQUOTED: &str = "Most of this symbol's options have no quotes right now, so GEX has no levels to draw. They draw once its options are quoted.";

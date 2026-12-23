@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use taji_gex::{
     Curve, CurveWords, Day, Desks, Expiries, ExpiriesWords, Levels, LevelsWords, Priced, Strikes,
-    StrikesWords, UNQUOTED, WINDOW_PCT, clock, curve, expiries, holds_priced, levels, live_close,
-    model, opts, price_batch, read_day, read_now, read_whole, strikes,
+    StrikesWords, WINDOW_PCT, clock, curve, expiries, holds_priced, levels, live_close, model,
+    opts, price_batch, read_day, read_now, read_whole, strikes,
 };
 use taji_sdk::hub::{Bars, Batch, Chains};
 use taji_sdk::{Ask, Cx, Item, Plugin, Refusal, Row, serve};
@@ -89,7 +89,7 @@ fn register<R: Row>(
                             None => holds_priced(cx, &item)? == Some(true),
                         };
                         drawn = Some(stands);
-                        let why = unpriced.map_or_else(|r| r.reason, |_| UNQUOTED.to_owned());
+                        let why = unpriced.map_or_else(|r| r.reason, |_| day.unpriced().to_owned());
                         if !stands && sub.shut(&why).is_err() {
                             break;
                         }

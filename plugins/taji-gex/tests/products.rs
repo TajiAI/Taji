@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use taji_gex::model::{self, Contract, Opts, Right};
 use taji_gex::{
-    Day, Priced, UNQUOTED, clock, curve, expiries, history, levels, live_close, opts, price_batch,
-    price_day, prior_close, read_now, strikes, unheld,
+    Day, Priced, UNQUOTED, UNSTATED, clock, curve, expiries, history, levels, live_close, opts,
+    price_batch, price_day, prior_close, read_now, strikes, unheld,
 };
 use taji_sdk::hub::{Bars, Batch, Chain, Chains};
 use taji_sdk::{Decimal, Missing, Refusal, ScanFrame, Scanned};
@@ -520,6 +520,43 @@ fn a_live_day_counts_every_strike_though_each_batch_brings_the_near_ones() {
     assert_eq!((tomorrow.call_wall, read), (Some(price(6100.0)), 2));
 }
 
+/// Read before its options are quoted, a chain is no row for the rest of the day: the whole of it is read
+/// once the strikes near the spot are quoted, and again until most of it is.
+#[test]
+fn a_live_day_opened_overnight_reads_the_whole_chain_once_it_is_quoted() {
+    let [whole, near] = a_whole_read_then_one_expiry();
+    let unquoted = |rows: &[Chain]| {
+        let mut rows = rows.to_vec();
+        rows.iter_mut().for_each(|c| c.iv = None);
+        rows
+    };
+    let (mut day, reads) = (Day::default(), RefCell::new(0));
+    let mut minute = |t: i64, near: Vec<Chain>, whole: Vec<Chain>| {
+        let at = |mut rows: Vec<Chain>| {
+            rows.iter_mut().for_each(|c| c.snapshot_dt = t * US);
+            batch(rows, t, None)
+        };
+        let read = || {
+            *reads.borrow_mut() += 1;
+            Ok(at(whole))
+        };
+        let priced = price_batch(&mut day, at(near), read, &gamma()).unwrap();
+        let wall = priced.map(|p| levels(&p).call_wall);
+        (wall, *reads.borrow(), day.unpriced())
+    };
+    let night = TEN - 36_000;
+    assert_eq!(minute(night, vec![], vec![]), (None, 0, UNQUOTED));
+    let bare = minute(night + 60, unquoted(&near), unquoted(&whole));
+    assert_eq!(bare, (None, 0, UNQUOTED));
+    let opening = minute(TEN, near.clone(), unquoted(&whole));
+    assert_eq!(opening, (None, 1, UNQUOTED));
+    let wall = Some(Some(price(6100.0)));
+    let (drawn, read, _) = minute(TEN + 60, near.clone(), whole.clone());
+    assert_eq!((drawn, read), (wall, 2));
+    let (drawn, read, _) = minute(TEN + 120, near, whole);
+    assert_eq!((drawn, read), (wall, 2));
+}
+
 /// The strikes near the spot alone are no levels: a refused read of the rest is the batch's refusal, and
 /// the next batch asks again.
 #[test]
@@ -769,6 +806,34 @@ fn a_chain_with_less_than_half_its_open_interest_quoted_is_no_row() {
     assert!(priced(&rows), "3,000 of 6,000");
     rows[2].open_interest = Some(price(2_999.0));
     assert!(!priced(&rows), "2,999 of 5,999");
+}
+
+/// A source may list a long chain with no open interest on most of it.
+#[test]
+fn a_chain_mostly_without_open_interest_is_no_row_and_the_chart_says_why() {
+    let [whole, near] = a_whole_read_then_one_expiry();
+    let mut listed = whole;
+    listed
+        .iter_mut()
+        .for_each(|c| (c.open_interest, c.iv) = (None, None));
+    let mut day = Day::default();
+    let t = TEN + 3_600;
+    let read = || Ok(batch(listed, t, None));
+    let priced = price_batch(&mut day, batch(near, t, None), read, &gamma()).unwrap();
+    assert!(priced.is_none());
+    assert_eq!(day.unpriced(), UNSTATED);
+    plain(UNSTATED);
+}
+
+/// An expired contract has no quote and no exposure: it is not counted against those that do.
+#[test]
+fn a_chain_after_an_expiry_is_priced_by_what_still_trades() {
+    let [mut rows, _] = a_whole_read_then_one_expiry();
+    for c in &mut rows[..2] {
+        (c.expiry, c.iv, c.open_interest) = ("2026-11-27".into(), None, Some(price(9_000.0)));
+    }
+    let priced = first_batch(&batch(rows, TEN, None), &gamma()).expect("a priced batch");
+    assert_eq!(levels(&priced).call_wall, Some(price(6100.0)));
 }
 
 /// A chain now no contract of which is quoted has no row, and one only a priced source serves is unread.
