@@ -184,6 +184,7 @@ test("a running table that fails says why in the kernel's words, not how far it 
   running = { status: 404, body: { error: "no_node", reason } };
   await act(async () => invalidate("desk/d/tables/t3"));
   await until(() => host.querySelector('[data-eid="stock.table.unserved"]') !== null);
+  await answered(queryClient);
   expect(host.querySelector('[data-eid="stock.table.unserved"]')!.textContent).toContain("the disk is full");
   expect(headLine(host)).toBeUndefined();
 });
