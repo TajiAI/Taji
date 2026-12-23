@@ -1705,6 +1705,7 @@ mod tests {
                         params: serde_json::json!({ "study": "s1" }),
                     }],
                 }),
+                redrawn: 0,
             }],
         }
     }

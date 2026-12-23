@@ -41,6 +41,10 @@ pub struct Answer {
     #[serde(default)]
     pub focus_seq: u64,
     pub lease: Option<Lease>,
+    /// How many times a draft was revised in it, its code being no value here;
+    /// in memory alone, as a draft is.
+    #[serde(skip)]
+    pub redrawn: u32,
 }
 
 /// The answer of `answers` focused last.
@@ -128,6 +132,7 @@ impl Desks {
             last_focus_utc: now,
             focus_seq,
             lease,
+            redrawn: 0,
         });
         Ok((pane_id, ended))
     }

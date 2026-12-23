@@ -11508,6 +11508,7 @@ fn the_layout_read_badges_a_stored_tables_pane_and_answer() {
             last_focus_utc: 1,
             focus_seq: 1,
             lease: None,
+            redrawn: 0,
         });
     let id = stack.active_id().expect("a Desk");
     let tree =
@@ -11734,6 +11735,7 @@ fn the_layout_read_names_the_written_plugin_each_pane_shows() {
         last_focus_utc: 1,
         focus_seq: 1,
         lease,
+        redrawn: 0,
     };
     let lease = |definition: &str| {
         Some(taji_pane_layout::answers::Lease {
@@ -14041,6 +14043,7 @@ fn keep_and_set_props_reach_the_app_parsed() {
                 pane: 1,
                 write: crate::stock_panes::PropsWrite::Whole(json!({"study": "s1"})),
                 scope: taji_plugin::Scope::Local,
+                chat: None,
             },
         ],
     );

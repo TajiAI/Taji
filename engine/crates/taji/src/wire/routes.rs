@@ -758,7 +758,8 @@ pub const LEAVES: &[(&str, Leaves)] = &[
         "desk/{desk}/layout/set_layout",
         Line("Rearranged the layout"),
     ),
-    ("desk/{desk}/layout/add_pane", Part),
+    // It opens a pane, but for a draft's new code in the answer showing it.
+    ("desk/{desk}/layout/add_pane", Line("Revised a draft view")),
     ("desk/{desk}/layout/remove_pane", Part),
     ("desk/{desk}/layout/focus_pane", Nothing),
     ("desk/{desk}/layout/set_kind", Part),
