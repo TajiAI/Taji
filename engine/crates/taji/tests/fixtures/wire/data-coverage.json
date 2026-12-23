@@ -6723,10 +6723,7 @@
         ],
         "quotes": [
           "delayed",
-          "last",
-          "prev_close",
-          "change",
-          "change_pct"
+          "last"
         ],
         "trades": [
           "delayed"

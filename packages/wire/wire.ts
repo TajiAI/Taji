@@ -4458,7 +4458,7 @@ export interface components {
         Distribution: {
             /** The base's bars above the last bin, scaled to n as `base` is. */
             above: number;
-            /** The base's bars (each eligible bar; under `touches`, each session open) in each same bin, as a share of all of them times n, rounded. */
+            /** The base's bars (each eligible bar; under `touches`, each session open) in each same bin, as a share of all of them times n, rounded. Empty over several symbols: a period there averages its names, and no one symbol's bars do. */
             base: number[];
             /** The base's bars below the first bin, scaled to n as `base` is. */
             below: number;
