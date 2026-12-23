@@ -1859,8 +1859,18 @@ mod tests {
         assert_eq!(variants, [2, 3, 4]);
     }
 
-    /// A plane whose every read waits on its gate, then is refused.
-    struct Gated(Mutex<mpsc::Receiver<()>>);
+    /// A plane whose every read tells `reading`, waits on its gate, then is refused.
+    struct Gated {
+        gate: Mutex<mpsc::Receiver<()>>,
+        reading: mpsc::Sender<()>,
+    }
+
+    /// A [`Gated`] plane, what opens it a read at a time, and what hears each begin.
+    fn gated() -> (Arc<Gated>, mpsc::Sender<()>, mpsc::Receiver<()>) {
+        let ((open, gate), (reading, begun)) = (mpsc::channel(), mpsc::channel());
+        let gate = Mutex::new(gate);
+        (Arc::new(Gated { gate, reading }), open, begun)
+    }
 
     #[async_trait::async_trait]
     impl HistoryPlane for Gated {
@@ -1871,7 +1881,8 @@ mod tests {
             _: i64,
         ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
         {
-            let _ = (self.0.lock().unwrap()).recv_timeout(HANG);
+            let _ = self.reading.send(());
+            let _ = (self.gate.lock().unwrap()).recv_timeout(HANG);
             Err(taji_brokerage::ReadError::Vendor {
                 tried: Vec::new(),
                 provider: taji_alpaca::provider(),
@@ -1883,14 +1894,14 @@ mod tests {
     #[test]
     fn a_table_counts_its_symbols_and_a_cancel_leaves_the_rest_unread() {
         let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
-        let (open, gate) = mpsc::channel::<()>();
+        let (plane, open, begun) = gated();
         let mut setup = setup(
             desk,
             dir.path(),
             1_765_000_000,
             Box::new(|_: &SubscriptionKey, _, _| Ok(Vec::new().into())),
         );
-        setup.hub = Arc::new(Gated(Mutex::new(gate)));
+        setup.hub = plane;
         let spec: table::Spec = serde_json::from_value(json!({
             "universe": {"list": ["equity:SIMA", "equity:SIMB"]},
             "columns": ["last"],
@@ -1903,6 +1914,8 @@ mod tests {
             running.table(&setup, &Lane::start(), spec, &told)
         });
         let id = heard.recv_timeout(HANG).expect("started");
+        // Cancelled before its first read begins, a table reads none.
+        begun.recv_timeout(HANG).expect("the first read");
         let run = runs.cancel_table(desk, &id).expect("running");
         assert_eq!((run.state, run.done, run.of), (RunState::Running, 0, 2));
         open.send(()).expect("the first read waits");
@@ -1926,14 +1939,14 @@ mod tests {
         let (desks, _) = crate::tree::tests::stack_with_pane("equity:SIMA");
         let row = desks.active().expect("a Desk");
         let (desk, dir) = (row.id, tempfile::tempdir().unwrap());
-        let (open, gate) = mpsc::channel::<()>();
+        let (plane, open, _begun) = gated();
         let mut setup = setup(
             desk,
             dir.path(),
             1_765_000_000,
             Box::new(|_: &SubscriptionKey, _, _| Ok(Vec::new().into())),
         );
-        setup.hub = Arc::new(Gated(Mutex::new(gate)));
+        setup.hub = plane;
         let spec: table::Spec = serde_json::from_value(json!({
             "universe": {"list": ["equity:SIMA", "equity:SIMB", "equity:SIMC"]},
             "columns": ["last"],
@@ -2788,14 +2801,14 @@ mod tests {
         let changes = Stamper::booted();
         let mut frames = changes.subscribe();
         let runs = Runs::framing(changes);
-        let (open, gate) = mpsc::channel::<()>();
+        let (plane, open, _begun) = gated();
         let mut setup = setup(
             desk,
             dir.path(),
             now,
             Box::new(|_: &SubscriptionKey, _, _| Ok(Vec::new().into())),
         );
-        setup.hub = Arc::new(Gated(Mutex::new(gate)));
+        setup.hub = plane;
         runs.first(setup, views.to_vec());
         until("the table runs", || {
             runs.table_run(desk, &t)
