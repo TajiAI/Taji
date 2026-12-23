@@ -161,6 +161,12 @@ The crypto coverage:
           "history": "range"
         },
         {
+          "link": "fmp",
+          "from": null,
+          "cost": "free",
+          "history": "range"
+        },
+        {
           "link": "ibkr",
           "from": null,
           "cost": "free",
@@ -273,6 +279,20 @@ The crypto coverage:
           "from": null,
           "cost": "free",
           "history": "range"
+        }
+      ]
+    },
+    {
+      "product": "depth",
+      "granularity": null,
+      "from": null,
+      "sources": [],
+      "extend": [
+        {
+          "link": "alpaca",
+          "from": null,
+          "cost": "free",
+          "history": "today"
         }
       ]
     },
