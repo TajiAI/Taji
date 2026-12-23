@@ -105,6 +105,11 @@ const HELD: { rule: string; within: string; why: string }[] = [
     // The chart's event badges are 19x20 on a 22px step (events.tsx), touching on close bars.
     why: "WCAG 2.2 2.5.8's Equivalent exception: Calendar lists the earnings, dividends and splits, Filings and News the rest",
   },
+  {
+    rule: "color-contrast",
+    within: ".art-map",
+    why: "WCAG 2.2 1.4.3's Incidental exception: a picture of a heatmap, hidden from a reader, whose words say nothing the card does not",
+  },
 ];
 
 type Check = "overflow" | "cut" | "small" | "tight" | "plot" | "dead";

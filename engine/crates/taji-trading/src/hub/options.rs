@@ -1,8 +1,9 @@
 //! A leg set's net quote: a `legs` read ([`super::read_net`]). The hub quotes
-//! exactly the legs, one listing each ([`listings`]), on the first option
-//! quoter that prices them; no chain is read. Every row the
-//! hub answers is completed: a leg's at now ([`option_model::complete`]), a
-//! chain's at its stamp ([`complete_chain`]).
+//! the legs, one listing each ([`listings`]), on the first option quoter that
+//! prices them, and beside an index's option quoted while the index is shut the
+//! other right at its strike ([`counterparts`]), which prices it; no chain is
+//! read. Every row the hub answers is completed ([`option_model::complete_all`]):
+//! a leg's at now, a chain's at its stamp ([`complete_chain`]).
 
 use std::collections::BTreeMap;
 
@@ -11,7 +12,7 @@ use rust_decimal::prelude::ToPrimitive;
 use serde::Deserialize;
 use serde_json::Value;
 use taji_brokerage::chain::{Chain, ChainRow, underlying_of, with_atm};
-use taji_brokerage::intent::{Instrument, Leg};
+use taji_brokerage::intent::{Instrument, Leg, OptionRight};
 use taji_brokerage::option_model;
 use taji_brokerage::read::{ChainMeta, chain_batch};
 use taji_brokerage::{
@@ -23,7 +24,8 @@ use super::store::chain::{ChainKeep, chain_window, keep};
 use super::store::db::price_places;
 
 /// A `chains` body's rows completed together ([`option_model::complete_all`]), and its `spot` the
-/// price their figures are at; a row of another shape is left as it is.
+/// price their figures are at, as it was where they have none; a row of another shape is left as
+/// it is.
 pub(crate) fn complete_chain(body: &mut Value, now: jiff::Timestamp) {
     let spot = serde_json::from_value(body["spot"].clone()).ok().flatten();
     let Some(rows) = body["rows"].as_array_mut() else {
@@ -36,7 +38,7 @@ pub(crate) fn complete_chain(body: &mut Value, now: jiff::Timestamp) {
             Some((slot, row))
         })
         .unzip();
-    let priced = option_model::complete_all(&mut typed, spot, now);
+    let priced = option_model::complete_all(&mut typed, spot, now).or(spot);
     for (slot, row) in slots.into_iter().zip(typed) {
         if let Ok(completed) = serde_json::to_value(row) {
             *slot = completed;
@@ -210,6 +212,33 @@ pub(crate) fn listings(legs: &[Leg]) -> Result<Vec<ChainRow>, ReadError> {
             })
         })
         .collect()
+}
+
+/// The listing of the other right at the strike and expiry of each of `listed` a chain read at `now`
+/// prices by parity ([`option_model::by_parity`]), none `listed` holds.
+pub(crate) fn counterparts(listed: &[ChainRow], now: jiff::Timestamp) -> Vec<ChainRow> {
+    let mut found: Vec<ChainRow> = Vec::new();
+    for row in listed.iter().filter(|r| option_model::by_parity(r, now)) {
+        let right = match row.right {
+            OptionRight::Call => OptionRight::Put,
+            OptionRight::Put => OptionRight::Call,
+        };
+        let other = Instrument::Option {
+            root: row.root.clone(),
+            expiry: row.expiry,
+            strike: row.strike,
+            right,
+        };
+        let contract = other.id();
+        if (listed.iter().chain(&found)).all(|r| r.contract != contract) {
+            found.push(ChainRow {
+                contract,
+                right,
+                ..row.clone()
+            });
+        }
+    }
+    found
 }
 
 /// A leg set nothing prices, in `detail`'s words.

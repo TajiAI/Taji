@@ -109,8 +109,11 @@
 [data-eid="trading.symbol.held"] th:nth-child(3){width:60px}
 [data-eid="trading.symbol.held"] th:nth-child(4){width:84px}
 [data-eid="trading.symbol.held"] th:nth-child(5){width:40px}
-[data-eid="trading.symbol.working"] th:nth-child(1){width:106px}
+[data-eid="trading.symbol.working"] th:nth-child(1){width:124px}
 [data-eid="trading.symbol.working"] th:nth-child(3){width:60px}
+[data-eid="trading.symbol.working"] th:nth-child(4){width:40px}
+/* an order's type is read whole: a long one takes a second line */
+[data-eid="trading.symbol.working"] td:nth-child(1){white-space:normal}
 [data-eid="trading.symbol.fills"] th:nth-child(1){width:54px}
 [data-eid="trading.symbol.fills"] th:nth-child(2){width:128px}
 .tp-flat-leg{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12)}

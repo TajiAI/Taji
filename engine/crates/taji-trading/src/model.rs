@@ -14724,7 +14724,7 @@ pub struct HeldOption {
     pub theo: Option<Decimal>,
     /// The underlying's one-standard-deviation move to expiry; Taji's model's when named in `computed`.
     pub std_dev: Option<Decimal>,
-    /// The figures Taji's model supplied (spot the underlying's live last trade); `[]` when none is Taji's.
+    /// The figures Taji's model supplied (spot the underlying's live last trade, or its parity price as on `get/chains` rows); `[]` when none is Taji's.
     pub computed: Option<Vec<String>>,
 }
 

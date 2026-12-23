@@ -221,7 +221,7 @@ jobs:
           EOF
           sudo chmod +x /usr/local/bin/offline
       # The runner's Google Chrome, which `reach.ts` launches.
-      - run: offline pnpm --filter @taji/ui mock:app:reach "$RUNNER_TEMP/reach" --scenes 'connections,look-*,watchlist-*,alert-*,ticket-*'
+      - run: offline pnpm --filter @taji/ui mock:app:reach "$RUNNER_TEMP/reach" --scenes 'connections,first-*,look-*,watchlist-*,alert-*,ticket-*'
       - run: offline pnpm --filter @taji/ui mock:app:reach "$RUNNER_TEMP/reach-webkit" --engine webkit
 
   # Every scene plays and settles in the production build: `eiddump.ts` exits 1 on any `!error` row.
