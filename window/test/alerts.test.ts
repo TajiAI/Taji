@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { baseline, missed, posts, watched, type Watch } from "../src/alerts";
+import { baseline, missed, parked, posts, watched, type Watch } from "../src/alerts";
 
 const watch = (fires: { at_utc: number; muted?: boolean }[], toast = true): Watch => ({ id: "w", symbol: "equity:AAPL", message: "AAPL crossed 190", notify: { toast }, fires });
 
@@ -18,6 +18,12 @@ test("a fire the page toasts, mutes or declines is no notification, and is still
   expect(posts(watch([{ at_utc: 6, muted: true }]), seen, false)).toEqual([]);
   expect(posts(watch([{ at_utc: 7 }], false), seen, false)).toEqual([]);
   expect(posts(watch([{ at_utc: 8 }]), seen, false)).toHaveLength(1);
+});
+
+test("an act waiting for you is told in its row's words, and not while the window shows its card", () => {
+  const title = "AAPL · BUY · LIMIT 190.00 · 10 shares · DAY on alpaca_live_0000";
+  expect(parked(title, false)).toEqual([{ title: "Waiting for your approval", body: title }]);
+  expect(parked(title, true)).toEqual([]);
 });
 
 test("an alert made after the baseline is told from its first fire", () => {

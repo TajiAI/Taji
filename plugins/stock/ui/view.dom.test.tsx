@@ -716,6 +716,70 @@ test("only a direction carries a plus, and every minus is the price axis's", asy
   expect([...host.querySelectorAll(".vw-stat-v")].map((one) => one.textContent)).toEqual(["7.14%", "−150.00%", "−1.50%", "−3.25", "−3.25", "−$2.50M"]);
 });
 
+/** A served price, the item it is of and how it prints: at a future's own decimals, a pair's six figures and a stock's cents, one
+ *  worked out (an average) never at its whole tail. */
+const PRICED = [
+  ["future:6EZ26", "1.08525", "1.08525"],
+  ["future:6EZ26", "1.0852833333", "1.08528"],
+  ["future:6JZ26", "-0.0067935", "−0.0067935"],
+  ["future:ZNZ26", "110.515625", "110.515625"],
+  ["continuous:@ES", "6023.25", "6,023.25"],
+  ["future:ESZ26", 6023.416666666667, "6,023.42"],
+  ["crypto:SHIB/USD", "0.00001234", "0.00001234"],
+  ["crypto:BTC/USD", "50000.0955", "50,000.10"],
+  ["forex:EUR/USD", "1.08525", "1.08525"],
+  ["equity:QRV", "333.630001", "333.63"],
+  ["equity:QRV", "0.1234", "0.1234"],
+  ["equity:QRV", 0, "0.0000"],
+  ["index:$SPX", "6000.2549", "6,000.25"],
+  ["option:SPY261016P00500000", "2.125", "2.13"],
+] as const;
+
+test("a price prints at its instrument's own decimals: in a stat, a table's rows and a line's points", async () => {
+  for (const [item, last, text] of PRICED) {
+    const words = { symbols: item };
+    serve("a.quote", words, [{ last }], { fields: { last: { unit: "price" } } });
+    const at = (format?: "price"): ViewNode => ({ type: "stat", label: format ?? "unit", value: { product: "a.quote", words, column: "last" }, format });
+    const host = await mount(root({ type: "stack", children: [at("price"), at(), { type: "paths", source: { product: "a.quote", words }, columns: [{ column: "last", format: "price" }] }] }));
+    expect([item, stat(host, "price"), stat(host, "unit")]).toEqual([item, text, text]);
+    expect(host.querySelector(".chart-dot")!.getAttribute("aria-label")).toContain(text);
+  }
+  // A row names its item, or the text of one asked.
+  serve("movers", {}, PRICED.map(([symbol, last]) => ({ symbol, last })));
+  serve("a.quote", { symbols: "equity:QRV,future:6EZ26" }, [{ symbol: "6EZ26", last: "1.08525" }, { symbol: "QRV", last: "412.30" }]);
+  const cells = async (source: { product: string; words?: Record<string, string> }) => [...(await mount(root({ type: "table", source, columns: [{ column: "last", format: "price" }] }))).querySelectorAll("tbody td:last-child")].map((td) => td.textContent);
+  expect(await cells({ product: "movers" })).toEqual(PRICED.map(([, , text]) => text));
+  expect(await cells({ product: "a.quote", words: { symbols: "equity:QRV,future:6EZ26" } })).toEqual(["1.08525", "412.30"]);
+  const each = await mount(root({ type: "repeat", source: { product: "a.quote", words: { symbols: "equity:QRV,future:6EZ26" } }, template: { type: "stat", label: "Last", value: { column: "last" }, format: "price" } }));
+  expect([each.textContent!.includes("1.08525"), each.textContent!.includes("412.30")]).toEqual([true, true]);
+});
+
+test("levels print at one precision, their prices' finest, and so does each distance", async () => {
+  const levels = async (symbols: string, last: string, one: string, two: string) => {
+    const words = { symbols };
+    serve("a.levels", words, [{ last, one, two }]);
+    const value = (column: string) => ({ product: "a.levels", words, column });
+    const host = await mount(root({ type: "levels", price: value("last"), levels: [{ label: "R1", tone: "up", value: value("one") }, { label: "S1", tone: "down", value: value("two") }] }));
+    return [...host.querySelectorAll("tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent));
+  };
+  expect(await levels("future:6EZ26", "1.08525", "1.0881", "1.0822")).toEqual([["+0.00285", "1.08810"], ["−0.00305", "1.08220"]]);
+  expect(await levels("equity:QRV", "0.1234", "0.1267", "0.119")).toEqual([["+0.0033", "0.1267"], ["−0.0044", "0.1190"]]);
+  expect(await levels("equity:QRV", "412.3", "415.333333", "410")).toEqual([["+3.03", "415.33"], ["−2.30", "410.00"]]);
+});
+
+test("a smile's spot is a price at its item's own decimals", async () => {
+  routes.set("options/surface", { ...(routes.get("options/surface") as object), spot: "1.08525" });
+  const host = await mount(root({ type: "smile", source: { product: "options/surface", words: { symbols: "future:6EZ26" } } }));
+  expect(host.textContent).toContain("Spot 1.08525");
+});
+
+test("a price axis names its round values to their own last digit", async () => {
+  const words = { symbols: "crypto:SHIB/USD" };
+  serve("bars", words, ["0.000012", "0.000014", "0.000018"].map((close, i) => ({ start_dt: NOW - (3 - i) * 86_400, close })));
+  const host = await mount(root({ type: "paths", source: { product: "bars", words }, columns: [{ column: "close", format: "price" }] }));
+  expect(axes(host)[0]).toEqual(["0.000012", "0.000014", "0.000016", "0.000018"]);
+});
+
 test("a card titled with an item reads its symbol, any other title as written", async () => {
   const host = await mount(root({ type: "stack", children: ["equity:NVDA", "index:$SPX", "Rates: high", "note:this"].map((title): ViewNode => ({ type: "card", title, children: [] })) }));
   expect([...host.querySelectorAll("h3")].map((one) => one.textContent)).toEqual(["NVDA", "$SPX", "Rates: high", "note:this"]);

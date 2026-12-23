@@ -41,6 +41,18 @@ test("marks sit at their prices inside the axis; bars scale to the larger side",
   expect(widths[1]).toEqual(["20%", "9%"]);
 });
 
+test("a mark with no label and the words of every mark are prices at the instrument's own decimals", async () => {
+  const words = { symbols: "future:6EZ26" };
+  const props: ProfileProps = { source: { product: "taji-gex.strikes", words }, columns: ["puts"], marks: { product: "taji-gex.levels", words, columns: [{ column: "call_wall" }, { column: "flip", label: "flip" }], foot: { column: "flip", label: "Flip", format: "price" } }, title: "Strikes" };
+  const host = await drawn(props, {
+    "get/taji-gex.strikes?symbols=future%3A6EZ26": body([{ price: ["1.08", "1.085", "1.09"], puts: ["1", "2", "3"] }]),
+    "get/taji-gex.levels?symbols=future%3A6EZ26": body([{ call_wall: "1.0875", flip: "1.08525" }]),
+  });
+  expect([...host.querySelectorAll('[data-eid="pane.anchor"]')].map((mark) => mark.textContent)).toEqual(["1.0875", "flip"]);
+  expect(host.querySelector(".pf-body")!.getAttribute("aria-label")).toBe("Strikes: 1.0875 1.0875, flip 1.08525");
+  expect(host.querySelector(".pf-foot b")!.textContent).toBe("1.08525");
+});
+
 test("the foot prints its column by format, toned by sign", async () => {
   const up = await drawn(PROPS, reads("1840000000"));
   expect(up.querySelector(".pf-foot")?.textContent).toBe("Net GEX+$1.84B");

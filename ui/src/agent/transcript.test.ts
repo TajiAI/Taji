@@ -954,7 +954,7 @@ test("every order verb's card says what it sends: a reverse's two market orders,
   expect(orderWords({ ...ORDER, act: "adopt", legs: [], tif: null, item: "AAPL" }).what).toBe("Adopt · the venue's position on AAPL");
 });
 
-test("the desk's drawing is the running turn's first provisional view not answered yet, until its call fails or the turn ends", () => {
+test("the desk's drawing is the turn's first provisional view not answered yet, until its call fails or another question follows", () => {
   const props = { title: "Gap days", root: { type: "stack", children: [] } };
   const body = { kind: "taji.view", provisional: true, props };
   const call = (toolCallId: string, more: object): [string, unknown] => ["update", { update: { sessionUpdate: "tool_call", toolCallId, title: "mcp__taji__call", status: "pending", ...more } }];
@@ -978,7 +978,8 @@ test("the desk's drawing is the running turn's first provisional view not answer
 
   const moved = (status: string, text: string): [string, unknown] => ["update", { update: { sessionUpdate: "tool_call_update", toolCallId: "t1", status, content: [{ type: "content", content: { type: "text", text } }] } }];
   expect(drawn([written("t1"), moved("failed", "{}")], "t1")).toBeNull();
-  expect(drawn([written("t1"), ["done", { stopReason: "end_turn" }]], "t1")).toBeNull();
+  // Ended, it is still read: what you set in it goes on its answer.
+  expect(drawn([written("t1"), ["done", { stopReason: "end_turn" }]], "t1")?.call).toBe("t1");
   expect(drawn([written("t1"), ["prompt", { text: "Another" }]], "t1")).toBeNull();
   expect(drawn([written("t1"), moved("completed", '{"pane_ids":[10]}')], "t1")).toEqual({ call: "t1", title: "Gap days", props, panes: [10] });
   expect(drawn([written("t1"), moved("completed", '{"pane_ids":[10]}')])).toBeNull();

@@ -3,8 +3,8 @@
 // order they opened, so a chip never moves, from the frame's left edge and clear of a chart's price axis; a chip recalls its answer (`focus_pane`). Collapsing is the window's alone:
 // Escape and the shown chip hide the frame and post nothing, so a passing look costs nothing, and an answer an installed or written
 // plugin draws stays mounted, inert, while hidden, so it comes back as it was (`installed.tsx` `KEPT_MAX`); Ask mentions it, as a pane head does; Dismiss ends the answer,
-// Keep docks it. A view its agent is still writing (`agent/drawing.ts`) floats there over any answer, its chip last, its body
-// inert and its head without Ask, Keep and Dismiss; its answer then takes its place in the same elements. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`), a framed one's frame its own (`FrameFault`). The rectangle is
+// Keep docks it. A view its agent is still writing (`agent/drawing.ts`) floats there over any answer, its chip last, its
+// controls working, what acts past it inert (`View.tsx` `onParam`) and its head without Ask, Keep and Dismiss; its answer then takes its place in the same elements. A faulted answer over a written product draws the kept pane's fault view (`Fault.tsx`), a framed one's frame its own (`FrameFault`). The rectangle is
 // this component's, gone with a reload. On the phone the chips follow the pane strip's (`Phone.tsx`) and an answer opens
 // in a sheet carrying Keep and Dismiss.
 import { Minus, X } from "lucide-react";
