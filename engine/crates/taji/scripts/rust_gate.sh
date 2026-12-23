@@ -46,7 +46,7 @@ check $? "it is rust-toolchain.toml's $CHANNEL: $VERSION"
 # The kernel's PATH: market_kernel.sh's and boot.sh's tools alone, so no compiler or runtime of the host is reachable.
 TOOLS=$(mktemp -d "${TMPDIR:-/tmp}/rust_gate.XXXXXX")
 # Each a script calling the tool where it lies: Git Bash's `ln -s` copies an MSYS program away from msys-2.0.dll.
-for tool in cat cp curl date dirname env mkdir mktemp rm sleep tail; do
+for tool in bash cat cp curl date dirname env mkdir mktemp rm sleep tail; do
   printf '#!%s\nexec "%s" "$@"\n' "$BASH" "$(command -v "$tool")" > "$TOOLS/$tool"
   chmod +x "$TOOLS/$tool"
 done
