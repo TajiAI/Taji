@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Refused } from "@taji/plugin";
 import { fixture as kernel } from "@taji/plugin/test";
 import { setProviders } from "@taji/kit/link/forms";
+import { textOf } from "@taji/kit/test/text";
 import Details from "./Details";
 import { pick } from "./picked";
 
@@ -152,8 +153,8 @@ test("the details name whose their figures are once, the quote's provider first 
   held.setQueryData(["read", `get/details?symbols=${encodeURIComponent("equity:AAPL")}`], { symbol: "AAPL", kind: "stock", name: "Apple Inc.", market_cap: "3000000000000", pe: "30", float: "1000000", sources });
   const markup = render(held);
   setProviders([]);
-  const mark = markup.match(/data-eid="details.source"[^>]*>(.*?)<\/div>/s)![1]!;
-  expect(mark.replace(/<[^>]+>/g, "")).toBe("One Data, Two Data, and TajiD· Delayed 15m");
+  const mark = markup.match(/(<\w+ [^>]*data-eid="details.source".*?)<\/div>/s)![1]!;
+  expect(textOf(mark)).toBe("One Data, Two Data, and TajiD· Delayed 15m");
   expect(markup.match(/class="chip delayed"/g)).toHaveLength(1);
   const stat = (label: string) => markup.split(`>${label}</span>`)[1]!.split("</div>")[0]!;
   expect(stat("Market capitalization")).not.toContain("data-tip");

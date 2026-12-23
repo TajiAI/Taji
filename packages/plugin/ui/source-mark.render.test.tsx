@@ -1,4 +1,5 @@
 import { setProviders } from "@taji/kit/link/forms";
+import { textOf } from "@taji/kit/test/text";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import SourceMark, { TAJI, type SourceMarkProps } from "./SourceMark";
@@ -6,7 +7,7 @@ import SourceMark, { TAJI, type SourceMarkProps } from "./SourceMark";
 beforeAll(() => setProviders([{ id: "one", name: "One Data" }, { id: "two", name: "Two Data" }]));
 afterAll(() => setProviders([]));
 
-const words = (props: Partial<SourceMarkProps>) => renderToStaticMarkup(<SourceMark eid="x" product="chains" by={[]} {...props} />).replace(/<[^>]+>/g, "");
+const words = (props: Partial<SourceMarkProps>) => textOf(renderToStaticMarkup(<SourceMark eid="x" product="chains" by={[]} {...props} />));
 
 test("each provider is named once, in the order it served, and Taji's own figures say Taji", () => {
   expect(words({ by: ["one"] })).toBe("One Data");

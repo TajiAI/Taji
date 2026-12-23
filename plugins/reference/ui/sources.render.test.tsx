@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { surfacePath, type SurfaceAnswer } from "@taji/kit/options/surface";
 import { providersOf } from "@taji/kit/filings/rows";
 import { setProviders } from "@taji/kit/link/forms";
+import { textOf } from "@taji/kit/test/text";
 import Financials from "./Financials";
 import { FinTable } from "./parts";
 import { InsidersPage } from "./filings/Insiders";
@@ -25,7 +26,10 @@ function shown(page: ReactNode, answers: Record<string, unknown>) {
   return renderToStaticMarkup(<QueryClientProvider client={client}>{page}</QueryClientProvider>);
 }
 /** The words of the element marked `eid`, null where none is drawn; a mark ends its line. */
-const words = (html: string, eid: string) => html.match(new RegExp(`data-eid="${eid.replaceAll(".", "\\.")}"[^>]*>(.*?)</div>`, "s"))?.[1]!.replace(/<[^>]+>/g, "") ?? null;
+const words = (html: string, eid: string) => {
+  const inside = html.match(new RegExp(`(<\\w+ [^>]*data-eid="${eid.replaceAll(".", "\\.")}".*?)</div>`, "s"))?.[1];
+  return inside === undefined ? null : textOf(inside);
+};
 
 const surface = (more: Partial<SurfaceAnswer>): SurfaceAnswer => ({
   underlying: "AAPL", provider: "one", feed: null, spot: "100", atm: [], volume: [],

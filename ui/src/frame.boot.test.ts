@@ -2,14 +2,15 @@
 // (`csp`, `engine/crates/taji/src/wire/mod.rs`): no inline script, no inline style.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { textOf } from "@taji/kit/test/text";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
-const html = read("../index.html").replace(/<!--[\s\S]*?-->/g, "");
+const html = new HTMLRewriter().onDocument({ comments: (one) => void one.remove() }).transform(read("../index.html"));
 const root = html.slice(html.indexOf('<div id="root">'), html.indexOf("<script"));
 
 test("the page paints the left bar's, the top row's and the card's outline before its script, with no words", () => {
   for (const part of ["boot-side", "boot-top", "boot-card"]) expect(root).toContain(`class="${part}"`);
-  expect(root.replace(/<[^>]*>/g, "").trim()).toBe("");
+  expect(textOf(root).trim()).toBe("");
   expect(root).toContain('aria-hidden="true"');
   expect(read("./main.tsx")).toContain('import "./boot.css"');
 });
@@ -18,7 +19,7 @@ test("nothing in the page is inline that its policy refuses: no script body, han
   const policy = read("../../engine/crates/taji/src/wire/mod.rs").match(/"default-src 'self'; script-src [^"]*"/)?.[0] ?? "";
   expect(policy).toContain("style-src 'self';");
   expect(policy).not.toContain("unsafe-inline");
-  expect([...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((one) => one[1]!.trim())).toEqual([""]);
+  expect([...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((one) => one[1]!.trim())).toEqual([""]);
   expect(html).not.toMatch(/<style\b|\sstyle=|\son\w+=|javascript:/i);
 });
 
