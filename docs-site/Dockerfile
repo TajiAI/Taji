@@ -1,5 +1,5 @@
 # The built site and its server; build first with `DOCS_URL=https://docs.taji.is pnpm build` in this directory.
-FROM node:26.15.0-alpine
+FROM node:26.15.1-alpine
 WORKDIR /app
 COPY serve.ts ./
 COPY build ./build
