@@ -2994,8 +2994,8 @@ mod tests {
             (
                 "marked not editable",
                 locked,
-                None,
                 Some(Decimal::new(11, 0)),
+                None,
                 "schwab: the venue marks order 5001 not editable",
             ),
         ] {

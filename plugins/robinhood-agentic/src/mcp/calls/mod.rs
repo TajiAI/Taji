@@ -1644,12 +1644,12 @@ mod tests {
     #[test]
     fn a_quote_or_approvals_request_holds_its_tools_cap() {
         let ids = |n: usize| (0..n).map(|i| format!("SYM{i}")).collect::<Vec<_>>();
+        for (n, taken) in [(100, true), (101, false)] {
+            assert_eq!(ApprovalIds::new(&ids(n)).is_ok(), taken, "{n} approvals");
+        }
         for (n, taken) in [(0, false), (20, true), (21, false)] {
             let quotes = QuoteRequest::new(&ids(n));
             assert_eq!(quotes.is_ok(), taken, "{n} quotes: {quotes:?}");
-        }
-        for (n, taken) in [(100, true), (101, false)] {
-            assert_eq!(ApprovalIds::new(&ids(n)).is_ok(), taken, "{n} approvals");
         }
 
         let req = QuoteRequest::new(&syms(&["hood", "SPY"])).expect("two symbols");
