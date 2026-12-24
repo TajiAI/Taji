@@ -508,7 +508,7 @@ TradeStation keeps its groups, so an edit shows in TradeStation's own platform t
 
 - **409 `live_intent` or `not_live`.** The order and the account disagree about live. Pick the account in the matching stage.
 - **409 `not_by_hand`, "Quit Taji and open it again".** The order came from a page other than Taji's own window, and such a page cannot send what its account holds for approval. Quit Taji, open it again and send it from the window.
-- **429 `approvals_full`.** Five of the agent's acts already wait on that account. Approve or decline them first.
+- **429 `approvals_full`.** Twenty of the agent's acts already wait on that account. Approve or decline one to make room.
 - **400 `bad_ask`, "track is a limit's or a spread's".** `track` came beside a stop, a market or another type, which has no price to follow. Stage a limit.
 - **"Not sent: no ask" (or bid).** ⇧B and ⇧S need a quote on their side. Open the ticket with ⇧T and send a limit instead.
 

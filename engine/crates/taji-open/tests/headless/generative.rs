@@ -1802,11 +1802,13 @@ pub(super) fn approvals_on(kernel: &Kernel) {
     assert_eq!(code, 200, "{row}");
 }
 
-/// The approval the agent's place of its draft of [`STAGE`] parks, read,
-/// then withdrawn under `agent`'s token, the kernel's token as it was after:
-/// an account holds five.
+/// The approval the agent's place of its draft of [`STAGE`], a new one, parks,
+/// read, then withdrawn under `agent`'s token, the kernel's token as it was
+/// after.
 pub(super) fn place_and_decline(kernel: &mut Kernel, agent: &str) -> Value {
     kernel.rest_holding(agent, |kernel| {
+        let (code, cleared) = kernel.json("POST", "/verb/trading/taji_sim/draft/clear", "{}");
+        assert_eq!(code, 200, "{cleared}");
         let (code, staged) = kernel.json("POST", "/verb/trading/taji_sim/draft/stage", STAGE);
         assert_eq!(code, 200, "{staged}");
         let place = json!({ "rev": staged["rev"] }).to_string();
@@ -1924,11 +1926,9 @@ fn origin() {
     assert_eq!(read_back["origin"][0]["said"], said, "{read_back}");
 
     let decision = |held: &Value| {
-        [
-            "route", "body", "account", "summary", "state", "why", "agent",
-        ]
-        .map(|field| held[field].to_string())
-        .join("\n")
+        ["route", "account", "summary", "state", "why", "agent"]
+            .map(|field| held[field].to_string())
+            .join("\n")
     };
     for held in [&read_first, &next, &rooted, &unran, &ran, &read_back] {
         assert_eq!(decision(held), decision(&unread));

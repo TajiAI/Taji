@@ -592,24 +592,24 @@ mod tests {
         assert_eq!(approvals(&bench).len(), 2);
     }
 
-    /// The account's five pending approvals hold: a sixth key's ask is 429
-    /// `approvals_full`.
+    /// The account's twenty pending approvals hold: a twenty-first key's ask
+    /// is 429 `approvals_full`.
     #[test]
-    fn a_sixth_pending_ask_on_one_account_is_429_approvals_full() {
+    fn a_twenty_first_pending_ask_on_one_account_is_429_approvals_full() {
         let mut bench = Bench::new(paper_approvals_on);
         bench.open_lane();
-        for n in 0..5 {
+        for n in 0..20 {
             let name = format!("buyer_{n}");
             bench.propose(&name, "child", "");
             parked(&mut bench, "arm", &name);
         }
-        bench.propose("buyer_5", "child", "");
-        let digest = bench.digest("buyer_5");
+        bench.propose("buyer_20", "child", "");
+        let digest = bench.digest("buyer_20");
         assert_eq!(
-            bench.arm(AGENT, "buyer_5", &digest),
+            bench.arm(AGENT, "buyer_20", &digest),
             (429, json!("approvals_full"))
         );
-        assert_eq!(approvals(&bench).len(), 5);
+        assert_eq!(approvals(&bench).len(), 20);
     }
 
     /// Your approval measures the form again: a proposal changed since the

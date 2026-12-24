@@ -30075,9 +30075,10 @@ fn agent_parks(addr: SocketAddr, path: &str, body: &str) -> String {
     parks_as(addr, AGENT, path, body)
 }
 
-/// The agent's draft of [`STAGE`] on [`ACCOUNT`], staged, its place parked.
+/// The agent's draft of [`STAGE`] on [`ACCOUNT`], a new one, staged, its place parked.
 fn agent_draft_parks(addr: SocketAddr) -> String {
     let verb = format!("/verb/trading/{ACCOUNT}/draft");
+    assert_eq!(post_as(addr, AGENT, &format!("{verb}/clear"), "{}").0, 200);
     let (status, staged) = post_as(addr, AGENT, &format!("{verb}/stage"), STAGE);
     assert_eq!(status, 200, "{staged}");
     let place = json!({ "rev": json(&staged)["rev"] }).to_string();
@@ -30830,6 +30831,19 @@ async fn a_declined_approval_sends_nothing() {
             refused(addr, HAND, &approve(&id), ""),
             (409, json!("state"))
         );
+        let held = approval(addr, &id);
+        let (path, body) = (
+            format!("/verb/{}", held["route"].as_str().expect("its route")),
+            held["body"].to_string(),
+        );
+        let (status, said) = post_as(addr, AGENT, &path, &body);
+        super::answers::conforms("POST", &path, &body, status, "application/json", &said)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            (status, &json(&said)["error"]),
+            (409, &json!("state")),
+            "asking again undoes no no: {said}"
+        );
     }
     let id = agent_draft_parks(addr);
     assert_eq!(
@@ -30840,16 +30854,25 @@ async fn a_declined_approval_sends_nothing() {
     assert!(book_window(addr).is_empty());
 }
 
-/// Five pending on an account is the most: the sixth is 429 `pending`, and
-/// one withdrawn makes room.
+/// Twenty pending on an account is the most: the next is 429 `approvals_full`,
+/// saying how many wait and what makes room, and one withdrawn makes it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sixth_pending_approval_is_429() {
+async fn a_twenty_first_pending_approval_is_429() {
     let (_dir, _model, addr, _events) = approvals_wire(true).await;
     let body = door_place(Some(ACCOUNT)).to_string();
-    let ids: Vec<String> = (0..5).map(|_| parks_as(addr, TOKEN, DOOR, &body)).collect();
+    let ids: Vec<String> = (0..20)
+        .map(|_| parks_as(addr, TOKEN, DOOR, &body))
+        .collect();
+    let (status, said) = post_as(addr, TOKEN, DOOR, &body);
     assert_eq!(
-        refused(addr, TOKEN, DOOR, &body),
-        (429, json!("approvals_full"))
+        (status, json(&said)),
+        (
+            429,
+            json!({
+                "error": "approvals_full",
+                "reason": "20 of the agent's acts already wait for approval here; approving or declining one makes room",
+            })
+        )
     );
     withdrawn(addr, &ids[0]);
     parks_as(addr, TOKEN, DOOR, &body);
@@ -30915,7 +30938,6 @@ fn parked_over(
         why: "Approvals are on for this live account.".into(),
         outside: None,
         withdraws: None,
-        origin: Vec::new(),
     };
     let reply = super::park(
         target,
@@ -30923,7 +30945,7 @@ fn parked_over(
         &answer,
         &approvals,
         false,
-        (None, None),
+        (None, None, &Vec::new),
         held,
     );
     assert_eq!(
@@ -31594,6 +31616,16 @@ async fn an_agents_read_of_a_yours_figure_is_listed_on_its_next_order() {
         };
         assert_eq!(origin(&read), listed, "{token} playbooks/run");
     }
+    let id = agent_draft_parks(addr);
+    let held = approval(addr, &id);
+    assert_eq!(get_as(addr, AGENT, &reads[0]).0, 200);
+    let path = format!("/verb/{}", held["route"].as_str().expect("its route"));
+    assert_eq!(agent_parks(addr, &path, &held["body"].to_string()), id);
+    assert_eq!(
+        origin(&|| ()),
+        [mine, wall],
+        "an order asked for again takes nothing read since: the next one lists it"
+    );
 }
 
 /// A plugin product's one row, at the read's `now`, its version `2`.
@@ -32368,6 +32400,18 @@ async fn held_rows() -> (
     Arc<taji_trading::TradingRoot>,
     SocketAddr,
 ) {
+    held_rows_at(false).await
+}
+
+/// [`held_rows`], each row's approvals `on`.
+async fn held_rows_at(
+    on: bool,
+) -> (
+    tempfile::TempDir,
+    Arc<tokio::sync::Semaphore>,
+    Arc<taji_trading::TradingRoot>,
+    SocketAddr,
+) {
     let hub = taji_trading::hub::Hub::quiet(tokio::runtime::Handle::current());
     let (gate, held) = taji_trading::config::Armed::sim_held(&hub);
     let plain = taji_trading::config::Armed::sim(&hub);
@@ -32376,8 +32420,8 @@ async fn held_rows() -> (
         model.mark("RKLB", Decimal::new(1240, 2), taji_types::clock::now());
         model.mark("AMD", Decimal::new(1240, 2), taji_types::clock::now());
     }
-    let mut link = sim_link();
-    let mut other = sim_row();
+    let mut link = approvals_link(on);
+    let mut other = link["accounts"][0].clone();
     other["id"] = json!(OTHER);
     link["accounts"]
         .as_array_mut()
@@ -32503,6 +32547,192 @@ async fn a_repeated_intent_id_places_once_on_each_door() {
         3,
         "one order per door"
     );
+}
+
+/// A place at each order door that takes an `intent_id`, and one of its terms with another value:
+/// an order's own terms, a staged draft's `rev`, the class door and the account's market verb.
+fn keyed_places(addr: SocketAddr) -> [(String, Value, &'static str, Value); 4] {
+    let verb = format!("/verb/trading/{ACCOUNT}");
+    let (status, staged) = post(addr, &format!("{verb}/draft/stage"), STAGE);
+    assert_eq!(status, 200, "{staged}");
+    let place = format!("{verb}/draft/place");
+    [
+        (
+            place.clone(),
+            json!({ "draft": own_terms(json!({})) }),
+            "/draft/qty",
+            json!("11"),
+        ),
+        (
+            place,
+            json!({ "rev": json(&staged)["rev"] }),
+            "/rev",
+            json!(taji_types::ids::mint("draft")),
+        ),
+        (
+            DOOR.into(),
+            door_place(Some(ACCOUNT)),
+            "/kind/Order/qty",
+            json!("7"),
+        ),
+        (
+            format!("{verb}/account/market"),
+            json!({ "symbol": "equity:RKLB", "side": "buy", "qty": "1" }),
+            "/qty",
+            json!("2"),
+        ),
+    ]
+}
+
+/// `place` under `intent_id` `id`.
+fn under(place: &Value, id: uuid::Uuid) -> String {
+    let mut body = place.clone();
+    body["intent_id"] = json!(id);
+    body.to_string()
+}
+
+/// Two identical places at once, both in the work a card needs before either parks, are one
+/// approval, whose id each is told, on every order door; a staged draft's under two `intent_id`s.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_identical_places_at_once_park_one_approval() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    for n in 0..4 {
+        let (_dir, model) = sim_model().await;
+        model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
+        let app = approvals_app(true, &model);
+        let inside = Arc::new(AtomicUsize::new(0));
+        let held = inside.clone();
+        // A market order's card asks no preview: it is held at the account read its card needs.
+        let account = format!("/read/trading/{ACCOUNT}/account");
+        let addr = wire(
+            move |request: Request| {
+                let holds = match n {
+                    3 => request.path == account,
+                    _ => request.path.ends_with("/preview"),
+                };
+                if holds {
+                    held.fetch_add(1, SeqCst);
+                    taji_types::testing::until("both places inside", || held.load(SeqCst) >= 2);
+                }
+                app(request)
+            },
+            Stamper::booted(),
+        );
+        let (door, place, ..) = keyed_places(addr)[n].clone();
+        let id = taji_types::ids::mint("intent");
+        let ids = match place.get("rev") {
+            Some(_) => [id, taji_types::ids::mint("intent")],
+            None => [id, id],
+        };
+        let calls = ids.map(|id| {
+            let (door, body) = (door.clone(), under(&place, id));
+            std::thread::spawn(move || parks_as(addr, TOKEN, &door, &body))
+        });
+        let [a, b] = tokio::task::block_in_place(|| calls.map(|call| call.join().expect("parks")));
+        let listed = json(&get(addr, "/read/approvals").1);
+        assert_eq!(
+            (listed.as_array().map(Vec::len), &listed[0]["id"]),
+            (Some(1), &json!(a)),
+            "{door} {place}: {listed}"
+        );
+        assert_eq!(a, b, "{door} {place}: each is told the one approval");
+    }
+}
+
+/// An `intent_id` is one order on every order door while its approval waits and once it is sent:
+/// asked for again it is that approval, then that order, a staged draft's `rev` under another id
+/// too; other terms or another account under it are 422. Nothing more parks or is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_intent_id_with_other_terms_is_422() {
+    let (_dir, gate, root, addr) = held_rows_at(true).await;
+    gate.add_permits(100);
+    for (n, (door, place, term, other)) in keyed_places(addr).into_iter().enumerate() {
+        let id = taji_types::ids::mint("intent");
+        let mut changed = place.clone();
+        *changed.pointer_mut(term).expect(term) = other;
+        let mut moved = place.clone();
+        if let Some(account) = moved.get_mut("account") {
+            *account = json!(OTHER);
+        }
+        let reused = |when: &str| {
+            for (what, door, body) in [
+                ("other terms", door.clone(), &changed),
+                ("another account", door.replace(ACCOUNT, OTHER), &moved),
+            ] {
+                assert_eq!(
+                    refused(addr, TOKEN, &door, &under(body, id)),
+                    (422, json!("intent_id_reused")),
+                    "{when}, {what}: {door} {body}"
+                );
+            }
+        };
+        let again = || {
+            let id = match place.get("rev") {
+                Some(_) => taji_types::ids::mint("intent"),
+                None => id,
+            };
+            post(addr, &door, &under(&place, id))
+        };
+        let held = parks_as(addr, TOKEN, &door, &under(&place, id));
+        let (status, said) = again();
+        assert_eq!(parked(status, &said), held, "waiting: {door} {place}");
+        reused("waiting");
+        let (status, sent) = post_as(addr, HAND, &approve(&held), "");
+        assert_eq!(
+            (status, &json(&sent)["intent_id"]),
+            (202, &json!(id)),
+            "{door} {place}: {sent}"
+        );
+        let (status, said) = again();
+        let node = format!("trading/{ACCOUNT}/orders/{id}");
+        assert_eq!(
+            (status, json(&said)),
+            (200, json!({ "node": node, "intent_id": id })),
+            "sent: {door} {place}"
+        );
+        reused("sent");
+        let listed = json(&get(addr, "/read/approvals").1);
+        assert_eq!(
+            (
+                listed.as_array().map(Vec::len),
+                journaled(&root, ACCOUNT).await.len()
+            ),
+            (Some(n + 1), n + 1),
+            "one approval and one order a door: {door} {place}"
+        );
+    }
+    assert!(journaled(&root, OTHER).await.is_empty());
+}
+
+/// An order whose answer its venue lost was sent, a bracket's entry too: approved or placed at
+/// once, its place is 202, and asked for again it is that order, unconfirmed, never a refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_whose_answer_is_lost_was_sent() {
+    for (on, terms) in [
+        (true, json!({})),
+        (false, json!({})),
+        (true, json!({ "stop": "12.00" })),
+        (false, json!({ "stop": "12.00" })),
+    ] {
+        let (_dir, gate, _root, addr) = held_rows_at(on).await;
+        gate.close();
+        let what = format!("approvals {on}, {terms}");
+        let id = taji_types::ids::mint("intent");
+        let door = format!("/verb/trading/{ACCOUNT}/draft/place");
+        let body = json!({ "draft": own_terms(terms), "intent_id": id, "held": true }).to_string();
+        let (status, said) = post(addr, &door, &body);
+        let (status, said) = match on {
+            true => post_as(addr, HAND, &approve(&parked(status, &said)), ""),
+            false => (status, said),
+        };
+        let node = format!("trading/{ACCOUNT}/orders/{id}");
+        let order = json!({ "node": node, "intent_id": id });
+        assert_eq!((status, json(&said)), (202, order.clone()), "{what}");
+        let (status, said) = post(addr, &door, &body);
+        assert_eq!((status, json(&said)), (200, order), "{what}, again");
+        let row = get(addr, &format!("/read/{node}")).1;
+        assert!(row.contains("UNCONFIRMED"), "{what}: {row}");
+    }
 }
 
 /// An `intent_id` naming another order is 422 `intent_id_reused`: another
@@ -36911,9 +37141,11 @@ async fn pane_wire(
     (dir, packages, model, addr, events)
 }
 
-/// Pane `mine` stages [`STAGE`] on `token` and places it: the place's answer.
+/// Pane `mine` stages [`STAGE`], a new draft, on `token` and places it: the place's answer.
 fn pane_places(addr: SocketAddr, token: &str) -> (u16, Value) {
     let verb = format!("/verb/trading/{ACCOUNT}/draft");
+    let (status, cleared) = post_pane(addr, token, "mine", &format!("{verb}/clear"), "{}");
+    assert_eq!(status, 200, "{cleared}");
     let (status, staged) = post_pane(addr, token, "mine", &format!("{verb}/stage"), STAGE);
     assert_eq!(status, 200, "{staged}");
     let place = json!({ "rev": staged["rev"] }).to_string();
@@ -36983,13 +37215,18 @@ async fn a_panes_place_names_the_pane_and_no_agent() {
 }
 
 /// While one of a plugin's places waits, its next is 429 `approvals_full`
-/// naming it; once that one is decided, it parks again.
+/// naming it, and the same one again is that approval; once that one is
+/// decided, it parks again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_panes_second_place_while_one_waits_is_429() {
     let (_dir, _packages, _model, addr, _events) =
         pane_wire(false, false, crate::plugin::tests::written_at_two()).await;
     let (status, said) = pane_places(addr, HAND);
     let first = pane_parked(status, &said);
+    let place = format!("/verb/trading/{ACCOUNT}/draft/place");
+    let same = approval(addr, &first)["body"].to_string();
+    let (status, said) = post_pane(addr, HAND, "mine", &place, &same);
+    assert_eq!(pane_parked(status, &said), first, "the same place again");
     let (status, said) = pane_places(addr, HAND);
     assert_eq!(
         (status, said),
