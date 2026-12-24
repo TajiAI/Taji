@@ -33,7 +33,7 @@ A test may depend on time only as a hang guard: a deadline so far above any real
 Everything else that leans on time is a defect, with one fix each:
 
 - **A sleep standing in for an event.** Wait on the event: a channel, a notify, the condition polled under the hang guard.
-- **A short deadline on a wait.** A slow machine trips it. The wait becomes the event, or the deadline becomes the hang guard.
+- **A short deadline on a wait.** A slow machine trips it. The wait becomes the event, or the deadline becomes the hang guard. `no_test_is_judged_by_the_real_clock` refuses one in Rust, and an elapsed time held under a bound; where the limit is itself what is tested, a line over the test says so: `// real time: <why>`.
 - **"Nothing happens within N ms".** On a slow machine it passes for the wrong reason. Prove the absence by order: send a later marker that must arrive after the absent thing would have, and assert the marker comes first.
 - **An asserted duration.** It measures the machine. Delete the bound and keep the behaviour; speed is not a unit test.
 - **A product timer under real time** (a backoff, a ping deadline, a venue's bound, a debounce). The constant becomes a field whose default is the production value; the test sets it small and asserts the event it causes (the timeout error, the restart), not how long it took. Where nothing real is in flight, a paused clock (`start_paused`, fake timers inside `act`) is the same fix; over a real socket or child process a paused clock jumps ahead of the I/O, so use the field.

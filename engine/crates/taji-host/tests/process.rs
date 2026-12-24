@@ -1980,8 +1980,10 @@ fn a_dropped_call_is_settled() {
         p.start().await.unwrap();
         let release = Release::new();
         let paused = || verb_on(Some("D1"), json!({ "release": release.at() }));
-        let cut = tokio::time::timeout(Duration::from_millis(50), p.call("verb", paused())).await;
-        assert!(cut.is_err(), "cut off before its answer");
+        tokio::select! {
+            answer = p.call("verb", paused()) => panic!("answered before its release: {answer:?}"),
+            () = until_async("the child read the first", || verb_ids(&home).len() == 1) => {}
+        }
         drop(p.call_open("verb", paused()).await.unwrap());
         release.go();
         until_async("the child read both", || verb_ids(&home).len() == 2).await;
@@ -3185,6 +3187,7 @@ async fn heard(rx: &mut TickRx) -> TickEvent {
 /// The first event that is not a quote, the clock moving on 10 s at a time
 /// until it comes: a deadline is armed by a task that may not have run when
 /// time first moves, so one jump past it is not enough.
+// real time: a pause between two tries, up to HANG
 async fn advance_until_told(rx: &mut TickRx) -> TickEvent {
     let hung = std::time::Instant::now() + HANG;
     loop {
