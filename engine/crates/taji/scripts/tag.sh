@@ -68,10 +68,15 @@ for part in macos-tests macos-package rest; do
 print(next((r["id"] for r in json.load(sys.stdin)["workflow_runs"] if r["display_title"] in sys.argv[1:]), ""))' "platforms (all)" "platforms ($part)" <<< "$runs")"
   [ -n "$run" ] \
     || refuse "platforms.yml's $part has not passed on $sha: gh workflow run platforms.yml --ref main -f part=$part, then tag once it is green"
-  # What release.yml signs, kept 7 days.
+  # What release.yml signs, kept 7 days: GitHub marks an expired one, then drops it, and a rerun's stands beside it.
+  case "$part" in
+    macos-tests) continue ;;
+    macos-package) signs="Taji-mac-unsigned.tar" ;;
+    rest) signs="Taji-linux-x64.deb.unattested Taji-windows-unsigned.tar" ;;
+  esac
   kept="$(curl -fsS "https://api.github.com/repos/TajiAI/Taji/actions/runs/$run/artifacts?per_page=100")" || refuse "could not read run $run's artifacts"
   python3 -I -c 'import json, sys
-sys.exit(any(a["expired"] and a["name"].startswith("Taji-") for a in json.load(sys.stdin)["artifacts"]))' <<< "$kept" \
+sys.exit(not {a["name"] for a in json.load(sys.stdin)["artifacts"] if not a["expired"]}.issuperset(sys.argv[1].split()))' "$signs" <<< "$kept" \
     || refuse "the packages of platforms.yml's run $run have expired: gh run rerun $run, then tag once it is green"
 done
 

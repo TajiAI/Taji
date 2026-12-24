@@ -54,8 +54,8 @@ pub struct Asked {
 /// One `(daily, unrealized, realized)` account frame.
 pub type PnlFrame = (f64, Option<f64>, Option<f64>);
 
-/// An exercise asked: conid, action, quantity, account and override.
-pub type Exercised = (i32, ExerciseAction, i32, String, bool);
+/// An exercise asked: contract, action, quantity, account and override.
+pub type Exercised = (Contract, ExerciseAction, i32, String, bool);
 
 /// The client id the fake connection places under.
 pub const CLIENT: i32 = 7;
@@ -388,10 +388,12 @@ impl Tws for FakeTws {
                 .iter()
                 .find(|(k, _)| *k == key)
                 .map(|(_, rows)| {
-                    // IB answers the one strike asked, every strike for none.
+                    // IB answers the one strike asked, as its chain quotes it, every
+                    // strike for none.
                     rows.iter()
                         .filter(|r| {
-                            contract.strike.is_none() || r.contract.strike == contract.strike
+                            contract.strike.is_none()
+                                || crate::contract::as_quoted(r).strike == contract.strike
                         })
                         .cloned()
                         .collect()
@@ -719,7 +721,7 @@ impl Tws for FakeTws {
         ovrd: bool,
     ) -> TwsFut<'_, Frames<PlaceOrder>> {
         self.ids.fetch_add(1, Ordering::SeqCst);
-        lock(&self.exercised).push((contract.contract_id, action, qty, account, ovrd));
+        lock(&self.exercised).push((contract, action, qty, account, ovrd));
         let (tx, rx) = mpsc::unbounded_channel();
         for frame in lock(&self.exercise_frames).drain(..) {
             tx.send(frame).expect("held");

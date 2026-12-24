@@ -56,9 +56,12 @@ const POLL: Duration = Duration::from_millis(250);
 /// How long `taji quit` waits, once `ui/quit` answered, for the kernel's
 /// listener to close: the quit flush runs before the process exits.
 pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(15);
-/// How long `taji ui` waits for a kernel to answer, longer while one it
-/// started lives, and for the window's page to load.
+/// How long `taji ui` waits for a kernel to answer, and for the window's page
+/// to load.
 pub(crate) const UI_WAIT: Duration = Duration::from_secs(60);
+/// The same for a kernel it started, while that lives: a Mac reads a newly
+/// downloaded app slowly, and a first start took two minutes there.
+const START_WAIT: Duration = Duration::from_secs(300);
 
 const USAGE: &str = "usage: taji [<command>]; alone, taji ui
 
@@ -470,25 +473,24 @@ fn up(state: &Path) -> Result<u16, String> {
         let (status, _) = call(port, state, "GET /read/ui/clients", "", wait).ok()?;
         (status == 200).then_some(port)
     };
-    answered(UI_WAIT, alive, ask).ok_or_else(|| unanswered(state))
+    answered(UI_WAIT, START_WAIT, alive, ask).ok_or_else(|| unanswered(state))
 }
 
-/// What `ask` finds, polled for `wait`, and past it for as long as the kernel
-/// is `alive`: a Mac reads a newly downloaded app slowly, and a first start
-/// took two minutes there. `ask` is given how long it may take.
+/// What `ask` finds, polled for `wait`, or for `start` while the kernel is
+/// `alive`. `ask` is given how long it may take.
 fn answered(
     wait: Duration,
+    start: Duration,
     mut alive: impl FnMut() -> bool,
     mut ask: impl FnMut(Duration) -> Option<u16>,
 ) -> Option<u16> {
-    let deadline = Instant::now() + wait;
+    let since = Instant::now();
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let starting = alive();
-        if let Some(port) = ask(if starting { wait } else { left }) {
+        let left = if alive() { start } else { wait }.saturating_sub(since.elapsed());
+        if let Some(port) = ask(left.min(wait)) {
             return Some(port);
         }
-        if !starting && Instant::now() > deadline {
+        if left.is_zero() {
             return None;
         }
         std::thread::sleep(POLL);
@@ -509,14 +511,13 @@ fn boot_stderr(state: &Path) -> std::process::Stdio {
     std::fs::File::create(boot_err(state)).map_or_else(|_| std::process::Stdio::null(), Into::into)
 }
 
-/// `taji ui`'s failure when no kernel answered in [`UI_WAIT`]: the last line
-/// the kernel wrote to [`boot_err`], where it wrote one.
+/// `taji ui`'s failure when no kernel answered in time: the last line the
+/// kernel wrote to [`boot_err`], where it wrote one.
 fn unanswered(state: &Path) -> String {
     let why = std::fs::read_to_string(boot_err(state)).unwrap_or_default();
-    let said = format!("Taji did not answer within {UI_WAIT:?}");
     match why.lines().rev().find(|line| !line.trim().is_empty()) {
-        Some(line) => format!("{said}: {}", line.trim()),
-        None => said,
+        Some(line) => format!("Taji did not answer: {}", line.trim()),
+        None => "Taji did not answer".into(),
     }
 }
 
@@ -1267,13 +1268,20 @@ mod tests {
             asked += 1;
             (asked == 3).then_some(7780)
         };
-        assert_eq!(answered(Duration::ZERO, || true, ask), Some(7780));
+        assert_eq!(answered(Duration::ZERO, HANG, || true, ask), Some(7780));
+    }
+
+    /// One that never answers is not waited for past `start`.
+    #[test]
+    fn a_kernel_that_stays_silent_ends_the_wait() {
+        let none = answered(Duration::ZERO, Duration::ZERO, || true, |_| None);
+        assert_eq!(none, None);
     }
 
     /// One that left is not, past the wait.
     #[test]
     fn a_kernel_that_left_ends_the_wait() {
-        assert_eq!(answered(Duration::ZERO, || false, |_| None), None);
+        assert_eq!(answered(Duration::ZERO, HANG, || false, |_| None), None);
     }
 
     /// The wait's failure says why the kernel it started left, in the last
