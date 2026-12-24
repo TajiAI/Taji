@@ -100,6 +100,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Known limits
 
+- [0.5.4's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.4) still hold, those on orders whose answer is lost among them.
 - With no brokerage linked, the simulator still refuses option orders: Yahoo dates no option quote.
 - The value screen reads a company's filings from the SEC the first time it meets one, 15 to 30 s each, so eight new names take a few minutes; its rows fill in as they land. Its yearly record needs a source with past ratios: with no key it says it has none.
 - **Undo** under an answer reaches your last 20 requests and forgets them when Taji restarts.
