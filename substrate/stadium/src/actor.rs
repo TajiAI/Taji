@@ -120,10 +120,10 @@ pub enum SubmitOutcome {
     /// NO ORDER EXISTS -- the property every consumer reads this variant for.
     /// Nine of its eleven returns refuse BEFORE the wire: the admission halt
     /// check, the replay guard's already-`Rejected` terminal, the pending block's
-    /// fold error and refusal, the risk gate, the intent append's ownership
+    /// fold error and refusal, the risk gate, the declaration guard (a constraint
+    /// word or session the adapter does not declare), the intent append's ownership
     /// conflict and contradiction, and, atop `place_admitted`, the pre-dispatch
-    /// halt re-check and the declaration guard (a constraint word or session the
-    /// adapter does not declare). All nine sit above `ops.place_order`.
+    /// halt re-check. All nine sit above `ops.place_order`.
     ///
     /// The tenth is minted BELOW the POST: a `BrokerageError::RateLimited`
     /// (a venue's 429, after its adapter exhausted its own backoff). It earns
@@ -771,7 +771,7 @@ fn filed_in(events: &[Event], id: uuid::Uuid) -> Option<Filed> {
 
 /// What `intent` asks that `ops` does not declare for its class, named: a
 /// constraint word, or a session off `Regular` (every declaration's floor).
-/// `place_admitted` asks it before every POST, so every path — the router, a
+/// `admit_submit` asks it before every commit, so every path — the router, a
 /// named row, a seat — crosses this one guard.
 fn undeclared(account: &str, ops: &dyn ExecutionOps, intent: &OrderIntent) -> Option<String> {
     let matrix = ops.capabilities();
@@ -1131,7 +1131,7 @@ impl AccountActor {
         clock: &Clock,
         halt: &HaltController<J>,
     ) -> Result<(SubmitOutcome, bool), StadiumError> {
-        match Self::admit_submit(account, journal, gate, rate, intent, clock, halt).await? {
+        match Self::admit_submit(account, journal, gate, ops, rate, intent, clock, halt).await? {
             SubmitAdmission::Decided(outcome) => Ok((outcome, false)),
             SubmitAdmission::Placeable { intent, now } => {
                 Self::place_admitted(account, journal, ops, token, *intent, now, halt).await
@@ -1140,8 +1140,8 @@ impl AccountActor {
     }
 
     /// A submit's PRE-WIRE half: the admission halt check, the replay/dedupe
-    /// guards, a held seat's refusal of a new intent, the pending block, the gate (which spends this source's rate token), and the
-    /// intent-before-wire commit. Nothing
+    /// guards, a held seat's refusal of a new intent, the pending block, the gate (which spends this source's rate token), what
+    /// `ops` does not declare, an auction's cutoff, and the intent-before-wire commit. Nothing
     /// here touches the wire, and nothing here may run concurrently with
     /// another op of the same batch -- the guards are only fail-closed because
     /// they are ordered.
@@ -1158,10 +1158,12 @@ impl AccountActor {
     /// every intent as `ProjectionUnavailable`. There is no pre-dispatch re-check: a break opened
     /// inside the admission window was opened by a pass that read the journal before this
     /// intent's `IntentReceived` row, and the next pass sees that row as activity.
+    #[allow(clippy::too_many_arguments)] // money-path collaborators passed plainly (handle precedent)
     async fn admit_submit<J: Journal>(
         account: &str,
         journal: &Arc<J>,
         gate: &RiskGate,
+        ops: &Arc<dyn ExecutionOps>,
         rate: &mut RateState,
         mut intent: OrderIntent,
         clock: &Clock,
@@ -1517,6 +1519,27 @@ impl AccountActor {
                 return Ok(SubmitAdmission::Decided(SubmitOutcome::Rejected(reason)));
             }
         }
+        // What no POST could carry is refused before the commit too: a door answers once an
+        // intent is on file, and this one was never sent.
+        if let Some(reason) = undeclared(account, ops.as_ref(), &intent)
+            .map(|detail| RejectReason::VenueRefused {
+                broker: ops.broker_id().to_string(),
+                detail,
+            })
+            .or_else(|| past_cutoff(&intent, now))
+        {
+            journal
+                .append_money(&[NewEvent::new(
+                    account,
+                    now,
+                    EventKind::IntentRejected {
+                        intent_id: intent.intent_id,
+                        reason: reason.clone(),
+                    },
+                )])
+                .await?;
+            return Ok(SubmitAdmission::Decided(SubmitOutcome::Rejected(reason)));
+        }
         // 2. INTENT-BEFORE-WIRE: durably commit BEFORE any POST (non-negotiable).
         //
         // `append_money_reporting` rather than `append_money`, and the difference is
@@ -1691,25 +1714,6 @@ impl AccountActor {
                     },
                 )])
                 .await;
-            return Ok((SubmitOutcome::Rejected(reason), false));
-        }
-        if let Some(reason) = undeclared(account, ops.as_ref(), &intent)
-            .map(|detail| RejectReason::VenueRefused {
-                broker: ops.broker_id().to_string(),
-                detail,
-            })
-            .or_else(|| past_cutoff(&intent, now))
-        {
-            journal
-                .append_money(&[NewEvent::new(
-                    account,
-                    now,
-                    EventKind::IntentRejected {
-                        intent_id: intent.intent_id,
-                        reason: reason.clone(),
-                    },
-                )])
-                .await?;
             return Ok((SubmitOutcome::Rejected(reason), false));
         }
         // 3. DISPATCH (POST) — only now.
@@ -2319,8 +2323,10 @@ impl AccountActor {
         for op in batch {
             pending.push(match op {
                 BatchOp::Submit(intent) => {
-                    match Self::admit_submit(account, journal, gate, rate, *intent, clock, halt)
-                        .await
+                    match Self::admit_submit(
+                        account, journal, gate, ops, rate, *intent, clock, halt,
+                    )
+                    .await
                     {
                         Ok(SubmitAdmission::Placeable { intent, now }) => {
                             PendingOp::Submit { intent, now }
@@ -3570,7 +3576,7 @@ mod halt_checks {
                 },
                 side,
                 qty: Decimal::new(qty, 0),
-                entry: Some(Exec::Moo),
+                entry: Some(Exec::Market),
                 exits: vec![],
                 tif: Tif::Day,
                 session: EquitySession::Regular,
@@ -6027,7 +6033,7 @@ mod batch_command {
         (out, kinds(&journal).await, broker.placed())
     }
 
-    /// A late `Moc`/`Moo` is refused `cutoff` above the POST, as the backtest refuses it.
+    /// A late `Moc`/`Moo` is refused `cutoff` before it is on file, as the backtest refuses it.
     #[tokio::test]
     async fn a_moc_in_the_dead_window_is_refused_cutoff_above_the_post() {
         let (out, kinds, placed) = auction_at(Exec::Moc, 15, 55).await;
@@ -6035,7 +6041,7 @@ mod batch_command {
             matches!(out, SubmitOutcome::Rejected(RejectReason::Cutoff { .. })),
             "{out:?}"
         );
-        assert_eq!(kinds, vec!["IntentReceived", "IntentRejected"]);
+        assert_eq!(kinds, vec!["IntentRejected"]);
         assert_eq!(placed, 0, "the broker never saw the POST");
 
         let (out, _, placed) = auction_at(Exec::Moc, 15, 0).await;
@@ -6053,7 +6059,7 @@ mod batch_command {
         assert_eq!(placed, 0);
     }
 
-    /// A late `Loc`/`Loo` is refused `cutoff` above the POST, as `Moc`/`Moo` and the sim refuse it.
+    /// A late `Loc`/`Loo` is refused `cutoff` before it is on file, as `Moc`/`Moo` and the sim refuse it.
     #[tokio::test]
     async fn a_loc_and_loo_in_the_dead_window_are_refused_cutoff_above_the_post() {
         let px = Decimal::new(10000, 2);
@@ -6063,7 +6069,7 @@ mod batch_command {
             matches!(out, SubmitOutcome::Rejected(RejectReason::Cutoff { .. })),
             "{out:?}"
         );
-        assert_eq!(kinds, vec!["IntentReceived", "IntentRejected"]);
+        assert_eq!(kinds, vec!["IntentRejected"]);
         assert_eq!(placed, 0, "the broker never saw the late Loc POST");
 
         let (out, _, placed) = auction_at(Exec::Loc(px), 15, 0).await;
@@ -6078,7 +6084,7 @@ mod batch_command {
             matches!(out, SubmitOutcome::Rejected(RejectReason::Cutoff { .. })),
             "{out:?}"
         );
-        assert_eq!(kinds, vec!["IntentReceived", "IntentRejected"]);
+        assert_eq!(kinds, vec!["IntentRejected"]);
         assert_eq!(placed, 0, "the broker never saw the late Loo POST");
 
         let (out, _, placed) = auction_at(Exec::Loo(px), 9, 0).await;
@@ -6178,10 +6184,7 @@ mod batch_command {
         let out = handle.submit_working(intent.clone()).await.unwrap();
         refused_by_the_guard(&out, "add_liquidity, book_only");
         assert_eq!(broker.placed(), 0, "never sent");
-        assert_eq!(
-            kinds(&journal).await,
-            vec!["IntentReceived", "IntentRejected"]
-        );
+        assert_eq!(kinds(&journal).await, vec!["IntentRejected"]);
         assert_not_sighted_lost(&journal, intent.intent_id).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
