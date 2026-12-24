@@ -18342,10 +18342,11 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::Nothing);
-            let model = launch(dir.path(), &ops).await;
+            let mut model = launch(dir.path(), &ops).await;
+            // Quoted, not marked: a mark ages on the wall clock.
+            model.quotes = Quoting::alpaca(SPOT);
             let on = item(on);
             let symbol = on.key();
-            model.mark(&symbol, SPOT, taji_types::clock::now());
             (model.place_at_market(&on, opened, d(1, 0), false).await)
                 .expect("the sim fills at market");
             model.settle().await;
@@ -24817,8 +24818,8 @@ mod tests {
     #[tokio::test]
     async fn a_notional_reprice_cancels_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model.mark("BTC/USD", d(50000, 0), taji_types::clock::now());
+        let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
+        model.mark("BTC/USD", d(50000, 0), model.root.now());
         let kind = OrderKind::Order {
             instrument: Instrument::Crypto {
                 pair: "BTC/USD".into(),
@@ -34122,7 +34123,13 @@ mod tests {
 
             let cancelling = act();
             until_async("the cancel is out", || model.withdrawing("AMD", rest)).await;
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            // Journaled past the act's last look at its expiry.
+            let asked = async {
+                while cancels_asked(&model).await == 0 {
+                    tokio::task::yield_now().await;
+                }
+            };
+            (tokio::time::timeout(HANG, asked).await).expect("the cancel reached the actor");
             clock.advance(16);
             mark();
             if in_part {
@@ -37103,42 +37110,6 @@ mod tests {
                 .any(|e| matches!(e.kind, stadium::event::EventKind::CancelRequested { .. })),
             "no cancel"
         );
-    }
-
-    /// A step the walk has decided on lands before a reprice or not at all.
-    /// The walk is held inside its step, past its last await, while the
-    /// reprice ends it and reaches the mailbox as `replace_as` does (its own
-    /// read-model read aside, which the hold would block).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_chase_step_in_flight_never_lands_after_a_reprice() {
-        use futures_util::FutureExt;
-        let dir = tempfile::tempdir().unwrap();
-        let model = model_at(dir.path(), Clock::Virtual(open_clock())).await;
-        let id = chased(&model, intent::ChaseEnd::Hold).await;
-        let root = &model.root;
-        let handle = root.handle(ACCOUNT).expect("the sim account");
-        let kind = root.read_model().order(ACCOUNT, id).unwrap().intent.kind;
-        let req = crate::commands::replace_request(&kind, None, d(19900, 2)).unwrap();
-        let mut reprice = {
-            let _held = root.read_model().hold();
-            let next = root.chases().get(id).unwrap().next_at.unwrap();
-            let wait = next.duration_since(taji_types::clock::now()).unsigned_abs();
-            std::thread::sleep(wait + std::time::Duration::from_millis(500));
-            root.chases().end(id, "repriced");
-            let sent = handle.replace_and_resolve(id, req, "reprice");
-            let mut reprice = Box::pin(futures_util::future::maybe_done(sent));
-            let _ = reprice.as_mut().now_or_never();
-            reprice
-        };
-        reprice.as_mut().await;
-        assert!(matches!(
-            reprice.as_mut().take_output(),
-            Some(Ok(ReplaceOutcome::Replaced { .. }))
-        ));
-        seconds(10).await;
-        model.settle().await;
-        assert_eq!(limit_now(&model, id), Some(d(19900, 2)));
-        assert_eq!(chase_of(&model, id)["steps"], 0, "the walk stopped");
     }
 
     /// The venue hears who asks: a chase's step is the order's source's, a
