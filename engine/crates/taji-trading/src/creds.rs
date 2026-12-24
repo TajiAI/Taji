@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn a_login_round_trips_and_a_relink_keeps_its_device_id() {
+    fn a_login_round_trips_as_no_key_pair_does_and_a_relink_keeps_its_device_id() {
         let new = |password: &str, sec: &str, previous: Option<&str>| {
             let typed = [
                 ("name", "u"),
@@ -493,7 +493,13 @@ mod tests {
                 .get_version_num(),
             4
         );
-        assert!(login_fields(taji_tradovate::venue(), Env::Paper, &sealed).is_some());
+        let fields = |record: &str| login_fields(taji_tradovate::venue(), Env::Paper, record);
+        assert!(fields(&sealed).is_some());
+        assert!(
+            fields(r#"{"key":"k","secret":"s"}"#).is_none(),
+            "a key pair"
+        );
+        assert!(fields("not json").is_none());
         assert_eq!(first["cid"], serde_json::json!("7"));
         assert_eq!(first["method"], "login");
 
@@ -512,15 +518,6 @@ mod tests {
             new("p", "s", Some(previous)).1,
             r#"{"cid":"7","device_id":"device-test","method":"login","name":"u","password":"p","sec":"s"}"#
         );
-    }
-
-    #[test]
-    fn a_key_pair_is_not_a_login() {
-        let fields = |record: &str| login_fields(taji_tradovate::venue(), Env::Paper, record);
-        assert!(fields(r#"{"key":"k","secret":"s"}"#).is_none());
-        assert!(fields("not json").is_none());
-        let typed = [("name", "u"), ("password", "p"), ("cid", "7"), ("sec", "s")];
-        assert!(fields(&login_record(&typed, None)).is_some());
     }
 
     /// One login sealed under both envs is two logins: the demo one is

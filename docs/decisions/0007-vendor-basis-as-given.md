@@ -25,4 +25,4 @@ Providers serve an equity's bars on different bases (`raw`, `split`, `split-spin
 
 ## Held by
 
-`a_scroll_back_that_composes_holds_the_series_basis` and `a_split_between_a_window_and_its_widening_is_restated` in `engine/crates/taji-trading/src/hub/compose.rs`. The read model: [data](../architecture/data.md).
+`a_scroll_back_that_composes_holds_the_series_basis` and `a_24h_read_widens_a_held_extended_day_and_restates_it_where_split_since` in `engine/crates/taji-trading/src/hub/compose.rs`. The read model: [data](../architecture/data.md).

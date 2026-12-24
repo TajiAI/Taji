@@ -726,23 +726,60 @@ mod tests {
             .collect()
     }
 
+    /// A slice is suspect where any book in it was, each level keeps its own confirmed, and its
+    /// feed, venues and missing are the last book's until the next.
     #[test]
-    fn a_slice_is_suspect_where_any_book_in_it_was() {
-        let es = it("future:ESZ26");
-        let b = book(
+    fn a_slice_frames_any_suspect_each_levels_confirmed_and_the_last_books_feed_and_venues() {
+        let one = |at| {
+            let rows = [("bid", "5000.00", "3", None), ("ask", "5000.50", "5", None)];
+            book("ESZ26", at, &rows)
+        };
+        let first = book(
             "ESZ26",
             10,
-            &[("bid", "5000.25", "3", None), ("ask", "5000.50", "5", None)],
+            &[
+                ("bid", "5000.00", "1", None),
+                ("bid", "4999.75", "2", None),
+                ("ask", "5000.50", "5", None),
+            ],
         );
-        let mut slice = Slice::new(es, Some(4), None);
-        slice.take(&suspect(&b, Some(false)));
-        slice.take(&suspect(&b, Some(true)));
-        slice.take(&suspect(&b, Some(false)));
-        assert_eq!(flags(&slice.close(20)), [Some(true), Some(true)]);
-        slice.take(&suspect(&b, Some(false)));
-        assert_eq!(flags(&slice.close(30)), [Some(false), Some(false)]);
-        slice.take(&b);
-        assert_eq!(flags(&slice.close(40)), [None, None]);
+        let first = marked(&suspect(&first, Some(false)), &[(Some(10), None); 3]);
+        let second = |flag| {
+            let stale = marked(&one(20), &[(Some(20), Some("stale")); 2]);
+            named(&suspect(&stale, Some(flag)), Some("a,b"), Some("c"))
+        };
+        let stale = |at| mark(Some(at), Some("stale"));
+        let mut slice = Slice::new(it("future:ESZ26"), Some(1), None);
+        slice.take(&first);
+        slice.take(&second(true));
+        slice.take(&second(false));
+        let frame = slice.close(100);
+        assert_eq!(flags(&frame), [Some(true); 3], "one of its three books");
+        assert_eq!(
+            marks(&frame),
+            [stale(20), stale(10), stale(20)],
+            "each level its own confirmed"
+        );
+        assert_eq!(names(&frame), vec![name("a,b", Some("c")); 3]);
+
+        let frame = slice.close(200);
+        assert_eq!(flags(&frame), [None, None], "no book since");
+        let last = "no book since: still the last book's";
+        assert_eq!(marks(&frame), [stale(20), stale(20)], "{last} feed");
+        assert_eq!(names(&frame), vec![name("a,b", Some("c")); 2], "{last}");
+
+        let live = marked(&one(210), &[(Some(210), None); 2]);
+        slice.take(&named(&suspect(&live, Some(false)), Some("a,b,c"), None));
+        let frame = slice.close(300);
+        assert_eq!(flags(&frame), [Some(false), Some(false)]);
+        assert_eq!(marks(&frame), vec![mark(Some(210), None); 2]);
+        assert_eq!(names(&frame), vec![name("a,b,c", None); 2]);
+
+        slice.take(&one(310));
+        let frame = slice.close(400);
+        assert_eq!(flags(&frame), [None, None], "a book that says nothing");
+        assert_eq!(marks(&frame), vec![mark(None, None); 2]);
+        assert_eq!(names(&frame), [(None, None), (None, None)]);
     }
 
     /// `book` with each row's `(confirmed, feed)` set.
@@ -771,33 +808,6 @@ mod tests {
 
     fn mark(confirmed: Option<i64>, feed: Option<&str>) -> (Option<i64>, Option<String>) {
         (confirmed, feed.map(Into::into))
-    }
-
-    #[test]
-    fn a_slice_frames_the_last_books_feed_until_the_next() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(1), None);
-        let first = book(
-            "ESZ26",
-            10,
-            &[("bid", "5000.00", "1", None), ("bid", "4999.75", "2", None)],
-        );
-        slice.take(&marked(&first, &[(Some(10), None), (Some(10), None)]));
-        let second = book("ESZ26", 20, &[("bid", "5000.00", "3", None)]);
-        slice.take(&marked(&second, &[(Some(20), Some("stale"))]));
-        let stale = [mark(Some(20), Some("stale")), mark(Some(10), Some("stale"))];
-        assert_eq!(
-            marks(&slice.close(100)),
-            stale,
-            "each level its own confirmed"
-        );
-        assert_eq!(
-            marks(&slice.close(200)),
-            [mark(Some(20), Some("stale"))],
-            "no book since: still the last book's feed"
-        );
-        let live = book("ESZ26", 210, &[("bid", "5000.00", "3", None)]);
-        slice.take(&marked(&live, &[(Some(210), None)]));
-        assert_eq!(marks(&slice.close(300)), [mark(Some(210), None)]);
     }
 
     /// `book` with every row's `venues` and `missing` set.
@@ -1007,39 +1017,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_fold_and_a_slice_frame_a_books_venues_and_missing() {
-        let es = it("future:ESZ26");
-        let b = book(
-            "ESZ26",
-            10,
-            &[("bid", "5000.25", "3", None), ("ask", "5000.50", "5", None)],
-        );
-        assert_eq!(
-            names(&fold(&es, &b, 4, None)),
-            [(None, None), (None, None)],
-            "one provider's book"
-        );
-        let mut plain = Slice::new(es.clone(), Some(1), None);
-        plain.take(&b);
-        assert_eq!(names(&plain.close(20)), [(None, None), (None, None)]);
-        let n = named(&b, Some("a,b"), Some("c"));
-        assert_eq!(
-            names(&fold(&es, &n, 4, None)),
-            vec![name("a,b", Some("c")); 2]
-        );
-        let mut slice = Slice::new(es, Some(1), None);
-        slice.take(&n);
-        assert_eq!(names(&slice.close(20)), vec![name("a,b", Some("c")); 2]);
-        assert_eq!(
-            names(&slice.close(30)),
-            vec![name("a,b", Some("c")); 2],
-            "no book since: still the last book's"
-        );
-        slice.take(&named(&b, Some("a,b,c"), None));
-        assert_eq!(names(&slice.close(40)), vec![name("a,b,c", None); 2]);
-    }
-
     type Derived = (Option<&'static str>, Option<i64>, Option<&'static str>);
 
     /// ES bids at 5000.25 and 5000.00 (one row at 4 ticks) and an ask at 5001.00, at `at`, with
@@ -1099,7 +1076,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fold_keeps_its_rows_suspect_confirmed_feed_and_order_reads() {
+    fn a_fold_keeps_its_rows_suspect_venues_confirmed_feed_and_order_reads() {
         let es = it("future:ESZ26");
         let b = book(
             "ESZ26",
@@ -1114,6 +1091,16 @@ mod tests {
                 "{flag:?}"
             );
         }
+        assert_eq!(
+            names(&fold(&es, &b, 4, None)),
+            [(None, None), (None, None)],
+            "one provider's book"
+        );
+        let two = named(&b, Some("a,b"), Some("c"));
+        assert_eq!(
+            names(&fold(&es, &two, 4, None)),
+            vec![name("a,b", Some("c")); 2]
+        );
 
         let b = book(
             "ESZ26",
@@ -1377,45 +1364,80 @@ mod tests {
         }
     }
 
+    /// A slice frames its live rows, `levels` of them a side, then each level pulled in it, priced
+    /// among those kept, as a zero row with its peak.
     #[test]
-    fn a_pulled_level_is_a_zero_row_with_its_peak_after_the_live_rows() {
-        let es = it("future:ESZ26");
-        let mut slice = Slice::new(es, Some(1), None);
-        let mid_slice = [
-            ("bid", "5000.00", "4", None),
-            ("bid", "4999.75", "9", None),
-            ("ask", "5000.25", "2", None),
-        ];
-        assert!(slice.take(&book("ESZ26", 10, &mid_slice)).is_none());
-        // 4999.75 is pulled, 5000.00 grows then shrinks, 5000.50 appears.
-        let grown = [("bid", "5000.00", "7", None), ("ask", "5000.25", "2", None)];
-        assert!(slice.take(&book("ESZ26", 20, &grown)).is_none());
-        let last = [
-            ("bid", "5000.00", "3", None),
-            ("ask", "5000.25", "1", None),
-            ("ask", "5000.50", "6", None),
-        ];
-        assert!(slice.take(&book("ESZ26", 30, &last)).is_none());
-        let frame = slice.close(1_000);
-        assert_eq!(
-            read_frame(&frame),
-            vec![
-                row("bid", 0, "5000", "3", Some("7")),
-                row("bid", 1, "4999.75", "0", Some("9")),
-                row("ask", 0, "5000.25", "1", Some("2")),
-                row("ask", 1, "5000.5", "6", Some("6")),
-            ]
-        );
-        assert!(
-            read_frame(&frame)
-                .iter()
-                .all(|r| r.4.as_deref().map(d) >= Some(d(&r.3))),
-            "peak >= size"
-        );
-        let stamped = col::<Int64Array>(&frame, "ts_init").unwrap();
-        assert!((0..4).all(|i| stamped.value(i) == 1_000));
-        let event = col::<Int64Array>(&frame, "ts_event").unwrap();
-        assert!((0..4).all(|i| event.value(i) == 30));
+    fn a_pulled_level_is_a_zero_row_with_its_peak_after_the_live_rows_levels_keeps() {
+        for (case, levels, books, framed) in [
+            (
+                "4999.75 is pulled, 5000.00 grows then shrinks, 5000.50 appears",
+                None,
+                vec![
+                    vec![
+                        ("bid", "5000.00", "4", None),
+                        ("bid", "4999.75", "9", None),
+                        ("ask", "5000.25", "2", None),
+                    ],
+                    vec![("bid", "5000.00", "7", None), ("ask", "5000.25", "2", None)],
+                    vec![
+                        ("bid", "5000.00", "3", None),
+                        ("ask", "5000.25", "1", None),
+                        ("ask", "5000.50", "6", None),
+                    ],
+                ],
+                vec![
+                    row("bid", 0, "5000", "3", Some("7")),
+                    row("bid", 1, "4999.75", "0", Some("9")),
+                    row("ask", 0, "5000.25", "1", Some("2")),
+                    row("ask", 1, "5000.5", "6", Some("6")),
+                ],
+            ),
+            (
+                "two levels: 4999.75 is pulled among them, 4990.00 below the worst kept",
+                Some(2),
+                vec![
+                    vec![
+                        ("bid", "5000.00", "1", None),
+                        ("bid", "4999.75", "1", None),
+                        ("bid", "4999.50", "1", None),
+                        ("bid", "4990.00", "8", None),
+                        ("ask", "5000.25", "1", None),
+                    ],
+                    vec![
+                        ("bid", "5000.00", "2", None),
+                        ("bid", "4999.50", "3", None),
+                        ("bid", "4999.25", "4", None),
+                        ("ask", "5000.25", "1", None),
+                    ],
+                ],
+                vec![
+                    row("bid", 0, "5000", "2", Some("2")),
+                    row("bid", 1, "4999.5", "3", Some("3")),
+                    row("bid", 2, "4999.75", "0", Some("1")),
+                    row("ask", 0, "5000.25", "1", Some("1")),
+                ],
+            ),
+        ] {
+            let mut slice = Slice::new(it("future:ESZ26"), Some(1), levels);
+            let mut at = 0;
+            for rows in &books {
+                at += 10;
+                assert!(slice.take(&book("ESZ26", at, rows)).is_none(), "{case}");
+            }
+            let frame = slice.close(1_000);
+            assert_eq!(read_frame(&frame), framed, "{case}");
+            assert!(
+                read_frame(&frame)
+                    .iter()
+                    .all(|r| r.4.as_deref().map(d) >= Some(d(&r.3))),
+                "{case}: peak >= size"
+            );
+            for (stamp, of) in [("ts_init", 1_000), ("ts_event", at)] {
+                let stamped = col::<Int64Array>(&frame, stamp).unwrap();
+                let all = (0..4).all(|i| stamped.value(i) == of);
+                assert!(all, "{case}: {stamp}");
+            }
+        }
     }
 
     /// Each step is the books taken, the close, and the frame it answers.
@@ -1576,38 +1598,6 @@ mod tests {
     }
 
     #[test]
-    fn levels_keeps_n_live_rows_a_side_and_the_pulled_rows_priced_among_them() {
-        let mut slice = Slice::new(it("future:ESZ26"), Some(1), Some(2));
-        let start = [
-            ("bid", "5000.00", "1", None),
-            ("bid", "4999.75", "1", None),
-            ("bid", "4999.50", "1", None),
-            ("bid", "4990.00", "8", None),
-            ("ask", "5000.25", "1", None),
-        ];
-        slice.take(&book("ESZ26", 10, &start));
-        // 4999.75 and 4990.00 are pulled; the best live bids are 5000.00 and 4999.50, the pulled bid
-        // among them is 4999.75 and 4990.00 is below the worst kept.
-        let last = [
-            ("bid", "5000.00", "2", None),
-            ("bid", "4999.50", "3", None),
-            ("bid", "4999.25", "4", None),
-            ("ask", "5000.25", "1", None),
-        ];
-        slice.take(&book("ESZ26", 20, &last));
-        let rows = read_frame(&slice.close(100));
-        assert_eq!(
-            rows,
-            vec![
-                row("bid", 0, "5000", "2", Some("2")),
-                row("bid", 1, "4999.5", "3", Some("3")),
-                row("bid", 2, "4999.75", "0", Some("1")),
-                row("ask", 0, "5000.25", "1", Some("1")),
-            ]
-        );
-    }
-
-    #[test]
     fn without_ticks_a_slice_frames_the_last_book_as_sent_at_the_close() {
         let mut slice = Slice::new(it("future:ESZ26"), None, Some(1));
         let a = book(
@@ -1670,26 +1660,28 @@ mod tests {
         marked(&b, &vec![(Some(at), feed); b.num_rows()])
     }
 
-    /// A slice capped at 2 that took bids 5000.00 and 4999.75, asks 5000.50 and 5000.75 at 10,
-    /// then the bids moved up a tick at 20: 4999.75 left the window.
-    fn moved(cap: Option<u16>) -> Slice {
+    /// A slice capped at 2 that took [`moving_up`]: 4999.75 left the window.
+    fn moved() -> Slice {
         let mut slice = Slice::new(it("future:ESZ26"), Some(1), None);
-        slice.capped(cap);
-        move_up(&mut slice);
+        slice.capped(Some(2));
+        for book in moving_up() {
+            slice.take(&book);
+        }
         slice
     }
 
-    fn move_up(slice: &mut Slice) {
+    /// Bids 5000.00 and 4999.75, asks 5000.50 and 5000.75 at 10, then the bids up a tick at 20.
+    fn moving_up() -> [RecordBatch; 2] {
         let asks = [("ask", "5000.50", "1"), ("ask", "5000.75", "1")];
         let first = [("bid", "5000.00", "1"), ("bid", "4999.75", "2")];
-        slice.take(&confirmed(10, None, &[&first[..], &asks].concat()));
         let second = [("bid", "5000.25", "3"), ("bid", "5000.00", "4")];
-        slice.take(&confirmed(20, None, &[&second[..], &asks].concat()));
+        [(10, first), (20, second)]
+            .map(|(at, bids)| confirmed(at, None, &[&bids[..], &asks].concat()))
     }
 
     #[test]
     fn a_capped_slice_keeps_a_level_that_left_its_window_at_its_last_size_and_instant() {
-        let mut slice = moved(Some(2));
+        let mut slice = moved();
         let rows = vec![
             row("bid", 0, "5000.25", "3", Some("3")),
             row("bid", 1, "5000", "4", Some("4")),
@@ -1728,18 +1720,28 @@ mod tests {
         assert!(marks(&frame)[..2].iter().all(|m| m.0 == Some(210)));
     }
 
+    /// A level its book does not state is pulled, not kept, but past the window of a side that
+    /// states its cap: a slice never capped carries none.
     #[test]
-    fn a_level_absent_inside_the_window_or_from_a_side_under_its_cap_is_pulled_not_kept() {
+    fn a_slice_pulls_a_level_its_book_does_not_state_but_past_a_full_capped_side() {
         let three = [
             ("bid", "5000.00", "1"),
             ("bid", "4999.75", "2"),
             ("bid", "4999.50", "3"),
         ];
-        for (case, cap, two, framed) in [
+        let then = |two| [confirmed(10, None, &three), confirmed(20, None, two)];
+        let uncapped = vec![
+            row("bid", 0, "5000.25", "3", Some("3")),
+            row("bid", 1, "5000", "4", Some("4")),
+            row("bid", 2, "4999.75", "0", Some("2")),
+            row("ask", 0, "5000.5", "1", Some("1")),
+            row("ask", 1, "5000.75", "1", Some("1")),
+        ];
+        for (case, cap, books, framed) in [
             (
                 "inside the window",
-                2,
-                [("bid", "5000.00", "1"), ("bid", "4999.50", "3")],
+                Some(Some(2)),
+                then(&[("bid", "5000.00", "1"), ("bid", "4999.50", "3")]),
                 vec![
                     row("bid", 0, "5000", "1", Some("1")),
                     row("bid", 1, "4999.5", "3", Some("3")),
@@ -1748,8 +1750,8 @@ mod tests {
             ),
             (
                 "a side under its cap",
-                3,
-                [("bid", "5000.25", "4"), ("bid", "5000.00", "1")],
+                Some(Some(3)),
+                then(&[("bid", "5000.25", "4"), ("bid", "5000.00", "1")]),
                 vec![
                     row("bid", 0, "5000.25", "4", Some("4")),
                     row("bid", 1, "5000", "1", Some("1")),
@@ -1757,13 +1759,20 @@ mod tests {
                     row("bid", 3, "4999.5", "0", Some("3")),
                 ],
             ),
+            ("never capped", None, moving_up(), uncapped.clone()),
+            ("capped(None)", Some(None), moving_up(), uncapped),
         ] {
             let mut slice = Slice::new(it("future:ESZ26"), Some(1), None);
-            slice.capped(Some(cap));
-            slice.take(&confirmed(10, None, &three));
-            slice.take(&confirmed(20, None, &two));
+            if let Some(cap) = cap {
+                slice.capped(cap);
+            }
+            for book in &books {
+                slice.take(book);
+            }
             assert_eq!(read_frame(&slice.close(100)), framed, "{case}");
-            assert_eq!(slice.close(200).num_rows(), 2, "{case}: the pulled gone");
+            let stated: Vec<_> = framed.into_iter().filter(|r| r.3 != "0").collect();
+            let next = read_frame(&slice.close(200));
+            assert_eq!(next, stated, "{case}: the pulled gone");
         }
     }
 
@@ -1796,13 +1805,13 @@ mod tests {
 
     #[test]
     fn kept_levels_go_after_ten_minutes_and_on_a_lost_book() {
-        let mut slice = moved(Some(2));
+        let mut slice = moved();
         assert_eq!(slice.close(10 + KEPT_NS - 1).num_rows(), 5);
         let frame = read_frame(&slice.close(10 + KEPT_NS));
         assert_eq!(frame.len(), 4, "4999.75 confirmed at 10 is gone");
         assert!(frame.iter().all(|r| r.2 != "4999.75"));
 
-        let mut slice = moved(Some(2));
+        let mut slice = moved();
         let window = [
             ("bid", "5000.25", "3"),
             ("bid", "5000.00", "4"),
@@ -1828,24 +1837,5 @@ mod tests {
             "a lost book keeps nothing new: 5000.00 is pulled"
         );
         assert_eq!(slice.close(300).num_rows(), 4);
-    }
-
-    #[test]
-    fn an_uncapped_slice_never_carries_a_level_its_book_does_not_state() {
-        let mut never = Slice::new(it("future:ESZ26"), Some(1), None);
-        move_up(&mut never);
-        for (name, mut slice) in [("never capped", never), ("capped(None)", moved(None))] {
-            assert!(
-                read_frame(&slice.close(100)).contains(&row("bid", 2, "4999.75", "0", Some("2"))),
-                "{name}: pulled"
-            );
-            let stated = vec![
-                row("bid", 0, "5000.25", "3", Some("3")),
-                row("bid", 1, "5000", "4", Some("4")),
-                row("ask", 0, "5000.5", "1", Some("1")),
-                row("ask", 1, "5000.75", "1", Some("1")),
-            ];
-            assert_eq!(read_frame(&slice.close(200)), stated, "{name}");
-        }
     }
 }

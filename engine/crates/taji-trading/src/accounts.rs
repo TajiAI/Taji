@@ -682,12 +682,20 @@ mod tests {
     /// A fake number, never a venue's.
     const PAPER_NUMBER: &str = "PA1EXAMPLE01";
 
-    /// A minted row names its arm, its default alias and its handle, and reads
-    /// back as written. The handle IS the id: the grammar, the collision
-    /// suffix, the sim's bare word, and that neither a rename nor a relaunch
-    /// moves it.
+    /// A minted row names its arm and its default alias, and is stored and read
+    /// back under its venue's word, one known by registration alone included.
+    /// The handle IS the id: the grammar, the collision suffix, the sim's bare
+    /// word, and that neither a rename nor a relaunch moves it.
     #[test]
     fn a_minted_row_names_its_arm_its_alias_and_a_handle_that_never_moves() {
+        static MINTED: taji_plugin::vendor::VenueFacts = taji_plugin::vendor::VenueFacts {
+            name: "Minted",
+            handle: "minted",
+            records: &[(Env::Paper, "minted")],
+            ..taji_plugin::vendor::VenueFacts::NONE
+        };
+        let registered = Venue::register("minted").unwrap();
+        crate::venues::admit(&[("minted", &MINTED)]).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let sim = ensure_sim(dir.path()).unwrap();
         assert_eq!(sim.id, "taji_sim");
@@ -697,58 +705,46 @@ mod tests {
         assert_eq!(sim.arm(), Arm::Sim);
         let mut minted = vec![sim];
         // Another account whose last four read the same takes the next word.
-        for (venue, live, env, number, record, id, alias) in [
+        for ((venue, env, number, record), (word, id, alias)) in [
             (
-                first(),
-                false,
-                Env::Paper,
-                PAPER_NUMBER,
-                "first",
-                "first_paper_le01",
-                "First paper ····LE01",
+                (first(), Env::Paper, PAPER_NUMBER, "first"),
+                ("first", "first_paper_le01", "First paper ····LE01"),
             ),
             (
-                first(),
-                true,
-                Env::Live,
-                "98765",
-                "first-live",
-                "first_live_8765",
-                "First live ····8765",
+                (first(), Env::Live, "98765", "first-live"),
+                ("first", "first_live_8765", "First live ····8765"),
             ),
             (
-                paperless(),
-                true,
-                Env::Live,
-                "LV1EXAMPLE01",
-                "paperless",
-                "paperless_live_le01",
-                "Paperless live ····LE01",
+                (paperless(), Env::Live, "LV1EXAMPLE01", "paperless"),
+                (
+                    "paperless",
+                    "paperless_live_le01",
+                    "Paperless live ····LE01",
+                ),
             ),
             (
-                first(),
-                false,
-                Env::Paper,
-                "PA2EXAMPLE01",
-                "first",
-                "first_paper_le01_2",
-                "First paper ····LE01",
+                (first(), Env::Paper, "PA2EXAMPLE01", "first"),
+                ("first", "first_paper_le01_2", "First paper ····LE01"),
             ),
             (
-                first(),
-                false,
-                Env::Paper,
-                "PA3EXAMPLE01",
-                "first",
-                "first_paper_le01_3",
-                "First paper ····LE01",
+                (first(), Env::Paper, "PA3EXAMPLE01", "first"),
+                ("first", "first_paper_le01_3", "First paper ····LE01"),
+            ),
+            (
+                (registered, Env::Paper, "MINTEDEXAMPLE", "minted"),
+                ("minted", "minted_paper_mple", "Minted paper ····MPLE"),
             ),
         ] {
-            let brokerage = Brokerage::of(venue);
+            let (brokerage, live) = (Brokerage::of(venue), env == Env::Live);
             let row = mint(dir.path(), None, brokerage, live, number, "", record).unwrap();
             assert_eq!(row.id, id);
             assert_eq!(row.alias, alias, "{id}");
             assert_eq!(row.arm(), Arm::Venue { venue, env }, "{id}");
+            let file = dir.path().join(DIR).join(format!("{id}.json"));
+            let text = std::fs::read_to_string(file).unwrap();
+            let stored = format!(r#""brokerage": "{word}""#);
+            assert!(text.contains(&stored), "{text}");
+            assert_eq!(Brokerage::of_handle(&row.id), Some(row.brokerage), "{id}");
             minted.push(row);
         }
         for (venue, live, kind, alias) in [
@@ -761,10 +757,8 @@ mod tests {
                 "First paper individual ····0000",
             ),
         ] {
-            assert_eq!(
-                default_alias(Brokerage::of(venue), live, kind, "0000"),
-                alias
-            );
+            let named = default_alias(Brokerage::of(venue), live, kind, "0000");
+            assert_eq!(named, alias);
         }
 
         let rows = read_all(dir.path());
@@ -784,6 +778,7 @@ mod tests {
                 "first_paper_le01",
                 "first_paper_le01_2",
                 "first_paper_le01_3",
+                "minted_paper_mple",
                 "paperless_live_le01",
                 "taji_sim",
             ]
@@ -794,88 +789,65 @@ mod tests {
         }));
     }
 
-    /// The same account linked again is the SAME row, matched by its hash:
-    /// every gate and journal that names its id still names it, and the
-    /// name the user gave it survives.
+    /// The alias is the user's, refused only as blank, over long or another
+    /// row's. The same account linked again is the SAME row, matched by its
+    /// hash: every gate and journal that names its id still names it, and its
+    /// alias survives. One whose file does not read takes its id again, each
+    /// such file kept beside the new row, never over an earlier one.
     #[test]
-    fn re_linking_one_number_keeps_its_id_and_its_alias() {
+    fn an_account_linked_again_keeps_its_id_its_alias_and_a_file_that_does_not_read() {
         let dir = tempfile::tempdir().unwrap();
         let v = vault(dir.path());
-        let linked = mint(
-            dir.path(),
-            Some(&v),
-            Brokerage::of(first()),
-            false,
-            PAPER_NUMBER,
-            "",
-            "first",
-        )
-        .unwrap();
-        rename(dir.path(), &linked.id, "day book").unwrap();
-        let again = mint(
-            dir.path(),
-            Some(&v),
-            Brokerage::of(first()),
-            false,
-            PAPER_NUMBER,
-            "",
-            "first",
-        )
-        .unwrap();
-        assert_eq!(linked.id, again.id);
-        assert_eq!(again.alias, "day book");
-        assert_eq!(read_all(dir.path()).len(), 1);
-
-        // A different number on the same brokerage is a different account.
-        let other = mint(
-            dir.path(),
-            Some(&v),
-            Brokerage::of(first()),
-            false,
-            "PA999",
-            "",
-            "first",
-        )
-        .unwrap();
-        assert_ne!(linked.id, other.id);
-        assert_eq!(read_all(dir.path()).len(), 2);
-    }
-
-    /// The alias is the user's; the only refusals are a name no row has and a
-    /// name that would read as another row's.
-    #[test]
-    fn an_alias_is_renamed_and_stays_the_rows_own() {
-        let dir = tempfile::tempdir().unwrap();
         let sim = ensure_sim(dir.path()).unwrap();
-        let paper = mint(
-            dir.path(),
-            None,
-            Brokerage::of(first()),
-            false,
-            PAPER_NUMBER,
-            "",
-            "first",
-        )
-        .unwrap();
+        let link = |number| {
+            let first = Brokerage::of(first());
+            mint(dir.path(), Some(&v), first, false, number, "", "first").unwrap()
+        };
+        // By id, not position: `read_all` sorts `linked_at` as text, which can swap two mints.
+        let alias = |id: &str| {
+            let mut rows = read_all(dir.path()).into_iter();
+            rows.find(|row| row.id == id).unwrap().alias
+        };
 
+        let linked = link(PAPER_NUMBER);
+        let id = linked.id.as_str();
         assert_eq!(
-            rename(dir.path(), &paper.id, "  day book  ").unwrap().alias,
+            rename(dir.path(), id, "  day book  ").unwrap().alias,
             "day book"
         );
-        assert_eq!(read_all(dir.path())[1].alias, "day book");
+        assert_eq!(alias(id), "day book", "on disk");
         // Renaming to what it already is stands: the row is its own.
-        assert!(rename(dir.path(), &paper.id, "day book").is_ok());
-        assert_eq!(rename(dir.path(), &paper.id, "sim"), Err(Word::Alias));
-        assert_eq!(rename(dir.path(), &paper.id, "  "), Err(Word::Alias));
-        assert_eq!(
-            rename(dir.path(), &paper.id, &"x".repeat(ALIAS_MAX + 1)),
-            Err(Word::Alias)
-        );
-        assert_eq!(
-            rename(dir.path(), "nobody", "elsewhere"),
-            Err(Word::Account)
-        );
-        assert_eq!(read_all(dir.path())[0].alias, sim.alias);
+        assert!(rename(dir.path(), id, "day book").is_ok());
+        let long = "x".repeat(ALIAS_MAX + 1);
+        for (case, id, name, word) in [
+            ("another row's", id, "sim", Word::Alias),
+            ("blank", id, "  ", Word::Alias),
+            ("over long", id, long.as_str(), Word::Alias),
+            ("no row's id", "nobody", "elsewhere", Word::Account),
+        ] {
+            assert_eq!(rename(dir.path(), id, name), Err(word), "{case}");
+        }
+        assert_eq!(alias(&sim.id), sim.alias);
+
+        let again = link(PAPER_NUMBER);
+        assert_eq!(again.id, id);
+        assert_eq!(again.alias, "day book");
+        assert_eq!(read_all(dir.path()).len(), 2, "the sim's and its own");
+        let other = link("PA999");
+        assert_ne!(other.id, id, "another number is another account");
+        assert_eq!(read_all(dir.path()).len(), 3);
+
+        let file = |end: &str| super::dir(dir.path()).join(format!("{id}.json{end}"));
+        let spoilt = ["{\"id\":\"fir", "{\"id\":\"first_paper"];
+        for bytes in spoilt {
+            std::fs::write(file(""), bytes).unwrap();
+            assert_eq!(link(PAPER_NUMBER).id, id, "over {bytes}");
+        }
+        let kept = [".bad", ".bad-2"].map(|end| std::fs::read_to_string(file(end)).ok());
+        assert_eq!(kept, spoilt.map(|bytes| Some(bytes.to_string())));
+        let rows = read_all(dir.path());
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(rows.contains(&other), "{rows:?}");
     }
 
     /// A row keeps no digest a search over its tail's candidates recovers:
@@ -952,22 +924,16 @@ mod tests {
     }
 
     /// Every row is minted approved; withdrawing writes a live row, and a
-    /// paper row accepts and ignores it.
+    /// paper row accepts and ignores it. A row written before `approvals`
+    /// loads on for live and off for paper, and the user's choice then
+    /// overrules either.
     #[test]
-    fn a_live_row_is_approved_at_link_and_withdrawn_by_the_user() {
+    fn a_rows_approval_and_approvals_are_the_users_to_set() {
         let dir = tempfile::tempdir().unwrap();
         let v = vault(dir.path());
         let minted = |live, number, record| {
-            mint(
-                dir.path(),
-                Some(&v),
-                Brokerage::of(first()),
-                live,
-                number,
-                "",
-                record,
-            )
-            .unwrap()
+            let first = Brokerage::of(first());
+            mint(dir.path(), Some(&v), first, live, number, "", record).unwrap()
         };
         let (paper, live) = (
             minted(false, PAPER_NUMBER, "first"),
@@ -1000,28 +966,7 @@ mod tests {
             approve(dir.path(), Some(&v), "nobody", true),
             Err(Word::Account)
         );
-    }
 
-    /// A row written before `approvals` loads: on for live, off for paper;
-    /// the user's choice then overrules either.
-    #[test]
-    fn approvals_default_by_env_and_are_set() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault(dir.path());
-        let minted = |live, number, record| {
-            mint(
-                dir.path(),
-                Some(&v),
-                Brokerage::of(first()),
-                live,
-                number,
-                "",
-                record,
-            )
-            .unwrap()
-        };
-        let paper = minted(false, "12345", "first");
-        let live = minted(true, "98765", "first-live");
         for row in [&paper, &live] {
             let path = dir.path().join(DIR).join(format!("{}.json", row.id));
             let mut value: serde_json::Value =
@@ -1124,45 +1069,49 @@ mod tests {
         assert!(!approvals_on(&off) && !off.approved);
     }
 
-    /// A vault sealed or locked verifies nothing: a venue row reads approvals
-    /// on and a live one unapproved, and its switch is not written, `locked`.
-    /// The sim row, which moves no money, reads and writes as it says.
+    /// With no vault, a paper row reads as written and a live one held; the
+    /// first seal signs them as they read. A vault sealed or locked then
+    /// verifies nothing: a venue row reads approvals on and a live one
+    /// unapproved, and its switch is not written, `locked`. The sim row, which
+    /// moves no money, reads and writes as it says.
     #[test]
-    fn a_sealed_vault_reads_every_venue_rows_approvals_on() {
+    fn a_rows_switches_read_through_no_vault_the_first_seal_and_a_lock() {
         let dir = tempfile::tempdir().unwrap();
-        let v = vault(dir.path());
         let minted = |live, number, record| {
-            mint(
-                dir.path(),
-                Some(&v),
-                Brokerage::of(first()),
-                live,
-                number,
-                "",
-                record,
-            )
-            .unwrap()
+            let first = Brokerage::of(first());
+            mint(dir.path(), None, first, live, number, "", record).unwrap()
         };
         let (live, paper) = (
             minted(true, "98765", "first-live"),
             minted(false, PAPER_NUMBER, "first"),
         );
+        set_approvals(dir.path(), None, &paper.id, true).unwrap();
+        set_approvals(dir.path(), None, &paper.id, false).unwrap();
+        assert!(!approvals_on(&read(dir.path(), None, &paper.id)));
+        let held = read(dir.path(), None, &live.id);
+        assert!(approvals_on(&held) && !held.approved, "no vault");
+
+        let v = vault(dir.path());
+        assert!(approvals_on(&read(dir.path(), Some(&v), &paper.id)));
+        sign_all(dir.path(), &v).unwrap();
+        assert!(!approvals_on(&read(dir.path(), Some(&v), &paper.id)));
+        let held = read(dir.path(), Some(&v), &live.id);
+        assert!(approvals_on(&held) && !held.approved, "the first seal");
+
         let sim = ensure_sim(dir.path()).unwrap();
+        approve(dir.path(), Some(&v), &live.id, true).unwrap();
         set_approvals(dir.path(), Some(&v), &live.id, false).unwrap();
-        assert!(!approvals_on(&read(dir.path(), Some(&v), &live.id)));
+        let open = read(dir.path(), Some(&v), &live.id);
+        assert!(!approvals_on(&open) && open.approved, "the vault open");
 
         let sealed = read(dir.path(), None, &live.id);
-        assert!(approvals_on(&sealed) && !sealed.approved);
+        assert!(approvals_on(&sealed) && !sealed.approved, "sealed");
         assert!(approvals_on(&read(dir.path(), None, &paper.id)));
         assert!(!approvals_on(&read(dir.path(), None, &sim.id)));
-        assert_eq!(
-            set_approvals(dir.path(), None, &live.id, false),
-            Err(Word::Locked)
-        );
-        assert_eq!(
-            set_approvals(dir.path(), None, &paper.id, false),
-            Err(Word::Locked)
-        );
+        for id in [&live.id, &paper.id] {
+            let refused = set_approvals(dir.path(), None, id, false);
+            assert_eq!(refused, Err(Word::Locked), "{id}");
+        }
         assert_eq!(approve(dir.path(), None, &live.id, true), Err(Word::Locked));
         // A rename keeps the MAC: it covers no alias.
         rename(dir.path(), &live.id, "day book").unwrap();
@@ -1174,41 +1123,6 @@ mod tests {
         assert!(approvals_on(&read(dir.path(), Some(&v), &sim.id)));
         set_approvals(dir.path(), Some(&v), &sim.id, false).unwrap();
         assert!(!approvals_on(&read(dir.path(), Some(&v), &sim.id)));
-    }
-
-    /// With no vault, a paper or sim row reads as written and a live one
-    /// held; the vault's first seal signs them as they read.
-    #[test]
-    fn a_device_with_no_vault_reads_paper_as_written_until_the_first_seal() {
-        let dir = tempfile::tempdir().unwrap();
-        let minted = |live, number, record| {
-            mint(
-                dir.path(),
-                None,
-                Brokerage::of(first()),
-                live,
-                number,
-                "",
-                record,
-            )
-            .unwrap()
-        };
-        let (live, paper) = (
-            minted(true, "98765", "first-live"),
-            minted(false, PAPER_NUMBER, "first"),
-        );
-        set_approvals(dir.path(), None, &paper.id, true).unwrap();
-        set_approvals(dir.path(), None, &paper.id, false).unwrap();
-        assert!(!approvals_on(&read(dir.path(), None, &paper.id)));
-        let held = read(dir.path(), None, &live.id);
-        assert!(approvals_on(&held) && !held.approved);
-
-        let v = vault(dir.path());
-        assert!(approvals_on(&read(dir.path(), Some(&v), &paper.id)));
-        sign_all(dir.path(), &v).unwrap();
-        assert!(!approvals_on(&read(dir.path(), Some(&v), &paper.id)));
-        let held = read(dir.path(), Some(&v), &live.id);
-        assert!(approvals_on(&held) && !held.approved);
     }
 
     /// A first-party row stores its venue's word (`taji_types`' own test pins
@@ -1230,45 +1144,6 @@ mod tests {
             );
             assert_eq!(brokerage.wire(), word);
         }
-    }
-
-    /// A row of a venue known by registration alone is minted, written and
-    /// read back under its word, and names its arm and its declared handle.
-    #[test]
-    fn a_registered_venues_row_names_its_arm_and_handle() {
-        static MINTED: taji_plugin::vendor::VenueFacts = taji_plugin::vendor::VenueFacts {
-            name: "Minted",
-            handle: "minted",
-            records: &[(Env::Paper, "minted")],
-            ..taji_plugin::vendor::VenueFacts::NONE
-        };
-        let venue = Venue::register("minted").unwrap();
-        crate::venues::admit(&[("minted", &MINTED)]).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let row = mint(
-            dir.path(),
-            None,
-            Brokerage::of(venue),
-            false,
-            "MINTEDEXAMPLE",
-            "",
-            "minted",
-        )
-        .unwrap();
-        assert_eq!(row.id, "minted_paper_mple");
-        assert_eq!(row.alias, "Minted paper ····MPLE");
-        assert_eq!(
-            row.arm(),
-            Arm::Venue {
-                venue,
-                env: Env::Paper
-            }
-        );
-        let text =
-            std::fs::read_to_string(dir.path().join(DIR).join("minted_paper_mple.json")).unwrap();
-        assert!(text.contains(r#""brokerage": "minted""#), "{text}");
-        assert_eq!(read_all(dir.path()), vec![row.clone()]);
-        assert_eq!(Brokerage::of_handle(&row.id), Some(row.brokerage));
     }
 
     /// A pair that reads but that its venue's arm does not admit is not
@@ -1554,28 +1429,5 @@ mod tests {
             })
         });
         assert_eq!(refused.count(), 0, "added while read as a provider's word");
-    }
-
-    /// Each file that did not read is kept beside the new row, never over an earlier one.
-    #[test]
-    fn re_linking_an_account_keeps_its_file_that_does_not_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let link = |number| {
-            let first = Brokerage::of(first());
-            mint(dir.path(), None, first, false, number, "", "first").unwrap()
-        };
-        let other = link("98765");
-        let id = link(PAPER_NUMBER).id;
-        let file = |end: &str| super::dir(dir.path()).join(format!("{id}.json{end}"));
-        let spoilt = ["{\"id\":\"fir", "{\"id\":\"first_paper"];
-        for bytes in spoilt {
-            std::fs::write(file(""), bytes).unwrap();
-            assert_eq!(link(PAPER_NUMBER).id, id);
-        }
-        let kept = [".bad", ".bad-2"].map(|end| std::fs::read_to_string(file(end)).ok());
-        assert_eq!(kept, spoilt.map(|bytes| Some(bytes.to_string())));
-        let rows = read_all(dir.path());
-        assert_eq!(rows.len(), 2, "{rows:?}");
-        assert!(rows.contains(&other), "{rows:?}");
     }
 }

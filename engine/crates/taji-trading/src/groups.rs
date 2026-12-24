@@ -1127,8 +1127,10 @@ mod tests {
         assert!(groups.is_empty());
     }
 
+    /// The store's groups read back keyed by position symbol after each edit it takes; one refused by
+    /// the rules, or by a file that would not take it, leaves them as they were.
     #[test]
-    fn groups_store_survives_a_reload_keyed_by_position_symbol() {
+    fn groups_store_survives_a_reload_and_keeps_its_groups_through_a_refused_edit() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("groups").join("A1.json");
         let mut store = Store::load(path.clone());
@@ -1164,13 +1166,10 @@ mod tests {
 
         std::fs::write(&path, b"{").unwrap();
         assert!(Store::load(path).groups.is_empty());
-    }
 
-    #[test]
-    fn groups_store_refuses_an_edit_its_file_would_not_take_and_keeps_its_groups() {
-        let dir = tempfile::tempdir().unwrap();
+        // A file where its folder was: the next write fails.
+        std::fs::remove_dir_all(dir.path().join("groups")).unwrap();
         std::fs::write(dir.path().join("groups"), b"").unwrap();
-        let mut store = Store::load(dir.path().join("groups").join("A1.json"));
         store.groups = three();
         let refused = store.regroup(
             &GroupEdit::Create {
