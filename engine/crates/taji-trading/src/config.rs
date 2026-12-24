@@ -344,7 +344,8 @@ impl Armed {
         Self((Arc::new(venue), reads, wake))
     }
 
-    /// [`Self::sim`] whose every POST waits for a permit of the gate it answers.
+    /// [`Self::sim`] whose every POST waits for a permit of the gate it answers,
+    /// and loses its answer once that is closed.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn sim_held(hub: &Arc<Hub>) -> (Arc<tokio::sync::Semaphore>, Self) {
@@ -362,7 +363,7 @@ impl Armed {
 
 /// A venue that forwards everything to the one it wraps but what its knobs
 /// change: `exercises` accepts every `exercise`, `places` holds each POST for
-/// one permit, and `cancels` each cancel's answer, the cancel taken.
+/// one permit, its answer lost once closed, and `cancels` each cancel's answer, the cancel taken.
 #[cfg(any(test, feature = "test-support"))]
 struct Wrapped {
     venue: Arc<dyn ExecutionOps>,
@@ -419,10 +420,11 @@ impl ExecutionOps for Wrapped {
             return place;
         };
         Box::pin(async move {
-            gate.acquire()
-                .await
-                .expect("the gate is never closed")
-                .forget();
+            let Ok(permit) = gate.acquire().await else {
+                let lost = "operation timed out".into();
+                return Err(taji_brokerage::BrokerageError::Network(lost));
+            };
+            permit.forget();
             place.await
         })
     }

@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use taji_brokerage::intent::OrderKind;
 use taji_plugin::Scope;
-use taji_trading::{ModelEvent, PaneRef};
+use taji_trading::{Known, ModelEvent, PaneRef};
 use uuid::Uuid;
 
 use super::Reply;
@@ -26,7 +26,7 @@ use crate::trading::stakes::Stakes;
 pub const APPROVAL_LIFE: i64 = 60 * 60;
 
 /// The most acts one account holds pending; the next is 429 `approvals_full`.
-const PENDING_MAX: usize = 5;
+const PENDING_MAX: usize = 20;
 
 /// Where an approval stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -101,6 +101,34 @@ pub struct Approval {
     /// The one instrument it places, as `trading/<acct>/awaiting` lists it.
     #[serde(skip)]
     awaiting: Option<AwaitingOrder>,
+    /// The order it asks for, which a repeat asks again.
+    #[serde(skip)]
+    ask: Option<Ask>,
+}
+
+/// Which order a held place asks for, so asking for it again is one approval.
+#[derive(Clone)]
+pub struct Ask {
+    intent_id: Option<Uuid>,
+    /// [`super::asked`] of its body.
+    asked: Uuid,
+    /// Whether `asked` is a staged draft's `rev`: one order, whatever `intent_id` names it.
+    staged: bool,
+}
+
+impl Ask {
+    /// The order `body` asks for, `None` where it names neither an `intent_id` nor a `rev`.
+    #[must_use]
+    pub fn of(body: &Value) -> Option<Self> {
+        let id = |field: &str| body[field].as_str()?.parse::<Uuid>().ok();
+        let (intent_id, rev) = (id("intent_id"), id("rev"));
+        intent_id.or(rev)?;
+        Some(Self {
+            intent_id,
+            asked: super::asked(body),
+            staged: rev.is_some(),
+        })
+    }
 }
 
 /// Each pending approval on an account that places one instrument, oldest first.
@@ -197,7 +225,7 @@ pub struct ApprovalList<'a>(pub &'a [Approval]);
 
 /// What a parked act holds: its route, the body it is sent with, the account
 /// it acts on and what the card shows of it.
-pub struct Parked {
+pub struct Parked<'a> {
     pub route: String,
     pub body: Value,
     /// The route and body approving sends in place of the act's own: the order a `draft/place` states, as built.
@@ -212,14 +240,16 @@ pub struct Parked {
     /// The pane that asked it, else `None`.
     pub pane: Option<PaneRef>,
     pub why: String,
-    /// What the agent read before it: [`Approval`]'s `origin`.
-    pub origin: Vec<Sourced>,
+    /// What the agent read before it, [`Approval`]'s `origin`: called only as the approval is added, so a repeat or a refusal takes none of it.
+    pub origin: &'a dyn Fn() -> Vec<Sourced>,
     /// The scope of the request that parked it.
     pub scope: Scope,
     /// The strategy key an arm or resume acts on, else `None`.
     pub key: Option<String>,
     /// The one instrument it places (`awaiting`), else `None`.
     pub awaiting: Option<AwaitingOrder>,
+    /// The order it asks for, else `None`.
+    pub ask: Option<Ask>,
 }
 
 /// Why an act `gate` held on `target` is the user's, in one sentence: `live`
@@ -267,6 +297,17 @@ pub struct Awaiting {
     pub window: bool,
     /// What the card shows of it, the approval's `summary`.
     pub summary: String,
+}
+
+impl Awaiting {
+    fn of(approval: &Approval, window: bool) -> Self {
+        Self {
+            approval: approval.id,
+            expires_at: approval.expires_at,
+            window,
+            summary: approval.summary.clone(),
+        }
+    }
 }
 
 /// A verb that may wait for approval: its own answer when sent, else the
@@ -346,11 +387,23 @@ impl Approvals {
         held
     }
 
-    /// 202 [`Awaiting`]; 409 `busy` while an act on its strategy key is
-    /// pending, or 429 `approvals_full` while its account holds
-    /// [`PENDING_MAX`] pending, or a pane's plugin one.
-    pub fn park(&self, parked: Parked, window: bool, now: i64) -> Reply {
+    /// What asking for an order again on `route` is answered at `now`
+    /// ([`again`]), `None` for one no approval holds.
+    pub fn again(&self, route: &str, ask: &Ask, window: bool, now: i64) -> Option<Reply> {
+        again(&self.lock(now), route, ask, window)
+    }
+
+    /// 202 [`Awaiting`]; [`again`]'s answer where its order was asked for
+    /// already; 409 `busy` while an act on its strategy key is pending, or 429
+    /// `approvals_full` while its account holds [`PENDING_MAX`] pending, or a
+    /// pane's plugin one.
+    pub fn park(&self, parked: Parked<'_>, window: bool, now: i64) -> Reply {
         let mut held = self.lock(now);
+        if let Some(ask) = &parked.ask
+            && let Some(answered) = again(&held, &parked.route, ask, window)
+        {
+            return answered;
+        }
         if let Some(key) = &parked.key
             && (held.iter()).any(|a| a.state == State::Pending && a.key.as_ref() == Some(key))
         {
@@ -377,7 +430,10 @@ impl Approvals {
         if pending >= PENDING_MAX {
             return Reply::refusal(
                 Code::ApprovalsFull,
-                format_args!("{PENDING_MAX} of the agent's acts already wait for approval here"),
+                format_args!(
+                    "{pending} of the agent's acts already wait for approval here; approving or \
+                     declining one makes room"
+                ),
             );
         }
         let id = taji_types::ids::mint("approval");
@@ -400,20 +456,16 @@ impl Approvals {
             agent: parked.agent.filter(|_| parked.pane.is_none()),
             pane: parked.pane,
             why: parked.why,
-            origin: parked.origin,
+            origin: (parked.origin)(),
             ended_at: None,
             key: parked.key,
             awaiting: (parked.awaiting).map(|order| AwaitingOrder {
                 approval: id,
                 ..order
             }),
+            ask: parked.ask,
         };
-        let answer = Awaiting {
-            approval: approval.id,
-            expires_at: approval.expires_at,
-            window,
-            summary: approval.summary.clone(),
-        };
+        let answer = Awaiting::of(&approval, window);
         let account = approval.account.clone();
         held.push(approval);
         drop(held);
@@ -579,6 +631,59 @@ fn shown(route: &str, body: &Value) -> Value {
     Value::Object(fields.collect())
 }
 
+/// What asking again for the order `ask` names on `route` is answered: the
+/// approval under its `intent_id`, else the one on its staged draft, as it
+/// stands: a retry never undoes a no, nor asks for a second order. A draft
+/// whose place was refused is kept to place again, so it parks anew.
+fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Reply> {
+    let named = |a: &&Approval| {
+        let id = a.ask.as_ref().and_then(|held| held.intent_id);
+        id.is_some() && id == ask.intent_id
+    };
+    let same = |a: &&Approval| {
+        a.route == route && (a.ask.as_ref()).is_some_and(|held| held.asked == ask.asked)
+    };
+    let refused = |a: &Approval| a.result.as_ref().is_some_and(|sent| sent.status >= 400);
+    let staged = || {
+        (held.iter())
+            .filter(|a| ask.staged && !refused(a))
+            .find(same)
+    };
+    let found = held.iter().find(named).or_else(staged)?;
+    let id = found.id;
+    let said = |code: Code, why: String| Some(Reply::refusal(code, why));
+    if !same(&found) {
+        let why =
+            format!("that intent_id is approval {id}'s, of other terms or on another account");
+        return said(Code::IntentIdReused, why);
+    }
+    // The same terms staged over a draft are that draft still, under its `rev`.
+    let anew = if ask.staged {
+        "clear the draft, stage it again and send"
+    } else {
+        "send"
+    };
+    let ended = |became: &str, anew: &str| {
+        let why = format!("approval {id} {became}; {anew} a new intent_id to ask again");
+        said(Code::State, why)
+    };
+    match (found.state, &found.result) {
+        (State::Pending, _) => Some(Reply::of(202, &Awaiting::of(found, window))),
+        (State::Approved, _) => {
+            let why = format!("approval {id} is being sent; ask again once it answers");
+            said(Code::InFlight, why)
+        }
+        (State::Done, Some(sent)) if !refused(found) => {
+            let order = sent.body["intent_id"].as_str()?.parse().ok()?;
+            let account = found.account.clone()?;
+            Some(super::known(order, Known::Placed { account }))
+        }
+        (State::Done, _) => ended("was refused", "send"),
+        (State::Declined, _) => ended("was declined", anew),
+        (State::Expired, _) => ended("expired", anew),
+    }
+}
+
 /// The pending approval `id` names: 404 `no_approval`, or 409 `state`
 /// naming the state it is in.
 fn pending<'a>(held: &'a mut [Approval], id: &str) -> Result<&'a mut Approval, Reply> {
@@ -685,7 +790,7 @@ mod tests {
         );
     }
 
-    fn parked() -> Parked {
+    fn parked() -> Parked<'static> {
         Parked {
             route: "trading/taji_sim/draft/place".into(),
             body: json!({ "rev": 1 }),
@@ -698,10 +803,11 @@ mod tests {
             agent: None,
             pane: None,
             why: "Approvals are on for this account.".into(),
-            origin: Vec::new(),
+            origin: &Vec::new,
             scope: Scope::Agent,
             key: None,
             awaiting: None,
+            ask: None,
         }
     }
 
@@ -728,10 +834,11 @@ mod tests {
             agent: None,
             pane: None,
             why: "Links and their settings are yours to approve.".into(),
-            origin: Vec::new(),
+            origin: &Vec::new,
             scope: Scope::Agent,
             key: None,
             awaiting: None,
+            ask: None,
         };
         let t0 = 1_800_000_000;
         let id = body(&approvals.park(parked, false, t0))["approval"]
@@ -807,10 +914,11 @@ mod tests {
                 agent: None,
                 pane: None,
                 why: "Approvals are on for this account.".into(),
-                origin: Vec::new(),
+                origin: &Vec::new,
                 scope: Scope::Agent,
                 key: None,
                 awaiting: None,
+                ask: None,
             };
             let id = body(&approvals.park(parked, false, t0))["approval"]
                 .as_str()
@@ -818,6 +926,130 @@ mod tests {
                 .to_string();
             let read = body(&approvals.read(Some(&id), t0));
             assert_eq!((&read["route"], &read["body"]), (&json!(route), &expected));
+        }
+    }
+
+    /// Asked for again, an order is told what became of its approval, before its preview and as it
+    /// would park: under its `intent_id`, and a staged draft's `rev` under any. Its `intent_id`
+    /// with other terms or on another account is taken. None of these parks another, nor takes
+    /// what the agent read.
+    #[test]
+    fn an_order_asked_for_again_is_its_one_approval() {
+        const HOME: &str = "trading/taji_sim/draft/place";
+        const ELSEWHERE: &str = "trading/taji_sim_2/draft/place";
+        let t0 = 1_800_000_000;
+        let id = Uuid::from_u128;
+        for staged in [true, false] {
+            let asks = |terms: u128, intent: u128| match staged {
+                true => json!({ "rev": id(terms), "intent_id": id(intent) }),
+                false => json!({ "draft": { "qty": terms.to_string() }, "intent_id": id(intent) }),
+            };
+            let stage = match staged {
+                true => "clear the draft, stage it again and ",
+                false => "",
+            };
+            for became in [
+                "waiting",
+                "being sent",
+                "sent",
+                "refused",
+                "declined",
+                "expired",
+            ] {
+                let approvals = Approvals::new(Stamper::booted());
+                let taken = std::cell::Cell::new(0);
+                let read = || {
+                    taken.set(taken.get() + 1);
+                    Vec::new()
+                };
+                let parking = |route: &str, body: Value| Parked {
+                    route: route.into(),
+                    ask: Ask::of(&body),
+                    body,
+                    origin: &read,
+                    ..parked()
+                };
+                let first = body(&approvals.park(parking(HOME, asks(1, 2)), false, t0));
+                let held = first["approval"].as_str().expect("an id").to_string();
+                let state = |why: &str| {
+                    let reason = format!("approval {held} {why}send a new intent_id to ask again");
+                    (409, json!({ "error": "state", "reason": reason }))
+                };
+                let stands = match became {
+                    "waiting" => (202, first.clone()),
+                    "being sent" => {
+                        let reason =
+                            format!("approval {held} is being sent; ask again once it answers");
+                        (409, json!({ "error": "in_flight", "reason": reason }))
+                    }
+                    "sent" => {
+                        let node = format!("trading/taji_sim/orders/{}", id(2));
+                        (200, json!({ "node": node, "intent_id": id(2) }))
+                    }
+                    "refused" => state("was refused; "),
+                    "declined" => state(&format!("was declined; {stage}")),
+                    _ => state(&format!("expired; {stage}")),
+                };
+                let reason = format!(
+                    "that intent_id is approval {held}'s, of other terms or on another account"
+                );
+                let reused = (
+                    422,
+                    json!({ "error": "intent_id_reused", "reason": reason }),
+                );
+                // A refused draft is kept, and asks for approval anew.
+                let by_rev = (staged && became != "refused").then_some(&stands);
+                let again = |now: i64| {
+                    for (what, route, asked, want) in [
+                        ("the same", HOME, asks(1, 2), Some(&stands)),
+                        ("another id", HOME, asks(1, 3), by_rev),
+                        ("other terms", HOME, asks(4, 2), Some(&reused)),
+                        ("another account", ELSEWHERE, asks(1, 2), Some(&reused)),
+                        ("another order", ELSEWHERE, asks(1, 3), None),
+                    ] {
+                        let what = format!("{became}, staged {staged}: {what}");
+                        let said = |reply: &Reply| (reply.status, body(reply));
+                        let ask = Ask::of(&asked).expect("an ask");
+                        let answered = approvals.again(route, &ask, false, now);
+                        assert_eq!(answered.as_ref().map(said).as_ref(), want, "{what}");
+                        if let Some(want) = want {
+                            let parks = approvals.park(parking(route, asked), false, now);
+                            assert_eq!(&said(&parks), want, "{what}, as it parks");
+                        }
+                    }
+                };
+                let sends = |status: u16| {
+                    approvals.approve(&held, Scope::Page, t0, |_, _, _| {
+                        if became == "being sent" {
+                            again(t0);
+                        }
+                        Reply::json(status, &json!({ "intent_id": id(2) }))
+                    });
+                };
+                match became {
+                    "being sent" => sends(202),
+                    "sent" => {
+                        sends(202);
+                        again(t0);
+                    }
+                    "refused" => {
+                        sends(409);
+                        again(t0);
+                    }
+                    "declined" => {
+                        approvals.decline(&held, Scope::Page, t0);
+                        again(t0);
+                    }
+                    "expired" => again(t0 + APPROVAL_LIFE),
+                    _ => again(t0),
+                }
+                let listed = body(&approvals.read(None, t0));
+                assert_eq!(
+                    (listed.as_array().map(Vec::len), taken.get()),
+                    (Some(1), 1),
+                    "{became}, staged {staged}: one approval, what was read taken once"
+                );
+            }
         }
     }
 
@@ -906,7 +1138,7 @@ mod tests {
     }
 
     /// A parked act on `taji_sim` placing `kind`, the draft `rev` names.
-    fn placing(kind: &OrderKind, rev: Option<Uuid>) -> Parked {
+    fn placing(kind: &OrderKind, rev: Option<Uuid>) -> Parked<'static> {
         Parked {
             awaiting: awaiting(kind, rev),
             ..parked()

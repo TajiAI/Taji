@@ -135,6 +135,8 @@ try:
     send({"method": "notifications/initialized"})
     tools = [t["name"] for t in rpc("tools/list", {})["result"]["tools"]]
     # The agent places only a staged draft, by its rev: a raw place route is refused.
+    # Cleared first: the last platform's draft, declined, staged again is that draft still.
+    tool("stage", {"route": "verb/trading/taji_sim/draft/clear", "body": {}})
     staged = tool("stage", {"route": "verb/trading/taji_sim/draft/stage", "body": {
         "symbol": "equity:AAPL", "price": "1.00", "spot": "1.00", "side": "buy", "qty": "1", "order_type": "limit"}})
     rev = None if staged["error"] else json.loads(staged["text"].splitlines()[0]).get("rev")
@@ -192,7 +194,7 @@ for ID in $IDS; do
   get trading/taji_sim/orders > "$GATE/orders.json"
   [ "$(pyx "$GATE/orders.json" "d['rows_total']")" = 0 ]
   check $? "$ID: the account's orders hold none"
-  # The kernel holds 5 pending per account: each is declined before the next platform orders.
+  # Each is declined before the next platform orders, so that one's is the only one pending.
   get approvals > "$GATE/approvals.json"
   PARKED=$(pyx "$GATE/approvals.json" "' '.join(a['id'] for a in d if a['state'] == 'pending' and a['account'] == 'taji_sim')")
   [ "$(echo "$PARKED" | wc -w | tr -d ' ')" = 1 ]

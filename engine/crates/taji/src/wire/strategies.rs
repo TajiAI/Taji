@@ -674,10 +674,11 @@ pub(super) fn parked(
         agent,
         pane: None,
         why: asked.why,
-        origin: Vec::new(),
+        origin: &Vec::new,
         scope: Scope::Agent,
         key: Some(asked.key),
         awaiting: None,
+        ask: None,
     };
     approvals.park(parked, window, now)
 }
