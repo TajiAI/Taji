@@ -5870,9 +5870,10 @@ async fn the_account_reads_its_money_and_its_day() {
     // A mark frames nothing on `/ws/live`: P&L moves ride the `positions`
     // stream, and a per-pass feed would flood this one. Staged after it, a
     // draft is the marker: a frame the mark caused would arrive before it.
+    // It is off the stream's 214.20, so a figure priced at it would show.
     model.mark(
         "AMD",
-        rust_decimal::Decimal::new(21420, 2),
+        rust_decimal::Decimal::new(21430, 2),
         taji_types::clock::now(),
     );
     model
