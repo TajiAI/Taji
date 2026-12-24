@@ -656,6 +656,25 @@ test("words that change the symbol keep nothing of the last one's", async () => 
   expect(host.querySelector<HTMLElement>('.stv [role="status"]')!.style.minHeight).toContain("180px");
 });
 
+test("a sum that names its symbol in its formula alone keeps nothing of the last one's, and dims the same symbol's while its words change", async () => {
+  const sized = (symbols: string, risk: number) => ({ calc: `size = floor(${risk} / quotes[symbols=${symbols}].last)` });
+  serve("calc", sized("equity:SPY", 500), [{ size: 48 }], { fields: { size: { unit: "shares" } } });
+  const view: ViewProps = {
+    params: { of: { type: "select", default: "equity:SPY", options: [{ value: "equity:SPY" }, { value: "equity:NVDA" }] }, risk: { type: "number", default: 500 } },
+    root: { type: "stack", children: [{ type: "segmented", param: "of" }, { type: "number_input", param: "risk" }, { type: "stat", label: "Shares", value: { product: "calc", words: { calc: "size = floor($risk / quotes[symbols=$of].last)" }, column: "size" } }] },
+  };
+  const host = await mount(view);
+  const shown = () => [stat(host, "Shares"), host.querySelector(".vw-stat")!.classList.contains("vw-held")];
+  const calcs = () => sent.filter((one) => one.type === "get" && one.product === "calc").map((one) => new URLSearchParams(one.query).get("calc"));
+  expect(shown()).toEqual(["48", false]);
+  await set(eid(host, "view.param.risk"), 900);
+  await until(() => calcs().includes(sized("equity:SPY", 900).calc));
+  expect(shown()).toEqual(["48", true]);
+  await press([...host.querySelectorAll('[aria-label="of"] *')].find((one) => one.textContent === "equity:NVDA")!);
+  await until(() => calcs().includes(sized("equity:NVDA", 900).calc));
+  expect(shown()).toEqual(["…", false]);
+});
+
 const late = { ts_utc: NOW - 900, delayed: true, delay_s: 900 };
 const of = (product: string) => ({ product, words: SPY });
 

@@ -1,0 +1,119 @@
+{
+  "v": 1,
+  "title": "Made",
+  "params": {
+    "span": { "type": "number", "default": 30, "min": 1, "max": 90, "step": 1 },
+    "qty": { "type": "number", "default": 5 },
+    "pick": { "type": "select", "default": "equity:SIMA", "options": [{ "value": "equity:SIMA", "label": "SIMA" }, { "value": "equity:SIMB" }] },
+    "wide": { "type": "toggle", "default": true }
+  },
+  "root": {
+    "type": "stack",
+    "dir": "column",
+    "children": [
+      {
+        "type": "stack",
+        "dir": "row",
+        "children": [
+          { "type": "slider", "param": "span", "label": "Days" },
+          { "type": "number_input", "param": "qty", "label": "Shares" },
+          { "type": "segmented", "param": "pick", "label": "Pick" },
+          { "type": "switch", "param": "wide", "label": "Wide" }
+        ]
+      },
+      {
+        "type": "grid",
+        "columns": 2,
+        "children": [
+          {
+            "type": "stat",
+            "label": "Last",
+            "value": { "product": "quotes", "words": { "symbols": "$pick" }, "column": "last" },
+            "format": "price",
+            "delta": { "product": "quotes", "words": { "symbols": "$pick" }, "column": "change_pct" },
+            "delta_format": "percent",
+            "action": { "type": "set_symbol", "symbol": "$pick" }
+          },
+          {
+            "type": "tick",
+            "value": { "product": "quotes", "words": { "symbols": "equity:SIMA" }, "column": "last" },
+            "format": "price",
+            "action": { "type": "set_param", "param": "wide", "value": false }
+          },
+          {
+            "type": "card",
+            "title": "Reset",
+            "children": [{ "type": "tick", "value": { "product": "bars", "words": { "symbols": "$pick", "timeframe": "D", "from": "2026-01-02" }, "column": "close" }, "format": "price" }],
+            "action": { "type": "set_param", "param": "span", "value": 30 }
+          },
+          { "type": "card", "title": "SIMB", "children": [], "action": { "type": "set_param", "param": "pick", "value": "equity:SIMB" } },
+          { "type": "card", "title": "Ask", "children": [], "action": { "type": "ask_draft", "text": "Why is it moving?" } }
+        ]
+      },
+      {
+        "type": "section",
+        "title": "Rows",
+        "children": [
+          {
+            "type": "table",
+            "source": { "product": "screener", "words": { "class": "equity", "list": "percent_change_gainers", "limit": "20" } },
+            "columns": [{ "column": "symbol", "label": "Item", "format": "text" }, { "column": "last", "format": "price" }, { "column": "change_pct", "format": "percent" }, { "column": "volume", "format": "int" }],
+            "sort": { "column": "change_pct", "dir": "desc" }
+          },
+          {
+            "type": "table",
+            "source": { "product": "made.rows", "words": { "symbols": "$pick" } },
+            "columns": [{ "column": "share", "format": "fraction" }, { "column": "beta", "format": "ratio" }, { "column": "day", "format": "date" }, { "column": "at", "format": "time" }, { "column": "net", "format": "dollars" }],
+            "sort": { "column": "day", "dir": "asc" }
+          },
+          {
+            "type": "repeat",
+            "source": { "product": "screener", "words": { "class": "equity", "list": "percent_change_gainers", "limit": "3" } },
+            "template": {
+              "type": "tick",
+              "value": { "column": "last" },
+              "format": "price",
+              "action": { "type": "stage_draft", "symbol": { "column": "symbol" }, "side": "buy", "qty": "$qty", "price": "12.50" }
+            }
+          },
+          { "type": "card", "title": "Out", "children": [], "action": { "type": "stage_draft", "symbol": "equity:SIMA", "side": "sell" } }
+        ]
+      },
+      {
+        "type": "section",
+        "title": "Drawn",
+        "children": [
+          { "type": "paths", "source": { "product": "bars", "words": { "symbols": "$pick", "timeframe": "D", "from": "2026-01-02" } }, "columns": [{ "column": "close", "label": "Close", "format": "price" }] },
+          { "type": "histogram", "source": { "product": "bars", "words": { "symbols": "$pick", "timeframe": "D", "from": "2026-01-02" } }, "column": "volume" },
+          { "type": "payoff", "source": { "product": "options/payoff", "words": { "symbols": "spread:buy:1:SPY270115C00560000,sell:1:SPY270115C00570000", "what_if": "$span:0" } } },
+          { "type": "smile", "source": { "product": "options/surface", "words": { "symbols": "$pick" } } },
+          { "type": "surface", "source": { "product": "options/surface", "words": { "symbols": "$pick" } } },
+          {
+            "type": "profile",
+            "source": { "product": "made.strikes", "words": { "symbols": "$pick" } },
+            "columns": ["puts", "calls"],
+            "marks": {
+              "product": "made.walls",
+              "words": { "symbols": "$pick" },
+              "columns": [{ "column": "flip", "label": "Flip", "format": "price" }],
+              "foot": { "column": "net", "label": "Net", "format": "dollars" },
+              "aside": { "column": "ratio", "label": "Ratio", "format": "ratio" }
+            },
+            "line": { "product": "made.curve", "words": { "symbols": "$pick" }, "column": "gamma" }
+          },
+          {
+            "type": "levels",
+            "price": { "product": "quotes", "words": { "symbols": "$pick" }, "column": "last" },
+            "levels": [
+              { "label": "Call wall", "tone": "up", "value": { "product": "made.walls", "words": { "symbols": "$pick" }, "column": "call_wall" } },
+              { "label": "Put wall", "tone": "down", "value": { "product": "made.walls", "words": { "symbols": "$pick" }, "column": "put_wall" } },
+              { "label": "Flip", "tone": "accent", "value": { "product": "made.walls", "words": { "symbols": "$pick" }, "column": "flip" } },
+              { "label": "Open", "tone": "blue", "value": { "product": "quotes", "words": { "symbols": "$pick" }, "column": "last" } },
+              { "label": "Old", "tone": "muted", "value": { "product": "made.walls", "words": { "symbols": "$pick" }, "column": "old" } }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -2024,6 +2024,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn heavy_every_releases_desk_playbook_and_indicator_open() {
+        taji_host::register_products(&crate::sessions::Sessions.manifest()).expect("registers");
+        // Held, so an indicator two releases left alike compiles once.
+        let mut opened = Vec::new();
+        for (release, dir) in crate::made::releases() {
+            println!("made/{release}");
+            let text = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+            let playbook = playbooks::Parsed::parse("made-gap", &text("playbook.md"));
+            let mut desk: Value = serde_json::from_str(&text("desk.json")).unwrap();
+            desk["customs"] = json!([{"name": "made", "source": text("indicator.rs")}]);
+            desk["playbooks"] = json!([playbook.expect("a playbook").written()]);
+            let desk = checked(desk).expect("a desk");
+            assert_eq!(desk.not_built, Vec::<String>::new());
+            opened.push(desk);
+        }
+    }
+
+    #[test]
     fn a_plots_output_is_one_it_draws() {
         let mut recipe = desk();
         recipe["tools"][1]["table"]["columns"][1]["output"] = json!("nope");

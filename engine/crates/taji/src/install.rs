@@ -1241,7 +1241,9 @@ pub(crate) fn admit(
         }
     }
     crate::plugin::granted(m).map_err(|why| Reply::refusal(Code::Reads, why))?;
-    crate::plugin::process_admits(m).map_err(|why| Reply::refusal(Code::Manifest, why))?;
+    (m.runs_on(taji_plugin::API))
+        .and_then(|()| crate::plugin::process_admits(m))
+        .map_err(|why| Reply::refusal(Code::Manifest, why))?;
     taji_host::proxy::Hosts::installed(&m.grants.net.hosts)
         .map_err(|why| Reply::refusal(Code::Manifest, why))?;
     if let Some(sign_in) = &m.sign_in {
@@ -4199,6 +4201,30 @@ label = "Board"
             rig.row("tiny").expect("listed")["reason"],
             json!(Manifest::try_parse(&unread).unwrap_err())
         );
+    }
+
+    #[test]
+    fn heavy_an_installed_plugin_is_asked_its_range_at_each_launch() {
+        let mut rig = Rig::new();
+        rig.packed(&tiny("0.1.0", ""));
+        rig.install("tiny", "0.1.0").expect("installed");
+        let sha = rig.sha("tiny");
+        std::fs::write(
+            package(&rig.state(), "tiny", &sha).join(MANIFEST),
+            tiny("0.1.0", "").replace(">=0.4, <0.5", ">=0.1, <0.2"),
+        )
+        .unwrap();
+        rig.reboot();
+        let row = rig.row("tiny").expect("listed");
+        assert_eq!(row["enabled"], json!(false));
+        assert_eq!(
+            row["reason"],
+            json!(format!(
+                "its taji-plugin.toml asks for taji `>=0.1, <0.2`; this kernel speaks {}",
+                taji_plugin::API
+            ))
+        );
+        assert!(rig.call("tiny/say").is_none());
     }
 
     const EVERY: &str = r#"id = "every"

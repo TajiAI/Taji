@@ -404,7 +404,7 @@ pub type Add = dyn Fn(Value, Option<u32>) -> Result<Option<u32>, String> + Send;
 
 impl Parsed {
     /// The file `<stem>.md`'s text, parsed and checked against its defaults.
-    fn parse(stem: &str, text: &str) -> Result<Self, String> {
+    pub(crate) fn parse(stem: &str, text: &str) -> Result<Self, String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Front {

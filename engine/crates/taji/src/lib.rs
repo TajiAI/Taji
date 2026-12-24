@@ -7,6 +7,8 @@ pub mod annotation_apply;
 pub mod badge;
 pub mod behind;
 pub mod boot;
+#[allow(dead_code, reason = "no read takes `calc` yet")]
+mod calc;
 pub mod catalog;
 pub mod customs;
 pub mod data;
@@ -23,6 +25,8 @@ pub mod indicators;
 pub mod install;
 pub mod instance;
 pub mod kernel;
+#[cfg(test)]
+mod made;
 pub mod native;
 pub mod opener;
 pub mod path_bands;

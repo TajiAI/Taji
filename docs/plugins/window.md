@@ -107,7 +107,7 @@ One `MessagePort` joins the frame and the window. The window posts it on load wi
 
 ## `@taji/plugin` exports
 
-Frames import `packages/plugin/index.ts`. `packages/plugin/entries.test.ts` lists its names and separates them from `window.ts` (the window's realm: the trade acts, `queryClient`, `market`) and `host.ts` (the shell), which a frame build does not resolve. [While 0.x](../reference/compatibility.md#the-sdks) a name can change in any release.
+Frames import `packages/plugin/index.ts`. `packages/plugin/entries.test.ts` lists its names and separates them from `window.ts` (the window's realm: the trade acts, `queryClient`, `market`) and `host.ts` (the shell), which a frame build does not resolve. [While 0.x](../reference/compatibility.md#the-sdks) a name no written pane may import can change in any release.
 
 | Export | Signature |
 |---|---|
