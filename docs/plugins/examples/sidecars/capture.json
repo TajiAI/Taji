@@ -1,12 +1,12 @@
 {
   "date": "2026-12-04",
-  "commit": "1cf3b7aaa398d9608593df38ff2ecbc07a21d26f",
-  "ran": "Darwin 27.2.0 arm64",
+  "commit": "bd6598a1dcffe107ee05f0e1f262fc01471f7f5d",
+  "ran": "Darwin 27.3.0 arm64",
   "sources": {
     "calls.json": "cf2c69e89daacea6734170831ed51b6e5a5ae0616ffc6d3a43c4262a9b3aa5c7",
     "plugins": "ce2f21caf07699d7b64e5ecb0e23db495fd027226713cd38f3cec8dcdf4269a6",
     "sidecars/.gitignore": "b53ee26e6ff1da219b0563333a76d2c9ec19eec713d6ee54e11a1edacb0e9f3d",
-    "sidecars/Cargo.lock": "5c9ad27392846446d7687789017fb89496c2456d209cca0cac836b26bfbc7a79",
+    "sidecars/Cargo.lock": "8070b52666f15eb518870881f9c06ba18f28f68351c833923220e723203282eb",
     "sidecars/Cargo.toml": "0699a2c4e0408e119a3747f1c3811d31dde4420ed86f7eca4ea164dd93066b30",
     "sidecars/fixtures/bars.jsonl": "aba1180ecc742757b9c857f9dcce1f4362821e090cd43c14f49fe956e933b2af",
     "sidecars/src/main.rs": "c8c5af3a003ba51a5d3eb9ed72ed697671ade06cea211d08d3d2a6b70b4a94c0",
