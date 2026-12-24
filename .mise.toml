@@ -4,6 +4,6 @@
 
 [tools]
 bun = "1.4.5"
-node = "26.13.1"    # LTS
+node = "26.15.1"    # LTS
 go = "1.27.5"       # The Tailscale sidecar; matches plugins/tailscale/sidecar/go.mod
 pnpm = "12.23.0"
