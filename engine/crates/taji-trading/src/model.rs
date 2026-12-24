@@ -26230,7 +26230,8 @@ mod tests {
             placing.await.expect_err("the kernel died");
             drop(first);
 
-            let (second, _) = launch_on(&ops, boot()).await;
+            let answering = sim.clone() as Arc<dyn ExecutionOps>;
+            let (second, _) = launch_on(&answering, boot()).await;
             reconcile_a_minute_on(&second, &sim).await;
             trades_at(&second, &market, 20450, 0).await;
             assert_eq!(
