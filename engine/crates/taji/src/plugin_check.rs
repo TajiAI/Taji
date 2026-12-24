@@ -3509,6 +3509,44 @@ p.run();
         );
     }
 
+    /// Each release's backend `at`, checked as a write of it is.
+    fn every_releases_backend(at: &str) {
+        for (release, dir) in crate::made::releases() {
+            let (dir, scratch) = (dir.join(at), tempfile::tempdir().unwrap());
+            let kind = Kind::Written { version: 1 };
+            let m = manifest(&dir, kind).unwrap_or_else(|why| panic!("made/{release}/{at}: {why}"));
+            let with = With {
+                fixtures: Some(super::with(&dir, &m).unwrap()),
+                upto: Upto::Read,
+                kind,
+                out: Some(scratch.path().join("out")),
+                state: Some(scratch.path().join("state")),
+                ..With::default()
+            };
+            let report = report(&dir, &with);
+            let said = report.printed();
+            assert_eq!(report.fails(), 0, "made/{release}/{at}: {said:?}");
+            for step in ["hello", "rows", "read"] {
+                assert!(
+                    said.iter().any(|l| l.starts_with(&format!("PASS {step}"))),
+                    "made/{release}/{at}: {step}: {said:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn heavy_every_releases_typescript_backend_answers() {
+        every_releases_backend("typescript");
+    }
+
+    #[test]
+    #[ignore = "runs Python: python_gate.sh"]
+    fn every_releases_python_backend_answers() {
+        every_releases_backend("python");
+    }
+
     #[test]
     fn plugin_check_takes_a_bun_plugins_script_from_its_directory_alone() {
         let tmp = tempfile::tempdir().unwrap();
