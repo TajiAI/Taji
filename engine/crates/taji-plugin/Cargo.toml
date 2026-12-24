@@ -69,7 +69,7 @@ egress-harness = ["vendor", "taji-brokerage/egress-harness"]
 test-support = ["taji-persist/test-support"]
 
 [dev-dependencies]
-jsonschema = { version = "0.66", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 # `tests/boundaries.rs` reads each plugin's source as syntax.
 proc-macro2 = "1"
 sha2 = "0.11"

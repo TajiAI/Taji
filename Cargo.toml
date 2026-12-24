@@ -111,7 +111,7 @@ wiremock = "0.6"
 # The webhook channel's picture.
 base64 = "0.23.1"
 # The wasm lane (taji-script): compiled in-process with Cranelift, nothing else.
-wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "std"] }
+wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "std"] }
 
 # Crates by path. Those under `substrate/` belong to a separate workspace but
 # build with this one.
