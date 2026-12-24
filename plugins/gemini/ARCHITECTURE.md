@@ -248,7 +248,7 @@ then `{"serverContent": {"turnComplete": true}}`, which the arm holds. It emits 
   {"id": "p2", "name": "send", "response": {"error": "Not sent. Do not say it happened."}}]}}
 ```
 
-**A told turn** (`a_tell_begins_a_told_turn_with_client_content`). The kernel passes `Input::Tell("[answer to \"q\"] AAPL is 200.")` with no turn live. The arm emits `Began { spoken: false }` and sends:
+**A told turn** (`a_tell_begins_a_told_turn_with_client_content_once_no_turn_runs`). The kernel passes `Input::Tell("[answer to \"q\"] AAPL is 200.")` with no turn live. The arm emits `Began { spoken: false }` and sends:
 
 ```json
 {"clientContent": {"turns": [{"role": "user", "parts": [{"text": "[answer to \"q\"] AAPL is 200."}]}],

@@ -486,9 +486,12 @@ async fn speech_cuts_the_running_turn_dropping_its_late_output_and_late_result()
     }
 }
 
+/// A Tell begins a told turn at once with no turn running, and once the
+/// running one is done else.
 #[tokio::test]
-async fn a_tell_begins_a_told_turn_with_client_content() {
+async fn a_tell_begins_a_told_turn_with_client_content_once_no_turn_runs() {
     let (listener, arm) = listen().await;
+    let (spoke_tx, spoke_rx) = oneshot::channel();
     let text = "[answer to \"q\"] AAPL is 200.";
     let server = tokio::spawn(async move {
         let mut ws = accept(&listener).await;
@@ -501,31 +504,7 @@ async fn a_tell_begins_a_told_turn_with_client_content() {
         )
         .await;
         say(&mut ws, turn_complete()).await;
-        hear_close(&mut ws).await;
-    });
 
-    let (tx, mut rx, run) = start(arm);
-    tx.send(Input::Tell(text.into())).await.unwrap();
-    assert_eq!(recv_output(&mut rx).await, TOLD);
-    assert_eq!(recv_output(&mut rx).await, Output::Audio(vec![7, 8]));
-    assert_eq!(
-        recv_output(&mut rx).await,
-        Output::Spoke("Apple is 200.".into())
-    );
-    assert_eq!(recv_output(&mut rx).await, Output::Done);
-
-    drop(tx);
-    run.await.unwrap().expect("run returns Ok(())");
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn a_tell_during_a_running_turn_and_speech_waits_for_that_turns_done() {
-    let (listener, arm) = listen().await;
-    let (spoke_tx, spoke_rx) = oneshot::channel();
-    let server = tokio::spawn(async move {
-        let mut ws = accept(&listener).await;
-        handshake(&mut ws).await;
         hear_audio(&mut ws).await;
         say(&mut ws, audio(&[1])).await;
         // The Tell came before this audio: it was held.
@@ -545,6 +524,15 @@ async fn a_tell_during_a_running_turn_and_speech_waits_for_that_turns_done() {
     });
 
     let (tx, mut rx, run) = start(arm);
+    tx.send(Input::Tell(text.into())).await.unwrap();
+    assert_eq!(recv_output(&mut rx).await, TOLD);
+    assert_eq!(recv_output(&mut rx).await, Output::Audio(vec![7, 8]));
+    assert_eq!(
+        recv_output(&mut rx).await,
+        Output::Spoke("Apple is 200.".into())
+    );
+    assert_eq!(recv_output(&mut rx).await, Output::Done);
+
     speak(&tx).await;
     assert_eq!(recv_output(&mut rx).await, SPOKEN);
     assert_eq!(recv_output(&mut rx).await, Output::Audio(vec![1]));
@@ -559,56 +547,6 @@ async fn a_tell_during_a_running_turn_and_speech_waits_for_that_turns_done() {
     assert_eq!(recv_output(&mut rx).await, TOLD);
     assert_eq!(recv_output(&mut rx).await, Output::Audio(vec![7]));
     assert_eq!(recv_output(&mut rx).await, Output::Done);
-
-    drop(tx);
-    run.await.unwrap().expect("run returns Ok(())");
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn a_go_away_ends_a_told_turn_waiting_on_a_call_and_the_next_turn_is_spoken() {
-    let (listener, arm) = listen().await;
-    let server = tokio::spawn(async move {
-        let mut first = accept(&listener).await;
-        handshake(&mut first).await;
-        assert_eq!(
-            hear(&mut first).await,
-            client_content("[answer to \"q\"] go")
-        );
-        say(
-            &mut first,
-            json!({ "toolCall": { "functionCalls": [
-                { "id": "fc_lost", "name": "send", "args": { "text": "buy" } },
-            ] } }),
-        )
-        .await;
-        say(&mut first, json!({ "goAway": { "timeLeft": "1s" } })).await;
-        let mut second = accept(&listener).await;
-        handshake(&mut second).await;
-        say(&mut second, audio(&[5])).await;
-        say(&mut second, turn_complete()).await;
-        // The lost call's Result sends nothing on the new connection.
-        hear_close(&mut second).await;
-    });
-
-    let (tx, mut rx, run) = start(arm);
-    tx.send(Input::Tell("[answer to \"q\"] go".into()))
-        .await
-        .unwrap();
-    assert_eq!(recv_output(&mut rx).await, TOLD);
-    assert!(matches!(recv_output(&mut rx).await, Output::Call { .. }));
-    assert_eq!(recv_output(&mut rx).await, Output::Reconnecting);
-    assert_eq!(recv_output(&mut rx).await, Output::Done);
-    assert_eq!(recv_output(&mut rx).await, Output::Reconnected);
-    assert_eq!(recv_output(&mut rx).await, SPOKEN);
-    assert_eq!(recv_output(&mut rx).await, Output::Audio(vec![5]));
-    assert_eq!(recv_output(&mut rx).await, Output::Done);
-    tx.send(Input::Result {
-        call: "fc_lost".into(),
-        output: "Sent.".into(),
-    })
-    .await
-    .unwrap();
 
     drop(tx);
     run.await.unwrap().expect("run returns Ok(())");
@@ -838,46 +776,89 @@ async fn a_session_outlives_one_go_away_with_its_context() {
     server.await.unwrap();
 }
 
+/// A turn waiting on a call ends with its connection, and the lost call's
+/// Result sends nothing on the new one, a turn there or none. The next turn is
+/// spoken, though the lost one was told.
 #[tokio::test]
 async fn a_go_away_mid_turn_emits_reconnecting_done_reconnected_and_drops_its_call() {
-    let (listener, arm) = listen().await;
-    let server = tokio::spawn(async move {
-        let mut first = accept(&listener).await;
-        handshake(&mut first).await;
-        hear_audio(&mut first).await;
-        say(
-            &mut first,
-            json!({ "toolCall": { "functionCalls": [
-                { "id": "fc_lost", "name": "send", "args": { "text": "price" } },
-            ] } }),
-        )
-        .await;
-        say(&mut first, json!({ "goAway": { "timeLeft": "1s" } })).await;
-        let mut second = accept(&listener).await;
-        // No handle was resumable yet: a fresh session.
-        assert_eq!(handshake(&mut second).await["sessionResumption"], json!({}));
-        // The lost call's Result sends no tool response on the new connection.
-        hear_close(&mut second).await;
-    });
+    for (case, told, args, next) in [
+        (
+            "a told turn, then another",
+            Some("[answer to \"q\"] go"),
+            json!({ "text": "buy" }),
+            true,
+        ),
+        (
+            "a spoken turn, then none",
+            None,
+            json!({ "text": "price" }),
+            false,
+        ),
+    ] {
+        eprintln!("case: {case}");
+        let (listener, arm) = listen().await;
+        let server = tokio::spawn(async move {
+            let mut first = accept(&listener).await;
+            handshake(&mut first).await;
+            match told {
+                Some(text) => assert_eq!(hear(&mut first).await, client_content(text)),
+                None => hear_audio(&mut first).await,
+            }
+            say(
+                &mut first,
+                json!({ "toolCall": { "functionCalls": [
+                    { "id": "fc_lost", "name": "send", "args": args },
+                ] } }),
+            )
+            .await;
+            say(&mut first, json!({ "goAway": { "timeLeft": "1s" } })).await;
+            let mut second = accept(&listener).await;
+            // No handle was resumable yet: a fresh session.
+            assert_eq!(handshake(&mut second).await["sessionResumption"], json!({}));
+            if next {
+                say(&mut second, audio(&[5])).await;
+                say(&mut second, turn_complete()).await;
+            }
+            // The lost call's Result sends no tool response on the new connection.
+            hear_close(&mut second).await;
+        });
 
-    let (tx, mut rx, run) = start(arm);
-    speak(&tx).await;
-    assert_eq!(recv_output(&mut rx).await, SPOKEN);
-    assert!(matches!(recv_output(&mut rx).await, Output::Call { .. }));
-    assert_eq!(recv_output(&mut rx).await, Output::Reconnecting);
-    assert_eq!(recv_output(&mut rx).await, Output::Done);
-    assert_eq!(recv_output(&mut rx).await, Output::Reconnected);
-    tx.send(Input::Result {
-        call: "fc_lost".into(),
-        output: "Sent.".into(),
-    })
-    .await
-    .unwrap();
+        let (tx, mut rx, run) = start(arm);
+        let began = match told {
+            Some(text) => {
+                tx.send(Input::Tell(text.into())).await.unwrap();
+                TOLD
+            }
+            None => {
+                speak(&tx).await;
+                SPOKEN
+            }
+        };
+        assert_eq!(recv_output(&mut rx).await, began, "{case}");
+        assert!(
+            matches!(recv_output(&mut rx).await, Output::Call { .. }),
+            "{case}"
+        );
+        assert_eq!(recv_output(&mut rx).await, Output::Reconnecting, "{case}");
+        assert_eq!(recv_output(&mut rx).await, Output::Done, "{case}");
+        assert_eq!(recv_output(&mut rx).await, Output::Reconnected, "{case}");
+        if next {
+            assert_eq!(recv_output(&mut rx).await, SPOKEN, "{case}");
+            assert_eq!(recv_output(&mut rx).await, Output::Audio(vec![5]), "{case}");
+            assert_eq!(recv_output(&mut rx).await, Output::Done, "{case}");
+        }
+        tx.send(Input::Result {
+            call: "fc_lost".into(),
+            output: "Sent.".into(),
+        })
+        .await
+        .unwrap();
 
-    drop(tx);
-    run.await.unwrap().expect("run returns Ok(())");
-    assert!(rx.recv().await.is_none());
-    server.await.unwrap();
+        drop(tx);
+        run.await.unwrap().expect("run returns Ok(())");
+        assert!(rx.recv().await.is_none(), "{case}");
+        server.await.unwrap();
+    }
 }
 
 fn input_heard(text: &str) -> Value {

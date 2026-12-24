@@ -805,18 +805,19 @@ mod tests {
     /// A session whose last bar held ends before its close is still forming:
     /// it is no outcome and no period but a path's `today`, which a stored
     /// study places among its periods' mean paths at the offset it has
-    /// reached.
+    /// reached. An entry whose span runs past its session's close scores to the
+    /// close but draws no line.
     #[test]
-    fn over_the_session_horizon_a_forming_session_is_today_and_no_period() {
+    fn over_the_session_horizon_a_forming_session_is_today_and_an_overrun_span_draws_no_line() {
         let (bars, list) = hourly(40, 3);
         let forward = card(
-            spec(json!({"events": {"list": list, "timeframe": "1h"}, "horizons": "session"})),
+            spec(json!({"events": {"list": &list, "timeframe": "1h"}, "horizons": "session"})),
             &bars,
         );
         assert_eq!(forward.rows[0].scored.events, 40, "{}", forward.text());
 
-        let card = card(session_path(list), &bars);
-        let row = &card.rows[0];
+        let whole = card(session_path(list.clone()), &bars);
+        let row = &whole.rows[0];
         assert_eq!(row.scored.horizon, Horizon::Session);
         assert_eq!((row.scored.events, row.scored.all.n), (40, 40));
         let paths = row.paths.as_ref().expect("a path study");
@@ -830,7 +831,7 @@ mod tests {
         );
         assert!((today.ret - 0.0205 / 3.0).abs() < 1e-9);
         assert_eq!(paths.lines.len(), 40);
-        let text = card.text();
+        let text = whole.text();
         assert!(
             text.contains("Session: returns at the session's end in 1% bins from "),
             "{text}"
@@ -850,19 +851,13 @@ mod tests {
             .collect();
         assert_eq!(placed.percentile, Some(stat::percentile(0.0, &column)));
         assert_eq!((placed.offset, placed.ret), (1, 0.0));
-    }
 
-    /// An entry whose span runs past its session's close scores to the close
-    /// but draws no line.
-    #[test]
-    fn under_the_session_horizon_a_span_past_the_close_draws_no_line() {
-        let (bars, list) = hourly(40, 3);
         let mut list = list.as_array().unwrap().clone();
         for event in &mut list[..10] {
             event["at_utc"] = json!(event["at_utc"].as_i64().unwrap() + 3_600);
         }
-        let card = card(session_path(list.into()), &bars);
-        let row = &card.rows[0];
+        let late = card(session_path(list.into()), &bars);
+        let row = &late.rows[0];
         assert_eq!(row.scored.all.n, 40);
         let paths = row.paths.as_ref().expect("a path study");
         assert_eq!((paths.n, paths.lines.len()), (30, 30));

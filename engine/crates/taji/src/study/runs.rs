@@ -1462,8 +1462,22 @@ mod tests {
         run.unwrap()
     }
 
+    /// `cancelled` as it ended reads the same off `dir`, but for its time.
+    fn reloads_as_it_ended(cancelled: StudyRun, desk: DeskId, dir: &Path) {
+        let reloaded = (Runs::default().one(desk, Some(dir), &cancelled.id)).expect("stored");
+        assert!(cancelled.elapsed_ms.is_some() && reloaded.elapsed_ms.is_none());
+        assert_eq!(
+            StudyRun {
+                elapsed_ms: None,
+                refused: None,
+                ..cancelled
+            },
+            reloaded
+        );
+    }
+
     #[test]
-    fn a_slow_first_read_still_answers_its_progress_and_cancels_before_any_symbol() {
+    fn a_slow_first_read_still_answers_its_progress_and_cancels_before_any_symbol_and_on_disk() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
         let bars = daily();
@@ -1499,14 +1513,16 @@ mod tests {
         open.send(()).expect("the read waits");
         let ended = ended(&runs, desk, &run.id);
         assert_eq!(ended.state, RunState::Cancelled);
-        let card = ended.card.expect("a card");
+        let card = ended.card.as_ref().expect("a card");
         assert!(card.symbols.is_empty());
         assert!(card.gaps.iter().all(|gap| gap.why == run::CANCELLED));
         assert_eq!(reads.load(SeqCst), 0, "no symbol read after the cancel");
+        drop(runs);
+        reloads_as_it_ended(ended, desk, dir.path());
     }
 
     #[test]
-    fn a_gated_study_advances_done_one_symbol_at_a_time_and_cancels_mid_run() {
+    fn a_gated_study_advances_done_one_symbol_at_a_time_and_cancels_mid_run_and_on_disk() {
         let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
         let bars = daily();
         let now = bars[459].time + 86_400;
@@ -1584,7 +1600,7 @@ mod tests {
         drop(open);
         let ended = ended(&runs, desk, &second.id);
         assert_eq!(ended.state, RunState::Cancelled);
-        let card = ended.card.expect("a card");
+        let card = ended.card.as_ref().expect("a card");
         let unread = (card.gaps.iter())
             .filter(|gap| gap.why == run::CANCELLED)
             .count();
@@ -1594,6 +1610,8 @@ mod tests {
             "{} done at cancel, {read} read",
             cancelled.done
         );
+        drop(runs);
+        reloads_as_it_ended(ended, desk, dir.path());
     }
 
     /// A parameter a trigger's indicator does not take, in the events or in a
@@ -2039,11 +2057,13 @@ mod tests {
         assert_eq!(read.refused, Some(older()));
     }
 
-    /// A kept study run again whose reads all fail (offline) keeps the card
-    /// it had, says when and why the run again measured nothing, and is due
+    /// A study's end frames what it moved: the layout, badge and catalog,
+    /// once each after its last `studies` frame. Kept and run again with
+    /// every read failing (offline), it keeps the card it had and frames them
+    /// again, says when and why the run again measured nothing, and is due
     /// again at the next close.
     #[test]
-    fn a_kept_run_again_that_measures_nothing_keeps_the_card_before() {
+    fn a_study_end_frames_what_it_moved_and_a_run_again_that_measures_nothing_restores_its_card() {
         let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
         let bars = daily();
         let evening = |i: usize| bars[i].time + 22 * 3_600;
@@ -2052,7 +2072,9 @@ mod tests {
             .collect();
         let spec = serde_json::from_value(json!({"events": {"list": list}, "horizons": [1]}))
             .expect("a spec");
-        let runs = Runs::default();
+        let changes = Stamper::booted();
+        let mut frames = changes.subscribe();
+        let runs = Runs::framing(changes);
         let good = bars.clone();
         let first = (runs.study(
             &setup(
@@ -2070,16 +2092,25 @@ mod tests {
         .expect("runs");
         let card = first.card.clone().expect("a card");
         assert_eq!(card.symbols, ["equity:SIMA"]);
-        runs.keep(
-            desk,
-            dir.path(),
-            &Kept::Study(first.id.clone()),
-            evening(250),
-            Due::Close,
-        )
-        .expect("stamped");
+        let verdict: Vec<String> = ["layout", "badge", "catalog"]
+            .iter()
+            .map(|what| format!("desk/{desk}/{what}"))
+            .collect();
+        let paths = drained(&mut frames);
+        let tail = paths.len() - verdict.len();
+        let mut moved = paths[tail..].to_vec();
+        moved.sort();
+        let mut want = verdict.clone();
+        want.sort();
+        assert_eq!(moved, want, "{paths:?}");
+        let study = format!("desk/{desk}/studies/{}", first.id);
+        assert!(paths[..tail].iter().all(|p| *p == study), "{paths:?}");
+
         let view = Kept::Study(first.id.clone());
+        runs.keep(desk, dir.path(), &view, evening(250), Due::Close)
+            .expect("stamped");
         assert!(runs.due(dir.path(), &view, evening(251)));
+        drained(&mut frames);
         let offline = |_: &SubscriptionKey, _, _| {
             Err(Unread {
                 why: "offline".into(),
@@ -2103,6 +2134,22 @@ mod tests {
                 "{reason}"
             );
         }
+        let paths = drained(&mut frames);
+        for what in &verdict {
+            let n = paths.iter().filter(|p| *p == what).count();
+            assert_eq!(
+                n, 2,
+                "the end and the restored card each frame {what}: {paths:?}"
+            );
+        }
+        let last = paths
+            .iter()
+            .rposition(|p| *p == study)
+            .expect("a study frame");
+        assert!(
+            paths[last..].iter().filter(|p| verdict.contains(p)).count() >= verdict.len(),
+            "{paths:?}"
+        );
         assert!(!runs.due(dir.path(), &view, evening(251) + 3_600));
         assert!(
             runs.due(dir.path(), &view, evening(252)),
@@ -2121,90 +2168,6 @@ mod tests {
             }
         }
         paths
-    }
-
-    /// A study's end frames what it moved: the layout, badge and catalog,
-    /// once each after its last `studies` frame, and again after a run again
-    /// restores the card before.
-    #[test]
-    fn a_study_end_frames_the_layout_badge_and_catalog() {
-        let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
-        let bars = daily();
-        let list: Vec<Value> = ([100, 200].iter())
-            .map(|&i| json!({"symbol": "equity:SIMA", "at_utc": bars[i].time}))
-            .collect();
-        let spec = serde_json::from_value(json!({"events": {"list": list}, "horizons": [1]}))
-            .expect("a spec");
-        let changes = Stamper::booted();
-        let mut frames = changes.subscribe();
-        let runs = Runs::framing(changes);
-        let now = bars[250].time + 22 * 3_600;
-        let good = bars.clone();
-        let first = (runs.study(
-            &setup(
-                desk,
-                dir.path(),
-                now,
-                Box::new(move |_: &SubscriptionKey, _, _| Ok(good.clone().into())),
-            ),
-            &Lane::start(),
-            spec,
-            &[],
-            &Carried::default(),
-            &|_| {},
-        ))
-        .expect("runs");
-        let verdict: Vec<String> = ["layout", "badge", "catalog"]
-            .iter()
-            .map(|what| format!("desk/{desk}/{what}"))
-            .collect();
-        let paths = drained(&mut frames);
-        let tail = paths.len() - verdict.len();
-        let mut moved = paths[tail..].to_vec();
-        moved.sort();
-        let mut want = verdict.clone();
-        want.sort();
-        assert_eq!(moved, want, "{paths:?}");
-        let study = format!("desk/{desk}/studies/{}", first.id);
-        assert!(paths[..tail].iter().all(|p| *p == study), "{paths:?}");
-
-        let offline = |_: &SubscriptionKey, _, _| {
-            Err(Unread {
-                why: "offline".into(),
-                tried: Vec::new(),
-            })
-        };
-        let view = Kept::Study(first.id.clone());
-        runs.keep(
-            desk,
-            dir.path(),
-            &Kept::Study(first.id.clone()),
-            now,
-            Due::Close,
-        )
-        .expect("stamped");
-        drained(&mut frames);
-        runs.refresh(
-            setup(desk, dir.path(), now + 86_400, Box::new(offline)),
-            view.clone(),
-        );
-        settled(&runs, std::slice::from_ref(&view));
-        let paths = drained(&mut frames);
-        for what in &verdict {
-            let n = paths.iter().filter(|p| *p == what).count();
-            assert_eq!(
-                n, 2,
-                "the end and the restored card each frame {what}: {paths:?}"
-            );
-        }
-        let last = paths
-            .iter()
-            .rposition(|p| *p == study)
-            .expect("a study frame");
-        assert!(
-            paths[last..].iter().filter(|p| verdict.contains(p)).count() >= verdict.len(),
-            "{paths:?}"
-        );
     }
 
     /// Fri 2026-11-13, 16:00 ET.
@@ -2384,52 +2347,6 @@ mod tests {
                 .count();
             assert_eq!(warned, 1, "{view:?}");
         }
-    }
-
-    #[test]
-    fn a_cancelled_study_reads_cancelled_once_reloaded_from_disk() {
-        let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
-        let bars = daily();
-        let now = bars[459].time + 86_400;
-        let spec = serde_json::from_value(json!({
-            "events": {"list": [
-                {"symbol": "equity:SIMA", "at_utc": bars[100].time},
-                {"symbol": "equity:SIMB", "at_utc": bars[100].time},
-            ]},
-        }))
-        .expect("a spec");
-        let (open, gate) = mpsc::channel::<()>();
-        let read = move |key: &SubscriptionKey, _, _| {
-            if key.symbol == crate::it("equity:SIMA") {
-                let _ = gate.recv_timeout(HANG);
-            }
-            Ok(bars.clone().into())
-        };
-        let runs = Runs::default();
-        let _reply = runs.start(setup(desk, dir.path(), now, Box::new(read)), spec);
-        let start = Instant::now();
-        let id = loop {
-            if let Some(run) = runs.list(desk, None).0.pop() {
-                break run.id;
-            }
-            assert!(start.elapsed() < HANG, "the run is held");
-        };
-        runs.cancel(desk, &id).expect("running");
-        // A cancel before the first read leaves no read waiting.
-        let _ = open.send(());
-        let cancelled = ended(&runs, desk, &id);
-        assert_eq!(cancelled.state, RunState::Cancelled);
-        drop(runs);
-        let reloaded = (Runs::default().one(desk, Some(dir.path()), &id)).expect("stored");
-        assert!(cancelled.elapsed_ms.is_some() && reloaded.elapsed_ms.is_none());
-        assert_eq!(
-            StudyRun {
-                elapsed_ms: None,
-                refused: None,
-                ..cancelled
-            },
-            reloaded
-        );
     }
 
     /// A playbook's rank step stores its table again: the held copy an alert

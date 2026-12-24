@@ -332,6 +332,12 @@ mod tests {
         assert_eq!(held, [0.0, 1.0, 0.0, 1.0], "a trigger");
     }
 
+    /// Another symbol's close at each of our bars is its newest bar's ended
+    /// by that bar's end. A daily study's reads a crypto day, which ends at
+    /// the next UTC midnight, from the day before ours; a 5m study's daily
+    /// close is the newest closed session's, asked as daily bars from the one
+    /// holding the span's start: never the session the bar is in, nor one
+    /// forming at `now`.
     #[test]
     fn another_symbols_close_comes_from_no_bar_ending_after_ours() {
         // Equity sessions close at 16:00 New York; a crypto day ends at the next UTC midnight.
@@ -361,16 +367,8 @@ mod tests {
             // The bar of the day before ours: our date's own ends at the next midnight.
             assert_eq!(first + k * 86_400, midnight(days[i]) - 86_400, "bar {i}");
         }
-    }
 
-    /// A 5m study's daily close of another symbol is the newest session's
-    /// that closed by each bar's end, asked as daily bars from the one holding
-    /// the span's start: never the session the bar is in, nor one forming at
-    /// `now`.
-    #[test]
-    fn an_intraday_studys_daily_close_is_the_prior_sessions() {
         let days = opens(3);
-        let midnight = |open: i64| open - open.rem_euclid(86_400);
         let ours: Vec<OHLCV> = (days.iter())
             .flat_map(|&open| (0..6).map(move |k| bar(open + 300 * k, 100.0, 100.0)))
             .collect();
@@ -572,58 +570,43 @@ mod tests {
         }
     }
 
-    /// A re-read's first bar is later than the run's: a row stamped before it
-    /// is still the as-of row.
+    /// A product feature reads the as-of row of the symbol it names in `on`,
+    /// else the study's own; a row stamped before the first bar is one too,
+    /// as a re-read's first bar is later than the run's.
     #[test]
-    fn a_product_feature_reads_the_row_stamped_before_its_first_bar() {
-        let product = toy_levels();
-        let days = opens(2);
-        let ours: Vec<OHLCV> = days.iter().map(|&t| bar(t, 100.0, 100.0)).collect();
-        let stamp = days[0] - 5 * 86_400;
-        let rows = |g: &taji_brokerage::Get| {
-            let row = json!([{"knowable_utc": stamp, "ts_utc": stamp, "level": 7.0}]);
-            let kept = if g.from.is_none_or(|from| stamp >= from) {
-                row
-            } else {
-                json!([])
-            };
-            Ok(vec![product.batch(&kept).expect("a batch").into()])
-        };
-        let spec: Spec = serde_json::from_value(json!({
-            "events": {"list": [{"symbol": "equity:AAPL", "at_utc": ours[0].time}], "timeframe": "D"},
-            "horizons": [1],
-            "from_utc": stamp - 86_400,
-        }))
-        .expect("a spec");
-        let plan = run::plan(&spec, 2_000_000_000).expect("plans");
-        let key = plan.key(crate::it("equity:AAPL"));
-        let (bars, ends) = crate::indicators::classified_on(&key, &ours);
-        let bars_of: &ReadBars = &|_, _, _| Ok(Vec::new().into());
-        let host = IndicatorHost::of(taji_indicators::defs::DEFS);
-        let cx = Reads {
-            host: &host,
-            desk: DeskId::new(),
-            lane: Lane::shared(),
-            bars: bars_of,
-            rows: &rows,
-            now: 2_000_000_000,
-        };
-        let column: taji_pane_layout::ProductColumn =
-            serde_json::from_value(json!({"name": "toy-d3.levels", "column": "level"})).unwrap();
-        let of = FeatureOf::Product {
-            product: column,
-            on: None,
-        };
-        let got = series(&of, &plan, &key, &bars, &ends, &cx);
-        assert_eq!(got.expect("reads"), [7.0, 7.0]);
-    }
-
-    #[test]
-    fn a_split_on_a_product_with_on_reads_that_symbols_rows() {
+    fn a_product_feature_reads_the_as_of_row_of_its_on_else_the_studys_symbol() {
         use std::cell::RefCell;
         let product = toy_levels();
         let days = opens(2);
         let ours: Vec<OHLCV> = days.iter().map(|&t| bar(t, 100.0, 100.0)).collect();
+        let host = IndicatorHost::of(taji_indicators::defs::DEFS);
+        // Each split of `splits` under a study from `from`, read off `rows`.
+        let features = |splits: serde_json::Value, from: i64, rows: &ReadRows| -> Vec<Vec<f64>> {
+            let spec: Spec = serde_json::from_value(json!({
+                "events": {"list": [{"symbol": "equity:AAPL", "at_utc": ours[0].time}], "timeframe": "D"},
+                "horizons": [1],
+                "splits": splits,
+                "from_utc": from,
+            }))
+            .expect("a spec");
+            let plan = run::plan(&spec, 2_000_000_000).expect("plans");
+            let key = plan.key(crate::it("equity:AAPL"));
+            let (bars, ends) = crate::indicators::classified_on(&key, &ours);
+            let bars_of: &ReadBars = &|_, _, _| Ok(Vec::new().into());
+            let cx = Reads {
+                host: &host,
+                desk: DeskId::new(),
+                lane: Lane::shared(),
+                bars: bars_of,
+                rows,
+                now: 2_000_000_000,
+            };
+            (spec.splits.iter())
+                .map(|split| series(&split.of, &plan, &key, &bars, &ends, &cx).expect("reads"))
+                .collect()
+        };
+        let levels = json!({"name": "toy-d3.levels", "column": "level"});
+
         let asked: RefCell<Vec<String>> = RefCell::new(Vec::new());
         let rows = |g: &taji_brokerage::Get| {
             asked.borrow_mut().push(g.symbols[0].to_string());
@@ -635,36 +618,26 @@ mod tests {
             let row = json!([{"knowable_utc": 0, "ts_utc": 0, "level": level}]);
             Ok(vec![product.batch(&row).expect("a batch").into()])
         };
-        let levels = json!({"name": "toy-d3.levels", "column": "level"});
-        let spec: Spec = serde_json::from_value(json!({
-            "events": {"list": [{"symbol": "equity:AAPL", "at_utc": ours[0].time}], "timeframe": "D"},
-            "horizons": [1],
-            "splits": [
-                {"of": {"product": levels, "on": "index:$VIX"}, "above": 20},
-                {"of": {"product": levels}, "above": 20},
-            ],
-            "from_utc": 0,
-        }))
-        .expect("a spec");
-        let plan = run::plan(&spec, 2_000_000_000).expect("plans");
-        let key = plan.key(crate::it("equity:AAPL"));
-        let (bars, ends) = crate::indicators::classified_on(&key, &ours);
-        let bars_of: &ReadBars = &|_, _, _| Ok(Vec::new().into());
-        let host = IndicatorHost::of(taji_indicators::defs::DEFS);
-        let cx = Reads {
-            host: &host,
-            desk: DeskId::new(),
-            lane: Lane::shared(),
-            bars: bars_of,
-            rows: &rows,
-            now: 2_000_000_000,
-        };
-        let [on, own] = [0, 1]
-            .map(|k| series(&spec.splits[k].of, &plan, &key, &bars, &ends, &cx).expect("reads"));
-        assert_eq!(on, [20.0, 20.0]);
-        assert_eq!(own, [1.0, 1.0]);
+        let splits = json!([
+            {"of": {"product": levels, "on": "index:$VIX"}, "above": 20},
+            {"of": {"product": levels}, "above": 20},
+        ]);
+        assert_eq!(features(splits, 0, &rows), [[20.0, 20.0], [1.0, 1.0]]);
         let asked = asked.into_inner();
         assert!(asked.contains(&"index:$VIX".to_owned()), "{asked:?}");
         assert!(asked.contains(&"equity:AAPL".to_owned()), "{asked:?}");
+
+        let stamp = days[0] - 5 * 86_400;
+        let rows = |g: &taji_brokerage::Get| {
+            let row = json!([{"knowable_utc": stamp, "ts_utc": stamp, "level": 7.0}]);
+            let kept = if g.from.is_none_or(|from| stamp >= from) {
+                row
+            } else {
+                json!([])
+            };
+            Ok(vec![product.batch(&kept).expect("a batch").into()])
+        };
+        let own = json!([{"of": {"product": levels}, "above": 20}]);
+        assert_eq!(features(own, stamp - 86_400, &rows), [[7.0, 7.0]]);
     }
 }
