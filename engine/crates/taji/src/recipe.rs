@@ -86,7 +86,7 @@ pub struct DeskRecipe {
     /// sentence: drawings and the alerts on them, a popup, a chart's view or
     /// frozen window, a card's question, on-focus count and count since
     /// Keep, an alert ended, an alert's start of the agent, another version
-    /// of a custom.
+    /// of a custom, a custom's expected answers.
     pub left_out: Vec<String>,
 }
 
@@ -2037,6 +2037,13 @@ pub(crate) mod tests {
             desk["playbooks"] = json!([playbook.expect("a playbook").written()]);
             let desk = checked(desk).expect("a desk");
             assert_eq!(desk.not_built, Vec::<String>::new());
+            let cases =
+                crate::expected::load_indicator_file(&dir.join("indicator.expected.json")).unwrap();
+            let held = crate::customs::check(&text("indicator.rs"), &cases);
+            let report = held.report.expect("compiles");
+            let expected = (report.invariants.iter()).filter(|one| one.name == "expected");
+            assert_eq!(expected.clone().count(), cases.len());
+            assert!(expected.clone().all(|one| one.ok), "{report:?}");
             opened.push(desk);
         }
     }

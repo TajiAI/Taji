@@ -1976,6 +1976,25 @@ impl Installed {
         crate::expected::load_plugin_dir(&self.dir(id, n)).unwrap_or_default()
     }
 
+    /// [`Self::expected`] of the head `n`, which a write passes over none of.
+    ///
+    /// # Errors
+    /// 500 `io` naming the version where an `answer.json` is kept and they do not load.
+    fn answers(&self, id: &str, n: u32) -> Result<Vec<crate::expected::PluginCase>, Reply> {
+        let dir = self.dir(id, n);
+        crate::expected::load_plugin_dir(&dir).or_else(|why| {
+            let mut cases = std::fs::read_dir(dir.join("expected"))
+                .into_iter()
+                .flatten()
+                .flatten();
+            if cases.any(|case| case.path().join("answer.json").exists()) {
+                let why = format!("{}: {why}", dir.display());
+                return Err(Reply::refusal(Code::Io, why));
+            }
+            Ok(Vec::new())
+        })
+    }
+
     /// `files` held to a write's bounds and `m`, their manifest, [`admit`]ted
     /// for `id`, its `taji` range one this kernel is in: asked here alone,
     /// never of a version already stored.
@@ -2017,14 +2036,13 @@ impl Installed {
         if base != head {
             return Err(stale(id, base, head));
         }
+        let answers = head.map_or_else(|| Ok(Vec::new()), |head| self.answers(id, head))?;
         let hosts = hosts(&m);
         let floating = self.registry.draft(id);
         let (n, report) = self
             .stored_checked(id, head, &files, &m, note, from)
             .await?;
-        let expected_changed = head.map_or_else(Vec::new, |prev| {
-            crate::expected::moved_plugin(&self.expected(id, prev), &self.expected(id, n))
-        });
+        let expected_changed = crate::expected::moved(&answers, &self.expected(id, n));
         let (serves, added) = self.followed(id, n, m, &expected_changed).await?;
         self.retire(floating, id, serves);
         Ok(PluginWritten {
@@ -2327,7 +2345,7 @@ impl Installed {
             .map(|v| {
                 let cases = self.expected(id, v.n);
                 let expected_changed = match &prev {
-                    Some(before) => crate::expected::moved_plugin(before, &cases),
+                    Some(before) => crate::expected::moved(before, &cases),
                     None => Vec::new(),
                 };
                 prev = Some(cases);
@@ -4933,6 +4951,26 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 ])
             );
             assert_eq!(list[3]["expected_changed"], json!([dropped]));
+
+            // A head whose answers do not load refuses a write, naming them; an `expected/` of none is no answer.
+            let mut later = with_expected("later", Some((3000, "a\n")));
+            for f in &mut later {
+                if f.path.ends_with("answer.json") {
+                    f.text = f.text.replacen('{', "{\"since\": 1, ", 1);
+                }
+            }
+            assert_eq!(kept(&rig, "mine", later), 5);
+            let (status, error, body) = refused(write(&rig, "mine", Some(5), described("v6")));
+            assert_eq!((status, error.as_str()), (500, "io"), "{body}");
+            let why = body["reason"].as_str().unwrap();
+            for said in ["/mine/5: two-prints: answer.json: ", "`since`"] {
+                assert!(why.contains(said), "{why}");
+            }
+            assert_eq!(rig.installed.answers("mine", 3).unwrap().len(), 1);
+            let mut notes = described("notes");
+            notes.push(file("expected/notes.txt", "none kept"));
+            let n = kept(&rig, "mine", notes);
+            assert_eq!(rig.installed.answers("mine", n).unwrap(), []);
 
             // plugins.json must gain no member on Version so older kernels can still read it.
             let record_json = std::fs::read_to_string(rig.state().join("plugins.json")).unwrap();

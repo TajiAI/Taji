@@ -7739,7 +7739,10 @@ impl App {
             Ok(dir) => dir,
             Err(refused) => return refused,
         };
-        let cases = Cases::of(&self.indicator_host.customs, desk, &dir, &name, expected);
+        let cases = match Cases::of(&self.indicator_host.customs, desk, &dir, &name, expected) {
+            Ok(cases) => cases,
+            Err(refused) => return refused,
+        };
         let (answer, pending) = mpsc::sync_channel(1);
         let proxy = self.wake.clone();
         self.tokio_handle.spawn_blocking(move || {
@@ -9732,7 +9735,11 @@ impl App {
                     let dir = self.native.desk_dir(desk)?;
                     Some(crate::customs::expected(customs, desk, &dir, &name?))
                 };
-                let cases = expected.or_else(head).unwrap_or_default();
+                let cases = expected
+                    .map(Ok)
+                    .or_else(head)
+                    .transpose()?
+                    .unwrap_or_default();
                 let (answer, pending) = mpsc::sync_channel(1);
                 self.tokio_handle.spawn_blocking(move || {
                     let _ = answer.send(Reply::of(200, &crate::customs::check(&source, &cases)));

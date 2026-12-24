@@ -18,7 +18,7 @@ use taji_script::{DefId, Diagnostic, Invariant, Lane, Report, fixture_feeds};
 use taji_types::DeskId;
 
 use crate::desks_dir::{self, LoadedDesk};
-use crate::expected::{IndicatorAnswer, compare_indicator, moved_indicator};
+use crate::expected::{IndicatorAnswer, compare_indicator, moved};
 use crate::indicators::{classified_on, history, syminfo};
 use crate::wire::Reply;
 
@@ -254,29 +254,40 @@ pub struct Cases {
 impl Cases {
     /// A write of `name` on the Desk at `dir`: `given`, else its head's
     /// carried over.
-    #[must_use]
+    ///
+    /// # Errors
+    /// As [`expected()`], `given` or not.
     pub fn of(
         customs: &Customs,
         desk: DeskId,
         dir: &Path,
         name: &str,
         given: Option<Vec<IndicatorAnswer>>,
-    ) -> Self {
-        let head = expected(customs, desk, dir, name);
-        Self {
+    ) -> Result<Self, Reply> {
+        let head = expected(customs, desk, dir, name)?;
+        Ok(Self {
             held: given.unwrap_or_else(|| head.clone()),
             head,
-        }
+        })
     }
 }
 
 /// The expected answers the newest version of `name` on the Desk at `dir`
 /// holds; none for a name with no version.
-#[must_use]
-pub fn expected(customs: &Customs, desk: DeskId, dir: &Path, name: &str) -> Vec<IndicatorAnswer> {
-    (customs.latest(Some(desk), name)).map_or_else(Vec::new, |head| {
-        desks_dir::expected(&dir.join(desks_dir::INDICATORS).join(name), head.n)
-    })
+///
+/// # Errors
+/// 500 `io` naming their file where it does not load: no write passes over answers it cannot read.
+pub fn expected(
+    customs: &Customs,
+    desk: DeskId,
+    dir: &Path,
+    name: &str,
+) -> Result<Vec<IndicatorAnswer>, Reply> {
+    let Some(head) = customs.latest(Some(desk), name) else {
+        return Ok(Vec::new());
+    };
+    desks_dir::expected(&dir.join(desks_dir::INDICATORS).join(name), head.n)
+        .map_err(|why| Reply::refusal(Code::Io, why))
 }
 
 /// A source that passed its check and its [`Cases`], for [`store`].
@@ -328,7 +339,7 @@ pub fn passed(source: &str, cases: Cases) -> Result<Passed, Reply> {
 /// or, unset, the head's cases, then [`store`].
 ///
 /// # Errors
-/// As [`passed`] and [`store`].
+/// As [`expected()`], [`passed`] and [`store`].
 pub fn write(
     customs: &Customs,
     desk: DeskId,
@@ -338,7 +349,7 @@ pub fn write(
     note: &str,
     expected: Option<Vec<IndicatorAnswer>>,
 ) -> Result<(IndicatorWritten, bool), Reply> {
-    let cases = Cases::of(customs, desk, dir, name, expected);
+    let cases = Cases::of(customs, desk, dir, name, expected)?;
     let passed = passed(source, cases)?;
     store(customs, desk, dir, name, source, note, passed)
 }
@@ -369,7 +380,9 @@ pub fn store(
     if note.len() > crate::written::MAX_NOTE {
         return Err(Reply::refusal(Code::BadAsk, "note is past 1 KiB"));
     }
-    if expected(customs, desk, dir, name) != head {
+    // Two spellings of a number are equal, though one may hold the answer looser.
+    let same = |a: &[IndicatorAnswer], b: &[IndicatorAnswer]| a == b && moved(a, b).is_empty();
+    if !same(&expected(customs, desk, dir, name)?, &head) {
         return Err(Reply::refusal(
             Code::Busy,
             format!(
@@ -382,7 +395,7 @@ pub fn store(
     let ran = customs.current(Some(desk), name).map(|v| v.n);
     let latest = customs.latest(Some(desk), name);
     let after = latest.as_ref().map_or(0, |v| v.n);
-    let version = match latest.filter(|v| &*v.source == source && held == head) {
+    let version = match latest.filter(|v| &*v.source == source && same(&head, &held)) {
         Some(newest) => newest,
         None => {
             let n = desks_dir::write_indicator(&at, after, source, note, &held).map_err(io)?;
@@ -404,7 +417,7 @@ pub fn store(
     Ok((
         IndicatorWritten {
             definition: version.definition(),
-            expected_changed: moved_indicator(&head, &held),
+            expected_changed: moved(&head, &held),
             report,
         },
         ran != Some(version.n),
@@ -459,7 +472,7 @@ pub fn seat(
 
 /// `name`'s versions on the Desk at `dir` ([`desks_dir::versions`]), each
 /// `runs` where `customs` holds it compiled, and telling which expected answers
-/// it changed.
+/// it changed, as the whole does of an older version seated.
 #[must_use]
 pub fn versions(
     customs: &Customs,
@@ -469,13 +482,19 @@ pub fn versions(
 ) -> crate::wire::DeskVersions {
     let at = dir.join(desks_dir::INDICATORS).join(name);
     let mut held = desks_dir::versions(&at, desks_dir::INDICATOR_FILES);
-    let mut before = Vec::new();
+    let (mut before, mut seated) = (Vec::new(), Vec::new());
     for k in &mut held.versions {
-        let cases = desks_dir::expected(&at, k.version);
-        k.expected_changed = moved_indicator(&before, &cases);
+        let cases = desks_dir::expected(&at, k.version).unwrap_or_default();
+        k.expected_changed = moved(&before, &cases);
+        if held.seated == Some(k.version) {
+            seated.clone_from(&cases);
+        }
         before = cases;
         k.runs = (customs.resolve(Some(desk), &format!("{name}@{}", k.version)))
             .is_some_and(|v| v.manifest.is_some());
+    }
+    if held.seated != held.head {
+        held.expected_changed = moved(&before, &seated);
     }
     held
 }
@@ -981,7 +1000,8 @@ pub(crate) mod tests {
     }
 
     /// The head's cases run on a write that names none, and stay with the
-    /// version it stores; `[]` drops them, which is told once.
+    /// version it stores; `[]` drops them, which is told once. A head whose
+    /// answers do not load refuses a write.
     #[test]
     fn heavy_an_omitted_expected_carries_over() {
         let held = Held::new();
@@ -991,7 +1011,7 @@ pub(crate) mod tests {
         assert_eq!(held.wrote(&sources[1], None), ("mean@2".into(), vec![]));
         let of =
             |n| desks_dir::expected(&held.0.path().join(desks_dir::INDICATORS).join("mean"), n);
-        assert_eq!(of(2), cases);
+        assert_eq!(of(2), Ok(cases));
         let dropped = "two-bar-mean (worked by hand): case was dropped".to_owned();
         assert_eq!(
             held.wrote(&sources[2], Some(vec![])),
@@ -1009,11 +1029,27 @@ pub(crate) mod tests {
                 "4.rs"
             ]
         );
+
+        // Answers that do not load refuse a write naming their file, whether or not it brings its own.
+        let file = (held.0.path().join(desks_dir::INDICATORS)).join("mean/4.expected.json");
+        let later = crate::expected::indicator_file(&[case(json!({}))]);
+        std::fs::write(&file, later.replacen("{\"", "{\"since\":1,\"", 1)).unwrap();
+        let before = held.files();
+        for expected in [None, Some(vec![])] {
+            let refused = held.write(&sources[0], expected).expect_err("unread");
+            let why = refused.reason();
+            assert_eq!(refused.status, 500, "{why}");
+            assert!(
+                why.starts_with(&format!("{}: unknown field `since`", file.display())),
+                "{why}"
+            );
+        }
+        assert_eq!(held.files(), before);
     }
 
     /// The same source under another answer is a version of its own, told; the
     /// same under the same is the head. One checked against a head whose
-    /// answers moved meanwhile is refused.
+    /// answers moved meanwhile is refused. A seat tells the same of an older one.
     #[test]
     fn heavy_a_changed_expected_is_a_new_version() {
         let held = Held::new();
@@ -1023,11 +1059,23 @@ pub(crate) mod tests {
             held.wrote(MEAN, cases(json!({}))),
             ("mean@1".into(), vec![])
         );
-        let began = Cases::of(&held.1, held.2, held.0.path(), "mean", None);
+        let respelt = json!([
+            {"at": 1_767_623_400, "value": null},
+            {"at": 1_767_624_300, "value": "11.0"},
+            {"at": 1_767_625_200, "value": "13.0"}
+        ]);
+        assert_eq!(
+            held.wrote(MEAN, cases(json!({ "values": respelt }))),
+            (
+                "mean@2".into(),
+                vec!["two-bar-mean (worked by hand): held to 0.05, was exact".into()]
+            )
+        );
+        let began = Cases::of(&held.1, held.2, held.0.path(), "mean", None).unwrap();
         assert_eq!(
             held.wrote(MEAN, cases(json!({"by": "last", "tol": "0.5"}))),
             (
-                "mean@2".into(),
+                "mean@3".into(),
                 vec!["two-bar-mean (worked by hand): tolerance set to 0.5; basis is now only what the last version answered".into()]
             )
         );
@@ -1041,7 +1089,15 @@ pub(crate) mod tests {
                 "another write changed mean's expected answers while this one was checked: write it again"
             )
         );
-        assert_eq!(held.files().len(), 4, "{:?}", held.files());
+        assert_eq!(held.files().len(), 6, "{:?}", held.files());
+
+        // An older version seated tells what it changes of the head's, on its answer and every read; the head nothing.
+        let told = "two-bar-mean (only what the last version answered): tolerance removed (was 0.5); basis is now worked by hand";
+        for (n, told) in [(1, vec![told]), (3, vec![])] {
+            let answer = seat(&held.1, held.2, held.0.path(), "mean", n).expect("seated");
+            assert_eq!(answer.expected_changed, told, "{n}");
+            assert_eq!(versions(&held.1, held.2, held.0.path(), "mean"), answer);
+        }
     }
 
     /// A case is computed as a chart computes it: its symbol's tick is there to

@@ -23,13 +23,17 @@ pub const MAX_CASES: usize = 16;
 pub const MAX_SAID: usize = 200;
 /// Most differing cells listed in one refusal.
 pub const MAX_LISTED_CELLS: usize = 10;
-/// Most change sentences listed by [`moved`] before `"and N more"`.
-pub const MAX_MOVED: usize = 10;
+/// Most changed rows of one case told by [`moved`] before `"and N more rows"`.
+const MAX_MOVED_ROWS: usize = 10;
+/// The least slack of an expected 0 with no `tol`: a share of it is 0, which float rounding alone is past.
+const ZERO_SLACK: f64 = 1e-9;
 /// Most bytes in an indicator's `expected` JSON payload (256 KiB).
 pub const MAX_INDICATOR_BYTES: usize = 256 << 10;
 
 /// Who vouches for an expected answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum By {
     Trader,
@@ -67,7 +71,7 @@ impl fmt::Display for By {
     }
 }
 
-/// One plugin case's `answer.json`.
+/// One plugin case's `expected/<case>/answer.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PluginAnswer {
@@ -133,7 +137,7 @@ pub struct ExpectedValue {
     pub value: Option<Decimal>,
 }
 
-/// One expected-answer case for a written indicator.
+/// One expected-answer case for a written indicator, an item of `expected` in its `<N>.expected.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IndicatorAnswer {
@@ -175,26 +179,26 @@ pub struct PluginCase {
 }
 
 /// Either kind of expected-answer case, for [`moved`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum Case {
-    Plugin(PluginCase),
-    Indicator(IndicatorAnswer),
+pub trait Case {
+    fn name(&self) -> &str;
+    fn by(&self) -> By;
+    /// What `new` holds otherwise, a clause each: how closely it is held and on whose word, then its rows.
+    fn diff(&self, new: &Self) -> Vec<String>;
 }
 
-impl Case {
-    fn name(&self) -> &str {
-        match self {
-            Self::Plugin(c) => &c.name,
-            Self::Indicator(c) => &c.name,
-        }
-    }
-
-    fn by(&self) -> By {
-        match self {
-            Self::Plugin(c) => c.answer.by,
-            Self::Indicator(c) => c.by,
-        }
-    }
+/// The `$defs` of `schema/taji.json` that an expected answer's file is.
+#[cfg(test)]
+pub(crate) fn defs() -> serde_json::Map<String, Value> {
+    // JSON Schema defines no number format.
+    let bare = |schema: &mut schemars::Schema| {
+        schema.remove("format");
+    };
+    let mut held = schemars::generate::SchemaSettings::draft2020_12()
+        .with_transform(schemars::transform::RecursiveTransform(bare))
+        .into_generator();
+    held.subschema_for::<PluginAnswer>();
+    held.subschema_for::<IndicatorAnswer>();
+    held.take_definitions(true)
 }
 
 /// Whether `name` matches `[a-z0-9-]{1,64}`.
@@ -327,10 +331,10 @@ pub fn validate_indicator(cases: &[IndicatorAnswer]) -> Result<(), String> {
     Ok(())
 }
 
-/// Validates every named column and value shape in `answer` against `decl`.
+/// Validates every named column and value shape in `answer` against `decl`, each row naming its instant where `decl` has one.
 ///
 /// # Errors
-/// Describes the first unknown column, unknown word, or incompatible expected value.
+/// Describes the first unknown column, unknown word, incompatible expected value, or row of no instant.
 pub fn validate_plugin_against(answer: &PluginAnswer, decl: &ProductDecl) -> Result<(), String> {
     for key in answer.words.keys() {
         if !decl.words.iter().any(|w| w.name == *key) {
@@ -339,6 +343,9 @@ pub fn validate_plugin_against(answer: &PluginAnswer, decl: &ProductDecl) -> Res
     }
     let cols: HashMap<&str, &ColumnDecl> =
         decl.columns.iter().map(|c| (c.name.as_str(), c)).collect();
+    let instants: Vec<&str> = (["ts_ms", "ts_utc"].into_iter())
+        .filter(|name| cols.contains_key(name))
+        .collect();
     for (i, row) in answer.rows.iter().enumerate() {
         for (col_name, value) in row {
             let Some(col) = cols.get(col_name.as_str()) else {
@@ -359,6 +366,13 @@ pub fn validate_plugin_against(answer: &PluginAnswer, decl: &ProductDecl) -> Res
                     col.r#type.as_str()
                 ));
             }
+        }
+        let named = |name: &&str| row.get(*name).is_some_and(|at| !at.is_null());
+        if !instants.is_empty() && !instants.iter().any(named) {
+            return Err(format!(
+                "row {i} names no `{}`: say the instant it is of, or any row's would pass",
+                instants.join("` or `")
+            ));
         }
     }
     Ok(())
@@ -457,35 +471,38 @@ fn fmt_safe_scalar(v: &Value) -> Option<String> {
     }
 }
 
-fn column_finest_scales(answer: &PluginAnswer, decl: &ProductDecl) -> HashMap<String, u32> {
-    let mut scales = HashMap::new();
-    for col in &decl.columns {
-        let mut finest = 0u32;
-        for row in &answer.rows {
-            let Some(val) = row.get(&col.name) else {
-                continue;
-            };
-            match col.r#type {
-                ColumnType::Int | ColumnType::Float | ColumnType::Decimal => {
-                    if let Some(d) = value_decimal(val) {
-                        finest = finest.max(d.scale());
-                    }
-                }
-                ColumnType::ListInt | ColumnType::ListFloat | ColumnType::ListDecimal => {
-                    if let Some(arr) = val.as_array() {
-                        for item in arr {
-                            if let Some(d) = value_decimal(item) {
-                                finest = finest.max(d.scale());
-                            }
-                        }
-                    }
-                }
-                ColumnType::String | ColumnType::Bool | ColumnType::Date => {}
-            }
+/// The most fractional digits given in each column of `rows` holding numbers, or lists of them, alone.
+fn finest(rows: &[BTreeMap<String, Value>]) -> BTreeMap<&str, u32> {
+    let mut columns: BTreeMap<&str, Option<u32>> = BTreeMap::new();
+    for (name, value) in rows.iter().flatten() {
+        let items = value
+            .as_array()
+            .map_or(std::slice::from_ref(value), Vec::as_slice);
+        let held = columns.entry(name).or_insert(Some(0));
+        for item in items.iter().filter(|item| !item.is_null()) {
+            *held = (held.zip(value_decimal(item))).map(|(finest, d)| finest.max(d.scale()));
         }
-        scales.insert(col.name.clone(), finest);
     }
-    scales
+    (columns.into_iter())
+        .filter_map(|(name, finest)| Some((name, finest?)))
+        .collect()
+}
+
+/// The most fractional digits given in `values`.
+fn finest_value(values: &[ExpectedValue]) -> u32 {
+    let given = values.iter().filter_map(|v| v.value);
+    given.map(|value| value.scale()).max().unwrap_or(0)
+}
+
+/// `got` against `expected`: within `tol`, unset half a unit of the `finest` digit.
+fn number_agrees(got: f64, expected: Decimal, tol: Option<Decimal>, finest: u32) -> bool {
+    let least = if expected.is_zero() { ZERO_SLACK } else { 0.0 };
+    agree(
+        got,
+        px::to_f64(expected),
+        tol.map(px::to_f64),
+        column_slack(finest).max(least),
+    )
 }
 
 fn scalar_agrees(
@@ -513,15 +530,10 @@ fn scalar_agrees(
             let Some((e, g)) = value_decimal(exp).zip(value_decimal(got)) else {
                 return false;
             };
-            if tol.is_none() && finest == 0 {
+            if tol.is_none() && finest == 0 && !e.is_zero() {
                 e == g
             } else {
-                agree(
-                    px::to_f64(g),
-                    px::to_f64(e),
-                    tol.map(px::to_f64),
-                    column_slack(finest),
-                )
+                number_agrees(px::to_f64(g), e, tol, finest)
             }
         }
         ColumnType::Float => {
@@ -531,7 +543,7 @@ fn scalar_agrees(
             if !g.is_finite() {
                 return false;
             }
-            agree(g, px::to_f64(e), tol.map(px::to_f64), column_slack(finest))
+            number_agrees(g, e, tol, finest)
         }
         ColumnType::ListInt | ColumnType::ListFloat | ColumnType::ListDecimal => {
             let item_kind = match kind {
@@ -566,7 +578,7 @@ pub fn compare_plugin(
         .iter()
         .map(|c| (c.name.as_str(), c.r#type))
         .collect();
-    let scales = column_finest_scales(answer, decl);
+    let scales = finest(&answer.rows);
     let instant_col: Option<(&str, bool)> = if decl.columns.iter().any(|c| c.name == "ts_ms") {
         Some(("ts_ms", true))
     } else if decl.columns.iter().any(|c| c.name == "ts_utc") {
@@ -623,7 +635,7 @@ pub fn compare_plugin(
                     continue;
                 };
                 let got_val = cand.get(col).cloned().unwrap_or(Value::Null);
-                let finest = scales.get(col).copied().unwrap_or(0);
+                let finest = scales.get(col.as_str()).copied().unwrap_or(0);
                 if !scalar_agrees(kind, exp_val, &got_val, answer.tol, finest) {
                     diffs.push((col.as_str(), exp_val, got_val));
                 }
@@ -678,14 +690,7 @@ pub fn compare_indicator(
         .enumerate()
         .map(|(i, &open)| (key(open), i))
         .collect();
-    let finest = answer
-        .values
-        .iter()
-        .filter_map(|v| v.value.as_ref().map(Decimal::scale))
-        .max()
-        .unwrap_or(0);
-    let slack = column_slack(finest);
-    let tol = answer.tol.map(px::to_f64);
+    let finest = finest_value(&answer.values);
 
     let mut listed = Vec::new();
     let mut total_diffs = 0usize;
@@ -715,7 +720,7 @@ pub fn compare_indicator(
             Some(exp) => {
                 if !actual.is_finite() {
                     push_diff(format!("{place} expected {exp}, got na"));
-                } else if !agree(actual, px::to_f64(*exp), tol, slack) {
+                } else if !number_agrees(actual, *exp, answer.tol, finest) {
                     push_diff(format!("{place} expected {exp}, got {actual}"));
                 }
             }
@@ -737,54 +742,52 @@ pub fn compare_indicator(
     ))
 }
 
-/// One kernel-written sentence per changed or dropped case, covering value,
-/// `tol`, `by`, params, window and inputs. Added cases are not listed.
+/// One kernel-written sentence per changed or dropped case, the trader's first,
+/// then those worked by hand. Added cases are not listed.
 /// Never quotes `said` or string values so agent text cannot speak as Taji.
 #[must_use]
-pub fn moved(before: &[Case], after: &[Case]) -> Vec<String> {
-    let before_map: BTreeMap<&str, &Case> = before.iter().map(|c| (c.name(), c)).collect();
-    let after_map: BTreeMap<&str, &Case> = after.iter().map(|c| (c.name(), c)).collect();
-
-    let mut sentences = Vec::new();
-    for (name, old) in &before_map {
-        let shown = if valid_name(name) { *name } else { "a case" };
-        let by = old.by().label();
-        let Some(new) = after_map.get(name) else {
-            sentences.push(format!("{shown} ({by}): case was dropped"));
-            continue;
-        };
-        let clauses = match (old, new) {
-            (Case::Plugin(a), Case::Plugin(b)) => diff_plugin_case(a, b),
-            (Case::Indicator(a), Case::Indicator(b)) => diff_indicator_case(a, b),
-            _ => vec!["case changed".into()],
-        };
-        if !clauses.is_empty() {
-            sentences.push(format!("{shown} ({by}): {}", clauses.join("; ")));
-        }
-    }
-
-    if sentences.len() > MAX_MOVED {
-        let more = sentences.len() - MAX_MOVED;
-        sentences.truncate(MAX_MOVED);
-        sentences.push(format!("and {more} more"));
-    }
-    sentences
+pub fn moved<C: Case>(before: &[C], after: &[C]) -> Vec<String> {
+    let mut before: Vec<&C> = before.iter().collect();
+    before.sort_by(|a, b| (a.by(), a.name()).cmp(&(b.by(), b.name())));
+    (before.into_iter())
+        .filter_map(|old| {
+            let clauses = match after.iter().find(|new| new.name() == old.name()) {
+                Some(new) => old.diff(new),
+                None => vec!["case was dropped".into()],
+            };
+            let shown = if valid_name(old.name()) {
+                old.name()
+            } else {
+                "a case"
+            };
+            (!clauses.is_empty())
+                .then(|| format!("{shown} ({}): {}", old.by().label(), clauses.join("; ")))
+        })
+        .collect()
 }
 
-/// [`moved`] over plugin cases.
-#[must_use]
-pub fn moved_plugin(before: &[PluginCase], after: &[PluginCase]) -> Vec<String> {
-    let b: Vec<Case> = before.iter().cloned().map(Case::Plugin).collect();
-    let a: Vec<Case> = after.iter().cloned().map(Case::Plugin).collect();
-    moved(&b, &a)
+/// How closely an answer is held where its case states no `tol`.
+fn closely(finest: u32) -> String {
+    match finest {
+        0 => "exact".into(),
+        n => format!("to 0.{:0>1$}", 5, n as usize + 1),
+    }
 }
 
-/// [`moved`] over indicator cases.
-#[must_use]
-pub fn moved_indicator(before: &[IndicatorAnswer], after: &[IndicatorAnswer]) -> Vec<String> {
-    let b: Vec<Case> = before.iter().cloned().map(Case::Indicator).collect();
-    let a: Vec<Case> = after.iter().cloned().map(Case::Indicator).collect();
-    moved(&b, &a)
+/// `held to 0.05, was exact`: with no `tol`, the digits an answer is spelled in hold it.
+fn diff_finest(old: u32, new: u32) -> Option<String> {
+    (old != new).then(|| format!("held {}, was {}", closely(new), closely(old)))
+}
+
+/// `rows`, a clause each, the first [`MAX_MOVED_ROWS`] told and the rest counted.
+fn cut(mut rows: Vec<String>) -> Vec<String> {
+    let more = rows.len().saturating_sub(MAX_MOVED_ROWS);
+    if more > 0 {
+        rows.truncate(MAX_MOVED_ROWS);
+        let noun = if more == 1 { "row" } else { "rows" };
+        rows.push(format!("and {more} more {noun}"));
+    }
+    rows
 }
 
 fn diff_tol(old: Option<Decimal>, new: Option<Decimal>, out: &mut Vec<String>) {
@@ -819,13 +822,14 @@ fn safe_col_label(col: &str) -> String {
     }
 }
 
+/// What moved in one row, `None` where nothing did.
 fn diff_row_maps(
     old_row: &BTreeMap<String, Value>,
     new_row: &BTreeMap<String, Value>,
     place: &str,
     skip_col: Option<&str>,
-    out: &mut Vec<String>,
-) {
+) -> Option<String> {
+    let mut out = Vec::new();
     for (col, old_val) in old_row {
         if skip_col == Some(col.as_str()) {
             continue;
@@ -849,6 +853,7 @@ fn diff_row_maps(
         let col_label = safe_col_label(col);
         out.push(format!("{col_label} {place} was added"));
     }
+    (!out.is_empty()).then(|| out.join("; "))
 }
 
 fn detect_instant_col(
@@ -883,14 +888,12 @@ fn unique_by_instant<'a>(
     Some(map)
 }
 
+/// Each row that moved, a clause each: those changed or dropped, then those added.
 fn diff_plugin_rows(
     old_rows: &[BTreeMap<String, Value>],
     new_rows: &[BTreeMap<String, Value>],
-    out: &mut Vec<String>,
-) {
-    if old_rows == new_rows {
-        return;
-    }
+) -> Vec<String> {
+    let mut out = Vec::new();
     if let Some((icol, is_ms)) = detect_instant_col(old_rows, new_rows)
         && let (Some(old_map), Some(new_map)) = (
             unique_by_instant(old_rows, icol),
@@ -900,7 +903,7 @@ fn diff_plugin_rows(
         for (&ts, old_row) in &old_map {
             let place = format!("at {}", format_instant(ts, is_ms));
             match new_map.get(&ts) {
-                Some(new_row) => diff_row_maps(old_row, new_row, &place, Some(icol), out),
+                Some(new_row) => out.extend(diff_row_maps(old_row, new_row, &place, Some(icol))),
                 None => out.push(format!("row {place} was dropped")),
             }
         }
@@ -910,14 +913,17 @@ fn diff_plugin_rows(
                 out.push(format!("row {place} was added"));
             }
         }
-        return;
+        return out;
     }
 
     let common = old_rows.len().min(new_rows.len());
     for i in 0..common {
-        if old_rows[i] != new_rows[i] {
-            diff_row_maps(&old_rows[i], &new_rows[i], &format!("row {i}"), None, out);
-        }
+        out.extend(diff_row_maps(
+            &old_rows[i],
+            &new_rows[i],
+            &format!("row {i}"),
+            None,
+        ));
     }
     for i in common..old_rows.len() {
         out.push(format!("row {i} was dropped"));
@@ -925,78 +931,122 @@ fn diff_plugin_rows(
     for i in common..new_rows.len() {
         out.push(format!("row {i} was added"));
     }
+    out
 }
 
-fn diff_plugin_case(old: &PluginCase, new: &PluginCase) -> Vec<String> {
+impl Case for PluginCase {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn by(&self) -> By {
+        self.answer.by
+    }
+
+    fn diff(&self, new: &Self) -> Vec<String> {
+        let mut out = Vec::new();
+        let (old, now) = (&self.answer, &new.answer);
+        diff_tol(old.tol, now.tol, &mut out);
+        if old.tol.is_none() && now.tol.is_none() {
+            let after = finest(&now.rows);
+            out.extend(finest(&old.rows).into_iter().filter_map(|(name, held)| {
+                let clause = diff_finest(held, *after.get(name)?)?;
+                Some(format!("{} {clause}", safe_col_label(name)))
+            }));
+        }
+        diff_by(old.by, now.by, &mut out);
+        out.extend(cut(diff_plugin_rows(&old.rows, &now.rows)));
+        if old.said != now.said {
+            out.push("its words changed".into());
+        }
+        if old.product != now.product {
+            out.push("product changed".into());
+        }
+        if old.symbol != now.symbol {
+            out.push("symbol changed".into());
+        }
+        if old.words != now.words {
+            out.push("query words changed".into());
+        }
+        if (old.from, old.to) != (now.from, now.to) {
+            out.push(format!(
+                "window was {}, now {}",
+                fmt_window(old.from, old.to),
+                fmt_window(now.from, now.to)
+            ));
+        }
+        if self.bodies != new.bodies || self.fixtures != new.fixtures {
+            out.push("inputs changed".into());
+        }
+        out
+    }
+}
+
+/// Each value that moved, a clause each: those changed or dropped, then those added.
+fn diff_values(old: &[ExpectedValue], new: &[ExpectedValue]) -> Vec<String> {
+    let by_bar = |values: &[ExpectedValue]| -> BTreeMap<i64, Option<Decimal>> {
+        values.iter().map(|v| (v.at, v.value)).collect()
+    };
+    let (old, new) = (by_bar(old), by_bar(new));
     let mut out = Vec::new();
-    diff_plugin_rows(&old.answer.rows, &new.answer.rows, &mut out);
-    diff_tol(old.answer.tol, new.answer.tol, &mut out);
-    diff_by(old.answer.by, new.answer.by, &mut out);
-    if old.answer.product != new.answer.product {
-        out.push("product changed".into());
+    for (&at, &old_val) in &old {
+        let place = format!("at {}", format_instant(at, false));
+        match new.get(&at) {
+            None => out.push(format!("{place} was dropped")),
+            Some(&new_val) if new_val != old_val => out.push(format!(
+                "{place} was {}, now {}",
+                fmt_opt_decimal(old_val),
+                fmt_opt_decimal(new_val)
+            )),
+            Some(_) => {}
+        }
     }
-    if old.answer.symbol != new.answer.symbol {
-        out.push("symbol changed".into());
-    }
-    if old.answer.words != new.answer.words {
-        out.push("query words changed".into());
-    }
-    if (old.answer.from, old.answer.to) != (new.answer.from, new.answer.to) {
-        out.push(format!(
-            "window was {}, now {}",
-            fmt_window(old.answer.from, old.answer.to),
-            fmt_window(new.answer.from, new.answer.to)
-        ));
-    }
-    if old.bodies != new.bodies || old.fixtures != new.fixtures {
-        out.push("inputs changed".into());
+    for &at in new.keys().filter(|at| !old.contains_key(at)) {
+        out.push(format!("at {} was added", format_instant(at, false)));
     }
     out
 }
 
-fn diff_indicator_case(old: &IndicatorAnswer, new: &IndicatorAnswer) -> Vec<String> {
-    let mut out = Vec::new();
-    if old.values != new.values {
-        let old_map: BTreeMap<i64, Option<Decimal>> =
-            old.values.iter().map(|v| (v.at, v.value)).collect();
-        let new_map: BTreeMap<i64, Option<Decimal>> =
-            new.values.iter().map(|v| (v.at, v.value)).collect();
-        for (&at, &old_val) in &old_map {
-            let place = format!("at {}", format_instant(at, false));
-            match new_map.get(&at) {
-                None => out.push(format!("{place} was dropped")),
-                Some(&new_val) if new_val != old_val => out.push(format!(
-                    "{place} was {}, now {}",
-                    fmt_opt_decimal(old_val),
-                    fmt_opt_decimal(new_val)
-                )),
-                Some(_) => {}
-            }
+impl Case for IndicatorAnswer {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn by(&self) -> By {
+        self.by
+    }
+
+    fn diff(&self, new: &Self) -> Vec<String> {
+        let mut out = Vec::new();
+        diff_tol(self.tol, new.tol, &mut out);
+        if self.tol.is_none() && new.tol.is_none() {
+            out.extend(diff_finest(
+                finest_value(&self.values),
+                finest_value(&new.values),
+            ));
         }
-        for &at in new_map.keys() {
-            if !old_map.contains_key(&at) {
-                out.push(format!("at {} was added", format_instant(at, false)));
-            }
+        diff_by(self.by, new.by, &mut out);
+        out.extend(cut(diff_values(&self.values, &new.values)));
+        if self.said != new.said {
+            out.push("its words changed".into());
         }
+        if self.params != new.params {
+            out.push("parameters changed".into());
+        }
+        if self.symbol != new.symbol {
+            out.push("symbol changed".into());
+        }
+        if self.timeframe != new.timeframe {
+            out.push("timeframe changed".into());
+        }
+        if self.plot != new.plot {
+            out.push("plot changed".into());
+        }
+        if self.bars != new.bars {
+            out.push("inputs changed".into());
+        }
+        out
     }
-    diff_tol(old.tol, new.tol, &mut out);
-    diff_by(old.by, new.by, &mut out);
-    if old.params != new.params {
-        out.push("parameters changed".into());
-    }
-    if old.symbol != new.symbol {
-        out.push("symbol changed".into());
-    }
-    if old.timeframe != new.timeframe {
-        out.push("timeframe changed".into());
-    }
-    if old.plot != new.plot {
-        out.push("plot changed".into());
-    }
-    if old.bars != new.bars {
-        out.push("inputs changed".into());
-    }
-    out
 }
 
 fn read_bodies_tree(
@@ -1183,7 +1233,7 @@ pub fn load_indicator_file(path: &Path) -> Result<Vec<IndicatorAnswer>, String> 
     };
     let IndicatorFile { expected } =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    validate_indicator(&expected)?;
+    validate_indicator(&expected).map_err(|why| format!("{}: {why}", path.display()))?;
     Ok(expected)
 }
 
@@ -1281,6 +1331,30 @@ mod tests {
         .unwrap();
         assert!(compare_indicator(&ind, &[1_767_623_400], &[1.0], false).is_ok());
         assert!(compare_indicator(&ind, &[1_767_623_400], &[1.4], false).is_err());
+
+        // A share of 0 is nothing: float rounding passes with no `tol`, and no more than that.
+        let dust = std::hint::black_box(0.1_f64) + 0.2 - 0.3;
+        for (tol, got, agrees) in [
+            (None, dust, true),
+            (None, 1e-6, false),
+            (Some("0"), dust, false),
+        ] {
+            let zero = plugin_answer(json!([{"ts_utc": 1_769_731_200, "score": 0}]), tol);
+            let row = json!({"ts_utc": 1_769_731_200, "score": got});
+            assert_eq!(
+                compare_plugin("zero", &zero, &d, &[row]).is_ok(),
+                agrees,
+                "{tol:?} {got}"
+            );
+            let mut zero = ind.clone();
+            zero.tol = tol.and_then(parse_decimal);
+            zero.values[0].value = Some(Decimal::ZERO);
+            assert_eq!(
+                compare_indicator(&zero, &[1_767_623_400], &[got], false).is_ok(),
+                agrees,
+                "{tol:?} {got}"
+            );
+        }
     }
 
     #[test]
@@ -1364,59 +1438,56 @@ mod tests {
 
     #[test]
     fn moved_tells_a_value_an_input_a_tolerance_and_a_drop() {
-        let base_case = |name: &str, val: i64, tol: Option<&str>, body: &str| {
-            Case::Plugin(PluginCase {
-                name: name.into(),
-                answer: plugin_answer(
-                    json!([{"ts_utc": 1_769_731_200, "short_interest": val}]),
-                    tol,
-                ),
-                bodies: BTreeMap::from([("short_interest.csv".into(), body.into())]),
-                fixtures: BTreeMap::new(),
-            })
+        let case = |name: &str, rows: Value, tol: Option<&str>, body: &str| PluginCase {
+            name: name.into(),
+            answer: plugin_answer(rows, tol),
+            bodies: BTreeMap::from([("short_interest.csv".into(), body.into())]),
+            fixtures: BTreeMap::new(),
         };
-        let before = vec![
-            base_case("two-prints", 1500, None, "a,b\n1,2\n"),
-            base_case("input-case", 100, None, "a,b\n1,2\n"),
-            base_case("tol-case", 100, None, "a,b\n1,2\n"),
-            base_case("dropped-case", 100, None, "a,b\n1,2\n"),
+        let row = |v: Value| json!([{"ts_utc": 1_769_731_200, "short_interest": v}]);
+        let was = "a,b\n1,2\n";
+        let mut before: Vec<PluginCase> = [
+            "added-row",
+            "dropped",
+            "input",
+            "respelt",
+            "said",
+            "tol",
+            "value",
+        ]
+        .map(|name| case(name, row(json!(100)), None, was))
+        .into();
+        before.push(case("tolerated", row(json!(100)), Some("5"), was));
+        let mut said = case("said", row(json!(100)), None, was);
+        said.answer.said = "another sentence".into();
+        let added = json!([
+            {"ts_utc": 1_769_731_200, "short_interest": 100},
+            {"ts_utc": 1_769_817_600, "short_interest": 0.5}
+        ]);
+        let after = [
+            case("value", row(json!(3000)), None, was),
+            case("input", row(json!(100)), None, "a,b\n1,9\n"),
+            case("tol", row(json!(100.0)), Some("0.5"), was),
+            case("added-row", added, None, was),
+            case("respelt", row(json!("100.00")), None, was),
+            case("tolerated", row(json!("100.00")), Some("5"), was),
+            said,
+            // An added case is not told.
+            case("added", row(json!(50)), None, was),
         ];
-        let after = vec![
-            base_case("two-prints", 3000, None, "a,b\n1,2\n"),
-            base_case("input-case", 100, None, "a,b\n1,9\n"),
-            base_case("tol-case", 100, Some("0.5"), "a,b\n1,2\n"),
-            // added-case must not be listed
-            base_case("added-case", 50, None, "a,b\n1,2\n"),
-        ];
-        let lines = moved(&before, &after);
-        assert_eq!(lines.len(), 4, "{lines:?}");
-        assert!(
-            lines.iter().any(|l| l
-                == "two-prints (the trader said so): `short_interest` at 2026-01-30 was 1500, now 3000"),
-            "{lines:?}"
+        assert_eq!(
+            moved(&before, &after),
+            [
+                "added-row (the trader said so): `short_interest` held to 0.05, was exact; row at 2026-01-31 was added",
+                "dropped (the trader said so): case was dropped",
+                "input (the trader said so): inputs changed",
+                "respelt (the trader said so): `short_interest` held to 0.005, was exact; `short_interest` at 2026-01-30 was 100, now 100.00",
+                "said (the trader said so): its words changed",
+                "tol (the trader said so): tolerance set to 0.5; `short_interest` at 2026-01-30 was 100, now 100.0",
+                "tolerated (the trader said so): `short_interest` at 2026-01-30 was 100, now 100.00",
+                "value (the trader said so): `short_interest` at 2026-01-30 was 100, now 3000",
+            ]
         );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("input-case (the trader said so):") && l.contains("inputs")),
-            "{lines:?}"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("tol-case (the trader said so):")
-                    && l.contains("tolerance")
-                    && l.contains("0.5")),
-            "{lines:?}"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("dropped-case (the trader said so):")
-                    && l.contains("dropped")),
-            "{lines:?}"
-        );
-        assert!(!lines.iter().any(|l| l.contains("added-case")), "{lines:?}");
     }
 
     #[test]
@@ -1434,18 +1505,18 @@ mod tests {
         after_ans.said = "SECRET_SAID_AFTER".into();
         after_ans.words = BTreeMap::from([("mode".into(), "SECRET_WORD_NEW".into())]);
 
-        let before = vec![Case::Plugin(PluginCase {
+        let before = vec![PluginCase {
             name: "prose-check".into(),
             answer: before_ans,
             bodies: BTreeMap::from([("SECRET_FILE.csv".into(), "SECRET_BODY_OLD".into())]),
             fixtures: BTreeMap::new(),
-        })];
-        let after = vec![Case::Plugin(PluginCase {
+        }];
+        let after = vec![PluginCase {
             name: "prose-check".into(),
             answer: after_ans,
             bodies: BTreeMap::from([("SECRET_FILE.csv".into(), "SECRET_BODY_NEW".into())]),
             fixtures: BTreeMap::new(),
-        })];
+        }];
         let lines = moved(&before, &after);
         assert_eq!(lines.len(), 1, "{lines:?}");
         for forbidden in [
@@ -1468,23 +1539,44 @@ mod tests {
     }
 
     #[test]
-    fn moved_caps_at_ten_sentences_and_counts_the_rest() {
-        let make = |i: usize, val: i64| {
-            Case::Plugin(PluginCase {
-                name: format!("case-{i:02}"),
-                answer: plugin_answer(
-                    json!([{"ts_utc": 1_769_731_200, "short_interest": val}]),
-                    None,
-                ),
-                bodies: BTreeMap::new(),
-                fixtures: BTreeMap::new(),
-            })
+    fn moved_tells_every_case_the_traders_first_and_ten_rows_of_each() {
+        let case = |name: String, by: &str, tol: Option<&str>, days: i64, value: i64| {
+            let values: Vec<Value> = (0..days)
+                .map(|day| json!({"at": day * 86_400, "value": value}))
+                .collect();
+            serde_json::from_value::<IndicatorAnswer>(json!({
+                "name": name, "symbol": "equity:TOY", "timeframe": "15m",
+                "bars": [[1_767_623_400, 10, 10, 10, 10, 100]],
+                "by": by, "said": "11 at 9:30", "tol": tol, "values": values,
+            }))
+            .unwrap()
         };
-        let before: Vec<Case> = (0..12).map(|i| make(i, 100)).collect();
-        let after: Vec<Case> = (0..12).map(|i| make(i, 200)).collect();
-        let lines = moved(&before, &after);
-        assert_eq!(lines.len(), 11, "{lines:?}");
-        assert_eq!(lines[10], "and 2 more");
+        let cases = |value: i64, tol: Option<&str>, days: i64| -> Vec<IndicatorAnswer> {
+            (0..12)
+                .map(|i| case(format!("a{i:02}"), "last", None, 1, value))
+                .chain([
+                    case("y-hand".into(), "hand", None, 11, value),
+                    case("z-trader".into(), "trader", tol, days, 1),
+                ])
+                .collect()
+        };
+        let told = moved(&cases(1, None, 1), &cases(2, Some("1000"), 23));
+        assert_eq!(told.len(), 14, "{told:?}");
+        let begins =
+            "z-trader (the trader said so): tolerance set to 1000; at 1970-01-02 was added; ";
+        assert!(told[0].starts_with(begins), "{}", told[0]);
+        let ends = "; at 1970-01-11 was added; and 12 more rows";
+        assert!(told[0].ends_with(ends), "{}", told[0]);
+        let ends = "; at 1970-01-10 was 1, now 2; and 1 more row";
+        assert!(
+            told[1].starts_with("y-hand (worked by hand): ") && told[1].ends_with(ends),
+            "{}",
+            told[1]
+        );
+        assert_eq!(
+            told[13],
+            "a11 (only what the last version answered): at 1970-01-01 was 1, now 2"
+        );
     }
 
     #[test]
@@ -1521,7 +1613,20 @@ mod tests {
         changed.params.insert("length".into(), json!(3));
         changed.values[1].value = Some(Decimal::from(12));
         changed.said = "AGENT_PROSE_MUST_NOT_APPEAR".into();
-        let lines = moved_indicator(&[base], &[changed]);
+        let mut respelt = base.clone();
+        respelt.values[1].value = parse_decimal("11.0");
+        for (was, now, clause) in [
+            (&base, &respelt, "held to 0.05, was exact"),
+            (&respelt, &base, "held exact, was to 0.05"),
+        ] {
+            let told = format!("two-bar-mean (worked by hand): {clause}");
+            assert_eq!(
+                moved(std::slice::from_ref(was), std::slice::from_ref(now)),
+                [told]
+            );
+        }
+
+        let lines = moved(&[base], &[changed]);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("worked by hand"), "{lines:?}");
         assert!(lines[0].contains("was 11, now 12"), "{lines:?}");
@@ -1556,10 +1661,42 @@ mod tests {
         assert!(valid_said("1,500 short on 30 January").is_ok());
     }
 
-    /// Cases past a bound are refused in a write, and read as none in a
-    /// version's file, as is a file that does not parse.
+    /// A row of no instant is held against every row answered, so another day's would pass for it.
     #[test]
-    fn an_indicators_cases_past_a_bound_are_refused_and_read_as_none() {
+    fn a_row_names_its_instant_where_its_product_has_one() {
+        let timed = decl(&[
+            ("ts_utc", ColumnType::Int, true),
+            ("v", ColumnType::Int, false),
+        ]);
+        let untimed = decl(&[("v", ColumnType::Int, false)]);
+        let refused = |row: &str| {
+            let why = format!(
+                "{row} names no `ts_utc`: say the instant it is of, or any row's would pass"
+            );
+            Err(why)
+        };
+        for (decl, rows, held) in [
+            (&timed, json!([{"ts_utc": 86_400, "v": 1}]), Ok(())),
+            (&timed, json!([{"v": 1}]), refused("row 0")),
+            (
+                &timed,
+                json!([{"ts_utc": 86_400, "v": 1}, {"ts_utc": null, "v": 1}]),
+                refused("row 1"),
+            ),
+            (&untimed, json!([{"v": 1}]), Ok(())),
+        ] {
+            assert_eq!(
+                validate_plugin_against(&plugin_answer(rows.clone(), None), decl),
+                held,
+                "{rows}"
+            );
+        }
+    }
+
+    /// Cases past a bound are refused in a write, and in a version's file by
+    /// its name, as is a file that does not parse.
+    #[test]
+    fn an_indicators_cases_past_a_bound_are_refused_and_so_is_their_file() {
         let case = |name: &str, times: &[i64]| -> IndicatorAnswer {
             let bars: Vec<Value> = times.iter().map(|t| json!([t, 1, 1, 1, 1, 1])).collect();
             serde_json::from_value(json!({
@@ -1590,12 +1727,15 @@ mod tests {
         ] {
             assert_eq!(validate_indicator(&cases).err().as_deref(), why);
             std::fs::write(&file, indicator_file(&cases)).unwrap();
-            let held = if why.is_none() { cases } else { Vec::new() };
+            let held = match why {
+                None => Ok(cases),
+                Some(why) => Err(format!("{}: {why}", file.display())),
+            };
             assert!(crate::desks_dir::expected(dir.path(), 1) == held, "{why:?}");
         }
         std::fs::write(&file, "[]").unwrap();
-        assert!(load_indicator_file(&file).is_err());
-        assert_eq!(crate::desks_dir::expected(dir.path(), 1), []);
-        assert_eq!(crate::desks_dir::expected(dir.path(), 2), []);
+        let why = crate::desks_dir::expected(dir.path(), 1).unwrap_err();
+        assert!(why.starts_with(&format!("{}: ", file.display())), "{why}");
+        assert_eq!(crate::desks_dir::expected(dir.path(), 2), Ok(Vec::new()));
     }
 }
