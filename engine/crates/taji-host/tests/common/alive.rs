@@ -13,6 +13,7 @@ pub fn alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{

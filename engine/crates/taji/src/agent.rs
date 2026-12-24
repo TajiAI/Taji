@@ -7892,8 +7892,9 @@ fn client_capabilities() -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use taji_types::testing::HANG;
     #[cfg(unix)]
-    use taji_types::testing::{HANG, until};
+    use taji_types::testing::until;
 
     /// `body` as the wire reads a verb's body.
     fn typed<T: serde::de::DeserializeOwned>(body: &Value) -> T {
