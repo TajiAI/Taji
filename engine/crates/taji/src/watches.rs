@@ -5669,6 +5669,9 @@ mod tests {
                 );
             }
             drop(tx);
+            if anew {
+                newest = i64::MIN;
+            }
             assert!(
                 latest_spot(&mut ticks, &mut newest).is_err(),
                 "{case}: a closed upstream lapses"

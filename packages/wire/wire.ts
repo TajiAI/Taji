@@ -1991,7 +1991,7 @@ export interface components {
             desk_id: (string | null);
             /** Quantity-weighted, `None` when any part of the side is unpriced. */
             entry_price: (string | null);
-            /** Quantity-weighted over the exit side; `null` while open or when any part of the side is unpriced. */
+            /** Quantity-weighted over the exit side so far; `null` before its first fill or when any part of the side is unpriced. */
             exit_price: (string | null);
             /**
              * Σ the fills' stated fees, a positive cost, a flip's split by quantity
@@ -11972,7 +11972,7 @@ export interface components {
             desk_id: (string | null);
             /** Quantity-weighted, `None` when any part of the side is unpriced. */
             entry_price: (string | null);
-            /** Quantity-weighted over the exit side; `null` while open or when any part of the side is unpriced. */
+            /** Quantity-weighted over the exit side so far; `null` before its first fill or when any part of the side is unpriced. */
             exit_price: (string | null);
             /**
              * Σ the fills' stated fees, a positive cost, a flip's split by quantity

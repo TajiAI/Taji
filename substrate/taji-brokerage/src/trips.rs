@@ -192,7 +192,7 @@ pub struct RoundTrip {
     pub qty: Decimal,
     /// Quantity-weighted, `None` when any part of the side is unpriced.
     pub entry_price: Option<Decimal>,
-    /// Quantity-weighted over the exit side; `null` while open or when any part of the side is unpriced.
+    /// Quantity-weighted over the exit side so far; `null` before its first fill or when any part of the side is unpriced.
     pub exit_price: Option<Decimal>,
     /// `null` on a trade opened by a lot older than Taji's record of the
     /// account.
