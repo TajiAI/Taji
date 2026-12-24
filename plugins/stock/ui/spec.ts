@@ -36,7 +36,7 @@ export type ViewNode =
   | { type: "profile"; source: ViewSource; columns: string[]; marks?: ProfileProps["marks"] | null; line?: ProfileProps["line"] | null }
   | { type: "levels"; price: ViewBinding; levels: { label: string; tone: Tone; value: ViewBinding }[] }
   | { type: "repeat"; source: ViewSource; template: ViewNode };
-export type ViewProps = { title?: string | null; params?: Record<string, ViewParam>; root: ViewNode };
+export type ViewProps = { v?: number | null; title?: string | null; params?: Record<string, ViewParam>; root: ViewNode };
 
 /** `raw` as the props' object, or null where the pane holds none. */
 export const viewOf = (raw: unknown): ViewProps | null => (raw !== null && typeof raw === "object" && "root" in raw ? (raw as ViewProps) : null);

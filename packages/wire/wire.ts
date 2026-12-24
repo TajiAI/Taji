@@ -15490,6 +15490,8 @@ export interface components {
             root: components["schemas"]["ViewNode"];
             /** The head's words; the kind's label when unset. */
             title: (string | null);
+            /** The version of this shape; 1 when unset. */
+            v: (number | null);
         };
         /** One row of a view stream. */
         ViewRow: {
