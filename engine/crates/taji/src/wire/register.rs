@@ -622,17 +622,6 @@ mod tests {
         }
     }
 
-    /// A member the type does not name is 400 `bad_ask`, before the file is read.
-    #[test]
-    fn an_unknown_member_is_a_bad_ask() {
-        let at = Registered::new();
-        at.wrote("vix1d.csv", "ts,value\n1704240000,14.1\n");
-        let (status, refused) = at.post(&at.body(json!({"extra": 1})));
-        assert_eq!((status, &refused["error"]), (400, &json!("bad_ask")));
-        let (status, _) = at.post(&at.body(json!({})));
-        assert_eq!(status, 200);
-    }
-
     /// Done 1: a CSV series from a desk path lands as a dataset with its
     /// origin, the same bytes answer the same id, and changed bytes are
     /// version 2.
@@ -952,9 +941,6 @@ mod tests {
         );
     }
 
-    /// The refusals an agent acts on: a timestamp in no accepted spelling names
-    /// its line, a relative path never leaves the desk, and an availability
-    /// column that is not there is refused at registration.
     /// A device or a pipe says 0 bytes and may never end.
     #[cfg(unix)]
     #[test]
@@ -962,47 +948,77 @@ mod tests {
         assert!(read(Path::new("/dev/null")).is_err());
     }
 
+    /// The refusals an agent acts on: a timestamp in no accepted spelling names
+    /// its line, a relative path never leaves the desk, an availability column
+    /// that is not there is refused at registration, and a member the type does
+    /// not name before the file is read. The last row's file, asked for with
+    /// nothing amiss, registers.
     #[test]
     fn a_registration_refuses_in_words_that_say_what_to_fix() {
         let at = Registered::new();
-        at.wrote("vix1d.csv", "ts,value\n2024-01-02,13.2\n");
-        let (status, refused) = at.post(&at.body(json!({})));
-        assert_eq!(status, 400, "{refused}");
-        assert_eq!(refused["error"], "bad_ask", "{refused}");
-        assert!(
-            refused["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.contains("line 2")),
-            "{refused}"
-        );
-
-        let (status, escaped) = at.post(&at.body(json!({"path": "../vix1d.csv"})));
-        assert_eq!(
-            (status, &escaped["error"]),
-            (400, &json!("bad_ask")),
-            "{escaped}"
-        );
-
-        at.wrote("vix1d.csv", "ts,value\n1704153600,13.2\n");
-        let (status, missing) = at.post(&at.body(json!({"available": {"column": "knowable"}})));
-        assert_eq!(
-            (status, &missing["error"]),
-            (400, &json!("bad_ask")),
-            "{missing}"
-        );
-
-        let (status, unnamed) = at.post(&at.body(json!({"name": "VIX 1D"})));
-        assert_eq!(
-            (status, &unnamed["error"]),
-            (400, &json!("bad_ask")),
-            "{unnamed}"
-        );
-
-        let (status, strange) = at.post(&at.body(json!({"desk_id": uuid::Uuid::nil()})));
-        assert_eq!(
-            (status, &strange["error"]),
-            (404, &json!("desk")),
-            "{strange}"
-        );
+        let undated = "ts,value\n2024-01-02,13.2\n";
+        let dated = "ts,value\n1704153600,13.2\n";
+        for (case, file, extra, want, says) in [
+            (
+                "a timestamp in no accepted spelling",
+                undated,
+                json!({}),
+                (400, "bad_ask"),
+                Some("line 2"),
+            ),
+            (
+                "a path out of the desk",
+                undated,
+                json!({"path": "../vix1d.csv"}),
+                (400, "bad_ask"),
+                None,
+            ),
+            (
+                "an availability column that is not there",
+                dated,
+                json!({"available": {"column": "knowable"}}),
+                (400, "bad_ask"),
+                None,
+            ),
+            (
+                "a name no dataset takes",
+                dated,
+                json!({"name": "VIX 1D"}),
+                (400, "bad_ask"),
+                None,
+            ),
+            (
+                "an unknown desk",
+                dated,
+                json!({"desk_id": uuid::Uuid::nil()}),
+                (404, "desk"),
+                None,
+            ),
+            (
+                "an unknown member",
+                "ts,value\n1704240000,14.1\n",
+                json!({"extra": 1}),
+                (400, "bad_ask"),
+                None,
+            ),
+        ] {
+            at.wrote("vix1d.csv", file);
+            let (status, refused) = at.post(&at.body(extra));
+            assert_eq!(
+                (status, refused["error"].as_str()),
+                (want.0, Some(want.1)),
+                "{case}: {refused}"
+            );
+            if let Some(says) = says {
+                assert!(
+                    refused["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains(says)),
+                    "{case}: {refused}"
+                );
+            }
+        }
+        let (status, held) = at.post(&at.body(json!({})));
+        assert_eq!(status, 200, "{held}");
     }
 }

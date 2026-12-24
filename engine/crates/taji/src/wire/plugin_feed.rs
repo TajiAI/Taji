@@ -1281,13 +1281,45 @@ mod tests {
         );
     }
 
-    /// `check`'s replay refuses what the stream would, in the kernel's words.
+    /// `check`'s replay refuses what the stream would, in the kernel's words:
+    /// `extended` without `every` or without `ticks` has no slice to keep
+    /// levels in.
     #[test]
     fn an_input_ask_is_refused_as_the_stream_refuses_it() {
-        assert!(refusal("trades", "symbols=equity:SPY", None).is_none());
+        for (case, product, query, every) in [
+            ("a tape", "trades", "symbols=equity:SPY", None),
+            (
+                "extended with every and ticks",
+                "depth",
+                "symbols=equity:SPY&ticks=1&extended=1",
+                Some(QUARTER),
+            ),
+            // `taji-sdk`'s `Depth::of("crypto:BTC/USD").ticks(1).extended().every(100 ms)` (its
+            // `extended_reaches_the_query`), `every` split off as the host splits it.
+            (
+                "a Rust plugin's extended depth",
+                "depth",
+                "symbols=crypto%3ABTC%2FUSD&ticks=1&extended=1",
+                Some(Duration::from_millis(100)),
+            ),
+        ] {
+            assert!(refusal(product, query, every).is_none(), "{case}");
+        }
         let lunch = refusal("trades", "symbols=equity:SPY&session=lunch", None).unwrap();
         assert_eq!((lunch.status, lunch.error.as_str()), (400, "bad_ask"));
         assert!(lunch.reason.contains("session lunch: one of"));
+        let sentence = "extended keeps the levels a slice saw: it needs every and ticks";
+        for (query, every) in [
+            ("symbols=equity:SPY&ticks=1&extended=1", None),
+            ("symbols=equity:SPY&extended=1", Some(QUARTER)),
+        ] {
+            let refusal = refusal("depth", query, every).expect("refused");
+            assert_eq!(
+                (refusal.status, refusal.reason.as_str()),
+                (400, sentence),
+                "{query}"
+            );
+        }
     }
 
     fn chains_reply(snapshot_dt_us: &[i64]) -> Reply {
@@ -1568,72 +1600,48 @@ mod tests {
         );
     }
 
-    /// A trades stream sends every print the hub gave, sided, as `trades_batch` rows.
+    /// A trades stream sends every print the hub gave, sided, as `trades_batch`
+    /// rows. The hub holds 128 ticks a reader: the prints a longer burst
+    /// overwrites reach the feed as `Lost(n)` before the rows after them, whose
+    /// tape starts anew.
     #[tokio::test]
-    async fn a_trades_stream_sends_every_print_as_trades_rows() {
-        let symbol = "equity:SPY".parse().unwrap();
-        let (tx, feed) = Feed::fed(
-            DataProduct::Trades,
-            &symbol,
-            EquitySession::H24,
-            taji_alpaca::provider(),
-        );
-        let stream = answered(Fed1(Mutex::new(None), Mutex::new(Some(feed))));
-        let every = Duration::from_secs(60);
-        let mut fed = stream(
-            "trades".into(),
-            "symbols=equity:SPY&session=24h".into(),
-            Some(every),
-            false,
-        )
-        .unwrap();
-        let ticks: Vec<_> = (1..=3).map(print).collect();
-        for tick in &ticks {
-            tx.send(TickEvent::Trade(tick.clone())).unwrap();
+    async fn a_trades_stream_sends_every_print_and_a_hub_lag_as_lost_before_the_next_rows() {
+        for (sent, lost) in [(3, 0), (130, 2)] {
+            eprintln!("case: {sent} prints");
+            let symbol = "equity:SPY".parse().unwrap();
+            let (tx, feed) = Feed::fed(
+                DataProduct::Trades,
+                &symbol,
+                EquitySession::H24,
+                taji_alpaca::provider(),
+            );
+            let stream = answered(Fed1(Mutex::new(None), Mutex::new(Some(feed))));
+            let every = Duration::from_secs(60);
+            let mut fed = stream(
+                "trades".into(),
+                "symbols=equity:SPY&session=24h".into(),
+                Some(every),
+                false,
+            )
+            .unwrap();
+            let ticks: Vec<_> = (1..=sent).map(print).collect();
+            for tick in &ticks {
+                tx.send(TickEvent::Trade(tick.clone())).unwrap();
+            }
+            if lost > 0 {
+                let Some(Fed::Lost(n)) = fed.recv().await else {
+                    panic!("the lag first");
+                };
+                assert_eq!(usize::try_from(n), Ok(lost));
+            }
+            let mut sided = ticks[lost..].to_vec();
+            taji_brokerage::side::class_span(&mut sided, &[]);
+            assert_eq!(
+                rows_of(&mut fed, sided.len()).await,
+                taji_brokerage::read::trades_batch(&sided),
+                "{sent} prints"
+            );
         }
-        let mut sided = ticks.clone();
-        taji_brokerage::side::class_span(&mut sided, &[]);
-        assert_eq!(
-            rows_of(&mut fed, 3).await,
-            taji_brokerage::read::trades_batch(&sided)
-        );
-    }
-
-    /// The hub's lag reaches the feed as `Lost(n)` before the rows after it.
-    #[tokio::test]
-    async fn a_hub_lag_is_lost_before_the_next_rows() {
-        let symbol = "equity:SPY".parse().unwrap();
-        let (tx, feed) = Feed::fed(
-            DataProduct::Trades,
-            &symbol,
-            EquitySession::H24,
-            taji_alpaca::provider(),
-        );
-        let stream = answered(Fed1(Mutex::new(None), Mutex::new(Some(feed))));
-        let every = Duration::from_secs(60);
-        let mut fed = stream(
-            "trades".into(),
-            "symbols=equity:SPY&session=24h".into(),
-            Some(every),
-            false,
-        )
-        .unwrap();
-        // The hub holds 128 ticks a reader: the first two are overwritten.
-        let ticks: Vec<_> = (1..=130).map(print).collect();
-        for tick in &ticks {
-            tx.send(TickEvent::Trade(tick.clone())).unwrap();
-        }
-        let Some(Fed::Lost(n)) = fed.recv().await else {
-            panic!("the lag first");
-        };
-        assert_eq!(n, 2);
-        // The tape starts anew after the lag.
-        let mut sided = ticks[2..].to_vec();
-        taji_brokerage::side::class_span(&mut sided, &[]);
-        assert_eq!(
-            rows_of(&mut fed, 128).await,
-            taji_brokerage::read::trades_batch(&sided)
-        );
     }
 
     /// Dropping the receiver drops the hub subscription.
@@ -1696,51 +1704,39 @@ mod tests {
         assert!(matches!(fed.recv().await, Some(Fed::End(_))), "one frame");
     }
 
-    /// A trades stream no source streams is refused in the hub's words.
+    /// A stream no source serves is refused in the hub's words: a tape, and a
+    /// `by_order` book, not polled, for a polled read cannot carry the word.
     #[tokio::test]
-    async fn a_not_served_trades_stream_is_refused() {
-        let every = Duration::from_secs(60);
-        let refusal = answered(NoChains)(
-            "trades".into(),
-            "symbols=equity:SPY&session=24h".into(),
-            Some(every),
-            false,
-        )
-        .unwrap_err();
-        let said = refused(&read_refusal(ReadError::NotServed {
-            tried: Vec::new(),
-            product: DataProduct::Trades,
-            class: None,
-            skipped: Vec::new(),
-            reason: "no live chain source".into(),
-        }));
-        assert_eq!(
-            (refusal.status, refusal.error, refusal.reason),
-            (said.status, said.error, said.reason)
-        );
-    }
-
-    /// A `by_order` depth stream no source serves is refused in the hub's words, not polled: a polled read cannot carry the word.
-    #[tokio::test]
-    async fn a_not_served_by_order_depth_stream_is_refused_not_polled() {
-        let refusal = answered(NoChains)(
-            "depth".into(),
-            "symbols=future:ESZ26&by_order=1".into(),
-            Some(Duration::from_secs(1)),
-            false,
-        )
-        .unwrap_err();
-        let said = refused(&read_refusal(ReadError::NotServed {
-            tried: Vec::new(),
-            product: DataProduct::Depth,
-            class: None,
-            skipped: Vec::new(),
-            reason: "no live chain source".into(),
-        }));
-        assert_eq!(
-            (refusal.status, refusal.error, refusal.reason),
-            (said.status, said.error, said.reason)
-        );
+    async fn a_not_served_tape_or_by_order_book_is_refused_in_the_hubs_words_not_polled() {
+        for (name, product, query, every) in [
+            (
+                "trades",
+                DataProduct::Trades,
+                "symbols=equity:SPY&session=24h",
+                Duration::from_secs(60),
+            ),
+            (
+                "depth",
+                DataProduct::Depth,
+                "symbols=future:ESZ26&by_order=1",
+                Duration::from_secs(1),
+            ),
+        ] {
+            let refusal =
+                answered(NoChains)(name.into(), query.into(), Some(every), false).expect_err(name);
+            let said = refused(&read_refusal(ReadError::NotServed {
+                tried: Vec::new(),
+                product,
+                class: None,
+                skipped: Vec::new(),
+                reason: "no live chain source".into(),
+            }));
+            assert_eq!(
+                (refusal.status, refusal.error, refusal.reason),
+                (said.status, said.error, said.reason),
+                "{name}"
+            );
+        }
     }
 
     /// A polled depth stream on `query` at `every`, its answers `replies` and
@@ -1820,38 +1816,34 @@ mod tests {
         );
     }
 
-    /// A polled depth refuses `every` under a second: a venue is not polled
-    /// four times a second.
+    /// A polled depth refuses `every` under a second, for a venue is not polled
+    /// four times a second, and `extended`, for a poll keeps no levels between
+    /// books.
     #[tokio::test(start_paused = true)]
-    async fn a_polled_depth_refuses_every_under_a_second() {
-        let query = "symbols=equity:SPY&session=24h";
-        let refusal = polled_depth(query, Vec::new(), QUARTER).unwrap_err();
-        assert_eq!(
+    async fn a_polled_depth_refuses_every_under_a_second_and_extended() {
+        for (query, every, reason) in [
             (
-                refusal.status,
-                refusal.error.as_str(),
-                refusal.reason.as_str()
+                "symbols=equity:SPY&session=24h",
+                QUARTER,
+                "every under 1 s needs a streamed depth source; this one is polled",
             ),
             (
-                400,
-                "bad_ask",
-                "every under 1 s needs a streamed depth source; this one is polled"
-            )
-        );
-    }
-
-    /// A polled depth refuses `extended`: a poll keeps no levels between books.
-    #[tokio::test(start_paused = true)]
-    async fn a_polled_depth_refuses_extended() {
-        let query = "symbols=equity:SPY&session=24h&ticks=1&extended=1";
-        let refusal = polled_depth(query, Vec::new(), Duration::from_secs(1)).unwrap_err();
-        assert_eq!(
-            (refusal.status, refusal.reason.as_str()),
-            (
-                400,
-                "extended needs a streamed depth source; this one is polled"
-            )
-        );
+                "symbols=equity:SPY&session=24h&ticks=1&extended=1",
+                Duration::from_secs(1),
+                "extended needs a streamed depth source; this one is polled",
+            ),
+        ] {
+            let refusal = polled_depth(query, Vec::new(), every).unwrap_err();
+            assert_eq!(
+                (
+                    refusal.status,
+                    refusal.error.as_str(),
+                    refusal.reason.as_str()
+                ),
+                (400, "bad_ask", reason),
+                "{query}"
+            );
+        }
     }
 
     /// A chain stream folds its frames by contract into one snapshot with
@@ -2088,89 +2080,79 @@ mod tests {
         assert_eq!(spot_of(&arrow).as_deref(), Some(r#"{"index:$SPX":null}"#));
     }
 
-    /// Three transient refusals in a row end the feed with the third: a
-    /// fourth cell would be asked, and answered 403.
+    /// A transient refusal skips its cell, the next cell's answer going out,
+    /// and the third in a row ends the feed: a fourth cell would be asked, and
+    /// answered 403. A refusal that is not transient ends it at once.
     #[tokio::test(start_paused = true)]
-    async fn three_transient_refusals_in_a_row_end_the_feed() {
-        let died = || Reply::refusal(Code::NoAnswer, "the handler died");
-        let replies = Mutex::new(VecDeque::from([
-            died(),
-            died(),
-            died(),
-            Reply::json(
-                403,
-                &serde_json::json!({ "error": "plan", "reason": "not on this plan" }),
-            ),
-        ]));
-        let calls = Arc::new(AtomicUsize::new(0));
-        let c = calls.clone();
-        let answer: Arc<dyn Fn(super::super::Request) -> Reply + Send + Sync> =
-            Arc::new(move |_| {
-                c.fetch_add(1, Ordering::SeqCst);
-                replies.lock().unwrap().pop_front().expect("scripted reply")
-            });
-        let wired = Wired::default();
-        wired
-            .set(("tok".into(), answer, Arc::new(NoChains)))
-            .ok()
-            .unwrap();
-        let mut fed = stream_on(wired, paused())(
-            "chains".into(),
-            "symbols=index:$SPX".into(),
-            Some(Duration::from_secs(60)),
-            false,
-        )
-        .unwrap();
-        let Some(Fed::End(end)) = fed.recv().await else {
-            panic!("an end");
-        };
-        assert_eq!(
-            (end.status, end.error.as_str(), end.reason.as_str()),
-            (503, "no_answer", "the handler died")
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-    }
-
-    /// A 429 skips its cell: the next cell's answer goes out and the feed
-    /// ends only on a refusal that is not transient.
-    #[tokio::test(start_paused = true)]
-    async fn a_transient_refusal_skips_its_cell() {
+    async fn a_transient_refusal_skips_its_cell_and_the_third_in_a_row_ends_the_feed() {
         let every = Duration::from_secs(60);
-        let replies = Mutex::new(VecDeque::from([
-            Reply::refusal(Code::RateLimited, "slow down"),
-            chains_reply(&[1_700_000_060_000_000]),
+        let died = || Reply::refusal(Code::NoAnswer, "the handler died");
+        let plan = || {
             Reply::json(
                 403,
                 &serde_json::json!({ "error": "plan", "reason": "not on this plan" }),
+            )
+        };
+        for (case, replies, framed, ended) in [
+            (
+                "three in a row",
+                vec![died(), died(), died(), plan()],
+                None,
+                (503, "no_answer", "the handler died"),
             ),
-        ]));
-        let answer: Arc<dyn Fn(super::super::Request) -> Reply + Send + Sync> =
-            Arc::new(move |_| replies.lock().unwrap().pop_front().expect("scripted reply"));
-        let wired = Wired::default();
-        wired
-            .set(("tok".into(), answer, Arc::new(NoChains)))
-            .ok()
+            (
+                "a 429, then the next cell's answer",
+                vec![
+                    Reply::refusal(Code::RateLimited, "slow down"),
+                    chains_reply(&[1_700_000_060_000_000]),
+                    plan(),
+                ],
+                Some(1_700_000_060),
+                (403, "plan", "not on this plan"),
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let replies = Mutex::new(VecDeque::from(replies));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let c = calls.clone();
+            let answer: Arc<dyn Fn(super::super::Request) -> Reply + Send + Sync> =
+                Arc::new(move |_| {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    replies.lock().unwrap().pop_front().expect("scripted reply")
+                });
+            let wired = Wired::default();
+            wired
+                .set(("tok".into(), answer, Arc::new(NoChains)))
+                .ok()
+                .unwrap();
+            let start = tokio::time::Instant::now();
+            let mut fed = stream_on(wired, paused())(
+                "chains".into(),
+                "symbols=index:$SPX".into(),
+                Some(every),
+                false,
+            )
             .unwrap();
-        let start = tokio::time::Instant::now();
-        let mut fed = stream_on(wired, paused())(
-            "chains".into(),
-            "symbols=index:$SPX".into(),
-            Some(every),
-            false,
-        )
-        .unwrap();
-        let Some(Fed::Arrow { knowable_utc, .. }) = fed.recv().await else {
-            panic!("the next cell's answer, not the 429's end");
-        };
-        assert_eq!(knowable_utc, 1_700_000_060);
-        assert!(
-            tokio::time::Instant::now() <= start + every,
-            "the next cell"
-        );
-        let Some(Fed::End(end)) = fed.recv().await else {
-            panic!("the 403's end");
-        };
-        assert_eq!((end.status, end.error.as_str()), (403, "plan"));
+            if let Some(at) = framed {
+                let Some(Fed::Arrow { knowable_utc, .. }) = fed.recv().await else {
+                    panic!("the next cell's answer, not the 429's end");
+                };
+                assert_eq!(knowable_utc, at);
+                assert!(
+                    tokio::time::Instant::now() <= start + every,
+                    "the next cell"
+                );
+            }
+            let Some(Fed::End(end)) = fed.recv().await else {
+                panic!("an end");
+            };
+            assert_eq!(
+                (end.status, end.error.as_str(), end.reason.as_str()),
+                ended,
+                "{case}"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 3, "{case}");
+        }
     }
 
     /// Where no source streams chains, the feed polls on the UTC `every` grid:
@@ -2243,64 +2225,40 @@ mod tests {
 
     /// A process's chains stream no source streams polls the store alone,
     /// `store_only=1`, as its `get` of chains reads: a cell fills nothing
-    /// from a vendor outside one of its calls (owner call 36).
+    /// from a vendor outside one of its calls (owner call 36). Constraint P4:
+    /// begun while the kernel reads one of the plugin's figures, it polls the
+    /// chain now, which a free source fills.
     #[tokio::test(start_paused = true)]
-    async fn a_process_chains_stream_polls_the_store_alone() {
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let seen = asked.clone();
-        let answer: Arc<dyn Fn(super::super::Request) -> Reply + Send + Sync> =
-            Arc::new(move |req| {
-                seen.lock().unwrap().push(req.path);
-                chains_reply(&[1_700_000_000_000_000])
-            });
-        let wired = Wired::default();
-        wired
-            .set(("tok".into(), answer, Arc::new(NoChains)))
-            .ok()
+    async fn a_process_chains_stream_polls_the_store_and_inside_a_read_the_chain_now() {
+        for (inside, path) in [
+            (false, "/get/chains?symbols=index:$SPX&store_only=1"),
+            (true, "/get/chains?symbols=index:$SPX"),
+        ] {
+            eprintln!("case: inside a read: {inside}");
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let seen = asked.clone();
+            let answer: Arc<dyn Fn(super::super::Request) -> Reply + Send + Sync> =
+                Arc::new(move |req| {
+                    seen.lock().unwrap().push(req.path);
+                    chains_reply(&[1_700_000_000_000_000])
+                });
+            let wired = Wired::default();
+            wired
+                .set(("tok".into(), answer, Arc::new(NoChains)))
+                .ok()
+                .unwrap();
+            let mut fed = stream_on(wired, paused())(
+                "chains".into(),
+                "symbols=index:$SPX".into(),
+                Some(Duration::from_secs(1)),
+                inside,
+            )
             .unwrap();
-        let mut fed = stream_on(wired, paused())(
-            "chains".into(),
-            "symbols=index:$SPX".into(),
-            Some(Duration::from_secs(1)),
-            false,
-        )
-        .unwrap();
-        let Some(Fed::Arrow { .. }) = fed.recv().await else {
-            panic!("the stored chain");
-        };
-        assert_eq!(
-            *asked.lock().unwrap(),
-            ["/get/chains?symbols=index:$SPX&store_only=1"]
-        );
-    }
-
-    /// Constraint P4: a `chains` stream begun while the kernel reads one of
-    /// the plugin's figures polls the chain now, which a free source fills.
-    #[tokio::test(start_paused = true)]
-    async fn a_process_chains_stream_begun_inside_a_read_polls_the_chain_now() {
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let seen = asked.clone();
-        let answer: Arc<dyn Fn(super::super::Request) -> Reply + Send + Sync> =
-            Arc::new(move |req| {
-                seen.lock().unwrap().push(req.path);
-                chains_reply(&[1_700_000_000_000_000])
-            });
-        let wired = Wired::default();
-        wired
-            .set(("tok".into(), answer, Arc::new(NoChains)))
-            .ok()
-            .unwrap();
-        let mut fed = stream_on(wired, paused())(
-            "chains".into(),
-            "symbols=index:$SPX".into(),
-            Some(Duration::from_secs(1)),
-            true,
-        )
-        .unwrap();
-        let Some(Fed::Arrow { .. }) = fed.recv().await else {
-            panic!("the chain now");
-        };
-        assert_eq!(*asked.lock().unwrap(), ["/get/chains?symbols=index:$SPX"]);
+            let Some(Fed::Arrow { .. }) = fed.recv().await else {
+                panic!("the chain");
+            };
+            assert_eq!(*asked.lock().unwrap(), [path], "inside a read: {inside}");
+        }
     }
 
     /// Past [`HELD`] waiting rows, the rows after are counted in one `Lost`,
@@ -2809,20 +2767,14 @@ mod tests {
         );
     }
 
-    /// Each depth frame states its own symbol's provider's book scope.
+    /// Each depth frame states its batch's own `scope`, else its own symbol's
+    /// provider's.
     #[tokio::test(start_paused = true)]
-    async fn each_depth_frame_states_its_symbols_provider_scope() {
-        taji_trading::hub::Vendors::default()
-            .add(
-                vec![Arc::new(|| {
-                    Arc::new(taji_databento::source::Databento::default())
-                })],
-                Vec::new(),
-                Vec::new(),
-            )
-            .unwrap();
+    async fn a_depth_frame_states_its_batchs_scope_else_its_symbols_providers() {
+        let capped = capped_at_ten();
+        let scope = |rows: &RecordBatch| rows.schema().metadata().get(read_meta::SCOPE).cloned();
         let plane = Arc::new(Feeds::default());
-        let (spy, spy_feed) = holds(&["equity:SPY"], taji_databento::provider());
+        let (spy, spy_feed) = holds(&["equity:SPY"], capped);
         let (qqq, qqq_feed) = holds(&["equity:QQQ"], taji_alpaca::provider());
         plane
             .feeds
@@ -2831,7 +2783,6 @@ mod tests {
             .push_back(spy_feed.and(qqq_feed));
         let query = "symbols=equity:SPY,equity:QQQ&session=24h";
         let mut fed = depth_on(&plane, query, None);
-        let scope = |rows: &RecordBatch| rows.schema().metadata().get(read_meta::SCOPE).cloned();
         spy[0].send(book("SPY", 1)).unwrap();
         let (symbol, _, rows) = depth_frame(&mut fed).await;
         assert_eq!(symbol, "equity:SPY");
@@ -2842,22 +2793,8 @@ mod tests {
         qqq[0].send(book("QQQ", 2)).unwrap();
         let (symbol, _, rows) = depth_frame(&mut fed).await;
         assert_eq!((symbol.as_str(), scope(&rows)), ("equity:QQQ", None));
-    }
 
-    /// A batch's own `scope` reaches its frame ahead of its provider's.
-    #[tokio::test(start_paused = true)]
-    async fn a_batchs_stated_scope_reaches_its_frame() {
-        taji_trading::hub::Vendors::default()
-            .add(
-                vec![Arc::new(|| {
-                    Arc::new(taji_databento::source::Databento::default())
-                })],
-                Vec::new(),
-                Vec::new(),
-            )
-            .unwrap();
-        let plane = Arc::new(Feeds::default());
-        let (spy, feed) = holds(&["equity:SPY"], taji_databento::provider());
+        let (spy, feed) = holds(&["equity:SPY"], capped);
         plane.feeds.lock().unwrap().push_back(feed);
         let mut fed = depth_on(&plane, "symbols=equity:SPY&session=24h", None);
         let stated = r#"{"levels":null,"venues":["XNAS"]}"#;
@@ -2870,13 +2807,7 @@ mod tests {
         let batch = batch.with_schema(Arc::new(schema)).unwrap();
         spy[0].send(TickEvent::Batch(batch)).unwrap();
         let (_, _, rows) = depth_frame(&mut fed).await;
-        assert_eq!(
-            rows.schema()
-                .metadata()
-                .get(read_meta::SCOPE)
-                .map(String::as_str),
-            Some(stated)
-        );
+        assert_eq!(scope(&rows).as_deref(), Some(stated), "the batch's own");
     }
 
     /// The databento source, whose equity book holds 10 levels a side.
@@ -2940,10 +2871,10 @@ mod tests {
         (BASE_MS + ms) * 1_000_000
     }
 
-    /// A capped book's bids moving up a cent, on a stream of `query`: the last frame's bids.
-    async fn moved_up(query: &str) -> (Vec<Bid>, mpsc::Receiver<Fed>, TickTx) {
+    /// `capped`'s book's bids moving up a cent, on a stream of `query`: the last frame's bids.
+    async fn moved_up(capped: ProviderId, query: &str) -> (Vec<Bid>, mpsc::Receiver<Fed>, TickTx) {
         let plane = Arc::new(Feeds::default());
-        let (tx, feed) = holds(&["equity:SPY"], capped_at_ten());
+        let (tx, feed) = holds(&["equity:SPY"], capped);
         plane.feeds.lock().unwrap().push_back(feed);
         let mut fed = depth_on(&plane, query, Some(QUARTER));
         tx[0].send(ten_bids(10_000, base_plus(10))).unwrap();
@@ -2961,31 +2892,32 @@ mod tests {
             .collect()
     }
 
-    /// With `extended=1`, the level a full capped side's move pushed past its window frames on
-    /// after the live rows, at its last size and the instant of the book that stated it.
+    /// The level a full capped side's move pushed past its window frames on
+    /// after the live rows, with the instant of the book that stated it: at its
+    /// last size with `extended=1`, as pulled, size 0, without.
     #[tokio::test(start_paused = true)]
-    async fn an_extended_depth_stream_serves_levels_that_left_a_capped_window_with_their_instant() {
-        let query = "symbols=equity:SPY&session=24h&ticks=1&extended=1";
-        let (bids, _fed, _tx) = moved_up(query).await;
-        let mut want = stated(10_001, base_plus(260));
-        want.push((Decimal::new(9_991, 2), Decimal::ONE, Some(base_plus(10))));
-        assert_eq!(bids, want);
-    }
-
-    /// The same books with no `extended` frame the level that left as pulled, size 0.
-    #[tokio::test(start_paused = true)]
-    async fn a_default_depth_stream_of_the_same_books_serves_none() {
-        let (bids, _fed, _tx) = moved_up("symbols=equity:SPY&session=24h&ticks=1").await;
-        let mut want = stated(10_001, base_plus(260));
-        want.push((Decimal::new(9_991, 2), Decimal::ZERO, Some(base_plus(10))));
-        assert_eq!(bids, want);
+    async fn a_level_that_left_a_capped_window_is_kept_extended_and_pulled_by_default() {
+        let capped = capped_at_ten();
+        for (query, size) in [
+            (
+                "symbols=equity:SPY&session=24h&ticks=1&extended=1",
+                Decimal::ONE,
+            ),
+            ("symbols=equity:SPY&session=24h&ticks=1", Decimal::ZERO),
+        ] {
+            eprintln!("case: {query}");
+            let (bids, _fed, _tx) = moved_up(capped, query).await;
+            let mut want = stated(10_001, base_plus(260));
+            want.push((Decimal::new(9_991, 2), size, Some(base_plus(10))));
+            assert_eq!(bids, want, "{query}");
+        }
     }
 
     /// A `shut` drops the slice: the next book frames no level the old one kept.
     #[tokio::test(start_paused = true)]
     async fn a_shut_clears_the_kept_levels() {
         let query = "symbols=equity:SPY&session=24h&ticks=1&extended=1";
-        let (bids, mut fed, tx) = moved_up(query).await;
+        let (bids, mut fed, tx) = moved_up(capped_at_ten(), query).await;
         assert_eq!(bids[10].1, Decimal::ONE, "99.91 kept");
         tx.send(TickEvent::Shut("the session ended".into()))
             .unwrap();
@@ -2998,40 +2930,5 @@ mod tests {
             }
         };
         assert_eq!(bids_confirmed(&rows), stated(10_001, base_plus(270)));
-    }
-
-    /// A Rust plugin's stream as `taji-sdk`'s `Depth::of("crypto:BTC/USD").ticks(1).extended()
-    /// .every(100 ms)` asks it (its `extended_reaches_the_query`), its `every` split off as the host
-    /// splits it, opens.
-    #[test]
-    fn a_rust_plugins_extended_depth_stream_is_accepted() {
-        let every = Some(Duration::from_millis(100));
-        let query = "symbols=crypto%3ABTC%2FUSD&ticks=1&extended=1";
-        assert!(refusal("depth", query, every).is_none());
-    }
-
-    /// `extended` without `every` or without `ticks` has no slice to keep levels in.
-    #[test]
-    fn extended_without_every_or_ticks_is_refused() {
-        let sentence = "extended keeps the levels a slice saw: it needs every and ticks";
-        for (query, every) in [
-            ("symbols=equity:SPY&ticks=1&extended=1", None),
-            ("symbols=equity:SPY&extended=1", Some(QUARTER)),
-        ] {
-            let refusal = refusal("depth", query, every).expect("refused");
-            assert_eq!(
-                (refusal.status, refusal.reason.as_str()),
-                (400, sentence),
-                "{query}"
-            );
-        }
-        assert!(
-            refusal(
-                "depth",
-                "symbols=equity:SPY&ticks=1&extended=1",
-                Some(QUARTER)
-            )
-            .is_none()
-        );
     }
 }

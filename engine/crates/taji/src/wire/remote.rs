@@ -1922,39 +1922,39 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn no_flood_of_sign_ins_evicts_the_pairing() {
-        let mut remote = remote();
+    fn no_flood_of_sign_ins_evicts_the_pairing_or_a_step_up() {
+        let flood = |remote: &mut Remote| {
+            for _ in 0..CEREMONIES {
+                remote.challenge(None, T0).unwrap();
+            }
+        };
+        let mut pairing = remote();
         let mut soft = SoftPasskey::new(true);
-        let code = remote.mint(T0);
-        let (id, options) = remote.pair_options(&code, "iPhone", T0).unwrap();
-        for _ in 0..CEREMONIES {
-            remote.challenge(None, T0).unwrap();
-        }
+        let code = pairing.mint(T0);
+        let (id, options) = pairing.pair_options(&code, "iPhone", T0).unwrap();
+        flood(&mut pairing);
         let credential = create(&mut soft, options);
         assert!(
-            remote
+            pairing
                 .pair(&code, &id, &credential, &NOWHERE, T0 + 299)
-                .is_ok()
+                .is_ok(),
+            "the pairing"
         );
-    }
 
-    #[test]
-    fn no_flood_of_sign_ins_evicts_a_step_up() {
-        let mut remote = remote();
+        let mut stepping = remote();
         let mut soft = SoftPasskey::new(true);
-        let paired = paired(&mut remote, &mut soft, T0);
-        let device = remote.devices[0].id.clone();
-        let (id, options) = remote
+        let paired = paired(&mut stepping, &mut soft, T0);
+        let device = stepping.devices[0].id.clone();
+        let (id, options) = stepping
             .challenge(Some((&device, &paired.token)), T0)
             .unwrap();
-        for _ in 0..CEREMONIES {
-            remote.challenge(None, T0).unwrap();
-        }
+        flood(&mut stepping);
         let assertion = get(&mut soft, options, origin(), &paired);
         assert!(
-            remote
+            stepping
                 .token(&id, &assertion, false, &NOWHERE, T0 + 299)
-                .is_ok()
+                .is_ok(),
+            "the step-up"
         );
     }
 
@@ -2161,20 +2161,14 @@ pub(crate) mod tests {
     /// assertion, so this holds what it can: a passkey stored at counter 0
     /// signs in, and is not synced.
     #[test]
-    fn a_synced_passkey_at_counter_0_still_signs_in() {
+    fn a_passkey_stored_at_counter_0_signs_in_and_a_counter_that_does_not_rise_is_refused() {
         let mut remote = remote();
         let mut soft = SoftPasskey::new(true);
         let paired = paired(&mut remote, &mut soft, T0);
         assert!(!remote.devices()[0].synced());
         assert!(sign_in(&mut remote, &mut soft, &paired, T0).is_ok());
         assert!(sign_in(&mut remote, &mut soft, &paired, T0).is_ok());
-    }
 
-    #[test]
-    fn a_counter_that_does_not_rise_is_refused() {
-        let mut remote = remote();
-        let mut soft = SoftPasskey::new(true);
-        let paired = paired(&mut remote, &mut soft, T0);
         let (first, options) = remote.challenge(None, T0).unwrap();
         let earlier = get(&mut soft, options, origin(), &paired);
         let (second, options) = remote.challenge(None, T0).unwrap();
@@ -2362,42 +2356,37 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_step_up_begun_before_sign_out_is_refused_token() {
-        let mut remote = remote();
-        let mut soft = SoftPasskey::new(true);
-        let paired = paired(&mut remote, &mut soft, T0);
-        let device = remote.devices()[0].id.clone();
-        let session = remote.tokens[&paired.token].session.clone();
-        let (id, options) = remote
-            .challenge(Some((&device, &paired.token)), T0)
-            .unwrap();
-        let assertion = get(&mut soft, options, origin(), &paired);
-        assert!(remote.sign_out(&session, T0));
-        assert_eq!(
-            remote.token(&id, &assertion, false, &NOWHERE, T0).err(),
-            Some(Refused::Token)
-        );
+    fn a_step_up_whose_token_is_gone_when_it_finishes_is_refused_token() {
+        let lapse = T0 + TOKEN_SECS;
+        for (case, begun, signed_out, finished) in [
+            ("signed out since", T0, true, T0),
+            ("lapsed since", lapse - 10, false, lapse),
+        ] {
+            let mut remote = remote();
+            let mut soft = SoftPasskey::new(true);
+            let paired = paired(&mut remote, &mut soft, T0);
+            let device = remote.devices()[0].id.clone();
+            let session = remote.tokens[&paired.token].session.clone();
+            let (id, options) = remote
+                .challenge(Some((&device, &paired.token)), begun)
+                .unwrap();
+            let assertion = get(&mut soft, options, origin(), &paired);
+            if signed_out {
+                assert!(remote.sign_out(&session, begun), "{case}");
+            }
+            assert_eq!(
+                remote
+                    .token(&id, &assertion, false, &NOWHERE, finished)
+                    .err(),
+                Some(Refused::Token),
+                "{case}"
+            );
+            assert!(
+                remote.sessions(&device, None, finished).is_empty(),
+                "{case}"
+            );
+        }
         assert_eq!(Refused::Token.wire(), Code::Token);
-        assert!(remote.sessions(&device, None, T0).is_empty());
-    }
-
-    #[test]
-    fn a_step_up_finished_after_its_token_lapsed_is_refused_token() {
-        let mut remote = remote();
-        let mut soft = SoftPasskey::new(true);
-        let paired = paired(&mut remote, &mut soft, T0);
-        let device = remote.devices()[0].id.clone();
-        let late = T0 + TOKEN_SECS - 10;
-        let (id, options) = remote
-            .challenge(Some((&device, &paired.token)), late)
-            .unwrap();
-        let assertion = get(&mut soft, options, origin(), &paired);
-        assert_eq!(
-            remote
-                .token(&id, &assertion, false, &NOWHERE, T0 + TOKEN_SECS)
-                .err(),
-            Some(Refused::Token)
-        );
     }
 
     #[test]
@@ -2420,18 +2409,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn devices_and_the_user_handle_survive_a_relaunch() {
+    fn remote_json_keeps_the_user_handle_the_devices_and_their_counters_over_a_relaunch() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("remote.json");
         let user = taji_types::ids::mint("user");
+        let mut remote = kept_in(&file, user);
         let mut soft = SoftPasskey::new(true);
-        let first = paired(&mut kept_in(&file, user), &mut soft, T0);
-
+        let first = paired(&mut remote, &mut soft, T0);
+        let counter = |file: &Path| {
+            let device = load(file).unwrap().devices[0].clone();
+            (Credential::from(device.passkey).counter, device.seen_utc)
+        };
         let kept = load(&file).unwrap();
         assert_eq!(
             (kept.user, kept.host.as_deref(), kept.serving),
             (user, Some(HOST), true)
         );
+        assert_eq!(counter(&file), (0, T0));
+        sign_in(&mut remote, &mut soft, &first, T0 + 10).unwrap();
+        assert_eq!(counter(&file), (1, T0 + 10), "SoftPasskey counts from 1");
+
+        let kept = load(&file).unwrap();
         let mut relaunched =
             (Remote::new(HOST, "Mac", kept.user).unwrap()).kept(file, kept.devices.into_owned());
         assert_eq!(
@@ -2441,23 +2439,7 @@ pub(crate) mod tests {
             ),
             (1, "iPhone")
         );
-        assert!(sign_in(&mut relaunched, &mut soft, &first, T0 + 10).is_ok());
-    }
-
-    #[test]
-    fn an_assertion_keeps_its_counter() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("remote.json");
-        let mut remote = kept_in(&file, taji_types::ids::mint("user"));
-        let mut soft = SoftPasskey::new(true);
-        let first = paired(&mut remote, &mut soft, T0);
-        let counter = |file: &Path| {
-            let device = load(file).unwrap().devices[0].clone();
-            (Credential::from(device.passkey).counter, device.seen_utc)
-        };
-        assert_eq!(counter(&file), (0, T0));
-        sign_in(&mut remote, &mut soft, &first, T0 + 10).unwrap();
-        assert_eq!(counter(&file), (1, T0 + 10), "SoftPasskey counts from 1");
+        assert!(sign_in(&mut relaunched, &mut soft, &first, T0 + 20).is_ok());
     }
 
     #[cfg(unix)]
