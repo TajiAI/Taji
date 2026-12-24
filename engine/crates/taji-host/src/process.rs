@@ -1060,7 +1060,7 @@ impl Process {
 
     /// `f(body)` reads each `scan` ask's history, its `credit` taken out;
     /// one reader, set once. Without one a `scan` is `400 unknown_ask`.
-    pub(crate) fn on_scan(&self, f: Scan) {
+    pub fn on_scan(&self, f: Scan) {
         *lock(&self.0.scanner) = Some(f);
     }
 

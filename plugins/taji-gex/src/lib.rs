@@ -279,12 +279,19 @@ pub fn live_close(
 /// `item`'s chain now at every strike: a read of no `strikes` word is the 20 nearest the spot in each
 /// expiry, whose exposure alone can have the other sign and no flip. A chain over the 16 MiB one answer
 /// may be is read in two windows of expiries, the 60 days a read of none keeps; each is held as a
-/// snapshot of its own.
+/// snapshot of its own. `at` reads it as of then: in a replay, now is the batch in hand, and a read
+/// naming no `at` is the recording's last.
 ///
 /// # Errors
 /// The first refusal a read answers, but that `413`.
-pub fn read_whole(cx: &Cx, item: &str) -> Result<Batch<Chains>, Refusal> {
-    let chain = || Chains::of(item).word("strikes", "all");
+pub fn read_whole(cx: &Cx, item: &str, at: Option<i64>) -> Result<Batch<Chains>, Refusal> {
+    let chain = || {
+        let all = Chains::of(item).word("strikes", "all");
+        match at {
+            Some(at) => all.at(at),
+            None => all,
+        }
+    };
     match cx.get(&chain()) {
         Err(r) if r.status == 413 => {}
         read => return read,

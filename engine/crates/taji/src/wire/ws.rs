@@ -4113,7 +4113,7 @@ fn scan(wire: Wired) -> taji_host::Scan {
 /// `provider` a provider's word alone: an account handle is refused as any
 /// other word, so the answer never tells which accounts are linked.
 /// Its instant bounds it: any `to`, or a `from` past `at`, is `400 lookahead`.
-fn history_ask(body: &Value) -> Result<HistoryAsk, Refusal> {
+pub(super) fn history_ask(body: &Value) -> Result<HistoryAsk, Refusal> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Scanning {

@@ -93,8 +93,9 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use taji_brokerage::read::{Part, Rows, Source};
 use taji_host::process::Life;
-use taji_host::{FED_DEPTH, Fed, Kind, Process, RowKind, Runtime, Spec};
+use taji_host::{FED_DEPTH, Fed, Kind, Process, RowKind, Runtime, Scanned, Spec};
 use taji_plugin::{ColumnType, Manifest, ProductDecl, Refusal, Shape};
 use tokio::sync::{Notify, mpsc};
 
@@ -1344,6 +1345,31 @@ async fn start(
         Box::pin(std::future::ready(answer))
     });
     let (m, f, p) = (manifest.clone(), fixtures.clone(), played.clone());
+    process.on_scan(Arc::new(move |body| {
+        let pages = match scan(&m, &f, &body) {
+            Some(Ok((pages, at))) => {
+                let mut held = lock(&p);
+                held.newest = held.newest.max(Some(at));
+                held.asked = true;
+                Ok(pages)
+            }
+            Some(Err(refusal)) => Err(refuse(&p, "scan", &body, Some(refusal))),
+            None => Err(refuse(&p, "scan", &body, None)),
+        };
+        Box::pin(async move {
+            let (tx, rx) = mpsc::channel(FED_DEPTH);
+            let pages = pages?;
+            tokio::spawn(async move {
+                for page in pages {
+                    if tx.send(page.map(Scanned::Part)).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            Ok(rx)
+        })
+    }));
+    let (m, f, p) = (manifest.clone(), fixtures.clone(), played.clone());
     process.on_stream(move |product, query, every| {
         let body = json!({ "product": product, "query": query });
         if let Some(refusal) = crate::wire::plugin_feed::refusal(product, query, every) {
@@ -1578,11 +1604,69 @@ fn answer(
     Some(Ok((ok, knowable_utc)))
 }
 
+/// A `scan`'s pages from its fixture, and its `at`: each batch knowable from its
+/// `from` through `at`, oldest first, in the kernel's columns; an ask the kernel
+/// refuses, in its words. None where no fixture answers every symbol it names.
+#[allow(clippy::type_complexity)]
+fn scan(
+    manifest: &Manifest,
+    fixtures: &Fixtures,
+    body: &Value,
+) -> Option<Result<(Vec<Result<Box<Part>, Refusal>>, i64), Refusal>> {
+    let ask = match crate::wire::plugin_feed::scan_ask(body) {
+        Ok(ask) => ask,
+        Err(refused) => return Some(Err(refused)),
+    };
+    let product = ask.product.wire();
+    let fixture = fixtures
+        .0
+        .get(product)
+        .filter(|_| manifest.reads(product))?;
+    let [symbol] = &ask.symbols[..] else {
+        return None;
+    };
+    if symbol.to_string() != fixture.item {
+        return None;
+    }
+    let span = ask.from.unwrap_or(i64::MIN)..=ask.at;
+    let pages = (fixture.batches.iter())
+        .filter(|batch| span.contains(&batch.knowable_utc))
+        .map(|batch| {
+            let rows = reply::record(product, &fixture.item, Some(batch))
+                .map_err(|why| Refusal::new(500, "bad_fixture", why))?;
+            Ok(Box::new(Part {
+                symbol: Some(symbol.clone()),
+                class: symbol.class(),
+                provider: None,
+                source: Source::Store,
+                fetched_at_utc: None,
+                through_utc: None,
+                count: rows.num_rows(),
+                clamped: false,
+                rows: Rows::Batch(rows),
+                error: None,
+                cost_usd: None,
+                segments: Vec::new(),
+                tried: Vec::new(),
+            }))
+        })
+        .collect();
+    Some(Ok((pages, ask.at)))
+}
+
 /// Records the ask `kind` of `body` refused `refusal` (none, as no fixture
 /// answers it), and refuses it.
 fn refuse(played: &Mutex<Played>, kind: &str, body: &Value, refusal: Option<Refusal>) -> Refusal {
     let product = body["product"].as_str().unwrap_or_default();
-    let query = body["query"].as_str().unwrap_or_default();
+    let query = body["query"].as_str().map_or_else(
+        || {
+            let symbols: Vec<_> = (body["symbols"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .collect();
+            format!("symbols={}&at={}", symbols.join(","), body["at"])
+        },
+        ToOwned::to_owned,
+    );
     let said = format!("{kind} {product}?{query}");
     let refusal = refusal.unwrap_or_else(|| {
         Refusal::new(
@@ -2152,6 +2236,72 @@ columns = [
             json!({ "product": "chains", "query": query }),
         );
         assert_eq!(r.reason, "`strike` holds 95, not Decimal128(38, 10)");
+    }
+
+    /// A `scan` reads the fixture's batches from its `from` through its `at`,
+    /// oldest first, and none past it; one the kernel refuses is refused.
+    #[test]
+    fn plugin_check_answers_a_scan_from_its_fixture_as_of_its_at() {
+        let chains = include_str!("plugin/scaffold/chains.jsonl.tmpl");
+        let chains = parse("chains", chains).unwrap();
+        let knowable: Vec<i64> = chains.batches.iter().map(|b| b.knowable_utc).collect();
+        let fixtures = Fixtures(BTreeMap::from([("chains".to_string(), chains)]));
+        let scan = |symbol: &str, words: Value| {
+            let mut body = json!({ "product": "chains", "symbols": [symbol] });
+            let words = words.as_object().unwrap().clone();
+            body.as_object_mut().unwrap().extend(words);
+            scan(&toy(), &fixtures, &body)
+        };
+        let read = |words: Value| -> Vec<i64> {
+            let (pages, _) = scan("index:$TOY", words).unwrap().unwrap();
+            (pages.into_iter())
+                .map(|page| match page.unwrap().rows {
+                    Rows::Batch(batch) => {
+                        let ipc = taji_brokerage::read::encode_ipc(&batch);
+                        let decoded = taji_host::decode(&ipc).unwrap();
+                        decoded.rows[0]["snapshot_dt"].as_i64().unwrap()
+                    }
+                    rows => panic!("chains are a batch: {rows:?}"),
+                })
+                .map(|us| us / 1_000_000)
+                .collect()
+        };
+        for (case, words, said) in [
+            (
+                "all through its at",
+                json!({ "at": knowable[2] }),
+                &knowable[..3],
+            ),
+            (
+                "from its from",
+                json!({ "from": knowable[1], "at": knowable[2] }),
+                &knowable[1..3],
+            ),
+            (
+                "before the first",
+                json!({ "at": knowable[0] - 1 }),
+                &[][..],
+            ),
+        ] {
+            assert_eq!(read(words), said, "{case}");
+        }
+        for (case, words, error) in [
+            (
+                "a to",
+                json!({ "at": knowable[1], "to": knowable[1] }),
+                "lookahead",
+            ),
+            ("no at", json!({}), "bad_ask"),
+            (
+                "no rows a page",
+                json!({ "at": knowable[1], "limit": 0 }),
+                "bad_ask",
+            ),
+        ] {
+            let refused = scan("index:$TOY", words).unwrap().unwrap_err();
+            assert_eq!(refused.error, error, "{case}: {}", refused.reason);
+        }
+        assert!(scan("index:$NDX", json!({ "at": knowable[1] })).is_none());
     }
 
     /// An ask the hub refuses before it reads is refused in its words, though a

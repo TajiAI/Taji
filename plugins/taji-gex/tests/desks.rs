@@ -241,12 +241,12 @@ impl Kernel {
     /// The plugin's hello, answered with the kernel's naming `desks` on a
     /// boot that keeps their records.
     fn started(home: &Path, desks: &[&str]) -> Self {
-        Self::greeted(home, desks, true)
+        Self::greeted(home, desks, &json!({ "records": true }))
     }
 
-    /// [`Self::started`] on a boot that keeps records or, as a snapshot or
-    /// stateless one, none.
-    fn greeted(home: &Path, desks: &[&str], records: bool) -> Self {
+    /// [`Self::started`] with what else the hello says: `records` false on a
+    /// snapshot or stateless boot, `replay` where the feeds are played.
+    fn greeted(home: &Path, desks: &[&str], said: &Value) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_taji-gex"))
             .env_clear()
             .env("HOME", home)
@@ -272,10 +272,10 @@ impl Kernel {
             next_id: 1,
         };
         assert_eq!(k.next()["hello"], "taji-plugin/1");
-        k.send(
-            &json!({ "hello": "taji-plugin/1", "taji": "0.3.0", "desks": desks,
-            "records": records }),
-        );
+        let mut hello = json!({ "hello": "taji-plugin/1", "taji": "0.3.0", "desks": desks });
+        let said = said.as_object().unwrap().clone();
+        hello.as_object_mut().unwrap().extend(said);
+        k.send(&hello);
         k
     }
 
@@ -796,7 +796,7 @@ fn a_desk_whose_records_are_not_kept_is_refused_and_an_earlier_boots_folder_left
         if !folders.is_empty() {
             std::fs::write(&watch, list).unwrap();
         }
-        let mut k = Kernel::greeted(&home, &["D1"], records);
+        let mut k = Kernel::greeted(&home, &["D1"], &json!({ "records": records }));
         let watching = ("desk/{desk}/taji-gex/watch", json!({ "symbols": symbols }));
         for (route, args) in [
             watching.clone(),
@@ -980,10 +980,10 @@ fn a_backfill_past_its_days_is_refused_before_any_quote() {
 
 /// What a live sub of SPY's levels tells of a chain with no quote and then a priced one, where
 /// `store` answers what Taji holds, and the queries its chain was read by. A `large` chain is over one
-/// answer's 16 MiB.
-fn told_live(name: &str, mut store: Store, large: bool) -> (Vec<Value>, Vec<String>) {
+/// answer's 16 MiB; a `replay` plays the feed from a recording.
+fn told_live(name: &str, mut store: Store, large: bool, replay: bool) -> (Vec<Value>, Vec<String>) {
     let home = home(name, &[]);
-    let mut k = Kernel::started(&home, &[]);
+    let mut k = Kernel::greeted(&home, &[], &json!({ "records": true, "replay": replay }));
     k.call(
         "subscribe",
         json!({ "subs": [{ "sub": 3, "source": "taji-gex", "product": "taji-gex.levels",
@@ -1033,7 +1033,7 @@ fn unquoted(day: Date) -> Value {
 
 /// A live chain with no quote says so where Taji holds no day that draws, a day held while
 /// unquoted among them; levels of an earlier day stand unsaid. Once quoted it is read whole, one too
-/// large for an answer in two windows of expiries.
+/// large for an answer in two windows of expiries, and one played from a recording as of its batch.
 #[test]
 fn a_live_chain_says_why_while_nothing_is_drawn_and_is_then_read_whole() {
     let shut = json!({ "shut": { "sub": 3, "reason": "Most of this symbol's options have no quotes right now, so GEX has no levels to draw. They draw once its options are quoted." } });
@@ -1043,6 +1043,7 @@ fn a_live_chain_says_why_while_nothing_is_drawn_and_is_then_read_whole() {
         window("0&dte_to=14"),
         window("15&dte_to=60"),
     ];
+    let played = [format!("{WHOLE}&at={}", close(FRI))];
     let empty = || Store::new(&[], |_, _| Vec::new());
     let bare = Store::new(&[("equity:SPY", &[THU])], |_, day| vec![unquoted(day)]);
     let drawn = Store::new(&[("equity:SPY", &[WED, THU])], |_, day| match day {
@@ -1054,9 +1055,10 @@ fn a_live_chain_says_why_while_nothing_is_drawn_and_is_then_read_whole() {
         ("unquoted-held", bare, false, true, &windows[..1]),
         ("priced-held", drawn, false, false, &windows[..1]),
         ("large", empty(), true, true, &windows[..]),
+        ("played", empty(), false, true, &played[..]),
     ] {
         println!("{name}");
-        let (told, read) = told_live(name, store, large);
+        let (told, read) = told_live(name, store, large, name == "played");
         let (drawn, before) = told.split_last().unwrap();
         assert!(drawn.get("push").is_some(), "{name}: {told:?}");
         let said: &[Value] = if said {

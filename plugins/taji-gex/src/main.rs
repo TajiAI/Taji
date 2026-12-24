@@ -73,7 +73,8 @@ fn register<R: Row>(
             let item = String::from(sub.item());
             let (mut day, mut drawn) = (Day::default(), None);
             for batch in cx.stream(Chains::of(sub.item()).every(Duration::from_secs(60)))? {
-                let whole = || read_whole(cx, &item);
+                let at = cx.replay().then_some(batch.knowable_utc);
+                let whole = || read_whole(cx, &item, at);
                 let mut priced = match price_batch(&mut day, batch, whole, &opts) {
                     Ok(Some(priced)) => priced,
                     unpriced => {
@@ -135,7 +136,7 @@ fn history<R: Row>(
         |at| read_day(cx, &item, at, &opts),
         |at, from| daily(cx, &ask.item, at, from),
         || holds_priced(cx, &item),
-        |held| read_now((ask.to, now()), held, || read_whole(cx, &item), &opts),
+        |held| read_now((ask.to, now()), held, || read_whole(cx, &item, None), &opts),
     )?;
     Ok(priced.iter().map(row).collect())
 }
