@@ -258,57 +258,47 @@ mod tests {
         assert!(!grid.pane_ids().contains(&answer));
     }
 
+    /// Within one second the order of focus still decides.
     #[test]
     fn the_ninth_ends_the_least_recently_focused() {
-        let (mut desks, id) = desks();
-        let ids: Vec<u32> = (0..HELD as i64)
-            .map(|k| add(&mut desks, id, T0 + k))
-            .collect();
-        // The first is refocused, so the second is now the least recent.
-        desks
-            .get_mut(id)
-            .expect("held")
-            .answer_focus(ids[0], T0 + 100);
-        let ninth = add(&mut desks, id, T0 + 200);
-        let held: Vec<u32> = desk(&desks, id).answers.iter().map(|a| a.pane_id).collect();
-        assert_eq!(held.len(), HELD);
-        assert!(!held.contains(&ids[1]));
-        assert!(held.contains(&ids[0]));
-        assert_eq!(desk(&desks, id).shown(), Some(ninth));
+        // Each `refocused` is an answer, by index, and how many are held when it is focused.
+        for (case, apart, refocused, ended, kept) in [
+            ("seconds apart", 1, &[(HELD, 0)][..], 1, 0),
+            ("in one second", 0, &[(2, 0), (HELD, 1)][..], 0, 1),
+        ] {
+            let (mut desks, id) = desks();
+            let mut ids: Vec<u32> = Vec::new();
+            for k in 0..HELD as i64 {
+                ids.push(add(&mut desks, id, T0 + k * apart));
+                for &(_, at) in refocused.iter().filter(|(held, _)| *held == ids.len()) {
+                    let d = desks.get_mut(id).expect("held");
+                    assert!(d.answer_focus(ids[at], T0 + 100 * apart), "{case}");
+                }
+            }
+            let ninth = add(&mut desks, id, T0 + 200 * apart);
+            let held: Vec<u32> = desk(&desks, id).answers.iter().map(|a| a.pane_id).collect();
+            assert_eq!(held.len(), HELD, "{case}");
+            assert!(!held.contains(&ids[ended]), "{case}: {held:?}");
+            assert!(held.contains(&ids[kept]), "{case}: {held:?}");
+            assert_eq!(desk(&desks, id).shown(), Some(ninth), "{case}");
+        }
     }
 
+    /// Within one second the order of focus still decides.
     #[test]
     fn the_shown_answer_is_the_one_focused_last() {
-        let (mut desks, id) = desks();
-        let first = add(&mut desks, id, T0);
-        let second = add(&mut desks, id, T0 + 1);
-        assert_eq!(desk(&desks, id).shown(), Some(second));
-        let d = desks.get_mut(id).expect("held");
-        assert!(d.answer_focus(first, T0 + 2));
-        assert!(!d.answer_focus(9_999, T0 + 3));
-        assert_eq!(d.shown(), Some(first));
-        assert_eq!(d.answer_end(first).map(|a| a.pane_id), Some(first));
-        assert_eq!(d.shown(), Some(second));
-    }
-
-    /// Within one second the order of focus still decides: the shown answer
-    /// and the one the ninth ends.
-    #[test]
-    fn focus_in_one_second_is_told_apart() {
-        let (mut desks, id) = desks();
-        let first = add(&mut desks, id, T0);
-        let second = add(&mut desks, id, T0);
-        assert_eq!(desk(&desks, id).shown(), Some(second));
-        let d = desks.get_mut(id).expect("held");
-        assert!(d.answer_focus(first, T0));
-        assert_eq!(d.shown(), Some(first));
-        for _ in 2..HELD {
-            add(&mut desks, id, T0);
+        for (case, apart) in [("seconds apart", 1), ("in one second", 0)] {
+            let (mut desks, id) = desks();
+            let first = add(&mut desks, id, T0);
+            let second = add(&mut desks, id, T0 + apart);
+            assert_eq!(desk(&desks, id).shown(), Some(second), "{case}");
+            let d = desks.get_mut(id).expect("held");
+            assert!(d.answer_focus(first, T0 + 2 * apart), "{case}");
+            assert!(!d.answer_focus(9_999, T0 + 3 * apart), "{case}");
+            assert_eq!(d.shown(), Some(first), "{case}");
+            assert_eq!(d.answer_end(first).map(|a| a.pane_id), Some(first));
+            assert_eq!(d.shown(), Some(second), "{case}: the first ended");
         }
-        desks.get_mut(id).expect("held").answer_focus(second, T0);
-        add(&mut desks, id, T0);
-        let held: Vec<u32> = desk(&desks, id).answers.iter().map(|a| a.pane_id).collect();
-        assert!(!held.contains(&first) && held.contains(&second), "{held:?}");
     }
 
     #[test]
