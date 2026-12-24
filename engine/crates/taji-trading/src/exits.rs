@@ -6016,52 +6016,63 @@ mod tests {
         assert_eq!(taxonomy, stadium::halt::HaltTaxonomy::VenueRelayStopped);
     }
 
-    /// A delayed AMD print lapses its stream and fires nothing; the first
-    /// live print through after the reopen does.
+    /// A delayed print lapses its stream and fires nothing, AMD's own under
+    /// its stop or SPX's under a stop on it; the first live print through
+    /// after the reopen does.
     #[tokio::test]
     async fn a_delayed_print_lapses_and_the_first_live_print_through_fires() {
-        let dir = tempfile::tempdir().unwrap();
-        let vendor = FakeStream::new();
-        let root = root(dir.path(), &["SIM"], &vendor).await;
-        hold_shares(&root, "SIM", 1).await;
-        let slot = root.hub().serve_ticks();
-        let exits = root.exits();
-        exits
-            .hold(
-                "SIM",
-                "AMD",
-                vec![stop(95)],
-                Bind::Fresh(OrderSource::Human),
-            )
-            .expect("the stream opens");
-        held_since(exits, "AMD", MINUTE - 60);
-        let amd = upstream(&slot).await;
-        let mut heard = exits.subscribe();
+        let alpaca = taji_alpaca::provider();
+        for (stream, level, delayed, live) in [
+            (
+                "equity:AMD trades",
+                stop(95),
+                amd_tick(alpaca, 94.0, MINUTE, Some(true)),
+                amd_tick(alpaca, 94.5, MINUTE + 2, Some(false)),
+            ),
+            (
+                "index:$SPX quotes",
+                le_tick(5800),
+                spx_print(5790, MINUTE, Some(true)),
+                spx_print(5795, MINUTE + 2, Some(false)),
+            ),
+        ] {
+            eprintln!("case: {stream}");
+            let dir = tempfile::tempdir().unwrap();
+            let (root, slot) = if level.on.is_some() {
+                let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
+                hold_shares(&root, "SIM", 1).await;
+                (root, slot)
+            } else {
+                let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+                hold_shares(&root, "SIM", 1).await;
+                let slot = root.hub().serve_ticks();
+                (root, slot)
+            };
+            let exits = root.exits();
+            *slot.lock().unwrap() = None;
+            (exits.hold("SIM", "AMD", vec![level], Bind::Fresh(OrderSource::Human)))
+                .expect("the stream opens");
+            held_since(exits, "AMD", MINUTE - 60);
+            let opened = upstream(&slot).await;
+            let mut heard = exits.subscribe();
 
-        *slot.lock().unwrap() = None;
-        amd.send(amd_tick(taji_alpaca::provider(), 94.0, MINUTE, Some(true)))
-            .unwrap();
-        let reopened = upstream(&slot).await;
-        assert!(
-            exits_sent(&root, "SIM").is_empty(),
-            "a delayed print judges nothing"
-        );
-        assert!(
-            failures(&mut heard)
-                .iter()
-                .any(|f| f.contains("feed for equity:AMD trades lapsed")),
-            "the lapse is framed"
-        );
+            *slot.lock().unwrap() = None;
+            opened.send(delayed).unwrap();
+            let reopened = upstream(&slot).await;
+            assert!(
+                exits_sent(&root, "SIM").is_empty(),
+                "{stream}: a delayed print judges nothing"
+            );
+            let said = failures(&mut heard);
+            assert!(
+                said.iter()
+                    .any(|f| f.contains(&format!("feed for {stream} lapsed"))),
+                "{stream}: the lapse is framed: {said:?}"
+            );
 
-        reopened
-            .send(amd_tick(
-                taji_alpaca::provider(),
-                94.5,
-                MINUTE + 2,
-                Some(false),
-            ))
-            .unwrap();
-        the_exit(&root, "SIM").await;
+            reopened.send(live).unwrap();
+            the_exit(&root, "SIM").await;
+        }
     }
 
     #[tokio::test]
@@ -12448,35 +12459,6 @@ mod tests {
         spx.send(spx_print(5785, MINUTE, Some(false))).unwrap();
         the_exit(&root, "SIM").await;
         the_exit(&root, "SIM0000").await;
-    }
-
-    #[tokio::test]
-    async fn a_delayed_tick_lapses_and_the_first_live_print_through_fires() {
-        let dir = tempfile::tempdir().unwrap();
-        let (root, slot) = spx_root(dir.path(), &["SIM"]).await;
-        hold_shares(&root, "SIM", 1).await;
-        let exits = root.exits();
-        let spx = hold_on_spx(&root, &slot, "SIM", vec![le_tick(5800)]).await;
-        let mut heard = exits.subscribe();
-
-        *slot.lock().unwrap() = None;
-        spx.send(spx_print(5790, MINUTE, Some(true))).unwrap();
-        let reopened = upstream(&slot).await;
-        assert!(
-            exits_sent(&root, "SIM").is_empty(),
-            "a delayed print judges nothing"
-        );
-        assert!(
-            failures(&mut heard)
-                .iter()
-                .any(|f| f.contains("feed for index:$SPX quotes lapsed")),
-            "the lapse is framed"
-        );
-
-        reopened
-            .send(spx_print(5795, MINUTE + 2, Some(false)))
-            .unwrap();
-        the_exit(&root, "SIM").await;
     }
 
     #[tokio::test]

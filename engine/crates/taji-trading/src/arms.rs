@@ -846,80 +846,65 @@ mod tests {
         (hub, pass)
     }
 
-    /// A venue known by registration alone binds through its arm: one bind,
-    /// queued once on its login's write slot.
+    /// A venue known by registration alone binds through its arm, a provider
+    /// registered under its word or none: one bind, queued once on its login's
+    /// write slot.
     #[tokio::test]
-    async fn a_registered_venue_binds_through_its_arm_once() {
+    async fn a_registered_venue_binds_through_its_arm_once_with_a_provider_or_none() {
         static KEYED: VenueFacts = VenueFacts {
             name: "Keyed",
             handle: "keyed",
             records: &[(Env::Paper, "keyed")],
             ..VenueFacts::NONE
         };
-        let dir = tempfile::tempdir().unwrap();
-        let arm = Handing::new("keyed", &KEYED);
-        let (hub, pass) = handing_hub(dir.path(), arm.clone());
-        // The plugin's other half: the provider of its word.
-        ProviderId::register("keyed").unwrap();
-        let venue = Venue::from_wire("keyed").expect("registered with its arm");
-        *arm.3.lock().unwrap() = Some(crate::config::Armed::sim(&hub).0);
-        let row = crate::accounts::mint(
-            dir.path(),
-            None,
-            crate::Brokerage::of(venue),
-            false,
-            "KEYEDEXAMPLE",
-            "",
-            "keyed",
-        )
-        .unwrap();
-        assert_eq!(row.id, "keyed_paper_mple");
-        let bound = venue_arm(
-            &hub,
-            venue,
-            Env::Paper,
-            dir.path(),
-            Some(&pass),
-            &row.id,
-            &row.hash,
-            &row.tail,
-        )
-        .await;
-        let _armed = bound.unwrap_or_else(|e| panic!("{e:?}"));
-        assert_eq!(arm.binds(), 1);
-        // The slot table's, the queued arm's and this one.
-        assert_eq!(Arc::strong_count(&write_slot("keyed-login")), 3);
-    }
-
-    /// A registered venue with no provider of its word binds on a [`Cx`] of
-    /// its own.
-    #[tokio::test]
-    async fn a_venue_with_no_provider_binds() {
         static UNSOURCED: VenueFacts = VenueFacts {
             name: "Unsourced",
             handle: "unsourced",
             records: &[(Env::Paper, "unsourced")],
             ..VenueFacts::NONE
         };
-        let dir = tempfile::tempdir().unwrap();
-        let arm = Handing::new("unsourced", &UNSOURCED);
-        let (hub, pass) = handing_hub(dir.path(), arm.clone());
-        *arm.3.lock().unwrap() = Some(crate::config::Armed::sim(&hub).0);
-        let venue = Venue::from_wire("unsourced").expect("registered with its arm");
-        assert_eq!(crate::venues::provider(venue), None);
-        let bound = venue_arm(
-            &hub,
-            venue,
-            Env::Paper,
-            dir.path(),
-            Some(&pass),
-            "a-row",
-            "a-hash",
-            "TEST",
-        )
-        .await;
-        let _armed = bound.unwrap_or_else(|e| panic!("{e:?}"));
-        assert_eq!(arm.binds(), 1);
+        for (id, facts, sourced, account) in [
+            ("keyed", &KEYED, true, "keyed_paper_mple"),
+            ("unsourced", &UNSOURCED, false, "unsourced_paper_mple"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let arm = Handing::new(id, facts);
+            let (hub, pass) = handing_hub(dir.path(), arm.clone());
+            if sourced {
+                // The plugin's other half: the provider of its word.
+                ProviderId::register(id).unwrap();
+            }
+            let venue = Venue::from_wire(id).expect("registered with its arm");
+            assert_eq!(crate::venues::provider(venue).is_some(), sourced, "{id}");
+            *arm.3.lock().unwrap() = Some(crate::config::Armed::sim(&hub).0);
+            let row = crate::accounts::mint(
+                dir.path(),
+                None,
+                crate::Brokerage::of(venue),
+                false,
+                "KEYEDEXAMPLE",
+                "",
+                id,
+            )
+            .unwrap();
+            assert_eq!(row.id, account);
+            let bound = venue_arm(
+                &hub,
+                venue,
+                Env::Paper,
+                dir.path(),
+                Some(&pass),
+                &row.id,
+                &row.hash,
+                &row.tail,
+            )
+            .await;
+            let _armed = bound.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            assert_eq!(arm.binds(), 1, "{id}");
+            // The slot table's, the queued arm's and this one.
+            let slot = write_slot(&format!("{id}-login"));
+            assert_eq!(Arc::strong_count(&slot), 3, "{id}");
+        }
     }
 
     /// An ibkr row's pair is admitted toward no host, its Gateway's address
