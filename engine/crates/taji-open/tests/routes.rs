@@ -45,12 +45,44 @@ impl Kernel {
 /// each with that reason.
 const PENDING: &[(&str, &str)] = &[];
 
+/// The kernel is exactly its own: the root's keys and the plugins it
+/// composes are these lists, so a key or plugin added elsewhere is not here.
 /// Every `GET` the header lists answers, and each route the wire once had is
 /// 404: the `/read/data/` forms, the chart's bars node and visible-bars verb,
 /// the change feed, the calendar and option-chain products.
 #[test]
-fn heavy_every_get_the_header_lists_is_served_and_each_deleted_route_is_404() {
+fn heavy_the_root_the_plugins_and_the_routes_served_are_exactly_opens() {
     let kernel = boot();
+    let (code, root) = kernel.ask("GET", "/", "").expect("the root answers");
+    let root: serde_json::Value = serde_json::from_slice(&root).expect("the root's JSON");
+    assert_eq!(code, 200, "{root}");
+    let mut keys: Vec<&str> = root
+        .as_object()
+        .expect("the root is an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ROOT_KEYS, "{root}");
+    let (code, plugins) = kernel
+        .ask("GET", "/read/plugins", "")
+        .expect("the plugins answer");
+    let plugins: serde_json::Value = serde_json::from_slice(&plugins).expect("the plugins' JSON");
+    assert_eq!(code, 200, "{plugins}");
+    let mut ids: Vec<&str> = plugins
+        .as_array()
+        .expect("the plugins are an array")
+        .iter()
+        .map(|row| row["id"].as_str().expect("a plugin's id"))
+        .collect();
+    ids.sort_unstable();
+    // `taji_open::kernel` registers iMessage on macOS alone.
+    let want: Vec<&str> = PLUGIN_IDS
+        .into_iter()
+        .filter(|id| cfg!(target_os = "macos") || *id != "imessage")
+        .collect();
+    assert_eq!(ids, want, "{plugins}");
+
     let desk = kernel.desk();
     let routes = header_gets(&desk);
     assert!(routes.len() > 40, "{routes:?}");
@@ -84,42 +116,6 @@ fn heavy_every_get_the_header_lists_is_served_and_each_deleted_route_is_404() {
     for (method, path) in gone {
         assert_eq!(kernel.status(method, &path), Some(404), "{method} {path}");
     }
-}
-
-/// The kernel is exactly its own: the root's keys and the plugins it
-/// composes are these lists, so a key or plugin added elsewhere is not here.
-#[test]
-fn heavy_the_root_and_the_plugins_are_exactly_opens() {
-    let kernel = boot();
-    let (code, root) = kernel.ask("GET", "/", "").expect("the root answers");
-    let root: serde_json::Value = serde_json::from_slice(&root).expect("the root's JSON");
-    assert_eq!(code, 200, "{root}");
-    let mut keys: Vec<&str> = root
-        .as_object()
-        .expect("the root is an object")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    keys.sort_unstable();
-    assert_eq!(keys, ROOT_KEYS, "{root}");
-    let (code, plugins) = kernel
-        .ask("GET", "/read/plugins", "")
-        .expect("the plugins answer");
-    let plugins: serde_json::Value = serde_json::from_slice(&plugins).expect("the plugins' JSON");
-    assert_eq!(code, 200, "{plugins}");
-    let mut ids: Vec<&str> = plugins
-        .as_array()
-        .expect("the plugins are an array")
-        .iter()
-        .map(|row| row["id"].as_str().expect("a plugin's id"))
-        .collect();
-    ids.sort_unstable();
-    // `taji_open::kernel` registers iMessage on macOS alone.
-    let want: Vec<&str> = PLUGIN_IDS
-        .into_iter()
-        .filter(|id| cfg!(target_os = "macos") || *id != "imessage")
-        .collect();
-    assert_eq!(ids, want, "{plugins}");
 }
 
 const ROOT_KEYS: [&str; 12] = [

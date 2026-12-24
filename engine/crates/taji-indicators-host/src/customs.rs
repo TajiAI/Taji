@@ -206,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_name_is_the_desks_seated_else_latest_version_and_at_n_pins() {
+    fn a_bare_name_is_the_desks_seated_version_if_held_else_its_latest_and_at_n_pins() {
         for order in [
             [(2, "two"), (1, "one"), (3, "three")],
             [(1, "one"), (2, "two"), (3, "three")],
@@ -248,6 +248,18 @@ mod tests {
             assert_eq!(&*source(d, "foo"), "three", "unseated, {order:?}");
             assert_eq!(&*c.current(d, "foo").unwrap().source, "three", "{order:?}");
         }
+
+        let (c, d) = (Customs::default(), Some(DeskId::new()));
+        c.insert(d, version("foo", 1, "one"));
+        c.insert(d, version("foo", 2, "two"));
+        assert!(!c.seat(d, "foo", Some(3)));
+        assert!(!c.seat(d, "foo", Some(0)));
+        assert!(!c.seat(d, "bar", Some(1)));
+        assert!(!c.seat(d, "bar", None));
+        assert!(!c.seat(Some(DeskId::new()), "foo", Some(1)));
+        assert!(c.seat(d, "foo", Some(1)));
+        assert!(!c.seat(d, "foo", Some(99)));
+        assert_eq!(c.current(d, "foo").unwrap().n, 1);
     }
 
     #[test]
@@ -293,20 +305,5 @@ mod tests {
         let held: Vec<_> = c.current_all(d).iter().map(|v| v.definition()).collect();
         assert_eq!(held, ["bar@1", "foo@1", "zed@1"]);
         assert!(c.current_all(Some(DeskId::new())).is_empty());
-    }
-
-    #[test]
-    fn seat_refuses_a_version_not_held() {
-        let (c, d) = (Customs::default(), Some(DeskId::new()));
-        c.insert(d, version("foo", 1, "one"));
-        c.insert(d, version("foo", 2, "two"));
-        assert!(!c.seat(d, "foo", Some(3)));
-        assert!(!c.seat(d, "foo", Some(0)));
-        assert!(!c.seat(d, "bar", Some(1)));
-        assert!(!c.seat(d, "bar", None));
-        assert!(!c.seat(Some(DeskId::new()), "foo", Some(1)));
-        assert!(c.seat(d, "foo", Some(1)));
-        assert!(!c.seat(d, "foo", Some(99)));
-        assert_eq!(c.current(d, "foo").unwrap().n, 1);
     }
 }
