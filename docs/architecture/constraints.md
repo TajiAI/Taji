@@ -160,7 +160,7 @@ A strategy's feed of its fills, ends, adjustments and halts resumes from the mar
 
 - **Why.** A strategy that books its own fills from the feed would hold a quantity the kernel does not if a fill came twice or never.
 - **Enforced by.** `TradingRoot::owner_feed` and `Mark` in `engine/crates/taji-trading/src/owner.rs`: a mark counts the account's journal rows and names the last one's instant, and a journal row keeps its place across a reopen because a refused append writes nothing (`engine/crates/taji-trading/src/journal.rs`).
-- **Held by.** `the_feed_delivers_each_fill_once_in_order`, `the_feed_resumes_from_its_ordinal_across_a_reopen`, `a_feed_ends_on_a_reseat_and_resumes_on_the_next_root_with_no_repeat_or_gap`, `the_feed_sends_a_hold_and_its_release`, `a_feed_past_the_streams_end_or_on_an_account_not_up_is_refused`, `a_feed_resumed_on_a_replaced_stream_is_refused`, `a_feed_resumes_after_a_cross_account_intent_id_was_refused` and, on Linux, `a_feed_resumes_after_a_failed_roll_back` in `engine/crates/taji-trading/src/owner.rs`.
+- **Held by.** `the_feed_delivers_each_fill_once_in_order`, `the_feed_resumes_from_its_ordinal_across_a_reopen_and_a_reseat`, `the_feed_sends_a_hold_and_its_release`, `a_feed_off_the_streams_rows_or_on_an_account_not_up_is_refused`, `a_feed_resumes_after_a_cross_account_intent_id_was_refused` and, on Linux, `a_feed_resumes_after_a_failed_roll_back` in `engine/crates/taji-trading/src/owner.rs`.
 - **Known gap.** A fill the venue corrects (`FillCorrected`: its price, quantity or fee) is not delivered, so a source that books its fills from the feed alone keeps the fill it was first told.
 
 ### O9. A strategy sends only through its door, inside the orders its row declares

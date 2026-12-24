@@ -466,7 +466,8 @@ mod tests {
     }
 
     /// Each fill is delivered once, in journal order, its mark the row's own
-    /// place; a fill the journal dedupes is not delivered again.
+    /// place; a fill the journal dedupes is not delivered again, and none is
+    /// missed where more appends than the notification ring holds go unread.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_feed_delivers_each_fill_once_in_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -494,15 +495,34 @@ mod tests {
         seed(&root, &fills[1..2]).await;
         let later = round(&ours(), "AMD", Side::Buy, 1);
         seed(&root, &later).await;
-        let after = facts(&mut feed, 1).await;
-        assert_eq!(kinds(&after), [later[2].kind.clone()]);
+        let after = facts(&mut feed, 2).await;
+        assert_eq!(
+            kinds(&after),
+            [later[2].kind.clone(), later[3].kind.clone()]
+        );
+
+        let (id, rows) = placed(&ours(), "AMD", Side::Buy, 300);
+        seed(&root, &rows).await;
+        let fills: Vec<NewEvent> = (0..300)
+            .map(|n| filled(id, "AMD", Side::Buy, 1, &n.to_string()))
+            .collect();
+        for fill in &fills {
+            seed(&root, std::slice::from_ref(fill)).await;
+        }
+        let got = facts(&mut feed, 300).await;
+        assert_eq!(
+            kinds(&got),
+            fills.iter().map(|f| f.kind.clone()).collect::<Vec<_>>()
+        );
+        assert!(got.windows(2).all(|w| w[1].0.n == w[0].0.n + 1), "{got:?}");
     }
 
-    /// A feed resumed on a root reopened over the same files from a mark
-    /// taken on the first delivers the rest, none again and none missed, then
-    /// what the second root journals.
+    /// A feed resumed from a mark the last root's sent delivers the rest, none
+    /// again and none missed, then what its own root journals: on a root
+    /// reopened over the same files, and on the next root of a reseat, which
+    /// ends the old one's feed.
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_feed_resumes_from_its_ordinal_across_a_reopen() {
+    async fn the_feed_resumes_from_its_ordinal_across_a_reopen_and_a_reseat() {
         let dir = tempfile::tempdir().unwrap();
         let first = rows_root(dir.path(), vec![breakout()]).await;
         let mut on_first = feed(&first, Mark::START).await;
@@ -516,30 +536,52 @@ mod tests {
         first.quiesce().await;
         drop((on_first, first));
 
-        let second = rows_root(dir.path(), vec![breakout()]).await;
-        let mut on_second = feed(&second, resume).await;
-        let (mark, halt) = next(&mut on_second).await;
+        let reopened = rows_root(dir.path(), vec![breakout()]).await;
+        let mut on_reopened = feed(&reopened, resume).await;
+        let (mark, halt) = next(&mut on_reopened).await;
         assert!(matches!(halt, Fact::Halt { .. }), "{halt:?}");
         assert_eq!(mark, resume);
-        let rest = facts(&mut on_second, 3).await;
+        let rest = facts(&mut on_reopened, 3).await;
         assert_eq!(
             rest.iter().map(shown).collect::<Vec<_>>(),
             all[2..].iter().map(shown).collect::<Vec<_>>()
         );
         let later = round(&ours(), "AMD", Side::Buy, 1);
-        seed(&second, &later).await;
-        let more = facts(&mut on_second, 1).await;
-        assert_eq!(kinds(&more), [later[2].kind.clone()]);
+        seed(&reopened, &later).await;
+        let more = facts(&mut on_reopened, 2).await;
+        assert_eq!(kinds(&more), [later[2].kind.clone(), later[3].kind.clone()]);
         assert!(more[0].0.n > all[4].0.n, "{more:?}");
+
+        let resume = more[1].0;
+        let carry = reopened.carry();
+        reopened.quiesce().await;
+        let ended = tokio::time::timeout(Duration::from_secs(60), on_reopened.next()).await;
+        assert!(
+            matches!(ended, Ok(None)),
+            "the feed ends at the reseat: {ended:?}"
+        );
+        let reseated = carried(dir.path(), carry).await;
+        drop(reopened);
+        let later = round(&ours(), "AMD", Side::Sell, 1);
+        seed(&reseated, &later).await;
+        let mut on_reseated = feed(&reseated, resume).await;
+        let (mark, halt) = next(&mut on_reseated).await;
+        assert!(matches!(halt, Fact::Halt { .. }), "{halt:?}");
+        assert_eq!(mark, resume);
+        let got = facts(&mut on_reseated, 2).await;
+        assert_eq!(kinds(&got), [later[2].kind.clone(), later[3].kind.clone()]);
     }
 
-    /// A hold on the source is sent as it lands, and its release after it.
+    /// A hold on the source is sent as it lands, after every fact the feed has
+    /// not yet delivered and with a mark no further than theirs, and its
+    /// release after it, to a feed with nothing else to send; a feed whose
+    /// root is dropped ends.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_feed_sends_a_hold_and_its_release() {
         let dir = tempfile::tempdir().unwrap();
         let root = rows_root(dir.path(), vec![breakout()]).await;
-        let mut feed = feed(&root, Mark::START).await;
-        let (_, first) = next(&mut feed).await;
+        let mut heard = feed(&root, Mark::START).await;
+        let (_, first) = next(&mut heard).await;
         assert_eq!(
             first,
             Fact::Halt {
@@ -549,24 +591,54 @@ mod tests {
             }
         );
 
+        let bought = round(&ours(), "AMD", Side::Buy, 1);
+        seed(&root, &bought).await;
         (root.hold(SEAT, Holder::Person, "stop"))
             .await
             .expect("held");
-        loop {
-            if let (_, Fact::Halt { held, .. }) = next(&mut feed).await
-                && held.get(&Holder::Person).map(String::as_str) == Some("stop")
-            {
-                break;
+        let mut got = Vec::new();
+        while !got.iter().any(|(_, f): &(Mark, Fact)| {
+            matches!(f, Fact::Halt { held, .. }
+                if held.get(&Holder::Person).map(String::as_str) == Some("stop"))
+        }) {
+            got.push(next(&mut heard).await);
+        }
+        let held = got.len() - 1;
+        let delivered: Vec<&(Mark, Fact)> = got
+            .iter()
+            .filter(|(_, f)| !matches!(f, Fact::Halt { .. }))
+            .collect();
+        assert_eq!(
+            delivered.len(),
+            2,
+            "the fill and its end before the hold: {got:?}"
+        );
+        for (i, (mark, fact)) in got.iter().enumerate() {
+            if matches!(fact, Fact::Halt { .. }) {
+                assert!(
+                    got[i..]
+                        .iter()
+                        .all(|(later, f)| { matches!(f, Fact::Halt { .. }) || later.n > mark.n }),
+                    "a halt at {mark:?} before a fact it passes: {got:?}"
+                );
             }
         }
+        assert!(got[held].0.n >= delivered[1].0.n, "{got:?}");
+
         assert!(root.release(SEAT, Holder::Person).await);
-        loop {
-            if let (_, Fact::Halt { held, .. }) = next(&mut feed).await
+        let released = loop {
+            if let (mark, Fact::Halt { held, .. }) = next(&mut heard).await
                 && held.is_empty()
             {
-                break;
+                break mark;
             }
-        }
+        };
+
+        let mut fresh = feed(&root, released).await;
+        next(&mut fresh).await;
+        drop(root);
+        let ended = tokio::time::timeout(Duration::from_secs(60), fresh.next()).await;
+        assert!(matches!(ended, Ok(None)), "the root dropped: {ended:?}");
     }
 
     /// Another seat's, a person's rows and an adjustment of another owner's
@@ -611,18 +683,22 @@ mod tests {
 
     /// A mark past the stream's rows is refused, naming the mark and the
     /// stream's length; so is an account the root does not bring up, and any
-    /// once it is quiesced.
+    /// once it is quiesced; and a mark taken on a stream whose file was then
+    /// lost, the stream regrown past it, as moved, never resumed at another
+    /// row.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_feed_past_the_streams_end_or_on_an_account_not_up_is_refused() {
+    async fn a_feed_off_the_streams_rows_or_on_an_account_not_up_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        seed(&root, &round(&ours(), "AMD", Side::Buy, 1)).await;
-        let len = rows_of(&root).await.len() as u64;
+        let first = rows_root(dir.path(), vec![breakout()]).await;
+        seed(&first, &round(&ours(), "AMD", Side::Buy, 1)).await;
+        let rows = rows_of(&first).await;
+        let taken = Mark::of(&rows, rows.len());
+        let len = rows.len() as u64;
         let past = Mark {
             n: len + 1,
             at: Some(taji_types::clock::now()),
         };
-        let refused = root.owner_feed(&ours(), ACCOUNT, past).await.err();
+        let refused = first.owner_feed(&ours(), ACCOUNT, past).await.err();
         assert!(
             matches!(
                 &refused,
@@ -632,15 +708,31 @@ mod tests {
             "{refused:?}"
         );
 
-        let refused = root.owner_feed(&ours(), "nobody", Mark::START).await.err();
+        let refused = first.owner_feed(&ours(), "nobody", Mark::START).await.err();
         assert!(
             matches!(&refused, Some(TradingError::UnknownAccount(a)) if a == "nobody"),
             "{refused:?}"
         );
-        root.quiesce().await;
-        let refused = root.owner_feed(&ours(), ACCOUNT, Mark::START).await.err();
+        first.quiesce().await;
+        let refused = first.owner_feed(&ours(), ACCOUNT, Mark::START).await.err();
         assert!(
             matches!(&refused, Some(TradingError::UnknownAccount(a)) if a == ACCOUNT),
+            "{refused:?}"
+        );
+
+        drop(first);
+        let file = sim_config(dir.path(), ACCOUNT).journal_path(ACCOUNT);
+        std::fs::remove_file(&file).expect("the journal file is removed");
+        let second = rows_root(dir.path(), vec![breakout()]).await;
+        while (rows_of(&second).await.len() as u64) < taken.n + 1 {
+            seed(&second, &round(&ours(), "AMD", Side::Buy, 1)).await;
+        }
+        let refused = second.owner_feed(&ours(), ACCOUNT, taken).await.err();
+        assert!(
+            matches!(
+                &refused,
+                Some(TradingError::FeedMoved { account, n }) if account == ACCOUNT && *n == taken.n
+            ),
             "{refused:?}"
         );
     }
@@ -691,148 +783,6 @@ mod tests {
         let got = facts(&mut unread, 1).await;
         assert_eq!(kinds(&got), [fill.kind], "past `facts`");
         assert_eq!(got[0].0.n, read.through.n + 1);
-    }
-
-    /// A hold landing after a fill the feed has not yet delivered is sent
-    /// after that fill, its mark no further than the fill's.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_halt_never_carries_a_mark_past_an_undelivered_fill() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        let mut feed = feed(&root, Mark::START).await;
-        next(&mut feed).await;
-        let bought = round(&ours(), "AMD", Side::Buy, 1);
-        seed(&root, &bought).await;
-        (root.hold(SEAT, Holder::Person, "stop"))
-            .await
-            .expect("held");
-
-        let mut got = Vec::new();
-        while !got
-            .iter()
-            .any(|(_, f): &(Mark, Fact)| matches!(f, Fact::Halt { held, .. } if !held.is_empty()))
-        {
-            got.push(next(&mut feed).await);
-        }
-        let held = got.len() - 1;
-        let delivered: Vec<&(Mark, Fact)> = got
-            .iter()
-            .filter(|(_, f)| !matches!(f, Fact::Halt { .. }))
-            .collect();
-        assert_eq!(
-            delivered.len(),
-            2,
-            "the fill and its end before the hold: {got:?}"
-        );
-        for (i, (mark, fact)) in got.iter().enumerate() {
-            if matches!(fact, Fact::Halt { .. }) {
-                assert!(
-                    got[i..]
-                        .iter()
-                        .all(|(later, f)| { matches!(f, Fact::Halt { .. }) || later.n > mark.n }),
-                    "a halt at {mark:?} before a fact it passes: {got:?}"
-                );
-            }
-        }
-        assert!(got[held].0.n >= delivered[1].0.n, "{got:?}");
-    }
-
-    /// More appends than the notification ring holds, none read until the
-    /// last: every fill is still delivered, in order.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_lagged_feed_misses_no_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        let mut feed = feed(&root, Mark::START).await;
-        next(&mut feed).await;
-        let (id, rows) = placed(&ours(), "AMD", Side::Buy, 300);
-        seed(&root, &rows).await;
-        let fills: Vec<NewEvent> = (0..300)
-            .map(|n| filled(id, "AMD", Side::Buy, 1, &n.to_string()))
-            .collect();
-        for fill in &fills {
-            seed(&root, std::slice::from_ref(fill)).await;
-        }
-
-        let got = facts(&mut feed, 300).await;
-        assert_eq!(
-            kinds(&got),
-            fills.iter().map(|f| f.kind.clone()).collect::<Vec<_>>()
-        );
-        assert!(got.windows(2).all(|w| w[1].0.n == w[0].0.n + 1), "{got:?}");
-    }
-
-    /// A mark taken on a stream whose file was then lost, the stream
-    /// regrown past it, is refused as moved, never resumed at another row.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_feed_resumed_on_a_replaced_stream_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = rows_root(dir.path(), vec![breakout()]).await;
-        seed(&first, &round(&ours(), "AMD", Side::Buy, 1)).await;
-        let rows = rows_of(&first).await;
-        let taken = Mark::of(&rows, rows.len());
-        first.quiesce().await;
-        drop(first);
-        let file = sim_config(dir.path(), ACCOUNT).journal_path(ACCOUNT);
-        std::fs::remove_file(&file).expect("the journal file is removed");
-
-        let second = rows_root(dir.path(), vec![breakout()]).await;
-        while (rows_of(&second).await.len() as u64) < taken.n + 1 {
-            seed(&second, &round(&ours(), "AMD", Side::Buy, 1)).await;
-        }
-        let refused = second.owner_feed(&ours(), ACCOUNT, taken).await.err();
-        assert!(
-            matches!(
-                &refused,
-                Some(TradingError::FeedMoved { account, n }) if account == ACCOUNT && *n == taken.n
-            ),
-            "{refused:?}"
-        );
-    }
-
-    /// A reseat ends the old root's feed; one opened on the new root from
-    /// the last mark the old one sent delivers the new root's rows, none of
-    /// the old again.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_feed_ends_on_a_reseat_and_resumes_on_the_next_root_with_no_repeat_or_gap() {
-        let dir = tempfile::tempdir().unwrap();
-        let quiet = Carry::hub(Hub::quiet(tokio::runtime::Handle::current()));
-        let first = carried(dir.path(), quiet).await;
-        let mut on_first = feed(&first, Mark::START).await;
-        seed(&first, &round(&ours(), "AMD", Side::Buy, 1)).await;
-        seed(&first, &round(&ours(), "AMD", Side::Sell, 1)).await;
-        let sent = facts(&mut on_first, 4).await;
-        let resume = sent[3].0;
-        let carry = first.carry();
-        first.quiesce().await;
-        let ended = tokio::time::timeout(Duration::from_secs(60), on_first.next()).await;
-        assert!(
-            matches!(ended, Ok(None)),
-            "the feed ends at the reseat: {ended:?}"
-        );
-
-        let second = carried(dir.path(), carry).await;
-        drop(first);
-        let later = round(&ours(), "AMD", Side::Buy, 1);
-        seed(&second, &later).await;
-        let mut on_second = feed(&second, resume).await;
-        let (mark, halt) = next(&mut on_second).await;
-        assert!(matches!(halt, Fact::Halt { .. }), "{halt:?}");
-        assert_eq!(mark, resume);
-        let got = facts(&mut on_second, 2).await;
-        assert_eq!(kinds(&got), [later[2].kind.clone(), later[3].kind.clone()]);
-    }
-
-    /// A feed whose root is dropped ends.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_dropped_root_ends_its_feed() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        let mut feed = feed(&root, Mark::START).await;
-        next(&mut feed).await;
-        drop(root);
-        let ended = tokio::time::timeout(Duration::from_secs(60), feed.next()).await;
-        assert!(matches!(ended, Ok(None)), "{ended:?}");
     }
 
     /// An account whose name sorts before [`ACCOUNT`]'s, and one after.
