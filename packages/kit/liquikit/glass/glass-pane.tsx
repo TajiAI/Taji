@@ -224,18 +224,21 @@ export function GlassPane({
 	}, [deferred, inView, restable]);
 
 	const [live, setLive] = useState(false);
+	const woken = useRef(false);
 	useEffect(() => {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		// Shapes are derived during render, so their changes can arrive mid-render.
 		const wake = () => {
 			clearTimeout(timer);
 			timer = undefined;
+			woken.current = true;
 			queueMicrotask(() => setLive(true));
 		};
 		const settle = () => {
-			if (timer !== undefined) return;
+			if (timer !== undefined || !woken.current) return;
 			timer = setTimeout(() => {
 				timer = undefined;
+				woken.current = false;
 				setLive(false);
 			}, LIVE_SETTLE_MS);
 		};
