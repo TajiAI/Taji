@@ -925,22 +925,6 @@ fn a_head_past_its_cap_is_refused_431() {
     assert_eq!(status, 431, "{body}");
 }
 
-/// The local door judges a token on its head: a request with a wrong token
-/// or none is refused before its body is read.
-#[test]
-fn the_local_door_refuses_an_unheard_token_before_its_body() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-    for token in ["x-taji-token: wrong\r\n", ""] {
-        let (status, body) = http(
-            addr,
-            &format!(
-                "POST /verb/desks/new HTTP/1.1\r\nHost: localhost\r\n{token}Content-Length: 1000\r\n\r\n"
-            ),
-        );
-        assert_eq!(status, 401, "{body}");
-    }
-}
-
 /// `draft/place` on [`ACCOUNT`], `extra` naming the staged draft's rev as it
 /// reads now: the ticket's Send of the draft it shows.
 fn place_shown(addr: SocketAddr, mut extra: Value) -> (u16, String) {
@@ -1372,7 +1356,11 @@ fn the_channels_read_as_their_type() {
 /// naming it, and answers the body it does.
 #[test]
 fn a_typed_verb_refuses_an_unknown_member() {
+    let _env = crate::wire::app::Env::hold();
     let addr = wire_over(Arc::default());
+    refuses_an_unknown_member(addr, "/verb/approvals/a1/decline", "{}");
+    refuses_an_unknown_member_as(addr, HAND, "/verb/approvals/a1/approve", "{}");
+
     let (status, body) = post(
         addr,
         "/verb/flow/need",
@@ -1387,6 +1375,56 @@ fn a_typed_verb_refuses_an_unknown_member() {
     );
     let (status, body) = post(addr, "/verb/flow/need", r#"{"flow":"first","need":true}"#);
     assert_eq!((status, json(&body)), (200, json!({ "needs": false })));
+
+    for (route, valid) in [
+        (
+            "/verb/flow/secret",
+            r#"{"flow":"first","field":"key","value":null}"#,
+        ),
+        ("/verb/flow/hand", r#"{"flow":"first","agent":"claude"}"#),
+        ("/verb/flow/mark", r#"{"flow":"first","step":null}"#),
+        ("/verb/flow/open", r#"{"flow":"first","step":"a"}"#),
+        ("/verb/flow/pass", r#"{"flow":"first","to":"agent"}"#),
+        ("/verb/flow/take", r#"{"flow":"first"}"#),
+    ] {
+        refuses_an_unknown_member(addr, route, valid);
+    }
+    // 200 with a page embedded, else 501 `no_bundle`: neither is a refusal of the body.
+    for (route, valid) in [
+        ("/verb/ui/open", r#"{"gl":true}"#),
+        ("/verb/ui/sheet", "{}"),
+    ] {
+        let accepted = refuses_an_unknown_member(addr, route, valid);
+        assert!(matches!(accepted, 200 | 501), "{route}: {accepted}");
+    }
+    // No capture holds the id: 404 `capture`, the body parsed.
+    let id = taji_types::ids::mint("capture");
+    assert_eq!(
+        refuses_an_unknown_member(
+            addr,
+            "/verb/ui/captured",
+            &format!(r#"{{"id":"{id}","error":"no_pane"}}"#)
+        ),
+        404
+    );
+    // A body the type accepts and `taji ui` refuses is the hand check's 400, not serde's.
+    for (sent, says) in [
+        (r#"{"args":["--nope"],"extra":1}"#, "`extra`"),
+        (r#"{"args":["--nope"]}"#, "taji ui"),
+    ] {
+        let (status, body) = post(addr, "/verb/ui/window", sent);
+        assert_eq!(
+            (status, &json(&body)["error"]),
+            (400, &json!("bad_ask")),
+            "{sent}"
+        );
+        assert!(
+            json(&body)["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains(says)),
+            "{sent}: {body}"
+        );
+    }
 }
 
 /// A typed verb's valid body is no bad ask; the same with an unknown member is
@@ -1428,50 +1466,6 @@ fn names_member(body: &str, word: &str) -> bool {
         || (json(body)["reason"].as_str()).is_some_and(|r| r.contains(&format!("`{word}`")))
 }
 
-#[test]
-fn flow_hand_refuses_an_unknown_member() {
-    let addr = wire_over(Arc::default());
-    refuses_an_unknown_member(
-        addr,
-        "/verb/flow/hand",
-        r#"{"flow":"first","agent":"claude"}"#,
-    );
-}
-
-#[test]
-fn flow_mark_refuses_an_unknown_member() {
-    let addr = wire_over(Arc::default());
-    refuses_an_unknown_member(addr, "/verb/flow/mark", r#"{"flow":"first","step":null}"#);
-}
-
-#[test]
-fn flow_open_refuses_an_unknown_member() {
-    let addr = wire_over(Arc::default());
-    refuses_an_unknown_member(addr, "/verb/flow/open", r#"{"flow":"first","step":"a"}"#);
-}
-
-#[test]
-fn flow_pass_refuses_an_unknown_member() {
-    let addr = wire_over(Arc::default());
-    refuses_an_unknown_member(addr, "/verb/flow/pass", r#"{"flow":"first","to":"agent"}"#);
-}
-
-#[test]
-fn flow_secret_refuses_an_unknown_member() {
-    let addr = wire_over(Arc::default());
-    refuses_an_unknown_member(
-        addr,
-        "/verb/flow/secret",
-        r#"{"flow":"first","field":"key","value":null}"#,
-    );
-}
-
-#[test]
-fn flow_take_refuses_an_unknown_member() {
-    let addr = wire_over(Arc::default());
-    refuses_an_unknown_member(addr, "/verb/flow/take", r#"{"flow":"first"}"#);
-}
-
 /// Every scope reads every strategy: the person's, the agent's, a page's,
 /// the sheet's and the by-hand tokens alike.
 #[test]
@@ -1481,26 +1475,6 @@ fn every_scope_reads_the_strategies() {
         let (status, body) = get_as(addr, token, "/read/strategies");
         assert_eq!((status, body.as_str()), (200, r#"{"rows":[]}"#), "{token}");
     }
-}
-
-#[test]
-fn desks_new_refuses_an_unknown_member() {
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(desk_id()));
-    refuses_an_unknown_member(
-        addr,
-        "/verb/desks/new",
-        r#"{"name":"Typed","instructions":"x"}"#,
-    );
-}
-
-#[test]
-fn report_write_refuses_an_unknown_member() {
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(desk_id()));
-    refuses_an_unknown_member(
-        addr,
-        "/verb/report/write",
-        r#"{"kind":"issue","words":"w","diagnosis":"d"}"#,
-    );
 }
 
 /// A fetch body is a map of word to text, flag, number or `null`: a list or an object is 400 `bad_ask`.
@@ -1543,42 +1517,6 @@ fn fetch_takes_a_map_of_words() {
     }
 }
 
-fn on_the_app(path: &str, valid: impl Fn(DeskId) -> String) {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(addr, path, &valid(id)),
-        200,
-        "{path}"
-    );
-}
-
-#[test]
-fn ui_display_tz_takes_its_type() {
-    on_the_app("/verb/ui/display_tz", |_| {
-        r#"{"display_tz":"Europe/London"}"#.into()
-    });
-}
-
-#[test]
-fn ui_stage_takes_its_type() {
-    on_the_app("/verb/ui/stage", |_| r#"{"stage":"live"}"#.into());
-}
-
-#[test]
-fn ui_cursor_takes_its_type() {
-    on_the_app("/verb/ui/cursor", |id| {
-        format!(r#"{{"desk":"{id}","pane":1,"time":1759258800,"price":231.4,"selection":["a"]}}"#)
-    });
-}
-
-#[test]
-fn ui_point_takes_its_type() {
-    on_the_app("/verb/ui/point", |id| {
-        format!(r#"{{"desk":"{id}","time":1759258800,"price":231.4,"label":"stop here"}}"#)
-    });
-}
-
 /// No `@ready` pin is set in this process: the verb has no clock to start.
 #[test]
 fn the_clock_starts_only_where_it_is_a_ready_one() {
@@ -1598,25 +1536,7 @@ fn the_clock_starts_only_where_it_is_a_ready_one() {
 }
 
 #[test]
-fn ui_takeaway_takes_its_type() {
-    on_the_app("/verb/ui/takeaway", |id| {
-        format!(
-            r#"{{"desk":"{id}","headline":"**Long** into the close","tally":"14 inputs · 3 matter","facts":[{{"tone":"up","label":"Level","value":"231.40 held twice","to":[{{"pane":1,"price":231.4}}]}},{{"tone":"accent","label":"Gamma","value":"Dealers sell rallies","note":true,"sketch":{{"path":[0,2,1],"level":2}},"to":[{{"pane":1}}]}},{{"label":"Days","value":"Held","bars":[{{"tone":"up","label":"γ+","hits":3,"of":4}}]}}],"aside":{{"items":["news"],"why":"stale"}},"next":"Size it?","asks":["Size it?"],"spotlight":[1]}}"#
-        )
-    });
-}
-
-#[test]
-fn ui_sources_takes_its_type() {
-    on_the_app("/verb/ui/sources", |id| {
-        format!(
-            r#"{{"desk":"{id}","items":[{{"name":"TradingView","image":0,"parts":["Chart layout · 14 parts"]}}]}}"#
-        )
-    });
-}
-
-#[test]
-fn a_takeaway_refuses_a_bad_note_sketch_or_bar() {
+fn a_takeaway_refuses_a_bad_note_sketch_or_bar_and_serves_a_row_anchor_back() {
     let id = desk_id();
     let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
     let path25 = format!("[{}]", vec!["1"; 25].join(","));
@@ -1683,12 +1603,6 @@ fn a_takeaway_refuses_a_bad_note_sketch_or_bar() {
             "{fact}"
         );
     }
-}
-
-#[test]
-fn a_row_anchor_is_served_back_on_its_desk() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
     let body = format!(
         r#"{{"desk":"{id}","headline":"h","facts":[{{"label":"a","value":"b","to":[{{"pane":1,"row":"gap"}},{{"pane":2}}]}}]}}"#
     );
@@ -1697,31 +1611,6 @@ fn a_row_anchor_is_served_back_on_its_desk() {
     let to = &read["facts"][0]["to"];
     assert_eq!(to[0]["row"], "gap");
     assert!(to[1].get("row").is_none(), "{to}");
-}
-
-#[test]
-fn ui_gone_takes_its_type() {
-    on_the_app("/verb/ui/gone", |_| r#"{"client":"window-1"}"#.into());
-}
-
-#[test]
-fn ui_quit_takes_its_type() {
-    on_the_app("/verb/ui/quit", |_| r#"{"stop_exits":true}"#.into());
-}
-
-#[test]
-fn ui_open_and_sheet_take_their_types() {
-    let _env = crate::wire::app::Env::hold();
-    let addr = wire_over(Arc::default());
-    // 200 with a page embedded, else 501 `no_bundle`: neither is a refusal of the body.
-    assert!(matches!(
-        refuses_an_unknown_member(addr, "/verb/ui/open", r#"{"gl":true}"#),
-        200 | 501
-    ));
-    assert!(matches!(
-        refuses_an_unknown_member(addr, "/verb/ui/sheet", "{}"),
-        200 | 501
-    ));
 }
 
 /// No adapter runs, so each chat verb's valid body reaches its handler's 404;
@@ -1806,71 +1695,36 @@ fn channel_verbs_take_their_types() {
 }
 
 #[test]
-fn approval_verbs_take_no_member() {
-    let addr = wire_over(Arc::default());
-    refuses_an_unknown_member(addr, "/verb/approvals/a1/decline", "{}");
-    refuses_an_unknown_member_as(addr, HAND, "/verb/approvals/a1/approve", "{}");
-}
-
-/// A body the type accepts and `taji ui` refuses is the hand check's 400, not serde's.
-#[test]
-fn ui_window_takes_its_type() {
-    let addr = wire_over(Arc::default());
-    let (status, body) = post(addr, "/verb/ui/window", r#"{"args":["--nope"],"extra":1}"#);
-    assert_eq!((status, &json(&body)["error"]), (400, &json!("bad_ask")));
-    assert!(
-        json(&body)["reason"]
-            .as_str()
-            .is_some_and(|r| r.contains("`extra`")),
-        "{body}"
-    );
-    let (status, body) = post(addr, "/verb/ui/window", r#"{"args":["--nope"]}"#);
-    assert_eq!((status, &json(&body)["error"]), (400, &json!("bad_ask")));
-    assert!(
-        json(&body)["reason"]
-            .as_str()
-            .is_some_and(|r| r.contains("taji ui")),
-        "{body}"
-    );
-}
-
-#[test]
-fn ui_captured_takes_its_type() {
-    let addr = wire_over(Arc::default());
-    let id = taji_types::ids::mint("capture");
-    // No capture holds the id: 404 `capture`, the body parsed.
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            "/verb/ui/captured",
-            &format!(r#"{{"id":"{id}","error":"no_pane"}}"#)
-        ),
-        404
-    );
-}
-
-#[test]
-fn ui_settings_set_takes_its_type() {
+fn ui_settings_set_and_the_sounds_verbs_take_their_types() {
     let dir = tempfile::tempdir().expect("a state dir");
     let changes = Stamper::booted();
-    let (settings, sender) = (super::settings::Settings::load(dir.path()), changes.clone());
-    let cell = Default::default();
+    let settings = super::settings::Settings::load(dir.path());
+    let sounds = super::sounds::Sounds::load(dir.path());
+    let (sender, cell) = (changes.clone(), Default::default());
     let addr = wire_carried(
         move |request| {
             super::settings::intercept(&request, &settings, &sender, &cell)
-                .unwrap_or_else(|| Reply::refusal(Code::NoNode, "settings only"))
+                .or_else(|| super::sounds::intercept(&request, &sounds, &sender))
+                .unwrap_or_else(|| Reply::refusal(Code::NoNode, "settings and sounds only"))
         },
         changes,
         Default::default(),
     );
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
+    let bell = json!({"name": "Desk bell", "file": "bell.wav", "base64": "UklGRg=="}).to_string();
+    for (route, valid) in [
+        (
             "/verb/ui/settings/set",
-            r#"{"key":"taji.dock.edge","value":{"a":[1]}}"#
+            r#"{"key":"taji.dock.edge","value":{"a":[1]}}"#,
         ),
-        200
-    );
+        ("/verb/ui/sounds/add", bell.as_str()),
+        ("/verb/ui/sounds/remove", r#"{"name":"Desk bell"}"#),
+    ] {
+        assert_eq!(
+            refuses_an_unknown_member(addr, route, valid),
+            200,
+            "{route}"
+        );
+    }
     // `value` is required; `null` is a value.
     assert_eq!(
         post(addr, "/verb/ui/settings/set", r#"{"key":"taji.dock.edge"}"#).0,
@@ -1887,66 +1741,78 @@ fn ui_settings_set_takes_its_type() {
     );
 }
 
+/// Each verb the app answers takes its body and refuses an unknown member, an
+/// app of its own per row; `{id}` is its Desk's.
 #[test]
-fn ui_sounds_take_their_types() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let changes = Stamper::booted();
-    let (sounds, sender) = (super::sounds::Sounds::load(dir.path()), changes.clone());
-    let addr = wire_carried(
-        move |request| {
-            super::sounds::intercept(&request, &sounds, &sender)
-                .unwrap_or_else(|| Reply::refusal(Code::NoNode, "sounds only"))
-        },
-        changes,
-        Default::default(),
-    );
-    let bell = json!({"name": "Desk bell", "file": "bell.wav", "base64": "UklGRg=="}).to_string();
-    assert_eq!(
-        refuses_an_unknown_member(addr, "/verb/ui/sounds/add", &bell),
-        200
-    );
-    assert_eq!(
-        refuses_an_unknown_member(addr, "/verb/ui/sounds/remove", r#"{"name":"Desk bell"}"#),
-        200
-    );
-}
-
-#[test]
-fn desk_delete_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(addr, &format!("/verb/desk/{id}/delete"), "{}"),
-        200
-    );
-}
-
-#[test]
-fn desk_rename_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{id}/rename"),
-            r#"{"name":"Renamed"}"#,
+fn an_app_verb_refuses_an_unknown_member() {
+    let on_an_app = |path: &str, valid: &str| {
+        let id = desk_id();
+        let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
+        let filled = |text: &str| text.replace("{id}", &id.to_string());
+        assert_eq!(
+            refuses_an_unknown_member(addr, &filled(path), &filled(valid)),
+            200,
+            "{path}"
+        );
+    };
+    let series = json!({ "id": taji_types::ids::mint("series").to_string() }).to_string();
+    for (path, valid) in [
+        ("/verb/desks/new", r#"{"name":"Typed","instructions":"x"}"#),
+        (
+            "/verb/report/write",
+            r#"{"kind":"issue","words":"w","diagnosis":"d"}"#,
         ),
-        200
-    );
-}
+        ("/verb/ui/display_tz", r#"{"display_tz":"Europe/London"}"#),
+        ("/verb/ui/stage", r#"{"stage":"live"}"#),
+        (
+            "/verb/ui/cursor",
+            r#"{"desk":"{id}","pane":1,"time":1759258800,"price":231.4,"selection":["a"]}"#,
+        ),
+        (
+            "/verb/ui/point",
+            r#"{"desk":"{id}","time":1759258800,"price":231.4,"label":"stop here"}"#,
+        ),
+        (
+            "/verb/ui/takeaway",
+            r#"{"desk":"{id}","headline":"**Long** into the close","tally":"14 inputs · 3 matter","facts":[{"tone":"up","label":"Level","value":"231.40 held twice","to":[{"pane":1,"price":231.4}]},{"tone":"accent","label":"Gamma","value":"Dealers sell rallies","note":true,"sketch":{"path":[0,2,1],"level":2},"to":[{"pane":1}]},{"label":"Days","value":"Held","bars":[{"tone":"up","label":"γ+","hits":3,"of":4}]}],"aside":{"items":["news"],"why":"stale"},"next":"Size it?","asks":["Size it?"],"spotlight":[1]}"#,
+        ),
+        (
+            "/verb/ui/sources",
+            r#"{"desk":"{id}","items":[{"name":"TradingView","image":0,"parts":["Chart layout · 14 parts"]}]}"#,
+        ),
+        ("/verb/ui/gone", r#"{"client":"window-1"}"#),
+        ("/verb/ui/quit", r#"{"stop_exits":true}"#),
+        ("/verb/desk/{id}/delete", "{}"),
+        ("/verb/desk/{id}/rename", r#"{"name":"Renamed"}"#),
+        ("/verb/desk/{id}/switch", "{}"),
+        (
+            "/verb/desk/{id}/notes/add",
+            r#"{"text":"noted","author":"agent"}"#,
+        ),
+        (
+            "/verb/desk/{id}/layouts/add",
+            r#"{"name":"Split","preset":"two_col","panes":[{"slot":1,"symbol":"equity:SPY"}]}"#,
+        ),
+        ("/verb/desk/{id}/layouts/copy", r#"{"name":"Copy"}"#),
+        ("/verb/desk/{id}/layouts/pick", r#"{"id":2}"#),
+        ("/verb/desk/{id}/layouts/remove", r#"{"id":2}"#),
+        (
+            "/verb/desk/{id}/layouts/rename",
+            r#"{"id":2,"name":"Swing"}"#,
+        ),
+        (
+            "/verb/desk/{id}/series/add",
+            r#"{"pane_id":1,"dataset":"series:vix"}"#,
+        ),
+        ("/verb/desk/{id}/series/remove", series.as_str()),
+        (
+            "/verb/desk/{id}/symbol_notes/add",
+            r#"{"symbol":"equity:SPY","text":"gap fill"}"#,
+        ),
+    ] {
+        on_an_app(path, valid);
+    }
 
-#[test]
-fn desk_switch_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(addr, &format!("/verb/desk/{id}/switch"), "{}"),
-        200
-    );
-}
-
-#[test]
-fn desk_write_refuses_an_unknown_member() {
     let (addr, _app) = app_wire(&Stamper::booted(), Some(desk_id()));
     let desk = desk_with_dir(addr, "TypedWrite");
     assert_eq!(
@@ -1955,199 +1821,52 @@ fn desk_write_refuses_an_unknown_member() {
             &format!("/verb/desk/{desk}/write"),
             r#"{"file":"DESK.md","body":"notes"}"#,
         ),
-        200
+        200,
+        "write"
     );
-}
-
-#[test]
-fn desk_notes_add_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{id}/notes/add"),
-            r#"{"text":"noted","author":"agent"}"#,
-        ),
-        200
-    );
-}
-
-#[test]
-fn desk_layouts_add_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{id}/layouts/add"),
-            r#"{"name":"Split","preset":"two_col","panes":[{"slot":1,"symbol":"equity:SPY"}]}"#,
-        ),
-        200
-    );
-}
-
-#[test]
-fn desk_layouts_copy_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{id}/layouts/copy"),
-            r#"{"name":"Copy"}"#,
-        ),
-        200
-    );
-}
-
-#[test]
-fn desk_layouts_pick_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{id}/layouts/pick"),
-            r#"{"id":2}"#
-        ),
-        200
-    );
-}
-
-#[test]
-fn desk_layouts_remove_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{id}/layouts/remove"),
-            r#"{"id":2}"#,
-        ),
-        200
-    );
-}
-
-#[test]
-fn desk_layouts_rename_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{id}/layouts/rename"),
-            r#"{"id":2,"name":"Swing"}"#,
-        ),
-        200
-    );
-}
-
-#[test]
-fn desk_series_add_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{id}/series/add"),
-            r#"{"pane_id":1,"dataset":"series:vix"}"#,
-        ),
-        200
-    );
-}
-
-#[test]
-fn desk_series_remove_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    let body = json!({ "id": taji_types::ids::mint("series").to_string() }).to_string();
-    assert_eq!(
-        refuses_an_unknown_member(addr, &format!("/verb/desk/{id}/series/remove"), &body),
-        200
-    );
-}
-
-#[test]
-fn desk_symbol_notes_add_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    assert_eq!(
-        refuses_an_unknown_member(
+    for (verb, mut valid) in [("edit", json!({ "text": "edited" })), ("remove", json!({}))] {
+        let id = desk_id();
+        let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
+        let (_, added) = post(
             addr,
             &format!("/verb/desk/{id}/symbol_notes/add"),
-            r#"{"symbol":"equity:SPY","text":"gap fill"}"#,
-        ),
-        200
-    );
+            r#"{"text":"initial"}"#,
+        );
+        valid["id"] = json!(json(&added)["id"].as_str().expect("note id"));
+        assert_eq!(
+            refuses_an_unknown_member(
+                addr,
+                &format!("/verb/desk/{id}/symbol_notes/{verb}"),
+                &valid.to_string(),
+            ),
+            200,
+            "symbol_notes/{verb}"
+        );
+    }
 }
 
 #[test]
-fn desk_symbol_notes_edit_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    let (_, added) = post(
-        addr,
-        &format!("/verb/desk/{id}/symbol_notes/add"),
-        r#"{"text":"initial"}"#,
-    );
-    let note_id = json(&added)["id"].as_str().expect("note id").to_string();
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{id}/symbol_notes/edit"),
-            &json!({ "id": note_id, "text": "edited" }).to_string(),
-        ),
-        200
-    );
-}
-
-#[test]
-fn desk_symbol_notes_remove_refuses_an_unknown_member() {
-    let id = desk_id();
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(id));
-    let (_, added) = post(
-        addr,
-        &format!("/verb/desk/{id}/symbol_notes/add"),
-        r#"{"text":"initial"}"#,
-    );
-    let note_id = json(&added)["id"].as_str().expect("note id").to_string();
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{id}/symbol_notes/remove"),
-            &json!({ "id": note_id }).to_string(),
-        ),
-        200
-    );
-}
-
-#[test]
-fn heavy_desk_indicators_check_refuses_an_unknown_member() {
+fn heavy_a_desks_indicator_check_and_write_refuse_an_unknown_member() {
     let (addr, _app) = app_wire(&Stamper::booted(), Some(desk_id()));
-    let desk = desk_with_dir(addr, "IndCheck");
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{desk}/indicators/check"),
-            &json!({ "source": RSI_RS }).to_string(),
+    for (name, path, valid) in [
+        (
+            "IndCheck",
+            "/verb/desk/{desk}/indicators/check",
+            json!({ "source": RSI_RS }),
         ),
-        200
-    );
-}
-
-#[test]
-fn heavy_desk_indicators_write_refuses_an_unknown_member() {
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(desk_id()));
-    let desk = desk_with_dir(addr, "IndWrite");
-    assert_eq!(
-        refuses_an_unknown_member(
-            addr,
-            &format!("/verb/desk/{desk}/indicators/write"),
-            &json!({ "name": "rsi_ts", "source": RSI_RS }).to_string(),
+        (
+            "IndWrite",
+            "/verb/desk/{desk}/indicators/write",
+            json!({ "name": "rsi_ts", "source": RSI_RS }),
         ),
-        200
-    );
+    ] {
+        let desk = desk_with_dir(addr, name);
+        assert_eq!(
+            refuses_an_unknown_member(addr, &path.replace("{desk}", &desk), &valid.to_string()),
+            200,
+            "{path}"
+        );
+    }
 }
 
 /// Nothing is answered without this run's token — not the root, not the
@@ -2204,6 +1923,17 @@ fn a_request_without_the_runs_token_is_401_before_any_work() {
         ),
     );
     assert_eq!(gone.0, 401, "{}", gone.1);
+    // The token is judged on the head: the body these declare is never sent.
+    for token in ["x-taji-token: wrong\r\n", ""] {
+        eprintln!("case: a body declared and not sent, {token:?}");
+        let (status, body) = http(
+            addr,
+            &format!(
+                "POST /verb/desks/new HTTP/1.1\r\nHost: localhost\r\n{token}Content-Length: 1000\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 401, "{token:?}: {body}");
+    }
     assert_eq!(
         *heard.lock().expect("the count"),
         0,
@@ -2273,6 +2003,8 @@ fn a_frames_host_label_holds_any_plugin_id() {
     }
 }
 
+/// Any `Host` but a loopback one is refused: a name rebound to the port, and a
+/// plugin host no plugin holds. A loopback one, or none, passes.
 #[test]
 fn a_rebound_host_is_refused() {
     let _env = crate::wire::app::Env::hold();
@@ -2294,11 +2026,6 @@ fn a_rebound_host_is_refused() {
             "{request:?}"
         );
     }
-}
-
-#[test]
-fn a_loopback_host_passes() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
     for host in ["localhost:7780", "127.0.0.1:7780", "localhost"] {
         let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\nx-taji-token: {TOKEN}\r\n\r\n");
         assert_eq!(http(addr, &request).0, 200, "{host}");
@@ -2331,30 +2058,14 @@ fn a_proxy_ask_is_refused_and_closed() {
     }
 }
 
-#[test]
-fn the_page_carries_the_csp_and_nosniff() {
-    let _env = crate::wire::app::Env::hold();
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-    let head = head(addr, "GET /app/ HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    assert!(
-        head.contains(&format!(
-            "Content-Security-Policy: {}",
-            super::Door::Local.csp(addr.port())
-        )),
-        "{head:?}"
-    );
-    assert!(
-        head.contains(&"X-Content-Type-Options: nosniff".to_string()),
-        "{head:?}"
-    );
-}
-
-/// The page and the sheet are isolated from any window they open, and no
-/// answer names the page to a site; a plugin's frame and anything it loads
-/// stay loadable from its opaque origin.
+/// The page and the sheet carry their CSP, are isolated from any window they
+/// open and from any other site, and no answer names the page to a site; a
+/// plugin's frame, anything it loads and a logo stay loadable from its opaque
+/// origin.
 #[test]
 fn the_page_isolates_and_no_answer_refers() {
-    let _env = crate::wire::app::Env::hold();
+    let mut env = crate::wire::app::Env::hold();
+    env.set("TAJI_LOGO_URL", "");
     use crate::plugin::tests::{of, package, windowed};
     let dir = tempfile::tempdir().unwrap();
     let manifest = windowed("solo", "mark = { file = \"ui/mark.svg\", optical = 1.1 }\n");
@@ -2380,6 +2091,9 @@ fn the_page_isolates_and_no_answer_refers() {
     );
     for (path, microphone) in [("/app/", "(self)"), ("/app/sheet/", "()")] {
         let isolated = [
+            format!("Content-Security-Policy: {}", super::Door::Local.csp(port)),
+            "X-Content-Type-Options: nosniff".to_string(),
+            "Cross-Origin-Resource-Policy: same-origin".to_string(),
             "Cross-Origin-Opener-Policy: same-origin".to_string(),
             format!(
                 "Permissions-Policy: camera=(), microphone={microphone}, geolocation=(), usb=(), serial=(), hid=(), bluetooth=(), midi=(), payment=(), display-capture=()"
@@ -2402,11 +2116,17 @@ fn the_page_isolates_and_no_answer_refers() {
             "{path}: {got:?}"
         );
     }
+    let icon = get("/app/icon-180.png");
+    assert!(
+        icon.contains(&"Cross-Origin-Resource-Policy: same-origin".to_string()),
+        "{icon:?}"
+    );
     for path in [
         "/plugin/solo/frame",
         "/plugin/solo/ui/index.js",
         "/plugin/solo/mark",
         "/app/frame/kit.css",
+        "/app/logo/equity/AAPL",
     ] {
         let got = get(path);
         assert!(
@@ -2451,72 +2171,30 @@ fn read_and_verb_answers_carry_no_store() {
     }
 }
 
-#[test]
-fn app_carries_corp_except_frame_kit_and_logo() {
-    let mut env = crate::wire::app::Env::hold();
-    env.set("TAJI_LOGO_URL", "");
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-    let get = |path: &str| {
-        head(
-            addr,
-            &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
-        )
-    };
-    for path in ["/app/", "/app/sheet/", "/app/icon-180.png"] {
-        let got = get(path);
-        assert!(
-            got.contains(&"Cross-Origin-Resource-Policy: same-origin".to_string()),
-            "{path}: {got:?}"
-        );
-    }
-    for path in ["/app/frame/kit.css", "/app/logo/equity/AAPL"] {
-        let got = get(path);
-        assert!(
-            !got.iter().any(|line| line
-                .to_ascii_lowercase()
-                .starts_with("cross-origin-resource-policy")),
-            "{path}: {got:?}"
-        );
-    }
-}
-
 /// The window's page frames a plugin on its own host (`http://<label>.localhost:<port>`); the
-/// phone's, under one host, frames its own origin alone.
+/// phone's, under one host, frames its own origin alone. The Agent panel's composer shows a picked
+/// or captured image off an object URL the page made, and a sent one off its data URL. The phone's
+/// page registers `sw.js` through its one Trusted Types policy.
 #[test]
 fn the_csp_lets_the_window_frame_a_plugin_on_its_own_host() {
-    let frames = |policy: String| {
-        (policy.split("; ").find(|d| d.starts_with("frame-src "))).map(str::to_string)
+    let local = super::Door::Local.csp(7780);
+    let phone = super::csp(&["https://mac.example".into()], None);
+    let directive = |policy: &str, name: &str| {
+        (policy.split("; ").find(|d| d.starts_with(name))).map(str::to_string)
     };
     assert_eq!(
-        frames(super::Door::Local.csp(7780)).as_deref(),
+        directive(&local, "frame-src ").as_deref(),
         Some("frame-src 'self' http://*.localhost:7780")
     );
+    assert_eq!(directive(&phone, "frame-src "), None);
     assert_eq!(
-        frames(super::csp(&["https://mac.example".into()], None)),
-        None
+        directive(&local, "img-src ").as_deref(),
+        Some("img-src 'self' data: blob:")
     );
-}
-
-/// The Agent panel's composer shows a picked or captured image off an object URL
-/// the page made, and a sent one off its data URL.
-#[test]
-fn the_csp_lets_the_page_show_its_own_blob_and_data_images() {
-    let img = super::Door::Local.csp(7780);
-    let img = img
-        .split("; ")
-        .find(|directive| directive.starts_with("img-src "))
-        .unwrap();
-    assert_eq!(img, "img-src 'self' data: blob:");
-}
-
-/// The phone's page registers `sw.js` through its one Trusted Types policy.
-#[test]
-fn the_csp_lets_the_page_register_its_service_worker() {
-    let policy = super::Door::Local.csp(7780);
-    let directives: Vec<&str> = policy.split("; ").collect();
-    assert!(directives.contains(&"worker-src 'self'"), "{policy}");
-    assert!(directives.contains(&"trusted-types sw"), "{policy}");
-    assert!(!policy.contains("trusted-types 'none'"), "{policy}");
+    let directives: Vec<&str> = local.split("; ").collect();
+    assert!(directives.contains(&"worker-src 'self'"), "{local}");
+    assert!(directives.contains(&"trusted-types sw"), "{local}");
+    assert!(!local.contains("trusted-types 'none'"), "{local}");
 }
 
 /// A page on another origin preflighting a verb is granted nothing and never
@@ -2997,8 +2675,11 @@ fn link_word(code: Code) -> Reply {
     Reply::refusal(code, code.as_str().replace('_', " "))
 }
 
+/// The root answers its Desk, its trading node, and whether a venue key is
+/// linked: the headless day's walk (run 4) had to read the log to answer "am I
+/// linked?".
 #[tokio::test]
-async fn the_root_answers_over_tcp() {
+async fn the_root_answers_its_desk_its_trading_and_what_is_linked() {
     let (_dir, model) = sim_model().await;
     let id = desk_id();
     let changes = Stamper::booted();
@@ -3022,24 +2703,7 @@ async fn the_root_answers_over_tcp() {
         root["trading"][ACCOUNT]["account"]["account"], ACCOUNT,
         "{root}"
     );
-}
 
-/// The gap the headless day measured (run 4): the root said nothing about
-/// whether a venue key was linked, so the walk had to read the log to answer
-/// "am I linked?".
-#[tokio::test]
-async fn the_root_names_what_is_linked() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = trading_wire(
-        Some((id, Tree::new(id))),
-        live(&model),
-        &changes,
-        unspawned(),
-    );
-
-    let root = json(&get(addr, "/").1);
     assert!(root.get("link").is_some(), "the root names no link: {root}");
     assert_eq!(root["link"], json(&get(addr, "/read/link").1), "{root}");
     assert_eq!(root["link"]["accounts"][0]["id"], PAPER_ROW, "{root}");
