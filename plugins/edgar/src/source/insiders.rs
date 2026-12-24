@@ -460,11 +460,13 @@ mod tests {
             .collect()
     }
 
-    /// 2099-02-01: AAPL's ownership forms of the last 365 days, an amendment
-    /// its own; a second read parses only the filing its previous answer
-    /// lacks.
+    /// 2099-02-01. A symbol's read answers its ownership forms of the last 365
+    /// days, an amendment its own, and a second parses only the filing its
+    /// previous answer lacks. An insider's answers their forms across issuers;
+    /// the feed the market's newest Form 4s, `limit` of them; an insider not in
+    /// digits is refused.
     #[tokio::test]
-    async fn a_symbols_read_parses_only_the_filings_it_lacks() {
+    async fn a_read_is_a_symbols_an_insiders_or_the_markets_newest() {
         let (hub, edgar) = seated();
         let cx = hub.cx(crate::provider());
         let at = crate::accepted_utc("2099-02-01 12:00:00").unwrap();
@@ -481,16 +483,7 @@ mod tests {
         let again = read(&edgar, &cx, &aapl, Some("AAPL")).await.unwrap();
         assert_eq!(of(&again, "accession"), of(&body, "accession"));
         assert_eq!(of(&again, "n"), [4, 2, 3]);
-    }
 
-    /// An insider's read answers its forms across issuers; the feed the
-    /// market's newest Form 4s, `limit` of them; an insider not in digits is
-    /// refused.
-    #[tokio::test]
-    async fn an_insider_reads_across_issuers_and_the_feed_is_the_markets() {
-        let (hub, edgar) = seated();
-        let cx = hub.cx(crate::provider());
-        let at = crate::accepted_utc("2099-02-01 12:00:00").unwrap();
         let body = read(&edgar, &cx, &ask(None, &[("insider", "7")], at), None)
             .await
             .unwrap();
@@ -498,11 +491,13 @@ mod tests {
         let issuers: HashSet<&str> = rows.iter().map(|r| r.issuer_cik.as_str()).collect();
         assert_eq!(issuers, HashSet::from(["320193", "789019"]));
         assert_eq!(rows.len(), 2);
+
         let mut feed = ask(None, &[], at);
         feed.to = None;
         feed.limit = Some(3);
         let body = read(&edgar, &cx, &feed, None).await.unwrap();
         assert_eq!(of(&body, "accession"), ["1-0", "1-1", "1-2"]);
+
         let refused = read(&edgar, &cx, &ask(None, &[("insider", "x")], at), None).await;
         assert!(matches!(refused, Err(VendorError::Ask(_))));
     }

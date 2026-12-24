@@ -256,10 +256,20 @@ mod tests {
         std::fs::write(state.join("settings.json"), entries.to_string()).unwrap();
     }
 
-    /// With no `update_url` nothing is fetched and no notice shows.
+    /// The page is the setting's, else the build's, and an empty setting beats
+    /// the build. With none nothing is fetched and no notice shows.
     #[tokio::test]
     async fn no_update_url_fetches_nothing_and_shows_no_notice() {
         let state = tempfile::tempdir().unwrap();
+        let build = Some("https://api.example/latest");
+        assert_eq!(page(state.path(), None), None, "a source build, no setting");
+        assert_eq!(page(state.path(), build).as_deref(), build);
+        settings(state.path(), json!({ "update_url": "https://s.example/v" }));
+        assert_eq!(
+            page(state.path(), build).as_deref(),
+            Some("https://s.example/v")
+        );
+
         let update = Update::new(state.path().into());
         let changes = Stamper::booted();
         let mut events = changes.subscribe();
@@ -272,6 +282,11 @@ mod tests {
                 (Value::Null, 0)
             );
         }
+        assert_eq!(
+            page(state.path(), build),
+            None,
+            "the empty setting beats the build"
+        );
     }
 
     #[test]
@@ -425,24 +440,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn the_page_is_the_setting_else_the_build_and_empty_is_none() {
-        let state = tempfile::tempdir().unwrap();
-        let build = Some("https://api.example/latest");
-        assert_eq!(page(state.path(), None), None, "a source build, no setting");
-        assert_eq!(page(state.path(), build).as_deref(), build);
-        settings(state.path(), json!({ "update_url": "" }));
-        assert_eq!(
-            page(state.path(), build),
-            None,
-            "the empty setting beats the build"
-        );
-        settings(state.path(), json!({ "update_url": "https://s.example/v" }));
-        assert_eq!(
-            page(state.path(), build).as_deref(),
-            Some("https://s.example/v")
-        );
     }
 }
