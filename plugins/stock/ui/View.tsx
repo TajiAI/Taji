@@ -3,11 +3,12 @@
 // action moves the chart, sets a param, or leaves a draft for you to send: none places an order. While the view is still being
 // written (`onParam`) its controls work and what acts past it waits. Eject (`eject.ts`) opens
 // the same view as a written pane's TSX.
+import type { LayoutNode } from "@taji/kit/shell/layout";
 import { Act, act, IconAct, say, sayRefused, setPaneProps, setSymbol, refusalLine, useNode, useRows, verb, type PaneProps } from "@taji/plugin";
 import { AskAgent, Candles, Card, Choice, Do, DraftOrder, Each, Figure, Grid, Histogram, Levels, Lines, Listing, Live, NumberInput, Payoff, Profile, Said, Section, Show, Slider, Smile, Stack, Switch, SymbolInput, useSaid, Words, type Binding, type Column, type Source } from "@taji/plugin/kit";
 import { CodeXml } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { filled, spoken, stepOf, viewOf, type ParamValue, type ViewAction, type ViewBinding, type ViewColumn, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
+import { filled, setWords, spoken, stepOf, viewOf, type ParamValue, type ViewAction, type ViewBinding, type ViewColumn, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
 import { useTape } from "./Table";
 import "./view.css";
 
@@ -74,7 +75,7 @@ async function show(chart: string | null, symbol: string) {
 }
 
 function Action({ action, scope }: { action: ViewAction; scope: Scope }) {
-  if (action.type === "set_param") return <Do eid="view.set_param" onClick={() => void setParam(scope, action.param, action.value)}>{`Set ${action.param} to ${action.value}`}</Do>;
+  if (action.type === "set_param") return <Do eid="view.set_param" onClick={() => void setParam(scope, action.param, action.value)}>{setWords(scope.view, action.param, action.value)}</Do>;
   return (
     <Acts scope={scope}>
       <Outward action={action} scope={scope} />
@@ -190,6 +191,9 @@ function useEject({ deskId, paneId, props }: PaneProps) {
   const [busy, setBusy] = useState(false);
   const view = viewOf(props);
   const plugins = useNode<{ id: string; written?: { head: number | null } | null }[]>("plugins").data;
+  // Off the layout: a pane's head stands outside its `PaneSource`.
+  const layout = useNode<LayoutNode>(deskId && `desk/${deskId}/layout`).data;
+  const pin = (layout?.panes.find((pane) => pane.paneId === paneId) ?? layout?.answers?.find((answer) => answer.pane_id === paneId))?.provider ?? null;
   const eject = async () => {
     if (!view || busy) return;
     setBusy(true);
@@ -200,7 +204,7 @@ function useEject({ deskId, paneId, props }: PaneProps) {
       const kept = (one: string) => plugins?.some((row) => row.id === one && row.written?.head !== null);
       let id = own;
       for (let n = 2; kept(id); n++) id = `${own}-${n}`;
-      const answer = await verb(`plugins/${id}/provisional`, { tsx: ejectViewToTsx(view, id), title: labelOf(view), reads: readsOf(view), trades: tradesOf(view), ...(deskId && { desk: deskId }) });
+      const answer = await verb(`plugins/${id}/provisional`, { tsx: ejectViewToTsx(view, id, pin), title: labelOf(view), reads: readsOf(view), trades: tradesOf(view), ...(deskId && { desk: deskId }) });
       if (answer.status === 200) say("Ejected to TSX: Keep stores it as a plugin");
       else sayRefused(answer.body);
     } catch (error) {

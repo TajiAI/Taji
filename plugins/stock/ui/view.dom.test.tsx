@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { setProviders } from "@taji/kit/link/forms";
 import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
 import type { RowsBody } from "@taji/plugin";
-import type { ViewNode, ViewProps } from "./spec";
+import type { ViewAction, ViewNode, ViewProps } from "./spec";
 import { CONDOR, EARNINGS, GAMMA, HIGH, LIKE_THIS, REPORT, VALUATION } from "./view.fake";
 
 registerDom();
@@ -100,8 +100,8 @@ function Host({ Body, answer, onParam }: { Body: typeof View; answer: boolean; o
   return <Body deskId="d" chart={CHART} place="d/7" paneId={7} props={props} active maximized={false} onMaximize={null} onParam={onParam} linked={false} />;
 }
 /** The view drawn and its reads answered; `unread`, some never are. */
-async function mount(props: ViewProps, { Body = View as typeof View, answer = false, unread = false, shown = true, onParam = undefined as ((name: string, value: unknown) => void) | undefined } = {}) {
-  node(LAYOUT, answer ? { panes: [], answers: [{ pane_id: 7, kind: "taji.view", props }] } : { panes: [{ paneId: 7, kind: "taji.view", props }], answers: [] });
+async function mount(props: ViewProps, { Body = View as typeof View, answer = false, unread = false, shown = true, provider = undefined as string | undefined, onParam = undefined as ((name: string, value: unknown) => void) | undefined } = {}) {
+  node(LAYOUT, answer ? { panes: [], answers: [{ pane_id: 7, kind: "taji.view", props, provider }] } : { panes: [{ paneId: 7, kind: "taji.view", props, provider }], answers: [] });
   const host = await mountIn(
     <QueryClientProvider client={queryClient}>
       <PaneShown value={shown}>
@@ -576,6 +576,27 @@ test("a smile beside a surface is read again as soon as one alone, though both d
   });
 });
 
+test("a read of symbols nobody streams a quote of is asked again each minute, once for the parts that share it, and never while hidden", async () => {
+  const [pair, mixed] = [{ symbols: "forex:EUR/USD", timeframe: "5m" }, { symbols: "forex:EUR/USD,equity:SPY", timeframe: "5m" }];
+  for (const words of [pair, mixed]) serve("bars", words, [{ symbol: "forex:EUR/USD", start_dt: NOW - 300, open: "1.08", high: "1.09", low: "1.07", close: "1.085" }]);
+  const table = (words: Record<string, string>): ViewNode => ({ type: "table", source: { product: "bars", words }, columns: [{ column: "close" }] });
+  const view = root({ type: "stack", children: [{ type: "candles", source: { product: "bars", words: pair } }, table(pair), table(mixed)] });
+  const asked = () => sent.filter((one) => one.type === "get" && one.product === "bars").map((one) => new URLSearchParams(one.query).get("symbols"));
+  await clocked(async (later) => {
+    await mount(view, { shown: false, unread: true });
+    await later(120_000);
+    expect(asked()).toEqual([]);
+    await mount(view, { unread: true });
+    await later(59_999);
+    expect(asked()).toEqual([]);
+    await later(1);
+    expect(asked()).toEqual([pair.symbols]);
+    await refuse("the vendor is out");
+    await later(60_000);
+    expect(asked()).toEqual([pair.symbols, pair.symbols]);
+  });
+});
+
 test("a hidden view follows no price", async () => {
   await mount(root({ type: "smile", source: { product: "options/surface", words: SPY } }), { shown: false });
   expect(sent.filter((one) => one.type === "stream")).toEqual([]);
@@ -646,6 +667,18 @@ test("a reread keeps the old drawing, dimmed, until the new words are answered; 
   await answered(queryClient);
   expect([host.querySelector(".vw-stat"), curves(host)]).toEqual([null, []]);
   expect(host.textContent).toContain("Discount is under growth");
+});
+
+test("a symbol in any other word keeps nothing of the last one's either", async () => {
+  const beta = (against: string) => ({ symbols: "equity:SPY", against });
+  serve("mine.beta", beta("equity:NVDA"), [{ symbol: "equity:SPY", beta: "1.75" }]);
+  const view: ViewProps = { params: { sym: { type: "symbol", default: "equity:NVDA" } }, root: { type: "stack", children: [{ type: "symbol_input", param: "sym" }, { type: "stat", label: "Beta", value: { product: "mine.beta", words: beta("$sym"), column: "beta" } }] } };
+  const host = await mount(view);
+  expect(stat(host, "Beta")).toBe("1.75");
+  picks.push("equity:AMD");
+  await press(picker(host));
+  await until(() => picker(host).textContent === "AMD");
+  expect(stat(host, "Beta")).toBe("…");
 });
 
 test("words that change the symbol keep nothing of the last one's", async () => {
@@ -780,6 +813,14 @@ test("a card draws one line for all its parts, a provider once, and keeps what i
   expect(card.querySelector(".vw-card-in")!.lastElementChild!.getAttribute("data-eid")).toBe("view.by");
   expect(card.querySelector(".vw-stat-by")).toBeNull();
   expect(whose(await mount(root({ type: "stack", children: parts })))).toEqual(["FRED · Sep 16", "Yahoo Finance · 12:45 PM · 15 min late", "Yahoo Finance · Sep 13 Not served: AMD"]);
+});
+
+test("a read cut at its page says so once: at a card's foot for all its parts, under a part on its own", async () => {
+  serve("news", SPY, [{ headline: "Up", ts_utc: NOW - 60 }], { cut: 5_000 });
+  const table: ViewNode = { type: "table", source: { product: "news", words: SPY }, columns: [{ column: "headline" }] };
+  const host = await mount(root({ type: "stack", children: [{ type: "card", children: [table, { type: "stat", label: "Newest", value: { ...table.source, column: "headline" } }] }, table] }));
+  const line = "Yahoo Finance · 12:59 PM · Only the first 5,000 rows: ask for fewer";
+  expect(whose(host)).toEqual([line, line]);
 });
 
 test("a card's line stands while its parts are read, and a row's card with nothing to say has none", async () => {
@@ -1170,3 +1211,33 @@ test("a pane with no props says so; view.css leaves the scrolling to the pane's 
   expect(css).toContain(".stv-foot{display:none}");
   expect(css).toContain(":is(.ans-frame,.ans-sheet) .stv-foot{display:flex}");
 });
+
+for (const [where, how] of [["an answer's foot", { answer: true, eject: "stock.view.eject_answer" }], ["its pane's head", { Body: ViewTools as unknown as typeof View, eject: "stock.view.eject" }]] as const)
+  test(`Eject hands on the provider the pane is pinned to: from ${where}`, async () => {
+    const { eject, ...at } = how;
+    const host = await mount(HIGH, { ...at, provider: "yahoo", unread: true });
+    await press(eid(host, eject));
+    await until(() => posts.length === 1);
+    expect(String(posts[0]!.body.tsx).match(/provider: "yahoo"/g)).toHaveLength(3);
+  });
+
+const ROWS: ViewProps = {
+  params: { sym: { type: "symbol", default: "equity:NVDA" }, mode: { type: "select", default: "a", options: [{ value: "a" }, { value: "b", label: "Wide" }] }, on: { type: "toggle", default: false } },
+  root: {
+    type: "stack",
+    children: [
+      { type: "symbol_input", param: "sym", label: "Symbol" },
+      { type: "segmented", param: "mode", label: "Width" },
+      ...([["sym", "equity:AMD"], ["mode", "b"], ["on", true]] as const).map(([param, value]): ViewNode => ({ type: "card", children: [], action: { type: "set_param", param, value } })),
+      ...(["set_symbol", "stage_draft"] as const).map((type): ViewNode => ({ type: "repeat", source: { product: "movers" }, template: { type: "card", children: [], action: { type, symbol: { column: "symbol" }, side: "buy" } as ViewAction } })),
+    ],
+  },
+};
+
+for (const [how, Body] of [["the view", View], ["the pane it ejects as", ejected(ROWS)]] as const)
+  test(`a row with no symbol offers no act on it, and a button that sets a param says it as its control does: ${how}`, async () => {
+    serve("movers", {}, [{ symbol: null }, { symbol: "equity:ZLM" }]);
+    const host = await mount(ROWS, { Body });
+    const said = (name: string) => [...host.querySelectorAll(`[data-eid="${name}"]`)].map((one) => one.textContent!.replace("  ", " "));
+    expect([said("view.set_symbol"), said("view.stage_draft"), said("view.set_param")]).toEqual([["Show ZLM"], ["Draft buy ZLM"], ["Set Symbol to AMD", "Set Width to Wide", "Set on to on"]]);
+  });

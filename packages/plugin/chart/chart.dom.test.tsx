@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { registerDom } from "@taji/kit/test/dom";
 import type { Columns } from "../layer/contract";
 
@@ -56,6 +58,11 @@ const render = async (node: Parameters<ReturnType<typeof createRoot>["render"]>[
   };
 };
 const f64 = (...v: number[]) => Float64Array.from(v);
+/** Two rects side by side, and in the left one two points, the second drawn the further left. */
+const both = () => ({
+  rects: { x0: f64(0, 200), x1: f64(199, 400), y0: f64(0, 0), y1: f64(200, 200), rgba: Uint32Array.from([1, 2]), row: Uint32Array.from([0, 1]) },
+  scatter: { x: f64(100, 50), y: f64(50, 50), rgba: Uint32Array.from([1, 2]), row: Uint32Array.from([0, 1]) },
+});
 
 test("lines, areas and bands draw in an SVG the plot's size, a labelled one an image of that name", async () => {
   const { host, done } = await render(
@@ -150,5 +157,47 @@ test("with no onPick a tile and a dot are images, not buttons, and the arrows st
   await act(async () => void all[0]!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })));
   expect(document.activeElement).toBe(all[1]!);
   expect(host.querySelector(".chart-tip")!.textContent).toBe("SymbolBBBWeight1");
+  await done();
+});
+
+test("Home and End reach the first and the last, of rects in their order and of points across the plot", async () => {
+  const { host, done } = await render(<Chart label="Both" rows={rows} shapes={both} />);
+  const all = [...host.querySelectorAll<HTMLElement>("[data-tile]")];
+  const pressed = async (from: number, key: string) => {
+    await act(async () => all[from]!.focus());
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+    await act(async () => void all[from]!.dispatchEvent(event));
+    return [all.indexOf(document.activeElement as HTMLElement), event.defaultPrevented];
+  };
+  expect([await pressed(0, "End"), await pressed(1, "Home"), await pressed(1, "End")]).toEqual([[1, true], [0, true], [1, true]]);
+  expect([await pressed(2, "Home"), await pressed(3, "End")]).toEqual([[3, true], [2, true]]);
+  await done();
+});
+
+test("a finger drawn across moves the tip to the rect under it and leaves it there; one drawn down, or tapped, moves none", async () => {
+  const picked: number[] = [];
+  const { host, done } = await render(<Chart label="Members" rows={rows} onPick={(row) => picked.push(row)} shapes={() => ({ rects: both().rects })} />);
+  const [a] = [...host.querySelectorAll<HTMLElement>(".chart-tile")];
+  // A finger's events all go to what it pressed.
+  const touch = (type: string, clientX: number, clientY: number) => act(async () => void a!.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch", clientX, clientY })));
+  const tip = () => host.querySelector(".chart-tip")?.textContent;
+  await touch("pointerdown", 100, 100);
+  await touch("pointermove", 104, 100);
+  await touch("pointermove", 130, 160);
+  expect(tip()).toBeUndefined();
+  await touch("pointerdown", 100, 100);
+  await touch("pointermove", 120, 104);
+  expect(tip()).toBe("SymbolAAAWeight3");
+  await touch("pointermove", 260, 150);
+  expect(tip()).toBe("SymbolBBBWeight1");
+  await touch("pointermove", 120, 150);
+  expect(tip()).toBe("SymbolAAAWeight3");
+  // Past the plot's edge the finger is on the rect at that edge.
+  await touch("pointermove", 900, 260);
+  await touch("pointerup", 900, 260);
+  await touch("pointerleave", 900, 260);
+  expect(tip()).toBe("SymbolBBBWeight1");
+  expect(picked).toEqual([]);
+  expect(/^\.chart-box \{[^}]*\}/m.exec(readFileSync(join(import.meta.dir, "chart.css"), "utf8"))![0]).toContain("touch-action: pan-y pinch-zoom;");
   await done();
 });

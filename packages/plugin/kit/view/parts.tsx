@@ -39,8 +39,12 @@ export function whyOf(error: Error): string {
 /** Why a read's answer is only the last known: its reread failed. Null where it did not, or no answer stands. */
 const lapseOf = ({ data, error }: Read<unknown>) => (data === undefined || !error ? null : whyOf(error));
 
-/** The symbols a read is of: those asked for and those its sums name in their brackets (`quotes[symbols=equity:NVDA&at=…].last`). */
-const itemsOf = ({ symbols = "", calc = "" }: Record<string, string> = {}) => [symbols, ...[...calc.matchAll(/\bsymbols=([^&\]]*)/g)].map(([, items]) => items)].join();
+/** The kinds of item, as the kernel spells them. */
+const KINDS = "equity|index|future|option|crypto|future_option|forex|continuous|parent|spread|series";
+const ITEMS = new RegExp(`\\bsymbols=[^&\\]]*|\\b(?:${KINDS}):[^&\\]]+`, "g");
+
+/** The symbols a read is of: those asked for, those its sums name in their brackets (`quotes[symbols=equity:NVDA&at=…].last`) and those in any other word. */
+const itemsOf = (words: Record<string, string> = {}) => [words.symbols, ...Object.values(words).flatMap((word) => word.match(ITEMS) ?? [])].join();
 
 /** `read`, or while `of`'s new words are unanswered the last answer it had for the same symbols: `held` says it is that one. An answer stands
  *  over a reread that failed, `lapsed` the reason. */
@@ -66,11 +70,30 @@ type Reread = { at: number; timer: ReturnType<typeof setTimeout> };
 /** Each path's reread that is due (`at`, ms) or out (0): parts that draw one answer reread it once, when the soonest of them asks. */
 const due = new Map<string, Reread>();
 
-/** While shown, reads `path` again `every` ms at most, as a quote of `items` moves; a still market asks nothing. */
+/** Each path and pace read on a timer, and how many parts draw it. */
+const timed = new Map<string, { parts: number; timer: ReturnType<typeof setInterval> }>();
+
+/** While shown, reads `path` again `every` ms at most, as a quote of `items` moves: a still market asks nothing. Where none of them has a
+ *  streamed quote, each minute. */
 function useFollow(path: string | null, items: string[], every: number): void {
   const shown = usePaneShown();
   const on = shown ? path : null;
-  const quotes = useQuotes(on === null ? [] : items.filter((item) => item.startsWith("spread:") || QUOTED.has(classOf(item))));
+  const quoted = items.filter((item) => item.startsWith("spread:") || QUOTED.has(classOf(item)));
+  const quotes = useQuotes(on === null ? [] : quoted);
+  const timer = quoted.length === 0 && items.some(Boolean) ? Math.max(every, LATE_REREAD_MS) : null;
+  useEffect(() => {
+    if (on === null || timer === null) return;
+    const key = `${timer} ${on}`;
+    const one = timed.get(key) ?? { parts: 0, timer: setInterval(() => void rereadWhere((read) => read === on), timer) };
+    timed.set(key, one);
+    one.parts += 1;
+    return () => {
+      one.parts -= 1;
+      if (one.parts > 0) return;
+      clearInterval(one.timer);
+      timed.delete(key);
+    };
+  }, [on, timer]);
   const mine = useRef<Reread | undefined>(undefined);
   useEffect(() => {
     if (on === null || !quotes.some(Boolean)) return;
@@ -148,8 +171,8 @@ const timeOf = (row: Row): number | null => {
 const lateOf = (row: Row, provider: string | null): Delay | null => (row.delayed === true ? { provider: typeof row.provider === "string" ? row.provider : provider, delay_s: decimalNumber(row.delay_s) } : null);
 
 /** Whose a part's figures are: who served them, when the newest is from, how late the latest is, and the symbols nobody served; `pending` while that is still read,
- *  `lapsed` why they are only the last known, `streamed` a price's own quote. */
-type Whose = { by: string | null; at: number | null; delay: Delay | null; missing?: RowsBody["missing"]; pending?: boolean; lapsed?: string | null; streamed?: true };
+ *  `lapsed` why they are only the last known, `streamed` a price's own quote, `cut` how many of what they stop at, with more left (`5,000 rows`). */
+type Whose = { by: string | null; at: number | null; delay: Delay | null; missing?: RowsBody["missing"]; pending?: boolean; lapsed?: string | null; streamed?: true; cut?: string };
 
 const PENDING: Whose = { by: null, at: null, delay: null, pending: true };
 
@@ -166,8 +189,8 @@ function delayOf(body: RowsBody): Delay | null {
   return latestDelay([fed, ...body.rows.map((row) => lateOf(row, one))]);
 }
 
-/** `sum`: whether what is drawn of `body` is a sum's, as it is where the answer holds one. */
-export function whoseOf(body: RowsBody, sum = summed(body)): Whose {
+/** `sum`: whether what is drawn of `body` is a sum's, as it is where the answer holds one; `grain` what its rows are. */
+export function whoseOf(body: RowsBody, sum = summed(body), grain = "rows"): Whose {
   const times = body.rows.map(timeOf).filter((at) => at !== null);
   const now = Date.now() / 1000;
   return {
@@ -177,10 +200,11 @@ export function whoseOf(body: RowsBody, sum = summed(body)): Whose {
     delay: delayOf(body),
     missing: body.missing,
     lapsed: body.lapsed,
+    cut: body.cut === undefined ? undefined : `${printed(body.cut, "int", "UTC")} ${grain}`,
   };
 }
 
-const saysNothing = ({ by, at, delay, pending }: Whose) => by === null && at === null && delay === null && !pending;
+const saysNothing = ({ by, at, delay, pending, cut }: Whose) => by === null && at === null && delay === null && !pending && !cut;
 
 /** How a part in a card hands it whose its figures are, as JSON (null: nothing to say); null outside a card. */
 const Foot = createContext<((part: string, whose: string | null) => void) | null>(null);
@@ -204,7 +228,7 @@ function joined(all: Whose[]): Whose[] {
     .map(([by, parts]): Whose => {
       const times = timesOf(parts);
       const at = parts.some((one) => one.lapsed != null) ? oldest(times) : (oldest(timesOf(parts.filter((one) => one.streamed))) ?? latest(times));
-      return { by, at, delay: latestDelay(parts.map((one) => one.delay)) };
+      return { by, at, delay: latestDelay(parts.map((one) => one.delay)), cut: [...new Set(parts.map((one) => one.cut).filter(Boolean))].join(" and ") };
     })
     .filter((one) => !saysNothing(one))
     .sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
@@ -217,15 +241,16 @@ function WhoseWords({ of }: { of: Whose[] }) {
   const zone = useDisplayTz();
   // Half an hour: every zone's day turns on one.
   const now = useNow(1_800_000) / 1000;
-  return of.map(({ by, at, delay }, i) => {
-    const words = [...(by?.split(" · ") ?? []), at !== null && whenText(at, zone, now), delay && lateText(delay)].filter((word) => typeof word === "string");
+  return of.map(({ by, at, delay, cut }, i) => {
+    const late = delay && lateText(delay);
+    const words = [...(by?.split(" · ") ?? []), at !== null && whenText(at, zone, now), late, cut && `Only the first ${cut}: ask for fewer`].filter((word) => typeof word === "string" && word !== "");
     return words.map((word, k) => {
       const last = k === words.length - 1;
       return (
         <Fragment key={`${by}#${word}`}>
           {i + k > 0 && " "}
           <span className="vw-by-word">
-            {delay && last ? (
+            {delay && word === late ? (
               <span className="vw-late" data-eid="view.delayed" data-tip={delayedWords(delay)} data-tip-tap>
                 {word}
               </span>
@@ -267,7 +292,7 @@ export function Served(whose: Whose) {
 }
 
 /** An item as the kernel spells it (`equity:NVDA`, `index:$SPX`): its kind and no space. */
-const ITEM = /^(equity|index|future|option|crypto|future_option|forex|continuous|parent|spread|series):\S+$/;
+const ITEM = new RegExp(`^(${KINDS}):\\S+$`);
 
 /** What the parts under a `Footed` hand it: `of` whose their figures are, null while none says. */
 function useTold(): { hand: (part: string, whose: string | null) => void; of: Whose[] | null } {
@@ -420,7 +445,7 @@ export function Live({ value, format }: { value: Binding; format?: Format }) {
   return (
     <span className={figure.held ? "num vw-held" : "num"} style={{ fontSize: "var(--fs-title)", fontWeight: 600 }}>
       <Tipped tip={figure.calc}>
-        <Tick value={decimalNumber(figure.value)}>{figure.pending ? "…" : (viewText(figure.value, format, zone, figure) ?? "—")}</Tick>
+        <Tick key={figure.item} value={decimalNumber(figure.value)}>{figure.pending ? "…" : (viewText(figure.value, format, zone, figure) ?? "—")}</Tick>
       </Tipped>
       {figure.lapsed !== null ? <OffChip eid="view.off" lapsed why={figure.lapsed} short /> : !figure.carded && figure.whose?.delay && <DelayedChip eid="view.delayed" delay={figure.whose.delay} short />}
     </span>

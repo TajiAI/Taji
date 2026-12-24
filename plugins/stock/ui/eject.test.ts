@@ -232,3 +232,22 @@ test("the kernel's bundler makes one module of each reference view", async () =>
     expect(out.bundle!.code).toContain("definePlugin(");
   }
 }, 30_000);
+
+test("a figure or a word of any name is handed on as itself", () => {
+  const words = Object.fromEntries([["__proto__", "x"], ['"x"', "x"]]);
+  const tsx = ejectViewToTsx({ root: { type: "text", text: "{__proto__}", figures: Object.fromEntries([["__proto__", { value: { product: "a.b", words, column: "c" } }]]) } });
+  expect(tsx).toContain('words: { ["__proto__"]: "x", "\\"x\\"": "x" }');
+  expect(tsx).toContain('["__proto__"]: { value:');
+  expect(() => new Bun.Transpiler({ loader: "tsx" }).transformSync(tsx)).not.toThrow();
+});
+
+test("a pane's pin is a word of each read it reaches that names no provider", () => {
+  const read = (product: string, words?: Record<string, string>): ViewNode => ({ type: "table", source: { product, words } });
+  const pinned = (...children: ViewNode[]) => ejectViewToTsx({ root: { type: "stack", children } }, "view", "yahoo").match(/\{ product: .*(?=;)/g);
+  expect(pinned(read("bars", { symbols: "equity:SPY" }), read("news"), { type: "payoff", source: { product: "options/payoff" } })).toEqual([
+    '{ product: "bars", words: { symbols: "equity:SPY", provider: "yahoo" } }',
+    '{ product: "news", words: { provider: "yahoo" } }',
+    '{ product: "options/payoff", words: { provider: "yahoo" } }',
+  ]);
+  expect(pinned(read("news", { provider: "fred" }), read("calc", { calc: "x = 1" }), read("a.b"))).toEqual(['{ product: "news", words: { provider: "fred" } }', '{ product: "calc", words: { calc: "x = 1" } }', '{ product: "a.b" }']);
+});

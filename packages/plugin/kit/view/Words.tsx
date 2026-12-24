@@ -9,18 +9,18 @@ import { Figures, isSize, Joined, whyOf, type Binding, type useFigure } from "./
 
 type Named = { value: Binding; format?: Format };
 
-/** One figure as its column serves it; one with no value says so in brackets, the kernel's reason its tip: a dash could read as true. */
+/** One figure as its column serves it, an ellipsis until the words it stands in are the ones answered; one with no value says so in brackets, the kernel's reason its tip: a dash could read as true. */
 function Printed({ value, format, figure }: Named & { figure: ReturnType<typeof useFigure> }) {
   const text = viewText(figure.value, format, useDisplayTz(), figure, isSize(value, format));
-  if (figure.pending) return "…";
+  if (figure.pending || figure.held) return "…";
   if (text === null) return <Tipped tip={figure.error ? whyOf(figure.error) : undefined}>[no {wordsOf(value.column).toLowerCase()}]</Tipped>;
   return (
-    <span className={figure.held ? "vw-held" : undefined}>
+    <>
       <Tipped tip={figure.calc}>
-        <Tick value={decimalNumber(figure.value)}>{text}</Tick>
+        <Tick key={figure.item} value={decimalNumber(figure.value)}>{text}</Tick>
       </Tipped>
       {figure.lapsed !== null && <OffChip eid="view.off" lapsed why={figure.lapsed} short />}
-    </span>
+    </>
   );
 }
 

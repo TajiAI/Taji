@@ -11,7 +11,7 @@ import { said } from "@taji/kit/trade/refusal";
 import { socketGet } from "./get";
 import { NO_QUOTE, useStreamedQuote, type Quote } from "./quotes";
 import { Refused } from "./wire";
-import { summed, type ArrowRow, type DetailsRow, type RowsBody } from "@taji/kit/state/rows";
+import { pinnable, summed, type ArrowRow, type DetailsRow, type RowsBody } from "@taji/kit/state/rows";
 
 /** An answer's `missing` metadata: each symbol not served beside the served ones, with what it alone answers. */
 export function missingOf(table: Table): { symbol: string; status: number; error: unknown }[] {
@@ -19,21 +19,24 @@ export function missingOf(table: Table): { symbol: string; status: number; error
   return json === undefined ? [] : JSON.parse(json);
 }
 
+/** `cut`: whether `table` is a page the kernel stopped at a length the ask did not name. */
+type Decode<T> = (table: Table, cut?: boolean) => T;
+
 /** `table` decoded; where it has no row, its first `missing` entry is the refusal, thrown as the JSON one is. */
-function decoded<T>(path: string, table: Table, decode: (table: Table) => T): T {
+function decoded<T>(path: string, table: Table, decode: Decode<T>, cut: boolean): T {
   const missing = missingOf(table);
   if (missing.length > 0 && table.numRows === 0) throw new Refused(path, missing[0]!.status, { missing });
-  return decode(table);
+  return decode(table, cut);
 }
 
 /** `path`'s read on `/ws/market`, keyed by its queries at key 1 (`["data", path]` for bars and chains, `["read", path]` for `useProduct`'s) so the store's `/ws/live` invalidation matches it, as it does `useNode`'s: the socket's `error` frame a `Refused` of its status and body; a `json` frame resolves its body whole. */
-function getOnSocket<T>(path: string, decode: (table: Table) => T, signal?: AbortSignal): Promise<T> {
+function getOnSocket<T>(path: string, decode: Decode<T>, signal?: AbortSignal): Promise<T> {
   const [route, query = ""] = path.split("?");
   return new Promise((resolve, reject) => {
-    const stop = socketGet(route!.slice("get/".length), query, (table, refusal, json) => {
+    const stop = socketGet(route!.slice("get/".length), query, (table, refusal, json, cursor) => {
       try {
         if (refusal) throw new Refused(path, refusal.status, refusal.body);
-        resolve(json ? (json.body as T) : decoded(path, table, decode));
+        resolve(json ? (json.body as T) : decoded(path, table, decode, cursor != null && !new URLSearchParams(query).has("limit")));
       } catch (error) {
         reject(error);
       }
@@ -50,9 +53,8 @@ export type PaneSource = { deskId: string; paneId: number; product: string | nul
 /** Set over a pane's body by the host; null outside one. */
 export const PaneSource = createContext<PaneSource | null>(null);
 
-/** The provider `product`'s reads are pinned to in the pane `at`; null on Auto, for any other product and outside a pane. A plugin's own
- *  product (`<id>.<name>`) is its plugin's alone to serve and `calc` is of no provider, so a pane of `any` leaves both. */
-export const pinOn = (at: PaneSource | null, product: string): string | null => (at && (at.product === "any" ? product !== "calc" && !product.includes(".") : at.product === product) ? at.provider : null);
+/** The provider `product`'s reads are pinned to in the pane `at`; null on Auto, for any other product and outside a pane. */
+export const pinOn = (at: PaneSource | null, product: string): string | null => (at && (at.product === "any" ? pinnable(product) : at.product === product) ? at.provider : null);
 
 /** `query` with the pin, unless it names a provider of its own. */
 const pinned = (query: string, pin: string | null) => (pin === null || new URLSearchParams(query).has("provider") ? query : `${query}${query && "&"}provider=${encodeURIComponent(pin)}`);
@@ -366,7 +368,7 @@ const factsOf = (table: Table): NonNullable<RowsBody["fields"]> =>
   );
 
 /** A row product's answer: `rowsFromArrow`'s rows and the metadata beside them. */
-export function rowsBodyOf(table: Table): RowsBody {
+export function rowsBodyOf(table: Table, cut = false): RowsBody {
   const rows = rowsFromArrow<ArrowRow>(table);
   const meta = table.schema.metadata;
   const providers = meta.get("providers");
@@ -376,7 +378,7 @@ export function rowsBodyOf(table: Table): RowsBody {
   const fields = factsOf(table);
   const missing = rowless(table, rows, summed({ fields }));
   const [feed, delay_s, gaps, follows] = ["feed", "delay_s", "gaps", "follows"].map((key) => meta.get(key));
-  return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }), ...(missing.length === 0 ? {} : { missing }), ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(follows === undefined ? {} : { follows: JSON.parse(follows) as string[] }), ...(feed === undefined ? {} : { feed: JSON.parse(feed) as Record<string, string> }), ...(delay_s === undefined ? {} : { delay_s: JSON.parse(delay_s) as Record<string, number | null> }), ...(gaps === undefined ? {} : { gaps: JSON.parse(gaps) as RowsBody["gaps"] }) };
+  return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }), ...(missing.length === 0 ? {} : { missing }), ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(follows === undefined ? {} : { follows: JSON.parse(follows) as string[] }), ...(feed === undefined ? {} : { feed: JSON.parse(feed) as Record<string, string> }), ...(delay_s === undefined ? {} : { delay_s: JSON.parse(delay_s) as Record<string, number | null> }), ...(gaps === undefined ? {} : { gaps: JSON.parse(gaps) as RowsBody["gaps"] }), ...(cut && { cut: rows.length }) };
 }
 
 // Every other product.
