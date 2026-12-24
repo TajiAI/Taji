@@ -533,10 +533,12 @@ pub(crate) mod tests {
         assert_eq!(customs.latest(Some(desk.id), "pulse").map(|v| v.n), Some(2));
     }
 
-    /// After a seat of an older version, a write runs the head it answers and
-    /// clears the seat: a new source's own version, or the head it repeats.
+    /// Writes of one name: a note is stored beside its version, and one past
+    /// 1 KiB stores nothing. After a seat of an older version, a write runs the
+    /// head it answers and clears the seat: a new source's own version, or the
+    /// head it repeats.
     #[test]
-    fn a_write_after_a_seat_runs_the_head() {
+    fn a_write_keeps_its_note_and_after_a_seat_runs_the_head() {
         for (case, source, head) in [("a new source", "three", 3_u32), ("the head's", "two", 2)] {
             let (dir, customs, desk) = (
                 tempfile::tempdir().unwrap(),
@@ -544,11 +546,33 @@ pub(crate) mod tests {
                 DeskId::new(),
             );
             let at = dir.path().join(desks_dir::INDICATORS).join("pulse");
-            for (source, definition, changed) in [
-                ("one", "pulse@1", true),
-                ("two", "pulse@2", true),
-                ("two", "pulse@2", false),
-            ] {
+            let noted = |source: &str, note: &str| {
+                store(
+                    &customs,
+                    desk,
+                    dir.path(),
+                    "pulse",
+                    source,
+                    note,
+                    passed_as(),
+                )
+                .map(|(written, changed)| (written.definition, changed))
+            };
+            let kept = || desks_dir::kept(&at, desks_dir::INDICATOR_FILES);
+            assert_eq!(
+                noted("one", "the first").expect("stored"),
+                ("pulse@1".to_string(), true),
+                "{case}"
+            );
+            assert_eq!(kept()[0].note, "the first", "{case}");
+            let long = "x".repeat(crate::written::MAX_NOTE + 1);
+            let refused = noted("two", &long).expect_err("a note past 1 KiB is stored");
+            assert_eq!(refused.status, 400, "{case}");
+            assert_eq!(kept().len(), 1, "{case}");
+
+            for (source, definition, changed) in
+                [("two", "pulse@2", true), ("two", "pulse@2", false)]
+            {
                 assert_eq!(
                     store_as(&customs, desk, dir.path(), source),
                     (definition.to_string(), changed),
@@ -572,44 +596,8 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_note_is_stored_beside_its_version_and_refused_past_1_kib() {
-        let (dir, customs, desk) = (
-            tempfile::tempdir().unwrap(),
-            Customs::default(),
-            DeskId::new(),
-        );
-        store(
-            &customs,
-            desk,
-            dir.path(),
-            "pulse",
-            "one",
-            "the first",
-            passed_as(),
-        )
-        .unwrap();
-        let at = dir.path().join(desks_dir::INDICATORS).join("pulse");
-        assert_eq!(
-            desks_dir::kept(&at, desks_dir::INDICATOR_FILES)[0].note,
-            "the first"
-        );
-        let long = "x".repeat(crate::written::MAX_NOTE + 1);
-        let Err(refused) = store(
-            &customs,
-            desk,
-            dir.path(),
-            "pulse",
-            "two",
-            &long,
-            passed_as(),
-        ) else {
-            panic!("a note past 1 KiB is stored");
-        };
-        assert_eq!(refused.status, 400);
-        assert_eq!(desks_dir::kept(&at, desks_dir::INDICATOR_FILES).len(), 1);
-    }
-
+    /// A version held uncompiled lists as not running, off the versions and off
+    /// a seat's answer, and no seat runs it.
     #[test]
     fn a_seat_refuses_what_it_cannot_run() {
         let (dir, customs, desk) = (
@@ -664,6 +652,18 @@ pub(crate) mod tests {
                 held: None,
             },
         );
+        let runs = |held: crate::wire::DeskVersions| -> Vec<(u32, bool)> {
+            held.versions.iter().map(|k| (k.version, k.runs)).collect()
+        };
+        let uncompiled = [(1, true), (2, true), (3, false), (4, true), (5, false)];
+        assert_eq!(
+            runs(versions(&customs, desk, dir.path(), "pulse")),
+            uncompiled
+        );
+        assert_eq!(
+            runs(seat(&customs, desk, dir.path(), "pulse", 1).expect("seated")),
+            uncompiled
+        );
         store_as(&customs, desk, dir.path(), "six");
         let refused = seat(&customs, desk, dir.path(), "pulse", 5).expect_err("refused");
         assert_eq!(refused.reason(), "@5 did not compile; write it again");
@@ -681,38 +681,6 @@ pub(crate) mod tests {
             "seating the head clears the pointer"
         );
         assert_eq!(running(&customs, desk), Some(6));
-    }
-
-    #[test]
-    fn a_version_held_uncompiled_lists_as_not_running() {
-        let (dir, customs, desk) = (
-            tempfile::tempdir().unwrap(),
-            Customs::default(),
-            DeskId::new(),
-        );
-        store_as(&customs, desk, dir.path(), "one");
-        let at = dir.path().join(desks_dir::INDICATORS).join("pulse");
-        customs.insert(
-            Some(desk),
-            Version {
-                name: "pulse".into(),
-                n: desks_dir::write_version(&at, "rs", 0, "broken", "").unwrap(),
-                source: "broken".into(),
-                manifest: None,
-                held: None,
-            },
-        );
-        let runs = |held: crate::wire::DeskVersions| -> Vec<(u32, bool)> {
-            held.versions.iter().map(|k| (k.version, k.runs)).collect()
-        };
-        assert_eq!(
-            runs(versions(&customs, desk, dir.path(), "pulse")),
-            [(1, true), (2, false)]
-        );
-        assert_eq!(
-            runs(seat(&customs, desk, dir.path(), "pulse", 1).expect("seated")),
-            [(1, true), (2, false)]
-        );
     }
 
     #[test]

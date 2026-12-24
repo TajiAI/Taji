@@ -1312,35 +1312,6 @@ steps = [
         }
     }
 
-    #[test]
-    fn a_sign_in_in_flight_stands_on_sign_in() {
-        let mut form = channel("hi", decl("hi", "oauth", ""));
-        form.post = Some(Post {
-            route: "link/plugin/oauth".into(),
-            body: PostBody {
-                plugin: Some("hi".into()),
-                ..PostBody::default()
-            },
-        });
-        form.record = Some("hi".into());
-        let mut link = unlocked();
-        link["linking"] = json!({ "record": "hi", "url": "https://hi.example/authorize" });
-        let flow = of(&form, &link, "unlinked", (None, None));
-        assert_eq!(kinds(&flow), [("sign_in", "sign_in", false)]);
-        assert_eq!(flow["at"]["step"], "sign_in");
-        link["linking"]["url"] = Value::Null;
-        assert!(of(&form, &link, "unlinked", (None, None))["at"].is_null());
-        link["data"] = json!({ "hi": { "method": "oauth", "expired": false } });
-        assert_eq!(of(&form, &link, "unlinked", (None, None))["done"], true);
-        // A public client's sign-in, kind `start`, names its host in `opens`.
-        let mut public = channel("hi", decl("hi", "start", ""));
-        public.opens = vec!["hi.example".into()];
-        assert_eq!(
-            kinds(&of(&public, &link, "unlinked", (None, None))),
-            [("sign_in", "sign_in", false)]
-        );
-    }
-
     const PAIRING: &str = r#"pairs = true
 steps = [
   { id = "app", title = "Make", say = "Create it." },
@@ -1351,12 +1322,15 @@ fields = [{ name = "token", label = "Bot token", kind = "secret" }]
 invalid_key = "Refused."
 "#;
 
+    /// A step serves the fields asked `on` it, and they make no `type` step, no
+    /// `vault` and nothing in `brief`.
     #[test]
     fn a_flows_steps_are_the_vault_its_manifests_type_pair_and_sign_in_each_yours_by_its_kind() {
         let key = "fields = [{ name = \"key\", label = \"Key\", kind = \"secret\" }]";
         let plain = channel("plain", decl("plain", "fields", key));
         let bot = channel("bot", decl("bot", "fields", PAIRING));
         let oauth = channel("hi", decl("hi", "oauth", ""));
+        let scan = channel("wa", decl("wa", "start", SCAN));
         for (form, vault, steps) in [
             (&plain, "unlocked", &[("type", "type", false)][..]),
             (
@@ -1381,6 +1355,11 @@ invalid_key = "Refused."
                 ][..],
             ),
             (&oauth, "unlocked", &[("sign_in", "sign_in", true)][..]),
+            (
+                &scan,
+                "locked",
+                &[("scan", "do", true), ("other", "do", false)][..],
+            ),
         ] {
             let mut link = unlocked();
             link["vault"]["state"] = json!(vault);
@@ -1414,6 +1393,31 @@ invalid_key = "Refused."
         let linked = of(&bot, &unlocked(), "linked", (None, None));
         assert_eq!(linked["done"], true);
         assert_eq!(linked["steps"][3]["done"], true);
+
+        let mut link = unlocked();
+        link["vault"]["state"] = json!("locked");
+        let flow = of(&scan, &link, "unlinked", (None, None));
+        assert_eq!(
+            flow["steps"][0]["fields"],
+            json!([{ "name": "phone", "label": "Your number", "help": "Country code first." }])
+        );
+        assert_eq!(flow["steps"][1]["fields"], json!([]));
+        assert_eq!(flow["brief"]["fields"], json!([]));
+        assert!(flow["at"].is_null());
+        // Beside a typed secret the field is still not the `type` step's.
+        let beside = SCAN.replace(
+            "fields = [",
+            "fields = [{ name = \"token\", label = \"Token\", kind = \"secret\" }, ",
+        );
+        let flow = of(
+            &channel("wa", decl("wa", "start", &beside)),
+            &unlocked(),
+            "unlinked",
+            (None, None),
+        );
+        assert_eq!(flow["brief"]["fields"].as_array().map(Vec::len), Some(1));
+        assert_eq!(flow["brief"]["fields"][0]["name"], "token");
+        assert_eq!(flow["steps"][0]["fields"][0]["name"], "phone");
     }
 
     #[test]
@@ -1658,12 +1662,52 @@ invalid_key = "Refused."
         assert_eq!(at_of(&form, &link), stands("vault", None));
     }
 
+    /// A flow stands on its `sign_in` step while one is in flight, its page's
+    /// address known; `expired` once a data provider's lapsed, in the form's own
+    /// words where it has them; `due` where a venue's done one lapses soon.
     #[test]
-    fn a_lapsed_sign_in_stands_on_sign_in_due_while_done_and_expired_while_not() {
+    fn a_flow_stands_on_sign_in_while_one_is_in_flight_due_or_expired() {
+        let mut form = channel("hi", decl("hi", "oauth", ""));
+        form.post = Some(Post {
+            route: "link/plugin/oauth".into(),
+            body: PostBody {
+                plugin: Some("hi".into()),
+                ..PostBody::default()
+            },
+        });
+        form.record = Some("hi".into());
+        let mut link = unlocked();
+        link["linking"] = json!({ "record": "hi", "url": "https://hi.example/authorize" });
+        let flow = of(&form, &link, "unlinked", (None, None));
+        assert_eq!(kinds(&flow), [("sign_in", "sign_in", false)]);
+        assert_eq!(flow["at"]["step"], "sign_in");
+        link["linking"]["url"] = Value::Null;
+        assert!(of(&form, &link, "unlinked", (None, None))["at"].is_null());
+        link["data"] = json!({ "hi": { "method": "oauth", "expired": false } });
+        assert_eq!(of(&form, &link, "unlinked", (None, None))["done"], true);
+        // A public client's sign-in, kind `start`, names its host in `opens`.
+        let mut public = channel("hi", decl("hi", "start", ""));
+        public.opens = vec!["hi.example".into()];
+        assert_eq!(
+            kinds(&of(&public, &link, "unlinked", (None, None))),
+            [("sign_in", "sign_in", false)]
+        );
+
+        link["data"]["hi"]["expired"] = json!(true);
+        let own = "[link.refusals]\nexpired = \"Sign in to Hi.\"\n";
+        let own = linked(decl("hi", "oauth", own), Some("hi"));
+        for (form, say) in [
+            (&form, "Your Hi sign-in expired. Sign in again."),
+            (&own, "Sign in to Hi."),
+        ] {
+            let flow = of(form, &link, "unlinked", (None, None));
+            assert_eq!(flow["at"], stands("sign_in", Some(("expired", say))));
+            assert_eq!(flow["done"], false);
+        }
+
         let extra = "env = \"live\"\nrelink = \"Your sign-in lasts 7 days and is due\"";
         Venue::register("schwab").expect("a venue id");
         let form = linked(decl("schwab", "oauth", extra), Some("schwab"));
-        let mut link = unlocked();
         for by in [Value::Null, json!(1_795_000_000_i64)] {
             link["venues"] = json!({ "schwab": {
                 "sealed": { "live": true }, "relink": true, "refresh_by_utc": by,
@@ -1681,19 +1725,6 @@ invalid_key = "Refused."
         // Not done, a lapsing sign-in has nothing to say it is due.
         link["venues"] = json!({ "schwab": { "sealed": { "live": false }, "relink": true } });
         assert!(at_of(&form, &link).is_null());
-
-        let own = "[link.refusals]\nexpired = \"Sign in to Hi.\"\n";
-        for (extra, say) in [
-            ("", "Your Hi sign-in expired. Sign in again."),
-            (own, "Sign in to Hi."),
-        ] {
-            let form = linked(decl("hi", "oauth", extra), Some("hi"));
-            let mut link = unlocked();
-            link["data"] = json!({ "hi": { "method": "oauth", "expired": true } });
-            let flow = of(&form, &link, "unlinked", (None, None));
-            assert_eq!(flow["at"], stands("sign_in", Some(("expired", say))));
-            assert_eq!(flow["done"], false);
-        }
     }
 
     /// `form`'s flow with its mark `(step, at_utc)`.
@@ -1820,54 +1851,6 @@ rejected = "Refused."
         );
     }
 
-    /// `form`'s flow with `can` answering `words` for any plugin.
-    fn of_can(form: &Form, link: &Value, words: Option<Classes>) -> Value {
-        to_wire(flow(
-            form,
-            &Facts {
-                link,
-                channels: &json!([]),
-                voice: &json!([]),
-                standing: &|_| None,
-                remote: None,
-                carried: &|_| Vec::new(),
-                mark: &|_| None,
-                can: &move |_| words.clone(),
-                hand: &|_| None,
-                agent: &Value::Null,
-                moves: false,
-            },
-        ))
-    }
-
-    #[test]
-    fn a_done_flow_serves_what_its_plan_grants_and_an_undone_one_null() {
-        let form = linked(decl("hi", "fields", KEY), None);
-        let words = Classes::from([
-            (
-                "equity".into(),
-                Some(crate::entitlements::link::Access::Delayed),
-            ),
-            (
-                "option".into(),
-                Some(crate::entitlements::link::Access::Refused),
-            ),
-            ("future".into(), None),
-        ]);
-        let mut link = unlocked();
-        assert_eq!(
-            of_can(&form, &link, Some(words.clone()))["can"],
-            Value::Null
-        );
-        link["data"] = json!({ "hi": { "method": "key" } });
-        assert_eq!(
-            of_can(&form, &link, Some(words))["can"],
-            json!({ "equity": "delayed", "option": "refused", "future": null })
-        );
-        // A done flow whose plugin serves no bars has none to say.
-        assert_eq!(of_can(&form, &link, None)["can"], Value::Null);
-    }
-
     fn kernel_flow(id: &str, link: &Value, agent: &Value, moves: bool) -> Value {
         let facts = Facts {
             link,
@@ -1983,49 +1966,28 @@ rejected = "Refused."
 fields = [{ name = "phone", label = "Your number", kind = "text", on = "scan", help = "Country code first." }]
 "#;
 
+    /// A flow serves its hand until it is done, and what its plan grants only
+    /// once it is; the vault's and the agent's own serve no hand.
     #[test]
-    fn a_step_serves_the_fields_asked_on_it_and_they_are_no_type_no_vault_no_brief() {
-        let form = channel("wa", decl("wa", "start", SCAN));
-        let mut link = unlocked();
-        link["vault"]["state"] = json!("locked");
-        let flow = of(&form, &link, "unlinked", (None, None));
-        assert_eq!(
-            flow["steps"][0]["fields"],
-            json!([{ "name": "phone", "label": "Your number", "help": "Country code first." }])
-        );
-        assert_eq!(flow["steps"][1]["fields"], json!([]));
-        // Only an `on` field: no `type` step, no `vault`, nothing in `brief`.
-        assert_eq!(
-            kinds(&flow),
-            [("scan", "do", false), ("other", "do", false)]
-        );
-        assert_eq!(flow["brief"]["fields"], json!([]));
-        assert!(flow["at"].is_null());
-        // Beside a typed secret the field is still not the `type` step's.
-        let beside = SCAN.replace(
-            "fields = [",
-            "fields = [{ name = \"token\", label = \"Token\", kind = \"secret\" }, ",
-        );
-        let flow = of(
-            &channel("wa", decl("wa", "start", &beside)),
-            &unlocked(),
-            "unlinked",
-            (None, None),
-        );
-        assert_eq!(flow["brief"]["fields"].as_array().map(Vec::len), Some(1));
-        assert_eq!(flow["brief"]["fields"][0]["name"], "token");
-        assert_eq!(flow["steps"][0]["fields"][0]["name"], "phone");
-    }
-
-    #[test]
-    fn a_hand_is_served_until_the_flow_is_done() {
+    fn a_flow_serves_its_hand_until_done_and_what_its_plan_grants_once_done() {
         let form = linked(decl("hi", "fields", KEY), None);
         let handed = hand_of(HandState::Working, None);
         let served = to_wire(Hand {
             flow: Some("hi".into()),
             ..handed.clone()
         });
-        let of_hand = |link: &Value| {
+        let words = Classes::from([
+            (
+                "equity".into(),
+                Some(crate::entitlements::link::Access::Delayed),
+            ),
+            (
+                "option".into(),
+                Some(crate::entitlements::link::Access::Refused),
+            ),
+            ("future".into(), None),
+        ]);
+        let of_granted = |link: &Value, words: Option<&Classes>| {
             to_wire(flow(
                 &form,
                 &Facts {
@@ -2036,7 +1998,7 @@ fields = [{ name = "phone", label = "Your number", kind = "text", on = "scan", h
                     remote: None,
                     carried: &|_| Vec::new(),
                     mark: &|_| None,
-                    can: &|_| None,
+                    can: &|_| words.cloned(),
                     hand: &|id| (id == "hi").then(|| (handed.clone(), false)),
                     agent: &Value::Null,
                     moves: false,
@@ -2044,9 +2006,20 @@ fields = [{ name = "phone", label = "Your number", kind = "text", on = "scan", h
             ))
         };
         let mut link = unlocked();
-        assert_eq!(of_hand(&link)["hand"], served);
+        let undone = of_granted(&link, Some(&words));
+        assert_eq!(undone["hand"], served);
+        assert_eq!(undone["can"], Value::Null);
+
         link["data"] = json!({ "hi": { "method": "key" } });
-        assert_eq!(of_hand(&link)["hand"], Value::Null);
+        let done = of_granted(&link, Some(&words));
+        assert_eq!(done["hand"], Value::Null);
+        assert_eq!(
+            done["can"],
+            json!({ "equity": "delayed", "option": "refused", "future": null })
+        );
+        // A done flow whose plugin serves no bars has none to say.
+        assert_eq!(of_granted(&link, None)["can"], Value::Null);
+
         assert_eq!(vault_in("unsealed")["hand"], Value::Null);
         assert_eq!(
             agent_in(json!({ "first_at": null, "platforms": [] }), false)["hand"],

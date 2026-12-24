@@ -68,7 +68,20 @@ fn a_print_is_off_exchange_at_the_notional_and_carries_its_size_notional_and_sid
 }
 
 #[test]
-fn the_profile_sums_notional_by_price_and_starts_over_each_new_york_day() {
+fn the_profile_sums_notional_by_price_and_starts_over_each_new_york_day_daylight_time_followed() {
+    for (ts, day) in [
+        (1796187599, date(2026, 12, 1)), // 2026-12-01 23:59:59 EST
+        (1796187600, date(2026, 12, 2)),
+        (1773028799, date(2026, 3, 8)), // 2026-03-08 23:59:59 EDT, a day after the clocks went forward
+        (1773028800, date(2026, 3, 9)),
+        (1782878399, date(2026, 6, 30)), // 2026-06-30 23:59:59 EDT
+        (1782878400, date(2026, 7, 1)),
+        (1793595599, date(2026, 11, 1)), // 2026-11-01 23:59:59 EST, a day after the clocks went back
+        (1793595600, date(2026, 11, 2)),
+    ] {
+        assert_eq!(ny_day(ts), Some(day), "{ts}");
+    }
+
     let mut s = Session::default();
     let min = d(MIN);
     let day = 1796221800; // 2026-12-02 09:30 ET
@@ -134,22 +147,6 @@ fn a_minute_is_one_row_of_its_stated_prints_stamped_at_its_start_and_pushed_when
                 "{case}: the print {at} s in"
             );
         }
-    }
-}
-
-#[test]
-fn the_new_york_day_follows_daylight_time() {
-    for (ts, day) in [
-        (1796187599, date(2026, 12, 1)), // 2026-12-01 23:59:59 EST
-        (1796187600, date(2026, 12, 2)),
-        (1773028799, date(2026, 3, 8)), // 2026-03-08 23:59:59 EDT, a day after the clocks went forward
-        (1773028800, date(2026, 3, 9)),
-        (1782878399, date(2026, 6, 30)), // 2026-06-30 23:59:59 EDT
-        (1782878400, date(2026, 7, 1)),
-        (1793595599, date(2026, 11, 1)), // 2026-11-01 23:59:59 EST, a day after the clocks went back
-        (1793595600, date(2026, 11, 2)),
-    ] {
-        assert_eq!(ny_day(ts), Some(day), "{ts}");
     }
 }
 
