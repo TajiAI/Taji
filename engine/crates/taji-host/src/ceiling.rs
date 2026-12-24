@@ -443,49 +443,82 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_sentences_name_the_figures() {
-        let mut tally = Tally::new(Ceiling::WRITTEN);
-        let start = Instant::now();
-        assert_eq!(
-            tally.take(start, &[((7, 1), (2 << 30) + 1, own(0))]),
-            Some("ceiling: memory 2.0 GiB past 2 GiB".into())
-        );
-        assert_eq!(
-            tally.take(start, &[((7, 1), 1, own(240_001))]),
-            Some("ceiling: 240 s of CPU in 60 s".into())
-        );
-        assert_eq!(size(256 << 20), "256 MiB");
-        assert_eq!(size(1000), "1000 bytes");
+    /// Samples in turn: the second each was taken, what it saw and what is said of it.
+    type Walk<'a> = &'a [(u64, &'a [Seen], Option<&'a str>)];
+
+    /// `steps` taken by one tally of `ceiling`.
+    fn walk(case: &str, ceiling: Ceiling, steps: Walk<'_>) {
+        let (mut tally, start) = (Tally::new(ceiling), Instant::now());
+        for (i, &(s, tree, said)) in steps.iter().enumerate() {
+            assert_eq!(
+                tally.take(at(start, s), tree).as_deref(),
+                said,
+                "{case}: sample {i}, at {s} s"
+            );
+        }
     }
 
     #[test]
-    fn a_memory_kill_names_what_was_measured() {
-        let mut tally = Tally::new(Ceiling::SIDECAR);
-        let start = Instant::now();
-        let seen = (4 << 30) + (3 << 30) / 10;
-        assert_eq!(
-            tally.take(start, &[((7, 1), seen, own(0))]),
-            Some("ceiling: memory 4.3 GiB past 4 GiB".into())
+    fn a_breach_names_its_figures_over_the_whole_tree() {
+        walk(
+            "a written plugin's",
+            Ceiling::WRITTEN,
+            &[
+                (
+                    0,
+                    &[((7, 1), (2 << 30) + 1, own(0))],
+                    Some("ceiling: memory 2.0 GiB past 2 GiB"),
+                ),
+                (
+                    0,
+                    &[((7, 1), 1, own(240_001))],
+                    Some("ceiling: 240 s of CPU in 60 s"),
+                ),
+            ],
         );
+        let seen = (4 << 30) + (3 << 30) / 10;
         let resident = |key| {
             let mut cpu = own(0);
             cpu.resident = true;
             (key, 3 << 30, cpu)
         };
-        assert_eq!(
-            tally.take(
-                start,
-                &[
-                    resident((1, 1)),
-                    resident((2, 1)),
-                    ((3, 1), 1 << 30, own(0))
-                ]
-            ),
-            Some(
-                "ceiling: memory 7.0 GiB past 4 GiB (resident size counted for 2 processes)".into()
-            )
+        walk(
+            "a sidecar's",
+            Ceiling::SIDECAR,
+            &[
+                (
+                    0,
+                    &[((7, 1), seen, own(0))],
+                    Some("ceiling: memory 4.3 GiB past 4 GiB"),
+                ),
+                (
+                    0,
+                    &[
+                        resident((1, 1)),
+                        resident((2, 1)),
+                        ((3, 1), 1 << 30, own(0)),
+                    ],
+                    Some(
+                        "ceiling: memory 7.0 GiB past 4 GiB (resident size counted for 2 processes)",
+                    ),
+                ),
+            ],
         );
+        let half = 50 << 20;
+        walk(
+            "two halves, then a byte more",
+            SMALL,
+            &[
+                (0, &[((1, 1), half, own(0)), ((2, 1), half, own(0))], None),
+                (
+                    1,
+                    &[((1, 1), half, own(0)), ((2, 1), half + 1, own(0))],
+                    Some("ceiling: memory 100.0 MiB past 100 MiB"),
+                ),
+            ],
+        );
+        assert_eq!(size(256 << 20), "256 MiB");
+        assert_eq!(size(1000), "1000 bytes");
     }
 
     #[test]
@@ -504,105 +537,65 @@ mod tests {
     }
 
     #[test]
-    fn memory_is_the_trees_together() {
-        let mut tally = Tally::new(SMALL);
-        let start = Instant::now();
-        let half = 50 << 20;
-        assert_eq!(
-            tally.take(start, &[((1, 1), half, own(0)), ((2, 1), half, own(0))]),
-            None
-        );
-        assert_eq!(
-            tally.take(
-                at(start, 1),
-                &[((1, 1), half, own(0)), ((2, 1), half + 1, own(0))]
+    fn a_trees_cpu_counts_once_and_within_the_window_alone() {
+        let past = Some("ceiling: 2 s of CPU in 10 s");
+        let walks: &[(&str, Walk<'_>)] = &[
+            (
+                "within the window alone",
+                &[
+                    // 1.5 s, then 1 s more eleven seconds on: the first has left the window.
+                    (0, &[((1, 1), 0, own(1500))], None),
+                    (11, &[((1, 1), 0, own(2500))], None),
+                    // 1.1 s more within it: 2.1 s in 10 s.
+                    (12, &[((1, 1), 0, own(3600))], past),
+                ],
             ),
-            Some("ceiling: memory 100.0 MiB past 100 MiB".into())
-        );
-    }
-
-    #[test]
-    fn cpu_counts_within_the_window_alone() {
-        let mut tally = Tally::new(SMALL);
-        let start = Instant::now();
-        // 1.5 s, then 1 s more eleven seconds on: the first has left the window.
-        assert_eq!(tally.take(start, &[((1, 1), 0, own(1500))]), None);
-        assert_eq!(tally.take(at(start, 11), &[((1, 1), 0, own(2500))]), None);
-        // 1.1 s more within it: 2.1 s in 10 s.
-        assert_eq!(
-            tally.take(at(start, 12), &[((1, 1), 0, own(3600))]),
-            Some("ceiling: 2 s of CPU in 10 s".into())
-        );
-    }
-
-    #[test]
-    fn a_child_counts_all_it_spent_and_a_gone_one_nothing_more() {
-        let mut tally = Tally::new(SMALL);
-        let start = Instant::now();
-        assert_eq!(
-            tally.take(start, &[((1, 1), 0, own(900)), ((2, 1), 0, own(900))]),
-            None
-        );
-        // The child is gone: its 900 ms stay spent, nothing is taken back.
-        assert_eq!(tally.take(at(start, 1), &[((1, 1), 0, own(1000))]), None);
-        // A new child under the gone one's pid counts from nothing: 1.8 + 0.1 + 0.201 s.
-        assert_eq!(
-            tally.take(
-                at(start, 2),
-                &[((1, 1), 0, own(1000)), ((2, 5), 0, own(201))]
+            (
+                "all a child spent, and of a gone one nothing more",
+                &[
+                    (0, &[((1, 1), 0, own(900)), ((2, 1), 0, own(900))], None),
+                    // The child is gone: its 900 ms stay spent, nothing is taken back.
+                    (1, &[((1, 1), 0, own(1000))], None),
+                    // A new child under the gone one's pid counts from nothing: 1.8 + 0.1 + 0.201 s.
+                    (2, &[((1, 1), 0, own(1000)), ((2, 5), 0, own(201))], past),
+                ],
             ),
-            Some("ceiling: 2 s of CPU in 10 s".into())
-        );
-    }
-
-    #[test]
-    fn a_reaped_childs_cpu_counts_past_what_was_counted_of_it() {
-        let mut tally = Tally::new(SMALL);
-        let start = Instant::now();
-        assert_eq!(
-            tally.take(start, &[((1, 1), 0, and(0, 0)), ((2, 1), 0, and(900, 0))]),
-            None
-        );
-        // Reaped at 1 s: 100 ms past the 900 counted, not its 1 s again.
-        assert_eq!(tally.take(at(start, 1), &[((1, 1), 0, and(0, 1000))]), None);
-        // Children never sampled, 999 ms of them: 1.999 s.
-        assert_eq!(tally.take(at(start, 2), &[((1, 1), 0, and(0, 1999))]), None);
-        assert_eq!(
-            tally.take(at(start, 3), &[((1, 1), 0, and(0, 2001))]),
-            Some("ceiling: 2 s of CPU in 10 s".into())
-        );
-    }
-
-    #[test]
-    fn a_child_gone_before_its_reaper_is_seen_to_take_it_in_counts_once() {
-        let mut tally = Tally::new(SMALL);
-        let start = Instant::now();
-        assert_eq!(
-            tally.take(start, &[((1, 1), 0, and(0, 0)), ((2, 1), 0, and(900, 0))]),
-            None
-        );
-        // The child gone, its reaper read before it waited for it.
-        assert_eq!(tally.take(at(start, 1), &[((1, 1), 0, and(0, 0))]), None);
-        assert_eq!(tally.take(at(start, 2), &[((1, 1), 0, and(0, 1000))]), None);
-        assert_eq!(tally.take(at(start, 3), &[((1, 1), 0, and(0, 1999))]), None);
-        assert_eq!(
-            tally.take(at(start, 4), &[((1, 1), 0, and(0, 2001))]),
-            Some("ceiling: 2 s of CPU in 10 s".into())
-        );
-    }
-
-    #[test]
-    fn a_reaped_count_not_read_stays_as_it_was() {
-        let mut tally = Tally::new(SMALL);
-        let start = Instant::now();
-        assert_eq!(tally.take(start, &[((1, 1), 0, and(0, 500))]), None);
-        assert_eq!(tally.take(at(start, 1), &[((1, 1), 0, own(0))]), None);
-        // 1.5 s more, not 2 s: 2 s in all.
-        assert_eq!(tally.take(at(start, 2), &[((1, 1), 0, and(0, 2000))]), None);
-        assert_eq!(
-            tally.take(at(start, 3), &[((1, 1), 0, and(0, 2001))]),
-            Some("ceiling: 2 s of CPU in 10 s".into())
-        );
+            (
+                "a reaped child's past what was counted of it",
+                &[
+                    (0, &[((1, 1), 0, and(0, 0)), ((2, 1), 0, and(900, 0))], None),
+                    // Reaped at 1 s: 100 ms past the 900 counted, not its 1 s again.
+                    (1, &[((1, 1), 0, and(0, 1000))], None),
+                    // Children never sampled, 999 ms of them: 1.999 s.
+                    (2, &[((1, 1), 0, and(0, 1999))], None),
+                    (3, &[((1, 1), 0, and(0, 2001))], past),
+                ],
+            ),
+            (
+                "a child gone before its reaper is seen to take it in",
+                &[
+                    (0, &[((1, 1), 0, and(0, 0)), ((2, 1), 0, and(900, 0))], None),
+                    // The child gone, its reaper read before it waited for it.
+                    (1, &[((1, 1), 0, and(0, 0))], None),
+                    (2, &[((1, 1), 0, and(0, 1000))], None),
+                    (3, &[((1, 1), 0, and(0, 1999))], None),
+                    (4, &[((1, 1), 0, and(0, 2001))], past),
+                ],
+            ),
+            (
+                "a reaped count not read stays as it was",
+                &[
+                    (0, &[((1, 1), 0, and(0, 500))], None),
+                    (1, &[((1, 1), 0, own(0))], None),
+                    // 1.5 s more, not 2 s: 2 s in all.
+                    (2, &[((1, 1), 0, and(0, 2000))], None),
+                    (3, &[((1, 1), 0, and(0, 2001))], past),
+                ],
+            ),
+        ];
+        for (case, steps) in walks {
+            walk(case, SMALL, steps);
+        }
     }
 
     /// The stop condition's question, asked of this OS: `sysinfo` sees a grandchild.
