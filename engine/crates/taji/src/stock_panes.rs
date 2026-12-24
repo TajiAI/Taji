@@ -1756,13 +1756,16 @@ pub fn tell(known: &mut Value, held: &Value, place: &Pointer) -> (String, Value)
     }
 }
 
-/// Why this Taji cannot read `props`, stored on a `kind` pane; `None` where it
-/// can ([`check`]).
+/// Why this Taji cannot read `props`, stored on a `kind` pane, and who may have
+/// written a part it has no name for; `None` where it can ([`check`]).
 #[must_use]
 pub fn unread(kind: &PaneKindRecord, props: &Value) -> Option<String> {
     let word = word(kind);
     match check(&word, props).err()? {
         Refused::NoProps => Some(format!("{word} panes hold no props")),
+        Refused::Bad(why) if why.contains("unknown field") || why.contains("unknown variant") => {
+            Some(format!("{why}; a newer Taji may have made it"))
+        }
         Refused::Bad(why) => Some(why),
     }
 }
@@ -2257,6 +2260,27 @@ mod tests {
         assert!(month.expect("why").contains("unknown variant `month`"));
         let why = unread(&newer, &json!({"most": 1}));
         assert_eq!(why.as_deref(), Some("taji.gauge panes hold no props"));
+    }
+
+    #[test]
+    fn a_view_with_an_unknown_field_says_a_newer_taji_may_have_made_it() {
+        let kind = PaneKindRecord::Plugin(VIEW.into());
+        for part in [
+            json!({"type": "stack", "children": [], "gap": 4}),
+            json!({"type": "gauge"}),
+        ] {
+            let props = json!({"root": {"type": "stack", "children": [part]}});
+            let why = unread(&kind, &props).expect("unread");
+            assert!(why.starts_with("root.children[0]: unknown "), "{why}");
+            assert!(why.ends_with("; a newer Taji may have made it"), "{why}");
+            // A write is refused in the schema's words alone.
+            assert!(!bad(VIEW, props).contains("newer Taji"));
+        }
+        let old = json!({"root": {"type": "grid", "columns": 0, "children": []}});
+        assert_eq!(
+            unread(&kind, &old).as_deref(),
+            Some("root: columns names none")
+        );
     }
 
     /// Its parts, which this Taji has no name for, are not what is said of it.
