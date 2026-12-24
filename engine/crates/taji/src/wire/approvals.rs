@@ -169,7 +169,7 @@ pub struct Approval {
     account: Option<String>,
     /// The `summary` without its ` on <account>`: the act's words then, as in the `summary`, any `: <reaches>`; for a card that draws the account apart.
     act: String,
-    /// The act in the ticket's words then ` on <account>` for an order, a link verb's act and its venue or provider and env, `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> shares bare`.
+    /// The act in the ticket's words then ` on <account>` for an order, a link verb's act and its venue or provider and env, `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> share[s] bare`.
     summary: String,
     /// The `preview` answer of the order it places, `null` where that was refused; a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve), its `resume` its row (`Strategy`); `null` for any other verb.
     preview: Value,
@@ -178,9 +178,8 @@ pub struct Approval {
     parked_at: i64,
     /// The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session.
     expires_at: i64,
-    /// What ends then.
-    #[serde(skip)]
-    ends: Ends,
+    /// Why nothing is sent once `expires_at` passes: what ended then.
+    missed: String,
     /// The scope that approved or declined it.
     by: Option<Scope>,
     /// The sent verb's answer, a refusal at the last moment included; an expired one's, why nothing was sent.
@@ -523,7 +522,7 @@ impl Approvals {
         for approval in held.iter_mut().filter(|a| !a.moving()) {
             if approval.state == State::Pending && now >= approval.expires_at {
                 approval.state = State::Expired;
-                let missed = Reply::refusal(Code::State, approval.ends.missed("approved"));
+                let missed = Reply::refusal(Code::State, &approval.missed);
                 approval.result = Some(ApprovalResult::from(&missed));
                 approval.ended_at = Some(approval.expires_at);
                 expired.push(approval.account.clone());
@@ -608,7 +607,7 @@ impl Approvals {
             state: State::Pending,
             parked_at: now,
             expires_at: ends.at,
-            ends,
+            missed: ends.missed("approved"),
             by: None,
             result: None,
             client: parked.client.filter(|_| parked.pane.is_none()),
@@ -929,7 +928,7 @@ impl Approval {
             self.id,
             match state {
                 _ if self.moving() => "being moved to the ticket".to_string(),
-                State::Expired => format!("{word}: {}", self.ends.missed("approved")),
+                State::Expired => format!("{word}: {}", self.missed),
                 _ => word.to_string(),
             },
         );
@@ -1755,6 +1754,7 @@ mod tests {
                 (&json!(parked_at), &json!("pending"), &Value::Null)
             );
             let why = format!("{ended} before this was approved; nothing was sent");
+            assert_eq!(listed[0]["missed"], json!(why));
             let approve = approvals.approve(&id, Scope::Page, end, |_, _, _| {
                 panic!("an expired approval sends nothing")
             });
@@ -1773,10 +1773,11 @@ mod tests {
             }
             let read = body(&approvals.read(Some(&id), end));
             assert_eq!(
-                (&read["state"], &read["result"]),
+                (&read["state"], &read["result"], &read["missed"]),
                 (
                     &json!("expired"),
-                    &json!({ "status": 409, "body": { "error": "state", "reason": why } })
+                    &json!({ "status": 409, "body": { "error": "state", "reason": why } }),
+                    &json!(why)
                 )
             );
             assert_eq!(body(&approvals.read(None, end + APPROVAL_LIFE)), json!([]));

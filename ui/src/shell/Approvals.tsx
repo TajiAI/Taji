@@ -40,14 +40,12 @@ import ApprovalCard, { useRead } from "./ApprovalCard";
 import "./approvals.css";
 
 type Schemas = components["schemas"];
-type Approval = Pick<Schemas["Approval"], "id" | "route" | "body" | "account" | "act" | "summary" | "preview" | "state" | "parked_at" | "expires_at" | "result" | "agent" | "client" | "pane" | "item" | "why" | "origin" | "stakes">;
+type Approval = Pick<Schemas["Approval"], "id" | "route" | "body" | "account" | "act" | "summary" | "preview" | "state" | "parked_at" | "expires_at" | "missed" | "result" | "agent" | "client" | "pane" | "item" | "why" | "origin" | "stakes">;
 
 /** Past this many pending, three folded rows show and the rest wait under `+<n> more`. */
 const UNFOLDED = 4;
 /** Seconds after which an estimate no longer says where the order would fill. */
 const AGED = 5 * 60;
-/** The longest an approval waits, in seconds; one that ends sooner ends with its order's session. */
-const HOUR = 60 * 60;
 
 /** The column's opener, while one is mounted: opens the oldest card a chat parked, now. */
 let opener: ((session: string) => void) | null = null;
@@ -215,9 +213,9 @@ const lapsed = (one: Approval, now: number) => one.state === "expired" || (one.s
 
 const ENDED = { approved: "Approved on your device", done: "Approved on your device", declined: "Declined" };
 /** An ended approval's line, a refusal's and an expiry's saying why nothing went out. */
-const endedLine = ({ state, result, parked_at, expires_at }: Approval) => {
+const endedLine = ({ state, result, missed }: Approval) => {
+  if (state === "pending" || state === "expired") return missed;
   if (result && result.status >= 400) return `Not sent: ${said(result.body)}`;
-  if (state === "pending" || state === "expired") return `Not sent: ${expires_at < parked_at + HOUR ? "its session ended" : "an hour passed"}`;
   return ENDED[state];
 };
 

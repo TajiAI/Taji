@@ -1461,6 +1461,8 @@ export interface components {
             id: string;
             /** The item the order it places trades, a spread's its `spread:` one, for a live quote beside it; `null` for any act that places none. */
             item: (string | null);
+            /** Why nothing is sent once `expires_at` passes: what ended then. */
+            missed: string;
             /**
              * Each Desk custom, with its badge as of the park, and each written
              * plugin version, with the hosts it reaches, the agent that asks read
@@ -1481,7 +1483,7 @@ export interface components {
             /** What it puts at stake, in the person's words: its verb, one sentence, its figures and labelled rows. */
             stakes: components["schemas"]["Stakes"];
             state: components["schemas"]["ApprovalState"];
-            /** The act in the ticket's words then ` on <account>` for an order, a link verb's act and its venue or provider and env, `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> shares bare`. */
+            /** The act in the ticket's words then ` on <account>` for an order, a link verb's act and its venue or provider and env, `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> share[s] bare`. */
             summary: string;
             /**
              * Why the act waits for the user, one sentence: for a live account,
@@ -11090,7 +11092,7 @@ export interface components {
             payoff: (components["schemas"]["Payoff"] | null);
             /** The routed row's own estimate. */
             venue: components["schemas"]["VenuePreview"];
-            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`). */
+            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, and where `fill` is `null` but for an OCO, `Taji cannot say where this would fill: <why>`). */
             warnings: string[];
         };
         /** Why the last evaluation answered no preview. */
@@ -11142,7 +11144,7 @@ export interface components {
             rule: components["schemas"]["RouteRule"];
             /** The routed row's own estimate. */
             venue: components["schemas"]["VenuePreview"];
-            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`). */
+            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, and where `fill` is `null` but for an OCO, `Taji cannot say where this would fill: <why>`). */
             warnings: string[];
             /** The deciding rule's words alone. */
             why: string;

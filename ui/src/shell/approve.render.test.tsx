@@ -39,6 +39,7 @@ const ROW = {
   state: "pending",
   parked_at: NOW - 2 * 60,
   expires_at: NOW + 58 * 60,
+  missed: "Regular hours ended before this was approved; nothing was sent",
   by: null,
   result: null,
   agent: { session: "s1", agent: "claude", name: "Claude Code" },
@@ -152,9 +153,8 @@ test("an id read/approvals no longer lists says so, and Done closes the sheet", 
 test("an approval that ended shows how and Done, no Approve", async () => {
   for (const [over, said] of [
     [{ state: "done" }, "Approved on your device"],
-    [{ state: "expired", expires_at: NOW - 1 }, "Not sent: its session ended"],
-    [{ expires_at: NOW - 1 }, "Not sent: its session ended"],
-    [{ parked_at: NOW - 3601, expires_at: NOW - 1 }, "Not sent: an hour passed"],
+    [{ state: "expired", expires_at: NOW - 1 }, ROW.missed],
+    [{ expires_at: NOW - 1 }, ROW.missed],
   ] as const) {
     rows = [{ ...ROW, ...over }];
     queryClient.clear();

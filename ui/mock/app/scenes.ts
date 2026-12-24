@@ -704,6 +704,7 @@ const parked = (id: string, route: string, body: unknown, account: string | null
   state: "pending",
   parked_at: NOW - 2 * 60,
   expires_at: NOW + 58 * 60,
+  missed: "An hour passed before this was approved; nothing was sent",
   by: null,
   result: null,
   agent,
@@ -858,7 +859,7 @@ function approvalsAgents(): Tree {
 }
 
 /** `approvalsAgents`, the first one's session over. */
-const agentsEnded = () => (approvalsAgents().approvals as ReturnType<typeof parked>[]).map((one) => (one.id === FLIPPED ? { ...one, state: "expired", expires_at: NOW - 1 } : one));
+const agentsEnded = () => (approvalsAgents().approvals as ReturnType<typeof parked>[]).map((one) => (one.id === FLIPPED ? { ...one, state: "expired", expires_at: NOW - 1, missed: "Regular hours ended before this was approved; nothing was sent" } : one));
 
 /** `approvalsScene` with the live buy alone, the AAPL chart left and a narrow `agent` pane right. */
 function approvalsPane(): Tree {
@@ -4731,7 +4732,7 @@ const TICKET_FUTURE = ticketScene(
     order_type: "limit",
     send: "Send bracket — Buy 2 MNQZ26 limit 24850.00 · TP 24950.00 · SL 24800.00",
     stats: [
-      { label: "Quantity", value: "2", basis: "the clip, 1 contracts — set a risk budget and a stop to size by risk" },
+      { label: "Quantity", value: "2", basis: "the clip, 1 contract — set a risk budget and a stop to size by risk" },
       { label: "Risk to stop", value: "$200.00", basis: "50 pt × $2 × 2 contracts to stop 24,800.00" },
       { label: "Reward to take", value: "$400.00", basis: "100 pt × $2 × 2 contracts to take 24,950.00" },
       { label: "R multiple", value: "2.00R", basis: "reward ÷ risk — re-derives while unsent" },
@@ -6339,7 +6340,7 @@ export const SCENES: Scene[] = [
   },
   {
     id: "phone-approve-expired",
-    title: "The deep link to an approval whose session ended: the same card, Not sent: its session ended and Done",
+    title: "The deep link to an approval whose session ended: the same card, Regular hours ended before this was approved and Done",
     url: `?view=desk&approve=${FLIPPED}`,
     get tree() { return { ...approvalsAgents(), approvals: agentsEnded(), "agent/adapters": AGENT_ON }; },
     width: 390,
@@ -6707,7 +6708,7 @@ export const SCENES: Scene[] = [
   },
   {
     id: "approvals-ended",
-    title: "The open card's session over while it is on screen: it keeps its place, Not sent: its session ended and Done where the buttons were, 2 requests awaiting approval folded under it",
+    title: "The open card's session over while it is on screen: it keeps its place, Regular hours ended before this was approved and Done where the buttons were, 2 requests awaiting approval folded under it",
     url: "?view=desk",
     get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
     get frames() { return [{ event: "changed" as const, path: "approvals", set: { approvals: agentsEnded() } }]; },

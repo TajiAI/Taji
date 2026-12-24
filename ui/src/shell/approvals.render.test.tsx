@@ -29,6 +29,7 @@ const LINK = {
   ],
   venues: {},
 };
+const MISSED = "Regular hours ended before this was approved; nothing was sent";
 const row = (id: string, account: string, state = "pending") => ({
   id,
   route: account === LIVE ? "trading/orders/equity/place" : `trading/${account}/plans/arm`,
@@ -40,6 +41,7 @@ const row = (id: string, account: string, state = "pending") => ({
   state,
   parked_at: NOW - 2 * 60,
   expires_at: NOW + 58 * 60,
+  missed: MISSED,
   by: null,
   result: null,
   agent: { session: "s1", agent: "claude", name: "Claude Code" },
@@ -330,9 +332,9 @@ test("the open card's own expiry ends it in place, not at the next minute's tick
   expect(posts).toEqual([]);
   await act(async () => jest.advanceTimersByTime(1));
   expect(drawn()).toEqual(["[a]", "c"]);
-  expect([...card("a").querySelectorAll(".ask-foot > *")].map((one) => one.textContent)).toEqual(["Not sent: its session ended", "Done"]);
+  expect([...card("a").querySelectorAll(".ask-foot > *")].map((one) => one.textContent)).toEqual([MISSED, "Done"]);
   expect(document.querySelector(".apv-head")?.textContent).toBe("1 request awaiting approval");
-  expect(document.querySelector('[data-eid="approvals.said"]')?.textContent).toBe("Place order: Not sent: its session ended");
+  expect(document.querySelector('[data-eid="approvals.said"]')?.textContent).toBe(`Place order: ${MISSED}`);
   clock += 500;
   await press("a", "approvals.done");
   expect(drawn()).toEqual(["[c]"]);
@@ -345,16 +347,16 @@ test("an approve on its way as the time runs out is never said not sent: the ker
   await act(async () => jest.advanceTimersByTime(1050));
   expect(drawn()).toEqual(["[a]", "c"]);
   expect(card("a").querySelector('[data-eid="approvals.approve"]')?.hasAttribute("disabled")).toBe(true);
-  expect(document.body.textContent).not.toContain("Not sent");
+  expect(document.body.textContent).not.toContain(MISSED);
 });
 
-test("an ended card says which clock ran out, keeps its place through the kernel's own reread, and is the last to go", async () => {
-  const over = { ...row("a", LIVE), parked_at: NOW - 3600, expires_at: NOW + 1 };
+test("an ended card says why as the kernel words it, keeps its place through the kernel's own reread, and is the last to go", async () => {
+  const over = { ...row("a", LIVE), expires_at: NOW + 1, missed: "An hour passed before this was approved; nothing was sent" };
   approvals = [over];
   await open();
   setSystemTime(new Date((NOW + 2) * 1000));
   await reread([{ ...over, expires_at: NOW, state: "expired" }]);
-  expect(card("a").querySelector('[data-eid="approvals.ended"]')?.textContent).toBe("Not sent: an hour passed");
+  expect(card("a").querySelector('[data-eid="approvals.ended"]')?.textContent).toBe(over.missed);
   expect(document.querySelector(".apv-head")?.textContent).toBe("Nothing awaiting approval");
   expect(card("a").querySelector('[data-eid="approvals.approve"]')).toBeNull();
   clock += 500;
