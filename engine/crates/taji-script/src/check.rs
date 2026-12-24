@@ -675,10 +675,6 @@ mod heavy_tests {
         lane.check(def, &Value::Null, &Value::Null)
     }
 
-    fn invariant<'r>(r: &'r Report, name: &str) -> &'r Invariant {
-        r.invariants.iter().find(|i| i.name == name).unwrap()
-    }
-
     fn assert_all_ok(r: &Report) {
         assert_eq!(r.fault, None);
         let names: Vec<_> = r.invariants.iter().map(|i| i.name).collect();
@@ -726,13 +722,6 @@ mod heavy_tests {
             "{r:?}"
         );
         assert!(r.plots.is_empty() && r.invariants.is_empty());
-    }
-
-    #[test]
-    fn the_fed_examples_pass_every_invariant() {
-        for source in [MA_SRC, RSI_HTF, VWAP_ANCHOR, CVD] {
-            assert_all_ok(&checked(source));
-        }
     }
 
     /// The first column of built-in `name` at its defaults over `bars`, one source per bar.
@@ -978,8 +967,13 @@ mod heavy_tests {
         );
     }
 
+    /// `rsi_htf` is the built-in RSI on the hourly groups and `vwap_anchor` the built-in VWAP.
     #[test]
-    fn rsi_htf_is_the_builtin_on_the_hourly_groups_and_vwap_anchor_the_builtin_vwap() {
+    fn the_fed_examples_pass_every_invariant_and_draw_the_built_ins_they_restate() {
+        for source in [MA_SRC, RSI_HTF, VWAP_ANCHOR, CVD] {
+            assert_all_ok(&checked(source));
+        }
+
         let bars = fixture();
         // Hour groups by their own derivation: the bars sharing floor(time / 3600).
         let mut hours: Vec<(usize, Bar)> = Vec::new();
@@ -1050,20 +1044,21 @@ mod heavy_tests {
         assert_close(&got[0], &want, "anchored_vwap");
     }
 
+    /// Each feed against its own derivation, an hour the bars sharing `floor(time / 3600)`; 20m bars do not hold
+    /// whole 15m ones.
     #[test]
     fn fixture_feeds_follow_the_rule() {
         let bars = fixture();
         let n = bars.len();
-        let lane = Lane::shared();
         let src = script(
             "v: Plot,",
-            "let _ = d.anchor(\"a\", \"week\");\n        let _ = d.source(\"s\", \"hl2\");\n        let _ = d.bars(\"d\").interval(\"1h\").done();\n        S { v: d.plot(\"v\", Kind::Line) }",
+            "let _ = d.anchor(\"a\", \"week\");\n        let _ = d.source(\"s\", \"hl2\");\n        let _ = d.bars(\"d\").interval(\"1h\").done();\n        let _ = d.bars(\"two\").interval(\"1h\").depth(2).done();\n        let _ = d.bars(\"o\").interval(\"1h\").asof(Asof::Open).done();\n        let _ = d.bars(\"m\").interval(\"20m\").done();\n        S { v: d.plot(\"v\", Kind::Line) }",
             "out.set(self.v, 1.0);",
         );
-        let m = lane.compile(&src).unwrap().manifest;
+        let m = Lane::shared().compile(&src).unwrap().manifest;
         let feeds = fixture_feeds(&m, &Value::Null, bars, n).unwrap();
-        assert_eq!(feeds.len(), 2 + 1 + 15);
-        // Inputs in order: a (starts, period_start), s, then d.
+        assert_eq!(feeds.len(), 2 + 1 + 15 + 21 + 15 + 15);
+        // Inputs in order: a (starts, period_start), s, then the data entries in theirs.
         let week = |d: f64| anchor::period_of(Period::Week, d).unwrap();
         for i in 0..n {
             let new = i == 0 || week(bars[i - 1].date) != week(bars[i].date);
@@ -1071,6 +1066,16 @@ mod heavy_tests {
             assert_eq!(feeds[1][i], week(bars[i].date));
             assert_eq!(feeds[2][i], (bars[i].high + bars[i].low) / 2.0);
         }
+        let folded = |held: &[Bar]| {
+            [
+                held[0].time as f64,
+                held[0].open,
+                held.iter().map(|b| b.high).fold(f64::MIN, f64::max),
+                held.iter().map(|b| b.low).fold(f64::MAX, f64::min),
+                held[held.len() - 1].close,
+                held.iter().map(|b| b.volume).sum(),
+            ]
+        };
         // The first hour closes at the bar before the hour changes, and not before.
         let end = (0..n)
             .find(|&i| bars[i + 1].time / 3600 != bars[0].time / 3600)
@@ -1078,16 +1083,7 @@ mod heavy_tests {
         let changed = &feeds[9];
         assert!(feeds[3][..end].iter().all(|x| x.is_nan()));
         assert!(changed[..end].iter().all(|&x| x == 0.0) && changed[end] == 1.0);
-        let hour = &bars[..=end];
-        let want = [
-            bars[0].time as f64,
-            bars[0].open,
-            hour.iter().map(|b| b.high).fold(f64::MIN, f64::max),
-            hour.iter().map(|b| b.low).fold(f64::MAX, f64::min),
-            bars[end].close,
-            hour.iter().map(|b| b.volume).sum(),
-        ];
-        for (k, w) in want.iter().enumerate() {
+        for (k, w) in folded(&bars[..=end]).iter().enumerate() {
             assert_eq!(feeds[3 + k][end], *w, "column {k}");
             assert_eq!(feeds[3 + k][end + 1], *w, "held column {k}");
         }
@@ -1095,13 +1091,45 @@ mod heavy_tests {
         // A forming tail sees only the groups closed before it.
         let tail = fixture_feeds(&m, &Value::Null, bars, end).unwrap();
         assert!(tail[3][end].is_nan() && tail[9][end] == 0.0);
+
+        let (d, o, twenty) = (&feeds[18..39], &feeds[39..54], &feeds[54..]);
+        let mut hours: Vec<(usize, usize)> = Vec::new();
+        for (i, b) in bars.iter().enumerate() {
+            match hours.last_mut() {
+                Some((first, last)) if bars[*first].time / 3600 == b.time / 3600 => *last = i,
+                _ => hours.push((i, i)),
+            }
+        }
+        let time = |h: Option<usize>| h.map_or(f64::NAN, |h| bars[hours[h].0].time as f64);
+        for i in 0..n {
+            let closed = hours.iter().filter(|(_, last)| *last <= i).count();
+            let opened = hours.iter().filter(|(_, last)| *last < i).count();
+            assert!(same(d[0][i], time(closed.checked_sub(1))), "last {i}");
+            assert!(same(d[7][i], time(closed.checked_sub(2))), "at(1) {i}");
+            assert!(same(o[0][i], time(opened.checked_sub(1))), "asof open {i}");
+            let completes = hours.iter().any(|(_, last)| *last == i);
+            assert_eq!(!same(d[0][i], o[0][i]), completes, "differ {i}");
+            for (k, w) in folded(&bars[hours[opened].0..=i]).iter().enumerate() {
+                assert!(same(d[13 + k][i], *w), "forming {k} at {i}");
+                assert!(same(o[7 + k][i], *w), "asof open forming {k} at {i}");
+            }
+            assert_eq!((d[19][i], twenty[13][i]), (1.0, 0.0));
+            assert!(twenty[7..13].iter().all(|c| c[i].is_nan()));
+            assert!(d[20][i].is_nan() && o[14][i].is_nan() && twenty[14][i].is_nan());
+        }
     }
 
     /// The fixture holds no events and no product rows: every invariant holds, and each plot is na at every bar
-    /// (`None`) or one value at every bar.
+    /// (`None`) or one value at every bar. Rows handed to `check_over` reach the product's column.
     #[test]
-    fn a_data_events_or_product_entry_reads_none_on_the_fixture() {
+    fn a_data_events_or_product_entry_reads_none_on_the_fixture_and_the_rows_check_over_hands_it() {
         let lane = Lane::shared();
+        let summed = script(
+            "p: Product,\n    v: NumberColumn,\n    s: Plot,",
+            "let p = d.product(\"p\", \"toy.levels\").done();\n        let v = d.number(p, \"v\");\n        S { p, v, s: d.plot(\"s\", Kind::Line) }",
+            "let sum: f64 = (0..ctx.rows(self.p)).map(|i| ctx.number_at(self.v, i)).sum();\n        out.set(self.s, sum);",
+        );
+        let columns = json!({ "p": [["v", "number"]] });
         for (case, source, columns, want) in [
             (
                 "an event's field and date are NaN, and it never changed",
@@ -1133,6 +1161,12 @@ mod heavy_tests {
                 json!({ "p": [["x", "number"], ["b", "bool"]] }),
                 vec![Some(1.0), Some(1.0)],
             ),
+            (
+                "a product's rows sum to 0",
+                summed.clone(),
+                columns.clone(),
+                vec![Some(0.0)],
+            ),
         ] {
             eprintln!("case: {case}");
             let def = lane.compile(&source).unwrap().def;
@@ -1146,88 +1180,21 @@ mod heavy_tests {
                 }
             }
         }
-    }
 
-    /// A hand pool over 100 bars: every third bar holds rows `2i` and `2i + 1` of column `v`.
-    fn pooled() -> (&'static [Bar], Vec<Vec<f64>>, Value) {
+        // Every third of 100 bars holds rows `2i` and `2i + 1`; a bar-local sum of them holds every invariant.
         let bars = &fixture()[..100];
-        let rows = (0..bars.len())
+        let rows: Vec<Vec<f64>> = (0..bars.len())
             .map(|i| match i % 3 {
                 0 => vec![2.0, 2.0, 0.0, (2 * i) as f64, (2 * i + 1) as f64],
                 _ => vec![0.0, 0.0, 0.0],
             })
             .collect();
-        (bars, rows, json!({ "p": [["v", "number"]] }))
-    }
-
-    /// Rows read through `check_over` reach the product's column, and a bar-local sum holds every invariant.
-    #[test]
-    fn check_over_serves_the_pool_to_a_script_that_reads_its_rows() {
-        let src = script(
-            "p: Product,\n    v: NumberColumn,\n    s: Plot,",
-            "let p = d.product(\"p\", \"toy.levels\").done();\n        let v = d.number(p, \"v\");\n        S { p, v, s: d.plot(\"s\", Kind::Line) }",
-            "let sum: f64 = (0..ctx.rows(self.p)).map(|i| ctx.number_at(self.v, i)).sum();\n        out.set(self.s, sum);",
-        );
-        let (bars, rows, columns) = pooled();
-        let lane = Lane::shared();
-        let def = lane.compile(&src).unwrap().def;
+        let def = lane.compile(&summed).unwrap().def;
         let (r, batch) = lane.check_over(def, &Value::Null, &columns, bars, &rows);
         assert_all_ok(&r);
         let sums = &batch.unwrap().values[0];
         assert_eq!((sums[3], sums[4], sums[99]), (13.0, 0.0, 397.0));
         assert_eq!(r.plots[0].max, Some(397.0));
-    }
-
-    /// `ctx.at` and `asof` against the hour groups by their own derivation
-    /// (`floor(time / 3600)`), `.forming` their bars' fold; 20m bars do not
-    /// hold whole 15m ones.
-    #[test]
-    fn fixture_feeds_reach_back_turn_at_the_open_and_fold_the_forming_bar() {
-        let bars = fixture();
-        let n = bars.len();
-        let src = script(
-            "v: Plot,",
-            "let _ = d.bars(\"d\").interval(\"1h\").depth(2).done();\n        let _ = d.bars(\"o\").interval(\"1h\").asof(Asof::Open).done();\n        let _ = d.bars(\"m\").interval(\"20m\").done();\n        S { v: d.plot(\"v\", Kind::Line) }",
-            "out.set(self.v, 1.0);",
-        );
-        let m = Lane::shared().compile(&src).unwrap().manifest;
-        let feeds = fixture_feeds(&m, &Value::Null, bars, n).unwrap();
-        assert_eq!(feeds.len(), 21 + 15 + 15);
-        let (d, o, twenty) = (&feeds[..21], &feeds[21..36], &feeds[36..]);
-        let mut hours: Vec<(usize, usize)> = Vec::new();
-        for (i, b) in bars.iter().enumerate() {
-            match hours.last_mut() {
-                Some((first, last)) if bars[*first].time / 3600 == b.time / 3600 => *last = i,
-                _ => hours.push((i, i)),
-            }
-        }
-        let time = |h: Option<usize>| h.map_or(f64::NAN, |h| bars[hours[h].0].time as f64);
-        for i in 0..n {
-            let closed = hours.iter().filter(|(_, last)| *last <= i).count();
-            let opened = hours.iter().filter(|(_, last)| *last < i).count();
-            assert!(same(d[0][i], time(closed.checked_sub(1))), "last {i}");
-            assert!(same(d[7][i], time(closed.checked_sub(2))), "at(1) {i}");
-            assert!(same(o[0][i], time(opened.checked_sub(1))), "asof open {i}");
-            let completes = hours.iter().any(|(_, last)| *last == i);
-            assert_eq!(!same(d[0][i], o[0][i]), completes, "differ {i}");
-            let (first, _) = hours[opened];
-            let held = &bars[first..=i];
-            let fold = [
-                bars[first].time as f64,
-                bars[first].open,
-                held.iter().map(|b| b.high).fold(f64::MIN, f64::max),
-                held.iter().map(|b| b.low).fold(f64::MAX, f64::min),
-                bars[i].close,
-                held.iter().map(|b| b.volume).sum(),
-            ];
-            for (k, w) in fold.iter().enumerate() {
-                assert!(same(d[13 + k][i], *w), "forming {k} at {i}");
-                assert!(same(o[7 + k][i], *w), "asof open forming {k} at {i}");
-            }
-            assert_eq!((d[19][i], twenty[13][i]), (1.0, 0.0));
-            assert!(twenty[7..13].iter().all(|c| c[i].is_nan()));
-            assert!(d[20][i].is_nan() && o[14][i].is_nan() && twenty[14][i].is_nan());
-        }
     }
 
     #[test]
@@ -1264,17 +1231,15 @@ mod heavy_tests {
         )
     }
 
+    /// A depth is refused at the write, what the fixture cannot feed by the check that binds it.
     #[test]
-    fn a_depth_past_500_is_refused_at_write() {
-        let d = Lane::shared()
+    fn a_data_entry_past_its_depth_or_the_fixtures_feeds_is_refused() {
+        let lane = Lane::shared();
+        let d = lane
             .compile(&htf("", ".interval(\"1h\").depth(501)"))
             .unwrap_err();
         assert_eq!(d[0].message, "data h: depth 501: use 1 to 500");
-    }
 
-    #[test]
-    fn fixture_feed_errors() {
-        let lane = Lane::shared();
         let fault = |src: &str, params: Value| {
             let def = lane.compile(src).unwrap().def;
             lane.check(def, &params, &Value::Null).fault
@@ -1311,32 +1276,30 @@ mod heavy_tests {
         }
     }
 
+    /// 1,000 characters logged on every bar run clean. Every input of a Rust script is read where it is declared
+    /// (decision 15): `declared` names the unwritten plots alone.
     #[test]
-    fn a_long_log_on_every_bar_writes_clean_with_its_logs() {
+    fn a_report_carries_a_long_logs_lines_and_names_each_unwritten_plot() {
         let r = checked(&script(
-            "out: Plot,\n    line: String,",
-            "S { out: d.plot(\"out\", Kind::Line), line: \"x\".repeat(1000) }",
-            "out.log(&self.line);\n        out.set(self.out, bar.close);",
+            "length: i64,\n    out: Plot,\n    idle: Plot,\n    still: Plot,\n    line: String,",
+            "let length = d.int(\"length\", 3);\n        let _ = d.float(\"unread\", 1.0);\n        S { length, out: d.plot(\"out\", Kind::Line), idle: d.plot(\"idle\", Kind::Line), still: d.plot(\"still\", Kind::Line), line: \"x\".repeat(1000) }",
+            "out.log(&self.line);\n        out.set(self.out, bar.close * self.length as f64);",
         ));
-        assert_all_ok(&r);
+        assert_eq!(r.fault, None);
         assert_eq!(r.logs.len(), 200);
         assert!(r.logs.iter().all(|l| l.len() == 1000));
-    }
-
-    /// Every input of a Rust script is read where it is declared (decision 15): `declared` names the
-    /// unwritten plots alone.
-    #[test]
-    fn declared_names_each_unread_input_and_unwritten_plot() {
-        let src = script(
-            "length: i64,\n    out: Plot,\n    idle: Plot,\n    still: Plot,",
-            "let length = d.int(\"length\", 3);\n        let _ = d.float(\"unread\", 1.0);\n        S { length, out: d.plot(\"out\", Kind::Line), idle: d.plot(\"idle\", Kind::Line), still: d.plot(\"still\", Kind::Line) }",
-            "out.set(self.out, bar.close * self.length as f64);",
+        let invariants: Vec<_> = (r.invariants.iter())
+            .map(|i| (i.name, i.ok, i.detail.as_deref()))
+            .collect();
+        assert_eq!(
+            invariants,
+            [
+                ("determinism", true, None),
+                ("prefix", true, None),
+                ("ticks_then_close", true, None),
+                ("declared", false, Some("plot idle, still never written")),
+            ]
         );
-        let r = checked(&src);
-        assert_eq!(r.fault, None);
-        let d = invariant(&r, "declared");
-        assert!(!d.ok);
-        assert_eq!(d.detail.as_deref(), Some("plot idle, still never written"));
     }
 
     /// A scratch of `source` written and checked under `params` as `indicators/write` does: the report's

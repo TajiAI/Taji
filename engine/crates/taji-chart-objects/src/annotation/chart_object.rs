@@ -410,31 +410,23 @@ mod tests {
         }
     }
 
-    // ---- clone_with mints a new id, copies everything else ----------------
-
     #[test]
-    fn clone_with_replaces_id_only() {
-        let h = Annotation::horizontal(100.0, test_style(), test_scope(), test_source());
-        let new_id = ObjectId::new();
-        let cloned = h.clone_with(new_id);
-        assert_eq!(cloned.id(), new_id);
-        assert_ne!(cloned.id(), h.id());
-        // Downcast to confirm the primitive copied.
-        let mut boxed = cloned;
-        let any = boxed.as_any_mut();
-        let ann = any.downcast_mut::<Annotation>().expect("is Annotation");
-        assert_eq!(ann.primitive, h.primitive);
-        assert_eq!(ann.style, h.style);
-    }
-
-    // ---- snapshot carries full prior state --------------------------------
-
-    #[test]
-    fn annotation_snapshot_carries_full_prior_state() {
+    fn a_clone_and_a_snapshot_copy_a_drawing_whole_the_clone_under_its_new_id() {
         let mut h = Annotation::horizontal(100.0, test_style(), test_scope(), test_source());
         h.label = Some("support".to_string());
         h.z_index = 4;
         h.locked = true;
+
+        let new_id = ObjectId::new();
+        let mut cloned = h.clone_with(new_id);
+        assert_eq!(cloned.id(), new_id);
+        assert_ne!(cloned.id(), h.id());
+        // Downcast to confirm the primitive copied.
+        let any = cloned.as_any_mut();
+        let ann = any.downcast_mut::<Annotation>().expect("is Annotation");
+        assert_eq!(ann.primitive, h.primitive);
+        assert_eq!(ann.style, h.style);
+
         let snap = h.snapshot();
         // Outer-field mirror.
         assert_eq!(snap.id, h.id);

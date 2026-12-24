@@ -1412,16 +1412,34 @@ mod tests {
         assert_eq!(lowered, crate::supervise::lowered());
     }
 
-    /// A host lacks the floor unless `ProcessContainer` reaches `base-container`;
-    /// none off Windows.
+    /// A host lacks the floor unless `ProcessContainer` reaches `base-container`, none off
+    /// Windows; a canary that started its child passes, and one that could not fails with the
+    /// host and its reason, or `no answer`; no release build starts a process unconfined.
     #[test]
-    fn the_floor_gap_is_a_tier_short_of_base_container() {
+    fn what_cannot_confine_a_process_is_refused_naming_what_it_lacks() {
         assert_eq!(super::gap_from(Some("base-container")), None);
         for tier in [Some("acl"), None] {
             assert_eq!(super::gap_from(tier).as_deref(), Some(super::WINDOWS_NEEDS));
         }
         #[cfg(not(windows))]
         assert_eq!(super::floor_gap(), None);
+
+        let host = "this Windows build (26300.9818)";
+        assert_eq!(super::spawned(Some("open"), host), Ok(()));
+        assert_eq!(
+            super::spawned(Some("Access is denied. (os error 5)"), host),
+            Err("could not start a child on this Windows build (26300.9818): Access is denied. (os error 5)".into())
+        );
+        assert_eq!(
+            super::spawned(None, "this host"),
+            Err("could not start a child on this host: no answer".into())
+        );
+
+        assert!(super::unsandboxed(true).is_ok());
+        assert_eq!(
+            super::unsandboxed(false).unwrap_err(),
+            "no sandbox: a release build starts no process unconfined"
+        );
     }
 
     /// A canary's answer is its line, never its pipes' end: a program that
@@ -1444,32 +1462,6 @@ mod tests {
         let held = tokio::time::timeout(std::time::Duration::from_secs(10), run).await;
         let why = held.expect("decided while its pipes are held").unwrap_err();
         assert!(why.starts_with("was not refused "), "{why}");
-    }
-
-    /// A canary that started its child passes; one that could not fails with
-    /// the host and the canary's reason, or `no answer` where it gave none.
-    #[test]
-    fn a_canary_that_cannot_start_a_child_is_refused_naming_the_host_and_why() {
-        let host = "this Windows build (26300.9818)";
-        assert_eq!(super::spawned(Some("open"), host), Ok(()));
-        assert_eq!(
-            super::spawned(Some("Access is denied. (os error 5)"), host),
-            Err("could not start a child on this Windows build (26300.9818): Access is denied. (os error 5)".into())
-        );
-        assert_eq!(
-            super::spawned(None, "this host"),
-            Err("could not start a child on this host: no answer".into())
-        );
-    }
-
-    /// No release build starts a process unconfined, whatever built the backend.
-    #[test]
-    fn a_release_build_starts_nothing_unsandboxed() {
-        assert!(super::unsandboxed(true).is_ok());
-        assert_eq!(
-            super::unsandboxed(false).unwrap_err(),
-            "no sandbox: a release build starts no process unconfined"
-        );
     }
 
     #[test]

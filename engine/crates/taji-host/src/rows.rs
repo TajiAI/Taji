@@ -509,24 +509,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decimal_formatting_trims_trailing_zeros_without_exponent() {
-        assert_eq!(format_decimal(0, 10), "0");
-        assert_eq!(format_decimal(0, 0), "0");
-        assert_eq!(format_decimal(500_0000000000, 10), "500");
-        assert_eq!(format_decimal(501_2500000000, 10), "501.25");
-        assert_eq!(format_decimal(-501_2500000000, 10), "-501.25");
-        assert_eq!(format_decimal(50_000_000, 10), "0.005");
-        assert_eq!(format_decimal(-50_000_000, 10), "-0.005");
-        assert_eq!(format_decimal(1, 10), "0.0000000001");
-        assert_eq!(format_decimal(12, -2), "1200");
-        assert_eq!(format_decimal(42, 0), "42");
-    }
-
-    #[test]
-    fn date32_formats_iso_dates() {
-        assert_eq!(format_date32(0).unwrap(), "1970-01-01");
-        assert_eq!(format_date32(20_742).unwrap(), "2026-10-16");
-        assert_eq!(format_date32(-1).unwrap(), "1969-12-31");
+    fn a_decimal_is_written_plain_without_trailing_zeros_and_a_date_in_iso() {
+        for (raw, scale, text) in [
+            (0, 10, "0"),
+            (0, 0, "0"),
+            (500_0000000000, 10, "500"),
+            (501_2500000000, 10, "501.25"),
+            (-501_2500000000, 10, "-501.25"),
+            (50_000_000, 10, "0.005"),
+            (-50_000_000, 10, "-0.005"),
+            (1, 10, "0.0000000001"),
+            (12, -2, "1200"),
+            (42, 0, "42"),
+        ] {
+            assert_eq!(format_decimal(raw, scale), text, "{raw} at {scale}");
+        }
+        for (days, text) in [
+            (0, "1970-01-01"),
+            (20_742, "2026-10-16"),
+            (-1, "1969-12-31"),
+        ] {
+            assert_eq!(format_date32(days).unwrap(), text, "{days} days");
+        }
     }
 
     #[test]
@@ -783,7 +787,8 @@ mod tests {
 
     /// What a `get` answer's schema metadata states reaches its answer: a depth scope beside
     /// the spot, its one item's provider, `sampled` where the kernel says so, and a delayed
-    /// chains page's `delay_s`, keyed by its one underlying.
+    /// chains page's `delay_s`, keyed by its one underlying. A figure is read as itself or as the
+    /// one entry of an object, never as one of two.
     #[test]
     fn decode_reads_what_an_answers_metadata_states() {
         let stated = |metadata: &[(&str, &str)]| {
@@ -818,10 +823,6 @@ mod tests {
             stated(&metadata).tape.stamp(&mut ok);
             assert_eq!(ok, stamped, "{case}");
         }
-    }
-
-    #[test]
-    fn sole_reads_direct_or_single_entry_object() {
         assert_eq!(sole(None), None);
         assert_eq!(sole(Some("")), None);
         assert_eq!(sole(Some("501.25")), Some("501.25".into()));

@@ -585,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_style_maps_to_packed_argb_px_and_its_own_opacity() {
+    fn an_agent_style_maps_to_packed_argb_and_px_or_is_refused_at_its_color() {
         for (color, packed, opacity, width, px, line_style) in [
             (
                 "#3b82f6",
@@ -628,10 +628,7 @@ mod tests {
                 "{color}: opacity verbatim"
             );
         }
-    }
 
-    #[test]
-    fn a_color_that_is_no_hex_or_name_is_a_structured_error_in_a_style_and_a_patch() {
         // "#abc": 3-digit shorthand is unsupported.
         for color in ["not-a-color", "#abc"] {
             let err = AnnotationStyle::try_from(style(color)).expect_err(color);
@@ -639,16 +636,10 @@ mod tests {
             assert_eq!(err.0.pointer, "/style/color", "{color}");
             assert!(err.0.suggestion.is_some(), "{color}: did-you-mean");
         }
-        let patch = AgentAnnotationPatch {
-            style: Some(style("bogus")),
-            ..Default::default()
-        };
-        let err = AnnotationPatch::try_from(patch).expect_err("bad nested color rejected");
-        assert_eq!(err.0.code, ViolationCode::TypeMismatch, "in a patch");
     }
 
     #[test]
-    fn agent_style_text_rows_round_trip_and_bound() {
+    fn a_styles_text_rows_round_trip_within_bounds_and_a_style_stored_without_them_loads() {
         let wire = serde_json::json!({
             "color": "#0097a7", "opacity": 1.0, "width": "medium", "line_style": "solid",
             "text": {"color": "#ffffff", "size": 20, "bold": true, "background": "#0097a7b3",
@@ -687,10 +678,7 @@ mod tests {
             off(|t| t.visibility.as_mut().unwrap().hours = Some([3, 25])),
             "/style/text"
         );
-    }
 
-    #[test]
-    fn a_style_without_text_reads_as_before() {
         let old = r#"{"color":4294967295,"width":2.0,"line_style":"solid","opacity":1.0}"#;
         let style: AnnotationStyle = serde_json::from_str(old).expect("pre-text style loads");
         assert_eq!(style.text, None);
@@ -698,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_patch_sets_only_what_it_carries_and_never_visible_or_locked() {
+    fn an_agent_patch_sets_only_what_it_carries_never_visible_or_locked_nor_a_bad_color() {
         let patch = AnnotationPatch::try_from(AgentAnnotationPatch {
             style: Some(style("#ff0000")),
             label: Some(ClearableLabel::Set("resistance".to_string())),
@@ -718,6 +706,13 @@ mod tests {
         let empty = AnnotationPatch::try_from(AgentAnnotationPatch::default())
             .expect("empty patch converts");
         assert_eq!(empty, AnnotationPatch::default(), "an empty patch");
+
+        let patch = AgentAnnotationPatch {
+            style: Some(style("bogus")),
+            ..Default::default()
+        };
+        let err = AnnotationPatch::try_from(patch).expect_err("bad nested color rejected");
+        assert_eq!(err.0.code, ViolationCode::TypeMismatch, "in a patch");
     }
 
     // ---- Nav DTOs ----------------------------------------------------

@@ -1344,7 +1344,7 @@ async fn after_played(pcm_len: usize, ms: u32) -> Option<Value> {
 }
 
 #[tokio::test]
-async fn played_after_a_barge_in_truncates_the_cut_item_only_short_of_its_end() {
+async fn played_truncates_only_an_item_a_barge_in_cut_short_of_its_end() {
     // 1 s of audio: 48,000 bytes.
     let truncate = after_played(48_000, 500).await.expect("a truncate");
     assert_eq!(truncate["type"], "conversation.item.truncate");
@@ -1358,10 +1358,8 @@ async fn played_after_a_barge_in_truncates_the_cut_item_only_short_of_its_end() 
             "Played {{ ms: {ms} }}"
         );
     }
-}
 
-#[tokio::test]
-async fn played_with_nothing_cut_sends_nothing() {
+    // Nothing cut, nothing sent.
     let (listener, url) = listen().await;
     let server = tokio::spawn(async move {
         let mut ws = accept_with_auth(&listener).await;

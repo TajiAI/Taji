@@ -1744,9 +1744,13 @@ mod tests {
 
     /// Decision 11: a plugin whose own process turned off holds its
     /// `process` rows `plugin_off`, and its armed child's row trades on; a
-    /// resume lifts it only once its process runs again.
+    /// resume lifts it only once its process runs again. No listing says
+    /// `armed` for a row its lane refuses: the row reads held whether the
+    /// hold was signed under the open vault or kept unsigned under a locked
+    /// one, and reads so again on `approvals_on` once its account's approvals
+    /// are turned on.
     #[test]
-    fn a_plugins_process_off_holds_its_process_rows_alone() {
+    fn a_plugins_process_off_holds_its_process_rows_alone_and_each_reads_held() {
         let mut bench = Bench::new(as_is);
         armed_process(&mut bench, "buyer");
         bench.propose("seller", "child", "");
@@ -1755,10 +1759,8 @@ mod tests {
         bench.moved(|now| now.echo.down = true);
         moved(&mut bench);
         assert!(!bench.in_force("buyer"));
-        assert_eq!(
-            bench.conditions("buyer"),
-            Some(words(super::KernelWhy::PluginOff))
-        );
+        let off = words(super::KernelWhy::PluginOff);
+        assert_eq!(bench.conditions("buyer"), Some(off));
         assert!(bench.in_force("seller"));
 
         let (status, resumed) = bench.asked(TOKEN, "buyer", "resume");
@@ -1774,6 +1776,36 @@ mod tests {
         );
         let facts = lane_asked(&bench, "facts", "buyer", json!({}));
         assert!(facts.is_ok(), "{facts:?}");
+
+        let locked = opened(&bench.desk);
+        locked.lock();
+        bench.moved(|now| now.echo.down = true);
+        let applied = (bench.state).moved(Some(&locked), bench.desk.tokio());
+        settled(&bench, applied);
+        let row = listed_row(&bench, "buyer", false);
+        assert_eq!(
+            (&row["state"], &row["conditions"], &row["holds"]["kernel"]),
+            (&json!("held"), &json!(["plugin_off"]), &json!(off)),
+            "off under a locked vault"
+        );
+        agrees_with_the_lane(&bench);
+        moved(&mut bench);
+        assert_eq!(listed_row(&bench, "buyer", false)["state"], "held");
+        agrees_with_the_lane(&bench);
+
+        bench.moved(|now| now.echo.down = false);
+        moved(&mut bench);
+        assert_eq!(bench.asked(TOKEN, "buyer", "resume").0, 200);
+        assert_eq!(listed_row(&bench, "buyer", false)["state"], "armed");
+        agrees_with_the_lane(&bench);
+        let vault = opened(&bench.desk);
+        crate::strategies::arm::tests::switch(&mut bench, true, Some(&vault));
+        let row = listed_row(&bench, "buyer", false);
+        assert_eq!(
+            (&row["state"], &row["conditions"], &row["by_hand"]),
+            (&json!("held"), &json!(["approvals_on"]), &json!(true))
+        );
+        agrees_with_the_lane(&bench);
     }
 
     /// A plugin recorded installed and enabled that no process of the
@@ -1858,48 +1890,6 @@ mod tests {
         // Once the registry loads again, the same.
         bench.loaded();
         assert_eq!(holds(&bench, "own")["source"], "its own");
-        agrees_with_the_lane(&bench);
-    }
-
-    /// No listing says `armed` for a row its lane refuses: a plugin whose
-    /// process turned off holds its rows `plugin_off`, signed where the vault
-    /// is open and kept unsigned under a locked one, and its account's
-    /// approvals turned on hold them `approvals_on`.
-    #[test]
-    fn a_row_the_kernel_holds_never_reads_armed() {
-        let mut bench = Bench::new(as_is);
-        armed_process(&mut bench, "buyer");
-        let locked = opened(&bench.desk);
-        locked.lock();
-        bench.moved(|now| now.echo.down = true);
-        let applied = (bench.state).moved(Some(&locked), bench.desk.tokio());
-        settled(&bench, applied);
-        let row = listed_row(&bench, "buyer", false);
-        assert_eq!(
-            (&row["state"], &row["conditions"], &row["holds"]["kernel"]),
-            (
-                &json!("held"),
-                &json!(["plugin_off"]),
-                &json!(words(super::KernelWhy::PluginOff))
-            )
-        );
-        agrees_with_the_lane(&bench);
-        moved(&mut bench);
-        assert_eq!(listed_row(&bench, "buyer", false)["state"], "held");
-        agrees_with_the_lane(&bench);
-
-        bench.moved(|now| now.echo.down = false);
-        moved(&mut bench);
-        assert_eq!(bench.asked(TOKEN, "buyer", "resume").0, 200);
-        assert_eq!(listed_row(&bench, "buyer", false)["state"], "armed");
-        agrees_with_the_lane(&bench);
-        let vault = opened(&bench.desk);
-        crate::strategies::arm::tests::switch(&mut bench, true, Some(&vault));
-        let row = listed_row(&bench, "buyer", false);
-        assert_eq!(
-            (&row["state"], &row["conditions"], &row["by_hand"]),
-            (&json!("held"), &json!(["approvals_on"]), &json!(true))
-        );
         agrees_with_the_lane(&bench);
     }
 

@@ -597,8 +597,10 @@ mod tests {
         t
     }
 
+    /// A trades ask takes the last row before a quote's, which polls; one no row is left for is refused, and lapsed
+    /// once.
     #[test]
-    fn trades_take_room_before_quotes() {
+    fn trades_take_room_before_quotes_and_lapse_once_where_none_is_left() {
         let mut s = ready(1, 1);
         assert_eq!(tick(&mut s, &["z"], &["a", "z"], 0).write, add("a", &["z"]));
         assert_eq!(
@@ -617,6 +619,18 @@ mod tests {
                 items: vec![index]
             }),
             "one kind a write, trades first"
+        );
+
+        let mut s = ready(1, 1);
+        tick(&mut s, &["x"], &[], 0);
+        let t = tick(&mut s, &["x", "y"], &[], 100 * S);
+        assert_eq!((t.write, t.lapse), (None, set(&["y"])), "x keeps the row");
+        assert_eq!(t.refused, BTreeMap::from([(eq("y"), Cause::NoRoom)]));
+        let t = tick(&mut s, &["x", "y"], &[], 110 * S);
+        assert_eq!(
+            (t.write, t.lapse.len(), t.refused.len()),
+            (None, 0, 1),
+            "lapsed once, refused still"
         );
     }
 
@@ -704,8 +718,10 @@ mod tests {
         assert_eq!(tick(&mut s, &[], &["a", "b"], 40 * S).write, None);
     }
 
+    /// What a read back finds is the list's: the person's rows are kept and take room, and a member gone from it is
+    /// added again once.
     #[test]
-    fn the_persons_rows_are_kept_and_counted_against_cap() {
+    fn a_read_back_keeps_the_persons_rows_and_re_adds_a_missing_member_once() {
         let mut s = ready(2, 1);
         s.read_back(0, Some(vec![eq("p")]), 0);
         assert_eq!(tick(&mut s, &[], &["a", "b"], 0).write, add("a", &["a"]));
@@ -714,22 +730,29 @@ mod tests {
         let t = tick(&mut s, &["t"], &["p"], 120 * S);
         assert_eq!(
             (t.write, t.refused),
-            (None, BTreeMap::from([(eq("t"), Cause::NoRoom)]))
+            (None, BTreeMap::from([(eq("t"), Cause::NoRoom)])),
+            "the person's two rows fill the list"
         );
-    }
 
-    #[test]
-    fn a_missing_member_is_re_added_once() {
         let mut s = ready(2, 1);
         tick(&mut s, &[], &["a"], 0);
         s.read_back(0, Some(vec![]), 10 * S);
-        assert_eq!(tick(&mut s, &[], &["a"], 10 * S).write, add("a", &["a"]));
+        assert_eq!(
+            tick(&mut s, &[], &["a"], 10 * S).write,
+            add("a", &["a"]),
+            "missing"
+        );
         s.read_back(0, Some(vec![]), 20 * S);
-        assert_eq!(tick(&mut s, &[], &["a"], 20 * S).write, None);
+        assert_eq!(
+            tick(&mut s, &[], &["a"], 20 * S).write,
+            None,
+            "missing again"
+        );
     }
 
+    /// Writes are paced: one a tick, of one kind, coalesced over 10 s, none while one is unacked, and 200 a day.
     #[test]
-    fn one_write_a_tick_of_one_kind_coalesced_over_10s_and_none_while_one_is_unacked() {
+    fn writes_go_one_a_tick_of_one_kind_and_200_a_day() {
         let mut s = ready(2, 2);
         let coin = Item::Crypto {
             pair_id: "btc-usd".into(),
@@ -754,19 +777,16 @@ mod tests {
             s.want(&trades, &quotes, 35 * S).write,
             add("b", &["b", "c"])
         );
-    }
 
-    #[test]
-    fn the_200th_write_in_a_day_caps_writes_until_the_first_ages_out() {
         let mut s = ready(2, 1);
         let w = remove("a", &["x"]).unwrap();
         s.acked(&w, false, 0);
         for n in 0..200 {
             s.acked(&w, true, n * S);
         }
-        assert!(s.capped(DAY_MS - 1));
+        assert!(s.capped(DAY_MS - 1), "200 landed in the day");
         assert_eq!(tick(&mut s, &[], &["a"], DAY_MS - 1).write, None);
-        assert!(!s.capped(DAY_MS));
+        assert!(!s.capped(DAY_MS), "the first aged out");
         assert_eq!(tick(&mut s, &[], &["a"], DAY_MS).write, add("a", &["a"]));
     }
 
@@ -800,19 +820,10 @@ mod tests {
         );
     }
 
+    /// An add the venue refuses is not sent to that list again, its trades hold lapsed, and is offered to the list made
+    /// in its place; a remove it refuses is not sent again.
     #[test]
-    fn a_trades_ask_with_no_room_is_refused_and_lapsed_once() {
-        let mut s = ready(1, 1);
-        tick(&mut s, &["x"], &[], 0);
-        let t = tick(&mut s, &["x", "y"], &[], 100 * S);
-        assert_eq!((t.write, t.lapse), (None, set(&["y"])));
-        assert_eq!(t.refused, BTreeMap::from([(eq("y"), Cause::NoRoom)]));
-        let t = tick(&mut s, &["x", "y"], &[], 110 * S);
-        assert_eq!((t.write, t.lapse.len(), t.refused.len()), (None, 0, 1));
-    }
-
-    #[test]
-    fn an_add_the_venue_refuses_is_never_retried_on_that_list_and_its_trades_hold_lapses() {
+    fn a_write_the_venue_refuses_is_not_sent_again_on_that_list() {
         let mut s = ready(3, 1);
         let x = Item::Index("X".into());
         let trades = BTreeSet::from([x.clone()]);
@@ -844,17 +855,14 @@ mod tests {
             }),
             "a recreated list is offered it again"
         );
-    }
 
-    #[test]
-    fn a_remove_the_venue_refuses_is_not_sent_again() {
         let mut s = unrendered_y();
         let w = s.want(&set(&["x"]), &BTreeSet::new(), 40 * S).write;
         assert_eq!(w, remove("a", &["y"]));
         s.rejected(&w.unwrap());
         for at in [60, 80, 100] {
             let t = s.want(&set(&["x"]), &BTreeSet::new(), at * S);
-            assert_eq!(t.write, None, "not sent again at {at} s");
+            assert_eq!(t.write, None, "the remove not sent again at {at} s");
         }
     }
 
@@ -909,8 +917,10 @@ mod tests {
         );
     }
 
+    /// The 30 s a member may go unrendered count from the page's last load, and one unrendered since that load keeps
+    /// the cap lowered once it is removed.
     #[test]
-    fn no_lapse_for_a_gap_inside_a_reload() {
+    fn a_members_30s_unrendered_count_from_the_last_reload() {
         let mut s = ready(2, 1);
         tick(&mut s, &["x", "y"], &[], 0);
         assert_eq!(
@@ -926,10 +936,7 @@ mod tests {
             set(&["y"]),
             "30 s after the reload"
         );
-    }
 
-    #[test]
-    fn a_reload_before_a_member_goes_unrendered_does_not_restore_cap_once_it_is_removed() {
         let mut s = ready(2, 1);
         tick(&mut s, &["x", "y"], &[], 0);
         s.observe(&set(&["x"]), Some(0), true, 30 * S);
@@ -938,7 +945,7 @@ mod tests {
             remove("a", &["y"])
         );
         s.observe(&set(&["x"]), Some(0), true, 40 * S);
-        assert_eq!(s.cap(0), 1);
+        assert_eq!(s.cap(0), 1, "the reload before it restores nothing");
         let t = tick(&mut s, &["x"], &[], 40 * S);
         assert_eq!(t.refused, BTreeMap::from([(eq("y"), Cause::Unrendered)]));
     }

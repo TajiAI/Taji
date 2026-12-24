@@ -2,6 +2,7 @@ use taji_ibkr::fake::FakeTws;
 use taji_ibkr::ibapi::contracts::ContractDetails;
 use taji_ibkr::ibapi::market_data::historical::{Bar, BarTimestamp};
 
+use super::rebuilt::{Bars, KeptBars, Seat, every_ask_held};
 use super::*;
 
 /// 2024-01-02, a Tuesday, at UTC midnight.
@@ -63,73 +64,39 @@ fn aapl() -> Subject {
     Subject::of_row(InstrumentClass::Equity, "AAPL").unwrap()
 }
 
-fn read_from(store: &Store, a: &HistoryAsk) -> String {
-    let interval = Interval::of_item(a.timeframe, &a.item);
-    let held = store
-        .find(
-            &a.item.key().to_uppercase(),
-            interval,
-            a.adjustment,
-            Some(taji_ibkr::provider()),
-            a.session,
-        )
-        .expect("held");
-    let rows = store.read(&held, a.timeframe, a.from, a.to).expect("rows");
-    serde_json::to_string(&rows).expect("rows as words")
-}
-
-/// An IBKR pull keeps the decoded frames and the call's words, and no account.
-#[test]
-fn an_ibkr_pull_keeps_its_raw_answer() {
+/// The decoded frames and the call's words, and no account.
+pub(super) fn kept() -> KeptBars {
     const BODY: &str = r#"{"session":"regular","bars":[{"time":1704153600,"open":10.5,"high":11.0,"low":9.0,"close":10.25,"volume":100.0,"wap":10.125,"count":3}]}"#;
     const ACCOUNT: &str = "DU1234567";
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let fake = Arc::new(FakeTws::default());
-    *fake.accounts.lock().unwrap() = vec![ACCOUNT.into()];
-    gateway(&fake, &aapl(), vec![vec![day(JAN_2)]]);
-    let (_tmp, store) = store();
-    let hub = stored_hub(&rt, &store);
-    let client: Arc<dyn HistoricalData> = Arc::new(taji_ibkr::IbkrBars::new(fake, Arc::default()));
-    let served = hub
-        .many_on(
-            &[ask(
-                aapl(),
-                Timeframe::Daily,
-                Adjustment::Split,
-                EquitySession::Regular,
-                (JAN_2, JAN_2 + 5 * DAY),
-            )],
-            taji_ibkr::provider(),
-            &client,
-            &Paid::default(),
-            false,
-        )
-        .block();
-    assert!(served.iter().all(Result::is_ok), "{served:?}");
-    let rows = store.pull_rows().expect("the log");
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    let row = &rows[0];
-    assert_eq!(row.status, "ok");
-    assert_eq!(row.format.as_deref(), Some(taji_ibkr::BARS_FORMAT));
-    assert_eq!(row.body.as_deref(), Some(BODY.as_bytes()));
-    assert_eq!(row.body_len, Some(i64::try_from(BODY.len()).unwrap()));
-    assert_eq!(row.rows, Some(1));
-    assert_eq!(
-        row.request.as_array().map(Vec::len),
-        Some(1),
-        "{:?}",
-        row.request
+    let days = ask(
+        aapl(),
+        Timeframe::Daily,
+        Adjustment::Split,
+        EquitySession::Regular,
+        (JAN_2, JAN_2 + 5 * DAY),
     );
-    assert_eq!(row.request[0]["method"], "reqHistoricalData");
-    assert_eq!(row.request[0]["url"], "tws");
-    let params = &row.request[0]["params"];
-    assert_eq!(params["symbol"], "AAPL");
-    assert_eq!(params["what_to_show"], "TRADES");
-    assert_eq!(params["use_rth"], true);
-    assert_eq!(params["end"], JAN_2 + 5 * DAY);
-    let request = row.request.to_string();
-    for secret in [ACCOUNT, "account", "client"] {
-        assert!(!request.contains(secret), "{secret} in {request}");
+    KeptBars {
+        seat: Box::new(|_| {
+            let fake = Arc::new(FakeTws::default());
+            *fake.accounts.lock().unwrap() = vec![ACCOUNT.into()];
+            gateway(&fake, &aapl(), vec![vec![day(JAN_2)]]);
+            Seat::over(Arc::new(taji_ibkr::IbkrBars::new(fake, Arc::default())), ())
+        }),
+        format: taji_ibkr::BARS_FORMAT,
+        reads: vec![vec![(days, BODY.into(), 1, 1)]],
+        requests: |requests| {
+            let [call] = requests[0].as_array().expect("calls").as_slice() else {
+                panic!("one call: {requests:?}")
+            };
+            assert_eq!(call["method"], "reqHistoricalData");
+            assert_eq!(call["url"], "tws");
+            let params = &call["params"];
+            assert_eq!(params["symbol"], "AAPL");
+            assert_eq!(params["what_to_show"], "TRADES");
+            assert_eq!(params["use_rth"], true);
+            assert_eq!(params["end"], JAN_2 + 5 * DAY);
+        },
+        secrets: &[ACCOUNT, "account", "client"],
     }
 }
 
@@ -238,90 +205,27 @@ fn cases() -> Vec<(HistoryAsk, Vec<Vec<Bar>>)> {
     ]
 }
 
-/// The first life of [`an_ibkr_rebuild_answers_the_same_bars_with_no_gateway`].
-#[test]
-#[ignore = "a rebuild test's first life"]
-fn ibkr_rebuild_child() {
-    let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-        return;
-    };
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let store = Store::new(root.into());
-    let hub = stored_hub(&rt, &store);
-    let fake = Arc::new(FakeTws::default());
-    let client: Arc<dyn HistoricalData> =
-        Arc::new(taji_ibkr::IbkrBars::new(fake.clone(), Arc::default()));
-    let mut read = Vec::new();
-    for (a, pages) in cases() {
-        gateway(&fake, &a.item, pages);
-        let served = hub
-            .many_on(
-                std::slice::from_ref(&a),
-                taji_ibkr::provider(),
-                &client,
-                &Paid::default(),
-                false,
-            )
-            .block();
-        assert!(served[0].is_ok(), "{a:?}: {served:?}");
-        store.settled().expect("landed");
-        read.push(read_from(&store, &a));
+pub(super) fn bars() -> Bars {
+    Bars {
+        seat: |_| {
+            let fake = Arc::new(FakeTws::default());
+            let client = taji_ibkr::IbkrBars::new(fake.clone(), Arc::default());
+            Seat {
+                next: Box::new(move |n| {
+                    let (a, pages) = cases().swap_remove(n);
+                    gateway(&fake, &a.item, pages);
+                }),
+                ..Seat::over(Arc::new(client), ())
+            }
+        },
+        asks: cases().into_iter().map(|(a, _)| a).collect(),
+        rebuilt: |store, provider, asks, again| {
+            every_ask_held(store, provider, asks, again);
+            assert!(again[1].contains("1234.5678901"), "{}", again[1]);
+            assert!(again[5].contains("0.125"), "{}", again[5]);
+            assert!(!again[2].contains("8.5"), "the extended cut: {}", again[2]);
+            let night = &again[3];
+            assert!(night.contains("7.5") && night.contains("10.5"), "{night}");
+        },
     }
-    std::fs::write(
-        std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-        read.join("\n"),
-    )
-    .expect("written");
-}
-
-#[test]
-fn an_ibkr_rebuild_answers_the_same_bars_with_no_gateway() {
-    let tmp = tempfile::tempdir().expect("a root");
-    let root = tmp.path().join("store");
-    let read = tmp.path().join("read");
-    let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-        .args([
-            "--exact",
-            "hub::tests::raw_ibkr::ibkr_rebuild_child",
-            "--ignored",
-        ])
-        .env("TAJI_STORE_CRASH_ROOT", &root)
-        .env("TAJI_STORE_CRASH_READ", &read)
-        .output()
-        .expect("the child");
-    assert!(first.status.success(), "{first:?}");
-    for file in ["catalog.db", "taji.duckdb"] {
-        for suffix in ["", "-wal", "-shm", ".wal"] {
-            let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-        }
-    }
-    // The fake died with the child, and nothing below holds a client.
-    let store = Store::new(root);
-    let asks: Vec<HistoryAsk> = cases().into_iter().map(|(a, _)| a).collect();
-    let again: Vec<String> = asks.iter().map(|a| read_from(&store, a)).collect();
-    let before = std::fs::read_to_string(&read).expect("the first life's");
-    assert_eq!(before, again.join("\n"));
-    assert!(!before.contains("[]"), "something was held: {before}");
-    assert!(before.contains("1234.5678901"), "{before}");
-    assert!(before.contains("0.125"), "{before}");
-    let now = taji_types::clock::now().as_second();
-    for a in &asks {
-        let answer = serve(
-            a,
-            taji_ibkr::provider(),
-            &store,
-            &Paid::default(),
-            now,
-            (None, None),
-            false,
-            &|_, _, _| panic!("a vendor call"),
-        )
-        .expect("held");
-        assert_eq!(answer.source, "cache", "{a:?}");
-        assert!(!answer.rows.is_empty(), "{a:?}");
-    }
-    let extended = &again[2];
-    assert!(!extended.contains("8.5"), "the extended cut: {extended}");
-    let night = &again[3];
-    assert!(night.contains("7.5") && night.contains("10.5"), "{night}");
 }

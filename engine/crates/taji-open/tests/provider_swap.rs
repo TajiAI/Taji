@@ -162,47 +162,21 @@ fn a_status_change_alone_is_no_load() {
     assert!(loaded(std::slice::from_ref(&refusal)) && ended(&[refusal]));
 }
 
-/// The pane's first load, then a quiet stream: nothing new is heard until
-/// something asks for it.
-fn settled(kernel: &Kernel) -> Socket {
-    let mut socket = stream(kernel, &kernel.chart());
+/// One open chart: its first load, then a quiet stream. An order preference
+/// loads nothing; a data preference and a data switch each load it again, each
+/// asked of a stream gone quiet, so no load answers for another.
+#[test]
+fn a_data_preference_or_switch_loads_the_open_chart_again_and_an_order_preference_does_not() {
+    let kernel = boot(true);
+    let mut socket = stream(&kernel, &kernel.chart());
     let first = heard(&mut socket, kernel::HANG);
     assert!(loaded(&first), "the pane's first load: {first:?}");
-    let quiet = heard(&mut socket, Duration::from_secs(2));
-    assert!(!loaded(&quiet), "a load nothing asked for: {quiet:?}");
-    socket
-}
+    let quiet = |socket: &mut Socket| {
+        let quiet = heard(socket, Duration::from_secs(2));
+        assert!(!loaded(&quiet), "a load nothing asked for: {quiet:?}");
+    };
 
-#[test]
-fn a_data_switch_loads_the_open_chart_again() {
-    let kernel = boot(true);
-    let mut socket = settled(&kernel);
-    let (status, body) = kernel.verb(
-        "ui/settings/set",
-        &json!({"key": "data.alpaca", "value": false}),
-    );
-    assert_eq!(status, 200, "{body}");
-    let after = heard(&mut socket, kernel::HANG);
-    assert!(loaded(&after), "no load after the switch: {after:?}");
-}
-
-#[test]
-fn a_data_preference_loads_the_open_chart_again() {
-    let kernel = boot(true);
-    let mut socket = settled(&kernel);
-    let (status, body) = kernel.verb(
-        "link/prefer",
-        &json!({"kind": "data", "class": "equity", "value": []}),
-    );
-    assert_eq!(status, 200, "{body}");
-    let after = heard(&mut socket, kernel::HANG);
-    assert!(loaded(&after), "no load after the preference: {after:?}");
-}
-
-#[test]
-fn an_order_preference_leaves_the_open_chart_alone() {
-    let kernel = boot(true);
-    let mut socket = settled(&kernel);
+    quiet(&mut socket);
     let (status, body) = kernel.verb(
         "link/prefer",
         &json!({"kind": "orders", "class": "equity", "value": "intelligent"}),
@@ -213,6 +187,23 @@ fn an_order_preference_leaves_the_open_chart_alone() {
         !loaded(&after),
         "an order route reloaded the chart: {after:?}"
     );
+
+    let (status, body) = kernel.verb(
+        "link/prefer",
+        &json!({"kind": "data", "class": "equity", "value": []}),
+    );
+    assert_eq!(status, 200, "{body}");
+    let after = heard(&mut socket, kernel::HANG);
+    assert!(loaded(&after), "no load after the preference: {after:?}");
+
+    quiet(&mut socket);
+    let (status, body) = kernel.verb(
+        "ui/settings/set",
+        &json!({"key": "data.alpaca", "value": false}),
+    );
+    assert_eq!(status, 200, "{body}");
+    let after = heard(&mut socket, kernel::HANG);
+    assert!(loaded(&after), "no load after the switch: {after:?}");
 }
 
 /// A fresh install lays one desk and nothing on it: a chart of SPY, daily.

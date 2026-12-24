@@ -1561,15 +1561,25 @@ pub(crate) mod tests {
         );
     }
 
-    /// `login`'s one listed session is every holder's, and [`spend`] reads it
-    /// while one lives.
+    /// `login`'s one listed session is every holder's, and while one lives [`spend`] reads its
+    /// three budgets by name, each with what draws on it.
     #[test]
     fn one_login_is_one_session() {
         let login = login();
         let one = McpSession::of(login.clone());
         let two = McpSession::of(login.clone());
         assert!(Arc::ptr_eq(&one, &two), "one session per login");
-        assert!(spend(login.id()).is_some());
+        let all = spend(login.id()).expect("listed while one lives");
+        let names: Vec<_> = all.iter().map(|s| (s.name.as_str(), s.quota)).collect();
+        assert_eq!(
+            names,
+            [
+                ("data", Some(DATA_CALLS_PER_SECOND)),
+                ("account", Some(ACCOUNT_CALLS_PER_SECOND)),
+                ("lists", Some(LIST_WRITES_PER_MINUTE)),
+            ]
+        );
+        assert!(all.iter().all(|s| !s.draws.is_empty()));
         drop((one, two));
         assert!(spend(login.id()).is_none(), "gone with its last holder");
     }
@@ -2056,11 +2066,12 @@ pub(crate) mod tests {
         assert_eq!(session.grants_spent(), 0);
     }
 
-    /// A place sent and not answered may or may not be held, a refused login and a throttle included: never
-    /// re-sent, it is `Ambiguous` naming its `ref_id`, and the caller reconciles. A cancel carries no `ref_id`: its
-    /// throttle is the throttle, which the broker answers as a 5 s wait.
+    /// An order is sent once, whatever its answer. A place the venue took is its ack. One sent and not answered may
+    /// or may not be held, a refused login and a throttle included: it is `Ambiguous` naming its `ref_id`, and the
+    /// caller reconciles. A cancel carries no `ref_id`: its throttle is the throttle, which the broker answers as a
+    /// 5 s wait.
     #[tokio::test]
-    async fn an_unanswered_place_is_ambiguous_a_throttled_cancel_the_throttle_and_each_sent_once() {
+    async fn an_order_is_sent_once_and_a_place_not_answered_is_ambiguous() {
         use wiremock::ResponseTemplate;
         use wiremock::matchers::{body_partial_json, header, method, path};
         let answering = |answer: ResponseTemplate| async move {
@@ -2076,8 +2087,19 @@ pub(crate) mod tests {
                 .await;
             server
         };
-        // Each case is what the error says the venue answered.
+        // Each case is the ack's state, or what the error says the venue answered.
         for (case, answer, ref_id) in [
+            (
+                "confirmed",
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": {"structuredContent": {"data": {"order": {
+                        "id": "ord-1", "state": "confirmed",
+                    }}}},
+                })),
+                Uuid::nil(),
+            ),
             (
                 "HTTP 503",
                 ResponseTemplate::new(503).set_body_string("gateway"),
@@ -2095,10 +2117,7 @@ pub(crate) mod tests {
             ),
         ] {
             let server = answering(answer).await;
-            let err = session_at(&server)
-                .order(a_place(ref_id))
-                .await
-                .expect_err(case);
+            let answered = session_at(&server).order(a_place(ref_id)).await;
             let placed = calls_seen(&server).await;
             assert_eq!(placed.len(), 1, "{case}");
             assert_eq!(placed[0]["params"]["name"], "place_equity_order", "{case}");
@@ -2107,6 +2126,12 @@ pub(crate) mod tests {
                 ref_id.to_string(),
                 "{case}"
             );
+            if case == "confirmed" {
+                let ack = answered.expect("the ack");
+                assert_eq!((ack.order_id.as_str(), ack.state.as_str()), ("ord-1", case));
+                continue;
+            }
+            let err = answered.expect_err(case);
             assert!(matches!(err, McpError::Ambiguous(_)), "{case}: {err:?}");
             let said = err.to_string();
             assert!(said.contains(&ref_id.to_string()), "{case}: {said}");
@@ -2268,23 +2293,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn every_scope_answers_with_its_draws() {
-        let server = wiremock::MockServer::start().await;
-        let session = session_at(&server);
-        let all = session.spend();
-        let names: Vec<_> = all.iter().map(|s| (s.name.as_str(), s.quota)).collect();
-        assert_eq!(
-            names,
-            [
-                ("data", Some(DATA_CALLS_PER_SECOND)),
-                ("account", Some(ACCOUNT_CALLS_PER_SECOND)),
-                ("lists", Some(LIST_WRITES_PER_MINUTE)),
-            ]
-        );
-        assert!(all.iter().all(|s| !s.draws.is_empty()));
-    }
-
     /// `add_to_watchlist` of AAPL on `list-1`.
     fn a_list_add() -> AgentCall {
         use crate::mcp::calls::{WatchlistChange, WatchlistItems};
@@ -2300,11 +2308,15 @@ pub(crate) mod tests {
         )
     }
 
-    /// While an order is in flight, and for 2 s after the last one ends, the lane
-    /// is busy; nested orders end with the outer one.
+    /// The lane is busy while an order is in flight, nested ones ending with the outer, and for
+    /// 2 s after the last one ends; and, open again, while a budget is short. Busy, a write
+    /// answers at once and sends nothing, where `agent` would wait for the account budget to
+    /// free. Paused, so only a sleep moves the clock.
     #[tokio::test(start_paused = true)]
-    async fn the_lane_is_busy_during_an_order_and_for_two_seconds_after() {
-        let session = McpSession::new(login());
+    async fn a_busy_lane_turns_a_write_away_at_once_unsent() {
+        let server = wiremock::MockServer::start().await;
+        mount_calls(&server, ok_frame()).await;
+        let session = session_primed(server.uri(), HANG);
         assert_eq!(session.lane_open(), Ok(()));
         let outer = session.ordering();
         let inner = session.ordering();
@@ -2312,33 +2324,25 @@ pub(crate) mod tests {
         drop(inner);
         tokio::time::advance(std::time::Duration::from_secs(5)).await;
         assert_eq!(session.lane_open(), Err(Lane::Busy), "the outer order runs");
+        let started = tokio::time::Instant::now();
+        let turned = session.background(a_list_add()).await;
+        assert_eq!(turned, Err(Lane::Busy), "the outer order runs");
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
         drop(outer);
         tokio::time::advance(std::time::Duration::from_millis(1_999)).await;
         assert_eq!(session.lane_open(), Err(Lane::Busy));
         tokio::time::advance(std::time::Duration::from_millis(1)).await;
         assert_eq!(session.lane_open(), Ok(()));
-    }
 
-    /// A busy lane answers at once and sends nothing, where `agent` would wait
-    /// for the account budget to free. Paused, so only a sleep moves the clock.
-    #[tokio::test(start_paused = true)]
-    async fn a_busy_lane_never_sleeps() {
-        let server = wiremock::MockServer::start().await;
-        mount_calls(&server, ok_frame()).await;
-        let session = session_primed(server.uri(), HANG);
         for _ in 0..ACCOUNT_CALLS_PER_SECOND {
             queue::admit(Kind::Read, vec![Charge::one(&session.account)]).expect("free");
         }
         let started = tokio::time::Instant::now();
-        assert!(matches!(
-            session.background(a_list_add()).await,
-            Err(Lane::Busy)
-        ));
+        let turned = session.background(a_list_add()).await;
+        assert_eq!(turned, Err(Lane::Busy), "the account budget is spent");
         let _order = session.ordering();
-        assert!(matches!(
-            session.background(a_list_add()).await,
-            Err(Lane::Busy)
-        ));
+        let turned = session.background(a_list_add()).await;
+        assert_eq!(turned, Err(Lane::Busy), "spent, and an order runs");
         assert_eq!(started.elapsed(), std::time::Duration::ZERO);
         assert!(calls_seen(&server).await.is_empty());
     }
@@ -2379,92 +2383,60 @@ pub(crate) mod tests {
         assert_eq!(calls_seen(&server).await.len(), 6);
     }
 
-    /// A throttle on a list write, or on any other call, pauses the lane 60 s:
-    /// the next write is refused unsent, naming when it reopens.
+    /// A throttle on a list write, or on any other call, pauses the lane 60 s: the next write is
+    /// refused unsent, naming when it reopens. A write's holds `rh-agentic-lists` alone, so a
+    /// place right after it is admitted and sent.
     #[tokio::test]
-    async fn a_throttle_pauses_the_lane_sixty_seconds() {
-        for status in [429, 200] {
+    async fn a_throttle_pauses_the_lane_sixty_seconds_and_a_writes_holds_no_order() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        let acked = json!({"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"data": {
+            "order": {"id": "ord-1", "state": "confirmed"},
+        }}}});
+        for (case, other_calls) in [("a list write", acked), ("a read", throttled())] {
             let server = wiremock::MockServer::start().await;
             mount_grant(&server, "refresh-2").await;
             mount_handshake(&server).await;
-            let answer = wiremock::ResponseTemplate::new(status);
-            let answer = if status == 200 {
-                answer.set_body_json(throttled())
-            } else {
-                answer
-            };
-            mount_calls(&server, answer).await;
+            wiremock::Mock::given(method("POST"))
+                .and(path("/mcp/trading"))
+                .and(body_partial_json(
+                    json!({"params": {"name": "add_to_watchlist"}}),
+                ))
+                .respond_with(wiremock::ResponseTemplate::new(429))
+                .mount(&server)
+                .await;
+            mount_calls(
+                &server,
+                wiremock::ResponseTemplate::new(200).set_body_json(other_calls),
+            )
+            .await;
             let session = session_at(&server);
-            if status == 429 {
-                assert!(matches!(
-                    session.background(a_list_add()).await,
-                    Err(Lane::Mcp(McpError::RateLimited(_)))
-                ));
+            let throttle = if case == "a read" {
+                session.read(earnings()).await.map_err(Lane::Mcp)
             } else {
-                assert!(matches!(
-                    session.read(earnings()).await,
-                    Err(McpError::RateLimited(_))
-                ));
-            }
+                session.background(a_list_add()).await
+            };
+            assert!(
+                matches!(throttle, Err(Lane::Mcp(McpError::RateLimited(_)))),
+                "{case}: {throttle:?}"
+            );
             let Err(Lane::Paused(until)) = session.background(a_list_add()).await else {
-                panic!("the lane is open after a throttle");
+                panic!("the lane is open after {case}'s throttle");
             };
             let left = until - tokio::time::Instant::now();
             assert!(
                 (59_000..=60_000).contains(&left.as_millis()),
-                "{}",
+                "{case}: {}",
                 left.as_millis()
             );
-            assert_eq!(calls_seen(&server).await.len(), 1);
-        }
-    }
+            assert_eq!(calls_seen(&server).await.len(), 1, "{case}");
 
-    /// A throttle on a lane write holds `rh-agentic-lists` alone: a place right
-    /// after it is admitted and sent.
-    #[tokio::test]
-    async fn a_lane_throttle_never_holds_an_order() {
-        use wiremock::matchers::{body_partial_json, method, path};
-        let server = wiremock::MockServer::start().await;
-        mount_grant(&server, "refresh-2").await;
-        mount_handshake(&server).await;
-        wiremock::Mock::given(method("POST"))
-            .and(path("/mcp/trading"))
-            .and(body_partial_json(
-                json!({"params": {"name": "add_to_watchlist"}}),
-            ))
-            .respond_with(wiremock::ResponseTemplate::new(429))
-            .mount(&server)
-            .await;
-        mount_calls(
-            &server,
-            wiremock::ResponseTemplate::new(200).set_body_json(json!({
-                "jsonrpc": "2.0", "id": 2,
-                "result": {"structuredContent": {"data": {"order": {
-                    "id": "ord-1", "state": "confirmed",
-                }}}},
-            })),
-        )
-        .await;
-        let session = session_at(&server);
-        assert!(matches!(
-            session.background(a_list_add()).await,
-            Err(Lane::Mcp(McpError::RateLimited(_)))
-        ));
-        let order = EquityOrder::new(
-            AccountRef::new("RH1EXAMPLE01").expect("a fake number"),
-            Uuid::nil(),
-            "AAPL",
-            EquitySide::Buy,
-            EquitySize::Shares(rust_decimal::Decimal::from(1)),
-            EquityKind::Limit(rust_decimal::Decimal::from(10)),
-            EquityTif::Gfd,
-            EquityHours::Regular,
-        )
-        .expect("a plain limit");
-        let ack = (session.order(OrderCall::PlaceEquity(order)).await).expect("the place goes");
-        assert_eq!(ack.order_id, "ord-1");
-        assert!(session.lists.spend().held_until.is_some());
-        assert_eq!(session.hold_release(), None, "data and account run");
+            if case == "a list write" {
+                let placed = session.order(a_place(Uuid::nil())).await;
+                assert_eq!(placed.expect("the place goes").order_id, "ord-1");
+                assert!(session.lists.spend().held_until.is_some());
+                assert_eq!(session.hold_release(), None, "data and account run");
+            }
+        }
     }
 
     /// An order that starts while the lane refreshes the token turns the lane's
@@ -2489,34 +2461,6 @@ pub(crate) mod tests {
         mount_calls(&server, ok_frame()).await;
         assert_eq!(session.background(a_list_add()).await, Err(Lane::Busy));
         assert!(calls_seen(&server).await.is_empty());
-    }
-
-    /// A place the venue TOOK answers the ack and is sent once.
-    #[tokio::test]
-    async fn a_place_the_venue_took_is_sent_once() {
-        use wiremock::matchers::{body_partial_json, method, path};
-        let server = wiremock::MockServer::start().await;
-        mount_grant(&server, "refresh-2").await;
-        mount_handshake(&server).await;
-        wiremock::Mock::given(method("POST"))
-            .and(path("/mcp/trading"))
-            .and(body_partial_json(json!({"method": "tools/call"})))
-            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "result": {"structuredContent": {"data": {"order": {
-                    "id": "ord-1", "state": "confirmed",
-                }}}},
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let ack = session_at(&server)
-            .order(a_place(Uuid::nil()))
-            .await
-            .expect("the ack");
-        assert_eq!(ack.order_id, "ord-1");
-        assert_eq!(ack.state, "confirmed");
     }
 
     /// A caller abandoning a refresh mid-grant (the broker's call budget

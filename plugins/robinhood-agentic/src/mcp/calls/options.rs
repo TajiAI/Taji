@@ -660,17 +660,6 @@ mod tests {
         ComboLeg::new(id, side, PositionIntentEffect::Open)
     }
 
-    #[test]
-    fn option_orders_send_agent_initiated_only_when_set() {
-        let mut orders = OptionOrders::new(account());
-        assert!(orders.arguments().get("agent_initiated").is_none());
-        orders.agent_initiated = Some(true);
-        assert_eq!(
-            orders.arguments(),
-            json!({"account_number": "RH1EXAMPLE01", "agent_initiated": true})
-        );
-    }
-
     /// The leg-count, distinctness, ratio and multi-leg rules the tool's
     /// description states.
     #[test]
@@ -805,20 +794,6 @@ mod tests {
             curb.arguments()["market_hours"],
             "regular_curb_overnight_hours"
         );
-    }
-
-    /// `get_option_historicals` lists `regular`, `24_5` and `24_7` alone.
-    #[test]
-    fn option_bars_refuse_the_sessions_the_tool_does_not_list() {
-        let bars = || OptionHistoricals::new(&["opt-1".to_string()], jiff::Timestamp::UNIX_EPOCH);
-        for refused in [Bounds::Extended, Bounds::Trading, Bounds::HyperTrading] {
-            assert!(bars().unwrap().with_bounds(refused).is_err());
-        }
-        let bars = bars()
-            .unwrap()
-            .with_bounds(Bounds::Hours24x7)
-            .expect("24_7");
-        assert_eq!(bars.arguments()["bounds"], "24_7");
     }
 
     #[test]

@@ -688,10 +688,11 @@ mod tests {
         );
     }
 
-    /// A turn over the frame warns with what it drained by kind; one within
-    /// it is a debug line only while the timing target is on, else nothing.
+    /// A turn over the frame warns with what it drained by kind, throttled; one
+    /// within it is a debug line only while the timing target is on, else
+    /// nothing.
     #[test]
-    fn a_turn_reports_warn_over_the_frame_else_debug_when_on() {
+    fn a_turn_warns_over_the_frame_one_in_a_hundred_else_a_debug_line_when_on() {
         let mut turn = TurnTiming::default();
         turn.drained("AtomicLoad", Duration::from_millis(9));
         turn.drained("BarUpdate", Duration::from_millis(1));
@@ -721,6 +722,33 @@ mod tests {
             turn.report(true).map(|(level, _)| level),
             Some(log::Level::Debug)
         );
+
+        let logged = crate::fake::logged();
+        let marker = "ThrottleProbe";
+        let mut turn = TurnTiming::default();
+        turn.drained(marker, Duration::from_millis(20));
+        turn.turn_ms = 1e9;
+        let before = logged
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains(marker))
+            .count();
+        let mut over = 0;
+        for _ in 0..105 {
+            turn.log(&mut over);
+        }
+        let emitted = logged
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains(marker))
+            .count()
+            - before;
+        assert!(
+            emitted == 2,
+            "the first and the 100th of 105 over-budget turns warn, got {emitted}"
+        );
     }
 
     /// A reconciler's line names it, its time and the charts it ran over.
@@ -739,9 +767,11 @@ mod tests {
 
     /// A pending reply has no bytes yet; a settled one names its length.
     /// `GET /`'s timed line splits its answer into the root's fields, the
-    /// Desk's node and the serializing; any other line carries none of them.
+    /// Desk's node and the serializing; any other line carries none of them. A
+    /// timed tree's line splits it by stage, only the stages over 0.05 ms; with
+    /// none over, or untimed, it has no `stages` field.
     #[test]
-    fn a_wire_line_names_bytes_or_pending_and_splits_get_roots_answer() {
+    fn a_wire_line_names_bytes_or_pending_and_splits_get_roots_answer_and_a_tree_by_stage() {
         let reply = crate::wire::Reply::json(200, &serde_json::json!({ "a": 1 }));
         let later = crate::wire::Reply::later(std::sync::mpsc::sync_channel(1).1);
         let read = WireTiming {
@@ -794,12 +824,7 @@ mod tests {
         ] {
             assert_eq!(timing.line(method, path, reply), line);
         }
-    }
 
-    /// A timed tree's line splits it by stage, only the stages over 0.05 ms;
-    /// with none over, or untimed, it has no `stages` field.
-    #[test]
-    fn a_wire_line_splits_the_tree_by_stage() {
         let mut stages = TreeStages::default();
         stages.0[Stage::FromDesk as usize] = 4.1;
         stages.0[Stage::Path as usize] = 0.01;
@@ -834,35 +859,5 @@ mod tests {
         let laps = clock.stages();
         assert_eq!(laps.ms(Stage::FromDesk), 2.0, "{laps:?}");
         assert_eq!(laps.ms(Stage::Undo), 0.0, "{laps:?}");
-    }
-
-    #[test]
-    fn over_budget_turn_warning_is_throttled() {
-        let logged = crate::fake::logged();
-        let marker = "ThrottleProbe";
-        let mut turn = TurnTiming::default();
-        turn.drained(marker, Duration::from_millis(20));
-        turn.turn_ms = 1e9;
-        let before = logged
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|l| l.contains(marker))
-            .count();
-        let mut over = 0;
-        for _ in 0..105 {
-            turn.log(&mut over);
-        }
-        let emitted = logged
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|l| l.contains(marker))
-            .count()
-            - before;
-        assert!(
-            emitted == 2,
-            "the first and the 100th of 105 over-budget turns warn, got {emitted}"
-        );
     }
 }

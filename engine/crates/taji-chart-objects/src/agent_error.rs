@@ -223,10 +223,9 @@ pub enum RuntimeRejectionCode {
 mod tests {
     use super::*;
 
+    /// The model branches on the exact code string.
     #[test]
-    fn violation_code_serializes_snake_case() {
-        // The wire spellings are snake_case (the model branches on the
-        // exact code string).
+    fn a_rejection_serializes_its_code_in_snake_case_and_omits_what_it_lacks() {
         let cases = [
             (ViolationCode::UnknownKind, "\"unknown_kind\""),
             (ViolationCode::MissingField, "\"missing_field\""),
@@ -259,10 +258,7 @@ mod tests {
                 code
             );
         }
-    }
 
-    #[test]
-    fn a_rejection_serializes_what_it_holds_and_omits_what_it_lacks() {
         let rej = IngestRejection::single(
             "chart.add_annotation",
             SchemaViolation::new(

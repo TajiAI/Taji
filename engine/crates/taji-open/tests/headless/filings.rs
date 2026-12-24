@@ -12,18 +12,36 @@ use super::boot;
 use super::kernel::Kernel;
 
 pub const COVERS: &[(&str, fn())] = &[
-    ("/get/filings", sec),
-    ("/get/filing_sections", sec),
-    ("/get/fundamentals", statements),
-    ("/get/executive_comp", statements),
-    ("/get/insider_trades", holders),
-    ("/get/ownership_stakes", holders),
-    ("/get/holdings", holders),
-    ("/get/news", feeds),
-    ("/get/earnings", feeds),
-    ("/get/corporate_actions", feeds),
-    ("/get/ipos", calendars),
-    ("/get/economic", calendars),
+    ("/get/filings", every_filings_read_answers_the_fakes_row),
+    (
+        "/get/filing_sections",
+        every_filings_read_answers_the_fakes_row,
+    ),
+    (
+        "/get/fundamentals",
+        every_filings_read_answers_the_fakes_row,
+    ),
+    (
+        "/get/executive_comp",
+        every_filings_read_answers_the_fakes_row,
+    ),
+    (
+        "/get/insider_trades",
+        every_filings_read_answers_the_fakes_row,
+    ),
+    (
+        "/get/ownership_stakes",
+        every_filings_read_answers_the_fakes_row,
+    ),
+    ("/get/holdings", every_filings_read_answers_the_fakes_row),
+    ("/get/news", every_filings_read_answers_the_fakes_row),
+    ("/get/earnings", every_filings_read_answers_the_fakes_row),
+    (
+        "/get/corporate_actions",
+        every_filings_read_answers_the_fakes_row,
+    ),
+    ("/get/ipos", every_filings_read_answers_the_fakes_row),
+    ("/get/economic", every_filings_read_answers_the_fakes_row),
 ];
 
 const ACCESSION: &str = "0000000001-26-000007";
@@ -51,9 +69,12 @@ fn cell(batch: &RecordBatch, column: &str, row: usize) -> String {
 }
 
 /// The filings index names the quarter's 10-Q, and the accession it names
-/// reads back its section and what the section gained.
+/// reads back its section. Every other read answers its row count and its first
+/// row's cells: the EPS surprise (0.15) is the kernel's own arithmetic, and an
+/// unpinned calendar read asks the fake, the one linked calendar with Yahoo
+/// off.
 #[test]
-fn sec() {
+fn every_filings_read_answers_the_fakes_row() {
     let kernel = boot();
     let filings = get(&kernel, "/get/filings?symbols=equity:FAKE&provider=fake");
     assert_eq!(filings.num_rows(), 1);
@@ -61,22 +82,6 @@ fn sec() {
     let accession = cell(&filings, "accession", 0);
     assert_eq!(accession, ACCESSION);
 
-    let sections = get(
-        &kernel,
-        &format!("/get/filing_sections?accession={accession}&provider=fake"),
-    );
-    assert_eq!(sections.num_rows(), 1);
-    assert_eq!(cell(&sections, "title", 0), "Management's discussion");
-    assert_eq!(
-        cell(&sections, "prior_accession", 0),
-        "0000000001-26-000003"
-    );
-}
-
-/// The quarter's revenue line and the CEO's summary compensation.
-#[test]
-fn statements() {
-    let kernel = boot();
     let income = get(
         &kernel,
         "/get/fundamentals?symbols=equity:FAKE&kind=income&provider=fake",
@@ -87,93 +92,79 @@ fn statements() {
     assert_eq!(cell(&income, "value", revenue), "1250000");
     assert_eq!(cell(&income, "period_end_date", revenue), "2026-09-30");
 
-    let comp = get(
-        &kernel,
-        "/get/executive_comp?symbols=equity:FAKE&provider=fake",
-    );
-    assert_eq!(comp.num_rows(), 1);
-    assert_eq!(cell(&comp, "name", 0), "Ada Fakeman");
-    assert_eq!(cell(&comp, "total", 0), "5250000");
-}
-
-/// An insider's buy of 500 at 99.50, a 13D stake of 7.5%, a fund's 10,000
-/// shares.
-#[test]
-fn holders() {
-    let kernel = boot();
-    let trades = get(
-        &kernel,
-        "/get/insider_trades?symbols=equity:FAKE&provider=fake",
-    );
-    assert_eq!(trades.num_rows(), 1);
-    assert_eq!(cell(&trades, "insider_name", 0), "Bob Insider");
-    assert_eq!(cell(&trades, "shares", 0), "500");
-    assert_eq!(cell(&trades, "price", 0), "99.5");
-
-    let stakes = get(
-        &kernel,
-        "/get/ownership_stakes?symbols=equity:FAKE&provider=fake",
-    );
-    assert_eq!(stakes.num_rows(), 1);
-    assert_eq!(cell(&stakes, "filer_name", 0), "Big Holder LP");
-    assert_eq!(cell(&stakes, "pct_of_class", 0), "7.5");
-
-    let holdings = get(&kernel, "/get/holdings?symbols=equity:FAKE&provider=fake");
-    assert_eq!(holdings.num_rows(), 1);
-    assert_eq!(cell(&holdings, "filer_name", 0), "Fake Capital");
-    assert_eq!(cell(&holdings, "shares", 0), "10000");
-}
-
-/// The headline, the quarter's reported EPS (1.65 against 1.50, a 0.15
-/// surprise the kernel computes), and the dividend.
-#[test]
-fn feeds() {
-    let kernel = boot();
-    let news = get(
-        &kernel,
-        &format!("/get/news?symbols=equity:FAKE&{SPAN}&provider=fake"),
-    );
-    assert_eq!(news.num_rows(), 1);
-    assert_eq!(cell(&news, "headline", 0), "Fake Corp raises its outlook");
-    assert_eq!(cell(&news, "provider", 0), "fake");
-
-    let earnings = get(
-        &kernel,
-        &format!("/get/earnings?symbols=equity:FAKE&{SPAN}&provider=fake"),
-    );
-    assert_eq!(earnings.num_rows(), 1);
-    assert_eq!(cell(&earnings, "eps_actual", 0), "1.65");
-    assert_eq!(cell(&earnings, "eps_surprise", 0), "0.15");
-
-    let actions = get(
-        &kernel,
-        &format!("/get/corporate_actions?symbols=equity:FAKE&{SPAN}&provider=fake"),
-    );
-    assert_eq!(actions.num_rows(), 1);
-    assert_eq!(cell(&actions, "caev", 0), "DVCA");
-    assert_eq!(cell(&actions, "amount", 0), "0.25");
-}
-
-/// The listing due on the 14th, and the two US events of the calendar, whose
-/// actual is the fake's 1.5; unpinned, the kernel with Yahoo off asks the
-/// fake, the one linked calendar.
-#[test]
-fn calendars() {
-    let kernel = boot();
-    let ipos = get(&kernel, &format!("/get/ipos?{SPAN}&provider=fake"));
-    assert_eq!(ipos.num_rows(), 1);
-    assert_eq!(cell(&ipos, "symbol", 0), "NEWC");
-    assert_eq!(cell(&ipos, "price_high", 0), "16");
-
-    let events = get(
-        &kernel,
-        "/get/economic?from=2026-11-09&to=2026-11-14&provider=fake",
-    );
-    assert_eq!(events.num_rows(), 2);
-    assert_eq!(cell(&events, "event", 0), "cpi.mom");
-    assert_eq!(cell(&events, "actual", 0), "1.5");
-
-    let unpinned = get(&kernel, "/get/economic?from=2026-11-13&to=2026-11-14");
-    assert_eq!(unpinned.num_rows(), 1);
-    assert_eq!(cell(&unpinned, "event", 0), "cpi.mom");
+    type Cells = &'static [(&'static str, &'static str)];
+    let reads: [(String, usize, Cells); 11] = [
+        (
+            format!("/get/filing_sections?accession={accession}&provider=fake"),
+            1,
+            &[
+                ("title", "Management's discussion"),
+                ("prior_accession", "0000000001-26-000003"),
+            ],
+        ),
+        (
+            "/get/executive_comp?symbols=equity:FAKE&provider=fake".into(),
+            1,
+            &[("name", "Ada Fakeman"), ("total", "5250000")],
+        ),
+        (
+            "/get/insider_trades?symbols=equity:FAKE&provider=fake".into(),
+            1,
+            &[
+                ("insider_name", "Bob Insider"),
+                ("shares", "500"),
+                ("price", "99.5"),
+            ],
+        ),
+        (
+            "/get/ownership_stakes?symbols=equity:FAKE&provider=fake".into(),
+            1,
+            &[("filer_name", "Big Holder LP"), ("pct_of_class", "7.5")],
+        ),
+        (
+            "/get/holdings?symbols=equity:FAKE&provider=fake".into(),
+            1,
+            &[("filer_name", "Fake Capital"), ("shares", "10000")],
+        ),
+        (
+            format!("/get/news?symbols=equity:FAKE&{SPAN}&provider=fake"),
+            1,
+            &[
+                ("headline", "Fake Corp raises its outlook"),
+                ("provider", "fake"),
+            ],
+        ),
+        (
+            format!("/get/earnings?symbols=equity:FAKE&{SPAN}&provider=fake"),
+            1,
+            &[("eps_actual", "1.65"), ("eps_surprise", "0.15")],
+        ),
+        (
+            format!("/get/corporate_actions?symbols=equity:FAKE&{SPAN}&provider=fake"),
+            1,
+            &[("caev", "DVCA"), ("amount", "0.25")],
+        ),
+        (
+            format!("/get/ipos?{SPAN}&provider=fake"),
+            1,
+            &[("symbol", "NEWC"), ("price_high", "16")],
+        ),
+        (
+            "/get/economic?from=2026-11-09&to=2026-11-14&provider=fake".into(),
+            2,
+            &[("event", "cpi.mom"), ("actual", "1.5")],
+        ),
+        (
+            "/get/economic?from=2026-11-13&to=2026-11-14".into(),
+            1,
+            &[("event", "cpi.mom")],
+        ),
+    ];
+    for (path, count, cells) in reads {
+        let rows = get(&kernel, &path);
+        assert_eq!(rows.num_rows(), count, "{path}");
+        for &(column, value) in cells {
+            assert_eq!(cell(&rows, column, 0), value, "{path}: {column}");
+        }
+    }
 }

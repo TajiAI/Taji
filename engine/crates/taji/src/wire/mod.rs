@@ -13092,33 +13092,14 @@ steps = [
         }
     }
 
+    /// `flow/mark` sets a flow's step; `flow/take` drops its hand, keeps the mark and
+    /// answers false once taken; a null step clears the mark, and `flow/pass` moves a
+    /// hand to another flow.
     #[test]
-    fn flow_take_drops_the_hand_keeps_the_mark_and_answers_false_once_taken() {
+    fn a_flows_mark_outlives_its_hand_which_is_taken_once_or_passed() {
         let dir = tempfile::tempdir().unwrap();
         let carry = carry::Carry::new(registry(), ws::Stamper::booted(), dir.path().into());
         let agent = crate::agent::Agent::new(dir.path().into(), 0);
-        carry.mark("plain", Some("account")).unwrap();
-        let (_tx, rx) = tokio::sync::broadcast::channel::<String>(4);
-        carry.hand("plain", "s1", rx);
-        let take = || flow_take(br#"{"flow":"plain"}"#, &registry(), &carry, &agent);
-
-        let reply = take();
-        answers::held("POST", "/verb/flow/take", r#"{"flow":"plain"}"#, &reply);
-        assert_eq!(reply.status, 200);
-        assert_eq!(body_of(&reply), json!({ "taken": true }));
-        assert_eq!(carry.handed("plain"), None, "the flow reads `hand: null`");
-        assert_eq!(carry.marks()["plain"].0, "account");
-        assert_eq!(body_of(&take()), json!({ "taken": false }));
-    }
-
-    fn body_of(reply: &Reply) -> Value {
-        serde_json::from_slice(&reply.body).unwrap()
-    }
-
-    #[test]
-    fn flow_mark_sets_and_clears_the_step_and_pass_moves_the_hand() {
-        let dir = tempfile::tempdir().unwrap();
-        let carry = carry::Carry::new(registry(), ws::Stamper::booted(), dir.path().into());
         let held = |route: &str, sent: &str, reply: Reply| {
             answers::held("POST", route, sent, &reply);
             assert_eq!(
@@ -13129,27 +13110,43 @@ steps = [
             );
             body_of(&reply)
         };
-        let sent = r#"{"flow":"plain","step":"account"}"#;
-        let marked = flow_mark(sent.as_bytes(), &registry(), &carry);
+        let mark = |sent: &str| {
+            let reply = flow_mark(sent.as_bytes(), &registry(), &carry);
+            held("/verb/flow/mark", sent, reply)
+        };
+        let take = || {
+            let sent = r#"{"flow":"plain"}"#;
+            let reply = flow_take(sent.as_bytes(), &registry(), &carry, &agent);
+            held("/verb/flow/take", sent, reply)
+        };
+
         assert_eq!(
-            held("/verb/flow/mark", sent, marked),
+            mark(r#"{"flow":"plain","step":"account"}"#),
             json!({ "marked": "account" })
         );
-        let sent = r#"{"flow":"plain","step":null}"#;
-        let cleared = flow_mark(sent.as_bytes(), &registry(), &carry);
+        let (_taken, rx) = tokio::sync::broadcast::channel::<String>(4);
+        carry.hand("plain", "s1", rx);
+        assert_eq!(take(), json!({ "taken": true }));
+        assert_eq!(carry.handed("plain"), None, "the flow reads `hand: null`");
+        assert_eq!(carry.marks()["plain"].0, "account");
+        assert_eq!(take(), json!({ "taken": false }));
         assert_eq!(
-            held("/verb/flow/mark", sent, cleared),
+            mark(r#"{"flow":"plain","step":null}"#),
             json!({ "marked": null })
         );
 
-        let (_tx, rx) = tokio::sync::broadcast::channel::<String>(4);
-        carry.hand("plain", "s1", rx);
+        let (_passed, rx) = tokio::sync::broadcast::channel::<String>(4);
+        carry.hand("plain", "s2", rx);
         let sent = r#"{"flow":"plain","to":"first"}"#;
         let passed = flow_pass(sent.as_bytes(), &registry(), &carry);
         assert_eq!(
             held("/verb/flow/pass", sent, passed),
             json!({ "passed": true })
         );
+    }
+
+    fn body_of(reply: &Reply) -> Value {
+        serde_json::from_slice(&reply.body).unwrap()
     }
 
     /// Stop, Take over and the hand-off are the window's and the sheet's, never
@@ -13296,32 +13293,25 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
         (addr, seen)
     }
 
+    /// A secret an agent carries for a form is served by its field's name alone, is left
+    /// there by the agent's own post of the form, and fills the person's once; a null value
+    /// drops it, and the person's post then holds no key.
     #[test]
-    fn agent_post_of_the_form_leaves_carried_fields_and_local_post_fills_them() {
+    fn a_carried_secret_fills_the_local_post_of_its_form_alone_until_dropped() {
         let (addr, seen) = wire_with_composed();
+        let carry = |sent: &str| post_as(addr, tests::AGENT, "flow/secret", sent);
+        let databento = r#"{"provider":"databento"}"#;
 
-        let (status, body) = post_as(
-            addr,
-            tests::AGENT,
-            "flow/secret",
-            r#"{"flow":"databento","field":"key","value":"  secret-db  "}"#,
+        assert_eq!(
+            carry(r#"{"flow":"databento","field":"key","value":"  secret-db  "}"#),
+            (200, json!({ "carried": ["key"] }))
         );
-        assert_eq!((status, body), (200, json!({ "carried": ["key"] })));
+        assert_eq!(
+            carry(r#"{"flow":"discord","field":"token","value":"secret-dc"}"#),
+            (200, json!({ "carried": ["token"] }))
+        );
 
-        let (status, body) = post_as(
-            addr,
-            tests::AGENT,
-            "flow/secret",
-            r#"{"flow":"discord","field":"token","value":"secret-dc"}"#,
-        );
-        assert_eq!((status, body), (200, json!({ "carried": ["token"] })));
-
-        let (status, _) = post_as(
-            addr,
-            tests::AGENT,
-            "link/data/link",
-            r#"{"provider":"databento"}"#,
-        );
+        let (status, _) = post_as(addr, tests::AGENT, "link/data/link", databento);
         // No `key`: refused before it parks, the carried key left.
         assert_eq!(status, 400);
         assert!(seen.lock().unwrap().is_empty());
@@ -13343,19 +13333,32 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
         let (_, _, flows) = get_flows(addr, tests::TOKEN);
         assert_eq!(flows["discord"]["carried"], json!(["token"]));
 
-        let (status, _) = post_as(
-            addr,
-            tests::TOKEN,
-            "link/data/link",
-            r#"{"provider":"databento"}"#,
+        let filled = json!({ "provider": "databento", "key": "secret-db" });
+        let (status, _) = post_as(addr, tests::TOKEN, "link/data/link", databento);
+        assert_eq!(status, 200);
+        assert_eq!(*seen.lock().unwrap(), vec![filled.clone()]);
+        let (_, _, flows) = get_flows(addr, tests::TOKEN);
+        assert_eq!(flows["databento"]["carried"], json!([]));
+
+        assert_eq!(
+            carry(r#"{"flow":"databento","field":"key","value":"secret-db"}"#),
+            (200, json!({ "carried": ["key"] }))
         );
+        let dropped = post_as(
+            addr,
+            "test-sheet",
+            "flow/secret",
+            r#"{"flow":"databento","field":"key","value":null}"#,
+        );
+        assert_eq!(dropped, (200, json!({ "carried": [] })));
+        let (_, _, flows) = get_flows(addr, tests::TOKEN);
+        assert_eq!(flows["databento"]["carried"], json!([]));
+        let (status, _) = post_as(addr, tests::TOKEN, "link/data/link", databento);
         assert_eq!(status, 200);
         assert_eq!(
             *seen.lock().unwrap(),
-            vec![json!({ "provider": "databento", "key": "secret-db" })]
+            vec![filled, json!({ "provider": "databento" })]
         );
-        let (_, _, flows) = get_flows(addr, tests::TOKEN);
-        assert_eq!(flows["databento"]["carried"], json!([]));
     }
 
     #[test]
@@ -13428,42 +13431,6 @@ fields = [
         assert!(!carries("password"), "a password is the user's to type");
         assert!(carries("cid"), "a key a vendor issues is carried");
         assert!(!carries("name"), "a plain field is no secret");
-    }
-
-    #[test]
-    fn flow_secret_null_drops_the_field() {
-        let (addr, seen) = wire_with_composed();
-
-        let (status, body) = post_as(
-            addr,
-            tests::AGENT,
-            "flow/secret",
-            r#"{"flow":"databento","field":"key","value":"secret-db"}"#,
-        );
-        assert_eq!((status, body), (200, json!({ "carried": ["key"] })));
-
-        let (status, body) = post_as(
-            addr,
-            "test-sheet",
-            "flow/secret",
-            r#"{"flow":"databento","field":"key","value":null}"#,
-        );
-        assert_eq!((status, body), (200, json!({ "carried": [] })));
-
-        let (_, _, flows) = get_flows(addr, tests::TOKEN);
-        assert_eq!(flows["databento"]["carried"], json!([]));
-
-        let (status, _) = post_as(
-            addr,
-            tests::TOKEN,
-            "link/data/link",
-            r#"{"provider":"databento"}"#,
-        );
-        assert_eq!(status, 200);
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec![json!({ "provider": "databento" })]
-        );
     }
 
     #[test]

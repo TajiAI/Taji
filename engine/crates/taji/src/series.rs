@@ -413,16 +413,12 @@ mod tests {
             bind("series:doc", None).expect_err("a file").code,
             Code::BadAsk
         );
-    }
 
-    /// A store that will not open is not "nothing registered": a boot that
-    /// read it as that would drop every bound row.
-    #[test]
-    fn an_unreadable_store_is_no_missing_dataset() {
-        let tmp = tempfile::tempdir().expect("a temp dir");
-        let root = tmp.path().join("store");
-        std::fs::write(&root, b"not a directory").expect("a file where the store root goes");
-        let refused = bind(&root, "series:vix", None).expect_err("the store does not open");
+        // A store that will not open is not "nothing registered": a boot that
+        // read it as that would drop every bound row.
+        let shut = root.join("store");
+        std::fs::write(&shut, b"not a directory").expect("a file where the store root goes");
+        let refused = super::bind(&shut, "series:vix", None).expect_err("the store does not open");
         assert_ne!(refused.code, Code::NoDataset, "{refused:?}");
     }
 

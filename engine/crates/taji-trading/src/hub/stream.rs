@@ -1864,20 +1864,18 @@ mod tests {
         assert_eq!(sent("SPX", "SPXW261222C07335000", day), (15, true));
     }
 
+    /// A replay reaches back its window to the second, a window said in its own unit.
     #[test]
-    fn a_replay_window_keeps_its_own_unit() {
-        assert_eq!(window_words(86_400), "24 hours");
-        assert_eq!(window_words(5_400), "90 minutes");
-        assert_eq!(window_words(90), "90 seconds");
-    }
-
-    #[test]
-    fn a_replay_reaches_back_one_day() {
+    fn a_replay_reaches_back_its_window_said_in_its_own_unit() {
         let now = 1_790_087_405;
         assert!(replays(86_400, now - 86_400, now));
         assert!(replays(86_400, now, now));
         assert!(!replays(86_400, now - 86_401, now));
         assert!(!replays(86_400, now + 1, now));
+
+        assert_eq!(window_words(86_400), "24 hours");
+        assert_eq!(window_words(5_400), "90 minutes");
+        assert_eq!(window_words(90), "90 seconds");
     }
 
     fn ask() -> StreamAsk {
@@ -2021,41 +2019,9 @@ mod tests {
             .send(event);
     }
 
-    #[tokio::test]
-    async fn two_consumers_share_one_upstream_and_the_last_drop_aborts_it() {
-        let (hub, opened, sender, gone) = faked(&[taji_tradestation::provider()]);
-        let mut first = open(&hub, &ask(), None).expect("served");
-        let mut second = open(&hub, &ask(), None).expect("served");
-        assert_eq!(opened.lock().expect("the opens").len(), 1);
-        assert_eq!(first.provider(), taji_tradestation::provider());
-
-        send(&sender, frame(1));
-        assert_eq!(rows(&mut first), [1]);
-        assert_eq!(rows(&mut second), [1]);
-
-        drop(first);
-        tokio::task::yield_now().await;
-        assert!(!gone.load(Ordering::SeqCst), "one consumer still holds it");
-        *sender.lock().expect("the slot") = None;
-        drop(second);
-        crate::hub::tests::settle("the upstream aborted", || gone.load(Ordering::SeqCst)).await;
-        assert!(hub.ticks.open.lock().expect("the map").is_empty());
-        let mut third = open(&hub, &ask(), None).expect("served");
-        assert_eq!(
-            opened.lock().expect("the opens").len(),
-            2,
-            "a fresh ask opens again"
-        );
-        assert_eq!(third.drain(), Vec::new());
-    }
-
-    /// A consumer joining a quote upstream after its only quote reads that
-    /// quote at once, as one that opened the upstream did.
-    #[tokio::test]
-    async fn a_late_consumer_reads_the_upstreams_last_quote() {
-        let (hub, _, sender, _) = faked(&[taji_tradestation::provider()]);
-        let mut first = open(&hub, &ask(), None).expect("served");
-        let quote = QuoteTick {
+    /// AAPL's quote, 1 by 2, marked `delayed`.
+    fn aapl_quote(delayed: Option<bool>) -> QuoteTick {
+        QuoteTick {
             volume: None,
             symbol: "AAPL".into(),
             class: InstrumentClass::Equity,
@@ -2066,24 +2032,19 @@ mod tests {
             ask_size: None,
             ts_event: None,
             ts_init: 1,
-            delayed: None,
+            delayed,
             halted: None,
             session: None,
-        };
-        send(&sender, TickEvent::Quote(quote.clone()));
-        assert_eq!(first.drain(), [Update::Quote(quote.clone())]);
-        let quoted = || hub.live_quote(&"equity:AAPL".parse().unwrap()).is_some();
-        crate::hub::tests::settle("the upstream kept its quote", quoted).await;
-
-        let mut second = open(&hub, &ask(), None).expect("served");
-        assert_eq!(second.drain(), [Update::Quote(quote)]);
-        assert_eq!(first.drain(), [], "the first hears nothing again");
+        }
     }
 
-    /// A symbol asked twice is one hold: each row reaches the feed once.
+    /// Every consumer of one ask shares its upstream until the last drops: a
+    /// symbol asked twice is one hold, a consumer joining after the only quote
+    /// reads that quote at once, and the last drop aborts the upstream, a
+    /// fresh ask opening another.
     #[tokio::test]
-    async fn a_repeated_symbol_is_one_subscription() {
-        let (hub, opened, sender, _) = faked(&[taji_tradestation::provider()]);
+    async fn an_asks_consumers_share_one_upstream_until_the_last_drops() {
+        let (hub, opened, sender, gone) = faked(&[taji_tradestation::provider()]);
         let twice = StreamAsk {
             symbols: vec![
                 "equity:AAPL".parse().unwrap(),
@@ -2091,10 +2052,40 @@ mod tests {
             ],
             ..ask()
         };
-        let mut feed = open(&hub, &twice, None).expect("served");
-        assert_eq!(opened.lock().expect("the opens").len(), 1);
+        let mut first = open(&hub, &twice, None).expect("served");
+        assert_eq!(opened.lock().expect("the opens").len(), 1, "asked twice");
+        let mut second = open(&hub, &ask(), None).expect("served");
+        assert_eq!(opened.lock().expect("the opens").len(), 1, "two consumers");
+        assert_eq!(first.provider(), taji_tradestation::provider());
+
         send(&sender, frame(1));
-        assert_eq!(rows(&mut feed), [1]);
+        assert_eq!(rows(&mut first), [1], "asked twice, heard once");
+        assert_eq!(rows(&mut second), [1]);
+
+        let quote = aapl_quote(None);
+        send(&sender, TickEvent::Quote(quote.clone()));
+        assert_eq!(first.drain(), [Update::Quote(quote.clone())]);
+        assert_eq!(second.drain(), [Update::Quote(quote.clone())]);
+        let quoted = || hub.live_quote(&"equity:AAPL".parse().unwrap()).is_some();
+        crate::hub::tests::settle("the upstream kept its quote", quoted).await;
+        let mut late = open(&hub, &ask(), None).expect("served");
+        assert_eq!(late.drain(), [Update::Quote(quote)], "a late consumer");
+        assert_eq!(first.drain(), [], "the first hears nothing again");
+
+        drop((first, late));
+        tokio::task::yield_now().await;
+        assert!(!gone.load(Ordering::SeqCst), "one consumer still holds it");
+        *sender.lock().expect("the slot") = None;
+        drop(second);
+        crate::hub::tests::settle("the upstream aborted", || gone.load(Ordering::SeqCst)).await;
+        assert!(hub.ticks.open.lock().expect("the map").is_empty());
+        let mut fresh = open(&hub, &ask(), None).expect("served");
+        assert_eq!(
+            opened.lock().expect("the opens").len(),
+            2,
+            "a fresh ask opens again"
+        );
+        assert_eq!(fresh.drain(), Vec::new());
     }
 
     /// Off ends a provider's tick upstream in the off words and forgets it;
@@ -2337,33 +2328,49 @@ mod tests {
         assert!(matches!(&drained[1], Update::Trade(t) if t.ts_event == Some(4_000_000_000)));
     }
 
-    /// A refusal ends the stream as a lapse does, in the read's error for its status.
+    /// A refusal ends a fed feed: a source's in the read's error for its
+    /// status, a plan's, with no hub to move the hold, as a lapse in its words.
     #[test]
-    fn a_refusal_lapses_with_its_status() {
-        let (tx, mut ticks) = Feed::fed(
-            DataProduct::Chains,
-            &"equity:AAPL".parse().unwrap(),
-            EquitySession::H24,
-            taji_ibkr::provider(),
-        );
-        tx.send(TickEvent::Refused {
-            status: 400,
-            why: "narrow it".into(),
-        })
-        .expect("held");
-        let drained = ticks.drain();
-        assert!(
-            matches!(&drained[..], [Update::Refused(Missing { error, .. })]
-                if error.status() == 400 && crate::hub::reason(error) == "narrow it"),
-            "{drained:?}"
-        );
-    }
-
-    /// Two providers streaming equity quotes; the first opened's sender.
-    fn two_quoters() -> (Arc<Hub>, Opens, Arc<Slot>) {
-        let (hub, opened, sender, _) =
-            faked(&[taji_tradestation::provider(), taji_robinhood::provider()]);
-        (hub, opened, sender)
+    fn a_refusal_ends_a_fed_feed_in_its_own_words() {
+        let aapl: Subject = "equity:AAPL".parse().unwrap();
+        let narrow = ReadError::BadAsk {
+            reason: "narrow it".into(),
+        };
+        assert_eq!(narrow.status(), 400);
+        assert_eq!(crate::hub::reason(&narrow), "narrow it");
+        for (case, product, provider, event, want) in [
+            (
+                "a source's refusal",
+                DataProduct::Chains,
+                taji_ibkr::provider(),
+                TickEvent::Refused {
+                    status: 400,
+                    why: "narrow it".into(),
+                },
+                Update::Refused(Missing {
+                    product: DataProduct::Chains,
+                    symbol: aapl.clone(),
+                    timeframe: None,
+                    error: narrow,
+                }),
+            ),
+            (
+                "a plan's refusal",
+                DataProduct::Quotes,
+                taji_tradestation::provider(),
+                plan_refused(),
+                Update::Lapsed {
+                    product: DataProduct::Quotes,
+                    symbol: aapl.clone(),
+                    timeframe: None,
+                    reason: "not entitled".into(),
+                },
+            ),
+        ] {
+            let (tx, mut feed) = Feed::fed(product, &aapl, EquitySession::H24, provider);
+            tx.send(event).expect("held");
+            assert_eq!(feed.drain(), [want], "{case}");
+        }
     }
 
     /// The opens' providers.
@@ -2373,36 +2380,6 @@ mod tests {
 
     fn plan_refused() -> TickEvent {
         TickEvent::PlanRefused("not entitled".into())
-    }
-
-    /// A plan-refused stream moves to the next provider with no lapse, two
-    /// consumers of it onto one upstream.
-    #[tokio::test]
-    async fn a_plan_refused_stream_moves_to_the_next_provider() {
-        for consumers in [1, 2] {
-            let (hub, opened, sender) = two_quoters();
-            let mut feeds: Vec<Feed> = (0..consumers)
-                .map(|_| open(&hub, &ask(), None).expect("served"))
-                .collect();
-            let first = opens(&opened)[0];
-            send(&sender, plan_refused());
-            for feed in &mut feeds {
-                assert_eq!(feed.drain(), Vec::new(), "{consumers} held: no lapse");
-            }
-            let moved = opens(&opened);
-            assert_eq!(moved.len(), 2, "{consumers} held");
-            assert_ne!(moved[1], first, "{consumers} held: another provider opened");
-            send(&sender, frame(1));
-            for feed in &mut feeds {
-                assert_eq!(rows(feed), [1], "{consumers} held");
-            }
-            assert_eq!(
-                hub.grants()
-                    .access(first, InstrumentClass::Equity, Some(DataProduct::Quotes)),
-                Some(Access::History),
-                "{consumers} held"
-            );
-        }
     }
 
     /// A robinhood-agentic depth subscribe whose login the vendor refuses is
@@ -2596,33 +2573,6 @@ mod tests {
         );
     }
 
-    /// A rerouted feed names the provider now serving it, and that one's delay.
-    #[tokio::test]
-    async fn a_rerouted_feed_names_who_serves_it_now() {
-        let (hub, opened, sender, _) =
-            faked(&[taji_tradestation::provider(), taji_massive::provider()]);
-        delayed_equity(&hub, taji_massive::provider());
-        let mut feed = open(&hub, &ask(), None).expect("served");
-        assert_eq!(
-            (feed.provider(), feed.delay_s()),
-            (taji_tradestation::provider(), None)
-        );
-        send(&sender, plan_refused());
-        assert_eq!(feed.drain(), Vec::new(), "no lapse");
-        assert_eq!(
-            opens(&opened),
-            [taji_tradestation::provider(), taji_massive::provider()]
-        );
-        assert_eq!(
-            (feed.provider(), feed.delay_s()),
-            (taji_massive::provider(), Some(900))
-        );
-        assert_eq!(
-            feed.provider_of(&ask().symbols[0]),
-            Some(taji_massive::provider())
-        );
-    }
-
     /// A live-only stream, delayed feeds otherwise admitted.
     fn live_only() -> Policy {
         Policy {
@@ -2632,11 +2582,111 @@ mod tests {
         }
     }
 
-    /// A quote stream refuses a plan streaming quotes late, naming the symbol.
+    /// A plan-refused stream moves with no lapse to the next provider its
+    /// policy admits, its consumers onto one upstream, and names who serves it
+    /// now and how late. With none left it ends in one refusal, a live-only one
+    /// in a lapse.
     #[tokio::test]
-    async fn a_quote_stream_never_delayed_refuses_a_delayed_plan() {
-        let (hub, _, _, _) = faked(&[taji_massive::provider()]);
-        delayed_equity(&hub, taji_massive::provider());
+    async fn a_plan_refused_stream_moves_to_each_next_provider_until_none_is_left() {
+        let (ts, rh, massive) = (
+            taji_tradestation::provider(),
+            taji_robinhood::provider(),
+            taji_massive::provider(),
+        );
+        let lagged = Policy {
+            lagged: true,
+            ..Policy::default()
+        };
+        let pinned = Policy {
+            provider: Some(ts),
+            ..lagged
+        };
+        let none_live =
+            "equity:AAPL: no live source left after robinhood-agentic (not entitled); live only";
+        let every = [(ts, None), (rh, None), (massive, Some(900))];
+        for (case, consumers, policy, path, lapse) in [
+            ("one consumer", 1, lagged, &every[..], None),
+            ("two consumers", 2, lagged, &every[..], None),
+            ("pinned", 1, pinned, &every[..1], None),
+            ("live only", 1, live_only(), &every[..2], Some(none_live)),
+        ] {
+            let (hub, opened, sender, _) = faked(&[rh, ts, massive]);
+            delayed_equity(&hub, massive);
+            let mut feeds: Vec<Feed> = (0..consumers)
+                .map(|_| hub.stream(&ask(), &policy).expect("served"))
+                .collect();
+            let passed: Vec<ProviderId> = path.iter().map(|(provider, _)| *provider).collect();
+            for (n, &(provider, delay_s)) in path.iter().enumerate() {
+                if n > 0 {
+                    send(&sender, plan_refused());
+                    for feed in &mut feeds {
+                        assert_eq!(feed.drain(), Vec::new(), "{case}: no lapse");
+                    }
+                }
+                assert_eq!(opens(&opened), passed[..=n], "{case}");
+                send(&sender, frame(1));
+                for feed in &mut feeds {
+                    assert_eq!(
+                        (feed.provider(), feed.delay_s()),
+                        (provider, delay_s),
+                        "{case}"
+                    );
+                    assert_eq!(
+                        feed.provider_of(&ask().symbols[0]),
+                        Some(provider),
+                        "{case}"
+                    );
+                    assert_eq!(rows(feed), [1], "{case}: {}", provider.wire());
+                }
+            }
+
+            send(&sender, plan_refused());
+            for feed in &mut feeds {
+                let drained = feed.drain();
+                let ended = match (&drained[..], lapse) {
+                    ([Update::Refused(missing)], None) => {
+                        matches!(missing.error, ReadError::NotServed { .. })
+                    }
+                    ([Update::Lapsed { reason, .. }], Some(lapse)) => reason == lapse,
+                    _ => false,
+                };
+                assert!(ended, "{case}: {drained:?}");
+            }
+            assert_eq!(opens(&opened), passed, "{case}: no other provider opened");
+            for provider in passed {
+                assert_eq!(
+                    hub.grants().access(
+                        provider,
+                        InstrumentClass::Equity,
+                        Some(DataProduct::Quotes)
+                    ),
+                    Some(Access::History),
+                    "{case}: {}",
+                    provider.wire()
+                );
+            }
+        }
+    }
+
+    /// A live-only stream takes nothing late: a tick its vendor marks delayed
+    /// lapses it, nothing after it heard, and a plan streaming quotes late,
+    /// which serves any other ask, is refused, naming the symbol.
+    #[tokio::test]
+    async fn a_quote_stream_never_delayed_refuses_a_delayed_tick_and_a_delayed_plan() {
+        let (hub, _, sender, _) = faked(&[taji_tradestation::provider()]);
+        let mut feed = hub.stream(&ask(), &live_only()).expect("served");
+        for delayed in [Some(false), Some(true), None] {
+            send(&sender, TickEvent::Quote(aapl_quote(delayed)));
+        }
+        let drained = feed.drain();
+        assert!(
+            matches!(&drained[..], [Update::Quote(_), Update::Lapsed { reason, .. }]
+                if reason == "equity:AAPL: tradestation sent a delayed tick; live only"),
+            "{drained:?}"
+        );
+        assert_eq!(feed.recv().await, None);
+
+        delayed_equity(&hub, taji_tradestation::provider());
         assert!(
             open(&hub, &ask(), None).is_ok(),
             "admitted, last, otherwise"
@@ -2654,116 +2704,6 @@ mod tests {
         assert_eq!(
             skipped[0].reason,
             "your plan streams equity quotes 15 min late; live only"
-        );
-    }
-
-    /// A reroute passes over a delayed plan and lapses once no live one is left.
-    #[tokio::test]
-    async fn a_reroute_never_delayed_skips_a_delayed_plan_and_lapses_with_none_left() {
-        let (hub, opened, sender, _) = faked(&[
-            taji_robinhood::provider(),
-            taji_tradestation::provider(),
-            taji_massive::provider(),
-        ]);
-        delayed_equity(&hub, taji_massive::provider());
-        let mut feed = hub.stream(&ask(), &live_only()).expect("served live");
-        send(&sender, plan_refused());
-        assert_eq!(feed.drain(), Vec::new(), "moved");
-        assert_eq!(
-            (feed.provider(), feed.delay_s()),
-            (taji_robinhood::provider(), None)
-        );
-        send(&sender, plan_refused());
-        let drained = feed.drain();
-        assert!(
-            matches!(&drained[..], [Update::Lapsed { reason, .. }]
-                if reason == "equity:AAPL: no live source left after robinhood-agentic (not entitled); live only"),
-            "{drained:?}"
-        );
-        assert_eq!(
-            opens(&opened),
-            [taji_tradestation::provider(), taji_robinhood::provider()]
-        );
-    }
-
-    /// A tick its vendor marks delayed lapses a live-only stream, and nothing
-    /// after it is heard.
-    #[tokio::test]
-    async fn a_tick_marked_delayed_lapses_a_stream_never_delayed() {
-        let (hub, _, sender, _) = faked(&[taji_tradestation::provider()]);
-        let mut feed = hub.stream(&ask(), &live_only()).expect("served");
-        let quote = |delayed| {
-            TickEvent::Quote(QuoteTick {
-                volume: None,
-                symbol: "AAPL".into(),
-                class: InstrumentClass::Equity,
-                provider: taji_tradestation::provider(),
-                bid_price: Some(Decimal::ONE),
-                ask_price: Some(Decimal::TWO),
-                bid_size: None,
-                ask_size: None,
-                ts_event: None,
-                ts_init: 1,
-                delayed,
-                halted: None,
-                session: None,
-            })
-        };
-        for delayed in [Some(false), Some(true), None] {
-            send(&sender, quote(delayed));
-        }
-        let drained = feed.drain();
-        assert!(
-            matches!(&drained[..], [Update::Quote(_), Update::Lapsed { reason, .. }]
-                if reason == "equity:AAPL: tradestation sent a delayed tick; live only"),
-            "{drained:?}"
-        );
-        assert_eq!(feed.recv().await, None);
-    }
-
-    /// A plan-refused stream with no provider left to move to, pinned to the one
-    /// or refused by every one, ends in one refusal.
-    #[tokio::test]
-    async fn a_plan_refused_stream_with_no_provider_left_ends_refused() {
-        for (case, pin, moves) in [
-            ("pinned", Some(taji_tradestation::provider()), 0),
-            ("every provider refusing", None, 1),
-        ] {
-            let (hub, opened, sender) = two_quoters();
-            let mut feed = open(&hub, &ask(), pin).expect("served");
-            for _ in 0..moves {
-                send(&sender, plan_refused());
-                assert_eq!(feed.drain(), Vec::new(), "{case}: moved");
-            }
-            send(&sender, plan_refused());
-            let drained = feed.drain();
-            assert!(
-                matches!(
-                    &drained[..],
-                    [Update::Refused(Missing {
-                        error: ReadError::NotServed { .. },
-                        ..
-                    })]
-                ),
-                "{case}: {drained:?}"
-            );
-            assert_eq!(opens(&opened).len(), moves + 1, "{case}");
-        }
-    }
-
-    #[test]
-    fn a_fed_feed_lapses_on_a_plan_refusal() {
-        let (tx, mut feed) = Feed::fed(
-            DataProduct::Quotes,
-            &"equity:AAPL".parse().unwrap(),
-            EquitySession::H24,
-            taji_tradestation::provider(),
-        );
-        tx.send(plan_refused()).expect("held");
-        let drained = feed.drain();
-        assert!(
-            matches!(&drained[..], [Update::Lapsed { reason, .. }] if reason == "not entitled"),
-            "{drained:?}"
         );
     }
 
@@ -2861,11 +2801,17 @@ mod tests {
         }
     }
 
-    /// Two live chains filtered apart never share an upstream; the same
-    /// filter does; a provider not declaring a filter word refuses it by name.
+    /// A live chain's underlying and filter key its upstream: two filtered
+    /// apart never share one, the same filter does, and so do `index:SPX` and
+    /// `index:$SPX`, both TradeStation's `$SPX.X`. A provider not declaring a
+    /// filter word refuses it by name.
     #[tokio::test]
     async fn a_live_chains_filter_keys_its_upstream() {
-        let (hub, opened, _, _) = faked(&[taji_ibkr::provider(), taji_alpaca::provider()]);
+        let (hub, opened, _, _) = faked(&[
+            taji_ibkr::provider(),
+            taji_alpaca::provider(),
+            taji_tradestation::provider(),
+        ]);
         let chain = |right: &str, strike_min: Option<&str>| {
             let mut words = vec![("expiry", "2026-12-18"), ("right", right)];
             words.extend(strike_min.map(|s| ("strike_min", s)));
@@ -2894,6 +2840,23 @@ mod tests {
                 "does not take expiry".into()
             )])
         );
+
+        let (_, asked) = hub.serve_ticks_asked();
+        let _feeds = ["index:SPX", "index:$SPX"].map(|item| {
+            let spelled = StreamAsk {
+                symbols: vec![item.parse().unwrap()],
+                ..worded(DataProduct::Chains, &[])
+            };
+            open(&hub, &spelled, Some(taji_tradestation::provider())).expect("served")
+        });
+        let urls: Vec<String> = asked
+            .lock()
+            .expect("the asks")
+            .iter()
+            .map(|ask| taji_tradestation::source::chain_url(ask).expect("spelled"))
+            .collect();
+        let spx = taji_tradestation::quotes::chain_stream_url("$SPX.X", None, None, (None, None));
+        assert_eq!(urls, [spx], "two spellings of one index share one");
     }
 
     /// Delayed IBKR data streams quotes; prints and the book wait for a
@@ -2957,9 +2920,11 @@ mod tests {
     }
 
     /// A lapsed book comes back on its consumer's next ask: the lapse closes
-    /// the hold, whose drop frees the upstream's key, so the ask opens a fresh
-    /// upstream on the same routing and its rows flow. The hub re-opens
-    /// nothing of its own: a consumer that stops asking gets no upstream.
+    /// the hold, so the ask opens a fresh upstream on the same routing and its
+    /// rows flow, whether the lapsed hold was dropped, freeing the upstream's
+    /// key, or is still held, never joined to read an instant `Lapsed`. The
+    /// hub re-opens nothing of its own: a consumer that stops asking gets no
+    /// upstream.
     #[tokio::test]
     async fn a_lapsed_book_reopens_on_its_consumers_next_ask_and_never_unasked() {
         let rh = taji_ibkr::provider();
@@ -3001,58 +2966,41 @@ mod tests {
         assert_eq!(rows(&mut again), [2], "the book's rows resume");
 
         lapse(&slot);
+        tokio::task::yield_now().await;
+        let mut beside = open(&hub, &depth, Some(rh)).expect("served");
         assert_eq!(
-            again
+            opened.lock().expect("the opens").len(),
+            3,
+            "reopened beside the lapsed hold"
+        );
+        send(&slot, frame(3));
+        tokio::task::yield_now().await;
+        assert_eq!(rows(&mut beside), [3], "the fresh upstream flows");
+        drop(again);
+        assert_eq!(hub.ticks.open.lock().expect("the map").len(), 1);
+
+        lapse(&slot);
+        assert_eq!(
+            beside
                 .recv()
                 .await
                 .map(|u| matches!(u, Update::Lapsed { .. })),
             Some(true)
         );
-        drop(again);
+        drop(beside);
         tokio::task::yield_now().await;
         assert_eq!(
             opened.lock().expect("the opens").len(),
-            2,
+            3,
             "nothing re-opens unasked"
         );
         assert!(hub.ticks.open.lock().expect("the map").is_empty());
     }
 
-    /// A lapsed upstream whose first holder is still held is replaced on the
-    /// next ask, not joined to read an instant `Lapsed`.
-    #[tokio::test]
-    async fn a_lapsed_upstream_a_holder_keeps_is_reopened_by_the_next_ask() {
-        let rh = taji_ibkr::provider();
-        let (hub, opened, _, _) = faked(&[rh]);
-        let slot: Arc<Slot> = Arc::default();
-        let (count, held) = (opened.clone(), slot.clone());
-        *hub.ticks.fake.lock().expect("the fake") = Some(Arc::new(move |_, provider, tx| {
-            count.lock().expect("the opens").push(provider);
-            *held.lock().expect("the slot") = Some(tx);
-            Ok(tokio::spawn(std::future::pending::<()>()).abort_handle())
-        }));
-        let depth = StreamAsk {
-            product: DataProduct::Depth,
-            ..ask()
-        };
-        let first = open(&hub, &depth, Some(rh)).expect("served");
-        send(&slot, TickEvent::Lapsed("the source ended".into()));
-        *slot.lock().expect("the slot") = None;
-        // The held stage is a hop.
-        tokio::task::yield_now().await;
-        let mut again = open(&hub, &depth, Some(rh)).expect("served");
-        assert_eq!(opened.lock().expect("the opens").len(), 2, "reopened");
-        send(&slot, frame(1));
-        tokio::task::yield_now().await;
-        assert_eq!(rows(&mut again), [1], "the fresh upstream flows");
-        drop(first);
-        assert_eq!(hub.ticks.open.lock().expect("the map").len(), 1);
-    }
-
     /// A word the product does not stream, a session no word names or past
-    /// regular on daily bars, a timeframe off bars, bars without one and a
-    /// `since_utc`, which no caller needs yet, are each the ask's error, before
-    /// any source.
+    /// regular on daily bars, a timeframe off bars, bars without one, a chain
+    /// of an option and a `since_utc`, which no caller needs yet, are each the
+    /// ask's error, before any source.
     #[tokio::test]
     async fn an_ask_the_stream_does_not_take_is_a_bad_ask() {
         let (hub, opened, _, _) = faked(&[taji_tradestation::provider()]);
@@ -3088,6 +3036,13 @@ mod tests {
                 StreamAsk {
                     product: DataProduct::Bars,
                     ..ask()
+                },
+            ),
+            (
+                "an option's chain",
+                StreamAsk {
+                    symbols: vec!["option:AAPL261218C00330000".parse().unwrap()],
+                    ..worded(DataProduct::Chains, &[])
                 },
             ),
             (
@@ -3191,38 +3146,54 @@ mod tests {
         assert_eq!(seen(&mut h24), all);
     }
 
-    /// A session is an equity's: a future streams every session it trades,
-    /// so one asked `regular` opens as any other.
+    /// Only an equity's quotes are cut to a session. An index's or option's
+    /// after its close is its closing state and streams: 17:00 ET quotes of
+    /// $SPX and an SPXW put are kept, stamped or classified on arrival; and a
+    /// future streams every session it trades, so one asked `regular` opens
+    /// and keeps them as any other.
     #[tokio::test]
-    async fn a_session_on_a_future_is_ignored() {
-        let (hub, opened, _, _) = faked(&[taji_tradestation::provider()]);
-        let es = Subject::of_row(InstrumentClass::Future, "ESZ26").expect("a future");
-        let ask = StreamAsk {
-            symbols: vec![es],
-            session: Some(EquitySession::Regular),
-            ..worded(DataProduct::Quotes, &[])
-        };
-        open(&hub, &ask, None).expect("ESZ26 served");
-        assert_eq!(opens(&opened).len(), 1);
-    }
-
-    /// An index's or option's quote after its close is its closing state and
-    /// streams: 17:00 ET quotes of $SPX and an SPXW put are kept, stamped or
-    /// classified on arrival.
-    #[tokio::test]
-    async fn a_one_session_quote_after_the_close_is_kept() {
+    async fn a_quote_after_the_close_is_kept_on_all_but_an_equity() {
         // 2026-09-15 17:00 ET.
         let five = 1_789_506_000_i64 * 1_000_000_000;
-        for (text, class) in [
-            ("index:$SPX", InstrumentClass::Index),
-            ("option:SPXW261016P05000000", InstrumentClass::Option),
+        let es = Subject::of_row(InstrumentClass::Future, "ESZ26").expect("a future");
+        for (text, item, class, session, kept) in [
+            (
+                "index:$SPX",
+                "index:$SPX".parse().unwrap(),
+                InstrumentClass::Index,
+                EquitySession::H24,
+                2,
+            ),
+            (
+                "option:SPXW261016P05000000",
+                "option:SPXW261016P05000000".parse().unwrap(),
+                InstrumentClass::Option,
+                EquitySession::H24,
+                2,
+            ),
+            (
+                "ESZ26",
+                es,
+                InstrumentClass::Future,
+                EquitySession::Regular,
+                2,
+            ),
+            (
+                "SPY",
+                "equity:SPY".parse().unwrap(),
+                InstrumentClass::Equity,
+                EquitySession::Regular,
+                0,
+            ),
         ] {
-            let (hub, _, sender, _) = faked(&[taji_tradestation::provider()]);
+            let (hub, opened, sender, _) = faked(&[taji_tradestation::provider()]);
             let ask = StreamAsk {
-                symbols: vec![text.parse().unwrap()],
+                symbols: vec![item],
+                session: Some(session),
                 ..worded(DataProduct::Quotes, &[])
             };
             let mut feed = open(&hub, &ask, None).expect(text);
+            assert_eq!(opens(&opened).len(), 1, "{text}");
             for stamp in [(Some(five), five), (None, five)] {
                 let quote = quote_tick(
                     (text, class, taji_tradestation::provider()),
@@ -3238,45 +3209,8 @@ mod tests {
                 .into_iter()
                 .filter(|update| matches!(update, Update::Quote(_)))
                 .count();
-            assert_eq!(quotes, 2, "{text}");
+            assert_eq!(quotes, kept, "{text}");
         }
-    }
-
-    /// A chain stream's underlying is judged before any source opens: an
-    /// option's is the ask's error, and `index:SPX` and `index:$SPX` are
-    /// TradeStation's `$SPX.X`.
-    #[tokio::test]
-    async fn a_chain_streams_underlying_is_judged_before_it_opens() {
-        let (hub, opened, _, _) = faked(&[taji_tradestation::provider()]);
-        let chain = |item: &str| StreamAsk {
-            symbols: vec![item.parse().unwrap()],
-            ..worded(DataProduct::Chains, &[])
-        };
-        assert!(matches!(
-            open(&hub, &chain("option:AAPL261218C00330000"), None),
-            Err(ReadError::BadAsk { .. })
-        ));
-        assert_eq!(opened.lock().expect("the opens").len(), 0);
-        let asked: Arc<Mutex<Vec<TickAsk>>> = Arc::default();
-        let held = asked.clone();
-        // A source's task holds its sender while it streams.
-        let senders = Mutex::new(Vec::new());
-        *hub.ticks.fake.lock().expect("the fake") = Some(Arc::new(move |ask, _, tx| {
-            held.lock().expect("the asks").push(ask.clone());
-            senders.lock().expect("the senders").push(tx);
-            Ok(tokio::spawn(std::future::pending::<()>()).abort_handle())
-        }));
-        let _feeds =
-            ["index:SPX", "index:$SPX"].map(|item| open(&hub, &chain(item), None).expect("served"));
-        let urls: Vec<String> = asked
-            .lock()
-            .expect("the asks")
-            .iter()
-            .map(|ask| taji_tradestation::source::chain_url(ask).expect("spelled"))
-            .collect();
-        let spx = taji_tradestation::quotes::chain_stream_url("$SPX.X", None, None, (None, None));
-        // Both spell the one index: one upstream, shared.
-        assert_eq!(urls, [spx]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3761,66 +3695,57 @@ mod tests {
         );
     }
 
+    /// A quiet book is stale only once its source, having spoken, falls
+    /// silent, never while it speaks nor where it never has: stale at 5 s and
+    /// lost at 15 s from its last message, each said once.
     #[tokio::test(start_paused = true)]
     async fn a_silent_source_is_stale_at_5_s_and_lost_at_15_s_from_its_last_message() {
         let sleep = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
-        let (hub, rh, sender) = by_level();
-        let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
-        send(&sender, book_at(1, 2, &[("bid", 100, 5)]));
-        hear(&sender, 42);
-        sleep(4_500).await;
-        assert_eq!(marks(&mut feed), [(2, Some(2), None)], "live under 5 s");
-        sleep(2_000).await;
-        let stale = marks(&mut feed);
-        assert_eq!(
-            stale
-                .iter()
-                .map(|m| (m.1, m.2.as_deref()))
-                .collect::<Vec<_>>(),
-            [(Some(42), Some("stale"))],
-            "stale, confirmed at the last message"
-        );
-        assert!(stale[0].0 > 2, "restated now");
-        sleep(8_000).await;
-        assert_eq!(marks(&mut feed), [], "said once");
-        sleep(2_000).await;
-        let lost: Vec<_> = marks(&mut feed).into_iter().map(|m| (m.1, m.2)).collect();
-        assert_eq!(lost, [(Some(42), Some("lost".into()))]);
-        send(&sender, book_at(30, 31, &[("bid", 100, 6)]));
-        tokio::task::yield_now().await;
-        assert_eq!(
-            marks(&mut feed),
-            [(31, Some(31), None)],
-            "a real frame is live"
-        );
-    }
-
-    /// A quiet book is stale only once its source, having spoken, falls silent:
-    /// never while it speaks, nor where it never has.
-    #[tokio::test(start_paused = true)]
-    async fn a_quiet_book_whose_source_speaks_or_never_has_is_never_stale() {
-        for (case, speaks) in [("still speaking", true), ("never heard", false)] {
+        for (case, quiet_s, speaks) in [
+            ("heard once, at its book", 0, false),
+            ("still speaking", 27, true),
+            ("never heard", 30, false),
+        ] {
             eprintln!("case: {case}");
             let (hub, rh, sender) = by_level();
             let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
             send(&sender, book_at(1, 2, &[("bid", 100, 5)]));
-            if speaks {
-                for at in 3..30 {
+            for at in 3..3 + quiet_s {
+                if speaks {
                     hear(&sender, at);
-                    a_second().await;
                 }
-            } else {
-                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                a_second().await;
             }
-            assert_eq!(marks(&mut feed), [(2, Some(2), None)], "{case}");
 
             hear(&sender, 42);
-            tokio::time::sleep(std::time::Duration::from_millis(7_500)).await;
-            let stale: Vec<_> = marks(&mut feed).into_iter().map(|m| (m.1, m.2)).collect();
+            sleep(4_500).await;
             assert_eq!(
-                stale,
-                [(Some(42), Some("stale".into()))],
-                "{case}, then silent"
+                marks(&mut feed),
+                [(2, Some(2), None)],
+                "{case}: live under 5 s"
+            );
+            sleep(2_000).await;
+            let stale = marks(&mut feed);
+            assert_eq!(
+                stale
+                    .iter()
+                    .map(|m| (m.1, m.2.as_deref()))
+                    .collect::<Vec<_>>(),
+                [(Some(42), Some("stale"))],
+                "{case}: stale, confirmed at the last message"
+            );
+            assert!(stale[0].0 > 2, "{case}: restated now");
+            sleep(8_000).await;
+            assert_eq!(marks(&mut feed), [], "{case}: said once");
+            sleep(2_000).await;
+            let lost: Vec<_> = marks(&mut feed).into_iter().map(|m| (m.1, m.2)).collect();
+            assert_eq!(lost, [(Some(42), Some("lost".into()))], "{case}");
+            send(&sender, book_at(30, 31, &[("bid", 100, 6)]));
+            tokio::task::yield_now().await;
+            assert_eq!(
+                marks(&mut feed),
+                [(31, Some(31), None)],
+                "{case}: a real frame is live"
             );
         }
     }
@@ -4019,24 +3944,22 @@ mod tests {
         }
     }
 
+    /// A by-order book ends with either side: its last consumer's drop aborts
+    /// the provider, and the provider's lapse reaches a consumer in its words.
     #[tokio::test(start_paused = true)]
-    async fn a_by_order_providers_lapse_reaches_the_consumer() {
-        let (hub, rh, sender, _) = by_order();
-        let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
-        send(&sender, TickEvent::Lapsed("the venue hung up".into()));
-        assert!(
-            matches!(feed.recv().await, Some(Update::Lapsed { reason, .. }) if reason == "the venue hung up")
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_last_consumer_of_a_book_dropped_aborts_its_provider() {
+    async fn a_by_order_book_ends_with_its_last_consumer_or_its_provider() {
         let (hub, rh, sender, gone) = by_order();
         let feed = open(&hub, &depth(), Some(rh)).expect("served");
         *sender.lock().expect("the slot") = None;
         drop(feed);
         crate::hub::tests::settle("the provider aborted", || gone.load(Ordering::SeqCst)).await;
         assert!(hub.ticks.open.lock().expect("the map").is_empty());
+
+        let mut feed = open(&hub, &depth(), Some(rh)).expect("served");
+        send(&sender, TickEvent::Lapsed("the venue hung up".into()));
+        assert!(
+            matches!(feed.recv().await, Some(Update::Lapsed { reason, .. }) if reason == "the venue hung up")
+        );
     }
 
     /// A live chain keys on its underlying under the option class, option

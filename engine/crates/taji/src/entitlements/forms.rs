@@ -273,33 +273,6 @@ mod tests {
     use super::*;
     use crate::plugin::Registry;
 
-    /// A form that types a key opens no host; a sign-in opens its `authorize` URL's bare one.
-    #[test]
-    fn a_form_opens_the_host_its_sign_in_sends_the_browser_to() {
-        let all = forms(&crate::wire::fixture::composed());
-        for form in all.iter().filter(|f| f.decl.kind == LinkKind::Fields) {
-            assert!(
-                form.opens.is_empty(),
-                "{}: {:?}",
-                form.decl.form,
-                form.opens
-            );
-        }
-        let oauth: Vec<_> = all
-            .iter()
-            .filter(|f| f.decl.kind == LinkKind::Oauth)
-            .collect();
-        assert!(!oauth.is_empty());
-        for form in oauth {
-            assert!(
-                matches!(&form.opens[..], [host] if !host.contains('/') && !host.contains("://")),
-                "{}: {:?}",
-                form.decl.form,
-                form.opens
-            );
-        }
-    }
-
     /// A form serves the hosts its plugin's `[sign_in]` sends the key to; one
     /// whose plugin declares no sign-in serves none.
     #[test]
@@ -363,11 +336,12 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
         assert!(form("tailscale").hosts.is_empty());
     }
 
-    /// Every first-party form has a seat, and each `post` and `again` it serves,
-    /// its fields filled as the sheet fills them, is a body the link verb it
-    /// names accepts.
+    /// Every first-party form has a seat. One that types a key opens no host,
+    /// and a sign-in opens its `authorize` URL's bare one; each `post` and
+    /// `again` a form serves, its fields filled as the sheet fills them, is a
+    /// body the link verb it names accepts.
     #[test]
-    fn every_form_has_a_seat_whose_posts_parse_as_their_link_verb() {
+    fn every_form_has_a_seat_opens_its_sign_ins_host_alone_and_posts_as_its_link_verb() {
         let all = forms(&crate::wire::fixture::composed());
         assert_eq!(all.len(), 20);
         let unseated: Vec<_> = all
@@ -379,6 +353,27 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
             unseated.is_empty(),
             "first-party forms with no seat: {unseated:?}"
         );
+        for form in all.iter().filter(|f| f.decl.kind == LinkKind::Fields) {
+            assert!(
+                form.opens.is_empty(),
+                "{}: {:?}",
+                form.decl.form,
+                form.opens
+            );
+        }
+        let oauth: Vec<_> = all
+            .iter()
+            .filter(|f| f.decl.kind == LinkKind::Oauth)
+            .collect();
+        assert!(!oauth.is_empty());
+        for form in oauth {
+            assert!(
+                matches!(&form.opens[..], [host] if !host.contains('/') && !host.contains("://")),
+                "{}: {:?}",
+                form.decl.form,
+                form.opens
+            );
+        }
         for form in all {
             let typed = form.decl.fields.iter().map(|f| {
                 let value = match f.kind {
@@ -825,8 +820,10 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
         )
     }
 
+    /// A manifest's form is served once, a second of its id refused with its
+    /// plugin, and with no seat it serves no post.
     #[test]
-    fn a_form_id_already_served_is_refused() {
+    fn a_manifests_form_is_served_once_and_null_without_a_seat() {
         let mut registry = Registry::default();
         admitted(&mut registry, "hi", &["hi-paper"]).expect("the first");
         assert_eq!(
@@ -837,25 +834,9 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
             admitted(&mut registry, "ho", &["ho", "ho"]),
             Err("plugin ho: [[link]] `ho` is already served".into())
         );
-        assert_eq!(
-            forms(&registry)
-                .iter()
-                .filter(|f| f.decl.form == "hi-paper")
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn a_manifest_form_without_a_seat_serves_null() {
-        let (wake, _lanes) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(
-            Arc::new(Declares("hi".into(), vec!["hi-paper".into()])),
-            &wake,
-            None,
-        );
         let all = forms(&registry);
+        assert_eq!(all.iter().filter(|f| f.decl.form == "hi-paper").count(), 1);
+
         let hi = all.last().unwrap();
         assert_eq!(
             (hi.plugin.as_str(), hi.decl.form.as_str()),

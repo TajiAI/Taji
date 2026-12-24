@@ -380,6 +380,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # `#[test]` functions in this workspace, then in the ones with a Cargo.lock of their own. The numbers do not rise as Taji grows.
+      - name: At most 7,500 Rust tests
+        run: |
+          tests='^ *#\[(tokio::)?test[](]'
+          all=$(git grep -hE "$tests" -- '*.rs' | wc -l)
+          theirs=$(git ls-files '*/Cargo.lock' | xargs -n1 dirname | xargs git grep -hE "$tests" -- | wc -l)
+          ours=$((all - theirs))
+          echo "$ours of 7500 here, $((theirs)) of 2150 in the other workspaces"
+          (( ours <= 7500 && theirs <= 2150 )) || { echo "::error::Too many Rust tests: make the new check a row or a step of a test that has its rule, or join two that share one (docs/contribute/test-strategy.md, When is a new check a new test?)"; exit 1; }
       # The toolchain and the rustfmt and clippy components rust-toolchain.toml pins.
       - run: rustup toolchain install
       - *sccache-action

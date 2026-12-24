@@ -635,16 +635,6 @@ mod tests {
         assert!(got.headers.get("uw-client-api-id").is_none());
     }
 
-    #[tokio::test]
-    async fn an_empty_data_is_an_empty_answer() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
-            .mount(&server)
-            .await;
-        assert_eq!(client(&server).iv_rank("SPY", None).await, Ok(vec![]));
-    }
-
     fn print(id: &str, at: &str) -> Value {
         json!({"id": id, "option_chain_id": "SPY261218C00100000", "executed_at": at,
                "price": "1.00", "size": 1, "canceled": false})
@@ -883,18 +873,27 @@ mod tests {
         (server, c)
     }
 
+    /// A capped token's two headers are its quota: a day's count at the limit
+    /// refuses the next request unsent until the reset, one short of it does
+    /// not. One header alone, or neither, leaves the token unbounded.
     #[tokio::test]
-    async fn a_tokens_two_headers_set_its_quota_and_without_both_it_is_unbounded() {
+    async fn a_tokens_two_headers_set_its_quota_and_a_spent_one_holds_it_to_the_reset() {
         let headers = [
             ("x-uw-token-req-limit", "1000"),
-            ("x-uw-daily-req-count", "40"),
+            ("x-uw-daily-req-count", "999"),
         ];
-        for (case, headers, quota, basis) in [
-            ("both", &headers[..], Some((1000, DAY)), "venue"),
-            ("neither", &headers[..0], None, "unbounded"),
-            ("the limit alone", &headers[..1], None, "unbounded"),
+        let spent = [
+            ("x-uw-token-req-limit", "1000"),
+            ("x-uw-daily-req-count", "1000"),
+        ];
+        for (case, headers, quota, basis, held) in [
+            ("one left", &headers[..], Some((1000, DAY)), "venue", false),
+            ("spent", &spent[..], Some((1000, DAY)), "venue", true),
+            ("neither", &headers[..0], None, "unbounded", false),
+            ("the limit alone", &headers[..1], None, "unbounded", false),
+            ("the count alone", &headers[1..], None, "unbounded", false),
         ] {
-            let (_server, c) = headed(headers).await;
+            let (server, c) = headed(headers).await;
             c.check().await.unwrap();
             let spend = c.budget.spend();
             assert_eq!(spend.quota.map(|q| (q, spend.window)), quota, "{case}");
@@ -905,26 +904,23 @@ mod tests {
                 "{case}: Spend counts this process's requests"
             );
             assert_eq!(spend.debt, 0, "{case}");
-        }
-    }
 
-    #[tokio::test]
-    async fn a_spent_count_refuses_the_next_request_unsent_until_the_reset() {
-        let (server, c) = headed(&[
-            ("x-uw-token-req-limit", "1000"),
-            ("x-uw-daily-req-count", "1000"),
-        ])
-        .await;
-        c.check().await.unwrap();
-        let Err(UwError::RateLimited { retry_after_s }) = c.check().await else {
-            panic!("not refused");
-        };
-        let want = until_reset(taji_plugin::clock::now());
-        assert!(
-            retry_after_s.abs_diff(want) <= 2,
-            "{retry_after_s} vs {want}"
-        );
-        assert_eq!(sent(&server).await, 1);
+            let next = c.check().await;
+            if !held {
+                assert_eq!(next, Ok(()), "{case}");
+                assert_eq!(sent(&server).await, 2, "{case}");
+                continue;
+            }
+            assert_eq!(sent(&server).await, 1, "{case}: refused unsent");
+            let Err(UwError::RateLimited { retry_after_s }) = next else {
+                panic!("{case}: not refused");
+            };
+            let want = until_reset(taji_plugin::clock::now());
+            assert!(
+                retry_after_s.abs_diff(want) <= 2,
+                "{case}: {retry_after_s} vs {want}"
+            );
+        }
     }
 
     #[test]

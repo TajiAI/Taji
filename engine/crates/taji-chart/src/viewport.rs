@@ -149,31 +149,11 @@ mod tests {
         Viewport::fit(time_min, time_max, 30.0, 40.0, 800.0, 600.0)
     }
 
+    /// The visible ranges meet the screen's edges, the highest price at the
+    /// top; a time or a price goes to the screen and back; and the matrix the
+    /// GPU draws with is that same transform.
     #[test]
-    fn a_time_and_a_price_round_trip_through_the_screen() {
-        let vp = test_viewport();
-        let times = [1_735_689_600.0, 1_735_776_000.0, 1_740_000_000.0];
-        for &t in &times {
-            let screen_x = vp.time_to_screen(t);
-            let back = vp.screen_to_time(screen_x);
-            assert!(
-                (t - back).abs() < 1e-6,
-                "time roundtrip failed: {t} -> {screen_x} -> {back}"
-            );
-        }
-        let prices = [30.0, 35.0, 40.0, 32.5, 38.7];
-        for &p in &prices {
-            let screen_y = vp.price_to_screen(p);
-            let back = vp.screen_to_price(screen_y);
-            assert!(
-                (p - back).abs() < 1e-10,
-                "price roundtrip failed: {p} -> {screen_y} -> {back}"
-            );
-        }
-    }
-
-    #[test]
-    fn fit_maps_the_visible_ranges_to_the_screens_edges_higher_prices_higher_up() {
+    fn a_fit_viewport_maps_its_ranges_to_the_screen_and_back() {
         let vp = test_viewport();
         let (t_min, t_max) = vp.visible_time_range();
         let (p_min, p_max) = vp.visible_price_range();
@@ -193,6 +173,34 @@ mod tests {
             y_high < y_low,
             "higher price should have lower screen y: {y_high} vs {y_low}"
         );
+
+        let times = [1_735_689_600.0, 1_735_776_000.0, 1_740_000_000.0];
+        for &t in &times {
+            let screen_x = vp.time_to_screen(t);
+            let back = vp.screen_to_time(screen_x);
+            assert!(
+                (t - back).abs() < 1e-6,
+                "time roundtrip failed: {t} -> {screen_x} -> {back}"
+            );
+        }
+        let prices = [30.0, 35.0, 40.0, 32.5, 38.7];
+        for &p in &prices {
+            let screen_y = vp.price_to_screen(p);
+            let back = vp.screen_to_price(screen_y);
+            assert!(
+                (p - back).abs() < 1e-10,
+                "price roundtrip failed: {p} -> {screen_y} -> {back}"
+            );
+        }
+
+        let m = vp.matrix();
+        // [x_scale, 0, 0, y_scale, x_offset, y_offset]
+        assert_eq!(m[0], vp.x_scale);
+        assert_eq!(m[1], 0.0);
+        assert_eq!(m[2], 0.0);
+        assert_eq!(m[3], vp.y_scale);
+        assert_eq!(m[4], vp.x_offset);
+        assert_eq!(m[5], vp.y_offset);
     }
 
     #[test]
@@ -240,18 +248,5 @@ mod tests {
         assert!((times - 2.0).abs() < 1e-6, "times narrowed {times}x");
         let prices = (p_max_before - p_min_before) / (p_max_after - p_min_after);
         assert!((prices - 2.0).abs() < 1e-6, "prices narrowed {prices}x");
-    }
-
-    #[test]
-    fn matrix_format() {
-        let vp = test_viewport();
-        let m = vp.matrix();
-        // [x_scale, 0, 0, y_scale, x_offset, y_offset]
-        assert_eq!(m[0], vp.x_scale);
-        assert_eq!(m[1], 0.0);
-        assert_eq!(m[2], 0.0);
-        assert_eq!(m[3], vp.y_scale);
-        assert_eq!(m[4], vp.x_offset);
-        assert_eq!(m[5], vp.y_offset);
     }
 }

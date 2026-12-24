@@ -4136,14 +4136,18 @@ mod tests {
     }
 
     /// With nothing linked, a search lists the symbols the store holds bars
-    /// for, never `not_served`; none held, the refusal stands.
+    /// for, never `not_served`; none held, the refusal stands. `exact`, over the
+    /// listings, answers each class's rows whose symbol is the text, each its
+    /// own item (NASDAQ:NDX an index, a held NDX an equity); none is an empty
+    /// answer, not a refusal.
     #[tokio::test]
-    async fn a_search_with_nothing_linked_lists_what_the_store_holds() {
+    async fn a_search_with_nothing_linked_answers_off_the_store_loose_or_exact() {
+        use arrow::array::AsArray;
         let (_tmp, store) = store();
-        for symbol in ["AAPU", "AAPL", "MSFT"] {
+        for symbol in ["AAPU", "AAPL", "MSFT", "NDX", "NDXX"] {
             hold(&store, symbol);
         }
-        let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
+        let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store.clone());
         let search = |word: &str| Unit {
             class: Equity,
             words: BTreeMap::from([("search".to_string(), word.to_string())]),
@@ -4156,7 +4160,6 @@ mod tests {
         let typed = super::super::reference::typed(DataProduct::Search, Equity, None, &found)
             .expect("the search rows");
         let column = |name: &str| -> Vec<Option<String>> {
-            use arrow::array::AsArray;
             let column = typed.column_by_name(name).expect("the column");
             column
                 .as_string::<i32>()
@@ -4177,18 +4180,8 @@ mod tests {
             read_body(&hub, &search("ZZZQ"), None).await,
             Err(ReadError::NotServed { .. })
         ));
-    }
 
-    /// `exact` answers each class's rows whose symbol is the text, each its
-    /// own item (NASDAQ:NDX an index, a held NDX an equity);
-    /// none is an empty answer, not a refusal.
-    #[tokio::test]
-    async fn an_exact_search_answers_each_class_its_own_item() {
-        let (_tmp, store) = store();
-        hold(&store, "NDX");
-        hold(&store, "NDXX");
         super::super::listings::embed(&store).expect("the listings");
-        let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
         let items = async |class: InstrumentClass, text: &str| -> Vec<Option<String>> {
             let ask = Unit {
                 class,
@@ -4201,7 +4194,6 @@ mod tests {
             let found = read_body(&hub, &ask, None).await.expect("an answer");
             let typed = super::super::reference::typed(DataProduct::Search, class, None, &found)
                 .expect("the search rows");
-            use arrow::array::AsArray;
             typed
                 .column_by_name("item")
                 .expect("item")
@@ -4236,6 +4228,28 @@ mod tests {
             matches!(&refused, Err(ReadError::BadAsk { .. })),
             "{refused:?}"
         );
+    }
+
+    /// A `fundamentals` get names a kind word; every other product passes.
+    #[test]
+    fn a_fundamentals_get_names_a_kind() {
+        let get = |product, words: &[(&str, &str)]| Get {
+            words: words
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            ..Get::new(product, vec!["equity:AAPL".parse().unwrap()], SATURDAY)
+        };
+        assert!(fundamental_kind(&get(DataProduct::Fundamentals, &[("kind", "float")])).is_ok());
+        for words in [&[][..], &[("kind", "financials")][..]] {
+            assert!(matches!(
+                fundamental_kind(&get(DataProduct::Fundamentals, words)),
+                Err(ReadError::BadAsk { reason }) if reason.starts_with("kind: one of income")
+            ));
+        }
+        assert!(fundamental_kind(&get(DataProduct::Earnings, &[])).is_ok());
+        let mut g = get(DataProduct::Fundamentals, &[]);
+        assert!(matches!(lift(&mut g), Err(ReadError::BadAsk { .. })));
     }
 
     /// A tick span the vendor clamped is answered `clamped` and ends on a whole
@@ -4289,32 +4303,28 @@ mod tests {
         }
     }
 
-    /// A point answer's `limit` is a top-N: it never says a cursor follows.
+    /// A limit cuts a point answer to its top N, which says no cursor follows,
+    /// and never a metered tick span: bought whole in one read, it answers every
+    /// row bought, for paging it would buy it again.
     #[test]
-    fn a_point_answers_limit_rows_and_is_never_clamped() {
-        let ask = Unit {
+    fn a_limit_cuts_a_point_answer_and_never_a_bought_tick_span() {
+        let (_tmp, store) = store();
+        let screen = Unit {
             limit: Some(2),
             ..ask(DataProduct::Screener, None, None)
         };
-        let (_tmp, store) = store();
         let read = |_: &Unit| Ok(json!({ "rows": [{ "n": 1 }, { "n": 2 }, { "n": 3 }] }));
         let body =
-            serve_read(&ask, taji_alpaca::provider(), &store, SATURDAY, &read).expect("rows");
+            serve_read(&screen, taji_alpaca::provider(), &store, SATURDAY, &read).expect("rows");
         assert_eq!(body["rows"].as_array().map(Vec::len), Some(2), "{body}");
         assert!(body.get("clamped").is_none_or(|c| c.is_null()), "{body}");
-    }
 
-    /// A metered tick span is bought whole once, so its answer is every row
-    /// bought, past the ask's `limit`: paging it would buy it again.
-    #[test]
-    fn a_bought_tick_span_answers_every_row_unpaged() {
         let from = SATURDAY - 7 * DAY;
         let ask = Unit {
             asked: Some("equity:AAPL".parse().unwrap()),
             limit: Some(5),
             ..ask(DataProduct::Trades, Some(from), Some(from + 60))
         };
-        let (_tmp, store) = store();
         let asked = std::cell::Cell::new(0);
         let read = |_: &Unit| {
             asked.set(asked.get() + 1);
@@ -4333,54 +4343,62 @@ mod tests {
         );
     }
 
-    /// A provider takes the searches it declares. TradeStation lists a root's
-    /// contracts as they stand now and over no range, its listing stating no
-    /// listing date; equities only as a symbol list's `members` or the `lists`.
-    /// Schwab lists a future root's contracts and, as TradeStation, finds none
-    /// by text.
+    /// A provider takes the searches and serves the fundamentals kinds it
+    /// declares. TradeStation lists a root's contracts as they stand now and over
+    /// no range, its listing stating no listing date; equities only as a symbol
+    /// list's `members` or the `lists`. Schwab lists a future root's contracts
+    /// and, as TradeStation, finds none by text. Massive serves its seven kinds,
+    /// Robinhood `analyst`, `float` and `income`; a kind-less ask is `details`'
+    /// own input and passes; one that serves no kind reads no fundamentals.
     #[test]
-    fn a_provider_takes_the_searches_it_declares() {
+    fn a_provider_takes_the_searches_and_fundamentals_kinds_it_declares() {
+        use DataProduct::{Fundamentals, Search};
+        let _table = crate::hub::plugin::TABLE.blocking_read();
         let (alpaca, databento) = (taji_alpaca::provider(), taji_databento::provider());
+        let (massive, robinhood) = (taji_massive::provider(), taji_robinhood::provider());
         let tradestation = taji_tradestation::provider();
         let future = InstrumentClass::Future;
+        let nq = &[("contracts", "NQ")][..];
         let over_a_range = &[("contracts", "NQ"), ("from", ""), ("to", "")][..];
-        for (provider, class, words, want) in [
-            (tradestation, future, &[("contracts", "NQ")][..], None),
-            (
-                tradestation,
-                future,
-                over_a_range,
-                Some("does not take from"),
-            ),
-            (
-                tradestation,
-                Equity,
-                &[("contracts", "NQ")][..],
-                Some("lists no equity"),
-            ),
-            (tradestation, Equity, &[("members", "SP500")][..], None),
-            (tradestation, Equity, &[("lists", "all")][..], None),
-            (
-                tradestation,
-                Equity,
-                &[("symbols", "equity:KO")][..],
-                Some("lists no equity"),
-            ),
+        let members = &[("members", "SP500")][..];
+        let lists = &[("lists", "all")][..];
+        let symbols = &[("symbols", "equity:KO")][..];
+        let no_range = Some("does not take from");
+        let no_equity = Some("lists no equity");
+        let [analyst, balance, float, income] =
+            ["analyst", "balance", "float", "income"].map(|kind| [("kind", kind)]);
+        let no_analyst = Some("serves no analyst fundamentals");
+        let no_balance = Some("serves no balance fundamentals");
+        for (provider, class, product, words, want) in [
+            (tradestation, future, Search, nq, None),
+            (tradestation, future, Search, over_a_range, no_range),
+            (tradestation, Equity, Search, nq, no_equity),
+            (tradestation, Equity, Search, members, None),
+            (tradestation, Equity, Search, lists, None),
+            (tradestation, Equity, Search, symbols, no_equity),
             // A symbol list is TradeStation's alone.
             (
                 alpaca,
                 Equity,
-                &[("members", "SP500")][..],
+                Search,
+                members,
                 Some("does not take members"),
             ),
             // Its definition history is the range's listing date.
-            (databento, future, over_a_range, None),
+            (databento, future, Search, over_a_range, None),
+            (massive, Equity, Fundamentals, &income[..], None),
+            (robinhood, Equity, Fundamentals, &analyst[..], None),
+            (robinhood, Equity, Fundamentals, &float[..], None),
+            (robinhood, Equity, Fundamentals, &income[..], None),
+            (robinhood, Equity, Fundamentals, &balance[..], no_balance),
+            (massive, Equity, Fundamentals, &analyst[..], no_analyst),
+            (robinhood, Equity, Fundamentals, &[][..], None),
         ] {
             assert_eq!(
                 why_not(
                     provider,
                     class,
-                    DataProduct::Search,
+                    product,
                     None,
                     EquitySession::Regular,
                     Span::History,
@@ -4394,44 +4412,7 @@ mod tests {
         let schwab = |listing| search_why_not(taji_schwab::provider(), future, listing, false);
         assert_eq!(schwab(true), None);
         assert_eq!(schwab(false).as_deref(), Some("finds no future by text"));
-    }
 
-    /// A provider serves the fundamentals kinds it declares: Massive its seven,
-    /// Robinhood `analyst`, `float` and `income`; a kind-less ask is `details`' own
-    /// input and passes; one that serves no kind reads no fundamentals.
-    #[test]
-    fn a_provider_serves_the_fundamentals_kinds_it_declares() {
-        let _table = crate::hub::plugin::TABLE.blocking_read();
-        let kind = |provider, words: &[(&str, &str)]| {
-            why_not(
-                provider,
-                Equity,
-                DataProduct::Fundamentals,
-                None,
-                EquitySession::Regular,
-                Span::History,
-                words,
-            )
-        };
-        assert_eq!(kind(taji_massive::provider(), &[("kind", "income")]), None);
-        assert_eq!(
-            kind(taji_robinhood::provider(), &[("kind", "analyst")]),
-            None
-        );
-        assert_eq!(kind(taji_robinhood::provider(), &[("kind", "float")]), None);
-        assert_eq!(
-            kind(taji_robinhood::provider(), &[("kind", "income")]),
-            None
-        );
-        assert_eq!(
-            kind(taji_robinhood::provider(), &[("kind", "balance")]).as_deref(),
-            Some("serves no balance fundamentals")
-        );
-        assert_eq!(
-            kind(taji_massive::provider(), &[("kind", "analyst")]).as_deref(),
-            Some("serves no analyst fundamentals")
-        );
-        assert_eq!(kind(taji_robinhood::provider(), &[]), None);
         for (provider, _) in capped() {
             assert!(
                 !kinds(provider).is_empty()
@@ -4441,10 +4422,10 @@ mod tests {
                 "{provider:?} reads fundamentals of no kind"
             );
         }
-        assert_eq!(kinds(taji_massive::provider()).len(), 7);
-        assert!(kinds(taji_alpaca::provider()).is_empty());
+        assert_eq!(kinds(massive).len(), 7);
+        assert!(kinds(alpaca).is_empty());
         assert_eq!(
-            kinds(taji_massive::provider())
+            kinds(massive)
                 .iter()
                 .map(|k| k.word())
                 .collect::<std::collections::BTreeSet<_>>(),
@@ -4453,28 +4434,6 @@ mod tests {
                 .chain([FundamentalKind::Ratios.word()])
                 .collect()
         );
-    }
-
-    /// A `fundamentals` get names a kind word; every other product passes.
-    #[test]
-    fn a_fundamentals_get_names_a_kind() {
-        let get = |product, words: &[(&str, &str)]| Get {
-            words: words
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                .collect(),
-            ..Get::new(product, vec!["equity:AAPL".parse().unwrap()], SATURDAY)
-        };
-        assert!(fundamental_kind(&get(DataProduct::Fundamentals, &[("kind", "float")])).is_ok());
-        for words in [&[][..], &[("kind", "financials")][..]] {
-            assert!(matches!(
-                fundamental_kind(&get(DataProduct::Fundamentals, words)),
-                Err(ReadError::BadAsk { reason }) if reason.starts_with("kind: one of income")
-            ));
-        }
-        assert!(fundamental_kind(&get(DataProduct::Earnings, &[])).is_ok());
-        let mut g = get(DataProduct::Fundamentals, &[]);
-        assert!(matches!(lift(&mut g), Err(ReadError::BadAsk { .. })));
     }
 
     const DAY: i64 = 86_400;
@@ -4531,49 +4490,77 @@ mod tests {
             .collect()
     }
 
-    /// A listing is stamped at its ask's start, so a search asked wider is
-    /// listed whole again: each contract once, at the new start.
+    /// A range asked again from earlier answers and holds each row once. A
+    /// listing, stamped at its ask's start, is listed whole again at the new
+    /// one. A whole-history vendor (Massive's earnings) answers rows outside the
+    /// span: only the span's are written, so a row it changes before the span
+    /// grows over it is held as it stands then.
     #[test]
-    fn a_search_asked_from_earlier_lists_each_contract_once() {
-        let (_tmp, store) = store();
+    fn a_range_asked_again_from_earlier_holds_each_row_once() {
         // 2026-10-01, -05, -09 and -12, midnight UTC.
-        let (oct1, oct5, oct9, now) = (1_790_812_800, 1_791_158_400, 1_791_504_000, 1_791_763_200);
-        let listing = |from: i64, _to: i64| -> Result<Vec<Value>, TradingError> {
-            Ok(["NQZ26", "NQH27"]
-                .iter()
-                .map(|s| json!({"ts_utc": from, "symbol": s, "expiry": "2026-12-18"}))
-                .collect())
-        };
-        let search = |from: i64| Unit {
+        let (oct1, oct5, oct9, oct12) =
+            (1_790_812_800, 1_791_158_400, 1_791_504_000, 1_791_763_200);
+        let q = |n: i64| SATURDAY - SATURDAY.rem_euclid(DAY) - n * 91 * DAY;
+        let listing = Unit {
             class: InstrumentClass::Future,
             asked: None,
             words: [("contracts".to_string(), "NQ".to_string())].into(),
-            ..ask(DataProduct::Search, Some(from), Some(oct9))
+            ..ask(DataProduct::Search, None, None)
         };
-        serve_range(
-            &search(oct5),
-            taji_tradestation::provider(),
-            &store,
-            now,
-            &listing,
-        )
-        .expect("first");
-        let body = serve_range(
-            &search(oct1),
-            taji_tradestation::provider(),
-            &store,
-            now,
-            &listing,
-        )
-        .expect("wider");
-        let symbols: Vec<&Value> = body["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| &r["symbol"])
-            .collect();
-        assert_eq!(symbols, [&json!("NQH27"), &json!("NQZ26")], "{body}");
-        assert_eq!(stamps(&body), [oct1, oct1]);
+        let listed = |from: i64| {
+            ["NQZ26", "NQH27"]
+                .map(|s| json!({"ts_utc": from, "symbol": s, "expiry": "2026-12-18"}))
+                .to_vec()
+        };
+        let history = |old: &str| {
+            [3, 2, 1]
+                .map(|n| json!({ "ts_utc": q(n), "eps_actual": if n == 3 { old } else { "1" } }))
+                .to_vec()
+        };
+        for (provider, asked, to, reads, (field, want)) in [
+            (
+                taji_tradestation::provider(),
+                listing,
+                oct9,
+                [(oct5, oct12, listed(oct5)), (oct1, oct12, listed(oct1))],
+                ("symbol", vec![(oct1, "NQH27"), (oct1, "NQZ26")]),
+            ),
+            (
+                taji_massive::provider(),
+                ask(DataProduct::Earnings, None, None),
+                q(1) + DAY,
+                [
+                    (q(2), SATURDAY, history("1.00")),
+                    (q(3), SATURDAY + 60, history("1.10")),
+                ],
+                ("eps_actual", vec![(q(3), "1.10"), (q(2), "1"), (q(1), "1")]),
+            ),
+        ] {
+            let case = provider.wire();
+            let (_tmp, store) = store();
+            let figures = |body: &Value| -> Vec<(i64, String)> {
+                let rows = body["rows"].as_array().expect("rows").iter();
+                let words = rows.map(|row| row[field].as_str().expect("a word").to_string());
+                stamps(body).into_iter().zip(words).collect()
+            };
+            let want: Vec<_> = (want.into_iter())
+                .map(|(ts, word)| (ts, word.to_string()))
+                .collect();
+            let ranged = |from| Unit {
+                from: Some(from),
+                to: Some(to),
+                ..asked.clone()
+            };
+            let earlier = ranged(reads[1].0);
+            let bodies = reads.map(|(from, now, rows)| {
+                let fetch = |_: i64, _: i64| Ok(rows.clone());
+                serve_range(&ranged(from), provider, &store, now, &fetch)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+            });
+            assert_eq!(figures(&bodies[1]), want, "{case}");
+            let held = held_range(&earlier, Some(provider), &store).expect("held");
+            assert_eq!(figures(&held), want, "{case}: {held}");
+        }
     }
 
     /// A range read that fetches answers off its own fetch while the writer is
@@ -4617,45 +4604,6 @@ mod tests {
             stamps(&body),
             (from..to).step_by(86_400).collect::<Vec<_>>()
         );
-    }
-
-    /// A whole-history vendor (Massive's earnings) answers rows outside the
-    /// span: only the span's are written, so a row it changes before the span
-    /// grows over it is held once.
-    #[test]
-    fn a_row_outside_the_span_is_not_held() {
-        let (_tmp, store) = store();
-        let q = |n: i64| SATURDAY - SATURDAY.rem_euclid(DAY) - n * 91 * DAY;
-        let history = |old: &'static str| {
-            move |_: i64, _: i64| -> Result<Vec<Value>, TradingError> {
-                Ok([3, 2, 1]
-                    .map(
-                        |n| json!({ "ts_utc": q(n), "eps_actual": if n == 3 { old } else { "1" } }),
-                    )
-                    .to_vec())
-            }
-        };
-        let first = ask(DataProduct::Earnings, Some(q(2)), Some(q(1) + DAY));
-        serve_range(
-            &first,
-            taji_massive::provider(),
-            &store,
-            SATURDAY,
-            &history("1.00"),
-        )
-        .expect("first");
-        let grown = ask(DataProduct::Earnings, Some(q(3)), Some(q(1) + DAY));
-        serve_range(
-            &grown,
-            taji_massive::provider(),
-            &store,
-            SATURDAY + 60,
-            &history("1.10"),
-        )
-        .expect("grown");
-        let held = held_range(&grown, Some(taji_massive::provider()), &store).expect("held");
-        assert_eq!(stamps(&held), [q(3), q(2), q(1)], "{held}");
-        assert_eq!(held["rows"][0]["eps_actual"], "1.10", "{held}");
     }
 
     /// The tail past the last complete session answers a later read with the
@@ -4910,69 +4858,70 @@ mod tests {
         }
     }
 
+    /// A covered ask asks no vendor. One past the held span asks for the new day
+    /// and a day of overlap alone, and answers and holds both as one union: an
+    /// overlap row as held is one row, and one published late inside it joins
+    /// off that same fetch, nothing refetched or forgotten, metered or not.
     #[test]
-    fn a_range_ask_past_the_stored_span_fetches_the_tail_alone_and_answers_both() {
-        let (_tmp, store) = store();
-        let log = std::cell::RefCell::new(Vec::new());
+    fn a_range_ask_past_the_stored_span_fetches_the_tail_alone_and_joins_it() {
         let start = SATURDAY - 10 * DAY - SATURDAY.rem_euclid(DAY);
-        let first = ask(DataProduct::News, Some(start), Some(start + 5 * DAY));
-        let body = serve_range(
-            &first,
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY,
-            &vendor(&log, None),
-        )
-        .expect("first");
-        assert_eq!(body["source"], "alpaca");
-        assert_eq!(stamps(&body).len(), 5);
+        let days = |n: i64| ask(DataProduct::News, Some(start), Some(start + n * DAY));
+        let midnights = |n: i64| (0..n).map(|d| start + d * DAY).collect::<Vec<_>>();
+        for (provider, source) in [
+            (taji_alpaca::provider(), "alpaca"),
+            (taji_databento::provider(), "databento"),
+        ] {
+            let (_tmp, store) = store();
+            let log = std::cell::RefCell::new(Vec::new());
+            type Fetch<'a> = &'a dyn Fn(i64, i64) -> Result<Vec<Value>, TradingError>;
+            let read = |ask: &Unit, now, fetch: Fetch<'_>| {
+                serve_range(ask, provider, &store, now, fetch)
+                    .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+            };
+            let held = |ask: &Unit| {
+                let held = store.range(&key(ask, provider)).expect("held");
+                let rows = store
+                    .load(&key(ask, provider), held.from_utc, held.to_utc)
+                    .expect("rows");
+                ((held.from_utc, held.to_utc), rows.len())
+            };
+            let first = read(&days(5), SATURDAY, &vendor(&log, None));
+            assert_eq!(first["source"], source);
+            assert_eq!(stamps(&first).len(), 5, "{source}");
 
-        let again = serve_range(
-            &first,
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY + 60,
-            &vendor(&log, None),
-        )
-        .expect("again");
-        assert_eq!(again["source"], "cache", "{again}");
-        assert_eq!(again["fetched_at_utc"], SATURDAY);
-        assert_eq!(log.borrow().len(), 1, "a covered ask asks no vendor");
+            let again = read(&days(5), SATURDAY + 60, &vendor(&log, None));
+            assert_eq!(again["source"], "cache", "{again}");
+            assert_eq!(again["fetched_at_utc"], SATURDAY, "{source}");
+            assert_eq!(log.borrow().len(), 1, "a covered ask asks no vendor");
 
-        let wider = ask(DataProduct::News, Some(start), Some(start + 6 * DAY));
-        let body = serve_range(
-            &wider,
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY + 120,
-            &vendor(&log, None),
-        )
-        .expect("wider");
-        assert_eq!(
-            log.borrow()[1],
-            (start + 4 * DAY, start + 6 * DAY),
-            "one narrowed request: the new day and one day of overlap"
-        );
-        assert_eq!(
-            stamps(&body),
-            (0..6).map(|d| start + d * DAY).collect::<Vec<_>>()
-        );
-        let held = store
-            .range(&key(&wider, taji_alpaca::provider()))
-            .expect("held");
-        assert_eq!((held.from_utc, held.to_utc), (start, start + 6 * DAY));
-        assert_eq!(
-            store
-                .load(
-                    &key(&wider, taji_alpaca::provider()),
-                    start,
-                    start + 6 * DAY
-                )
-                .expect("rows")
-                .len(),
-            6,
-            "equal overlap rows are one union"
-        );
+            let wider = read(&days(6), SATURDAY + 120, &vendor(&log, None));
+            assert_eq!(
+                log.borrow()[1..],
+                [(start + 4 * DAY, start + 6 * DAY)],
+                "{source}: one narrowed request: the new day and one day of overlap"
+            );
+            assert_eq!(stamps(&wider), midnights(6), "{source}");
+            assert_eq!(
+                held(&days(6)),
+                ((start, start + 6 * DAY), 6),
+                "{source}: equal overlap rows are one union"
+            );
+
+            let late = start + 5 * DAY + 3_600;
+            let with_late = |from, to| -> Result<Vec<Value>, TradingError> {
+                let mut rows = vendor(&log, None)(from, to)?;
+                rows.push(json!({ "ts_utc": late, "headline": "late" }));
+                Ok(rows)
+            };
+            let body = read(&days(7), SATURDAY + 180, &with_late);
+            assert_eq!(log.borrow().len(), 3, "{source}: no whole-span refetch");
+            assert!(stamps(&body).contains(&late), "{body}");
+            assert_eq!(
+                held(&days(7)),
+                ((start, start + 7 * DAY), 8),
+                "{source}: the seven days and the late one"
+            );
+        }
     }
 
     /// A restated overlap row replaces the whole span, asked again; a metered
@@ -5037,35 +4986,6 @@ mod tests {
                 .any(|(ts, row)| *ts == restated && row.contains("restated"))
         );
         assert_eq!(stamps(&body).len(), 6);
-    }
-
-    /// A row published late inside the overlap, every held row restated as
-    /// held, is joined from the tail's own fetch: nothing is refetched or
-    /// forgotten, metered or not.
-    #[test]
-    fn a_late_row_in_the_overlap_joins_without_a_refetch() {
-        let start = SATURDAY - 10 * DAY - SATURDAY.rem_euclid(DAY);
-        let late = start + 4 * DAY + 3_600;
-        for provider in [taji_databento::provider(), taji_alpaca::provider()] {
-            let (_tmp, store) = store();
-            let log = std::cell::RefCell::new(Vec::new());
-            let first = ask(DataProduct::News, Some(start), Some(start + 5 * DAY));
-            serve_range(&first, provider, &store, SATURDAY, &vendor(&log, None)).expect("first");
-            let wider = ask(DataProduct::News, Some(start), Some(start + 6 * DAY));
-            let with_late = |from, to| -> Result<Vec<Value>, TradingError> {
-                let mut rows = vendor(&log, None)(from, to)?;
-                rows.push(json!({ "ts_utc": late, "headline": "late" }));
-                Ok(rows)
-            };
-            let body = serve_range(&wider, provider, &store, SATURDAY, &with_late)
-                .unwrap_or_else(|e| panic!("{provider:?}: {e:?}"));
-            assert_eq!(log.borrow().len(), 2, "{provider:?}: no whole-span refetch");
-            assert!(stamps(&body).contains(&late), "{body}");
-            let rows = store
-                .load(&key(&wider, provider), start, start + 6 * DAY)
-                .expect("rows");
-            assert_eq!(rows.len(), 7, "{provider:?}: the six held and the late one");
-        }
     }
 
     #[test]
@@ -5162,20 +5082,34 @@ mod tests {
         }
     }
 
-    /// A Yahoo news answer at `to` = T is the key of the same read a minute
-    /// on (a news key holds no `to`): it answers store-first and is reused;
-    /// a read whose `to` is before T is served neither.
+    /// A now answer's `to` is the read's instant, not what it asks, so its key
+    /// holds none: an ask with one and one without share a history, and a
+    /// Yahoo news answer at T is reused, store-first, by the same read a minute
+    /// on. A read whose `to` is before T is served neither.
     #[test]
-    fn a_news_answer_answers_a_minute_on_but_never_before_it() {
+    fn a_now_answer_is_keyed_without_its_to_and_never_answers_a_read_before_it() {
         use super::super::read::stored;
         let (_tmp, store) = store();
-        let t = TUESDAY_RTH;
-        let at = |to: i64| ask(DataProduct::News, Some(t - 7 * DAY), Some(to));
+        let bare = ask(DataProduct::Fundamentals, None, None);
+        let dated = ask(DataProduct::Fundamentals, None, Some(SATURDAY - 10));
+        assert_eq!(
+            key(&bare, taji_alpaca::provider()),
+            key(&dated, taji_alpaca::provider())
+        );
         let calls = std::cell::Cell::new(0);
         let fetch = || {
             calls.set(calls.get() + 1);
             Ok(json!({ "rows": [] }))
         };
+        serve_now(&bare, taji_alpaca::provider(), &store, SATURDAY, &fetch).expect("first");
+        let held =
+            serve_now(&dated, taji_alpaca::provider(), &store, SATURDAY, &fetch).expect("held");
+        assert_eq!(held["source"], "cache");
+        assert_eq!(calls.get(), 1);
+
+        let t = TUESDAY_RTH;
+        let at = |to: i64| ask(DataProduct::News, Some(t - 7 * DAY), Some(to));
+        calls.set(0);
         serve_now(&at(t), taji_yahoo::provider(), &store, t, &fetch).expect("first");
         assert!(stored(&at(t + 60), Some(taji_yahoo::provider()), &store).is_some());
         let held =
@@ -5474,10 +5408,11 @@ mod tests {
 
     /// A quote now, a book (a Databento `depth` span, a Robinhood one) and a
     /// `filings` text search, a span or none, reach the vendor on every read,
-    /// the search's body whole and cut to `limit`, and nothing is stored; the
-    /// filings index is.
+    /// the search's body whole and cut to `limit`, and nothing is stored. So does
+    /// a Massive `instrument` read of a past `to`, history the vendor holds, never
+    /// appended to the now history. The filings index is stored.
     #[test]
-    fn a_read_through_ask_reaches_the_vendor_every_time_and_is_never_stored() {
+    fn a_read_through_or_past_ask_reaches_the_vendor_every_time_and_is_never_stored() {
         let (_tmp, store) = store();
         let edgar = taji_edgar::provider();
         let book = json!({ "symbol": "AAPL", "bids": [],
@@ -5489,11 +5424,11 @@ mod tests {
             words: BTreeMap::from([("text".into(), "tariff".into())]),
             ..ask(DataProduct::Filings, from, to)
         };
-        for (case, (provider, source), asked, answer, rows, total) in [
+        for (case, (provider, source), (asked, how), answer, rows, total) in [
             (
                 "a quote now",
                 (taji_alpaca::provider(), "alpaca"),
-                ask(DataProduct::Quotes, None, None),
+                (ask(DataProduct::Quotes, None, None), Kept::Through),
                 json!({ "symbol": "AAPL", "bid": 1 }),
                 None,
                 Value::Null,
@@ -5501,7 +5436,10 @@ mod tests {
             (
                 "a depth span",
                 (taji_databento::provider(), "databento"),
-                ask(DataProduct::Depth, Some(SATURDAY - 60), Some(SATURDAY)),
+                (
+                    ask(DataProduct::Depth, Some(SATURDAY - 60), Some(SATURDAY)),
+                    Kept::Through,
+                ),
                 book.clone(),
                 Some(1),
                 Value::Null,
@@ -5509,7 +5447,7 @@ mod tests {
             (
                 "a book now",
                 (taji_robinhood::provider(), "robinhood-agentic"),
-                ask(DataProduct::Depth, None, None),
+                (ask(DataProduct::Depth, None, None), Kept::Through),
                 book,
                 Some(1),
                 Value::Null,
@@ -5517,7 +5455,10 @@ mod tests {
             (
                 "a text search over a span",
                 (edgar, "edgar"),
-                search(Some(SATURDAY - 86_400), Some(SATURDAY), Some(1)),
+                (
+                    search(Some(SATURDAY - 86_400), Some(SATURDAY), Some(1)),
+                    Kept::Through,
+                ),
                 hits.clone(),
                 Some(1),
                 json!(9),
@@ -5525,10 +5466,21 @@ mod tests {
             (
                 "a text search now",
                 (edgar, "edgar"),
-                search(None, None, None),
+                (search(None, None, None), Kept::Through),
                 hits,
                 Some(2),
                 json!(9),
+            ),
+            (
+                "an instrument as of a past day",
+                (taji_massive::provider(), "massive"),
+                (
+                    ask(DataProduct::Instrument, None, Some(SATURDAY - DAY)),
+                    Kept::Now,
+                ),
+                json!({ "rows": [{ "symbol": "AAPL" }] }),
+                Some(1),
+                Value::Null,
             ),
         ] {
             let calls = std::cell::Cell::new(0);
@@ -5536,7 +5488,7 @@ mod tests {
                 calls.set(calls.get() + 1);
                 Ok(answer.clone())
             };
-            assert_eq!(kept(&asked, provider), Kept::Through, "{case}");
+            assert_eq!(kept(&asked, provider), how, "{case}");
             for now in [SATURDAY, SATURDAY + 1] {
                 let body = serve_read(&asked, provider, &store, now, &read)
                     .unwrap_or_else(|e| panic!("{case}: {e:?}"));
@@ -5652,72 +5604,52 @@ mod tests {
         }
     }
 
+    /// A metered provider names the span it would buy: all of one never bought,
+    /// none of one held, the rest of a wider one, nothing of a now ask. A
+    /// `statistics` span is a held range as news is, and asked once.
     #[test]
-    fn a_metered_provider_names_the_span_it_would_buy() {
+    fn a_metered_provider_names_the_span_it_would_buy_and_holds_it_bought() {
         let (_tmp, store) = store();
+        let databento = taji_databento::provider();
         let log = std::cell::RefCell::new(Vec::new());
         let start = SATURDAY - 10 * DAY - SATURDAY.rem_euclid(DAY);
+        let buys =
+            |ask: &Unit| uncovered(ask, databento, &grants::Grants::default(), &store, i64::MAX);
         let news = ask(DataProduct::News, Some(start), Some(start + 5 * DAY));
-        assert_eq!(
-            uncovered(
-                &news,
-                taji_databento::provider(),
-                &grants::Grants::default(),
-                &store,
-                i64::MAX
-            ),
-            Some((start, start + 5 * DAY))
-        );
-        serve_range(
-            &news,
-            taji_databento::provider(),
-            &store,
-            SATURDAY,
-            &vendor(&log, None),
-        )
-        .expect("bought");
-        assert_eq!(
-            uncovered(
-                &news,
-                taji_databento::provider(),
-                &grants::Grants::default(),
-                &store,
-                i64::MAX
-            ),
-            None
-        );
+        assert_eq!(buys(&news), Some((start, start + 5 * DAY)));
+        serve_range(&news, databento, &store, SATURDAY, &vendor(&log, None)).expect("bought");
+        assert_eq!(buys(&news), None);
         let wider = ask(DataProduct::News, Some(start), Some(start + 7 * DAY));
-        assert_eq!(
-            uncovered(
-                &wider,
-                taji_databento::provider(),
-                &grants::Grants::default(),
-                &store,
-                i64::MAX
-            ),
-            Some((start + 5 * DAY, start + 7 * DAY))
-        );
-        assert!(metered(taji_databento::provider()) && !metered(taji_alpaca::provider()));
-        assert_eq!(
-            basis(Some(taji_databento::provider())),
-            Adjustment::Raw,
-            "what fetch stores"
-        );
+        assert_eq!(buys(&wider), Some((start + 5 * DAY, start + 7 * DAY)));
+        assert_eq!(buys(&ask(DataProduct::Quotes, None, None)), None);
+        assert!(metered(databento) && !metered(taji_alpaca::provider()));
+        assert_eq!(basis(Some(databento)), Adjustment::Raw, "what fetch stores");
         assert_eq!(
             basis(Some(taji_alpaca::provider())),
             Adjustment::SplitSpinoff
         );
         assert_eq!(basis(None), Adjustment::SplitSpinoff);
+
+        let stats = ask(DataProduct::Statistics, Some(start), Some(start + 3 * DAY));
+        assert_eq!(kept(&stats, databento), Kept::Range);
+        let read = |asked: &Unit| {
+            let (from, to) = (asked.from.expect("a span"), asked.to.expect("a span"));
+            Ok(json!({ "rows": (from..to).step_by(86_400)
+                .map(|ts| json!({ "ts_utc": ts, "stat": "settlement" }))
+                .collect::<Vec<_>>() }))
+        };
+        serve_read(&stats, databento, &store, SATURDAY, &read).expect("bought");
+        let key = key(&stats, databento);
+        assert_eq!(key.asked, None);
         assert_eq!(
-            uncovered(
-                &ask(DataProduct::Quotes, None, None),
-                taji_databento::provider(),
-                &grants::Grants::default(),
-                &store,
-                i64::MAX
-            ),
-            None
+            store.range(&key).map(|h| (h.from_utc, h.to_utc)),
+            Some((start, start + 3 * DAY))
         );
+        let held = serve_read(&stats, databento, &store, SATURDAY, &|_| {
+            unreachable!("a held range asks no vendor")
+        })
+        .expect("held");
+        assert_eq!(held["source"], "cache");
     }
 
     /// A metered now ask is unpaid while a reusable answer is stored:
@@ -5869,30 +5801,6 @@ mod tests {
         );
     }
 
-    /// A Massive `instrument` read at a past `to` is history the vendor holds:
-    /// it is asked, and its past is never appended to the now history.
-    #[test]
-    fn a_past_read_on_a_history_provider_reaches_the_vendor_unwritten() {
-        let (_tmp, store) = store();
-        let calls = std::cell::Cell::new(0);
-        let fetch = || {
-            calls.set(calls.get() + 1);
-            Ok(json!({ "rows": [{ "symbol": "AAPL" }] }))
-        };
-        let past = ask(DataProduct::Instrument, None, Some(SATURDAY - DAY));
-        let body = serve_now(&past, taji_massive::provider(), &store, SATURDAY, &fetch)
-            .expect("the vendor's past");
-        assert_eq!(body["source"], "massive");
-        let again = serve_now(&past, taji_massive::provider(), &store, SATURDAY, &fetch)
-            .expect("asked again");
-        assert_eq!(again["source"], "massive");
-        assert_eq!(calls.get(), 2);
-        assert_eq!(
-            store.newest(&key(&past, taji_massive::provider()), i64::MAX),
-            None
-        );
-    }
-
     /// A past `to` or span on a now-only provider is the store's alone, the
     /// vendor never asked: refused with nothing stored by its end, answered off
     /// what was. An IPO is known when first fetched, Robinhood's news is the
@@ -5951,60 +5859,6 @@ mod tests {
                 "{case}"
             );
         }
-    }
-
-    /// A Databento `statistics` span stays a stored range.
-    #[test]
-    fn a_databento_statistics_span_stays_a_held_range() {
-        let (_tmp, store) = store();
-        let start = SATURDAY - 10 * DAY - SATURDAY.rem_euclid(DAY);
-        let stats = ask(DataProduct::Statistics, Some(start), Some(start + 3 * DAY));
-        assert_eq!(kept(&stats, taji_databento::provider()), Kept::Range);
-        let read = |asked: &Unit| {
-            let (from, to) = (asked.from.expect("a span"), asked.to.expect("a span"));
-            Ok(json!({ "rows": (from..to).step_by(86_400)
-                .map(|ts| json!({ "ts_utc": ts, "stat": "settlement" }))
-                .collect::<Vec<_>>() }))
-        };
-        serve_read(&stats, taji_databento::provider(), &store, SATURDAY, &read).expect("bought");
-        let key = key(&stats, taji_databento::provider());
-        assert_eq!(key.asked, None);
-        assert_eq!(
-            store.range(&key).map(|h| (h.from_utc, h.to_utc)),
-            Some((start, start + 3 * DAY))
-        );
-        let held = serve_read(
-            &stats,
-            taji_databento::provider(),
-            &store,
-            SATURDAY,
-            &|_| unreachable!("a held range asks no vendor"),
-        )
-        .expect("held");
-        assert_eq!(held["source"], "cache");
-    }
-
-    /// A `to` with no `from` is the read's instant, not what it asks: the
-    /// ask with it and without it share one history.
-    #[test]
-    fn a_to_without_from_shares_the_key_of_the_ask_without_it() {
-        let (_tmp, store) = store();
-        let bare = ask(DataProduct::Fundamentals, None, None);
-        let dated = ask(DataProduct::Fundamentals, None, Some(SATURDAY - 10));
-        assert_eq!(
-            key(&bare, taji_alpaca::provider()),
-            key(&dated, taji_alpaca::provider())
-        );
-        let calls = std::cell::Cell::new(0);
-        let fetch = || {
-            calls.set(calls.get() + 1);
-            Ok(json!({ "rows": [] }))
-        };
-        serve_now(&bare, taji_alpaca::provider(), &store, SATURDAY, &fetch).expect("first");
-        let held =
-            serve_now(&dated, taji_alpaca::provider(), &store, SATURDAY, &fetch).expect("held");
-        assert_eq!(held["source"], "cache");
-        assert_eq!(calls.get(), 1);
     }
 
     /// A product series sits beside the bars series and leaves the dataset
@@ -6213,11 +6067,13 @@ mod tests {
         }
     }
 
-    /// A contracts listing fetched over a span is filed as the range a
-    /// keyless read of that span finds: fetched through `POST /fetch` and read
-    /// by a backtest with nothing linked.
+    /// A contracts listing fetched over a span through `POST /fetch` is filed as
+    /// the range a backtest's keyless read inside it finds, and one past it is
+    /// `not_served`. Its rows are in range while their member is live: listed
+    /// before the range and expiring inside or after it, not one that expired
+    /// before.
     #[tokio::test]
-    async fn a_fetched_listing_answers_its_span_with_nothing_linked() {
+    async fn a_fetched_listing_answers_the_contracts_live_in_its_span_with_nothing_linked() {
         let hub = Hub::new(Vec::new(), tokio::runtime::Handle::current());
         let store = hub.store.clone();
         let fetched = listing(&[("contracts", "MNQ")], InstrumentClass::Future);
@@ -6255,6 +6111,25 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+
+        let nq = listing(&[("contracts", "NQ")], InstrumentClass::Future);
+        let rows = [
+            contract("NQU25", DEC_1_2025 - 450 * DAY, Some("2025-09-19")),
+            contract("NQZ25", DEC_1_2025 - 340 * DAY, Some("2025-12-19")),
+            contract("NQH26", DEC_1_2025 - 250 * DAY, Some("2026-03-20")),
+            contract("NQZ26", DEC_12_2025, Some("2026-12-18")),
+        ];
+        store
+            .write(
+                &key(&nq, taji_tradestation::provider()),
+                &rows,
+                (0, DEC_12_2025 + DAY),
+                SATURDAY,
+            )
+            .expect("held");
+        store.settled().expect("landed");
+        let body = read_body(&hub, &nq, None).await.expect("held listing");
+        assert_eq!(symbols(&body), ["NQZ25", "NQH26", "NQZ26"], "{body}");
     }
 
     /// A search is keyed by its words: two roots never share a dataset,
@@ -6328,32 +6203,6 @@ mod tests {
             matches!(refused, Err(ReadError::NotServed { .. })),
             "{refused:?}"
         );
-    }
-
-    /// A listing row is in range while its member is live: listed before the
-    /// range and expiring inside or after it, not one that expired before.
-    #[tokio::test]
-    async fn a_contract_listed_before_the_range_is_a_member() {
-        let hub = Hub::new(Vec::new(), tokio::runtime::Handle::current());
-        let store = hub.store.clone();
-        let nq = listing(&[("contracts", "NQ")], InstrumentClass::Future);
-        let rows = [
-            contract("NQU25", DEC_1_2025 - 450 * DAY, Some("2025-09-19")),
-            contract("NQZ25", DEC_1_2025 - 340 * DAY, Some("2025-12-19")),
-            contract("NQH26", DEC_1_2025 - 250 * DAY, Some("2026-03-20")),
-            contract("NQZ26", DEC_12_2025, Some("2026-12-18")),
-        ];
-        store
-            .write(
-                &key(&nq, taji_tradestation::provider()),
-                &rows,
-                (0, DEC_12_2025 + DAY),
-                SATURDAY,
-            )
-            .expect("held");
-        store.settled().expect("landed");
-        let body = read_body(&hub, &nq, None).await.expect("held listing");
-        assert_eq!(symbols(&body), ["NQZ25", "NQH26", "NQZ26"], "{body}");
     }
 
     /// `walk` over `Alpaca` then `Schwab` (or `named` alone) for one ask,
@@ -6862,10 +6711,22 @@ mod tests {
         assert!(refused_first.is_err());
     }
 
-    /// Each day is asked oldest first for what the page still holds, and none
-    /// past a full page: a metered provider buys no day the page does not show.
+    /// Only a tick span is cut into New York days: an earnings ask from 1970
+    /// walks none of its ~20,000. Each day is asked oldest first for what the
+    /// page still holds, and none past a full page: a metered provider buys no
+    /// day the page does not show.
     #[tokio::test]
-    async fn a_stitch_asks_nothing_past_its_page() {
+    async fn a_tick_span_alone_is_cut_into_days_and_asks_none_past_its_page() {
+        let cut = |product| {
+            tick_days(&Unit {
+                from: Some(0),
+                to: Some(JAN_2_NY + 3 * DAY),
+                ..now_ask(product, Equity)
+            })
+        };
+        assert_eq!(cut(DataProduct::Earnings), []);
+        assert_eq!(cut(DataProduct::Trades).len(), 19_728);
+
         for provider in [taji_alpaca::provider(), taji_databento::provider()] {
             let ask = Unit {
                 from: Some(JAN_2_NY),
@@ -6897,19 +6758,6 @@ mod tests {
             assert_eq!(body["count"], 3);
             assert_eq!(body["clamped"], true);
         }
-    }
-
-    /// Only a tick span is cut into New York days: an earnings ask from 1970
-    /// walks none of its ~20,000.
-    #[test]
-    fn only_a_tick_span_is_cut_into_days() {
-        let ask = |product| Unit {
-            from: Some(0),
-            to: Some(JAN_2_NY + 3 * DAY),
-            ..now_ask(product, Equity)
-        };
-        assert_eq!(tick_days(&ask(DataProduct::Earnings)), []);
-        assert_eq!(tick_days(&ask(DataProduct::Trades)).len(), 19_728);
     }
 
     /// `DataProduct::of_wire` omits the unclassed products so grants and

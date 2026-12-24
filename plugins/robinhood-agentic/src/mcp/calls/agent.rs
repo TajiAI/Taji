@@ -717,22 +717,11 @@ impl AddLegendIndicator {
 mod tests {
     use super::*;
 
+    /// A write names its list or its chart, and what changes on it: a blank word names nothing,
+    /// and one with spaces around it is trimmed. A watchlist change's three item kinds are one
+    /// field, so it can never name two of them: the tool's "mutually exclusive" rule, as a type.
     #[test]
-    fn a_legend_indicator_names_its_chart_and_sends_no_parameters() {
-        let add = AddLegendIndicator::new(" chart-1 ", "Level 2").expect("both named");
-        assert_eq!(
-            add.arguments(),
-            json!({"chart_id": "chart-1", "indicator": "Level 2"})
-        );
-        assert!(AddLegendIndicator::new("", "Level 2").is_err());
-        assert!(AddLegendIndicator::new("chart-1", " ").is_err());
-    }
-
-    /// The three item kinds are one field, so a change can never name two of them:
-    /// the tool's "mutually exclusive" rule, as a type. A blank name or id names
-    /// nothing, and an option id is trimmed like the rest.
-    #[test]
-    fn a_watchlist_call_names_its_list_and_what_changes() {
+    fn a_watchlist_or_chart_write_names_its_target_and_what_changes() {
         let change =
             |list: &str, items| WatchlistChange::new(list, items).map(|call| call.arguments());
         let update = |list: &str, name: Option<&str>, emoji: Option<&str>| {
@@ -741,6 +730,9 @@ mod tests {
         let options = |ids: &[&str]| {
             let ids: Vec<String> = ids.iter().map(|id| (*id).to_string()).collect();
             OptionWatchlistChange::new(&ids).map(|call| call.arguments())
+        };
+        let indicator = |chart: &str, name: &str| {
+            AddLegendIndicator::new(chart, name).map(|call| call.arguments())
         };
         for (case, got, sent) in [
             (
@@ -780,6 +772,13 @@ mod tests {
                 options(&[" opt-1 "]),
                 Some(json!({"option_ids": ["opt-1"]})),
             ),
+            (
+                "an indicator, which sends no parameters",
+                indicator(" chart-1 ", "Level 2"),
+                Some(json!({"chart_id": "chart-1", "indicator": "Level 2"})),
+            ),
+            ("an indicator on no chart", indicator("", "Level 2"), None),
+            ("a blank indicator", indicator("chart-1", " "), None),
         ] {
             assert_eq!(got.clone().ok(), sent, "{case}: {got:?}");
         }

@@ -261,8 +261,10 @@ mod tests {
         (name, release, done)
     }
 
+    /// A bulk job holding the bulk worker queues the next bulk one and lets live
+    /// and interactive ones pass; an interactive one leaves the live worker free.
     #[test]
-    fn bulk_blocked_live_and_interactive_pass() {
+    fn a_held_bulk_or_interactive_worker_leaves_the_live_one_free() {
         let pool = pool();
         let (name, release, first) = park(&pool, Lane::Bulk);
         name.recv_timeout(GUARD).expect("the bulk worker parked");
@@ -275,11 +277,8 @@ mod tests {
         release.send(()).unwrap();
         first.recv_timeout(GUARD).unwrap().unwrap();
         second.recv_timeout(GUARD).unwrap().unwrap();
-    }
 
-    #[test]
-    fn live_reserved() {
-        let pool = pool();
+        let pool = self::pool();
         let (name, release, _done) = park(&pool, Lane::Interactive);
         assert_eq!(name.recv_timeout(GUARD).unwrap(), "store-interactive-0");
         let live = submit(&pool, Lane::Live, |_| thread_name());

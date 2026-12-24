@@ -754,23 +754,6 @@ mod tests {
         text.parse().expect("an item")
     }
 
-    /// An option's 24h bars ask `24_5`; its regular ones ask no bounds; the
-    /// tool has no extended word.
-    #[test]
-    fn an_options_sessions_are_its_bounds() {
-        assert_eq!(option_bounds(EquitySession::Regular).ok(), Some(None));
-        assert_eq!(
-            option_bounds(EquitySession::H24).ok(),
-            Some(Some(Bounds::Hours24x5))
-        );
-        for session in [
-            EquitySession::Extended,
-            EquitySession::Pre,
-            EquitySession::Post,
-        ] {
-            assert!(option_bounds(session).is_err(), "{session:?}");
-        }
-    }
     use std::sync::Arc;
 
     use taji_plugin::vendor::types::{Adjustment, Timeframe};
@@ -779,27 +762,35 @@ mod tests {
     use super::*;
     use crate::mcp::session::tests::{mount_grant, mount_handshake, session_at};
 
-    /// A bar's price reads as the vendor's text, past what an f64 holds; a
-    /// contract's fractional volume is refused, naming the vendor and value.
+    /// A bar's price reads as the vendor's text, past what an f64 holds, an equity bar the venue
+    /// synthesized is no bar, and a contract's volume counts whole contracts.
     #[test]
-    fn a_bar_reads_exactly_and_a_contract_is_whole() {
+    fn a_bar_is_the_vendors_text_and_a_synthesized_one_is_none() {
         let price = "1234.56789012345678";
-        let raw = crate::mcp::calls::RawBar {
-            begins_at: "2026-01-02T14:30:00Z".into(),
+        let bar = |day: &str, price: &str, volume, interpolated| crate::mcp::calls::RawBar {
+            begins_at: format!("{day}T14:30:00Z"),
             open_price: price.into(),
             high_price: price.into(),
             low_price: price.into(),
             close_price: price.into(),
-            volume: 7,
-            interpolated: false,
+            volume,
+            interpolated,
         };
-        let series = RawSeries {
-            symbol: "ZZA".into(),
-            bars: vec![raw.clone()],
+        let answer = RawHistoricals {
+            missing: Vec::new(),
+            inactive: Vec::new(),
+            results: vec![RawSeries {
+                symbol: "ZZA".into(),
+                bars: vec![
+                    bar("2026-01-02", price, 7, false),
+                    bar("2026-01-05", "1", 0, true),
+                ],
+            }],
         };
-        let bar = one(&series, &raw).unwrap();
-        assert_eq!(bar.close.to_string(), price);
-        assert_eq!(bar.volume, Decimal::from(7));
+        let bars = decode(&answer, "ZZA").expect("the bars");
+        assert_eq!(bars.len(), 1, "{bars:?}");
+        assert_eq!(bars[0].close.to_string(), price);
+        assert_eq!(bars[0].volume, Decimal::from(7));
         let row = |volume: f64| {
             serde_json::json!({"ts_utc": 1_767_364_200, "open": 1.3, "high": 1.3,
                                "low": 1.3, "close": 1.3, "volume": volume})
@@ -814,36 +805,13 @@ mod tests {
         );
     }
 
-    /// An equity bar the venue synthesized is no bar.
-    #[test]
-    fn an_interpolated_equity_bar_is_dropped() {
-        let bar = |day: &str, interpolated| crate::mcp::calls::RawBar {
-            begins_at: format!("{day}T00:00:00Z"),
-            open_price: "1".into(),
-            high_price: "1".into(),
-            low_price: "1".into(),
-            close_price: "1".into(),
-            volume: 0,
-            interpolated,
-        };
-        let answer = RawHistoricals {
-            missing: Vec::new(),
-            inactive: Vec::new(),
-            results: vec![RawSeries {
-                symbol: "ZZA".into(),
-                bars: vec![bar("2026-09-11", false), bar("2026-09-12", true)],
-            }],
-        };
-        let bars = decode(&answer, "ZZA").expect("the bars");
-        assert_eq!(bars.len(), 1, "{bars:?}");
-    }
-
-    /// A session ask sends the tool's own bounds at the tier's word (`minute`,
-    /// `5minute`, `30minute`), decodes a frame shaped as
-    /// `get_equity_historicals`' `outputSchema`, and a daily or 15m one asks
-    /// nothing.
+    /// A session ask sends the tool's own bounds at the tier's word (`minute`, `5minute`,
+    /// `30minute`) and decodes a frame shaped as `get_equity_historicals`' `outputSchema`. Hours
+    /// count from the bounds' open: `extended` and `24_5` serve both, and the regular session's
+    /// refuse unasked, as a daily or 15m one does. An option's 24h bars ask `24_5`, its regular
+    /// ones no bounds, and its tool has no extended word.
     #[tokio::test]
-    async fn a_session_is_asked_at_its_bounds() {
+    async fn a_session_is_asked_at_its_tools_bounds_or_not_at_all() {
         let server = wiremock::MockServer::start().await;
         mount_grant(&server, "refresh-2").await;
         mount_handshake(&server).await;
@@ -862,92 +830,49 @@ mod tests {
             .mount(&server)
             .await;
         let bars = RhAgenticBars::new(Arc::new(session_at(&server)));
-        let (from, to) = (1_790_301_600, 1_790_305_200);
-        for session in [EquitySession::Extended, EquitySession::H24] {
-            let got = bars
-                .get_bars_session(
-                    &it("equity:ZZA"),
-                    Timeframe::OneMinute,
-                    from,
-                    to,
-                    Adjustment::SplitSpinoff,
-                    session,
-                )
-                .await
-                .expect("the bar");
-            assert_eq!(got.len(), 1);
-            assert_eq!(got[0].time, 1_790_301_600);
-            assert_eq!(got[0].close.to_string(), "10.25");
-        }
-        for timeframe in [Timeframe::FiveMinute, Timeframe::ThirtyMinute] {
-            for session in [EquitySession::Extended, EquitySession::H24] {
-                let got = bars
-                    .get_bars_session(
-                        &it("equity:ZZA"),
-                        timeframe,
-                        from,
-                        to,
-                        Adjustment::SplitSpinoff,
-                        session,
-                    )
-                    .await
-                    .expect("the bar");
-                assert_eq!(got.len(), 1, "{timeframe:?} {session:?}");
-            }
-        }
-        // Hours count from the bounds' open: `extended` and `24_5` serve both, and
-        // the regular session's refuse unasked.
-        for (timeframe, session) in [
-            (Timeframe::OneHour, EquitySession::Extended),
-            (Timeframe::FourHour, EquitySession::Extended),
-            (Timeframe::OneHour, EquitySession::H24),
-            (Timeframe::FourHour, EquitySession::H24),
+        let (extended, h24) = (EquitySession::Extended, EquitySession::H24);
+        let mut asked: Vec<(String, String)> = Vec::new();
+        for (timeframe, session, sent) in [
+            (Timeframe::OneMinute, extended, Some(("extended", "minute"))),
+            (Timeframe::OneMinute, h24, Some(("24_5", "minute"))),
+            (
+                Timeframe::FiveMinute,
+                extended,
+                Some(("extended", "5minute")),
+            ),
+            (Timeframe::FiveMinute, h24, Some(("24_5", "5minute"))),
+            (
+                Timeframe::ThirtyMinute,
+                extended,
+                Some(("extended", "30minute")),
+            ),
+            (Timeframe::ThirtyMinute, h24, Some(("24_5", "30minute"))),
+            (Timeframe::OneHour, extended, Some(("extended", "hour"))),
+            (Timeframe::FourHour, extended, Some(("extended", "4hour"))),
+            (Timeframe::OneHour, h24, Some(("24_5", "hour"))),
+            (Timeframe::FourHour, h24, Some(("24_5", "4hour"))),
+            (Timeframe::OneHour, EquitySession::Regular, None),
+            (Timeframe::FourHour, EquitySession::Regular, None),
+            (Timeframe::Daily, extended, None),
+            (Timeframe::FifteenMinute, extended, None),
         ] {
             let got = bars
                 .get_bars_session(
                     &it("equity:ZZA"),
                     timeframe,
-                    from,
-                    to,
+                    1_790_301_600,
+                    1_790_305_200,
                     Adjustment::SplitSpinoff,
                     session,
                 )
-                .await
-                .expect("the bar");
-            assert_eq!(got.len(), 1, "{timeframe:?} {session:?}");
-        }
-        for (timeframe, session) in [
-            (Timeframe::OneHour, EquitySession::Regular),
-            (Timeframe::FourHour, EquitySession::Regular),
-        ] {
-            assert!(
-                bars.get_bars_session(
-                    &it("equity:ZZA"),
-                    timeframe,
-                    from,
-                    to,
-                    Adjustment::SplitSpinoff,
-                    session,
-                )
-                .await
-                .is_err(),
-                "{timeframe:?} {session:?}"
-            );
-        }
-        for timeframe in [Timeframe::Daily, Timeframe::FifteenMinute] {
-            assert!(
-                bars.get_bars_session(
-                    &it("equity:ZZA"),
-                    timeframe,
-                    from,
-                    to,
-                    Adjustment::SplitSpinoff,
-                    EquitySession::Extended,
-                )
-                .await
-                .is_err(),
-                "{timeframe:?}"
-            );
+                .await;
+            let got: Option<Vec<_>> = got.ok().map(|bars| {
+                let read = |bar: &OHLCV| (bar.time, bar.close.to_string());
+                bars.iter().map(read).collect()
+            });
+            let want = sent.map(|_| vec![(1_790_301_600, "10.25".to_string())]);
+            assert_eq!(got, want, "{timeframe:?} {session:?}");
+            asked.extend(sent.map(|(bounds, interval)| (bounds.into(), interval.into())));
         }
         let sent: Vec<(String, String)> = server_args(&server, "get_equity_historicals")
             .await
@@ -959,43 +884,21 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(
-            sent,
-            [
-                ("extended".to_string(), "minute".to_string()),
-                ("24_5".to_string(), "minute".to_string()),
-                ("extended".to_string(), "5minute".to_string()),
-                ("24_5".to_string(), "5minute".to_string()),
-                ("extended".to_string(), "30minute".to_string()),
-                ("24_5".to_string(), "30minute".to_string()),
-                ("extended".to_string(), "hour".to_string()),
-                ("extended".to_string(), "4hour".to_string()),
-                ("24_5".to_string(), "hour".to_string()),
-                ("24_5".to_string(), "4hour".to_string()),
-            ]
-        );
-    }
+        assert_eq!(sent, asked);
 
-    /// A refused ask is `None`, never a false `not_listed`.
-    #[tokio::test]
-    async fn a_failed_listed_lookup_says_nothing() {
-        let server = wiremock::MockServer::start().await;
-        mount_grant(&server, "refresh-2").await;
-        mount_handshake(&server).await;
-        wiremock::Mock::given(method("POST"))
-            .and(path("/mcp/trading"))
-            .and(body_partial_json(
-                serde_json::json!({"method": "tools/call"}),
-            ))
-            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"isError": true,
-                    "content": [{"type": "text", "text": "RATE_LIMITED: too many requests"}]}}),
-            ))
-            .mount(&server)
-            .await;
-        let bars = RhAgenticBars::new(Arc::new(session_at(&server)));
-        assert_eq!(bars.listed(&it("equity:ZZE")).await, None);
-        assert_eq!(bars.listed(&it("index:$ZZX")).await, None);
+        for (session, bounds) in [
+            (EquitySession::Regular, Some(None)),
+            (h24, Some(Some(Bounds::Hours24x5))),
+            (extended, None),
+            (EquitySession::Pre, None),
+            (EquitySession::Post, None),
+        ] {
+            assert_eq!(
+                option_bounds(session).ok(),
+                bounds,
+                "an option's {session:?}"
+            );
+        }
     }
 
     async fn server_args(server: &wiremock::MockServer, tool: &str) -> Vec<serde_json::Value> {
@@ -1095,9 +998,10 @@ mod tests {
     }
 
     /// A throttle is the caller's at once: no sleep, no second ask, and the
-    /// wait it names is the session's hold.
+    /// wait it names is the session's hold. A listed lookup it refuses is
+    /// `None`, never a false `not_listed`.
     #[tokio::test]
-    async fn a_throttled_bars_read_answers_rate_limited_at_once() {
+    async fn a_throttle_is_told_at_once_and_a_throttled_lookup_says_nothing() {
         let server = wiremock::MockServer::start().await;
         mount_grant(&server, "refresh-2").await;
         mount_handshake(&server).await;
@@ -1135,6 +1039,10 @@ mod tests {
             .filter(|b| b["method"] == "tools/call")
             .count();
         assert_eq!(asked, 1);
+
+        let bars = RhAgenticBars::new(Arc::new(session_at(&server)));
+        assert_eq!(bars.listed(&it("equity:ZZE")).await, None);
+        assert_eq!(bars.listed(&it("index:$ZZX")).await, None);
     }
 
     /// A frame of one `ZZA` bar at `at`, closing at `close`.
@@ -1235,8 +1143,9 @@ mod tests {
     /// A candle states OHLC and a count of shares, contracts or none (an index);
     /// no class's bar states a vwap or a trade count. The option and index
     /// frames are written to the tools' `outputSchema` keys (not captured).
+    /// Another format, a page that is no frame, and a class with no bars are refused.
     #[test]
-    fn each_classs_bars_fill_what_facts_declares() {
+    fn each_classs_frame_parses_to_what_facts_declares_and_no_other_page_does() {
         use crate::source::tests::holds;
         use taji_plugin::vendor::brokerage::DataProduct::Bars;
         let tool = |data: serde_json::Value| {
@@ -1284,44 +1193,21 @@ mod tests {
             assert_eq!(bars.len(), 1, "{item}");
             holds(item.class().unwrap(), Bars, &bars);
         }
-    }
 
-    #[test]
-    fn parse_bars_refuses_a_format_it_does_not_read_and_a_frame_it_cannot() {
         let item = it("equity:ZZA");
-        let page = [Bytes::from(zza_frame(1_790_208_060, "10.25").to_string())];
-        assert!(parse_bars("alpaca.bars.v1", &page, &item, Timeframe::OneMinute).is_err());
-        assert_eq!(
-            parse_bars(BARS_FORMAT, &page, &item, Timeframe::OneMinute)
-                .unwrap()
-                .len(),
-            1
-        );
         // A session's 4h bar opens at 04:00 ET, 09:00Z in winter: off the UTC grid.
         let winter = [Bytes::from(zza_frame(1_767_344_400, "10.25").to_string())];
-        assert_eq!(
-            parse_bars(BARS_FORMAT, &winter, &item, Timeframe::FourHour)
-                .unwrap()
-                .len(),
-            1
-        );
-        assert!(
-            parse_bars(
-                BARS_FORMAT,
-                &[Bytes::from_static(b"<html>")],
-                &item,
-                Timeframe::OneMinute
-            )
-            .is_err()
-        );
-        assert!(
-            parse_bars(
-                BARS_FORMAT,
-                &page,
-                &it("crypto:BTC/USD"),
-                Timeframe::OneMinute
-            )
-            .is_err()
-        );
+        let bars = parse_bars(BARS_FORMAT, &winter, &item, Timeframe::FourHour).unwrap();
+        assert_eq!(bars.len(), 1, "a winter 4h bar");
+        let page = [Bytes::from(zza_frame(1_790_208_060, "10.25").to_string())];
+        let html = [Bytes::from_static(b"<html>")];
+        for (case, format, page, item) in [
+            ("another format", "alpaca.bars.v1", &page, &item),
+            ("no frame", BARS_FORMAT, &html, &item),
+            ("a pair", BARS_FORMAT, &page, &it("crypto:BTC/USD")),
+        ] {
+            let parsed = parse_bars(format, page, item, Timeframe::OneMinute);
+            assert!(parsed.is_err(), "{case}: {parsed:?}");
+        }
     }
 }

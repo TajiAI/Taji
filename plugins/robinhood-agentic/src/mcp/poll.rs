@@ -1795,9 +1795,27 @@ pub(crate) mod tests {
         (0..n).map(|i| format!("S{i}")).collect()
     }
 
+    /// A symbol the venue drops and a timeframe it is not polled in are refused at the subscribe,
+    /// and start no poll; the 75 a call takes cost one call a tick between them, and one more is
+    /// refused.
     #[tokio::test(start_paused = true)]
-    async fn the_capped_symbols_cost_one_call_a_tick_and_one_more_is_refused() {
+    async fn a_refused_subscribe_polls_nothing_and_the_capped_symbols_one_call_a_tick() {
         let (poller, fake) = poller(|_| Ok(Vec::new()), true);
+        assert!(matches!(
+            poller
+                .subscribe_bars(&it("equity:ZZZZ"), Timeframe::OneMinute, None)
+                .await,
+            Err(BrokerageError::NotFound(_))
+        ));
+        assert!(matches!(
+            poller
+                .subscribe_bars(&it("equity:AAPL"), Timeframe::FiveMinute, None)
+                .await,
+            Err(BrokerageError::Unsupported(_))
+        ));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(calls(&fake).is_empty(), "nothing held, nothing polled");
+
         let mut held = Vec::new();
         for symbol in names(MAX_SYMBOLS_PER_CALL) {
             held.push(
@@ -1826,86 +1844,60 @@ pub(crate) mod tests {
         assert!(calls.iter().all(|call| *call == all), "{calls:?}");
     }
 
+    /// What each failed poll costs. A throttle skips 5 s of ticks, and one between answering polls
+    /// is no reconnect: the feed's liveness holds while its polls answer. Thirty failed polls, or
+    /// one refused grant, disconnect and end every relay.
     #[tokio::test(start_paused = true)]
-    async fn a_symbol_the_venue_drops_is_refused_at_subscribe() {
-        let (poller, fake) = poller(|_| Ok(Vec::new()), true);
-        assert!(matches!(
-            poller
-                .subscribe_bars(&it("equity:ZZZZ"), Timeframe::OneMinute, None)
-                .await,
-            Err(BrokerageError::NotFound(_))
-        ));
-        assert!(matches!(
-            poller
-                .subscribe_bars(&it("equity:AAPL"), Timeframe::FiveMinute, None)
-                .await,
-            Err(BrokerageError::Unsupported(_))
-        ));
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        assert!(calls(&fake).is_empty());
-    }
-
-    /// One throttle between answering polls is no reconnect: the feed's liveness
-    /// holds while its polls answer.
-    #[tokio::test(start_paused = true)]
-    async fn a_throttle_skips_five_seconds_of_ticks_and_reconnects_only_before_an_answer() {
-        for (case, throttled, wait, asked, told) in [
+    async fn a_throttled_poll_is_waited_out_and_thirty_failed_or_one_refused_end_the_feed() {
+        #[derive(Clone, Copy)]
+        enum Fails {
+            /// The nth poll alone, throttled.
+            Throttled(usize),
+            Down,
+            Refused,
+        }
+        for (case, fails, wait, asked, told, ended) in [
             (
                 "the first poll: 0 s throttled, 0.5 to 5 s skipped, then 5.5 and 6 s",
-                1,
+                Fails::Throttled(1),
                 6_250,
                 3,
                 vec![StreamStatus::Reconnecting, StreamStatus::Connected],
+                false,
             ),
             (
                 "the second poll: 0 s, 0.5 s throttled, 1 to 5.5 s skipped, then 6, 6.5 and 7 s",
-                2,
+                Fails::Throttled(2),
                 7_250,
                 5,
                 vec![StreamStatus::Connected],
+                false,
+            ),
+            (
+                "a venue that is down",
+                Fails::Down,
+                40_000,
+                30,
+                vec![StreamStatus::Disconnected],
+                true,
+            ),
+            (
+                "a refused grant",
+                Fails::Refused,
+                5_000,
+                1,
+                vec![StreamStatus::Disconnected],
+                true,
             ),
         ] {
             let (poller, fake) = poller(
-                move |n| {
-                    if n == throttled {
-                        Err(BrokerageError::RateLimited {
-                            retry_after_ms: 5_000,
-                        })
-                    } else {
-                        Ok(Vec::new())
-                    }
-                },
-                true,
-            );
-            let mut status = poller.stream_status_rx(&it("equity:AAPL")).expect("a rail");
-            let _bars = poller
-                .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
-                .await
-                .expect("held");
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            assert_eq!(calls(&fake).len(), asked, "{case}");
-            assert_eq!(drained(&mut status), told, "{case}");
-        }
-    }
-
-    /// Every value `rx` holds now.
-    fn drained<T: Clone>(rx: &mut broadcast::Receiver<T>) -> Vec<T> {
-        std::iter::from_fn(|| rx.try_recv().ok()).collect()
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn thirty_failed_polls_or_one_refused_grant_disconnect_and_end_every_relay() {
-        for (case, refused, wait, asked) in [
-            ("a venue that is down", false, 40, 30),
-            ("a refused grant", true, 5, 1),
-        ] {
-            let (poller, fake) = poller(
-                move |_| {
-                    Err(if refused {
-                        BrokerageError::Auth("401".into())
-                    } else {
-                        BrokerageError::Provider("down".into())
-                    })
+                move |n| match fails {
+                    Fails::Throttled(nth) if n != nth => Ok(Vec::new()),
+                    Fails::Throttled(_) => Err(BrokerageError::RateLimited {
+                        retry_after_ms: 5_000,
+                    }),
+                    Fails::Down => Err(BrokerageError::Provider("down".into())),
+                    Fails::Refused => Err(BrokerageError::Auth("401".into())),
                 },
                 true,
             );
@@ -1914,14 +1906,21 @@ pub(crate) mod tests {
                 .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
                 .await
                 .expect("held");
-            tokio::time::sleep(Duration::from_secs(wait)).await;
+            tokio::time::sleep(Duration::from_millis(wait)).await;
             assert_eq!(calls(&fake).len(), asked, "{case}");
-            assert_eq!(drained(&mut status), [StreamStatus::Disconnected], "{case}");
-            assert!(
-                matches!(bars.try_recv(), Err(broadcast::error::TryRecvError::Closed)),
-                "{case}"
+            assert_eq!(drained(&mut status), told, "{case}");
+            let left = bars.try_recv().expect_err(case);
+            assert_eq!(
+                matches!(left, broadcast::error::TryRecvError::Closed),
+                ended,
+                "{case}: {left:?}"
             );
         }
+    }
+
+    /// Every value `rx` holds now.
+    fn drained<T: Clone>(rx: &mut broadcast::Receiver<T>) -> Vec<T> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
     }
 
     /// The live minutes' bounds: `extended` through 19:59 and from 04:00 ET,
@@ -2010,14 +2009,16 @@ pub(crate) mod tests {
         );
     }
 
+    /// A bars consumer costs a call a tick and a quotes consumer one in three; the quotes call
+    /// stops with its last receiver, and the poll with the last of all.
     #[tokio::test(start_paused = true)]
-    async fn a_bars_consumer_costs_a_call_a_tick_and_a_quotes_consumer_one_in_three() {
+    async fn each_consumer_costs_its_calls_until_its_last_receiver_goes() {
         let (poller, fake) = echoing();
-        let _bars = poller
+        let bars = poller
             .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
             .await
             .expect("held");
-        let _quotes = poller.subscribe_quotes("AAPL").await.expect("held");
+        let quotes = poller.subscribe_quotes("AAPL").await.expect("held");
         tokio::time::sleep(Duration::from_millis(1_750)).await;
         assert_eq!(calls(&fake).len(), 4, "one historicals call per tick");
         assert_eq!(
@@ -2025,6 +2026,20 @@ pub(crate) mod tests {
             vec![vec!["AAPL".to_string()]; 3],
             "the bars subscribe's check, then a quotes call at 0 and 1.5 s"
         );
+
+        drop(quotes);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (asked, polled) = (quote_calls(&fake).len(), calls(&fake).len());
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(quote_calls(&fake).len(), asked, "no quotes call");
+        assert_eq!(calls(&fake).len(), polled + 6, "the bars poll goes on");
+
+        drop(bars);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let polled = calls(&fake).len();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(calls(&fake).len(), polled, "no bars call");
+        assert!(!poller.held().polling);
     }
 
     /// The bars and quotes calls of one tick run side by side: each taking
@@ -2124,39 +2139,30 @@ pub(crate) mod tests {
             .fold(0.0, f64::max)
     }
 
-    /// 60 equities and a pair subscribed at once, whatever the venue will answer.
+    /// 60 equities and a pair are held at once, whatever the venue will answer, and a subscribe
+    /// asks nothing; the 61st equity is refused. The 60 are then asked a chunk of 20 a tick: with
+    /// none served, 2 calls a second; with 50 the window serves, one call per 1.5 s naming the
+    /// other 10 alone.
     #[tokio::test(start_paused = true)]
-    async fn a_quote_subscribe_makes_no_call_and_the_sixty_first_symbol_is_refused() {
-        let (poller, fake) = poller(|_| Ok(Vec::new()), true);
-        let mut held = Vec::new();
-        for symbol in names(MAX_QUOTE_HOLDS) {
-            held.push(poller.subscribe_quotes(&symbol).await.expect("held"));
-        }
-        let refused = poller.subscribe_quotes("S60").await;
-        assert!(
-            matches!(&refused, Err(BrokerageError::Provider(why)) if why == "robinhood-agentic streams at most 60 quote symbols"),
-            "{refused:?}"
-        );
-        held.push(
-            poller
-                .subscribe_crypto_quotes("ZZZ-USD")
-                .await
-                .expect("held, whatever the venue answers"),
-        );
-        assert!(quote_calls(&fake).is_empty(), "a subscribe asks nothing");
-        assert!(fake.crypto_calls.lock().expect("calls").is_empty());
-    }
-
-    /// 60 held equities, a chunk of 20 a tick: with none served, 2 calls a second;
-    /// with 50 the window serves, one call per 1.5 s naming the other 10 alone.
-    #[tokio::test(start_paused = true)]
-    async fn each_held_equity_no_window_serves_is_asked_within_1_5_s_twenty_a_call() {
+    async fn sixty_equities_are_held_and_each_no_window_serves_is_asked_within_1_5_s() {
         for (served, most) in [(0, 60), (50, 20)] {
             let (poller, fake) = echoing();
             let mut held = Vec::new();
             for symbol in names(MAX_QUOTE_HOLDS) {
                 held.push(poller.subscribe_quotes(&symbol).await.expect("held"));
             }
+            let refused = poller.subscribe_quotes("S60").await;
+            assert!(
+                matches!(&refused, Err(BrokerageError::Provider(why)) if why == "robinhood-agentic streams at most 60 quote symbols"),
+                "{refused:?}"
+            );
+            let _pair = poller
+                .subscribe_crypto_quotes("ZZZ-USD")
+                .await
+                .expect("held, whatever the venue answers");
+            assert!(quote_calls(&fake).is_empty(), "a subscribe asks nothing");
+            assert!(fake.crypto_calls.lock().expect("calls").is_empty());
+
             let unserved: Vec<String> = names(MAX_QUOTE_HOLDS)[served..].to_vec();
             poller.serving(names(served).into_iter().collect());
             tokio::time::sleep(Duration::from_millis(29_750)).await;
@@ -2269,29 +2275,6 @@ pub(crate) mod tests {
         assert!(absent(&asked[..1], &[], &CRYPTO_QUOTE).is_empty());
         let named = [quote_of("AAPL", "2026-09-15T14:00:00Z")];
         assert_eq!(absent(&asked, &named, &EQUITY_QUOTE), ["ZZZZ"]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_quotes_call_stops_with_its_last_receiver_and_the_poll_with_the_last_of_all() {
-        let (poller, fake) = poller(|_| Ok(Vec::new()), true);
-        let bars = poller
-            .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
-            .await
-            .expect("held");
-        let quotes = poller.subscribe_quotes("AAPL").await.expect("held");
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
-        drop(quotes);
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let (asked, polled) = (quote_calls(&fake).len(), calls(&fake).len());
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        assert_eq!(quote_calls(&fake).len(), asked, "no quotes call");
-        assert_eq!(calls(&fake).len(), polled + 6, "the bars poll goes on");
-        drop(bars);
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let polled = calls(&fake).len();
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        assert_eq!(calls(&fake).len(), polled, "no bars call");
-        assert!(!poller.held().polling);
     }
 
     /// The bid moves at the third poll alone; the joiner hears the fourth.
@@ -2454,32 +2437,82 @@ pub(crate) mod tests {
         );
     }
 
+    /// An index or a contract alone resolves once, however many listen, and is asked by the
+    /// venue's id: the index every tick, the contract every other. Outside the regular session
+    /// neither is asked, nor a contract's quotes, and that ends no stream.
     #[tokio::test(start_paused = true)]
-    async fn an_index_alone_resolves_once_and_costs_one_index_call_a_tick() {
-        let (poller, fake) = poller(|_| Ok(Vec::new()), true);
-        assert!(matches!(
-            poller
-                .subscribe_bars(&it("index:$ZZR"), Timeframe::OneMinute, None)
-                .await,
-            Err(BrokerageError::NotFound(_))
-        ));
-        let mut spx = poller
-            .subscribe_bars(&it("index:$SPX"), Timeframe::OneMinute, None)
-            .await
-            .expect("held");
-        let _again = poller
-            .subscribe_bars(&it("index:$SPX"), Timeframe::OneMinute, None)
-            .await
-            .expect("held");
-        tokio::time::sleep(Duration::from_millis(1_750)).await;
-        assert_eq!(*fake.resolved.lock().expect("resolved"), ["$ZZR", "$SPX"]);
-        assert_eq!(index_calls(&fake), vec![vec![SPX_ID.to_string()]; 4]);
-        assert!(calls(&fake).is_empty() && quote_calls(&fake).is_empty());
-        let BarEvent::Live(snap) = spx.try_recv().expect("a forming bar") else {
-            panic!("a live bar");
-        };
-        assert_eq!(snap.symbol, "$SPX");
-        assert_eq!(snap.bar.close, rust_decimal::Decimal::from(5000));
+    async fn an_index_or_a_contract_resolves_once_and_is_asked_in_the_regular_session_alone() {
+        let zzb = "ZZB260116C00012500";
+        for (kind, unlisted, held, index_polls, option_polls, close) in [
+            ("index", "$ZZR", "$SPX", 4, 0, 5000.0),
+            ("option", zzb, OPTION, 0, 2, 1.3),
+        ] {
+            let (poller, fake, _, regular) = hours(
+                |_| Ok(Vec::new()),
+                |_| Vec::new(),
+                Some(Bounds::Extended),
+                true,
+                false,
+            );
+            *fake.option_bar_rows.lock().expect("rows") = vec![option_row(
+                taji_plugin::clock::now().as_second() / 60 * 60,
+                1.3,
+                false,
+            )];
+            let subscribe = |symbol: &str| {
+                let item = it(&format!("{kind}:{symbol}"));
+                let poller = poller.clone();
+                async move {
+                    poller
+                        .subscribe_bars(&item, Timeframe::OneMinute, None)
+                        .await
+                }
+            };
+            let refused = subscribe(unlisted).await;
+            assert!(
+                matches!(refused, Err(BrokerageError::NotFound(_))),
+                "{refused:?}"
+            );
+            let mut bars = subscribe(held).await.expect("held");
+            let _again = subscribe(held).await.expect("held");
+            let quotes = poller.subscribe_option_quotes(OPTION).await.expect("held");
+            tokio::time::sleep(Duration::from_millis(5_250)).await;
+            assert!(index_calls(&fake).is_empty(), "{kind}, shut");
+            assert!(fake.option_bar_calls.lock().expect("calls").is_empty());
+            assert!(fake.option_quote_calls.lock().expect("calls").is_empty());
+            assert!(
+                matches!(bars.try_recv(), Err(broadcast::error::TryRecvError::Empty)),
+                "{kind}, shut"
+            );
+
+            drop(quotes);
+            regular.store(true, Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(
+                index_calls(&fake),
+                vec![vec![SPX_ID.to_string()]; index_polls],
+                "{kind}: every tick, at 5.5, 6, 6.5 and 7 s"
+            );
+            assert_eq!(
+                *fake.option_bar_calls.lock().expect("calls"),
+                vec![vec![OPTION_ID.to_string()]; option_polls],
+                "{kind}: the odd ticks, at 5.5 and 6.5 s"
+            );
+            assert!(calls(&fake).is_empty() && quote_calls(&fake).is_empty());
+            let mut resolved = fake.resolved.lock().expect("resolved").clone();
+            resolved.extend(fake.resolved_options.lock().expect("resolved").clone());
+            assert_eq!(
+                resolved,
+                [unlisted, held, OPTION],
+                "{kind}: the held quotes' last"
+            );
+            let BarEvent::Live(snap) = bars.try_recv().expect("a forming bar") else {
+                panic!("a live bar");
+            };
+            assert_eq!((snap.symbol.as_str(), snap.is_closed), (held, false));
+            assert_eq!(px::to_f64(snap.bar.close), close, "{kind}");
+            assert_eq!(snap.bar.volume, rust_decimal::Decimal::ZERO, "{kind}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -2558,70 +2591,6 @@ pub(crate) mod tests {
             [],
             "a closed minute is never reopened"
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_option_resolves_once_and_costs_one_bars_call_every_other_tick() {
-        let (poller, fake) = poller(|_| Ok(Vec::new()), true);
-        *fake.option_bar_rows.lock().expect("rows") = vec![option_row(
-            taji_plugin::clock::now().as_second() / 60 * 60,
-            1.3,
-            false,
-        )];
-        assert!(matches!(
-            poller
-                .subscribe_bars(&it("option:ZZB260116C00012500"), Timeframe::OneMinute, None)
-                .await,
-            Err(BrokerageError::NotFound(_))
-        ));
-        let mut bars = poller
-            .subscribe_bars(&it(&format!("option:{OPTION}")), Timeframe::OneMinute, None)
-            .await
-            .expect("held");
-        let _again = poller
-            .subscribe_bars(&it(&format!("option:{OPTION}")), Timeframe::OneMinute, None)
-            .await
-            .expect("held");
-        tokio::time::sleep(Duration::from_millis(1_750)).await;
-        assert_eq!(
-            *fake.resolved_options.lock().expect("resolved"),
-            ["ZZB260116C00012500", OPTION]
-        );
-        assert_eq!(
-            *fake.option_bar_calls.lock().expect("calls"),
-            vec![vec![OPTION_ID.to_string()]; 2],
-            "the odd ticks, at 0.5 and 1.5 s"
-        );
-        assert!(calls(&fake).is_empty() && quote_calls(&fake).is_empty());
-        let BarEvent::Live(snap) = bars.try_recv().expect("a forming bar") else {
-            panic!("a live bar");
-        };
-        assert_eq!((snap.symbol.as_str(), snap.is_closed), (OPTION, false));
-        assert_eq!(snap.bar.volume, rust_decimal::Decimal::ZERO);
-    }
-
-    /// Outside the regular session the poll asks no contract, and that ends no
-    /// stream.
-    #[tokio::test(start_paused = true)]
-    async fn an_option_is_not_asked_outside_the_regular_session() {
-        let (poller, fake) = sessions(
-            |_| Ok(Vec::new()),
-            |_| Vec::new(),
-            Some(Bounds::Extended),
-            false,
-        );
-        let mut bars = poller
-            .subscribe_bars(&it(&format!("option:{OPTION}")), Timeframe::OneMinute, None)
-            .await
-            .expect("held");
-        let _quotes = poller.subscribe_option_quotes(OPTION).await.expect("held");
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        assert!(fake.option_bar_calls.lock().expect("calls").is_empty());
-        assert!(fake.option_quote_calls.lock().expect("calls").is_empty());
-        assert!(matches!(
-            bars.try_recv(),
-            Err(broadcast::error::TryRecvError::Empty)
-        ));
     }
 
     fn option_quote_row(updated_at: i64, bid: f64) -> Value {

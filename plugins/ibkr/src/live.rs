@@ -392,10 +392,12 @@ mod tests {
         }
     }
 
-    /// A 5 s bar reads its price exactly; a share's fractional volume rounds,
-    /// a coin's keeps it, and IB's -1 (no volume) reads 0.
+    /// 5 s bars fold into their minute. Each reads its price exactly; a share's
+    /// fractional volume rounds, a coin's keeps it, and IB's -1 (no volume) reads 0.
+    /// The minute closes on its `:55` bar, else on the first bar of a later one, and
+    /// a bar for a closed minute is dropped.
     #[test]
-    fn a_5s_bar_reads_exactly_and_a_share_is_whole() {
+    fn five_second_bars_fold_exactly_into_a_minute_that_closes_once() {
         let with = |symbol: &str, close: f64, volume: f64| {
             Minute::new(symbol.into(), symbol.contains('/'))
                 .step(&RealtimeBar {
@@ -416,21 +418,7 @@ mod tests {
         assert_eq!(with("AAPL", 100.0, 10.5)[0].1, "10");
         assert_eq!(with("BTC/USD", 100.0, 0.5)[0].1, "0.5");
         assert_eq!(with("AAPL", 100.0, -1.0)[0].1, "0");
-    }
 
-    /// The closed bar of twelve 5 s bars at 100, 101, … 111.
-    fn minute_of(minute: &mut Minute) -> OHLCV {
-        let events: Vec<_> = (0..12)
-            .flat_map(|n| minute.step(&bar(OPEN + 5 * n, 100.0 + n as f64)))
-            .collect();
-        match events.last() {
-            Some(BarEvent::Live(s)) if s.is_closed => s.bar,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_minute_closes_on_its_55_bar_else_on_the_next_minute_and_drops_a_late_bar() {
         let mut minute = Minute::new("AAPL".into(), false);
         let events: Vec<_> = (0..12)
             .flat_map(|n| minute.step(&bar(OPEN + 5 * n, 100.0 + n as f64)))
@@ -480,6 +468,17 @@ mod tests {
         assert!(minute.step(&bar(OPEN + 5, 9.0)).is_empty());
     }
 
+    /// The closed bar of twelve 5 s bars at 100, 101, … 111.
+    fn minute_of(minute: &mut Minute) -> OHLCV {
+        let events: Vec<_> = (0..12)
+            .flat_map(|n| minute.step(&bar(OPEN + 5 * n, 100.0 + n as f64)))
+            .collect();
+        match events.last() {
+            Some(BarEvent::Live(s)) if s.is_closed => s.bar,
+            other => panic!("{other:?}"),
+        }
+    }
+
     fn aapl() -> ContractDetails {
         ContractDetails {
             contract: Contract::stock("AAPL").build(),
@@ -499,8 +498,10 @@ mod tests {
         (live, dials)
     }
 
+    /// The Gateway is dialled on the first subscribe, never at boot, and a dial that
+    /// fails is that subscribe's error; the next subscribe joins the open stream.
     #[tokio::test]
-    async fn the_gateway_is_dialled_on_the_first_subscribe_and_the_stream_shared() {
+    async fn the_first_subscribe_dials_the_gateway_or_fails_with_it_and_the_next_joins() {
         let fake = Arc::new(FakeTws::default());
         fake.details(vec![aapl()]);
         let (live, dials) = over(&fake);
@@ -534,43 +535,15 @@ mod tests {
             first.recv().await,
             Err(broadcast::error::RecvError::Closed)
         ));
-    }
 
-    /// A no-subscription notice ends the stream, and the next subscribe opens
-    /// a fresh one.
-    #[tokio::test]
-    async fn a_refusal_ends_the_stream() {
-        let fake = Arc::new(FakeTws::default());
-        fake.details(vec![aapl()]);
-        let (live, _) = over(&fake);
-        let mut rx = live
-            .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
-            .await
-            .unwrap();
-        let mut refused = synthesized(354);
-        refused.message = "Requested market data is not subscribed.".into();
-        fake.push_bar(Ok(SubscriptionItem::Notice(refused)));
+        let live = IbkrLive::new(Arc::new(|_| {
+            Box::pin(async { Err(IbkrError::Unreachable("no answer".into())) })
+        }));
         assert!(matches!(
-            rx.recv().await,
-            Err(broadcast::error::RecvError::Closed)
+            live.subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
+                .await,
+            Err(BrokerageError::Network(_))
         ));
-        assert_eq!(
-            live.ended(&it("equity:aapl")).as_deref(),
-            Some("354: Requested market data is not subscribed.")
-        );
-        while !live.held().is_empty() {
-            tokio::task::yield_now().await;
-        }
-        let _again = live
-            .subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
-            .await
-            .unwrap();
-        assert_eq!(fake.streams.lock().unwrap().len(), 2);
-        assert_eq!(
-            live.ended(&it("equity:AAPL")),
-            None,
-            "a reopened stream clears it"
-        );
     }
 
     /// A stream whose last subscriber left ends on its own: no 5 s bar need
@@ -710,22 +683,46 @@ mod tests {
         }
     }
 
-    /// IB's request-less connectivity notices are the stream's status: 1100
-    /// is a re-dial, 1102 its end; a repeat or a farm notice says nothing
-    /// new. A 1101 ends the stream in IB's words: IB lost its market data and
+    /// A no-subscription notice ends the stream in IB's words, and the next
+    /// subscribe opens a fresh one. IB's request-less connectivity notices are the
+    /// stream's status: 1100 is a re-dial, 1102 its end; a repeat or a farm notice
+    /// says nothing new. A 1101 ends the stream too: IB lost its market data and
     /// resumes no subscription unasked, so the hub's reopen subscribes again.
     #[tokio::test]
-    async fn connectivity_notices_are_the_streams_status() {
+    async fn ibs_notices_are_the_streams_status_or_its_end() {
         use taji_plugin::vendor::brokerage::StreamStatus::{Connected, Reconnecting};
         let fake = Arc::new(FakeTws::default());
         fake.details(vec![aapl()]);
         let (live, _) = over(&fake);
         let item = it("equity:AAPL");
+        // Asked before any subscribe, as the hub's relay does.
         let mut status = live.stream_status_rx(&item).expect("a status rail");
         let mut rx = live
             .subscribe_bars(&item, Timeframe::OneMinute, None)
             .await
             .unwrap();
+        let mut refused = synthesized(354);
+        refused.message = "Requested market data is not subscribed.".into();
+        fake.push_bar(Ok(SubscriptionItem::Notice(refused)));
+        assert!(matches!(
+            rx.recv().await,
+            Err(broadcast::error::RecvError::Closed)
+        ));
+        assert_eq!(
+            live.ended(&it("equity:aapl")).as_deref(),
+            Some("354: Requested market data is not subscribed.")
+        );
+        while !live.held().is_empty() {
+            tokio::task::yield_now().await;
+        }
+
+        let mut rx = live
+            .subscribe_bars(&item, Timeframe::OneMinute, None)
+            .await
+            .unwrap();
+        assert_eq!(fake.streams.lock().unwrap().len(), 2);
+        assert_eq!(live.ended(&item), None, "a reopened stream clears it");
+
         for code in [2104, 1100, 1100, 1102, 1100, 1101] {
             fake.push_notice(code);
         }
@@ -742,17 +739,5 @@ mod tests {
             "{end:?}"
         );
         assert_eq!(live.ended(&item).as_deref(), Some("1101: "));
-    }
-
-    #[tokio::test]
-    async fn a_failed_dial_is_the_subscribes_error() {
-        let live = IbkrLive::new(Arc::new(|_| {
-            Box::pin(async { Err(IbkrError::Unreachable("no answer".into())) })
-        }));
-        assert!(matches!(
-            live.subscribe_bars(&it("equity:AAPL"), Timeframe::OneMinute, None)
-                .await,
-            Err(BrokerageError::Network(_))
-        ));
     }
 }

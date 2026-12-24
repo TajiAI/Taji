@@ -2810,8 +2810,10 @@ mod tests {
         }
     }
 
+    /// A row naming `of` is an indicator condition: one it does not parse
+    /// as is refused with its own error, never read as a price.
     #[test]
-    fn each_condition_round_trips_as_itself() {
+    fn each_condition_round_trips_as_itself_and_a_bad_of_answers_its_own_error() {
         let rows = [
             serde_json::json!({"when": "crosses_up", "of": "price", "price": 50.0}),
             serde_json::json!({"when": "crosses_up", "of": {"indicator":
@@ -2828,12 +2830,7 @@ mod tests {
             let condition: Condition = serde_json::from_value(json.clone()).expect("a condition");
             assert_eq!(serde_json::to_value(&condition).unwrap(), json);
         }
-    }
 
-    /// A row naming `of` is an indicator condition: one it does not parse
-    /// as is refused with its own error, never read as a price.
-    #[test]
-    fn a_bad_of_answers_its_own_error() {
         let refused = |of| {
             let row = serde_json::json!({"symbol": "equity:SPY", "when": "crosses_up", "of": of,
                 "price": 3, "interval": "D", "session": "regular"});
@@ -2892,7 +2889,7 @@ mod tests {
     }
 
     #[test]
-    fn figures_keep_the_standard_order_then_added_columns_theirs_each_once() {
+    fn figures_keep_the_standard_order_then_at_most_six_added_columns_theirs_each_once() {
         let unlabelled = WatchColumn::Product {
             product: ProductColumn {
                 label: None,
@@ -2929,10 +2926,7 @@ mod tests {
             ],
             "a label alone makes no new column"
         );
-    }
 
-    #[test]
-    fn at_most_six_columns_are_added() {
         let added = |n: usize| -> Vec<WatchColumn> {
             (0..n)
                 .map(|i| WatchColumn::Tool {
@@ -2990,7 +2984,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_provider_is_stored_as_its_wire_word() {
+    fn a_pinned_provider_is_stored_and_loaded_as_its_wire_word_registered_or_not() {
+        const WORD: &str = "r10-absent-provider";
         let view = PaneView {
             provider: Some(taji_alpaca::provider()),
             ..PaneView::default()
@@ -3003,11 +2998,7 @@ mod tests {
             serde_json::to_value(PaneView::default()).unwrap()["provider"],
             serde_json::Value::Null
         );
-    }
 
-    #[test]
-    fn a_layout_pinning_an_unregistered_provider_loads_its_wire_word() {
-        const WORD: &str = "r10-absent-provider";
         assert!(taji_brokerage::ProviderId::from_wire(WORD).is_none());
 
         let record = crate::persist::LayoutRecord {
@@ -3047,7 +3038,7 @@ mod tests {
     //
     // `Empty` constructs and transitions to `Grid` on first insert.
     // Persistence round-trip lives in
-    // `persist::tests::each_layout_record_round_trips`.
+    // `persist::tests::each_layout_record_round_trips_and_the_representative_one_through_its_pinned_bytes`.
 
     /// With no chart pane to clone a binding from, SPY 5m is legitimate, not a
     /// tripped invariant. `Empty` → `Grid` mirrors the `install_chart_pane_
@@ -3143,22 +3134,6 @@ mod tests {
         assert_eq!(stack.len(), 1);
         assert!(!stack.is_empty());
         assert_eq!(stack.active_id().unwrap(), stack.all()[0].id);
-    }
-
-    #[test]
-    fn mint_pane_id_is_monotonic_within_u32_range() {
-        let (_tmp, layout) = fresh_pane_layout();
-        let mut stack = Desks::empty();
-        stack.add(Desk::new(layout));
-
-        let first = stack.mint_pane_id();
-        let second = stack.mint_pane_id();
-        let third = stack.mint_pane_id();
-        assert_eq!(first, 1);
-        assert_eq!(second, 2);
-        assert_eq!(third, 3);
-        // Stack-level counter advanced past the last mint.
-        assert_eq!(stack.next_pane_id(), 4);
     }
 
     // ── Group 4 — ID minting (uniqueness across many mints) ────────────────

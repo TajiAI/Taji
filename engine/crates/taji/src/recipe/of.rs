@@ -794,12 +794,16 @@ mod tests {
     }
 
     /// A desk made by asking and keeping reads back as a recipe `check`
-    /// passes: its tools by name, a card's study and table among them.
+    /// passes: its tools by name, a card's study and table among them. Then a
+    /// drawing's alert, an ended one and a popup are named in `left_out`, as
+    /// is the card's question; an alert that starts the agent is rebuilt
+    /// without it, and says so.
     #[test]
-    fn a_kept_desk_reads_back_as_a_recipe_check_passes() {
+    fn a_kept_desk_reads_back_as_a_recipe_check_passes_less_what_no_recipe_says() {
         let dir = tempfile::tempdir().unwrap();
         let (t, s) = asked(dir.path());
-        let read = of(&kept(&t, &s), Some(dir.path()));
+        let mut desk = kept(&t, &s);
+        let read = of(&desk, Some(dir.path()));
         let recipe = serde_json::to_value(&read.recipe).unwrap();
         checked(recipe.clone()).expect("checks");
         assert_eq!(
@@ -815,16 +819,7 @@ mod tests {
         let b = &recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"];
         assert_eq!(b[1]["props"], json!({"study": "record", "table": "t"}));
         assert_eq!(recipe["alerts"][0]["of"]["tool"]["table"], "t");
-    }
 
-    /// A drawing's alert, an ended one and a popup are named in `left_out`,
-    /// as is the card's question; an alert that starts the agent is rebuilt
-    /// without it, and says so.
-    #[test]
-    fn what_no_recipe_says_is_left_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let (t, s) = asked(dir.path());
-        let mut desk = kept(&t, &s);
         desk.watches.push(alert(json!({"when": "crosses",
             "drawing": "6f1d2c1e-55b0-4c6b-9a43-0d6a3c1f2b7e", "shape": "trend_line"})));
         let mut ended = alert(json!({"when": "above", "price": 5.0}));
@@ -869,28 +864,30 @@ mod tests {
         checked(serde_json::to_value(&read.recipe).unwrap()).expect("checks");
     }
 
-    /// An AssemblyScript version is left out, named with the sentence a bound
-    /// one faults with; a Rust version above it is carried. An alert naming
-    /// a name with no Rust version keeps its pin; one naming the
-    /// AssemblyScript version of a carried name is moved to the carried one.
+    /// A custom nothing names is carried at its seated version; one a binding
+    /// names, at the version named. An AssemblyScript version is left out,
+    /// named with the sentence a bound one faults with; a Rust version above
+    /// it is carried. An alert naming a name with no Rust version keeps its
+    /// pin; one naming the AssemblyScript version of a carried name is moved
+    /// to the carried one.
     #[test]
-    fn an_assemblyscript_version_is_left_out_with_its_sentence() {
+    fn a_recipe_carries_a_custom_at_its_named_or_seated_version_and_no_assemblyscript_one() {
         let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(desks_dir::INDICATORS).join(name);
         for name in ["old", "mine"] {
-            let versions = dir.path().join(desks_dir::INDICATORS).join(name);
-            std::fs::create_dir_all(&versions).unwrap();
-            std::fs::write(versions.join("1.ts"), "export {};\n").unwrap();
+            std::fs::create_dir_all(at(name)).unwrap();
+            std::fs::write(at(name).join("1.ts"), "export {};\n").unwrap();
         }
-        let n = desks_dir::write_version(
-            &dir.path().join(desks_dir::INDICATORS).join("mine"),
-            "rs",
-            0,
-            "// mine\n",
-            "",
-        )
-        .unwrap();
+        let n = desks_dir::write_version(&at("mine"), "rs", 0, "// mine\n", "").unwrap();
+        assert_eq!(n, 2);
+        for name in ["seated", "named"] {
+            for text in ["// one\n", "// two\n", "// three\n"] {
+                desks_dir::write_version(&at(name), "rs", 0, text, "").unwrap();
+            }
+            desks_dir::seat(&at(name), Some(2)).unwrap();
+        }
         let mut desk = Desk::new(PaneLayout::create());
-        for name in ["old@1", "mine@1"] {
+        for name in ["old@1", "mine@1", "named@3"] {
             desk.watches
                 .push(alert(json!({"when": "above", "price": 1.0,
                 "of": {"indicator": {"name": name, "params": {}, "plot": "t"}}})));
@@ -903,7 +900,7 @@ mod tests {
         let named: Vec<Value> = (read.recipe.alerts.iter())
             .map(|one| serde_json::to_value(one).unwrap()["of"]["indicator"]["name"].clone())
             .collect();
-        assert_eq!(named, [json!("old@1"), json!("mine")]);
+        assert_eq!(named, [json!("old@1"), json!("mine"), json!("named")]);
         let moved = "mine@1, named here: the recipe carries mine@2".to_owned();
         assert!(read.left_out.contains(&moved), "{:?}", read.left_out);
         assert!(
@@ -914,37 +911,17 @@ mod tests {
             "{:?}",
             read.left_out
         );
-        assert_eq!(
-            read.recipe.customs,
-            [Custom {
-                name: "mine".into(),
-                source: "// mine\n".into(),
-            }]
-        );
-        assert_eq!(n, 2);
-    }
-
-    /// A custom nothing names is carried at its seated version; one a binding
-    /// names, at the version named.
-    #[test]
-    fn a_recipe_carries_a_custom_at_its_seated_version_unless_one_is_named() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in ["seated", "named"] {
-            let at = dir.path().join(desks_dir::INDICATORS).join(name);
-            for text in ["// one\n", "// two\n", "// three\n"] {
-                desks_dir::write_version(&at, "rs", 0, text, "").unwrap();
-            }
-            desks_dir::seat(&at, Some(2)).unwrap();
-        }
-        let mut desk = Desk::new(PaneLayout::create());
-        desk.watches
-            .push(alert(json!({"when": "above", "price": 1.0,
-            "of": {"indicator": {"name": "named@3", "params": {}, "plot": "t"}}})));
-        let read = of(&desk, Some(dir.path()));
         let carried: Vec<(&str, &str)> = (read.recipe.customs.iter())
             .map(|c| (c.name.as_str(), c.source.as_str()))
             .collect();
-        assert_eq!(carried, [("named", "// three\n"), ("seated", "// two\n")]);
+        assert_eq!(
+            carried,
+            [
+                ("mine", "// mine\n"),
+                ("named", "// three\n"),
+                ("seated", "// two\n")
+            ]
+        );
     }
 
     /// A saved playbook is the recipe's, as `playbooks/write` held it.

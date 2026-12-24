@@ -449,10 +449,31 @@ fn an_order_that_exists_goes_to_the_row_that_owns_it() {
     );
 }
 
-/// Rule 3's named row: unknown is 404, unbound is 409, the paper/live line
+/// Rule 3's named row is not second-guessed: it is taken whatever its buying
+/// power, and even where its flags say the venue will refuse, for the venue's
+/// refusal is the answer. Unknown is 404, unbound is 409, the paper/live line
 /// still holds, and a class it does not trade is never sent.
 #[test]
 fn a_named_row_is_the_whole_answer_or_the_whole_refusal() {
+    for (case, row, intent) in [
+        (
+            "buying power under the cost",
+            with_power(paper(), 1),
+            buy_with(|o| o.cost = Some(Decimal::new(500, 0))),
+        ),
+        (
+            "a name not shortable",
+            with_asset(Some(false), None, None),
+            buy_with(|o| o.short = true),
+        ),
+    ] {
+        let routed = route(&named(intent), &[row], None, false, venue_fee).expect(case);
+        assert_eq!(
+            (routed.account.as_str(), routed.rule),
+            (PAPER, Rule::Named),
+            "{case}"
+        );
+    }
     let unbound = paper_with(|r| r.bound = false);
     for (case, account, live, row, want) in [
         (
@@ -1236,32 +1257,6 @@ fn each_shape_states_its_prices_and_what_a_buy_spends() {
         let intent = equity(kind, &[]);
         assert_eq!(intent.order_type, word);
         assert_eq!((intent.prices, intent.cost), (prices, cost), "{word}");
-    }
-}
-
-/// Rule 3 is not second-guessed: a named row is taken whatever its buying
-/// power, and even where its flags say the venue will refuse: the venue's
-/// refusal is the answer.
-#[test]
-fn a_named_row_is_not_skipped_for_its_buying_power_or_its_asset_flags() {
-    for (case, row, intent) in [
-        (
-            "buying power under the cost",
-            with_power(paper(), 1),
-            buy_with(|o| o.cost = Some(Decimal::new(500, 0))),
-        ),
-        (
-            "a name not shortable",
-            with_asset(Some(false), None, None),
-            buy_with(|o| o.short = true),
-        ),
-    ] {
-        let routed = route(&named(intent), &[row], None, false, venue_fee).expect(case);
-        assert_eq!(
-            (routed.account.as_str(), routed.rule),
-            (PAPER, Rule::Named),
-            "{case}"
-        );
     }
 }
 

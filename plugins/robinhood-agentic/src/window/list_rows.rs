@@ -615,9 +615,10 @@ mod tests {
         assert_eq!(rows.refused().count(), 0, "room returned");
     }
 
-    /// Writes spend the lists' 6 a minute, adds first; what it turns away waits for a later tick.
+    /// A row write spends one of the lists' 6 a minute, adds first, and a steer before any click: what either budget
+    /// turns away waits for a later tick, not refused.
     #[tokio::test(start_paused = true)]
-    async fn writes_past_six_a_minute_wait_for_a_later_tick() {
+    async fn a_row_write_waits_while_the_lists_or_the_steer_budget_is_spent() {
         let r = rig();
         let mut list = made(r.dir.path());
         let roots = ["/ES", "/NQ", "/CL", "/GC", "/RTY", "/YM", "/ZB", "/SI"];
@@ -646,21 +647,15 @@ mod tests {
         assert!(rest.iter().all(|(_, add)| *add));
         assert_eq!(list.rows.carried().len(), 8);
         drop(holds);
-    }
 
-    /// A row write spends a steer before any click; a capped steer budget writes nothing and spends none of the lists',
-    /// the add waiting, not refused, for a tick after the budget frees.
-    #[tokio::test(start_paused = true)]
-    async fn a_row_write_spends_a_steer_and_waits_while_the_steer_budget_is_capped() {
         let r = rig();
         let mut list = made(r.dir.path());
         let _h = r.hold("MNQH27", DataProduct::Quotes);
-        let none = Subscribed::default();
         for _ in 0..20 {
             locked(&r.budget).spend(Instant::now()).unwrap();
         }
         list.tick(&r.page, &r.at(&none, None, 0)).await.unwrap();
-        assert!(r.page.taken().is_empty(), "capped: no click");
+        assert!(r.page.taken().is_empty(), "steers capped: no click");
         assert_eq!(locked(&r.budget).spent(), 20);
         assert_eq!(
             r.why(DataProduct::Quotes, "MNQH27"),
@@ -676,9 +671,10 @@ mod tests {
         assert_eq!(locked(&r.budget).spent(), 21, "the add spent one");
     }
 
-    /// A root's misses outlast its holds: a hold dropped and taken again does not reset the count toward the bar.
+    /// The third miss in a row stops a root's writes. An add's misses outlast its holds, until they age out; a row
+    /// whose remove missed is kept, counted for room, and removed again once the page next loads.
     #[test]
-    fn a_roots_misses_survive_its_hold_leaving() {
+    fn a_root_missed_three_times_is_not_written_again_until_it_ages_out_or_the_page_loads() {
         let mut rows = FutureRows::default();
         let held = set(&["/CLF27"]);
         let none = BTreeSet::new();
@@ -710,16 +706,10 @@ mod tests {
             ["/CL"],
             "aged out: counted afresh"
         );
-    }
 
-    /// A row whose remove missed three times in a row is kept, counted for room and not removed again until the page
-    /// next loads.
-    #[test]
-    fn a_row_whose_remove_missed_three_times_is_kept_and_counted() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("futures-list"), "list-f\t/MNQ\n").unwrap();
         let mut list = FutureList::load(dir.path());
-        let none = BTreeSet::new();
         for t in 0..3 {
             assert_eq!(
                 list.rows.plan(&none, None, &none, CAP, 0, t).removes,

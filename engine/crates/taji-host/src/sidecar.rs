@@ -826,27 +826,52 @@ mod tests {
     }
 
     #[test]
-    fn a_compiled_in_row_runs_its_file_beside_the_kernel_under_the_sidecar_ceiling() {
+    fn a_compiled_in_row_runs_only_a_file_beside_the_kernel_and_under_the_sidecar_ceiling() {
         let dir = tempfile::tempdir().unwrap();
+        let beside = dir.path().join("kernel");
+        std::fs::create_dir_all(beside.join("sub")).unwrap();
         let exe = std::env::consts::EXE_SUFFIX;
-        let beside = |file: String| {
-            let file = dir.path().join(file);
+        let file = |file: String| {
+            let file = beside.join(file);
             std::fs::write(&file, "").unwrap();
             file.to_string_lossy().into_owned()
         };
-        let mut on_bun = vec![beside(format!("bun{exe}"))];
+        let mut on_bun = vec![file(format!("bun{exe}"))];
         on_bun.extend(taji_bun::GUARDS.map(String::from));
-        on_bun.push(beside("chat.js".into()));
-        let program = vec![beside(format!("helper{exe}"))];
+        on_bun.push(file("chat.js".into()));
+        let program = vec![file(format!("helper{exe}"))];
         for (run0, runtime, mut argv) in [
             ("chat.js", Some(SidecarRuntime::Bun), on_bun),
             ("helper", None, program),
         ] {
             argv.extend(["--fixed", "-v"].map(String::from));
-            let row = row(dir.path(), run0, runtime, None);
+            let row = row(&beside, run0, runtime, None);
             let start = row.run(vec!["-v".into()]).unwrap();
             assert_eq!(start.argv, argv, "{run0}");
             assert_eq!(start.ceiling, Some(Ceiling::SIDECAR), "{run0}");
+        }
+
+        for file in [format!("x{exe}"), "x.js".into()] {
+            std::fs::write(dir.path().join(&file), "").unwrap();
+            std::fs::write(beside.join("sub").join(&file), "").unwrap();
+        }
+        let outside = dir.path().join("x");
+        for (run0, runtime) in [
+            ("../x", None),
+            ("sub/x", None),
+            (outside.to_str().unwrap(), None),
+            ("../x.js", Some(SidecarRuntime::Bun)),
+            ("sub/x.js", Some(SidecarRuntime::Bun)),
+        ] {
+            let row = row(&beside, run0, runtime, None);
+            assert_eq!(
+                row.argv(Vec::new()),
+                Err(format!(
+                    "{run0} is not a file name beside {}",
+                    beside.display()
+                )),
+                "{run0}"
+            );
         }
     }
 
@@ -888,38 +913,6 @@ mod tests {
             why.starts_with("ceiling: memory ") && why.ends_with(" past 64 MiB"),
             "{why}"
         );
-    }
-
-    #[test]
-    fn a_run0_that_is_not_a_file_name_beside_the_kernel_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let beside = dir.path().join("kernel");
-        std::fs::create_dir(&beside).unwrap();
-        std::fs::create_dir(beside.join("sub")).unwrap();
-        let exe = std::env::consts::EXE_SUFFIX;
-        std::fs::write(beside.join(format!("bun{exe}")), "").unwrap();
-        for file in [format!("x{exe}"), "x.js".into()] {
-            std::fs::write(dir.path().join(&file), "").unwrap();
-            std::fs::write(beside.join("sub").join(&file), "").unwrap();
-        }
-        let outside = dir.path().join("x");
-        for (run0, runtime) in [
-            ("../x", None),
-            ("sub/x", None),
-            (outside.to_str().unwrap(), None),
-            ("../x.js", Some(SidecarRuntime::Bun)),
-            ("sub/x.js", Some(SidecarRuntime::Bun)),
-        ] {
-            let row = row(&beside, run0, runtime, None);
-            assert_eq!(
-                row.argv(Vec::new()),
-                Err(format!(
-                    "{run0} is not a file name beside {}",
-                    beside.display()
-                )),
-                "{run0}"
-            );
-        }
     }
 
     /// A process plugin's `runtime = "bun"` row runs its script, inside its

@@ -3,7 +3,7 @@
 
 use taji_chart_objects::{
     Annotation, AnnotationScope, AnnotationStyle, ChartCommand, ChartCommandError,
-    ChartObjectSource, ChartObjectState, DeskId, LineStyle, ObjectId, ObjectOwner,
+    ChartObjectSource, ChartObjectState, DeskId, LineStyle, ObjectId, ObjectOwner, needs_snapshot,
     record_and_apply,
 };
 
@@ -63,10 +63,28 @@ fn a_command_that_fails_to_apply_records_nothing() {
     }
 }
 
+/// Undo reads what the command changed, so the snapshot is taken before the
+/// apply: a delete's object is gone after it.
 #[test]
-fn an_applied_command_is_recorded_with_the_snapshot_from_before_it_so_undo_revives() {
-    // Delete is snapshot-requiring: the pre-state must be captured BEFORE the
-    // apply removes the object, or undo could never revive it.
+fn an_applied_command_is_recorded_with_the_snapshot_its_undo_needs_to_revive_it() {
+    let id = ObjectId::new();
+    assert_eq!(needs_snapshot(&ChartCommand::Delete { id }), Some(id));
+    assert_eq!(
+        needs_snapshot(&ChartCommand::UpdateIndicator {
+            id,
+            new_params: Some(serde_json::json!({})),
+        }),
+        Some(id)
+    );
+    assert_eq!(
+        needs_snapshot(&ChartCommand::RemoveIndicator { id }),
+        Some(id)
+    );
+    assert_eq!(
+        needs_snapshot(&ChartCommand::SetVisible { id, visible: true }),
+        None
+    );
+
     let mut state = ChartObjectState::new();
     let ann = mk_annotation(150.0);
     let id = ann.id;
@@ -85,40 +103,12 @@ fn an_applied_command_is_recorded_with_the_snapshot_from_before_it_so_undo_reviv
     record_and_apply(&mut state, &ChartCommand::Delete { id }, mk_source(), None)
         .expect("delete applies");
     assert!(!state.objects.contains_key(&id), "deleted");
-
     let delete_entry = state.undo_stack.entries().last().expect("delete entry");
     assert!(
         delete_entry.pre_state.is_some(),
         "snapshot captured before apply"
     );
 
-    // Undo the delete — the snapshot revives the annotation.
     state.undo(None).expect("undo revives");
     assert!(state.objects.contains_key(&id), "annotation revived");
-}
-
-#[test]
-fn needs_snapshot_truth_table_covers_indicator_variants() {
-    // The canonical needs_snapshot moved into taji-chart-objects and now
-    // includes the indicator variants (UpdateIndicator / RemoveIndicator per
-    // the undo.rs truth table) — the indicator-undo unification depends
-    // on this.
-    use taji_chart_objects::needs_snapshot;
-    let id = ObjectId::new();
-    assert_eq!(needs_snapshot(&ChartCommand::Delete { id }), Some(id));
-    assert_eq!(
-        needs_snapshot(&ChartCommand::UpdateIndicator {
-            id,
-            new_params: Some(serde_json::json!({})),
-        }),
-        Some(id)
-    );
-    assert_eq!(
-        needs_snapshot(&ChartCommand::RemoveIndicator { id }),
-        Some(id)
-    );
-    assert_eq!(
-        needs_snapshot(&ChartCommand::SetVisible { id, visible: true }),
-        None
-    );
 }

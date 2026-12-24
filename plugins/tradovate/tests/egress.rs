@@ -263,8 +263,9 @@ async fn a_redirect_of_a_place_a_read_or_a_sign_in_is_not_followed() {
     }
 }
 
-/// A place answered 401 leaves once: `GET /auth/me` on its token answers,
-/// so no sign-in or renewal follows it, and nothing sends it again.
+/// A place answered 401 leaves once. Tradovate answers 401 for business refusals ("Access is
+/// denied"): `GET /auth/me` on its token answers, so the token is kept, no sign-in evicts the
+/// user's other session, and nothing sends the place again.
 #[tokio::test]
 async fn a_401_on_a_place_is_sent_once() {
     let up = Upstream::start().await;
@@ -272,25 +273,38 @@ async fn a_401_on_a_place_is_sent_once() {
     up.answer(401, r#"{"errorText":"Access is denied"}"#).await;
     up.answer(200, "{}").await;
     up.answer(200, &minted(ACCESS_2, 90)).await;
-    let placed = session(&up, "a_401_on_a_place_is_sent_once")
+    let session = session(&up, "a_401_on_a_place_is_sent_once");
+    let placed = session
         .post_write("/order/placeorder", &json!({"accountSpec": "acct-test"}))
         .await;
     assert!(
-        matches!(placed, Err(TradovateError::Http { status: 401, .. })),
+        matches!(&placed, Err(TradovateError::Http { status: 401, text: Some(text) })
+            if text == "Access is denied"),
         "{placed:?}"
     );
-    let sent: Vec<String> = (up.sent().await.into_iter())
+    // Without its token the session would sign in here, on the last answer.
+    session.user_id().await.expect("its token held");
+    let sent: Vec<(String, Option<String>)> = (up.sent().await.into_iter())
         .filter_map(|sent| match sent {
-            Sent::Http { method, target, .. } => Some(format!("{method} {target}")),
+            Sent::Http {
+                method,
+                target,
+                headers,
+                ..
+            } => Some((
+                format!("{method} {target}"),
+                headers.get("authorization").cloned(),
+            )),
             _ => None,
         })
         .collect();
+    let bearer = || Some(format!("Bearer {ACCESS_1}"));
     assert_eq!(
         sent,
         [
-            "POST /v1/auth/accesstokenrequest",
-            "POST /v1/order/placeorder",
-            "GET /v1/auth/me"
+            ("POST /v1/auth/accesstokenrequest".to_string(), None),
+            ("POST /v1/order/placeorder".to_string(), bearer()),
+            ("GET /v1/auth/me".to_string(), bearer()),
         ]
     );
 }

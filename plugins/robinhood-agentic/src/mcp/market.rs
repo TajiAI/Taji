@@ -692,11 +692,30 @@ mod tests {
         json!({"result": {"structuredContent": both[period].clone()}})
     }
 
-    /// A period's row keeps the tool's order and its three lines as numbers; an
-    /// annual period has no `fiscal_quarter`, and `net_margin` is not carried. A
-    /// period with no end date is no row's key: the decoder fails closed.
+    /// Income asks `get_financials` twice for the symbol, annual then quarterly, at the server's
+    /// cap of periods. A period's row keeps the tool's order and its three lines as numbers; an
+    /// annual period has no `fiscal_quarter`, and `net_margin` is not carried. A period with no
+    /// end date is no row's key: the decoder fails closed.
     #[test]
-    fn financials_decode_one_row_per_period_as_given_and_refuse_one_without_its_end() {
+    fn income_is_the_annual_then_the_quarterly_periods_as_given() {
+        let calls = income_calls("aapl").unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|c| (c.tool_name(), c.arguments()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "get_financials",
+                    json!({"symbols": ["AAPL"], "period": "annual", "limit": 40})
+                ),
+                (
+                    "get_financials",
+                    json!({"symbols": ["AAPL"], "period": "quarterly", "limit": 40})
+                ),
+            ]
+        );
+
         let annual = decode_financials(&financials("annual"), NOW).unwrap();
         assert_eq!(annual.len(), 2);
         assert_eq!(
@@ -726,28 +745,5 @@ mod tests {
             decode_financials(&endless, NOW),
             Err(McpError::Shape(_))
         ));
-    }
-
-    /// Income asks `get_financials` twice for the symbol, annual then quarterly,
-    /// at the server's cap of periods.
-    #[test]
-    fn income_asks_financials_annual_then_quarterly() {
-        let calls = income_calls("aapl").unwrap();
-        assert_eq!(
-            calls
-                .iter()
-                .map(|c| (c.tool_name(), c.arguments()))
-                .collect::<Vec<_>>(),
-            [
-                (
-                    "get_financials",
-                    json!({"symbols": ["AAPL"], "period": "annual", "limit": 40})
-                ),
-                (
-                    "get_financials",
-                    json!({"symbols": ["AAPL"], "period": "quarterly", "limit": 40})
-                ),
-            ]
-        );
     }
 }

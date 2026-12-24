@@ -547,13 +547,45 @@ mod tests {
     }
 
     #[test]
-    fn chart_refusals_are_per_product_and_keep_watchlist_rows_separate() {
+    fn chart_refusals_are_per_product_and_a_watchlist_rows_its_own_until_it_leaves() {
         let r = refusals();
         assert_eq!(
             r.why(DataProduct::Bars, "BTC/USD:CXBITS").as_deref(),
             Some("Robinhood Legend's chart is showing /MES for another pane")
         );
         assert_eq!(r.why(DataProduct::Bars, "/MES"), None);
+
+        r.rows([
+            ("AAPL".to_string(), Cause::NoRoom),
+            ("SPX".to_string(), Cause::Unrendered),
+            ("TSLA".to_string(), Cause::Refused),
+        ]);
+        for (symbol, why) in [
+            (
+                "TSLA",
+                Some("Robinhood refused to add this symbol to Taji's watchlists"),
+            ),
+            ("AAPL", Some("Taji's Robinhood watchlists are full")),
+            (
+                "SPX",
+                Some("Robinhood Legend's watchlist is not drawing this symbol's row"),
+            ),
+            ("MSFT", None),
+        ] {
+            assert_eq!(
+                r.why(DataProduct::Trades, symbol).as_deref(),
+                why,
+                "{symbol}"
+            );
+        }
+        assert_eq!(r.why(DataProduct::Quotes, "AAPL"), None, "another product");
+        r.rows([("SPX".to_string(), Cause::Unrendered)]);
+        assert_eq!(r.why(DataProduct::Trades, "AAPL"), None, "room returned");
+        assert_eq!(
+            r.why(DataProduct::Bars, "/MES"),
+            None,
+            "the chart's hold stays"
+        );
 
         r.rows([("AAPL".to_string(), Cause::NoRoom)]);
         r.chart(vec![
@@ -562,31 +594,33 @@ mod tests {
             (DataProduct::Trades, "/MES".into(), Cause::Held),
             (DataProduct::Depth, "/MES".into(), Cause::Held),
         ]);
-        assert_eq!(
-            r.why(DataProduct::Trades, "AAPL").as_deref(),
-            Some("Taji's Robinhood watchlists are full")
-        );
-        assert_eq!(r.why(DataProduct::Trades, "MSFT"), None);
-        assert_eq!(
-            r.why(DataProduct::Trades, "/MNQ").as_deref(),
-            Some("Robinhood Legend's chart is showing /MES for another pane")
-        );
-        assert_eq!(r.why(DataProduct::Quotes, "/MES"), None);
-        assert_eq!(r.why(DataProduct::Quotes, "/MESH27"), None);
-        assert_eq!(
-            r.why(DataProduct::Quotes, "/MESM27").as_deref(),
-            Some("Robinhood Legend's chart is showing /MES for another pane")
-        );
-        assert_eq!(r.why(DataProduct::Quotes, "BTC/USD:CXBITS"), None);
-        assert_eq!(r.why(DataProduct::Depth, "AAPL"), None);
-        assert_eq!(r.why(DataProduct::Bars, "/MNQ"), None, "bars not held");
+        let mes = Some("Robinhood Legend's chart is showing /MES for another pane");
+        for (product, symbol, why) in [
+            (
+                DataProduct::Trades,
+                "AAPL",
+                Some("Taji's Robinhood watchlists are full"),
+            ),
+            (DataProduct::Trades, "MSFT", None),
+            (DataProduct::Trades, "/MNQ", mes),
+            (DataProduct::Quotes, "/MES", None),
+            (DataProduct::Quotes, "/MESH27", None),
+            (DataProduct::Quotes, "/MESM27", mes),
+            (DataProduct::Quotes, "BTC/USD:CXBITS", None),
+            (DataProduct::Depth, "AAPL", None),
+            // Bars not held.
+            (DataProduct::Bars, "/MNQ", None),
+        ] {
+            assert_eq!(
+                r.why(product, symbol).as_deref(),
+                why,
+                "{product:?} {symbol}"
+            );
+        }
 
         // Updating rows preserves chart's Trades entry; updating chart preserves rows' Trades entry.
         r.rows([("TSLA".to_string(), Cause::Refused)]);
-        assert_eq!(
-            r.why(DataProduct::Trades, "/MNQ").as_deref(),
-            Some("Robinhood Legend's chart is showing /MES for another pane")
-        );
+        assert_eq!(r.why(DataProduct::Trades, "/MNQ").as_deref(), mes);
         r.chart(vec![(DataProduct::Depth, "AAPL".into(), Cause::Held)]);
         assert_eq!(
             r.why(DataProduct::Trades, "TSLA").as_deref(),
@@ -600,37 +634,6 @@ mod tests {
             r.why(DataProduct::Depth, "/MES"),
             None,
             "equity depth yields to future depth"
-        );
-    }
-
-    #[test]
-    fn a_trades_symbol_with_no_room_or_no_row_is_refused_itself_until_it_leaves() {
-        let r = refusals();
-        r.rows([
-            ("AAPL".to_string(), Cause::NoRoom),
-            ("SPX".to_string(), Cause::Unrendered),
-            ("TSLA".to_string(), Cause::Refused),
-        ]);
-        assert_eq!(
-            r.why(DataProduct::Trades, "TSLA").as_deref(),
-            Some("Robinhood refused to add this symbol to Taji's watchlists")
-        );
-        assert_eq!(
-            r.why(DataProduct::Trades, "AAPL").as_deref(),
-            Some("Taji's Robinhood watchlists are full")
-        );
-        assert_eq!(
-            r.why(DataProduct::Trades, "SPX").as_deref(),
-            Some("Robinhood Legend's watchlist is not drawing this symbol's row")
-        );
-        assert_eq!(r.why(DataProduct::Trades, "MSFT"), None, "another symbol");
-        assert_eq!(r.why(DataProduct::Quotes, "AAPL"), None, "another product");
-        r.rows([("SPX".to_string(), Cause::Unrendered)]);
-        assert_eq!(r.why(DataProduct::Trades, "AAPL"), None, "room returned");
-        assert_eq!(
-            r.why(DataProduct::Bars, "/MES"),
-            None,
-            "the chart's hold stays"
         );
     }
 
@@ -663,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn a_statistics_ask_is_refused_only_for_another_equity_than_the_chain_shows() {
+    fn a_chains_ask_is_refused_over_another_equitys_chain_or_while_blocked_from_a_steer() {
         let r = Refusals::default();
         let stats =
             |item: &str| r.refuses(DataProduct::Statistics, &ask(DataProduct::Statistics, item));
@@ -682,6 +685,37 @@ mod tests {
         );
         r.chain(None, false, BTreeSet::new());
         assert_eq!(stats("equity:QQQ"), None, "none held");
+
+        let r = Refusals::default();
+        r.block(Some(Blocked::Hidden));
+        let hidden = Some("Robinhood Legend is hidden and cannot switch symbols");
+        let spy_stats = ask(DataProduct::Statistics, "equity:SPY");
+        assert_eq!(
+            r.refuses(DataProduct::Statistics, &spy_stats).as_deref(),
+            hidden,
+            "no target: it would steer"
+        );
+        r.chain(spy(dec24()), false, BTreeSet::new());
+        assert_eq!(
+            r.refuses(DataProduct::Statistics, &spy_stats).as_deref(),
+            hidden,
+            "its target not shown yet"
+        );
+        assert_eq!(
+            r.why(DataProduct::Trades, ".SPY261224C500").as_deref(),
+            hidden
+        );
+        r.chain(spy(dec24()), true, BTreeSet::new());
+        assert_eq!(
+            r.refuses(DataProduct::Statistics, &spy_stats),
+            None,
+            "shown"
+        );
+        assert_eq!(r.why(DataProduct::Trades, ".SPY261224C500"), None);
+        // A chain the widget does not show is the MCP's: never refused here.
+        let mut chain = ask(DataProduct::Chains, "equity:QQQ");
+        chain.words.insert("expiry".into(), "2026-12-24".into());
+        assert_eq!(r.refuses(DataProduct::Chains, &chain), None);
     }
 
     /// A future's summary and a dated future's book are chart 1's main's, its root or the front contract the button
@@ -872,40 +906,6 @@ mod tests {
         r.chain(spy(None), true, BTreeSet::new());
         let aapl = ask(DataProduct::Trades, "equity:AAPL");
         assert_eq!(r.refuses(DataProduct::Trades, &aapl), None, "a watchlist's");
-    }
-
-    #[test]
-    fn a_blocked_window_refuses_the_chains_asks_that_need_a_steer() {
-        let r = Refusals::default();
-        r.block(Some(Blocked::Hidden));
-        let hidden = Some("Robinhood Legend is hidden and cannot switch symbols");
-        let spy_stats = ask(DataProduct::Statistics, "equity:SPY");
-        assert_eq!(
-            r.refuses(DataProduct::Statistics, &spy_stats).as_deref(),
-            hidden,
-            "no target: it would steer"
-        );
-        r.chain(spy(dec24()), false, BTreeSet::new());
-        assert_eq!(
-            r.refuses(DataProduct::Statistics, &spy_stats).as_deref(),
-            hidden,
-            "its target not shown yet"
-        );
-        assert_eq!(
-            r.why(DataProduct::Trades, ".SPY261224C500").as_deref(),
-            hidden
-        );
-        r.chain(spy(dec24()), true, BTreeSet::new());
-        assert_eq!(
-            r.refuses(DataProduct::Statistics, &spy_stats),
-            None,
-            "shown"
-        );
-        assert_eq!(r.why(DataProduct::Trades, ".SPY261224C500"), None);
-        // A chain the widget does not show is the MCP's: never refused here.
-        let mut chain = ask(DataProduct::Chains, "equity:QQQ");
-        chain.words.insert("expiry".into(), "2026-12-24".into());
-        assert_eq!(r.refuses(DataProduct::Chains, &chain), None);
     }
 
     #[tokio::test(start_paused = true)]

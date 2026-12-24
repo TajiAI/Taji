@@ -73,8 +73,9 @@ fn woken(orders: &mut mpsc::UnboundedReceiver<Control>) {
     assert!(orders.try_recv().is_err(), "once");
 }
 
+/// Each new bars symbol wakes the window, is held as the page spells it and takes its live rows, until let go.
 #[tokio::test]
-async fn a_window_stream_wakes_the_window_and_fans_live_rows() {
+async fn each_new_bars_symbol_wakes_the_window_and_takes_its_live_rows_until_let_go() {
     let (stream, mut orders, _) = window();
     let mut rx = window_bars(&stream, "equity:AAPL").await;
     woken(&mut orders);
@@ -102,12 +103,41 @@ async fn a_window_stream_wakes_the_window_and_fans_live_rows() {
         ],
         "an older minute's row revises nothing"
     );
+
+    let _again = window_bars(&stream, "equity:AAPL").await;
+    assert!(orders.try_recv().is_err(), "a held symbol wakes nothing");
+    let msft = window_bars(&stream, "equity:MSFT").await;
+    woken(&mut orders);
+    assert_eq!(bars(&stream), ["AAPL", "MSFT"]);
+
+    (stream.unsubscribe(&subject("equity:AAPL"), Timeframe::OneMinute))
+        .await
+        .unwrap();
+    assert_eq!(bars(&stream), ["MSFT"]);
+    stream.sweep();
+    assert_eq!(bars(&stream), ["MSFT"], "a sweep leaves a held symbol");
+    drop(msft);
+    assert!(bars(&stream).is_empty(), "before the sweep");
+    stream.sweep();
+    assert!(locked(&stream.0.subs).is_empty(), "swept");
+
+    let btc = window_bars(&stream, "crypto:BTC/USD").await;
+    woken(&mut orders);
+    assert_eq!(bars(&stream), ["BTC/USD:CXBITS"]);
+    drop(btc);
+    (stream.unsubscribe(&subject("crypto:BTC/USD"), Timeframe::OneMinute))
+        .await
+        .unwrap();
+    let _mes = window_bars(&stream, "continuous:@MES").await;
+    woken(&mut orders);
+    assert_eq!(bars(&stream), ["/MES"], "a front future by its root");
 }
 
 /// A lapse ends the bars and trades holds, names why, and serves no quote, but keeps the quote holds: they are the
-/// poll's again. A new subscription wakes the window.
+/// poll's again. A new subscription wakes the window, and a frame the pump read as ready but delivers after the lapse
+/// goes to no hold taken since, until the window is up.
 #[tokio::test]
-async fn a_window_lapse_ends_bars_and_trades_holds_names_why_and_takes_a_new_subscription() {
+async fn a_lapse_ends_bars_and_trades_holds_names_why_and_no_frame_lands_until_the_window_is_up() {
     let (stream, mut orders, down) = window();
     let aapl = subject("equity:AAPL");
     let mut status = stream.stream_status_rx(&aapl).unwrap();
@@ -145,33 +175,19 @@ async fn a_window_lapse_ends_bars_and_trades_holds_names_why_and_takes_a_new_sub
 
     let mut msft = window_bars(&stream, "equity:MSFT").await;
     woken(&mut orders);
-    stream.deliver(vec![candle(60_000, 0, 1.0)]);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), msft.recv())
-            .await
-            .is_err(),
-        "an AAPL row reaches no MSFT consumer"
-    );
-}
-
-/// A frame the pump read as ready but delivers after the lapse goes to no hold taken since, until the window is up.
-#[tokio::test]
-async fn a_frame_after_a_lapse_goes_nowhere_until_the_window_is_up() {
-    let (stream, _orders, _) = window();
-    stream.lapse();
     let mut rx = window_bars(&stream, "equity:AAPL").await;
     let mut quotes = (stream.hold_ticks(&subject("future:MESH27"), DataProduct::Quotes)).unwrap();
-    let mut depth = stream.hold_depth(&subject("equity:AAPL")).unwrap();
+    let mut depth = stream.hold_depth(&aapl).unwrap();
     let frame = || {
         stream.deliver(vec![candle(60_000, 0, 1.0)]);
         stream.deliver_ticks(vec![book("/MESH27", 6000.0, 6000.25, 1_800_000_000_000)]);
         stream.deliver_book(&snapshot("AAPL", "NTV"));
     };
+    let empty = |rx: &mut broadcast::Receiver<BarEvent>| {
+        matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Empty))
+    };
     frame();
-    assert!(matches!(
-        rx.try_recv(),
-        Err(broadcast::error::TryRecvError::Empty)
-    ));
+    assert!(empty(&mut rx), "no bar before the window is up");
     assert!(drained(&mut quotes).is_empty());
     assert!(frames(&mut depth).is_empty());
 
@@ -180,6 +196,7 @@ async fn a_frame_after_a_lapse_goes_nowhere_until_the_window_is_up() {
     assert_eq!(bar(&mut rx).await.bar.time, 60);
     assert_eq!(drained(&mut quotes).len(), 1);
     assert_eq!(frames(&mut depth).len(), 1);
+    assert!(empty(&mut msft), "an AAPL row reaches no MSFT consumer");
 }
 
 /// The bars symbols the chart holds.
@@ -187,49 +204,36 @@ fn bars(stream: &WindowStream) -> Vec<String> {
     stream.chart_holds().bars.into_iter().collect()
 }
 
+/// Each hold as the page spells it: the ready tick places the rows held per product by class, the chart the futures and
+/// the books. An option is spelled as dxLink does and has no book.
 #[tokio::test]
-async fn each_new_bars_symbol_wakes_the_window_and_is_held_as_the_page_spells_it_until_let_go() {
-    let (stream, mut orders, _) = window();
-    let _aapl = window_bars(&stream, "equity:AAPL").await;
-    woken(&mut orders);
-    let _again = window_bars(&stream, "equity:AAPL").await;
-    assert!(orders.try_recv().is_err(), "a held symbol wakes nothing");
-    let msft = window_bars(&stream, "equity:MSFT").await;
-    woken(&mut orders);
-    assert_eq!(bars(&stream), ["AAPL", "MSFT"]);
-
-    (stream.unsubscribe(&subject("equity:AAPL"), Timeframe::OneMinute))
-        .await
-        .unwrap();
-    assert_eq!(bars(&stream), ["MSFT"]);
-    stream.sweep();
-    assert_eq!(bars(&stream), ["MSFT"], "a sweep leaves a held symbol");
-    drop(msft);
-    assert!(bars(&stream).is_empty(), "before the sweep");
-    stream.sweep();
-    assert!(locked(&stream.0.subs).is_empty(), "swept");
-
-    let btc = window_bars(&stream, "crypto:BTC/USD").await;
-    woken(&mut orders);
-    assert_eq!(bars(&stream), ["BTC/USD:CXBITS"]);
-    drop(btc);
-    (stream.unsubscribe(&subject("crypto:BTC/USD"), Timeframe::OneMinute))
-        .await
-        .unwrap();
-    let _mes = window_bars(&stream, "continuous:@MES").await;
-    woken(&mut orders);
-    assert_eq!(bars(&stream), ["/MES"], "a front future by its root");
-}
-
-#[tokio::test]
-async fn the_charts_holds_are_each_class_and_product_as_the_page_spells_them() {
+async fn each_hold_is_the_ready_ticks_or_the_charts_as_the_page_spells_it() {
     let (stream, _orders, _) = window();
+    let _a = (stream.hold_ticks(&subject("equity:AAPL"), DataProduct::Quotes)).unwrap();
     let _q = (stream.hold_ticks(&subject("future:MESH27"), DataProduct::Quotes)).unwrap();
+    let _s = (stream.hold_ticks(&subject("index:$SPX"), DataProduct::Trades)).unwrap();
+    let _b = (stream.hold_ticks(&subject("crypto:BTC/USD"), DataProduct::Trades)).unwrap();
     let _t = (stream.hold_ticks(&subject("future:MNQH27"), DataProduct::Trades)).unwrap();
     let _row = (stream.hold_ticks(&subject("equity:AAPL"), DataProduct::Trades)).unwrap();
     let _fd = stream.hold_depth(&subject("continuous:@MES")).unwrap();
     let _cd = stream.hold_depth(&subject("crypto:BTC/USD")).unwrap();
     let _ed = stream.hold_depth(&subject("equity:AAPL")).unwrap();
+    assert_eq!(
+        stream.held(DataProduct::Quotes),
+        [(InstrumentClass::Equity, "AAPL".to_string())].into()
+    );
+    assert_eq!(
+        stream.held(DataProduct::Trades),
+        [
+            (InstrumentClass::Equity, "AAPL".to_string()),
+            (InstrumentClass::Index, "SPX".to_string()),
+            (InstrumentClass::Crypto, "BTC/USD:CXBITS".to_string()),
+        ]
+        .into()
+    );
+    let refused = stream.hold_ticks(&subject("continuous:@MES"), DataProduct::Trades);
+    assert!(matches!(refused, Err(BrokerageError::Unsupported(_))));
+
     let holds = stream.chart_holds();
     let set = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     assert_eq!(holds.future_quotes, set(&["/MESH27"]));
@@ -237,6 +241,13 @@ async fn the_charts_holds_are_each_class_and_product_as_the_page_spells_them() {
     assert_eq!(holds.future_depth, set(&["/MES"]));
     assert_eq!(holds.crypto_depth, set(&["BTC/USD:CXBITS"]));
     assert_eq!(holds.equity_depth, set(&["AAPL"]));
+
+    let call = subject("option:SPY261224C00500000");
+    assert_eq!(spell(&call).unwrap(), ".SPY261224C500");
+    assert_eq!(spell_row(&call).unwrap(), ".SPY261224C500");
+    let put = subject("option:SPXW261104P07690500");
+    assert_eq!(spell(&put).unwrap(), ".SPXW261104P7690.5");
+    assert!(spell_book(&call).is_err());
 }
 
 #[tokio::test]
@@ -252,6 +263,7 @@ async fn a_window_stream_refuses_other_intervals_and_classes() {
         "continuous:MNQ2!",
         "crypto:BTC/EUR",
         "option:AAPL261218C00100000",
+        "option:SPY261224C00500000",
         "equity:BRK.B",
         "equity:GOOGLE",
     ] {
@@ -395,9 +407,9 @@ async fn a_tape_of_trade_rows_prints_each_once_in_order_across_a_reconnect() {
 }
 
 /// A quote hold takes the book and the last only while the window serves the symbol; each quote carries the newest
-/// print's day volume, re-sent when a print moves it.
+/// `Trade` row's day volume, re-sent when a print moves it, and never a `TradeETH` row's, the extended hours' alone.
 #[tokio::test]
-async fn quotes_go_out_only_while_served_with_the_day_volume() {
+async fn quotes_go_out_only_while_served_with_the_trade_rows_day_volume() {
     let (stream, _orders, _) = window();
     let aapl = subject("equity:AAPL");
     let mut quotes = (stream.hold_ticks(&aapl, DataProduct::Quotes)).unwrap();
@@ -448,16 +460,10 @@ async fn quotes_go_out_only_while_served_with_the_day_volume() {
     stream.serve(BTreeSet::new());
     stream.deliver_ticks(vec![book("AAPL", 190.2, 190.3, ms + 300)]);
     assert!(drained(&mut quotes).is_empty(), "served no more");
-}
 
-/// A `TradeETH` row's `dayVolume` is the extended hours' alone: the quote keeps the last `Trade` row's day volume.
-#[tokio::test]
-async fn an_extended_print_leaves_the_quotes_day_volume_the_trade_rows() {
     let (stream, _orders, _) = window();
-    let aapl = subject("equity:AAPL");
     let mut quotes = (stream.hold_ticks(&aapl, DataProduct::Quotes)).unwrap();
     stream.serve(["AAPL".to_string()].into());
-    let ms = 1_800_000_000_000_i64;
     stream.deliver_ticks(vec![
         book("AAPL", 190.0, 190.1, ms),
         trade("Trade", "AAPL", ms, 190.05, 52_000_000.0),
@@ -471,30 +477,7 @@ async fn an_extended_print_leaves_the_quotes_day_volume_the_trade_rows() {
         })
         .collect();
     let day = Some(Decimal::from(52_000_000));
-    assert_eq!(volumes, [None, day, day]);
-}
-
-/// What the ready tick places: each symbol held per product, its class and spelling.
-#[tokio::test]
-async fn held_names_each_symbol_by_product_class_and_row_spelling() {
-    let (stream, _orders, _) = window();
-    let _a = (stream.hold_ticks(&subject("equity:AAPL"), DataProduct::Quotes)).unwrap();
-    let _s = (stream.hold_ticks(&subject("index:$SPX"), DataProduct::Trades)).unwrap();
-    let _b = (stream.hold_ticks(&subject("crypto:BTC/USD"), DataProduct::Trades)).unwrap();
-    assert_eq!(
-        stream.held(DataProduct::Quotes),
-        [(InstrumentClass::Equity, "AAPL".to_string())].into()
-    );
-    assert_eq!(
-        stream.held(DataProduct::Trades),
-        [
-            (InstrumentClass::Index, "SPX".to_string()),
-            (InstrumentClass::Crypto, "BTC/USD:CXBITS".to_string()),
-        ]
-        .into()
-    );
-    let refused = stream.hold_ticks(&subject("continuous:@MES"), DataProduct::Trades);
-    assert!(matches!(refused, Err(BrokerageError::Unsupported(_))));
+    assert_eq!(volumes, [None, day, day], "an extended print");
 }
 
 /// A future's quote and trades holds take its dated contract's rows, which the tap keys without the exchange; its
@@ -560,9 +543,11 @@ fn frames(rx: &mut broadcast::Receiver<TickEvent>) -> Vec<(usize, String)> {
 }
 
 /// Each class's hold takes its own source's book of its own symbol, a continuous its front contract's, each row
-/// named for the item; a book of no hold's symbol or source goes nowhere, and a lapse ends every hold.
+/// named for the item; a book of no hold's symbol or source goes nowhere, and a lapse ends every hold. A book is folded
+/// before its hold, and before the window is ready, as a quiet book sends no snapshot again: a later hold takes the
+/// whole book at its next change.
 #[tokio::test]
-async fn each_depth_hold_takes_its_symbols_book_from_its_classs_source() {
+async fn each_depth_hold_takes_its_symbols_whole_book_from_its_classs_source() {
     let (stream, mut orders, _) = window();
     let mut aapl = stream.hold_depth(&subject("equity:AAPL")).unwrap();
     woken(&mut orders);
@@ -611,12 +596,7 @@ async fn each_depth_hold_takes_its_symbols_book_from_its_classs_source() {
     stream.lapse();
     assert_eq!(aapl.try_recv(), Err(broadcast::error::TryRecvError::Closed));
     assert_eq!(mes.try_recv(), Err(broadcast::error::TryRecvError::Closed));
-}
 
-/// A book is folded before its hold, and before the window is ready, as a quiet book sends no snapshot again: a later
-/// hold takes the whole book at its next change.
-#[tokio::test]
-async fn a_depth_hold_after_the_snapshot_takes_the_whole_book_at_the_next_change() {
     for (case, ready) in [("ready", true), ("before ready", false)] {
         let (stream, _orders, _) = window();
         if !ready {
@@ -641,23 +621,6 @@ async fn a_depth_hold_after_the_snapshot_takes_the_whole_book_at_the_next_change
 fn series_key_is_each_hub_intervals_candle_series() {
     let keys: Vec<_> = Interval::ALL.into_iter().map(series_key).collect();
     assert_eq!(keys, ["=s", "=m", "=5m", "=30m", "=h", "=4h", "=d"]);
-}
-
-#[tokio::test]
-async fn an_option_is_spelled_as_dxlink_does_and_has_no_bars_or_book() {
-    let call = subject("option:SPY261224C00500000");
-    assert_eq!(spell(&call).unwrap(), ".SPY261224C500");
-    assert_eq!(spell_row(&call).unwrap(), ".SPY261224C500");
-    let put = subject("option:SPXW261104P07690500");
-    assert_eq!(spell(&put).unwrap(), ".SPXW261104P7690.5");
-    assert!(spell_book(&call).is_err());
-    let (stream, _orders, _) = window();
-    assert!(matches!(
-        stream
-            .subscribe_bars(&call, Timeframe::OneMinute, None)
-            .await,
-        Err(BrokerageError::Unsupported(_))
-    ));
 }
 
 /// The poll's option quote ids asked since the `from`th call.
@@ -733,9 +696,10 @@ fn closes(bars: Option<Vec<OHLCV>>) -> Vec<(i64, Decimal)> {
 }
 
 /// A series answers once its snapshot is whole, clipped to `[from, to)`, its live rows revising the forming minute
-/// and opening the next, a new snapshot voiding it, and nothing keeping a series the page dropped or a lapse.
+/// and opening the next, a new snapshot voiding it, and nothing keeping a series the page dropped or a lapse. It keeps
+/// the newest [`DEEP_ROWS`] minutes.
 #[test]
-fn a_deep_series_answers_a_range_once_its_snapshot_is_whole() {
+fn a_deep_series_answers_a_range_of_its_newest_rows_once_its_snapshot_is_whole() {
     let (stream, _, _) = window();
     let pair = subject("crypto:BTC/USD");
     let sym = "BTC/USD:CXBITS";
@@ -800,6 +764,21 @@ fn a_deep_series_answers_a_range_once_its_snapshot_is_whole() {
         None,
         "a lapse"
     );
+
+    let (stream, _, _) = window();
+    let rows: Vec<Value> = (0..DEEP_ROWS as i64 + 3)
+        .map(|n| {
+            let flags = if n == 0 { 0x04 } else { 0 };
+            deep_row(sym, n * 60_000, flags, 1.0)
+        })
+        .collect();
+    stream.load(&rows);
+    stream.load(&[deep_row(sym, (DEEP_ROWS as i64 + 3) * 60_000, 0x08, 1.0)]);
+    let kept = stream
+        .history(&pair, Interval::OneMinute, None, None)
+        .unwrap();
+    assert_eq!(kept.len(), DEEP_ROWS);
+    assert_eq!(kept[0].time, 4 * 60);
 }
 
 /// An answered need is kept [`HISTORY_KEPT`] only where a live 1m hold may follow, a future's or a pair's: an
@@ -833,27 +812,6 @@ async fn an_answered_need_is_kept_only_for_a_following_live_hold() {
         "BTC's need kept for its live hold"
     );
     assert!(stream.chart_holds().bars.contains("BTC/USD:CXBITS"));
-}
-
-/// The series keeps the newest [`DEEP_ROWS`] minutes.
-#[test]
-fn a_deep_series_keeps_the_newest_rows_only() {
-    let (stream, _, _) = window();
-    let pair = subject("crypto:BTC/USD");
-    let sym = "BTC/USD:CXBITS";
-    let rows: Vec<Value> = (0..DEEP_ROWS as i64 + 3)
-        .map(|n| {
-            let flags = if n == 0 { 0x04 } else { 0 };
-            deep_row(sym, n * 60_000, flags, 1.0)
-        })
-        .collect();
-    stream.load(&rows);
-    stream.load(&[deep_row(sym, (DEEP_ROWS as i64 + 3) * 60_000, 0x08, 1.0)]);
-    let kept = stream
-        .history(&pair, Interval::OneMinute, None, None)
-        .unwrap();
-    assert_eq!(kept.len(), DEEP_ROWS);
-    assert_eq!(kept[0].time, 4 * 60);
 }
 
 /// Each interval's deep series is its own: an hour's rows answer the hour alone, survive the 1m series' end, and never
@@ -1084,9 +1042,10 @@ fn batch_of(event: Option<TickEvent>) -> (usize, String) {
 }
 
 /// A hold opened after its symbol's `Summary` came is sent that row's figures first, its own alone, a continuous its
-/// front contract's; a later row reaches it once, live.
+/// front contract's; a later row reaches it once, live. What a lapse, the page dropping a subscription, or an earlier
+/// trading day leaves is never replayed.
 #[test]
-fn a_summary_before_the_hold_is_its_first_batch() {
+fn a_summary_before_the_hold_is_its_first_batch_unless_stale() {
     let (stream, _, _) = window();
     stream.deliver_ticks(vec![
         contract_summary(".SPY261224C500", true),
@@ -1110,11 +1069,7 @@ fn a_summary_before_the_hold_is_its_first_batch() {
     );
     stream.deliver_ticks(vec![contract_summary(".SPY261224C500", true)]);
     assert_eq!(frames(&mut call).len(), 1);
-}
 
-/// What a lapse, the page dropping a subscription, or an earlier trading day leaves is never replayed.
-#[test]
-fn a_new_hold_replays_nothing_stale() {
     let (stream, _, _) = window();
     stream.deliver_ticks(statistics_rows("SPY"));
     stream.lapse();

@@ -2014,12 +2014,12 @@ mod tests {
 
     /// The money-path half of `TsClient::with_transient_retry`'s opt-in contract.
     ///
-    /// `http`'s `an_execution_client_hands_a_504_straight_back_without_waiting`
+    /// `http`'s `an_execution_client_hands_a_refusal_straight_back_without_waiting`
     /// proves the DEFAULT client does not retry. It does not prove that THIS
     /// broker uses the default -- appending `.with_transient_retry()` in `new`
     /// leaves that test green and every test in this module green too:
-    /// `a_503_on_a_read_surfaces_as_a_retryable_error_end_to_end` asserts only
-    /// the error shape, and three sends plus 6s of sleep still fits inside
+    /// `orders_since_fails_closed_when_any_page_of_either_half_fails` asserts
+    /// only the error, and three sends plus 6s of sleep still fits inside
     /// `READ_OP_BUDGET`. Verified by making exactly that edit -- the suite went
     /// from 1.0s to 6.01s and stayed green everywhere except here.
     #[test]
@@ -2088,6 +2088,9 @@ mod tests {
         assert!(!caps.equity.trade);
         assert!(!caps.option.trade);
         assert!(!caps.crypto.trade);
+        assert_eq!(b.supports_replace(InstrumentClass::Future), Tri::Yes);
+        assert_eq!(b.supports_replace(InstrumentClass::Equity), Tri::No);
+        assert_eq!(b.supports_replace(InstrumentClass::Option), Tri::No);
     }
 
     // -------------------------------------------------- place_order guards --
@@ -2369,46 +2372,15 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------ account-scope guard --
-
-    /// The venue answers every read here, so what refuses the other account is the
-    /// adapter's own check.
-    #[tokio::test]
-    async fn reads_answer_the_brokers_account_and_refuse_a_different_one() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path(format!("/v3/brokerage/accounts/{ACCOUNT}/positions")))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"Errors": [], "Positions": []})),
-            )
-            .mount(&server)
-            .await;
-        mount_empty_open_orders(&server).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let b = broker_at(&server);
-        let since: jiff::Timestamp = "2026-07-31T00:00:00Z".parse().unwrap();
-        let other = "SOME-OTHER-ACCOUNT";
-        for refused in [
-            b.orders_since("token", other, since).await.map(drop),
-            b.positions("token", other).await.map(drop),
-        ] {
-            assert!(
-                matches!(&refused, Err(BrokerageError::Provider(why)) if why.contains("is scoped to account")),
-                "got {refused:?}"
-            );
-        }
-        assert!(b.positions("token", ACCOUNT).await.unwrap().is_empty());
-        let orders = b.orders_since("token", ACCOUNT, since).await.unwrap();
-        assert!(orders.is_empty(), "{orders:?}");
-    }
-
-    // ---------------------------------------------------------- positions --
+    // ------------------------------------------ account scope, positions --
 
     /// The label callers pass is not the venue's id: the check takes the label,
-    /// the URL carries the venue's `AccountID`.
+    /// the URL carries the venue's `AccountID`. The venue answers every read here,
+    /// so what refuses another account, the venue's own id included, is the
+    /// adapter's own check.
     #[tokio::test]
-    async fn positions_answers_the_label_and_reads_the_venue_account() {
+    async fn a_read_answers_the_label_alone_and_reads_the_venue_account() {
+        const LABEL: &str = "tradestation_paper_456M";
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(format!("/v3/brokerage/accounts/{ACCOUNT}/positions")))
@@ -2419,26 +2391,34 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
+        mount_empty_open_orders(&server).await;
+        mount_historical_orders(&server, serde_json::json!([])).await;
         let b = TsFuturesBroker::new(
             "test",
             Env::Sim,
             seeded_tokens(),
             Arc::new(RateLimits::new()),
             ACCOUNT,
-            "tradestation_paper_456M",
+            LABEL,
             groups(),
         )
         .unwrap()
         .with_test_base(server.uri());
-        assert!(
-            b.positions("token", "tradestation_paper_456M")
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        b.positions("token", ACCOUNT)
-            .await
-            .expect_err("the venue id is not the label");
+        let since: jiff::Timestamp = "2026-07-31T00:00:00Z".parse().unwrap();
+        for other in ["SOME-OTHER-ACCOUNT", ACCOUNT] {
+            for refused in [
+                b.orders_since("token", other, since).await.map(drop),
+                b.positions("token", other).await.map(drop),
+            ] {
+                assert!(
+                    matches!(&refused, Err(BrokerageError::Provider(why)) if why.contains("is scoped to account")),
+                    "{other}: got {refused:?}"
+                );
+            }
+        }
+        assert!(b.positions("token", LABEL).await.unwrap().is_empty());
+        let orders = b.orders_since("token", LABEL, since).await.unwrap();
+        assert!(orders.is_empty(), "{orders:?}");
     }
 
     #[tokio::test]
@@ -2465,30 +2445,76 @@ mod tests {
     /// A failed page is a failed read, never an empty or a short answer: either half, and
     /// the MIDDLE of a cursor walk. There the rows from page 1 are in hand and returning
     /// them would look exactly like a complete short list, which is the silent truncation
-    /// the cursor exists to close.
+    /// the cursor exists to close. A row whose `OpenedDateTime` will not parse is never
+    /// dropped either -- the one place a dropped live order becomes a position nobody
+    /// owns. A 5xx is the retryable error, not the abort-shaped one.
     #[tokio::test]
     async fn orders_since_fails_closed_when_any_page_of_either_half_fails() {
         use wiremock::matchers::query_param;
-        let empty = || {
-            ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"Errors": [], "Orders": []}))
+        let answer = |status: u16, body: serde_json::Value| {
+            ResponseTemplate::new(status).set_body_json(body)
         };
+        let empty = || answer(200, serde_json::json!({"Errors": [], "Orders": []}));
         let boom = || {
-            ResponseTemplate::new(500)
-                .set_body_json(serde_json::json!({"Error": "InternalError", "Message": "boom"}))
+            answer(
+                500,
+                serde_json::json!({"Error": "InternalError", "Message": "boom"}),
+            )
         };
-        let no_since = ResponseTemplate::new(400).set_body_json(
+        let unavailable = answer(
+            503,
+            serde_json::json!({"Error": "ServiceUnavailable", "Message": "try later"}),
+        );
+        let no_since = answer(
+            400,
             serde_json::json!({"Error": "BadRequest", "Message": "since date is not provided"}),
         );
-        let page_one = ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "Errors": [], "NextToken": "cur-A", "Orders": [measured_filled_order_json()]
-        }));
-        let network: fn(&BrokerageError) -> bool = |e| matches!(e, BrokerageError::Network(_));
-        let provider: fn(&BrokerageError) -> bool = |e| matches!(e, BrokerageError::Provider(_));
-        for (case, open, historical, page_two, kind) in [
-            ("the open half", boom(), empty(), empty(), network),
-            ("the historical half", empty(), no_since, empty(), provider),
-            ("page 2 of the history", empty(), page_one, boom(), network),
+        let page_one = answer(
+            200,
+            serde_json::json!({
+                "Errors": [], "NextToken": "cur-A", "Orders": [measured_filled_order_json()]
+            }),
+        );
+        let mut unstamped = measured_filled_order_json();
+        unstamped["OpenedDateTime"] = serde_json::json!("not a timestamp");
+        let unstamped = answer(
+            200,
+            serde_json::json!({"Errors": [], "Orders": [unstamped]}),
+        );
+        for (case, open, historical, page_two, retryable, says) in [
+            ("the open half", boom(), empty(), empty(), true, "boom"),
+            (
+                "the open half unavailable",
+                unavailable,
+                empty(),
+                empty(),
+                true,
+                "try later",
+            ),
+            (
+                "the historical half",
+                empty(),
+                no_since,
+                empty(),
+                false,
+                "since date is not provided",
+            ),
+            (
+                "page 2 of the history",
+                empty(),
+                page_one,
+                boom(),
+                true,
+                "boom",
+            ),
+            (
+                "an unparseable open stamp",
+                empty(),
+                unstamped,
+                empty(),
+                false,
+                "OpenedDateTime",
+            ),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
@@ -2510,13 +2536,17 @@ mod tests {
                 .mount(&server)
                 .await;
             let since: jiff::Timestamp = "2026-07-31T00:00:00Z".parse().unwrap();
-            match broker_at(&server)
+            let err = broker_at(&server)
                 .orders_since("token", ACCOUNT, since)
                 .await
-            {
-                Err(e) => assert!(kind(&e), "{case}: {e:?}"),
-                Ok(rows) => panic!("{case}: must not answer {rows:?}"),
-            }
+                .expect_err(case);
+            let may_retry = match &err {
+                BrokerageError::Network(_) => true,
+                BrokerageError::Provider(_) => false,
+                other => panic!("{case}: {other:?}"),
+            };
+            assert_eq!(may_retry, retryable, "{case}: {err:?}");
+            assert!(err.to_string().contains(says), "{case}: {err}");
         }
     }
 
@@ -2634,21 +2664,35 @@ mod tests {
     /// halts, and the node cannot boot again. Its remainder was cancelled, so it is
     /// NOT "filled", and its execution is CARRIED: withholding it would journal a
     /// terminal for an order whose one executed contract never reached the ledger.
+    /// An expired one that never filled is `"expired"` in the vendor's mixed case
+    /// too -- never `"cancelled"`, which would journal a withdrawal stadium never
+    /// made; reconcile's `map_broker_terminal` carries a distinct `"expired" =>
+    /// TerminalState::Expired` arm.
     #[tokio::test]
-    async fn a_historical_fill_and_a_partial_one_are_listed_with_their_executions() {
-        for (case, row, id, state) in [
+    async fn an_ended_historical_order_is_listed_in_its_own_state_with_its_executions() {
+        let mut expired = measured_filled_order_json();
+        expired["Status"] = serde_json::json!("Exp");
+        expired["Legs"][0]["ExecQuantity"] = serde_json::json!("0");
+        expired["Legs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("ExecutionPrice");
+        for (case, row, id, state, executed) in [
             (
                 "filled",
                 measured_filled_order_json(),
                 "999000111",
                 "filled",
+                vec![Decimal::ONE],
             ),
             (
                 "1 of 3 filled, the rest cancelled",
                 partially_filled_order_json("999000333"),
                 "999000333",
                 "cancelled",
+                vec![Decimal::ONE],
             ),
+            ("expired unfilled", expired, "999000111", "expired", vec![]),
         ] {
             let server = MockServer::start().await;
             mount_empty_open_orders(&server).await;
@@ -2669,11 +2713,11 @@ mod tests {
                 .iter()
                 .map(|e| (e.execution_id.clone(), e.quantity))
                 .collect();
-            assert_eq!(
-                executions,
-                [(Some(format!("{id}:0")), Decimal::ONE)],
-                "{case}"
-            );
+            let executed: Vec<_> = executed
+                .into_iter()
+                .map(|quantity| (Some(format!("{id}:0")), quantity))
+                .collect();
+            assert_eq!(executions, executed, "{case}");
         }
     }
 
@@ -2945,14 +2989,6 @@ mod tests {
         let put = reqs.iter().find(|r| r.method.as_str() == "PUT").unwrap();
         let body: serde_json::Value = serde_json::from_slice(&put.body).unwrap();
         assert_eq!(body, serde_json::json!({"LimitPrice": "21643.25"}));
-    }
-
-    #[test]
-    fn only_a_future_declares_replace() {
-        let b = dummy_broker();
-        assert_eq!(b.supports_replace(InstrumentClass::Future), Tri::Yes);
-        assert_eq!(b.supports_replace(InstrumentClass::Equity), Tri::No);
-        assert_eq!(b.supports_replace(InstrumentClass::Option), Tri::No);
     }
 
     /// A filled entry still lists its `OSO` children (SIM 2026-11-04): the
@@ -3296,35 +3332,52 @@ mod tests {
         }
     }
 
+    /// A 4xx did not land, so it must never trigger the read-back mitigation.
+    /// `Refused` is what stadium reads as rejected; `Provider` reads unconfirmed.
+    /// The constructor builds the order-execution `reqwest::Client` itself, so a
+    /// redirect-FOLLOWING client is not representable here: `TsClient::new`'s
+    /// default policy would silently re-POST a 307 to the `Location` header and
+    /// place a SECOND futures order. This test drives the constructor's own client.
     #[tokio::test]
-    async fn place_order_on_a_4xx_rejection_does_not_attempt_a_read_back() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(
-                serde_json::json!({"Error": "BadRequest", "Message": "Invalid quantity."}),
-            ))
-            .mount(&server)
-            .await;
-        // Deliberately NO mock for /orders or /historicalorders: a 4xx must
-        // never trigger the read-back mitigation (that order did not land),
-        // so if it wrongly did, this test would see an unmounted-path 404
-        // surfacing as a DIFFERENT error than the expected Refused(..)
-        // carrying the 400, or -- checked directly below -- zero GETs at all.
-        // `Refused` is what stadium reads as rejected; `Provider` reads unconfirmed.
-        let b = broker_at(&server);
-        let intent = future_intent(1, Exec::Market, Tif::Ioc);
-        let err = b.place_order("token", &intent).await.unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::Refused { status: 400, .. }),
-            "got {err:?}"
-        );
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.len(),
-            1,
-            "only the one POST -- no read-back GETs on a 4xx"
-        );
+    async fn a_placement_answered_a_4xx_or_a_307_is_one_post_and_no_read_back() {
+        for (status, answer) in [
+            (
+                400,
+                ResponseTemplate::new(400).set_body_json(
+                    serde_json::json!({"Error": "BadRequest", "Message": "Invalid quantity."}),
+                ),
+            ),
+            (
+                307,
+                ResponseTemplate::new(307).insert_header("location", "/v3/orderexecution/orders"),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v3/orderexecution/orders"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+            // Deliberately NO mock for /orders or /historicalorders: a wrong
+            // read-back would see an unmounted-path 404 surfacing as a DIFFERENT
+            // error than the expected one, or be counted directly below.
+            let err = broker_at(&server)
+                .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
+                .await
+                .unwrap_err();
+            match (status, &err) {
+                (400, BrokerageError::Refused { status: 400, .. })
+                | (307, BrokerageError::Provider(_)) => {}
+                _ => panic!("{status}: got {err:?}"),
+            }
+            let reqs = server.received_requests().await.unwrap();
+            assert_eq!(
+                reqs.len(),
+                1,
+                "{status}: only the one POST -- no read-back GETs on a 4xx, and a 307 \
+                 re-POSTed is one intent, two orders"
+            );
+        }
     }
 
     // ------------------------------------------------ OrderConfirmID dedupe --
@@ -3761,9 +3814,12 @@ mod tests {
 
     /// Measured: since=today-730 -> 200; since=today-731 -> 400 "maximum
     /// lookback is 730 calendar days". The clamp sits one day inside the
-    /// accepted edge.
-    #[test]
-    fn a_since_older_than_the_vendor_cap_is_clamped_and_one_inside_it_passes_through_untouched() {
+    /// accepted edge, and is what actually reaches the vendor's query string:
+    /// an unclamped `since=1970-01-01T00:00:00Z` 400s, and -- because
+    /// `reconcile_pass` calls `orders_since` before `positions` -- the node
+    /// would never boot.
+    #[tokio::test]
+    async fn a_since_older_than_the_vendor_cap_is_clamped_before_it_reaches_the_wire() {
         assert_eq!(VENDOR_MAX_LOOKBACK_DAYS, 730);
         assert_eq!(CLAMPED_LOOKBACK, jiff::SignedDuration::from_hours(729 * 24));
 
@@ -3788,19 +3844,11 @@ mod tests {
             effective, inside,
             "a since inside the window must not be moved"
         );
-    }
 
-    /// The behavioural half of the clamp: what actually reaches the
-    /// vendor's query string. An unclamped `since=1970-01-01T00:00:00Z` 400s,
-    /// and -- because `reconcile_pass` calls `orders_since` before `positions`
-    /// -- the node would never boot.
-    #[tokio::test]
-    async fn orders_since_never_puts_an_out_of_range_since_on_the_wire() {
         let server = MockServer::start().await;
         mount_empty_open_orders(&server).await;
         mount_historical_orders(&server, serde_json::json!([])).await;
         let b = broker_at(&server);
-        let epoch = jiff::Timestamp::from_second(0).unwrap();
         b.orders_since("token", ACCOUNT, epoch).await.unwrap();
 
         let sent = since_params_sent(&server).await;
@@ -3824,23 +3872,6 @@ mod tests {
             sent > vendor_edge,
             "{sent} must be inside the vendor's {VENDOR_MAX_LOOKBACK_DAYS}-day cap ({vendor_edge})"
         );
-    }
-
-    /// A row whose `OpenedDateTime` will not parse is an `Err`, never dropped
-    /// from the reconcile view -- the one place a dropped live order becomes a
-    /// position nobody owns.
-    #[tokio::test]
-    async fn orders_since_errors_on_an_unparseable_open_stamp_rather_than_dropping_the_row() {
-        let server = MockServer::start().await;
-        mount_empty_open_orders(&server).await;
-        let mut row = measured_filled_order_json();
-        row["OpenedDateTime"] = serde_json::json!("not a timestamp");
-        mount_historical_orders(&server, serde_json::json!([row])).await;
-        let b = broker_at(&server);
-        let since: jiff::Timestamp = "2026-07-31T00:00:00Z".parse().unwrap();
-        let err = b.orders_since("token", ACCOUNT, since).await.unwrap_err();
-        assert!(matches!(err, BrokerageError::Provider(_)), "got {err:?}");
-        assert!(format!("{err}").contains("OpenedDateTime"), "{err}");
     }
 
     // ---------------------------------------- error mapping --
@@ -3893,25 +3924,6 @@ mod tests {
         ));
     }
 
-    /// A 5xx reaching `orders_since` end to end must not surface as the
-    /// abort-shaped error either -- the mapping is only useful if the real
-    /// path uses it.
-    #[tokio::test]
-    async fn a_503_on_a_read_surfaces_as_a_retryable_error_end_to_end() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path(format!("/v3/brokerage/accounts/{ACCOUNT}/orders")))
-            .respond_with(ResponseTemplate::new(503).set_body_json(
-                serde_json::json!({"Error": "ServiceUnavailable", "Message": "try later"}),
-            ))
-            .mount(&server)
-            .await;
-        let b = broker_at(&server);
-        let since: jiff::Timestamp = "2026-07-31T00:00:00Z".parse().unwrap();
-        let err = b.orders_since("token", ACCOUNT, since).await.unwrap_err();
-        assert!(matches!(err, BrokerageError::Network(_)), "got {err:?}");
-    }
-
     // --------------------------------------------------- order client config --
 
     #[test]
@@ -3951,35 +3963,6 @@ mod tests {
         assert!(format!("{err}").contains("total-operation budget"), "{err}");
     }
 
-    /// The constructor builds the order-execution
-    /// `reqwest::Client` itself, so a redirect-FOLLOWING client is not
-    /// representable here: `TsClient::new`'s default policy would silently
-    /// re-POST a 307 to the `Location` header and place a SECOND futures
-    /// order. This test drives the constructor's own client.
-    #[tokio::test]
-    async fn the_constructors_own_client_never_re_posts_a_placement_on_a_307() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(307).insert_header("location", "/v3/orderexecution/orders"),
-            )
-            .mount(&server)
-            .await;
-        let b = broker_at(&server);
-        let err = b
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::Provider(_)), "got {err:?}");
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.len(),
-            1,
-            "a 307 must never be re-POSTed -- that is one intent, two orders"
-        );
-    }
-
     // ------------------------------------------------- pure helper coverage --
 
     /// A `since` inside today must NOT produce a `/historicalorders` request,
@@ -3988,6 +3971,7 @@ mod tests {
     /// every state. One that genuinely predates today still asks: skipping THAT
     /// would silently narrow a reconcile window, the fail-open direction. The
     /// day is Eastern, not UTC, which would call 22:00 ET last night "today".
+    /// It asks in the measured working format, to the whole second.
     #[test]
     fn the_historical_half_is_asked_only_for_a_since_before_today_in_eastern_time() {
         let now: jiff::Timestamp = "2026-08-03T15:23:45Z".parse().unwrap();
@@ -4005,10 +3989,7 @@ mod tests {
                 "{case}"
             );
         }
-    }
 
-    #[test]
-    fn since_query_param_is_the_measured_working_format_to_the_whole_second() {
         for since in ["2026-04-03T12:00:00Z", "2026-04-03T12:00:00.123456789Z"] {
             assert_eq!(
                 since_query_param(since.parse().unwrap()),
@@ -4095,8 +4076,8 @@ mod tests {
     /// `ExecQuantity: "1000"` with NO `ExecutionPrice` key, an inconsistency
     /// in the documented fixture: `exec_qty > 0` classifies the order
     /// `"filled"`, and `build_legs` correctly refuses to synthesize a fill
-    /// with no price. The test below isolates the case lookup on an
-    /// internally consistent expired-and-unfilled leg.
+    /// with no price. A consistent expired-and-unfilled leg is a row of
+    /// `an_ended_historical_order_is_listed_in_its_own_state_with_its_executions`.
     #[test]
     fn documented_equity_orders_end_to_end_through_snapshot_from_order() {
         let (env, cursor) =
@@ -4138,36 +4119,6 @@ mod tests {
                 .unwrap()
                 .order_id,
             "1000000005"
-        );
-    }
-
-    /// The case-insensitive lookup, isolated from the fixture's leg
-    /// inconsistency above: an EXPIRED order whose one leg never filled
-    /// (`ExecQuantity: "0"`, no `ExecutionPrice`), carrying the mixed-case
-    /// `"Exp"` spelling, resolves to `"expired"` -- never `"cancelled"`, which
-    /// would journal a withdrawal stadium never made; reconcile's
-    /// `map_broker_terminal` carries a distinct `"expired" =>
-    /// TerminalState::Expired` arm.
-    #[tokio::test]
-    async fn an_expired_order_with_the_pre_fix_mixed_case_spelling_resolves_to_expired_not_a_hard_abort()
-     {
-        let server = MockServer::start().await;
-        let mut order = measured_filled_order_json();
-        order["Status"] = serde_json::json!("Exp");
-        order["Legs"][0]["ExecQuantity"] = serde_json::json!("0");
-        order["Legs"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("ExecutionPrice");
-        mount_empty_open_orders(&server).await;
-        mount_historical_orders(&server, serde_json::json!([order])).await;
-        let b = broker_at(&server);
-        let since: jiff::Timestamp = "2026-07-31T00:00:00Z".parse().unwrap();
-        let snaps = b.orders_since("token", ACCOUNT, since).await.unwrap();
-        assert_eq!(snaps.len(), 1);
-        assert_eq!(
-            snaps[0].state, "expired",
-            "an expired order must journal as expired, not as a cancellation stadium never made"
         );
     }
 }

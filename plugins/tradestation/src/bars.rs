@@ -430,7 +430,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_wire_bar_decodes_whole_and_its_stamp_is_converted() {
+    fn a_wire_bar_reads_whole_and_refuses_an_omission_or_an_unknown_status() {
         let mut numbers = wire_bar();
         numbers["Close"] = json!(20005.75);
         numbers["TotalVolume"] = json!(500);
@@ -462,10 +462,7 @@ pub(crate) mod tests {
             assert_eq!(b.phase, Phase::Replay, "{case}");
             assert!(b.is_final(), "{case}");
         }
-    }
 
-    #[test]
-    fn a_wire_bar_tolerates_an_addition_and_refuses_an_omission_or_an_unknown_status() {
         let decoded = |change: fn(&mut serde_json::Value)| {
             let mut v = wire_bar();
             change(&mut v);
@@ -518,18 +515,23 @@ pub(crate) mod tests {
         assert_eq!(unsaid.unwrap().phase, Phase::Replay, "no IsRealtime");
     }
 
-    fn get_bars(symbol: &str, unit: BarUnit, bound: Bound) -> Result<String> {
+    fn get_bars(
+        symbol: &str,
+        unit: BarUnit,
+        bound: Bound,
+        session_template: Option<SessionTemplate>,
+    ) -> Result<String> {
         GetBars {
             symbol: symbol.into(),
             unit,
             bound,
-            session_template: None,
+            session_template,
         }
         .url()
     }
 
     #[test]
-    fn a_request_url_is_v3_with_one_bound_a_minute_windows_end_shifted_and_a_daily_ones_dated() {
+    fn a_request_url_is_v3_with_one_bound_dated_by_its_unit_and_a_template_only_when_asked() {
         let minute = BarUnit::one_minute();
         let daily = daily_bar_unit();
         let hour = Bound::Window {
@@ -604,25 +606,15 @@ pub(crate) mod tests {
             ),
         ] {
             assert_eq!(
-                get_bars(symbol, unit, bound).expect(case),
+                get_bars(symbol, unit, bound, None).expect(case),
                 format!("https://api.tradestation.com/v3/marketdata/barcharts/{path}"),
                 "{case}"
             );
         }
-    }
 
-    #[test]
-    fn session_template_is_opt_in_and_none_preserves_the_existing_url_bytes() {
-        let request = |session_template| GetBars {
-            symbol: "AAPL".into(),
-            unit: BarUnit::one_minute(),
-            bound: Bound::Window {
-                start: t(18, 0),
-                end: t(18, 59),
-            },
-            session_template,
-        };
-        let without = request(None).url().unwrap();
+        // A session template is opt-in: `None` leaves the URL's bytes as they were.
+        let aapl = |template| get_bars("AAPL", minute, hour, template).unwrap();
+        let without = aapl(None);
         assert_eq!(
             without,
             "https://api.tradestation.com/v3/marketdata/barcharts/AAPL?interval=1&unit=Minute&firstdate=2026-07-29T18:00:00Z&lastdate=2026-07-29T19:00:00Z"
@@ -636,7 +628,7 @@ pub(crate) mod tests {
             (SessionTemplate::Default, "Default"),
         ] {
             assert_eq!(
-                request(Some(template)).url().unwrap(),
+                aapl(Some(template)),
                 format!("{without}&sessiontemplate={word}")
             );
         }
@@ -678,7 +670,7 @@ pub(crate) mod tests {
                 "precedes start",
             ),
         ] {
-            let Err(TsError::InvalidRequest(why)) = get_bars(symbol, unit, bound) else {
+            let Err(TsError::InvalidRequest(why)) = get_bars(symbol, unit, bound, None) else {
                 panic!("{case}: must be refused as an invalid request");
             };
             assert!(why.contains(words), "{case}: {why}");

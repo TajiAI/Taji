@@ -61,9 +61,7 @@ pub(super) fn parse(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::future::Ready;
-
+pub(super) mod tests {
     use serde_json::json;
     use taji_brokerage::{DataProduct, InstrumentClass, Subject};
     use wiremock::matchers::{method, path};
@@ -71,6 +69,7 @@ mod tests {
 
     use super::super::products::{Kept, kept, serve_read};
     use super::super::store::{self, Store};
+    use super::super::tests::rebuilt::{Products, Seat, Stored, applied};
     use super::super::{Arc, tests::store as a_store};
     use super::*;
 
@@ -265,88 +264,82 @@ mod tests {
     }
 
     /// Every Alpaca product the store keeps through `source_read`, each with the
-    /// format its pull holds, reaching the tail of a news and an actions span.
-    fn stored_asks(now: i64) -> Vec<(&'static str, Unit)> {
+    /// format its pull holds and its calls, reaching the tail of a news and an
+    /// actions span.
+    fn stored_asks(now: i64) -> Vec<Stored> {
         use DataProduct as P;
         use InstrumentClass as C;
+        use taji_alpaca::reads::{
+            INSTRUMENT_FORMAT, NEWS_FORMAT, SCREENER_FORMAT, STATISTICS_FORMAT,
+        };
+        use taji_alpaca::source::SEARCH_FORMAT;
         let week = Some((JAN_2, JAN_2 + 7 * DAY));
+        let to_now = Some((JAN_2, now));
         let aapl = Some("AAPL");
+        let of = |product, words| unit(product, C::Equity, None, None, words);
         vec![
-            (
-                taji_alpaca::reads::NEWS_FORMAT,
-                unit(P::News, C::Equity, aapl, Some((JAN_2, now)), &[]),
-            ),
-            (
-                taji_alpaca::reads::NEWS_FORMAT,
-                unit(P::News, C::Equity, None, week, &[]),
-            ),
+            (NEWS_FORMAT, 2, unit(P::News, C::Equity, aapl, to_now, &[])),
+            (NEWS_FORMAT, 2, unit(P::News, C::Equity, None, week, &[])),
             (
                 taji_alpaca::corporate_actions::FORMAT,
-                unit(
-                    P::CorporateActions,
-                    C::Equity,
-                    aapl,
-                    Some((JAN_2, now)),
-                    &[],
-                ),
+                1,
+                unit(P::CorporateActions, C::Equity, aapl, to_now, &[]),
             ),
             (
-                taji_alpaca::reads::STATISTICS_FORMAT,
+                STATISTICS_FORMAT,
+                5,
                 unit(P::Statistics, C::Equity, aapl, week, &[]),
             ),
+            (SCREENER_FORMAT, 2, of(P::Screener, &[])),
+            (SCREENER_FORMAT, 1, of(P::Screener, &[("scan", "gainers")])),
+            (SEARCH_FORMAT, 1, taji_alpaca::source::roster()),
             (
-                taji_alpaca::reads::SCREENER_FORMAT,
-                unit(P::Screener, C::Equity, None, None, &[]),
-            ),
-            (
-                taji_alpaca::reads::SCREENER_FORMAT,
-                unit(P::Screener, C::Equity, None, None, &[("scan", "gainers")]),
-            ),
-            (
-                taji_alpaca::source::SEARCH_FORMAT,
-                taji_alpaca::source::roster(),
-            ),
-            (
-                taji_alpaca::reads::INSTRUMENT_FORMAT,
+                INSTRUMENT_FORMAT,
+                1,
                 unit(P::Instrument, C::Equity, aapl, None, &[]),
             ),
             (
-                taji_alpaca::reads::INSTRUMENT_FORMAT,
+                INSTRUMENT_FORMAT,
+                1,
                 unit(P::Instrument, C::Crypto, Some("BTC/USD"), None, &[]),
             ),
-            (
-                taji_alpaca::source::SEARCH_FORMAT,
-                unit(P::Search, C::Equity, None, None, &[("search", "AAP")]),
-            ),
-            (
-                taji_alpaca::source::SEARCH_FORMAT,
-                unit(P::Search, C::Equity, None, None, &[("exchanges", "NASDAQ")]),
-            ),
+            (SEARCH_FORMAT, 1, of(P::Search, &[("search", "AAP")])),
+            (SEARCH_FORMAT, 1, of(P::Search, &[("exchanges", "NASDAQ")])),
         ]
     }
 
-    /// Every pull's `applied.error`, oldest first.
-    fn applied(store: &Store) -> Vec<Option<String>> {
-        store.settled().expect("open");
-        let c = rusqlite::Connection::open(store.root.join("catalog.db")).expect("the catalog");
-        let mut errors = c
-            .prepare("SELECT error FROM applied ORDER BY pull_id")
-            .expect("a query");
-        let errors = errors.query_map([], |r| r.get(0)).expect("rows");
-        errors.collect::<Result<_, _>>().expect("errors")
-    }
-
-    /// What the store alone answers `ask` at `now`: the vendor would panic.
-    fn from_the_store(ask: &Unit, store: &Store, now: i64) -> Value {
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        rt.block_on(serve_read(
-            ask,
-            taji_alpaca::provider(),
-            store,
-            now,
-            |_| -> Ready<Result<Value, TradingError>> { panic!("a vendor call: {ask:?}") },
-        ))
-        .expect("held")
+    /// The vendor's pages, a held roster's narrowed row where one answers.
+    pub(crate) fn stored_products() -> Products {
+        Products {
+            seat: |rt, store, now| {
+                let server = rt.block_on(vendor(now));
+                let hub = seated(&server.uri(), rt.handle().clone(), store.clone());
+                Seat::over(hub, server)
+            },
+            asks: stored_asks,
+            secrets: &[KEY, SECRET, "APCA"],
+            // What is cut from the held roster names no call of its own.
+            call: |call| call["method"] == "GET" || call["op"] == "assets",
+            // The statistics' five end in the read's own word of the volume it could not ask.
+            documents: |calls| if calls == 5 { 6 } else { calls },
+            kept: |pulls, _| {
+                let news = &pulls[0];
+                let pages = [Bytes::from(news.body.clone().expect("a body"))];
+                assert_eq!(
+                    taji_alpaca::reads::answers(&pages).unwrap().len(),
+                    2,
+                    "pagination is one pull, its pages back to back"
+                );
+                assert_eq!(news.request[1]["params"]["page_token"], "a%2Bb%3D");
+            },
+            answers: |was, store| {
+                let news = was[0]["rows"].as_array().map(Vec::len);
+                assert_eq!(news, Some(3), "a news span's head and tail: {}", was[0]);
+                let aapl = super::super::assets::row(store, taji_alpaca::provider(), None, "aapl")
+                    .expect("read");
+                assert_eq!(aapl.expect("the roster replayed")["symbol"], "AAPL");
+            },
+        }
     }
 
     /// A store rebuilt off `store`'s log alone.
@@ -660,143 +653,6 @@ mod tests {
         );
         store.dump(dataset).expect("landed, it dumps");
         assert!(store.newest(&key, i64::MAX).is_none());
-    }
-
-    /// Each pull: `format`, the vendor's pages in `body` (a held roster's narrowed
-    /// row), `request` its calls and never the key.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_stored_alpaca_product_keeps_its_raw_answer() {
-        let now = taji_types::clock::now().as_second();
-        let server = vendor(now).await;
-        let (_tmp, store) = a_store();
-        let hub = seated(
-            &server.uri(),
-            tokio::runtime::Handle::current(),
-            store.clone(),
-        );
-        for (format, ask) in stored_asks(now) {
-            // The roster an ask queued is held before the next ask reads it.
-            store.settled().expect("landed");
-            let before = store.pull_rows().expect("the log").len();
-            hub.serve_product(taji_alpaca::provider(), &ask, &store)
-                .await
-                .unwrap_or_else(|e| panic!("{ask:?}: {e}"));
-            let rows = store.pull_rows().expect("the log");
-            let vendors: Vec<_> = rows[before..]
-                .iter()
-                .filter(|row| row.ask["local"] != true)
-                .collect();
-            let [pull] = vendors.as_slice() else {
-                panic!("one pull of {ask:?}: {vendors:?}")
-            };
-            assert_eq!(pull.format.as_deref(), Some(format), "{ask:?}");
-            assert_eq!(pull.status, "ok", "{ask:?}");
-            let body = pull.body.as_deref().expect("a body");
-            assert_eq!(pull.body_len, Some(i64::try_from(body.len()).unwrap()));
-            assert!(!body.is_empty(), "{ask:?}");
-            let request = pull.request.to_string();
-            for secret in [KEY, SECRET, "APCA"] {
-                assert!(!request.to_uppercase().contains(secret), "{request}");
-            }
-            let text = String::from_utf8(body.to_vec()).expect("text");
-            assert!(!text.contains(KEY) && !text.contains(SECRET), "{text}");
-        }
-        // Nothing still writing when the process exits.
-        store.settled().expect("landed");
-        let rows = store.pull_rows().expect("the log");
-        let news = rows.iter().find(|row| row.product == "news").expect("news");
-        let text = String::from_utf8(news.body.clone().unwrap()).unwrap();
-        assert_eq!(
-            taji_alpaca::reads::answers(&[Bytes::from(text)])
-                .unwrap()
-                .len(),
-            2,
-            "pagination is one pull, its pages back to back"
-        );
-        assert_eq!(news.request[0]["method"], "GET");
-        assert_eq!(news.request.as_array().unwrap().len(), 2);
-        assert_eq!(news.request[1]["params"]["page_token"], "a%2Bb%3D");
-    }
-
-    /// The first life of [`a_rebuild_answers_every_product_from_the_log`]: what the
-    /// store then answers, and at what instant, to `TAJI_STORE_CRASH_READ`.
-    #[test]
-    #[ignore = "a rebuild test's first life"]
-    fn products_child() {
-        let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-            return;
-        };
-        let now = taji_types::clock::now().as_second();
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let server = rt.block_on(vendor(now));
-        let store = Store::new(root.into());
-        let hub = seated(&server.uri(), rt.handle().clone(), store.clone());
-        let asks = stored_asks(now);
-        for (_, ask) in &asks {
-            rt.block_on(hub.serve_product(taji_alpaca::provider(), ask, &store))
-                .unwrap_or_else(|e| panic!("{ask:?}: {e}"));
-        }
-        store.settled().expect("landed");
-        let asked = now;
-        let now = taji_types::clock::now().as_second();
-        let read: Vec<Value> = asks
-            .iter()
-            .map(|(_, ask)| from_the_store(ask, &store, now))
-            .collect();
-        std::fs::write(
-            std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-            json!({"asked": asked, "now": now, "read": read}).to_string(),
-        )
-        .expect("written");
-    }
-
-    /// Delete everything derived, reopen, and read with a vendor that panics: every
-    /// product answers the JSON it answered, byte for byte, its pulls clean.
-    #[test]
-    fn a_rebuild_answers_every_product_from_the_log() {
-        let tmp = tempfile::tempdir().expect("a root");
-        let root = tmp.path().join("store");
-        let read = tmp.path().join("read");
-        let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args(["--exact", "hub::raw::tests::products_child", "--ignored"])
-            .env("TAJI_STORE_CRASH_ROOT", &root)
-            .env("TAJI_STORE_CRASH_READ", &read)
-            .output()
-            .expect("the child");
-        assert!(first.status.success(), "{first:?}");
-        for file in ["catalog.db", "taji.duckdb"] {
-            for suffix in ["", "-wal", "-shm", ".wal"] {
-                let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-            }
-        }
-        let before: Value =
-            serde_json::from_str(&std::fs::read_to_string(&read).expect("the first life's"))
-                .expect("json");
-        let now = before["now"].as_i64().expect("its instant");
-        let store = Store::new(root);
-        let asks = stored_asks(before["asked"].as_i64().expect("what it asked"));
-        let again: Vec<Value> = asks
-            .iter()
-            .map(|(_, ask)| from_the_store(ask, &store, now))
-            .collect();
-        let was = before["read"].as_array().expect("its reads");
-        assert_eq!(was.len(), again.len());
-        for (i, (_, ask)) in asks.iter().enumerate() {
-            assert_eq!(was[i].to_string(), again[i].to_string(), "{ask:?}");
-        }
-        assert!(
-            was[0]["rows"]
-                .as_array()
-                .is_some_and(|rows| rows.len() == 3),
-            "the head and the tail of a news span: {}",
-            was[0]
-        );
-        let errors = applied(&store);
-        assert!(errors.iter().all(Option::is_none), "{errors:?}");
-        assert!(!errors.is_empty());
-        let aapl =
-            super::super::assets::row(&store, taji_alpaca::provider(), None, "aapl").expect("read");
-        assert_eq!(aapl.expect("the roster replayed")["symbol"], "AAPL");
     }
 
     /// A read through stores no rows and has no body: it opens clean, and a stored

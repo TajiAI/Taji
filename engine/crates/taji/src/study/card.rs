@@ -956,10 +956,13 @@ mod tests {
         assert_eq!(sided(None).costs, stat::costs(false));
     }
 
-    /// A case whose implied move was held quotes it after its return; one
-    /// without reads as before; the coverage line follows `recorded_from`.
+    /// A case whose implied move was held quotes it after its return, and one
+    /// without reads as before; the card's coverage line, after
+    /// `recorded_from`'s, says for how many of the reports one was held and
+    /// since when chains are recorded: some, none, or no chain at all.
     #[test]
-    fn a_case_quotes_its_implied_move_and_the_card_its_coverage() {
+    fn a_card_quotes_each_implied_move_it_holds_and_says_how_many_it_lacks() {
+        let aapl = ["equity:AAPL".to_owned()];
         let mut card = fixture();
         let case = |at, ret, implied| stat::Period {
             at,
@@ -980,12 +983,7 @@ mod tests {
             ],
         };
         card.recorded_from = None;
-        card.implied_moves = Some(implied_moves(
-            1,
-            8,
-            Some("2026-10-28"),
-            &["equity:AAPL".into()],
-        ));
+        card.implied_moves = Some(implied_moves(1, 8, Some("2026-10-28"), &aapl));
         let text = card.text();
         assert!(
             text.contains(
@@ -997,12 +995,7 @@ mod tests {
             text.contains("\nImplied moves: held for 1 of 8 reports. Option chains are recorded from 2026-10-28.\n"),
             "{text}"
         );
-    }
 
-    /// Some reports held, none of them, or no chain recorded at all.
-    #[test]
-    fn the_implied_moves_line_says_for_how_many_reports_and_since_when() {
-        let aapl = ["equity:AAPL".to_owned()];
         assert_eq!(
             implied_moves(1, 8, Some("2026-10-28"), &aapl),
             "Implied moves: held for 1 of 8 reports. Option chains are recorded from 2026-10-28."

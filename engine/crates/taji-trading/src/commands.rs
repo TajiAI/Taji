@@ -1448,44 +1448,66 @@ mod tests {
     }
 
     /// The wire's and the tree's door claims an id first, and a claim reads
-    /// only bound accounts. An id whose account did not bind (its journal is
-    /// refused past the intent's line) passes the claim and is still refused
-    /// on the account it is sent to, with nothing written there.
+    /// only bound accounts. An id whose account did not bind this boot (its
+    /// journal is refused past the intent's line, or its venue is down) passes
+    /// the claim and is still refused on the account it is sent to, with
+    /// nothing written there, so a boot with both bound binds both.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_claimed_place_under_an_unbound_accounts_id_is_refused_unwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let held = resting_on(UNSEATED).compose();
-        let id = held.intent_id();
-        let line = serde_json::json!({
-            "stream_id": UNSEATED,
-            "ts": taji_types::clock::now(),
-            "kind": EventKind::IntentReceived { intent: held.intent().clone() },
-        });
-        std::fs::create_dir_all(dir.path().join("journal")).unwrap();
-        std::fs::write(
-            dir.path().join("journal").join(format!("{UNSEATED}.jsonl")),
-            format!("{line}\ngarbage\n"),
-        )
-        .unwrap();
-        let root = seated_root(dir.path()).await;
-        assert!(root.handle(UNSEATED).is_none(), "its journal is refused");
+        for (case, down) in [
+            ("its journal is refused past the intent's line", None),
+            ("its venue is down", Some(UNSEATED)),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let held = resting_on(UNSEATED).compose();
+            let id = held.intent_id();
+            if down.is_none() {
+                let line = serde_json::json!({
+                    "stream_id": UNSEATED,
+                    "ts": taji_types::clock::now(),
+                    "kind": EventKind::IntentReceived { intent: held.intent().clone() },
+                });
+                std::fs::create_dir_all(dir.path().join("journal")).unwrap();
+                std::fs::write(
+                    dir.path().join("journal").join(format!("{UNSEATED}.jsonl")),
+                    format!("{line}\ngarbage\n"),
+                )
+                .unwrap();
+            } else {
+                let root = seated_root(dir.path()).await;
+                let placed = root.place_working(held).await;
+                assert_eq!(placed.expect("the actor answers").intent_id, id);
+                root.quiesce().await;
+            }
 
-        let again = resting_on(SEATED);
-        let legs = crate::order_legs(&again.kind);
-        let claim = root
-            .claim(id, &OrderSource::Human, Some(SEATED), Some(&legs))
-            .await
-            .expect("no bound account holds it");
-        let sent = root
-            .place_working(again.compose_with(OrderSource::Human, id))
-            .await;
-        drop(claim);
-        assert!(
-            matches!(&sent, Ok(Placed { outcome: SubmitOutcome::Rejected(RejectReason::IntentIdOnAnotherAccount { intent_id, account }), .. })
-                if *intent_id == id && account == UNSEATED),
-            "{sent:?}"
-        );
-        assert_eq!(lines_naming(dir.path(), SEATED, id), 0);
+            let root = booted(dir.path(), down).await;
+            assert!(root.handle(UNSEATED).is_none(), "{case}");
+            let again = resting_on(SEATED);
+            let legs = crate::order_legs(&again.kind);
+            let claim = root
+                .claim(id, &OrderSource::Human, Some(SEATED), Some(&legs))
+                .await
+                .expect("no bound account holds it");
+            let sent = root
+                .place_working(again.compose_with(OrderSource::Human, id))
+                .await;
+            drop(claim);
+            assert_eq!(lines_naming(dir.path(), SEATED, id), 0, "{case}");
+            assert!(
+                matches!(&sent, Ok(Placed { outcome: SubmitOutcome::Rejected(RejectReason::IntentIdOnAnotherAccount { intent_id, account }), .. })
+                    if *intent_id == id && account == UNSEATED),
+                "{case}: {sent:?}"
+            );
+            if down.is_none() {
+                continue;
+            }
+            root.quiesce().await;
+            drop(root);
+            let both = seated_root(dir.path()).await;
+            assert!(both.unbound().is_empty(), "{:?}", both.unbound());
+            assert_eq!(holders(&both, id).await, [UNSEATED]);
+        }
     }
 
     /// A close of the symbol out on its side refuses an order at every door, a
@@ -1580,46 +1602,6 @@ mod tests {
             assert!(for_its_own_reason, "{case}: {refused:?}");
             assert_ne!(lines_naming(dir.path(), SEATED, own), 0, "{case}");
         }
-    }
-
-    /// An id whose order rests on an account that did not bind this boot (its
-    /// venue is down) is refused on another account with nothing written
-    /// there, so the boot with both bound binds both.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_id_an_unbound_accounts_journal_holds_is_refused_unwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = seated_root(dir.path()).await;
-        let placed = root
-            .place_working(resting_on(UNSEATED).compose())
-            .await
-            .expect("the actor answers");
-        let id = placed.intent_id;
-        root.quiesce().await;
-        drop(root);
-
-        let down = booted(dir.path(), Some(UNSEATED)).await;
-        assert!(down.handle(UNSEATED).is_none(), "its venue is down");
-        let again = resting_on(SEATED);
-        let legs = crate::order_legs(&again.kind);
-        let claim = down
-            .claim(id, &OrderSource::Human, Some(SEATED), Some(&legs))
-            .await;
-        let sent = down
-            .place_working(again.compose_with(OrderSource::Human, id))
-            .await;
-        drop(claim);
-        assert_eq!(lines_naming(dir.path(), SEATED, id), 0);
-        assert!(
-            matches!(&sent, Ok(Placed { outcome: SubmitOutcome::Rejected(RejectReason::IntentIdOnAnotherAccount { intent_id, account }), .. })
-                if *intent_id == id && account == UNSEATED),
-            "{sent:?}"
-        );
-        down.quiesce().await;
-        drop(down);
-
-        let both = seated_root(dir.path()).await;
-        assert!(both.unbound().is_empty(), "{:?}", both.unbound());
-        assert_eq!(holders(&both, id).await, [UNSEATED]);
     }
 
     fn d(units: i64, scale: u32) -> Decimal {
@@ -1792,58 +1774,14 @@ mod tests {
         ));
     }
 
-    /// A 5-wide put credit vertical at 1.00 loses at most 4.00 a share; a
-    /// chase that may concede its credit to 0.80, 4.20.
-    #[test]
-    fn an_open_vertical_is_stamped_at_its_max_loss_at_its_chase_cap() {
-        let credit = NetPrice::Credit(Decimal::ONE);
-        assert_eq!(
-            spread_stamp(&vertical(1, credit.clone(), false, None)).ok(),
-            Some(d(400, 2))
-        );
-        let chased = vertical(1, credit, false, Some(chase(d(80, 2), Default::default())));
-        assert_eq!(spread_stamp(&chased).ok(), Some(d(420, 2)));
-    }
-
-    /// A future option's stamp is its quote times its point value, dollars
-    /// per contract; with no point value it is refused. An equity's is never
-    /// multiplied.
-    #[test]
-    fn a_future_option_is_capped_in_dollars_per_contract() {
-        let book = crate::model::Book {
-            bid: d(11, 0),
-            ask: d(12, 0),
-            last: None,
-            at: taji_types::clock::now(),
-            provider: taji_tradestation::provider(),
-        };
-        let mut fop = amd(Side::Buy, Exec::Limit(d(10, 0)), 1).kind;
-        if let OrderKind::Order { instrument, .. } = &mut fop {
-            *instrument = Instrument::FutureOption {
-                contract: "NQZ26 C30750".into(),
-            };
-        }
-        assert_eq!(
-            single_stamp(&fop, &book, Some(d(20, 0))).ok(),
-            Some(d(240, 0))
-        );
-        assert!(matches!(
-            single_stamp(&fop, &book, None),
-            Err(TradingError::Refused(_))
-        ));
-        let shares = amd(Side::Buy, Exec::Limit(d(10, 0)), 1).kind;
-        assert_eq!(
-            single_stamp(&shares, &book, Some(d(20, 0))).ok(),
-            Some(d(12, 0))
-        );
-    }
-
     /// A sell is stamped off the bid, a buy off the ask, each raised to a
-    /// last printed past it and to every price its exits state. A trailing
-    /// entry triggers wherever the market takes it, so today's ask caps
-    /// nothing: refused, the amount form and the limit form.
+    /// last printed past it and to every price its exits state; a future
+    /// option's is times its point value, dollars per contract, refused with
+    /// none, and an equity's is never multiplied. A trailing entry triggers
+    /// wherever the market takes it, so today's ask caps nothing: refused, the
+    /// amount form and the limit form.
     #[test]
-    fn a_single_stamp_is_its_side_of_the_book_raised_to_the_last_and_its_exits() {
+    fn a_single_stamp_is_its_side_of_the_book_raised_to_its_prices_in_dollars_per_contract() {
         use taji_brokerage::intent::{OcaMode, Stop, Trail, Tranche};
         let book = |last| crate::model::Book {
             bid: d(11, 0),
@@ -1852,19 +1790,17 @@ mod tests {
             at: taji_types::clock::now(),
             provider: taji_alpaca::provider(),
         };
-        let stamp = |kind: &OrderKind, last| single_stamp(kind, &book(last), None).ok();
         let market = |side| amd(side, Exec::Market, 1).kind;
-        assert_eq!(stamp(&market(Side::Sell), None), Some(d(11, 0)));
-        assert_eq!(stamp(&market(Side::Buy), Some(d(13, 0))), Some(d(13, 0)));
-        let exiting = |side, take, stop, limit| {
-            let mut kind = amd(side, Exec::Limit(d(10, 0)), 1).kind;
+        let limit = |side| amd(side, Exec::Limit(d(10, 0)), 1).kind;
+        let exiting = |side, take, stop, stop_limit| {
+            let mut kind = limit(side);
             if let OrderKind::Order { exits, .. } = &mut kind {
                 *exits = vec![Tranche {
                     qty: Decimal::ONE,
                     take,
                     stop: Stop {
                         price: stop,
-                        limit,
+                        limit: stop_limit,
                         adjust: None,
                     },
                     oca: OcaMode::default(),
@@ -1872,12 +1808,39 @@ mod tests {
             }
             kind
         };
+        let mut fop = limit(Side::Buy);
+        if let OrderKind::Order { instrument, .. } = &mut fop {
+            *instrument = Instrument::FutureOption {
+                contract: "NQZ26 C30750".into(),
+            };
+        }
         let take = exiting(Side::Buy, Some(d(14, 0)), d(9, 0), None);
-        assert_eq!(stamp(&take, None), Some(d(14, 0)));
         let stop_limit = exiting(Side::Buy, None, d(9, 0), Some(d(15, 0)));
-        assert_eq!(stamp(&stop_limit, None), Some(d(15, 0)));
         let short_stop = exiting(Side::Sell, None, d(16, 0), None);
-        assert_eq!(stamp(&short_stop, None), Some(d(16, 0)));
+        let point = Some(d(20, 0));
+        for (case, kind, last, per_point, stamp) in [
+            ("a sell", market(Side::Sell), None, None, d(11, 0)),
+            (
+                "a buy, the last past its ask",
+                market(Side::Buy),
+                Some(d(13, 0)),
+                None,
+                d(13, 0),
+            ),
+            ("a buy's take", take, None, None, d(14, 0)),
+            ("a buy's stop limit", stop_limit, None, None, d(15, 0)),
+            ("a sell's stop", short_stop, None, None, d(16, 0)),
+            ("a future option", fop.clone(), None, point, d(240, 0)),
+            ("shares", limit(Side::Buy), None, point, d(12, 0)),
+        ] {
+            let stamped = single_stamp(&kind, &book(last), per_point).ok();
+            assert_eq!(stamped, Some(stamp), "{case}");
+        }
+        assert!(matches!(
+            single_stamp(&fop, &book(None), None),
+            Err(TradingError::Refused(_))
+        ));
+
         let quoted = crate::model::Book {
             bid: d(99, 0),
             ask: d(100, 0),
@@ -1991,15 +1954,22 @@ mod tests {
         }
     }
 
-    /// An open put credit vertical is capped at its max loss, $400 a spread,
-    /// stamped 4.00 a share: two pass a $1,000 cap, three do not.
+    /// An open put credit vertical is stamped at its max loss and capped at it:
+    /// 5 wide at 1.00 it loses at most 4.00 a share, $400 a spread, so two pass
+    /// a $1,000 cap and three do not; a chase that may concede its credit to
+    /// 0.80, 4.20.
     #[tokio::test]
     async fn an_open_spread_is_capped_at_its_max_loss() {
+        let open = |qty, chase| vertical(qty, NetPrice::Credit(Decimal::ONE), false, chase);
+        assert_eq!(spread_stamp(&open(1, None)).ok(), Some(d(400, 2)));
+        let chased = open(1, Some(chase(d(80, 2), Default::default())));
+        assert_eq!(spread_stamp(&chased).ok(), Some(d(420, 2)));
+
         let dir = tempfile::tempdir().unwrap();
         let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
         let order = |qty| SeatOrder {
             account: SEATED.to_string(),
-            kind: vertical(qty, NetPrice::Credit(Decimal::ONE), false, None),
+            kind: open(qty, None),
         };
         let two = stamped(&root, order(2)).await;
         assert!(matches!(two, SubmitOutcome::Accepted { .. }), "{two:?}");
@@ -2016,9 +1986,11 @@ mod tests {
 
     /// An order with no stamp rule (a spread chase that ends crossing walks past
     /// its cap) or that nothing quotes is refused before the actor, no row
-    /// written.
+    /// written. A sim order is stamped off the hub's feed the sim fills on, at
+    /// the book's own second: refused stale by the gate where the book is older
+    /// than the row's `max_ref_price_age_ms`, else sent.
     #[tokio::test]
-    async fn an_unpriced_seat_order_is_refused_unsent() {
+    async fn a_seats_order_is_stamped_off_the_hubs_feed_and_refused_unsent_where_unpriced() {
         use taji_brokerage::intent::Leg as SpreadLeg;
         let dir = tempfile::tempdir().unwrap();
         let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
@@ -2056,31 +2028,30 @@ mod tests {
         let buy = || amd(Side::Buy, Exec::Limit(d(100, 0)), 1);
         let why = unsent(&root, buy().kind).await;
         assert!(why.starts_with("no price for AMD"), "{why}");
-        quote(&root, "AMD", (d(99, 0), Decimal::ONE_HUNDRED), None);
-        let sent = stamped(&root, buy()).await;
-        assert!(
-            matches!(sent, SubmitOutcome::Accepted { .. }),
-            "quoted, it goes: {sent:?}"
-        );
-    }
 
-    /// A sim order is stamped off the hub's feed the sim fills on, at the
-    /// book's own second.
-    #[tokio::test]
-    async fn a_sim_order_is_stamped_off_the_hubs_feed() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
+        let quoted = |ask, at| {
+            crate::hub::fake::quote_at(root.hub(), "AMD", (d(99, 0), ask), None, at);
+        };
+        quoted(
+            Decimal::ONE_HUNDRED,
+            root.now() - jiff::SignedDuration::from_secs(120),
+        );
+        let outcome = stamped(&root, buy()).await;
+        assert!(
+            matches!(
+                outcome,
+                SubmitOutcome::Rejected(RejectReason::StaleRefPrice {
+                    max_age_ms: 60_000,
+                    ..
+                })
+            ),
+            "{outcome:?}"
+        );
+
         let at = root.now();
-        crate::hub::fake::quote_at(root.hub(), "AMD", (d(99, 0), d(10_050, 2)), None, at);
+        quoted(d(10_050, 2), at);
         let id = taji_types::ids::mint("intent");
-        let placed = root
-            .place_seat(
-                "desk/breakout",
-                id,
-                amd(Side::Buy, Exec::Limit(d(100, 0)), 1),
-            )
-            .await
-            .expect("the actor answers");
+        let placed = (root.place_seat("desk/breakout", id, buy()).await).expect("quoted, it goes");
         assert_eq!(placed.outcome, SubmitOutcome::Accepted { intent_id: id });
         let stamp = Journal::events_since(&**root.journal(), SEATED, None)
             .await
@@ -2127,33 +2098,6 @@ mod tests {
             assert_eq!(again.outcome, SubmitOutcome::Accepted { intent_id: id });
             drop(unfolded);
         }
-    }
-
-    /// A book older than the row's `max_ref_price_age_ms` stamps an order the
-    /// gate refuses stale.
-    #[tokio::test]
-    async fn a_stamp_dated_past_the_rows_age_is_refused_stale() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        let old = root.now() - jiff::SignedDuration::from_secs(120);
-        crate::hub::fake::quote_at(
-            root.hub(),
-            "AMD",
-            (d(99, 0), Decimal::ONE_HUNDRED),
-            None,
-            old,
-        );
-        let outcome = stamped(&root, amd(Side::Buy, Exec::Limit(d(100, 0)), 1)).await;
-        assert!(
-            matches!(
-                outcome,
-                SubmitOutcome::Rejected(RejectReason::StaleRefPrice {
-                    max_age_ms: 60_000,
-                    ..
-                })
-            ),
-            "{outcome:?}"
-        );
     }
 
     /// `desk/breakout`'s one AMD bought at a 99 limit under the 100 ask, so
@@ -2207,64 +2151,51 @@ mod tests {
         OrderSource::Seat("desk/breakout".into())
     }
 
-    /// A seat's own reprice may not pass the price its order was capped at:
-    /// to buy higher it places a new order, which is stamped again.
+    /// A seat's own reprice may not pass the price its order was capped at: to
+    /// buy higher it places a new order, which is stamped again. A cap lowered
+    /// under a resting order since it was placed binds the seat's reprice that
+    /// raises its buy, though the price is inside its stamp. A person's reprice
+    /// of it is held to neither the seat's stamp nor its row.
     #[tokio::test]
-    async fn a_seats_reprice_past_its_stamp_is_refused_and_one_inside_it_passes() {
+    async fn a_seats_reprice_is_held_to_its_stamp_and_its_cap_and_a_persons_to_neither() {
         let dir = tempfile::tempdir().unwrap();
         let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
         let id = seat_rests_at_99(&root).await;
-        match repriced(&root, &breakout(), id, d(10_001, 2)).await {
+        let seat = breakout();
+        match repriced(&root, &seat, id, d(10_001, 2)).await {
             Err(TradingError::Refused(why)) => assert_eq!(
                 why,
                 format!("100.01 is past 100, the price {id} was capped at; place a new order")
             ),
             other => panic!("{other:?}"),
         }
-        let out = repriced(&root, &breakout(), id, Decimal::ONE_HUNDRED).await;
-        assert!(
-            matches!(out, Ok(ReplaceOutcome::Replaced { .. })),
-            "{out:?}"
-        );
-    }
 
-    /// A cap lowered under a resting order since it was placed binds the
-    /// seat's reprice that raises its buy, though the price is inside its stamp.
-    #[tokio::test]
-    async fn a_seats_widening_reprice_past_its_notional_cap_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        let id = seat_rests_at_99(&root).await;
-        root.set_rows(vec![stamped_row(50)])
-            .await
-            .expect("rows set");
-        let out = repriced(&root, &breakout(), id, Decimal::ONE_HUNDRED).await;
+        let capped = async |cap| root.set_rows(vec![stamped_row(cap)]).await;
+        capped(50).await.expect("rows set");
+        let out = repriced(&root, &seat, id, Decimal::ONE_HUNDRED).await;
         assert!(
             matches!(&out, Ok(ReplaceOutcome::NotReplaced { reason })
                 if reason.contains("over the 50 cap")),
             "{out:?}"
         );
-        let lowered = repriced(&root, &breakout(), id, d(98, 0)).await;
+        let lowered = repriced(&root, &seat, id, d(98, 0)).await;
         assert!(
             matches!(lowered, Ok(ReplaceOutcome::Replaced { .. })),
             "a lower buy narrows what it risks: {lowered:?}"
         );
-    }
 
-    /// A person's reprice of a seat's order is held to neither the seat's
-    /// stamp nor its row.
-    #[tokio::test]
-    async fn a_persons_replace_is_ungated_as_before() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_with(dir.path(), None, stamped_row(1_000)).await;
-        let id = seat_rests_at_99(&root).await;
-        root.set_rows(vec![stamped_row(50)])
-            .await
-            .expect("rows set");
+        capped(1_000).await.expect("rows set");
+        let out = repriced(&root, &seat, id, Decimal::ONE_HUNDRED).await;
+        assert!(
+            matches!(out, Ok(ReplaceOutcome::Replaced { .. })),
+            "inside its stamp and its cap: {out:?}"
+        );
+
+        capped(50).await.expect("rows set");
         let out = repriced(&root, &OrderSource::Human, id, d(10_050, 2)).await;
         assert!(
             matches!(out, Ok(ReplaceOutcome::Replaced { .. })),
-            "{out:?}"
+            "a person's: {out:?}"
         );
     }
 

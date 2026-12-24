@@ -3381,23 +3381,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn a_figures_product_row_says_its_figures() {
-        let flow = include_str!("../../../../plugins/taji-orderflow/taji-plugin.toml");
-        let flow = Manifest::try_parse(flow).expect("parses");
-        let rows = crate::wire::to_wire(products(&flow));
-        let figures = |product: &str| {
-            let rows = rows.as_array().expect("rows");
-            let row = rows.iter().find(|r| r["product"] == product);
-            row.expect("listed").get("figures").cloned()
-        };
-        assert_eq!(
-            figures("taji-orderflow.footprint"),
-            Some(json!("footprint"))
-        );
-        assert_eq!(figures("taji-orderflow.prints"), Some(Value::Null));
-    }
-
     struct Waved;
 
     const HELLO: &str = r#"
@@ -3510,9 +3493,36 @@ description = "the waves, on the root"
         serde_json::from_slice(&reply.body).unwrap()
     }
 
+    /// A verb is handed the body's object, an empty one for an empty body, and
+    /// whose token called; any other body is 400 and runs no handler. What it
+    /// posts reaches its plugin's handler, which frames the node.
     #[test]
-    fn a_verb_dispatches_posts_its_event_and_the_handler_frames_the_node() {
+    fn a_verb_is_handed_its_call_and_the_event_it_posts_frames_the_node() {
         let (registry, hello, events) = registry(false);
+        for bad in [&b"[]"[..], b"1", b"{"] {
+            let reply = call(&registry, "hello/wave", bad).expect("held");
+            assert_eq!(reply.status, 400);
+            assert_eq!(
+                body(&reply),
+                json!({"error": "bad_args", "reason": "the body is not a JSON object"})
+            );
+        }
+        assert!(events.try_recv().is_err(), "no handler ran");
+        for (case, sent, by, word) in [
+            ("an empty body", &b""[..], Scope::Local, "local"),
+            ("the page", &b"{}"[..], Scope::Page, "page"),
+            ("the agent", &b"{}"[..], Scope::Agent, "agent"),
+        ] {
+            let reply = call_by(&registry, "hello/wave", sent, by).expect("held");
+            let said = body(&reply);
+            assert_eq!(
+                (reply.status, &said["args"], &said["by"]),
+                (200, &json!({}), &json!(word)),
+                "{case}"
+            );
+            events.try_recv().expect("posted");
+        }
+
         let reply = call(&registry, "hello/wave", b"{\"hand\": \"left\"}").expect("held");
         assert_eq!(reply.status, 200);
         assert_eq!(body(&reply)["args"], json!({"hand": "left"}));
@@ -3532,51 +3542,6 @@ description = "the waves, on the root"
         assert_eq!(*hello.waves.lock().unwrap(), 1);
         assert_eq!(value(&registry, "hello"), Some(json!({"waves": 1})));
         assert_eq!(registry.fields(""), vec![("hello_waves", json!(1))]);
-    }
-
-    #[test]
-    fn a_disabled_plugins_verb_is_403_and_its_nodes_still_read() {
-        let (registry, _, events) = registry(true);
-        let reply = call(&registry, "hello/wave", b"{}").expect("held");
-        assert_eq!(reply.status, 403);
-        let body = body(&reply);
-        assert_eq!(body["error"], "plugin_disabled");
-        assert_eq!(body["plugin"], "hello");
-        assert_eq!(body["reason"], "off");
-        assert!(events.try_recv().is_err(), "nothing posted");
-        assert_eq!(value(&registry, "hello"), Some(json!({"waves": 0})));
-        assert_eq!(rows_of(&registry)[0]["enabled"], false);
-        assert_eq!(rows_of(&registry)[0]["reason"], "off");
-    }
-
-    /// A verb is handed the body's object, an empty one for an empty body, and
-    /// whose token called; any other body is 400 and runs no handler.
-    #[test]
-    fn a_verb_is_handed_an_object_and_whose_token_called() {
-        let (registry, _, events) = registry(false);
-        for (case, sent, by, word) in [
-            ("an empty body", &b""[..], Scope::Local, "local"),
-            ("the page", &b"{}"[..], Scope::Page, "page"),
-            ("the agent", &b"{}"[..], Scope::Agent, "agent"),
-        ] {
-            let reply = call_by(&registry, "hello/wave", sent, by).expect("held");
-            let said = body(&reply);
-            assert_eq!(
-                (reply.status, &said["args"], &said["by"]),
-                (200, &json!({}), &json!(word)),
-                "{case}"
-            );
-            events.try_recv().expect("posted");
-        }
-        for bad in [&b"[]"[..], b"1", b"{"] {
-            let reply = call(&registry, "hello/wave", bad).expect("held");
-            assert_eq!(reply.status, 400);
-            assert_eq!(
-                body(&reply),
-                json!({"error": "bad_args", "reason": "the body is not a JSON object"})
-            );
-        }
-        assert!(events.try_recv().is_err(), "no handler ran");
     }
 
     struct Grumpy;
@@ -3662,11 +3627,26 @@ schema = { type = "object" }
         assert_eq!(orders("quiet"), Some(json!(false)), "{rows}");
     }
 
+    /// A verb with no answer to give says why, by its plugin's name: 403
+    /// where the plugin is off, whose nodes still read, the handler's own
+    /// refusal as it worded it, and 503 for one that panics.
     #[test]
-    fn a_refusal_names_the_plugin_and_a_panicking_verb_answers_503() {
+    fn a_verb_turned_off_refusing_or_panicking_answers_why() {
+        let (mut registry, _, events) = registry(true);
         let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
         registry.add(Arc::new(Grumpy), &wake, None);
+        let reply = call(&registry, "hello/wave", b"{}").expect("held");
+        assert_eq!(reply.status, 403);
+        let said = body(&reply);
+        assert_eq!(said["error"], "plugin_disabled");
+        assert_eq!(said["plugin"], "hello");
+        assert_eq!(said["reason"], "off");
+        assert!(events.try_recv().is_err(), "nothing posted");
+        assert_eq!(value(&registry, "hello"), Some(json!({"waves": 0})));
+        let rows = rows_of(&registry);
+        assert_eq!(rows[0]["enabled"], false);
+        assert_eq!(rows[0]["reason"], "off");
+
         let reply = call(&registry, "grumpy/no", b"{}").expect("held");
         assert_eq!(reply.status, 409);
         assert_eq!(
@@ -3676,7 +3656,7 @@ schema = { type = "object" }
         let reply = call(&registry, "grumpy/boom", b"{}").expect("held");
         assert_eq!(reply.status, 503);
         assert_eq!(body(&reply)["error"], "no_answer");
-        assert_eq!(rows_of(&registry)[0]["verbs"][0]["answers"], "changes");
+        assert_eq!(rows[1]["verbs"][0]["answers"], "changes");
     }
 
     struct Quiet;
@@ -3707,29 +3687,33 @@ schema = { type = "object" }
         }
     }
 
-    #[test]
-    fn a_verb_with_no_name_is_routed_and_listed_without_one() {
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(Arc::new(Quiet), &wake, None);
-        let reply = call(&registry, "quiet/hush", b"{}").expect("held");
-        assert_eq!((reply.status, body(&reply)), (200, json!({"hushed": true})));
-        let verb = &rows_of(&registry)[0]["verbs"][0];
-        assert_eq!(verb["route"], "quiet/hush");
-        assert!(verb.get("name").is_none(), "{verb}");
-        let refs = registry.references();
-        assert!(
-            refs.contains("| `POST /verb/quiet/hush` | `commit` | 200 — Hushes. |"),
-            "{refs}"
-        );
-    }
-
+    /// A route binds its segments and nothing else: any other target is no
+    /// verb, no node and no line, and 404 whoever asks.
     #[test]
     fn routes_bind_their_segments_and_nothing_else() {
         let (registry, _, _) = registry(false);
         assert!(call(&registry, "hello", b"").is_none());
         assert!(call(&registry, "hello/wave/more", b"").is_none());
         assert!(call(&registry, "desks/new", b"").is_none());
+        for target in [
+            "nope/nope",
+            "hello",
+            "hello/wave/more",
+            "plugins/nope",
+            "nope/held",
+            "link/nope/go",
+        ] {
+            for by in [Scope::Local, Scope::Agent, Scope::Page, Scope::Sheet] {
+                assert_eq!(
+                    refused(&registry, target, by),
+                    (
+                        404,
+                        json!("unknown_route"),
+                        json!(format!("no route answers `{target}`"))
+                    )
+                );
+            }
+        }
         registry.seed(["abc".to_string()]);
         let read = value(&registry, "desk/abc/hello").expect("bound");
         assert_eq!(read["desk"], "abc");
@@ -3789,30 +3773,8 @@ schema = { type = "object" }
         );
     }
 
-    #[test]
-    fn an_unlisted_target_is_no_route() {
-        let (registry, _, _) = registry(false);
-        for target in [
-            "nope/nope",
-            "hello",
-            "hello/wave/more",
-            "plugins/nope",
-            "nope/held",
-            "link/nope/go",
-        ] {
-            for by in [Scope::Local, Scope::Agent, Scope::Page, Scope::Sheet] {
-                assert_eq!(
-                    refused(&registry, target, by),
-                    (
-                        404,
-                        json!("unknown_route"),
-                        json!(format!("no route answers `{target}`"))
-                    )
-                );
-            }
-        }
-    }
-
+    /// Every descriptor of a manifest is on its row and in the references; a
+    /// verb with no `name` is routed and listed without one.
     #[test]
     fn the_rows_and_the_references_carry_every_descriptor() {
         let (mut registry, _, _) = registry(false);
@@ -3824,19 +3786,6 @@ schema = { type = "object" }
         assert_eq!(rows[0]["nodes"][1], "desk/{desk}/hello");
         assert_eq!(rows[0]["skill"][0], "SKILL.md");
         assert_eq!(registry.line(), "1 plugins, 1 enabled, 1 verbs");
-        let refs = registry.references();
-        assert!(
-            refs.contains("| `POST /verb/hello/wave` | `commit` | 200 — Wave. |"),
-            "{refs}"
-        );
-        assert!(
-            refs.contains("| `GET /read/hello` | `read` | the waves so far |"),
-            "{refs}"
-        );
-        assert!(
-            refs.contains("| `GET /` `hello_waves` | `read` | the waves, on the root |"),
-            "{refs}"
-        );
         assert_eq!(
             registry.skill(),
             vec![(
@@ -3847,10 +3796,25 @@ schema = { type = "object" }
         );
 
         let (wake, _) = crate::data::wake_lanes();
+        registry.add(Arc::new(Quiet), &wake, None);
         registry.add(Arc::new(Termed), &wake, None);
         let rows = rows_of(&registry);
-        assert_eq!(rows[1]["terms"], "Its terms.", "{rows}");
+        let verb = &rows[1]["verbs"][0];
+        assert_eq!(verb["route"], "quiet/hush");
+        assert!(verb.get("name").is_none(), "{verb}");
+        assert_eq!(rows[2]["terms"], "Its terms.", "{rows}");
         assert!(rows[0].get("terms").is_none(), "{rows}");
+        let refs = registry.references();
+        for line in [
+            "| `POST /verb/hello/wave` | `commit` | 200 — Wave. |",
+            "| `GET /read/hello` | `read` | the waves so far |",
+            "| `GET /` `hello_waves` | `read` | the waves, on the root |",
+            "| `POST /verb/quiet/hush` | `commit` | 200 — Hushes. |",
+        ] {
+            assert!(refs.contains(line), "{line}: {refs}");
+        }
+        let reply = call(&registry, "quiet/hush", b"{}").expect("held");
+        assert_eq!((reply.status, body(&reply)), (200, json!({"hushed": true})));
     }
 
     struct Termed;
@@ -3863,9 +3827,24 @@ schema = { type = "object" }
         fn build(&self, _: &mut Build) {}
     }
 
-    /// `fold_of` answers a `figures` product's fold with its figures, and another's without.
+    /// A `figures` product's row and `fold_of` its fold name its figures; one
+    /// without says null and none.
     #[test]
-    fn a_figures_products_fold_has_its_figures() {
+    fn a_figures_products_row_and_fold_say_its_figures() {
+        let flow = include_str!("../../../../plugins/taji-orderflow/taji-plugin.toml");
+        let flow = Manifest::try_parse(flow).expect("parses");
+        let rows = crate::wire::to_wire(products(&flow));
+        let figures = |product: &str| {
+            let rows = rows.as_array().expect("rows");
+            let row = rows.iter().find(|r| r["product"] == product);
+            row.expect("listed").get("figures").cloned()
+        };
+        assert_eq!(
+            figures("taji-orderflow.footprint"),
+            Some(json!("footprint"))
+        );
+        assert_eq!(figures("taji-orderflow.prints"), Some(Value::Null));
+
         let manifest = Manifest::parse(
             "id = \"folds\"\nname = \"F\"\nversion = \"0.1.0\"\n\n[process]\nrun = [\"f\"]\n\n[[products]]\nname = \"footprint\"\ndescription = \"F.\"\nshape = \"cells\"\nfigures = \"footprint\"\ncolumns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"span_ms\", type = \"int\" }, { name = \"price\", type = \"list<decimal>\" }, { name = \"value\", type = \"list<float>\", fold = \"sum\" }, { name = \"buy\", type = \"list<float>\", fold = \"sum\" }, { name = \"sell\", type = \"list<float>\", fold = \"sum\" }]\n\n[[products]]\nname = \"book\"\ndescription = \"B.\"\nshape = \"cells\"\ncolumns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"span_ms\", type = \"int\" }, { name = \"price\", type = \"list<decimal>\" }, { name = \"value\", type = \"list<float>\" }]\n",
         );
@@ -3914,7 +3893,14 @@ schema = { type = "object" }
     }
 
     #[test]
-    fn a_claim_or_a_node_a_plugin_may_not_take_is_a_boot_error() {
+    fn a_claim_a_node_or_a_name_a_plugin_may_not_take_is_a_boot_error() {
+        let (wake, _lanes) = crate::data::wake_lanes();
+        let mut built_ins = Registry::new(&wake, None);
+        built_ins.add(Arc::new(::indicators::Indicators), &wake, None);
+        let rsi = Scripted {
+            name: "rsi",
+            on: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        };
         for (case, said, why) in [
             (
                 "a core noun",
@@ -3935,6 +3921,11 @@ schema = { type = "object" }
                 "a node outside its claims",
                 boot_error(Registry::default(), Arc::new(Stray)),
                 "node `elsewhere` is outside its claims",
+            ),
+            (
+                "another plugin's indicator",
+                boot_error(built_ins, Arc::new(rsi)),
+                "plugin scripted: indicator rsi is registered twice",
             ),
         ] {
             assert!(said.contains(why), "{case}: {said}");
@@ -3985,13 +3976,27 @@ schema = { type = "object" }
         words
     }
 
+    /// Every noun the wire serves, and every path under one, is the kernel's:
+    /// a plugin's routes under a noun (`link/deep/…`) need a claim longer than
+    /// it, where the kernel leaves it open.
     #[test]
     fn no_plugin_claims_what_the_wire_serves() {
         let named = ["get", "reports", "venue", "held", "fetch"];
+        let served = [
+            "link/vault",
+            "trading/deep",
+            "desk/deep",
+            "link",
+            "update",
+            "update/check",
+        ];
         let words = routed_words();
         assert!(words.len() > 20, "{words:?}");
         let mut claimable = Vec::new();
-        for claim in words.iter().map(String::as_str).chain(named) {
+        for claim in (words.iter().map(String::as_str))
+            .chain(named)
+            .chain(served)
+        {
             let (wake, _) = crate::data::wake_lanes();
             let refused = std::panic::catch_unwind(|| {
                 Registry::default().add(squat(claim), &wake, None);
@@ -4002,6 +4007,16 @@ schema = { type = "object" }
         }
         assert!(claimable.is_empty(), "claimable: {claimable:?}");
         assert!(words.contains(&"link/vault".to_string()), "{words:?}");
+
+        let registry = deep();
+        let reply = call(&registry, "link/deep/breakout/go", b"").expect("held");
+        assert_eq!(
+            (reply.status, body(&reply)),
+            (200, json!({"name": "breakout"}))
+        );
+        assert!(call(&registry, "link/vault/mint", b"").is_none());
+        assert!(registry.held("link/deep/breakout/go"));
+        assert!(!registry.held("link/deep/breakout"));
     }
 
     /// Claims a binding and routes three bindings: were it admitted, every
@@ -4025,6 +4040,7 @@ schema = { type = "object" }
 
     #[test]
     fn a_claim_with_a_binding_is_refused() {
+        assert_eq!(Manifest::try_parse(SHADOW).unwrap_err(), SHADOW_REFUSED);
         let (wake, _) = crate::data::wake_lanes();
         let compiled_in = std::panic::catch_unwind(|| {
             Registry::default().add(squat("{a}"), &wake, None);
@@ -4066,33 +4082,6 @@ schema = { type = "object" }
         );
         assert_eq!(registry.line(), "1 plugins, 0 enabled, 0 verbs");
         assert!(call(&registry, "link/venue/link", b"{}").is_none());
-    }
-
-    /// No route a plugin may hold binds a core verb: the one above is refused
-    /// at parse, and no in-tree plugin manifest's route binds one.
-    #[test]
-    fn no_plugin_route_binds_a_core_verb() {
-        assert_eq!(Manifest::try_parse(SHADOW).unwrap_err(), SHADOW_REFUSED);
-        let in_tree = [
-            hello::Hello::default().manifest(),
-            Manifest::parse(include_str!("../../../../plugins/echo/taji-plugin.toml")),
-        ];
-        for m in &in_tree {
-            for v in &m.verbs {
-                for core in [
-                    "link/venue/link",
-                    "link/vault/unlock",
-                    "trading/x/draft/place",
-                ] {
-                    assert!(
-                        bind(&v.route, core).is_none(),
-                        "plugin {}: `{}` binds `{core}`",
-                        m.id,
-                        v.route
-                    );
-                }
-            }
-        }
     }
 
     struct Deep;
@@ -4169,34 +4158,6 @@ description = "the deep"
         assert!(!registry.holding());
         registry.answered();
         assert!(!registry.holding(), "never below zero");
-    }
-
-    /// Routes under a noun the kernel serves (`link/deep/…`) need a claim longer than the noun.
-    #[test]
-    fn a_longer_claim_enters_a_core_noun_where_the_kernel_leaves_it_open() {
-        let registry = deep();
-        let reply = call(&registry, "link/deep/breakout/go", b"").expect("held");
-        assert_eq!(
-            (reply.status, body(&reply)),
-            (200, json!({"name": "breakout"}))
-        );
-        assert!(call(&registry, "link/vault/mint", b"").is_none());
-        assert!(registry.held("link/deep/breakout/go"));
-        assert!(!registry.held("link/deep/breakout"));
-        for served in [
-            "link/vault",
-            "trading/deep",
-            "desk/deep",
-            "link",
-            "update",
-            "update/check",
-        ] {
-            let (wake, _) = crate::data::wake_lanes();
-            let refused = std::panic::catch_unwind(|| {
-                Registry::default().add(squat(served), &wake, None);
-            });
-            assert!(refused.is_err(), "{served} is claimable");
-        }
     }
 
     /// `desk/<id>/things/<name>/log?tail=` and `history/<id>/diff?against=`
@@ -4296,10 +4257,18 @@ description = "the last text"
         dir
     }
 
+    /// Each rule a process plugin breaks is its row's reason; two directories
+    /// holding one id, the second's, which names both.
     #[test]
     #[cfg(debug_assertions)]
     fn a_process_plugin_breaking_a_rule_is_a_refused_row_never_a_panic() {
         let (plugins, state) = (plugins_dir(), tempfile::tempdir().unwrap());
+        let root = dunce::canonicalize(plugins.path()).unwrap();
+        let (first, again) = (root.join("echo"), root.join("echo_again"));
+        std::fs::create_dir(&again).unwrap();
+        for file in ["taji-plugin.toml", "bin"] {
+            std::fs::copy(first.join(file), again.join(file)).unwrap();
+        }
         let (wake, _) = crate::data::wake_lanes();
         let mut registry = Registry::default();
         registry.host(
@@ -4327,6 +4296,15 @@ description = "the last text"
             said,
             [
                 ("echo".into(), true, Value::Null),
+                (
+                    "echo".into(),
+                    false,
+                    json!(format!(
+                        "plugin echo: added twice, by {} and {}",
+                        first.display(),
+                        again.display()
+                    ))
+                ),
                 (
                     "echo_clash".into(),
                     false,
@@ -4364,10 +4342,10 @@ description = "the last text"
         assert_eq!(rows[0]["sandbox"], "unsandboxed (dev)");
         assert_eq!(rows[0]["verbs"][0]["name"], "echo_say");
         assert_eq!(
-            (rows[1]["verbs"].clone(), rows[1].get("sandbox")),
+            (rows[2]["verbs"].clone(), rows[2].get("sandbox")),
             (json!([]), None)
         );
-        assert_eq!(registry.line(), "5 plugins, 1 enabled, 1 verbs");
+        assert_eq!(registry.line(), "6 plugins, 1 enabled, 1 verbs");
         assert_eq!(
             value(&registry, "echo"),
             Some(Value::Null),
@@ -4379,56 +4357,62 @@ description = "the last text"
         );
     }
 
-    /// A `TAJI_PLUGINS` directory whose manifest does not parse is a refused
-    /// row under its own name, with the parser's sentence.
+    /// A `TAJI_PLUGINS` directory whose manifest does not parse, a verb whose
+    /// `schema` is no JSON Schema object among them, is a refused row under
+    /// its own name, with the parser's sentence and no verb. It holds no id:
+    /// the bundled plugin its folder is named for loads.
     #[test]
-    fn a_dev_plugin_whose_manifest_does_not_parse_is_a_refused_row() {
-        let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let toml = plugins.path().join("torn").join("taji-plugin.toml");
-        std::fs::create_dir(toml.parent().unwrap()).unwrap();
-        std::fs::write(&toml, "id = \"mine\"\n").unwrap();
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.host(
-            plugins.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Ok(taji_host::Backend::Unsandboxed),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        let why = Manifest::try_parse("id = \"mine\"\n").unwrap_err();
-        let rows = rows_of(&registry);
-        assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
-        let row = &rows[0];
-        assert_eq!(
-            (&row["id"], &row["source"], &row["enabled"], &row["claims"]),
-            (&json!("torn"), &json!("dev"), &json!(false), &json!([]))
-        );
-        assert_eq!(row["reason"], format!("{}: {why}", toml.display()));
-    }
-
-    /// A `TAJI_PLUGINS` directory whose manifest does not parse holds no id: the
-    /// bundled plugin its folder is named for loads, and the folder is a refused row.
-    #[test]
-    fn a_manifest_that_does_not_parse_holds_no_id() {
+    fn a_dev_plugin_whose_manifest_does_not_parse_is_a_refused_row_holding_no_id() {
         let empty = tempfile::tempdir().unwrap();
         let (plugins, bundled) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        std::fs::create_dir(plugins.path().join("sect")).unwrap();
-        std::fs::write(plugins.path().join("sect/taji-plugin.toml"), "id = \n").unwrap();
+        for (id, toml) in [("torn", "id = \"mine\"\n"), ("sect", "id = \n")] {
+            std::fs::create_dir(plugins.path().join(id)).unwrap();
+            std::fs::write(plugins.path().join(id).join("taji-plugin.toml"), toml).unwrap();
+        }
+        let schemas = [("one", "1"), ("text", "\"x\""), ("yes", "true")];
+        for (id, schema) in schemas {
+            hosting(
+                plugins.path(),
+                id,
+                &format!(
+                    "\n[[kernel.verbs]]\nroute = \"{id}/go\"\ndescription = \"Go.\"\nschema = {schema}\n"
+                ),
+            );
+        }
         let files = ["ui/index.js", "ui/levels.svg"];
         package(bundled.path(), "sect", &windowed("sect", ""), &files);
-        let rows = rows_booted(empty.path(), plugins.path(), bundled.path());
-        let said: Vec<[&Value; 3]> = (rows.iter())
+        let (registry, state) = registry_booted(empty.path(), plugins.path(), bundled.path());
+        assert_eq!(registry.line(), "6 plugins, 1 enabled, 0 verbs");
+        let refused = |id: &str| [json!(id), json!("dev"), json!(false)];
+        let said: Vec<[Value; 3]> = (rows_booted(&registry).into_iter())
             .map(|[id, source, enabled, _]| [id, source, enabled])
             .collect();
         assert_eq!(
             said,
             [
-                [&json!("sect"), &json!("build"), &json!(true)],
-                [&json!("sect"), &json!("dev"), &json!(false)],
+                refused("one"),
+                [json!("sect"), json!("build"), json!(true)],
+                refused("sect"),
+                refused("text"),
+                refused("torn"),
+                refused("yes"),
             ]
         );
+        let rows = rows_of(&registry);
+        let torn = (rows.as_array().unwrap().iter()).find(|row| row["id"] == "torn");
+        let torn = torn.expect("its folder's row");
+        assert_eq!(torn["claims"], json!([]));
+        let toml = plugins.path().join("torn").join("taji-plugin.toml");
+        let why = Manifest::try_parse("id = \"mine\"\n").unwrap_err();
+        assert_eq!(torn["reason"], format!("{}: {why}", toml.display()));
+        for (id, _) in schemas {
+            let refused = hosted(&plugins.path().join(id), state.path()).err();
+            let why = format!("[[kernel.verbs]] `{id}/go`: `schema` must be a JSON Schema object");
+            assert!(
+                refused.as_ref().is_some_and(|e| e.contains(&why)),
+                "{refused:?}"
+            );
+        }
     }
 
     /// `taji-plugin/tests/fixtures/served.toml` hosted from `TAJI_PLUGINS`
@@ -4460,11 +4444,13 @@ description = "the last text"
     }
 
     /// `served.toml`, which `a_process_manifest_holds_what_the_kernel_admits`
-    /// validates, seated: the schema and the kernel admit one shape.
+    /// validates, seated: the schema and the kernel admit one shape. Its node,
+    /// and a Desk summary key it holds, name it for the agent's next order; a
+    /// compiled-in plugin's name none.
     #[test]
-    fn a_process_plugin_with_a_desk_verb_bound_node_and_field_is_seated() {
+    fn a_seated_process_plugins_node_and_field_name_it() {
         let state = tempfile::tempdir().unwrap();
-        let (registry, _plugins) = served(state.path());
+        let (mut registry, _plugins) = served(state.path());
         assert_eq!(said(&registry), [(json!("p"), json!(true), Value::Null)]);
         let row = &rows_of(&registry)[0];
         assert_eq!(
@@ -4480,14 +4466,7 @@ description = "the last text"
             "the key it adds to a Desk's summary names it"
         );
         assert_eq!(row["skill"], json!(["SKILL.md", "refs/levels.md"]));
-    }
 
-    /// A process plugin's node, and a Desk summary key it holds, name it for
-    /// the agent's next order; a compiled-in plugin's name none.
-    #[test]
-    fn a_process_plugins_node_and_field_name_it() {
-        let state = tempfile::tempdir().unwrap();
-        let (mut registry, _plugins) = served(state.path());
         let (wake, _) = crate::data::wake_lanes();
         registry.add(Arc::new(Pushes), &wake, None);
         let p = Served::Plugin {
@@ -4514,10 +4493,21 @@ description = "the last text"
         (404, json!({"error": "no_node", "reason": reason}))
     }
 
+    /// Constraint S3: a process plugin's desk verb is a row of
+    /// `GET /read/routes`, dispatched there after the desk check: on a desk the
+    /// kernel does not hold, neither it nor a desk node reaches the process.
     #[test]
-    fn a_desk_verb_on_an_unknown_desk_never_reaches_the_process() {
+    fn a_process_plugins_desk_verb_is_a_catalog_row_no_unknown_desk_reaches() {
         let state = tempfile::tempdir().unwrap();
         let (registry, _plugins) = served(state.path());
+        let catalog = crate::wire::routes::catalog(&registry);
+        let row = (catalog.rows.iter())
+            .find(|row| row.route == "/verb/desk/<desk>/p/go")
+            .expect("a catalog row");
+        assert_eq!(row.method, crate::wire::routes::Method::Post);
+        let reply = call(&registry, "desk/d1/p/go", b"{}").expect("p's route");
+        assert_eq!((reply.status, body(&reply)), no_desk("d1"));
+
         registry.seed(["d1".to_string()]);
         for desk in ["no-such-desk", "..%2F..%2Fetc", "d2"] {
             let reply = call(&registry, &format!("desk/{desk}/p/go"), b"{}").expect("p's route");
@@ -4529,21 +4519,6 @@ description = "the last text"
         let p = registry.process("p").expect("seated");
         assert_eq!(p.phase(), taji_host::Phase::Idle, "never started");
         assert!(!state.path().join("plugins").exists(), "nothing laid");
-    }
-
-    /// Constraint S3: a process plugin's desk verb is a row of
-    /// `GET /read/routes`, dispatched there after the desk check.
-    #[test]
-    fn a_process_plugins_desk_verb_is_a_catalog_row() {
-        let state = tempfile::tempdir().unwrap();
-        let (registry, _plugins) = served(state.path());
-        let catalog = crate::wire::routes::catalog(&registry);
-        let row = (catalog.rows.iter())
-            .find(|row| row.route == "/verb/desk/<desk>/p/go")
-            .expect("a catalog row");
-        assert_eq!(row.method, crate::wire::routes::Method::Post);
-        let reply = call(&registry, "desk/d1/p/go", b"{}").expect("p's route");
-        assert_eq!((reply.status, body(&reply)), no_desk("d1"));
     }
 
     #[test]
@@ -4752,42 +4727,6 @@ hosts = ["127.0.0.1:9"]
         }
     }
 
-    /// A verb whose `schema` is no JSON Schema object refuses its manifest, so
-    /// the plugin's refused row declares no verb.
-    #[test]
-    fn a_verb_schema_that_is_no_object_refuses_the_manifest() {
-        let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let schemas = [("one", "1"), ("text", "\"x\""), ("yes", "true")];
-        for (id, schema) in schemas {
-            hosting(
-                plugins.path(),
-                id,
-                &format!(
-                    "\n[[kernel.verbs]]\nroute = \"{id}/go\"\ndescription = \"Go.\"\nschema = {schema}\n"
-                ),
-            );
-        }
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.host(
-            plugins.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Ok(taji_host::Backend::Unsandboxed),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        assert_eq!(registry.line(), "3 plugins, 0 enabled, 0 verbs");
-        for (id, _) in schemas {
-            let refused = hosted(&plugins.path().join(id), state.path()).err();
-            let why = format!("[[kernel.verbs]] `{id}/go`: `schema` must be a JSON Schema object");
-            assert!(
-                refused.as_ref().is_some_and(|e| e.contains(&why)),
-                "{refused:?}"
-            );
-        }
-    }
-
     /// A dev plugin reaches a loopback or private literal, and signs in at
     /// one; the same package loaded as an install loads it does not, and one
     /// shipped with the build is refused with the installed one's sentence.
@@ -4884,33 +4823,6 @@ hosts = ["127.0.0.1:9"]
         );
     }
 
-    #[test]
-    fn a_process_plugin_is_granted_only_data_products() {
-        let granting = |read: &str| {
-            Manifest::try_parse(&format!(
-                r#"id = "granted"
-name = "Granted"
-version = "0.1.0"
-taji = ">=0.4, <0.5"
-
-[process]
-run = ["bin"]
-
-[grants]
-reads = ["{read}"]
-"#
-            ))
-            .unwrap()
-        };
-        for read in ["bars", "tide.daily"] {
-            assert_eq!(process_admits(&granting(read)), Ok(()), "{read}");
-        }
-        assert_eq!(
-            process_admits(&granting("positions")),
-            Err("grants: reads `positions` is no data product: a core product's word or a plugin's `<id>.<name>`".into())
-        );
-    }
-
     /// A process plugin `needy` granting `reads` (each quoted), `tables` after.
     fn needy(reads: &str, tables: &str) -> Manifest {
         Manifest::try_parse(&format!(
@@ -4927,9 +4839,10 @@ reads = ["{read}"]
     /// `/get/<product>` route or a layer's `product`), so its grant never
     /// reaches past its statement. The grant of one with no table that could
     /// carry a need (no `[[products]]`, `[[kernel.indicators]]`, `[[ui.panes]]`
-    /// or `[[ui.layers]]`) is its statement.
+    /// or `[[ui.layers]]`) is its statement. A word that is no data product is
+    /// refused whatever the manifest states.
     #[test]
-    fn a_grant_no_need_names_is_refused_at_admission() {
+    fn a_process_plugin_is_granted_only_data_products_its_needs_name() {
         let unnamed = |word: &str| -> Result<(), String> {
             Err(format!(
                 "grants: reads `{word}`, which no need names: state a need for it, a `needs` row of the [[products]] or [[kernel.indicators]] row that reads it, a [[ui.panes]] `reads` route `/get/{word}` or a [[ui.layers]] `product`, or drop it from [grants] reads"
@@ -4946,6 +4859,19 @@ reads = ["{read}"]
         let layer = "\n[[ui.layers]]\nid = \"needy.heat\"\nlabel = \"Heat\"\nproduct = \"needy.heat\"\nrenderer = \"taji.levels\"\n";
         let verb = "\n[[kernel.verbs]]\nroute = \"needy/range\"\nname = \"needy_range\"\ndescription = \"A symbol's range.\"\nschema = { type = \"object\" }\nscopes = [\"local\", \"agent\"]\n";
         for (case, reads, tables, admitted) in [
+            ("a core product", "\"bars\"", String::new(), Ok(())),
+            (
+                "a plugin's product",
+                "\"tide.daily\"",
+                String::new(),
+                Ok(()),
+            ),
+            (
+                "an account's read",
+                "\"positions\"",
+                String::new(),
+                Err("grants: reads `positions` is no data product: a core product's word or a plugin's `<id>.<name>`".into()),
+            ),
             (
                 "a word past its product's need",
                 "\"chains\", \"bars\"",
@@ -5271,10 +5197,20 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
         );
     }
 
+    /// `admit` answers the sentence `add` would end the boot with, and leaves
+    /// nothing of the plugin registered: no venue arm beside a verb open to
+    /// the agent, no row, and, of one refused at its second source, none of
+    /// the first's facts in the process's table.
     #[test]
     fn admit_refuses_what_add_would_panic_on_and_registers_nothing() {
         let (mut registry, _, _) = registry(false);
         let (wake, _) = crate::data::wake_lanes();
+        assert_eq!(
+            registry.admit(Arc::new(AgentVenue), &wake, Default::default()),
+            Err("plugin agentvenue: verb `agentvenue/buy` is open to the agent beside a venue arm: a venue's verbs are closed to the agent".into())
+        );
+        assert!(registry.vendors().venue("agentvenue").is_none());
+
         assert_eq!(
             registry.admit(squat("hello"), &wake, Default::default()),
             Err("plugin squatter: claims `hello`, which plugin hello holds".into())
@@ -5283,7 +5219,20 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
             registry.admit(Arc::new(Mute), &wake, Default::default()),
             Err("plugin `mute` declares `mute/wave` under [[kernel.verbs]] in its taji-plugin.toml, but registers no handler for it with Build::verb".into())
         );
+        assert_eq!(
+            registry.admit(Arc::new(Twice), &wake, Default::default()),
+            Err("plugin twice: source synthetic: registered twice".into())
+        );
+        let synthetic = taji_trading::hub::fake::facts(taji_brokerage::ProviderId::SYNTHETIC);
+        assert!(synthetic.is_none());
         assert_eq!(registry.line(), "1 plugins, 1 enabled, 1 verbs");
+
+        registry.add(Arc::new(::indicators::Indicators), &wake, None);
+        assert_eq!(
+            registry.admit(Arc::new(Sma), &wake, Default::default()),
+            Err("plugin sma: indicator sma is registered twice".into())
+        );
+        assert_eq!(registry.indicators().defs().count(), 110);
     }
 
     /// A source that declares only its id.
@@ -5379,21 +5328,6 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
             b.source(|| Bare);
             b.source(|| Bare);
         }
-    }
-
-    /// A plugin refused at its second source admits nothing of its first:
-    /// the process's facts table is as it was.
-    #[test]
-    fn a_plugin_refused_at_a_later_source_admits_none_of_its_facts() {
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        assert_eq!(
-            registry.admit(Arc::new(Twice), &wake, Default::default()),
-            Err("plugin twice: source synthetic: registered twice".into())
-        );
-        let synthetic = taji_trading::hub::fake::facts(taji_brokerage::ProviderId::SYNTHETIC);
-        assert!(synthetic.is_none());
-        assert_eq!(registry.line(), "0 plugins, 0 enabled, 0 verbs");
     }
 
     struct Mute;
@@ -5519,7 +5453,8 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
 
     /// Registration refuses a plugin verb whose route can bind a core row,
     /// before any claim is weighed: a core row wins `admits`, so the verb
-    /// could never be called, nor widen the row.
+    /// could never be called, nor widen the row. No in-tree plugin's route
+    /// binds one.
     #[test]
     fn no_plugin_route_binds_a_core_row() {
         for (claim, route, core) in [
@@ -5555,6 +5490,27 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
         let refused = refused.expect_err("refused");
         assert!(refused.contains("can bind the core verb"), "{refused}");
         assert!(overlap("{a}/{b}/{c}/{d}/{e}", crate::wire::routes::ARM));
+
+        let in_tree = [
+            hello::Hello::default().manifest(),
+            Manifest::parse(include_str!("../../../../plugins/echo/taji-plugin.toml")),
+        ];
+        for m in &in_tree {
+            for v in &m.verbs {
+                for core in [
+                    "link/venue/link",
+                    "link/vault/unlock",
+                    "trading/x/draft/place",
+                ] {
+                    assert!(
+                        bind(&v.route, core).is_none(),
+                        "plugin {}: `{}` binds `{core}`",
+                        m.id,
+                        v.route
+                    );
+                }
+            }
+        }
     }
 
     /// A process held off with `label` as its sentence, spawning nothing:
@@ -5762,7 +5718,11 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
             "version = \"0.2.0\"",
             "version = \"0.2.0\"\nclaims = [\"quiet\", \"hello\"]",
         );
-        let refusals = [
+        let refusals: [(Arc<dyn Plugin>, &str); 4] = [
+            (
+                Arc::new(VenuePlugin("toy-l13-22")),
+                "plugin toy-l13-22: a venue arm seats at boot",
+            ),
             (
                 of(&claims_hello),
                 "plugin quiet: claims `hello`, which plugin hello holds",
@@ -5858,45 +5818,6 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
         );
     }
 
-    /// Two directories holding one id: the second's row names both.
-    #[test]
-    #[cfg(debug_assertions)]
-    fn a_plugin_added_twice_names_both_directories() {
-        let (plugins, state) = (plugins_dir(), tempfile::tempdir().unwrap());
-        let root = dunce::canonicalize(plugins.path()).unwrap();
-        let (first, again) = (root.join("echo"), root.join("echo_again"));
-        std::fs::create_dir(&again).unwrap();
-        for file in ["taji-plugin.toml", "bin"] {
-            std::fs::copy(first.join(file), again.join(file)).unwrap();
-        }
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.host(
-            plugins.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Ok(taji_host::Backend::Unsandboxed),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        let rows = rows_of(&registry);
-        let reasons: Vec<&Value> = (rows.as_array().unwrap().iter())
-            .filter(|row| row["id"] == "echo")
-            .map(|row| &row["reason"])
-            .collect();
-        assert_eq!(
-            reasons,
-            [
-                &Value::Null,
-                &json!(format!(
-                    "plugin echo: added twice, by {} and {}",
-                    first.display(),
-                    again.display()
-                ))
-            ]
-        );
-    }
-
     /// The built-ins' `sma`, under its own id.
     struct Sma;
     impl Plugin for Sma {
@@ -5908,18 +5829,6 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
         fn build(&self, b: &mut Build) {
             b.indicator(taji_plugin::indicators::defs::by_name("sma").expect("a built-in"));
         }
-    }
-
-    #[test]
-    fn an_indicator_two_plugins_register_is_refused() {
-        let (wake, _lanes) = crate::data::wake_lanes();
-        let mut registry = Registry::new(&wake, None);
-        registry.add(Arc::new(::indicators::Indicators), &wake, None);
-        assert_eq!(
-            registry.admit(Arc::new(Sma), &wake, Default::default()),
-            Err("plugin sma: indicator sma is registered twice".into())
-        );
-        assert_eq!(registry.indicators().defs().count(), 110);
     }
 
     /// A compiled-in plugin `id`, claiming `id`, adding `keys` (node, key).
@@ -5947,75 +5856,67 @@ fields = [{{ name = "key", label = "API key", kind = "secret" }}]
     /// P9: no field key is read by registration order, so the root and a
     /// Desk's summary cannot answer two plugins' values under one key. A field
     /// joins those two alone, the only nodes it is read on, so the desk check
-    /// of a pushed value always has a `{desk}` to read.
+    /// of a pushed value always has a `{desk}` to read, and its key sits under
+    /// its plugin's claims, whether the plugin is compiled in or a process.
     #[test]
-    fn a_field_on_another_node_or_under_a_key_its_node_holds_is_refused() {
+    fn a_field_outside_its_claims_or_two_nodes_or_under_a_held_key_is_refused() {
         const DUP: Keyed = Keyed("dup", &[("", "dup_k"), ("desk/{desk}", "dup_k")]);
         const DUP_K: Keyed = Keyed("dup_k", &[("", "dup_k")]);
-        for (first, second) in [(DUP, DUP_K), (DUP_K, DUP)] {
-            let (wake, _lanes) = crate::data::wake_lanes();
-            let mut registry = Registry::new(&wake, None);
-            let (first_id, second_id) = (first.0, second.0);
-            registry
-                .admit(Arc::new(first), &wake, Default::default())
-                .expect(first_id);
-            assert_eq!(
-                registry.admit(Arc::new(second), &wake, Default::default()),
-                Err(format!(
-                    "plugin {second_id}: field key `dup_k` of node `` is registered twice"
-                ))
-            );
-            assert_eq!(registry.fields(""), [("dup_k", json!(first_id))]);
-        }
-        let (wake, _lanes) = crate::data::wake_lanes();
-        let mut registry = Registry::new(&wake, None);
-        let twice = Keyed("twice", &[("", "twice"), ("", "twice")]);
-        assert_eq!(
-            registry.admit(Arc::new(twice), &wake, Default::default()),
-            Err("plugin twice: field key `twice` of node `` is registered twice".into())
-        );
-        let (wake, _lanes) = crate::data::wake_lanes();
-        let mut registry = Registry::new(&wake, None);
-        for keyed in [
-            Keyed("one", &[("", "one_k")]),
-            Keyed("one_k", &[("desk/{desk}", "one_k")]),
-        ] {
-            registry
-                .admit(Arc::new(keyed), &wake, Default::default())
-                .expect("another node");
-        }
-        for keyed in [
-            Keyed("deskd", &[("desk/{d}", "deskd")]),
-            Keyed("charted", &[("desk/{desk}/chart", "charted")]),
-        ] {
-            let (id, node) = (keyed.0, keyed.1[0].0);
-            let (wake, _lanes) = crate::data::wake_lanes();
-            let mut registry = Registry::new(&wake, None);
-            assert_eq!(
-                registry.admit(Arc::new(keyed), &wake, Default::default()),
-                Err(format!(
-                    "plugin {id}: field node `{node}` is neither \"\" (the root) nor `desk/{{desk}}` (a Desk's summary)"
-                ))
-            );
-        }
-    }
-
-    /// P9: a field key sits under its plugin's claims, whether the plugin is
-    /// compiled in or a process.
-    #[test]
-    fn a_field_key_outside_the_claims_is_refused() {
+        let twice = |id: &str, key: &str| {
+            Err(format!(
+                "plugin {id}: field key `{key}` of node `` is registered twice"
+            ))
+        };
+        let no_node = |id: &str, node: &str| {
+            Err(format!(
+                "plugin {id}: field node `{node}` is neither \"\" (the root) nor `desk/{{desk}}` (a Desk's summary)"
+            ))
+        };
         let why = "plugin outside: field key `zeta` is neither a claim of its plugin ([\"outside\"]) nor `<claim>_<word>`";
         let (wake, _lanes) = crate::data::wake_lanes();
-        let mut registry = Registry::new(&wake, None);
-        assert_eq!(
-            registry.admit(
-                Arc::new(Keyed("outside", &[("", "zeta")])),
-                &wake,
-                Default::default()
+        for (first, second, admitted) in [
+            (Some(DUP), DUP_K, twice("dup_k", "dup_k")),
+            (Some(DUP_K), DUP, twice("dup", "dup_k")),
+            (
+                None,
+                Keyed("twice", &[("", "twice"), ("", "twice")]),
+                twice("twice", "twice"),
             ),
-            Err(why.into())
-        );
-        assert_eq!(registry.fields(""), []);
+            (
+                Some(Keyed("one", &[("", "one_k")])),
+                Keyed("one_k", &[("desk/{desk}", "one_k")]),
+                Ok(()),
+            ),
+            (
+                None,
+                Keyed("deskd", &[("desk/{d}", "deskd")]),
+                no_node("deskd", "desk/{d}"),
+            ),
+            (
+                None,
+                Keyed("charted", &[("desk/{desk}/chart", "charted")]),
+                no_node("charted", "desk/{desk}/chart"),
+            ),
+            (None, Keyed("outside", &[("", "zeta")]), Err(why.into())),
+        ] {
+            let mut registry = Registry::new(&wake, None);
+            let mut root = Vec::new();
+            if let Some(first) = first {
+                let (id, key) = (first.0, first.1[0].1);
+                registry
+                    .admit(Arc::new(first), &wake, Default::default())
+                    .expect(id);
+                root.push((key, json!(id)));
+            }
+            let case = second.0;
+            assert_eq!(
+                registry.admit(Arc::new(second), &wake, Default::default()),
+                admitted,
+                "{case}"
+            );
+            assert_eq!(registry.fields(""), root, "{case}");
+        }
+
         let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         hosting(
             plugins.path(),
@@ -6171,13 +6072,16 @@ done
         std::fs::read_to_string(file).map_or(0, |text| text.lines().count())
     }
 
+    /// A `start = "boot"` plugin runs with no call, from the kernel's run or
+    /// its seat after a run that held none, and is started again after an exit
+    /// until it is unseated; one without it waits for its first call.
     #[test]
     #[cfg(unix)]
-    fn heavy_a_boot_plugin_runs_with_no_call() {
+    fn heavy_a_boot_plugin_runs_and_is_restarted_with_no_call() {
         let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         starter(plugins.path(), "early", "start = \"boot\"", false);
         starter(plugins.path(), "late", "", false);
-        let (wake, _) = crate::data::wake_lanes();
+        let (wake, _lanes) = crate::data::wake_lanes();
         let mut registry = Registry::default();
         registry.host(
             plugins.path(),
@@ -6187,16 +6091,13 @@ done
             |_| Ok(taji_host::Backend::Unsandboxed),
             crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
         );
+        let held = || (read(&registry.tables).holds.keys().cloned()).collect::<Vec<_>>();
         let (early, late) = (registry.process("early"), registry.process("late"));
         let (early, late) = (early.expect("admitted"), late.expect("admitted"));
         assert!(!early.up(), "admitted, it waits for the kernel to run");
         let rt = tokio::runtime::Runtime::new().unwrap();
         registry.run(rt.handle());
-        assert_eq!(
-            read(&registry.tables).holds.keys().collect::<Vec<_>>(),
-            ["early"],
-            "only a start = \"boot\" plugin is held"
-        );
+        assert_eq!(held(), ["early"], "only a start = \"boot\" plugin is held");
         taji_types::testing::until("early started with no call", || early.up());
         assert_eq!(starts(state.path(), "early"), 1);
         assert!(
@@ -6204,6 +6105,26 @@ done
             "a plugin without start = \"boot\" waits for its first call"
         );
         rt.block_on(registry.stop());
+
+        let registry = Registry::new(&wake, None);
+        registry.run(rt.handle());
+        let dir = starter(plugins.path(), "again", "start = \"boot\"", true);
+        let plugin = hosted(&dir, state.path()).expect("loaded");
+        let process = plugin.process().clone();
+        let row = Origin {
+            source: PluginSource::Installed,
+            ..Origin::default()
+        };
+        (registry.seat(Arc::new(plugin), Some(process), Some(&dir), row)).expect("seated");
+        taji_types::testing::until("started at its seat, then again after its exit", || {
+            starts(state.path(), "again") >= 2
+        });
+        let gone = registry.unseat("again").expect("its process");
+        assert!(
+            read(&registry.tables).holds.is_empty(),
+            "unseated, nothing restarts it"
+        );
+        rt.block_on(gone.stop());
     }
 
     /// A bundled plugin that runs from boot waits for your consent: nothing
@@ -6237,33 +6158,6 @@ done
         );
         assert!(row["consent"]["digest"].is_string(), "{row}");
         rt.block_on(registry.stop());
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn heavy_a_boot_plugin_is_restarted_without_a_call() {
-        let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let dir = starter(root.path(), "again", "start = \"boot\"", true);
-        let (wake, _lanes) = crate::data::wake_lanes();
-        let registry = Registry::new(&wake, None);
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        registry.run(rt.handle());
-        let plugin = hosted(&dir, state.path()).expect("loaded");
-        let process = plugin.process().clone();
-        let row = Origin {
-            source: PluginSource::Installed,
-            ..Origin::default()
-        };
-        (registry.seat(Arc::new(plugin), Some(process), Some(&dir), row)).expect("seated");
-        taji_types::testing::until("started at its seat, then again after its exit", || {
-            starts(state.path(), "again") >= 2
-        });
-        let gone = registry.unseat("again").expect("its process");
-        assert!(
-            read(&registry.tables).holds.is_empty(),
-            "unseated, nothing restarts it"
-        );
-        rt.block_on(gone.stop());
     }
 
     /// Decision 11: a seated process plugin's fifth exit in ten minutes turns
@@ -6458,8 +6352,10 @@ done
         (column, read.fault.map(|f| f.message))
     }
 
+    /// Every script a plugin registers passes its check, and `hello`'s
+    /// resolves by its version and computes the built-in's rsi.
     #[test]
-    fn heavy_a_script_registers_resolves_and_computes_the_built_ins_rsi() {
+    fn heavy_a_script_registers_passes_its_check_and_computes_the_built_ins_rsi() {
         use crate::indicators::tests::{engine, ohlcv, seat_as};
         let host = catalog(Arc::new(::hello::Hello::default()));
         assert_eq!(
@@ -6469,6 +6365,18 @@ done
                 .collect::<Vec<_>>(),
             [("hello_rsi".to_string(), "hello".to_string())]
         );
+        for (version, owner) in host.scripts().iter() {
+            let plugin = &owner.plugin;
+            let answer = crate::wire::to_wire(crate::customs::check(&version.source));
+            let what = format!("{plugin} {}: {answer}", version.name);
+            assert_eq!(answer["errors"], json!([]), "{what}");
+            let report = &answer["report"];
+            assert!(report["fault"].is_null(), "{what}");
+            let rows =
+                ["invariants", "tests"].map(|k| report[k].as_array().cloned().unwrap_or_default());
+            assert!(rows.iter().flatten().all(|row| row["ok"] == true), "{what}");
+        }
+
         assert!(matches!(
             host.resolve(None, "hello_rsi@0.1.0"),
             Ok(taji_indicators_host::Found::Script(None, _))
@@ -6556,32 +6464,6 @@ done
         on.store(true, Ordering::Relaxed);
         let (column, fault) = computed(&mut store, &engine, id);
         assert_eq!((column.len(), fault), (300, None));
-    }
-
-    #[test]
-    fn heavy_every_registered_script_passes_its_check() {
-        let host = catalog(Arc::new(::hello::Hello::default()));
-        assert!(!host.scripts().is_empty());
-        for (version, owner) in host.scripts().iter() {
-            let plugin = &owner.plugin;
-            let answer = crate::wire::to_wire(crate::customs::check(&version.source));
-            let what = format!("{plugin} {}: {answer}", version.name);
-            assert_eq!(answer["errors"], json!([]), "{what}");
-            let report = &answer["report"];
-            assert!(report["fault"].is_null(), "{what}");
-            let rows =
-                ["invariants", "tests"].map(|k| report[k].as_array().cloned().unwrap_or_default());
-            assert!(rows.iter().flatten().all(|row| row["ok"] == true), "{what}");
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "plugin scripted: indicator rsi is registered twice")]
-    fn a_name_registered_twice_ends_the_boot() {
-        catalog(Arc::new(Scripted {
-            name: "rsi",
-            on: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        }));
     }
 
     /// Posts [`Waved`] from its verb.
@@ -6890,14 +6772,19 @@ icon = "ui/levels.svg"
         assert!(registry.ui("solo").is_none());
     }
 
+    /// A bundled package's row: its gate's refusal, window-only with no gate
+    /// run, or refused as an installed one is where it declares
+    /// `[[sidecars]]` and no `[process]`, not by `Build::sidecar`, which its
+    /// author cannot call. None of them runs a helper, so none lists one as
+    /// outside the sandbox.
     #[test]
     fn a_bundled_plugins_row_is_this_builds_refused_or_window_only() {
         let process = "\n[process]\nrun = [\"bin\"]\n";
         let shut = "no sandbox: the canary was not refused `tcp 1.1.1.1:443`";
-        for (id, process, files, gate, enabled, reason, ui) in [
+        for (id, manifest, files, gate, enabled, reason, ui) in [
             (
                 "proc",
-                process,
+                windowed("proc", process),
                 &["bin", "ui/index.js", "ui/levels.svg"][..],
                 shut,
                 false,
@@ -6906,18 +6793,28 @@ icon = "ui/levels.svg"
             ),
             (
                 "sect",
-                "",
-                &["ui/index.js", "ui/levels.svg"][..],
+                windowed("sect", ""),
+                &["ui/index.js", "ui/levels.svg"],
                 "no sandbox runs for a window-only plugin",
                 true,
                 Value::Null,
                 Some(ui_row("sect")),
             ),
+            (
+                "tiny",
+                "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[[sidecars]]\nname = \"x\"\nrun = [\"x\"]\n".into(),
+                &[],
+                "no sandbox runs for a refused plugin",
+                false,
+                json!("tiny: [[sidecars]] needs a [process]"),
+                None,
+            ),
         ] {
             let (bundled, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-            package(bundled.path(), id, &windowed(id, process), files);
+            package(bundled.path(), id, &manifest, files);
             let (wake, _) = crate::data::wake_lanes();
             let mut registry = Registry::default();
+            registry.reserve(bundled.path());
             registry.bundle(
                 bundled.path(),
                 state.path(),
@@ -6935,13 +6832,17 @@ icon = "ui/levels.svg"
                 (&json!(id), &json!("build"), &json!(enabled), &reason)
             );
             assert_eq!(row.get("ui"), ui.as_ref(), "{id}");
+            assert_eq!(row["sidecars"], json!([]), "{id}");
         }
     }
 
     /// A registry reserving `package`'s ids, then hosting `plugins` and
-    /// bundling `bundled` as the kernel's boot does, with its rows as
-    /// `(id, source, enabled, reason)`, by id then source.
-    fn rows_booted(package: &Path, plugins: &Path, bundled: &Path) -> Vec<[Value; 4]> {
+    /// bundling `bundled` as the kernel's boot does, and its state directory.
+    fn registry_booted(
+        package: &Path,
+        plugins: &Path,
+        bundled: &Path,
+    ) -> (Registry, tempfile::TempDir) {
         let state = tempfile::tempdir().unwrap();
         let (wake, _) = crate::data::wake_lanes();
         let mut registry = Registry::default();
@@ -6962,7 +6863,12 @@ icon = "ui/levels.svg"
             |_| Ok(taji_host::Backend::Unsandboxed),
             crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
         );
-        let mut rows: Vec<[Value; 4]> = (rows_of(&registry).as_array().unwrap().iter())
+        (registry, state)
+    }
+
+    /// `registry`'s rows as `(id, source, enabled, reason)`, by id then source.
+    fn rows_booted(registry: &Registry) -> Vec<[Value; 4]> {
+        let mut rows: Vec<[Value; 4]> = (rows_of(registry).as_array().unwrap().iter())
             .map(|r| {
                 [
                     r["id"].clone(),
@@ -7003,49 +6909,6 @@ icon = "ui/levels.svg"
             "plugin {id}: claims `{claim}`, which {holder} holds, shipped in this Taji's package at {}: a {var} plugin claims routes of its own",
             dir.display()
         ))
-    }
-
-    /// A bundled plugin with no `[process]` declaring `[[sidecars]]` is refused
-    /// as an installed one is, not by `Build::sidecar`, which its author cannot
-    /// call. A refused plugin runs nothing, so its row lists no helper, and
-    /// none as outside the sandbox.
-    #[test]
-    fn a_bundled_plugin_without_process_declaring_sidecars_is_refused_and_lists_none() {
-        let (bundled, plugins) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let dir = bundled.path().join("tiny");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(
-            dir.join("taji-plugin.toml"),
-            "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[[sidecars]]\nname = \"x\"\nrun = [\"x\"]\n",
-        )
-        .unwrap();
-        assert_eq!(
-            rows_booted(bundled.path(), plugins.path(), bundled.path()),
-            [[
-                json!("tiny"),
-                json!("build"),
-                json!(false),
-                json!("tiny: [[sidecars]] needs a [process]")
-            ]]
-        );
-
-        let state = tempfile::tempdir().unwrap();
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.bundle(
-            bundled.path(),
-            state.path(),
-            &Err(String::new()),
-            &wake,
-            |_| Ok(taji_host::Backend::Unsandboxed),
-            crate::wire::ws::process_asks(Arc::default(), None, Arc::new(Vec::new)),
-        );
-        let row = rows_of(&registry)[0].clone();
-        assert_eq!(
-            (&row["id"], &row["enabled"], &row["sidecars"]),
-            (&json!("tiny"), &json!(false), &json!([])),
-            "{row}"
-        );
     }
 
     /// Decision 11: an id the package holds is reserved, its routes with it,
@@ -7142,11 +7005,8 @@ icon = "ui/levels.svg"
             };
             let (plugins, bundled) = (lay(plugins), bundled.map(lay));
             let bundled = bundled.as_ref().map_or(package.path(), |dir| dir.path());
-            assert_eq!(
-                rows_booted(package.path(), plugins.path(), bundled),
-                rows,
-                "{case}"
-            );
+            let (registry, _state) = registry_booted(package.path(), plugins.path(), bundled);
+            assert_eq!(rows_booted(&registry), rows, "{case}");
         }
     }
 
@@ -7431,17 +7291,20 @@ style = [{ name = "opacity", type = "float", default = 0.8, min = 0, max = 1 }]
         }
     }
 
-    /// A manifest with `[ui]` and no `[process]` is held to the kernel's range too.
+    /// A manifest with `[ui]` and no `[process]` is held to the kernel's range
+    /// too; one seated is served and listed until it is unseated.
     #[test]
-    fn a_ui_whose_taji_range_excludes_the_kernel_is_refused() {
+    fn a_ui_seated_at_run_time_carries_its_row_key_and_leaves_with_it() {
         let dir = tempfile::tempdir().unwrap();
-        let solo = windowed("solo", "").replace(">=0.4, <0.5", ">=9.0");
-        let code = package(dir.path(), "solo", &solo, &["ui/index.js", "ui/levels.svg"]);
-        let (wake, _) = crate::data::wake_lanes();
-        let registry = Registry::new(&wake, None);
+        let files = ["ui/index.js", "ui/levels.svg"];
+        let (wake, lanes) = crate::data::wake_lanes();
+        let mut registry = Registry::new(&wake, None);
+        registry.add(Arc::new(Hello::default()), &wake, None);
+        let beyond = windowed("solo", "").replace(">=0.4, <0.5", ">=9.0");
+        let code = package(dir.path(), "solo", &beyond, &files);
         assert_eq!(
             registry
-                .seat(of(&solo), None, Some(&code), Default::default())
+                .seat(of(&beyond), None, Some(&code), Default::default())
                 .map(|_| ()),
             Err(format!(
                 "its taji-plugin.toml asks for taji `>=9.0`; this kernel speaks {}",
@@ -7449,16 +7312,9 @@ style = [{ name = "opacity", type = "float", default = 0.8, min = 0, max = 1 }]
             ))
         );
         assert!(registry.ui("solo").is_none());
-    }
 
-    #[test]
-    fn a_ui_seated_at_run_time_carries_its_row_key_and_leaves_with_it() {
-        let dir = tempfile::tempdir().unwrap();
         let solo = windowed("solo", "");
-        let code = package(dir.path(), "solo", &solo, &["ui/index.js", "ui/levels.svg"]);
-        let (wake, lanes) = crate::data::wake_lanes();
-        let mut registry = Registry::new(&wake, None);
-        registry.add(Arc::new(Hello::default()), &wake, None);
+        let code = package(dir.path(), "solo", &solo, &files);
         registry
             .seat(
                 of(&solo),
@@ -7669,17 +7525,6 @@ scopes = ["local", "agent"]
             b.verb("agentvenue/buy", Says("0.1.0".into()));
             b.venue(NoopVenue("agentvenue"));
         }
-    }
-
-    #[test]
-    fn a_venue_arm_beside_an_agent_verb_is_refused() {
-        let (wake, _) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        assert_eq!(
-            registry.admit(Arc::new(AgentVenue), &wake, Default::default()),
-            Err("plugin agentvenue: verb `agentvenue/buy` is open to the agent beside a venue arm: a venue's verbs are closed to the agent".into())
-        );
-        assert!(registry.vendors().venue("agentvenue").is_none());
     }
 
     #[test]
@@ -8020,24 +7865,6 @@ renderer = "taji.levels"
         assert!(!held());
     }
 
-    #[test]
-    fn a_venue_arm_is_still_refused_by_seat() {
-        let (wake, lanes) = crate::data::wake_lanes();
-        let registry = Registry::new(&wake, None);
-        assert_eq!(
-            registry
-                .seat(
-                    Arc::new(VenuePlugin("toy-l13-22")),
-                    None,
-                    None,
-                    Default::default()
-                )
-                .map(drop),
-            Err("plugin toy-l13-22: a venue arm seats at boot".into())
-        );
-        assert!(!moved(&lanes.events));
-    }
-
     fn sign_in_pkg(root: &Path, id: &str, with_sign_in: bool, broken_script: bool) -> PathBuf {
         let dir = root.join(id);
         std::fs::create_dir_all(&dir).unwrap();
@@ -8246,46 +8073,47 @@ renderer = "taji.levels"
     }
 
     /// A plugin's `record` is kept in its state dir, so a later boot's
-    /// recorder holds it before the plugin is called; a `Cleared` keeps it.
+    /// recorder holds it before the plugin is called; a `Cleared` keeps it. A
+    /// plugin turned off records nothing and keeps its list; one removed
+    /// records nothing, nor once installed again.
     #[test]
-    fn a_record_outlives_its_process_and_the_kernel() {
+    fn a_record_outlives_its_kernel_and_counts_while_its_plugin_is_in_place_and_on() {
         let state = tempfile::tempdir().unwrap();
+        let dir = state.path().join("plugins").join("hello");
         let (wake, _lanes) = crate::data::wake_lanes();
         let spy: taji_brokerage::Subject = "equity:SPY".parse().unwrap();
-        let mut registry = Registry::new(&wake, Some(state.path()));
-        registry.add(Arc::new(Pushes), &wake, None);
-        registry.said_record(slot(&registry, "pushes"), vec![spy.clone()]);
-        registry.said_cleared(slot(&registry, "pushes"));
+        let boot = |off: bool| {
+            let mut registry = Registry::new(&wake, Some(state.path()));
+            let hello = Hello {
+                off,
+                ..Hello::default()
+            };
+            registry.add(Arc::new(hello), &wake, None);
+            registry
+        };
+        let registry = boot(false);
+        registry.said_record(slot(&registry, "hello"), vec![spy.clone()]);
+        registry.said_cleared(slot(&registry, "hello"));
         assert_eq!(
             registry.recorded(),
             std::slice::from_ref(&spy),
             "kept past its exit"
         );
-        let mut booted = Registry::new(&wake, Some(state.path()));
-        booted.add(Arc::new(Pushes), &wake, None);
-        assert_eq!(booted.recorded(), [spy], "the next boot, never called");
-    }
+        assert_eq!(
+            std::fs::read_to_string(dir.join(RECORD)).unwrap(),
+            r#"["equity:SPY"]"#
+        );
+        assert_eq!(
+            boot(false).recorded(),
+            std::slice::from_ref(&spy),
+            "the next boot, never called"
+        );
+        assert_eq!(boot(true).recorded(), [], "off");
 
-    /// A plugin turned off records nothing and keeps its list; one removed
-    /// records nothing, nor once installed again.
-    #[test]
-    fn a_record_counts_only_while_its_plugin_is_in_place_and_on() {
-        let state = tempfile::tempdir().unwrap();
-        let dir = state.path().join("plugins").join("hello");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(RECORD), r#"["equity:SPY"]"#).unwrap();
-        let (wake, _lanes) = crate::data::wake_lanes();
-        let off = Hello {
-            off: true,
-            ..Hello::default()
-        };
-        let mut registry = Registry::new(&wake, Some(state.path()));
-        registry.add(Arc::new(off), &wake, None);
-        assert_eq!(registry.recorded(), [], "off");
         let registry = Registry::new(&wake, Some(state.path()));
         let row = Origin::default();
         (registry.seat(Arc::new(Hello::default()), None, None, row)).expect("seated");
-        assert_eq!(registry.recorded().len(), 1, "on, its list kept");
+        assert_eq!(registry.recorded(), [spy], "on, its list kept");
         let _ = registry.unseat("hello");
         assert_eq!(registry.recorded(), [], "removed");
         // An uninstall removes its state dir; installed again, it has no list.
@@ -8397,8 +8225,11 @@ renderer = "taji.levels"
         runtime.expect("a runtime").block_on(work)
     }
 
+    /// A `changed` drops the cached reads at and under its path, and a pull
+    /// begun before it that it covers; so does one past the last [`PULLED`]
+    /// drops, whose paths are no longer known.
     #[test]
-    fn changed_clears_the_cached_read_under_its_path() {
+    fn a_changed_drops_the_cached_reads_and_the_begun_pulls_under_its_path() {
         let (registry, _) = pulling();
         let (levels, pushes) = (slot(&registry, "levels"), slot(&registry, "pushes"));
         let pull = |desk: &str| pulled(&registry, &format!("desk/{desk}/levels/at"));
@@ -8421,37 +8252,30 @@ renderer = "taji.levels"
         // `Cleared` drops every read.
         registry.said_cleared(levels);
         assert_eq!([pull("d1"), pull("d2")], [json!(5), json!(6)]);
-    }
 
-    /// A pull begun before a `changed` is kept unless that `changed`, or one
-    /// of the last [`PULLED`] drops, covers its path.
-    #[test]
-    fn a_pull_begun_before_a_changed_off_its_path_is_kept() {
-        let (registry, _) = pulling();
-        let levels = slot(&registry, "levels");
-        let pull = || pulled(&registry, "desk/d1/levels/at");
         let begun = || match registry.read("desk/d1/levels/at") {
             Some(NodeRead::Pulled(pull)) => pull,
             _ => panic!("a pull"),
         };
+        registry.changed(levels, "desk/d1");
         let early = begun();
         registry.changed(levels, "desk/d2");
         registry.changed(levels, "desk/d1/levels/at/below");
-        assert_eq!(block_on(early).expect("a value")["pull"], json!(1));
-        assert_eq!(pull(), json!(1), "kept: no `changed` covers it");
+        assert_eq!(block_on(early).expect("a value")["pull"], json!(7));
+        assert_eq!(pull("d1"), json!(7), "kept: no `changed` covers it");
         registry.changed(levels, "desk/d1");
         let early = begun();
         registry.changed(levels, "desk/d1");
         registry.changed(levels, "desk/d2");
-        assert_eq!(block_on(early).expect("a value")["pull"], json!(2));
-        assert_eq!(pull(), json!(3), "dropped: a `changed` covered it");
+        assert_eq!(block_on(early).expect("a value")["pull"], json!(8));
+        assert_eq!(pull("d1"), json!(9), "dropped: a `changed` covered it");
         registry.changed(levels, "desk/d1");
         let early = begun();
         for _ in 0..=PULLED {
             registry.changed(levels, "desk/d2");
         }
-        assert_eq!(block_on(early).expect("a value")["pull"], json!(4));
-        assert_eq!(pull(), json!(5), "dropped: more drops than are kept");
+        assert_eq!(block_on(early).expect("a value")["pull"], json!(10));
+        assert_eq!(pull("d1"), json!(11), "dropped: more drops than are kept");
     }
 
     #[test]
@@ -8466,39 +8290,14 @@ renderer = "taji.levels"
         assert_eq!(pulls.load(Ordering::SeqCst), 67);
     }
 
+    /// A plugin your agent wrote is told from an installed one: its product
+    /// names its seated version and hosts, and its busy items and search
+    /// words are dropped.
     #[test]
-    fn a_written_plugins_busy_and_search_are_dropped() {
+    fn a_written_plugin_is_told_from_an_installed_one() {
         let (wake, _lanes) = crate::data::wake_lanes();
         let registry = Registry::new(&wake, None);
         registry.seed(["d1".to_string()]);
-        (registry.seat(of(&levels("mine")), None, None, written_at_two())).expect("seated");
-        let installed = Origin {
-            source: PluginSource::Installed,
-            ..Origin::default()
-        };
-        (registry.seat(of(&levels("bought")), None, None, installed)).expect("seated");
-        for id in ["mine", "bought"] {
-            let slot = slot(&registry, id);
-            assert_eq!(
-                registry.said_busy(slot, vec![format!("{id} runs")]),
-                id == "bought"
-            );
-            registry.said_search(slot, "d1", vec![format!("{id} words")], Some(id.into()));
-        }
-        assert_eq!(registry.busy(), ["bought: bought runs"]);
-        assert_eq!(
-            registry.searched("d1"),
-            (
-                vec!["bought words".into()],
-                vec![("bought".into(), "bought".into())]
-            )
-        );
-    }
-
-    #[test]
-    fn a_written_plugins_product_names_its_seated_version_and_hosts() {
-        let (wake, _) = crate::data::wake_lanes();
-        let registry = Registry::new(&wake, None);
         (registry.seat(of(&levels("mine")), None, None, written_at_two())).expect("seated");
         let installed = Origin {
             source: PluginSource::Installed,
@@ -8516,5 +8315,22 @@ renderer = "taji.levels"
         for product in ["mine.other", "bought.levels", "none.levels", "bars", "mine"] {
             assert_eq!(registry.written(product), None, "{product}");
         }
+
+        for id in ["mine", "bought"] {
+            let slot = slot(&registry, id);
+            assert_eq!(
+                registry.said_busy(slot, vec![format!("{id} runs")]),
+                id == "bought"
+            );
+            registry.said_search(slot, "d1", vec![format!("{id} words")], Some(id.into()));
+        }
+        assert_eq!(registry.busy(), ["bought: bought runs"]);
+        assert_eq!(
+            registry.searched("d1"),
+            (
+                vec!["bought words".into()],
+                vec![("bought".into(), "bought".into())]
+            )
+        );
     }
 }

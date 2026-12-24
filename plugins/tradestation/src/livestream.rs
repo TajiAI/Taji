@@ -735,7 +735,8 @@ mod tests {
 
     /// The boundary frame carries `BarStatus: Open`: emitted as a settled bar, a truncated
     /// minute is stored as final. A live frame with no boundary before it still flushes pending
-    /// history, or the burst would be reordered behind it.
+    /// history, or the burst would be reordered behind it. With every receiver gone it says
+    /// so, and the loop stops.
     #[test]
     fn forward_sends_history_first_and_a_bar_as_settled_only_when_the_vendor_closed_it() {
         let replay = |t| TsBarEvent::Replay(bar(t, BarStatus::Closed, Phase::Replay, false));
@@ -793,30 +794,19 @@ mod tests {
                 }
             }
             assert_eq!(sent, expected, "{case}");
-        }
-    }
 
-    #[test]
-    fn forward_reports_when_every_receiver_is_gone() {
-        let (tx, rx) = broadcast::channel(16);
-        drop(rx);
-        let mut seam = SeamBuffer::default();
-        let events = vec![TsBarEvent::Live(bar(
-            60,
-            BarStatus::Closed,
-            Phase::Live,
-            false,
-        ))];
-        assert!(
-            !forward(
-                &events,
-                &it("equity:SPY"),
-                Timeframe::OneMinute,
-                &mut seam,
-                &tx
-            ),
-            "a dead channel must stop the loop rather than spin holding a socket"
-        );
+            drop(rx);
+            assert!(
+                !forward(
+                    &events,
+                    &it("equity:SPY"),
+                    Timeframe::OneMinute,
+                    &mut seam,
+                    &tx
+                ),
+                "{case}: a dead channel must stop the loop rather than spin holding a socket"
+            );
+        }
     }
 
     /// Two subscriptions, one redialing: only its own status rail hears
@@ -913,9 +903,12 @@ mod tests {
     }
 
     /// A stream frame reads its price exactly past f64; a share's fractional
-    /// volume rounds, a coin's keeps it.
+    /// volume rounds, a coin's keeps it. The minute bar of
+    /// `bars::tests::wire_bar` streams as each live class's, and no bar carries a
+    /// VWAP the vendor does not serve.
     #[test]
-    fn a_frame_reads_exactly_and_a_share_is_whole() {
+    fn a_streamed_bar_reads_exactly_in_whole_shares_and_fills_what_facts_declares() {
+        use taji_plugin::vendor::brokerage::DataProduct;
         let read = |item: &str, volume: &str| {
             let frame = serde_json::json!({
                 "High": "1234.56789012345678", "Low": "1234.56789012345678",
@@ -928,8 +921,8 @@ mod tests {
                 &it(item),
             )
         };
-        let bar = read("equity:AAPL", "100").expect("a whole share count");
-        assert_eq!(bar.close.to_string(), "1234.56789012345678");
+        let whole = read("equity:AAPL", "100").expect("a whole share count");
+        assert_eq!(whole.close.to_string(), "1234.56789012345678");
         assert_eq!(
             read("equity:AAPL", "10.5").unwrap().volume,
             Decimal::from(10)
@@ -938,13 +931,9 @@ mod tests {
             read("crypto:BTC/USD", "0.25").unwrap().volume,
             Decimal::new(25, 2)
         );
-    }
 
-    /// The minute bar of `bars::tests::wire_bar` streamed as each live class's.
-    #[test]
-    fn a_streamed_bar_fills_what_facts_declares() {
-        use taji_plugin::vendor::brokerage::DataProduct;
-        let bar = Bar::from_json(&crate::bars::tests::wire_bar(), BarUnit::one_minute()).unwrap();
+        let minute =
+            Bar::from_json(&crate::bars::tests::wire_bar(), BarUnit::one_minute()).unwrap();
         for item in [
             "equity:AAPL",
             "future:MNQZ26",
@@ -954,14 +943,11 @@ mod tests {
             "future_option:NQZ26 C30750",
         ] {
             let item = it(item);
-            let row = to_ohlcv(&bar, &item).expect("a bar");
+            let row = to_ohlcv(&minute, &item).expect("a bar");
             let class = item.class().expect("a class");
             crate::source::tests::holds(class, DataProduct::Bars, &[row]);
         }
-    }
 
-    #[test]
-    fn a_bar_carries_no_vendor_vwap_and_says_so() {
         let o = to_ohlcv(
             &bar(60, BarStatus::Closed, Phase::Live, false),
             &it("equity:AAPL"),

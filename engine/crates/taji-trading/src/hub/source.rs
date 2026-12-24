@@ -1445,95 +1445,96 @@ mod tests {
         }
     }
 
-    /// Alpaca's 1h first paint is two extended sessions' bars (`plugins/alpaca/README.md`).
-    #[test]
-    fn alpacas_hour_first_paint_is_32_bars() {
-        let alpaca = bars_cap(taji_alpaca::provider()).expect("an Alpaca row");
-        assert_eq!(alpaca.first(Interval::Hour), Some(32));
-    }
-
     fn depth(provider: ProviderId, class: InstrumentClass, interval: Interval) -> Option<Depth> {
         bars_cap(provider).and_then(|cap| cap.depth(class, interval))
     }
 
+    /// What a bars row states: Alpaca's 1h first paint, two extended sessions'
+    /// bars (`plugins/alpaca/README.md`), and a depth per class and interval.
     /// Databento's daily bar is `EQUS.SUMMARY`'s, which starts 2024-07-01, a
     /// year after the minute series.
     #[test]
-    fn depth_is_per_class_and_interval() {
+    fn a_bars_row_states_its_first_paint_and_its_depth_per_class_and_interval() {
         use InstrumentClass::{Equity, Future, Index, Option as Opt};
-        let db = taji_databento::provider();
-        assert_eq!(
-            depth(db, Equity, Interval::Daily),
-            Some(Depth::Since(1_719_792_000))
-        );
-        assert_eq!(
-            depth(db, Equity, Interval::OneMinute),
-            Some(Depth::Since(1_679_961_600))
-        );
-        assert_eq!(
-            depth(db, Future, Interval::OneMinute),
-            Some(Depth::Since(1_275_782_400))
-        );
-        assert_eq!(
-            depth(db, Opt, Interval::Daily),
-            Some(Depth::Since(1_364_774_400))
-        );
-        let rh = taji_robinhood::provider();
-        assert_eq!(
-            depth(rh, Equity, Interval::OneMinute),
-            Some(Depth::Rolling(41))
-        );
-        assert_eq!(
-            depth(rh, Index, Interval::Daily),
-            Some(Depth::Since(946_857_600))
-        );
-        assert_eq!(depth(rh, Index, Interval::OneMinute), None);
-        assert_eq!(
-            depth(rh, Equity, Interval::HalfHour),
-            Some(Depth::Rolling(41)),
-            "a coarse tier reaches as far as its minutes"
-        );
         let alpaca = taji_alpaca::provider();
-        assert_eq!(
-            depth(alpaca, Opt, Interval::Daily),
-            Some(Depth::Since(1_704_067_200))
-        );
-        assert_eq!(
-            depth(alpaca, Opt, Interval::OneMinute),
-            Some(Depth::Since(1_704_067_200))
-        );
-        assert_eq!(
-            depth(taji_schwab::provider(), Equity, Interval::OneMinute),
-            Some(Depth::Rolling(48))
-        );
-        let schwab = taji_schwab::provider();
-        assert_eq!(
-            depth(schwab, Equity, Interval::Daily),
-            Some(Depth::Since(468_115_200))
-        );
-        assert_eq!(
-            depth(schwab, Index, Interval::OneMinute),
-            Some(Depth::Rolling(48))
-        );
-        assert_eq!(
-            depth(schwab, Future, Interval::HalfHour),
-            Some(Depth::Rolling(40)),
-            "a future keeps its last 40,000 candles"
-        );
-        assert_eq!(
-            depth(schwab, Future, Interval::Daily),
-            Some(Depth::Since(86_400))
-        );
-        assert_eq!(
-            depth(schwab, Opt, Interval::Daily),
-            Some(Depth::Since(1_636_329_600))
-        );
-        assert_eq!(depth(taji_ibkr::provider(), Equity, Interval::Daily), None);
+        let row = bars_cap(alpaca).expect("an Alpaca row");
+        assert_eq!(row.first(Interval::Hour), Some(32));
+
+        let (db, rh) = (taji_databento::provider(), taji_robinhood::provider());
+        let (schwab, ibkr) = (taji_schwab::provider(), taji_ibkr::provider());
+        for (provider, class, interval, want) in [
+            (
+                db,
+                Equity,
+                Interval::Daily,
+                Some(Depth::Since(1_719_792_000)),
+            ),
+            (
+                db,
+                Equity,
+                Interval::OneMinute,
+                Some(Depth::Since(1_679_961_600)),
+            ),
+            (
+                db,
+                Future,
+                Interval::OneMinute,
+                Some(Depth::Since(1_275_782_400)),
+            ),
+            (db, Opt, Interval::Daily, Some(Depth::Since(1_364_774_400))),
+            (rh, Equity, Interval::OneMinute, Some(Depth::Rolling(41))),
+            (rh, Index, Interval::Daily, Some(Depth::Since(946_857_600))),
+            (rh, Index, Interval::OneMinute, None),
+            // A coarse tier reaches as far as its minutes.
+            (rh, Equity, Interval::HalfHour, Some(Depth::Rolling(41))),
+            (
+                alpaca,
+                Opt,
+                Interval::Daily,
+                Some(Depth::Since(1_704_067_200)),
+            ),
+            (
+                alpaca,
+                Opt,
+                Interval::OneMinute,
+                Some(Depth::Since(1_704_067_200)),
+            ),
+            (
+                schwab,
+                Equity,
+                Interval::OneMinute,
+                Some(Depth::Rolling(48)),
+            ),
+            (
+                schwab,
+                Equity,
+                Interval::Daily,
+                Some(Depth::Since(468_115_200)),
+            ),
+            (schwab, Index, Interval::OneMinute, Some(Depth::Rolling(48))),
+            // A future keeps its last 40,000 candles.
+            (schwab, Future, Interval::HalfHour, Some(Depth::Rolling(40))),
+            (schwab, Future, Interval::Daily, Some(Depth::Since(86_400))),
+            (
+                schwab,
+                Opt,
+                Interval::Daily,
+                Some(Depth::Since(1_636_329_600)),
+            ),
+            (ibkr, Equity, Interval::Daily, None),
+        ] {
+            assert_eq!(
+                depth(provider, class, interval),
+                want,
+                "{provider:?} {class:?} {interval:?}"
+            );
+        }
     }
 
     /// Only an equity has a corporate-action basis: every other class's ask,
     /// at the default basis and an interval its row serves, reaches every
-    /// provider whose row lists the class.
+    /// provider whose row lists the class, and an unpinned span and a tail
+    /// asking a basis are not refused on it.
     #[test]
     fn a_class_without_corporate_actions_ignores_the_basis() {
         let _table = crate::hub::plugin::TABLE.blocking_read();
@@ -1574,6 +1575,23 @@ mod tests {
                 assert!(capable(&ask, provider).is_some());
             }
         }
+
+        let span = Get {
+            adjustment: Some(Adjustment::Raw),
+            ..span_bars("ESZ5")
+        };
+        let tail = Get {
+            from: None,
+            ..span.clone()
+        };
+        let ibkr = taji_ibkr::provider();
+        for (case, ask) in [("a tail", tail), ("a span", span)] {
+            assert_eq!(
+                ordered(&ask, Future, &Policy::default(), &held(&[ibkr])),
+                Ok(vec![ibkr]),
+                "{case}"
+            );
+        }
     }
 
     /// `serving` names who serves a class's bars, linked or not. Crypto is
@@ -1603,13 +1621,6 @@ mod tests {
         assert!(serving(InstrumentClass::Forex).contains(&yahoo));
         assert_eq!(ProviderId::from_wire("schwab"), Some(schwab));
         assert_eq!(crate::venues::provider(taji_schwab::venue()), Some(schwab));
-    }
-
-    /// A provider with no bars row stands after every one with a row.
-    #[test]
-    fn a_provider_with_no_row_is_placed_last() {
-        let toy = ProviderId::register("toy-x").expect("a provider id");
-        assert_eq!(BUILD.place(toy.wire()), 9);
     }
 
     /// Crypto bars and quotes, history and live.
@@ -1667,8 +1678,13 @@ mod tests {
         }
     }
 
+    /// A provider the ties do not name, whose build place is past every row's,
+    /// ranks after each they do.
     #[test]
     fn an_unnamed_source_ranks_after_every_named_one() {
+        let toy = ProviderId::register("toy-x").expect("a provider id");
+        assert_eq!(BUILD.place(toy.wire()), 9);
+
         let _table = crate::hub::plugin::TABLE.blocking_write();
         let _retract = Retract(&["tie-named", "tie-unnamed"]);
         crate::hub::plugin::admit(&[&NAMED, &UNNAMED]).expect("admitted");
@@ -2592,30 +2608,6 @@ mod tests {
         ));
     }
 
-    /// An unpinned non-equity span is not refused on a basis, as a pin and a
-    /// tail are not: only an equity has one.
-    #[test]
-    fn a_non_equity_span_is_not_refused_on_a_basis() {
-        let span = Get {
-            adjustment: Some(Adjustment::Raw),
-            ..span_bars("ESZ5")
-        };
-        let tail = Get {
-            from: None,
-            ..span.clone()
-        };
-        let set = held(&[taji_ibkr::provider()]);
-        let none = Policy::default();
-        assert_eq!(
-            ordered(&tail, Future, &none, &set),
-            Ok(vec![taji_ibkr::provider()])
-        );
-        assert_eq!(
-            ordered(&span, Future, &none, &set),
-            Ok(vec![taji_ibkr::provider()])
-        );
-    }
-
     /// `prefer` lifts a provider above `link prefer data`'s; a Databento plan
     /// stands above it on a stream alone.
     #[test]
@@ -2733,7 +2725,8 @@ mod tests {
     }
 
     /// A refusal gives each provider's reason, a blank one as what it does not
-    /// serve, and joins them, each provider named once.
+    /// serve, and joins them, each provider named once. A provider reading none
+    /// of the class says so, never its (empty) bases.
     #[test]
     fn a_not_served_joins_each_providers_reason_naming_it_once() {
         let (alpaca_, ts) = (taji_alpaca::provider(), taji_tradestation::provider());
@@ -2741,6 +2734,13 @@ mod tests {
         let none = Policy::default();
         let night = Get {
             session: Some(EquitySession::H24),
+            ..span_bars("AAPL")
+        };
+        let tail = Get {
+            from: None,
+            to: AT,
+            limit: Some(5),
+            adjustment: Some(Adjustment::SplitSpinoff),
             ..span_bars("AAPL")
         };
         for (refused, each, joined) in [
@@ -2753,6 +2753,11 @@ mod tests {
                 ordered(&span_bars("AAPL"), Equity, &none, &held(&[tradovate])).unwrap_err(),
                 vec![(tradovate, "tradovate serves no bars")],
                 "tradovate: serves no bars",
+            ),
+            (
+                ordered(&tail, Equity, &none, &held(&[tradovate])).unwrap_err(),
+                vec![(tradovate, "reads no equity bars")],
+                "tradovate: reads no equity bars",
             ),
             (
                 ordered(
@@ -2840,14 +2845,17 @@ mod tests {
     }
 
     /// A live ask of several symbols takes a slot per new one: one more than
-    /// Robinhood has left passes it over; joining held ones is free.
+    /// Robinhood has left passes it over; joining held ones is free. A class's
+    /// own cap is spent apart from its product's: a second future bars symbol
+    /// passes a cap of one over, a second equity one takes a slot of 75.
     #[test]
-    fn a_capped_stream_counts_each_new_symbol_of_an_ask() {
+    fn a_stream_takes_a_slot_of_its_cap_per_new_symbol() {
+        let (robinhood, ts) = (taji_robinhood::provider(), taji_tradestation::provider());
         let cap = taji_robinhood::mcp::MAX_QUOTE_HOLDS;
         let held_symbols: BTreeSet<String> = (0..cap - 1).map(|i| format!("H{i}")).collect();
-        let held = Held {
-            streaming: HashMap::from([(taji_robinhood::provider(), held_symbols)]),
-            ..held(&[taji_robinhood::provider(), taji_tradestation::provider()])
+        let near_full = Held {
+            streaming: HashMap::from([(robinhood, held_symbols)]),
+            ..held(&[robinhood, ts])
         };
         let asked = |symbols: &[&str]| Get {
             symbols: symbols
@@ -2856,45 +2864,30 @@ mod tests {
                 .collect(),
             ..live(DataProduct::Quotes, "")
         };
-        let order = |symbols: &[&str]| streamed(&asked(symbols), Equity, &Policy::default(), &held);
-        assert_eq!(
-            order(&["NEW1"]),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_robinhood::provider()
-            ])
-        );
-        assert_eq!(
-            order(&["NEW1", "NEW2"]),
-            Ok(vec![taji_tradestation::provider()])
-        );
-        assert_eq!(
-            order(&["H0", "NEW1"]),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_robinhood::provider()
-            ])
-        );
-        let full = Held {
-            linked: vec![taji_robinhood::provider()],
-            ..held.clone()
+        let none = Policy::default();
+        for (symbols, want) in [
+            (&["NEW1"][..], vec![ts, robinhood]),
+            (&["NEW1", "NEW2"], vec![ts]),
+            (&["H0", "NEW1"], vec![ts, robinhood]),
+        ] {
+            assert_eq!(
+                streamed(&asked(symbols), Equity, &none, &near_full),
+                Ok(want),
+                "{symbols:?}"
+            );
+        }
+        let alone = Held {
+            linked: vec![robinhood],
+            ..near_full
         };
         assert_eq!(
-            reasons(
-                &streamed(&asked(&["NEW1", "NEW2"]), Equity, &Policy::default(), &full)
-                    .unwrap_err()
-            ),
+            reasons(&streamed(&asked(&["NEW1", "NEW2"]), Equity, &none, &alone).unwrap_err()),
             [(
-                taji_robinhood::provider(),
+                robinhood,
                 format!("streams {cap} symbols at once, {} in use", cap - 1)
             )]
         );
-    }
 
-    /// A class's own cap is spent apart from its product's: a second future
-    /// bars symbol passes a cap of one over, a second equity one takes a slot of 75.
-    #[test]
-    fn a_class_capacity_overrides_the_products() {
         static FACTS: taji_plugin::vendor::Facts = taji_plugin::vendor::Facts {
             id: "class-capped",
             reads: &[
@@ -2907,22 +2900,23 @@ mod tests {
         };
         crate::hub::plugin::admit(&[&FACTS]).expect("admitted");
         let capped = ProviderId::register(FACTS.id).expect("an id");
-        let next = taji_tradestation::provider();
         let subject = |symbol: &str| symbol.parse::<Subject>().expect(symbol);
-        let holding = |symbol: &str| Held {
-            streaming: HashMap::from([(capped, BTreeSet::from([subject(symbol).key()]))]),
-            ..held(&[capped, next])
-        };
-        let order = |symbol: &str, class, held: &Held| {
+        for (symbol, class, holding, takes) in [
+            ("future:ESH27", Future, "future:ESZ26", false),
+            ("equity:MSFT", Equity, "equity:AAPL", true),
+            ("future:ESZ26", Future, "future:ESZ26", true),
+        ] {
+            let holds = Held {
+                streaming: HashMap::from([(capped, BTreeSet::from([subject(holding).key()]))]),
+                ..held(&[capped, ts])
+            };
             let g = Get {
                 symbols: vec![subject(symbol)],
                 ..live(DataProduct::Bars, "")
             };
-            streamed(&g, class, &Policy::default(), held).expect("served")
-        };
-        assert!(!order("future:ESH27", Future, &holding("future:ESZ26")).contains(&capped));
-        assert!(order("equity:MSFT", Equity, &holding("equity:AAPL")).contains(&capped));
-        assert!(order("future:ESZ26", Future, &holding("future:ESZ26")).contains(&capped));
+            let order = streamed(&g, class, &none, &holds).expect("served");
+            assert_eq!(order.contains(&capped), takes, "{symbol} holding {holding}");
+        }
     }
 
     /// A stream ranks by stream rank, not in linked order: Robinhood's polled
@@ -3056,32 +3050,6 @@ mod tests {
             streamed(&live(DataProduct::Bars, "NQH25"), Future, &none, &set),
             Ok(vec![massive, tradestation, ibkr, schwab]),
             "a stream"
-        );
-    }
-
-    /// A provider reading none of the class says so, never its (empty) bases.
-    #[test]
-    fn a_provider_reading_no_bars_says_so_before_any_basis() {
-        let ask = Get {
-            from: None,
-            to: AT,
-            limit: Some(5),
-            adjustment: Some(Adjustment::SplitSpinoff),
-            ..span_bars("AAPL")
-        };
-        let refused = ordered(
-            &ask,
-            Equity,
-            &Policy::default(),
-            &held(&[taji_tradovate::provider()]),
-        )
-        .expect_err("tradovate reads no bars");
-        assert_eq!(
-            reasons(&refused),
-            [(
-                taji_tradovate::provider(),
-                "reads no equity bars".to_string()
-            )]
         );
     }
 
@@ -3686,53 +3654,6 @@ mod tests {
         ..crate::hub::plugin::Facts::NONE
     };
 
-    /// `Hub::down` lists a down source that reads the class's bars, with its
-    /// reason and whether it reopens; not one reading another class, nor one up.
-    #[tokio::test]
-    async fn a_down_source_is_named_with_its_reason_and_reopen_for_the_classes_it_reads() {
-        let bars_down = ProviderId::register(BARS_DOWN_SRC.id).expect("bars-down-src");
-        let bars_up = ProviderId::register(BARS_UP_SRC.id).expect("bars-up-src");
-        let forex_down = ProviderId::register(DOWN_SRC.id).expect("down-src");
-        let why = "Robinhood's window closed";
-        let hub = Hub::sourced(
-            Vec::new(),
-            vec![
-                std::sync::Arc::new(TestSource {
-                    facts: &BARS_DOWN_SRC,
-                    down: Some(why),
-                    reopens: true,
-                }),
-                std::sync::Arc::new(TestSource {
-                    facts: &BARS_UP_SRC,
-                    down: None,
-                    reopens: true,
-                }),
-                std::sync::Arc::new(TestSource {
-                    facts: &DOWN_SRC,
-                    down: Some("down-src stopped after 5th exit in 10 minutes"),
-                    reopens: false,
-                }),
-            ],
-            tokio::runtime::Handle::current(),
-            crate::hub::store::Store::temp(),
-        );
-        for p in [bars_down, bars_up, forex_down] {
-            hub.reseat(p);
-        }
-
-        assert_eq!(
-            hub.down(Equity),
-            [Down {
-                provider: bars_down,
-                state: crate::hub::plugin::DownState::Stopped,
-                reason: why.into(),
-                reopen: true,
-                products: None,
-            }]
-        );
-        assert_eq!(hub.down(Forex), []);
-    }
-
     static LIVE_1M: ProviderCap = ProviderCap {
         intervals: &[Interval::OneMinute],
         classes: &[Equity],
@@ -3786,55 +3707,68 @@ mod tests {
         ],
         ..crate::hub::plugin::Facts::NONE
     };
-    static DOWNS_NO_BARS: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
-        id: "downs-no-bars",
-        ..DOWN_SRC
-    };
     static DOWNS_UP: crate::hub::plugin::Facts = crate::hub::plugin::Facts {
         id: "downs-up",
         ..BARS_TWO_CLASSES
     };
 
     /// `Hub::downs` lists each linked down source once, whatever classes and
-    /// products it reads; not one up.
+    /// products it reads, with its reason and whether it reopens; `Hub::down`
+    /// those that read the class's bars; neither one up.
     #[tokio::test]
-    async fn downs_lists_a_down_source_once_whatever_it_reads() {
-        let two = ProviderId::register(BARS_TWO_CLASSES.id).expect("an id");
-        let no_bars = ProviderId::register(DOWNS_NO_BARS.id).expect("an id");
-        let up = ProviderId::register(DOWNS_UP.id).expect("an id");
-        let source = |facts, down| -> std::sync::Arc<dyn crate::hub::plugin::Source> {
+    async fn a_down_source_is_named_once_with_its_reason_and_reopen() {
+        let source = |facts, down, reopens| -> std::sync::Arc<dyn crate::hub::plugin::Source> {
             std::sync::Arc::new(TestSource {
                 facts,
                 down,
-                reopens: false,
+                reopens,
             })
         };
+        let closed = "Robinhood's window closed";
+        let stopped = "down-src stopped after 5th exit in 10 minutes";
         let hub = Hub::sourced(
             Vec::new(),
             vec![
-                source(&BARS_TWO_CLASSES, Some("two down")),
-                source(&DOWNS_NO_BARS, Some("no bars down")),
-                source(&DOWNS_UP, None),
+                source(&BARS_DOWN_SRC, Some(closed), true),
+                source(&BARS_UP_SRC, None, true),
+                source(&DOWN_SRC, Some(stopped), false),
+                source(&BARS_TWO_CLASSES, Some("two down"), false),
+                source(&DOWNS_UP, None, false),
             ],
             tokio::runtime::Handle::current(),
             crate::hub::store::Store::temp(),
         );
-        for p in [two, no_bars, up] {
-            hub.reseat(p);
+        let id = |facts: &crate::hub::plugin::Facts| ProviderId::register(facts.id).expect("an id");
+        for facts in [
+            &BARS_DOWN_SRC,
+            &BARS_UP_SRC,
+            &DOWN_SRC,
+            &BARS_TWO_CLASSES,
+            &DOWNS_UP,
+        ] {
+            hub.reseat(id(facts));
         }
-        let mut downs = hub.downs();
-        downs.sort_by_key(|down| down.provider.wire());
-        let down = |provider, reason: &str| Down {
-            provider,
+        let down = |facts, reason: &str, reopen| Down {
+            provider: id(facts),
             state: crate::hub::plugin::DownState::Stopped,
             reason: reason.into(),
-            reopen: false,
+            reopen,
             products: None,
         };
+        let bars_down = down(&BARS_DOWN_SRC, closed, true);
+        let no_bars = down(&DOWN_SRC, stopped, false);
+        let two = down(&BARS_TWO_CLASSES, "two down", false);
+        let sorted = |mut downs: Vec<Down>| {
+            downs.sort_by_key(|down| down.provider.wire());
+            downs
+        };
         assert_eq!(
-            downs,
-            [down(no_bars, "no bars down"), down(two, "two down")]
+            sorted(hub.downs()),
+            [bars_down.clone(), no_bars, two.clone()]
         );
+        assert_eq!(sorted(hub.down(Equity)), [bars_down, two.clone()]);
+        assert_eq!(hub.down(Crypto), [two]);
+        assert_eq!(hub.down(Forex), []);
     }
 
     static REOPENING: crate::hub::plugin::Facts = crate::hub::plugin::Facts {

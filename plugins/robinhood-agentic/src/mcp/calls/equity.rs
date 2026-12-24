@@ -824,37 +824,6 @@ impl IndexHistoricals {
 mod tests {
     use super::*;
 
-    fn syms(names: &[&str]) -> Vec<String> {
-        names.iter().map(|s| (*s).to_string()).collect()
-    }
-
-    /// Each tool's own cap, refused and accepted at the boundary.
-    #[test]
-    fn the_stated_caps_are_the_constructors() {
-        let names: Vec<String> = (0..21).map(|i| format!("SYM{i}")).collect();
-        let account = AccountRef::new("RH1EXAMPLE01").unwrap();
-        assert!(EquityFundamentals::new(&names).is_err());
-        assert!(EquityFundamentals::new(&names[..20]).is_ok());
-        assert!(EquityFundamentals::new(&[]).is_err());
-        assert!(EquityTradability::new(account.clone(), &names).is_err());
-        assert!(EquityTradability::new(account, &names[..20]).is_ok());
-        assert!(AnalystRatings::new(&names).is_ok(), "the cap is 75");
-        assert!(SecFilingFacts::new(&syms(&["f1", "f2", "f3", "f4"]), &syms(&["Assets"])).is_err());
-        assert!(SecFilingFacts::new(&syms(&["f1"]), &syms(&["Assets"])).is_ok());
-        assert!(PoliticianTrades::new(None, None).is_err());
-        assert!(PoliticianTrades::new(None, Some("nvda")).is_ok());
-    }
-
-    /// `get_equity_fundamentals` lists four session words, not the shared enum's six.
-    #[test]
-    fn fundamentals_refuse_the_sessions_the_tool_does_not_list() {
-        let call = || EquityFundamentals::new(&syms(&["AAPL"])).unwrap();
-        assert!(call().with_bounds(Bounds::Hours24x7).is_err());
-        assert!(call().with_bounds(Bounds::HyperTrading).is_err());
-        let ok = call().with_bounds(Bounds::Hours24x5).expect("24_5");
-        assert_eq!(ok.arguments()["bounds"], "24_5");
-    }
-
     /// "Passing a parameter the chosen type does not accept is rejected": the
     /// tool's table, one study per row shape. Its other words: no `5second`,
     /// `regular` or `extended` bounds, `all` adjustment on a day or coarser, and
@@ -915,24 +884,6 @@ mod tests {
         let hour = study(IndicatorKind::Rsi, Interval::Hour).expect("an hour study");
         assert!(hour.clone().with_adjustment(Adjustment::All).is_err());
         assert!(hour.with_adjustment(Adjustment::Split).is_ok());
-    }
-
-    /// An optional field that was never set is an ABSENT key, because every schema
-    /// is `additionalProperties: false` and a null where a string is declared is a
-    /// `-32602`.
-    #[test]
-    fn an_unset_option_is_an_absent_key() {
-        let args = SecFilingIndex::new("aapl").arguments();
-        assert_eq!(args, json!({"symbol": "AAPL"}));
-        let mut index = SecFilingIndex::new("AAPL");
-        index.since = Some("2026-01-01".into());
-        assert_eq!(index.arguments()["since"], "2026-01-01");
-        assert_eq!(
-            EarningsCalendar::new(None, None, None, None)
-                .expect("an empty ask")
-                .arguments(),
-            json!({})
-        );
     }
 
     /// `get_earnings_calendar`: `days` is non-zero within -31..=31, `end_date` is

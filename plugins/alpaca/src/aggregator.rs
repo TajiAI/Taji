@@ -404,48 +404,42 @@ mod tests {
         assert_eq!(aggregate_all(&odd_lots).len(), 1, "and one regular trade");
     }
 
+    /// The first print of the next minute closes the bar before it, each bar at its minute's
+    /// start. A print dated to a minute already closed is counted and dropped, and the minute in
+    /// flight is as it was.
     #[test]
-    fn cross_minute_emits_closed_bar() {
-        let bars = aggregate_all(&[
-            mk_trade(T0 + 1, 100.00, 100, &["@"]),
-            mk_trade(T0 + 30 * 1_000_000_000, 101.00, 100, &["@"]),
-            // Cross into minute 2:
-            mk_trade(T0 + M1 + 1, 102.00, 100, &["@"]),
-            mk_trade(T0 + M1 + 30 * 1_000_000_000, 103.00, 100, &["@"]),
-        ]);
-        assert_eq!(bars.len(), 2);
-        assert_eq!(bars[0].open, d(100.00));
-        assert_eq!(bars[0].close, d(101.00));
-        assert_eq!(bars[0].volume, d(200.0));
-        assert_eq!(bars[1].open, d(102.00));
-        assert_eq!(bars[1].close, d(103.00));
-        assert_eq!(bars[1].volume, d(200.0));
-        // Bar times are start-of-minute.
-        assert_eq!(bars[1].time - bars[0].time, 60);
-    }
-
-    #[test]
-    fn late_trade_is_dropped() {
+    fn a_minute_closes_at_the_next_ones_first_print_and_a_late_print_is_dropped() {
+        const SEC: i64 = 1_000_000_000;
         let mut agg = AlpacaBarAggregator::new();
-        let _ = agg.ingest(&mk_trade(T0 + 1, 100.0, 100, &["@"]));
-        let emitted = agg.ingest(&mk_trade(T0 + M1 + 1, 101.0, 100, &["@"]));
-        assert!(emitted.is_some(), "crossing minute emits");
-        // Now feed a trade dated to bucket 0 — must be dropped.
-        let dropped = agg.ingest(&mk_trade(T0 + 30 * 1_000_000_000, 99.0, 999, &["@"]));
+        let within = [
+            agg.ingest(&mk_trade(T0 + 1, 100.00, 100, &["@"])),
+            agg.ingest(&mk_trade(T0 + 30 * SEC, 101.00, 100, &["@"])),
+        ];
+        assert!(within.iter().all(Option::is_none), "{within:?}");
+        let first = agg
+            .ingest(&mk_trade(T0 + M1 + 1, 102.00, 100, &["@"]))
+            .expect("crossing minute emits");
+        assert_eq!(first.open, d(100.00));
+        assert_eq!(first.close, d(101.00));
+        assert_eq!(first.volume, d(200.0));
+
+        let dropped = agg.ingest(&mk_trade(T0 + 30 * SEC, 99.0, 999, &["@"]));
         assert!(dropped.is_none());
         assert_eq!(agg.late_trade_count(), 1);
-        // And the in-flight bucket (minute 1) is unaffected.
-        let last = agg.finish().expect("emits second bar");
-        assert_eq!(last.close, d(101.0));
-        assert_eq!(last.volume, d(100.0));
-    }
 
-    #[test]
-    fn bucket_alignment_is_minute_start() {
+        let more = agg.ingest(&mk_trade(T0 + M1 + 30 * SEC, 103.00, 100, &["@"]));
+        assert!(more.is_none());
+        let second = agg.finish().expect("emits second bar");
+        assert_eq!(second.open, d(102.00));
+        assert_eq!(second.low, d(102.00), "the late 99 is not in it");
+        assert_eq!(second.close, d(103.00));
+        assert_eq!(second.volume, d(200.0));
+        assert_eq!(second.time - first.time, 60);
+
         // SIP-ts at 14:52:28.500 → bucket 14:52:00.
-        let t_ns = 14_000 * 60 * 1_000_000_000 + 28 * 1_000_000_000 + 500_000_000;
-        let bucket = minute_bucket_secs(t_ns);
+        let bucket = minute_bucket_secs(14_000 * 60 * SEC + 28 * SEC + 500_000_000);
         assert_eq!(bucket, 14_000 * 60);
         assert_eq!(bucket % 60, 0);
+        assert_eq!(first.time % 60, 0, "a bar's time is its minute's start");
     }
 }

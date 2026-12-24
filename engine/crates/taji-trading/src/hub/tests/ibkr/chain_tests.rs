@@ -1,7 +1,6 @@
 //! IBKR's chain read keeps every Gateway call's answer and an open replays it.
 //! `FakeTws` stands in for the Gateway; nothing dials.
 
-use std::future::Ready;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -13,11 +12,11 @@ use taji_ibkr::raw::CHAINS_FORMAT;
 use taji_ibkr::source::over;
 use taji_ibkr::{Greeks, Snapshot};
 
-use crate::error::TradingError;
 use crate::hub::Hub;
-use crate::hub::products::{self, Unit, serve_read};
+use crate::hub::products::{self, Unit};
 use crate::hub::raw;
 use crate::hub::store::{self, Store};
+use crate::hub::tests::rebuilt::{Chain, Seat};
 use crate::hub::tests::{FakeStream, alpaca, store as a_store};
 
 const ACCOUNT: &str = "DU1234567";
@@ -490,118 +489,20 @@ async fn a_chain_is_not_knowable_before_it_answered() {
     assert!(none.is_err(), "{none:?}");
 }
 
-fn read_held(store: &Store, day: &str) -> Vec<String> {
-    store::read_chain(
-        &store.root,
-        &store::chain_id(&aapl(), taji_ibkr::provider()),
-        day,
-        i64::MIN,
-        i64::MAX,
-        i64::MAX,
-    )
-    .expect("the day")
-    .iter()
-    .map(|row| format!("{row:?}"))
-    .collect()
-}
-
-/// What the store alone answers: the Gateway would panic.
-fn from_the_store(ask: &Unit, store: &Store, now: i64) -> Value {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    rt.block_on(serve_read(
-        ask,
-        taji_ibkr::provider(),
-        store,
-        now,
-        |_| -> Ready<Result<Value, TradingError>> { panic!("a Gateway call: {ask:?}") },
-    ))
-    .expect("held")
-}
-
-/// The first life of the rebuild test: a whole read off the Gateway, then what
-/// the store answers and holds, to `TAJI_STORE_CRASH_READ`.
-#[test]
-#[ignore = "a rebuild test's first life"]
-fn chain_child() {
-    let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-        return;
-    };
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let store = Store::new(root.into());
-    let hub = Hub::sourced(
-        vec![(taji_ibkr::provider(), FakeStream::new())],
-        over(aapl_fake(expiry_in(14), &[195.0, 200.0, 205.0])),
-        rt.handle().clone(),
-        store.clone(),
-    );
-    rt.block_on(hub.fetch_cut(
-        &products::chain_ask(&aapl(), "strikes=3&right=call"),
-        &policy(),
-    ))
-    .expect("a read");
-    store.settled().expect("landed");
-    let at = the_pull(&store).done_utc.expect("landed");
+/// One expiry's three calls.
+pub(crate) fn chain() -> Chain {
     let ask = chain_unit(&aapl(), &[("strikes", "3"), ("right", "call")]);
-    let answer = from_the_store(&ask, &store, at);
-    let day = jiff::Timestamp::from_second(stamped_at(&answer))
-        .expect("a stamp")
-        .in_tz("America/New_York")
-        .expect("New York")
-        .date()
-        .to_string();
-    let held = read_held(&store, &day);
-    std::fs::write(
-        std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-        json!({"at": at, "day": day, "answer": answer, "held": held}).to_string(),
-    )
-    .expect("written");
-}
-
-/// With `catalog.db` and `taji.duckdb` gone a Gateway that panics answers the
-/// JSON it answered byte for byte, the held rows carry the figures they carried,
-/// and every pull opens clean.
-#[test]
-fn a_rebuild_answers_the_chain_from_the_log() {
-    let tmp = tempfile::tempdir().expect("a root");
-    let root = tmp.path().join("store");
-    let read = tmp.path().join("read");
-    let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-        .args([
-            "--exact",
-            "hub::tests::ibkr::chain_tests::chain_child",
-            "--ignored",
-        ])
-        .env("TAJI_STORE_CRASH_ROOT", &root)
-        .env("TAJI_STORE_CRASH_READ", &read)
-        .output()
-        .expect("the child");
-    assert!(first.status.success(), "{first:?}");
-    for file in ["catalog.db", "taji.duckdb"] {
-        for suffix in ["", "-wal", "-shm", ".wal"] {
-            let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-        }
+    Chain {
+        seat: |rt, store| {
+            let hub = Hub::sourced(
+                vec![(taji_ibkr::provider(), FakeStream::new())],
+                over(aapl_fake(expiry_in(14), &[195.0, 200.0, 205.0])),
+                rt.handle().clone(),
+                store.clone(),
+            );
+            Seat::over(hub, ())
+        },
+        reads: vec![(ask, 3, 1)],
+        dumped: false,
     }
-    let before: Value =
-        serde_json::from_str(&std::fs::read_to_string(&read).expect("the first life's"))
-            .expect("json");
-    let store = Store::new(root);
-    let ask = chain_unit(&aapl(), &[("strikes", "3"), ("right", "call")]);
-    let again = from_the_store(&ask, &store, before["at"].as_i64().unwrap());
-    assert_eq!(before["answer"].to_string(), again.to_string());
-    assert_eq!(again["rows"].as_array().map(Vec::len), Some(3), "{again}");
-    let was: Vec<String> = serde_json::from_value(before["held"].clone()).expect("rows");
-    assert_eq!(was.len(), 3, "{before}");
-    assert_eq!(read_held(&store, before["day"].as_str().unwrap()), was);
-    store.settled().expect("open");
-    let c = rusqlite::Connection::open(store.root.join("catalog.db")).expect("the catalog");
-    let mut errors = c
-        .prepare("SELECT error FROM applied ORDER BY pull_id")
-        .expect("a query");
-    let errors: Vec<Option<String>> = errors
-        .query_map([], |r| r.get(0))
-        .expect("rows")
-        .collect::<Result<_, _>>()
-        .expect("errors");
-    assert_eq!(errors.len(), 2, "the Gateway's pull and the held chain's");
-    assert!(errors.iter().all(Option::is_none), "{errors:?}");
 }

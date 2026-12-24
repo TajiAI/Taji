@@ -151,6 +151,7 @@ fn rects_cover_panes_and_splits() {
     assert_eq!(all.splits[&11], r(12, 0, 12, 24));
 }
 
+/// Focusing another tab makes it its stack's active one.
 #[test]
 fn a_split_halves_the_anchors_stack_or_adds_a_tab_to_it_and_focuses_the_new_pane() {
     let tree = three();
@@ -221,6 +222,20 @@ fn a_split_halves_the_anchors_stack_or_adds_a_tab_to_it_and_focuses_the_new_pane
         )
     );
     assert_eq!(tabbed.focused, 9);
+
+    let focused = focus(&tabbed, 3).unwrap();
+    assert_eq!(focused.focused, 3);
+    assert_eq!(
+        focused.root,
+        cut(
+            10,
+            Dir::Row,
+            12,
+            stack(&[1], 1),
+            cut(11, Dir::Col, 12, stack(&[2], 2), stack(&[3, 9], 3))
+        )
+    );
+    assert_eq!(focus(&tabbed, 42), Err(TreeError::UnknownPane(42)));
 }
 
 /// Pane 9 spans at least 6 lines each way; pane 2 at least 8 across.
@@ -438,25 +453,7 @@ fn resize_moves_only_its_line_clamped_inside_each_side_or_leaves_it_where_none_f
 }
 
 #[test]
-fn focus_activates_the_tab() {
-    let tree = split(&three(), 3, 9, Position::Tab, counter(20), any_least).unwrap();
-    let focused = focus(&tree, 3).unwrap();
-    assert_eq!(focused.focused, 3);
-    assert_eq!(
-        focused.root,
-        cut(
-            10,
-            Dir::Row,
-            12,
-            stack(&[1], 1),
-            cut(11, Dir::Col, 12, stack(&[2], 2), stack(&[3, 9], 3))
-        )
-    );
-    assert_eq!(focus(&tree, 42), Err(TreeError::UnknownPane(42)));
-}
-
-#[test]
-fn presets_on_whole_lines() {
+fn a_preset_is_on_whole_lines_and_filled_with_the_held_panes_in_slot_order() {
     let cases: [(Preset, &[Rect]); 6] = [
         (Preset::Single, &[Rect::CANVAS]),
         (Preset::TwoCol, &[r(0, 0, 12, 24), r(12, 0, 12, 24)]),
@@ -494,10 +491,7 @@ fn presets_on_whole_lines() {
         );
         assert_sound(&tree);
     }
-}
 
-#[test]
-fn fill_keeps_the_panes_in_slot_order_and_mints_the_rest() {
     let tree = Tree {
         root: cut(10, Dir::Row, 12, stack(&[1, 4], 4), stack(&[2], 2)),
         focused: 2,

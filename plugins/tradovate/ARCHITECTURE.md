@@ -222,7 +222,7 @@ A call over budget is refused `Budget` and never sent.
 
 **A write that may have reached the venue is never sent twice.**
 
-- A 401 on a write drops the token, but the write is not retried (`a_401_on_a_place_is_sent_once`).
+- A 401 on a write is not retried (`a_401_on_a_place_is_sent_once`), and drops the token only when `GET /auth/me` on it fails too.
 - A 429 on a place reads `AckedUnconfirmed`, because the venue never says whether a 429'd place was handled.
 - A 408 on any write reads `AckedUnconfirmed`, as a 5xx does: neither says whether the venue took it.
 - A transport error after send is also `AckedUnconfirmed`. Only what ends before the send is `NotSent`: a connect refusal, a refused sign-in, or a read the write needs first.

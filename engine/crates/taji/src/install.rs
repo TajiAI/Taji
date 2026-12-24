@@ -3110,158 +3110,133 @@ scopes = ["local"]
         serde_json::from_slice(&reply.body).unwrap()
     }
 
-    /// Decision 12: a bundled plugin that runs from boot waits for your
-    /// consent, reading nothing and starting nothing; `plugins/enable` with
-    /// its row's digest, by hand, records the consent and starts it, and
-    /// every boot after starts it with no call; its row keeps the consent
+    /// Decision 12: a bundled plugin that runs from boot, or declares
+    /// `[orders]` and starts at a call, waits for your consent, reading
+    /// nothing and starting nothing; `plugins/enable` with its row's digest,
+    /// by hand, records the consent and starts it, and every boot after
+    /// starts one that runs from boot with no call; its row keeps the consent
     /// given, so the window can draw its switch. A new Taji whose bundled
     /// plugin says another line than the one you consented to seats it not:
     /// it waits for your consent again.
     #[test]
     fn heavy_a_bundled_plugin_with_a_widened_grant_starts_only_after_consent() {
-        let mut rig = Rig::new();
-        let bundled = rig.root.path().join("bundled");
-        early(&bundled, "0.1.0", "", &[]);
-        rig.reboot_bundled(&bundled);
-        let row = rig.row("early").unwrap();
-        assert_eq!(
-            (&row["enabled"], &row["reason"], &row["source"]),
-            (&json!(false), &json!("consent"), &json!("build")),
-            "{row}"
-        );
-        let (lines, digest) = (&row["consent"]["lines"], &row["consent"]["digest"]);
-        let boot = json!("Runs from the moment Taji starts, whether or not anything reads it.");
-        assert!(lines.as_array().unwrap().contains(&boot), "{row}");
-        assert!(
-            rig.registry.process("early").is_none(),
-            "nothing of it runs"
-        );
-        for sent in [None, Some("0".repeat(64))] {
-            let refused = rig.consent("early", sent.as_deref()).unwrap_err();
-            let body = body_of(&refused);
+        for (grant, line) in [
+            (
+                "orders",
+                "Proposes strategies that place equity and option orders (market, limit) on an account you choose; none trades until you arm it in Taji's window.",
+            ),
+            (
+                "boot",
+                "Runs from the moment Taji starts, whether or not anything reads it.",
+            ),
+        ] {
+            let mut rig = Rig::new();
+            let bundled = rig.root.path().join("bundled");
+            early(&bundled, "0.1.0", "", &[]);
+            if grant == "orders" {
+                let manifest = bundled.join("early").join(MANIFEST);
+                let toml = std::fs::read_to_string(&manifest).unwrap();
+                let toml = toml.replace("start = \"boot\"\n", "") + ORDERS;
+                std::fs::write(&manifest, toml).unwrap();
+            }
+            rig.reboot_bundled(&bundled);
+            let row = rig.row("early").unwrap();
+            assert_eq!(
+                (&row["enabled"], &row["reason"], &row["source"]),
+                (&json!(false), &json!("consent"), &json!("build")),
+                "{grant}: {row}"
+            );
+            let (lines, digest) = (&row["consent"]["lines"], &row["consent"]["digest"]);
+            assert!(
+                lines.as_array().unwrap().contains(&json!(line)),
+                "{grant}: {row}"
+            );
+            assert!(
+                rig.registry.process("early").is_none(),
+                "{grant}: nothing of it runs"
+            );
+            for sent in [None, Some("0".repeat(64))] {
+                let refused = rig.consent("early", sent.as_deref()).unwrap_err();
+                let body = body_of(&refused);
+                assert_eq!(
+                    (
+                        refused.status,
+                        &body["error"],
+                        &body["lines"],
+                        &body["digest"]
+                    ),
+                    (409, &json!("consent"), lines, digest),
+                    "{grant}: {sent:?}: {body}"
+                );
+            }
+            let by_wire = rig.installed.enable("early", digest.as_str(), false);
+            let Err(refused) = rig.rt.block_on(by_wire) else {
+                panic!("{grant}: consented not by hand")
+            };
+            assert_eq!(refused.status, 403, "{grant}: {}", body_of(&refused));
+            assert!(!rig.started("early"), "{grant}");
+
+            let consented = rig.consent("early", digest.as_str()).unwrap();
             assert_eq!(
                 (
-                    refused.status,
-                    &body["error"],
-                    &body["lines"],
-                    &body["digest"]
+                    &consented["enabled"],
+                    &consented["reason"],
+                    &consented["consent"],
+                    &consented["source"]
                 ),
-                (409, &json!("consent"), lines, digest),
-                "{sent:?}: {body}"
+                (&json!(true), &Value::Null, &row["consent"], &json!("build")),
+                "{grant}: {consented}"
+            );
+            let record = &rig.records().unwrap()["early"];
+            assert_eq!(
+                (&record["bundled"], &record["lines"], &record["enabled"]),
+                (&json!(true), lines, &json!(true)),
+                "{grant}: {record}"
+            );
+            taji_types::testing::until("started at its consent", || rig.started("early"));
+            if grant == "orders" {
+                continue;
+            }
+
+            std::fs::remove_file(rig.data("early").join("started")).unwrap();
+            rig.reboot_bundled(&bundled);
+            taji_types::testing::until("started at boot with no call", || rig.started("early"));
+            let booted = rig.row("early").unwrap();
+            assert_eq!(
+                (&booted["enabled"], &booted["consent"]),
+                (&json!(true), &row["consent"]),
+                "{booted}"
+            );
+
+            early(&bundled, "0.2.0", "", &[]);
+            rig.reboot_bundled(&bundled);
+            let changed = rig.row("early").unwrap();
+            assert_eq!(
+                (&changed["enabled"], &changed["reason"]),
+                (&json!(false), &json!("consent")),
+                "{changed}"
+            );
+            assert_ne!(&changed["consent"]["digest"], digest, "{changed}");
+            assert!(
+                rig.registry.process("early").is_none(),
+                "nothing of it runs"
+            );
+            let refused = rig.consent("early", digest.as_str()).unwrap_err();
+            assert_eq!(
+                (refused.status, &body_of(&refused)["error"]),
+                (409, &json!("consent"))
             );
         }
-        assert!(!rig.started("early"));
-
-        let consented = rig.consent("early", digest.as_str()).unwrap();
-        assert_eq!(
-            (
-                &consented["enabled"],
-                &consented["reason"],
-                &consented["consent"],
-                &consented["source"]
-            ),
-            (&json!(true), &Value::Null, &row["consent"], &json!("build")),
-            "{consented}"
-        );
-        let record = &rig.records().unwrap()["early"];
-        assert_eq!(
-            (&record["bundled"], &record["lines"], &record["enabled"]),
-            (&json!(true), lines, &json!(true)),
-            "{record}"
-        );
-        taji_types::testing::until("started at its consent", || rig.started("early"));
-
-        std::fs::remove_file(rig.data("early").join("started")).unwrap();
-        rig.reboot_bundled(&bundled);
-        taji_types::testing::until("started at boot with no call", || rig.started("early"));
-        let booted = rig.row("early").unwrap();
-        assert_eq!(
-            (&booted["enabled"], &booted["consent"]),
-            (&json!(true), &row["consent"]),
-            "{booted}"
-        );
-
-        early(&bundled, "0.2.0", "", &[]);
-        rig.reboot_bundled(&bundled);
-        let changed = rig.row("early").unwrap();
-        assert_eq!(
-            (&changed["enabled"], &changed["reason"]),
-            (&json!(false), &json!("consent")),
-            "{changed}"
-        );
-        assert_ne!(&changed["consent"]["digest"], digest, "{changed}");
-        assert!(
-            rig.registry.process("early").is_none(),
-            "nothing of it runs"
-        );
-        let refused = rig.consent("early", digest.as_str()).unwrap_err();
-        assert_eq!(
-            (refused.status, &body_of(&refused)["error"]),
-            (409, &json!("consent"))
-        );
     }
 
     /// A bundled package turns off and on while Taji runs: off takes it out
     /// (its verb no plugin's, its process stopped), recorded so a launch
     /// leaves it out; on seats it again, and the next launch seats it too.
+    /// Off, it reads as itself: its row keeps its mark, still served, and
+    /// lists the layers and panes its manifest declares, at once and after a
+    /// launch leaves it out; nothing of it is seated.
     #[test]
     fn heavy_a_bundled_package_turns_off_and_on_while_taji_runs() {
-        let mut rig = Rig::new();
-        let bundled = rig.root.path().join("bundled");
-        let dir = bundled.join("tiny");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(MANIFEST), tiny("0.1.0", "")).unwrap();
-        taji_plugin::script::write_script(&dir.join("bin"), &program("tiny"));
-        rig.reboot_bundled(&bundled);
-        let state = |row: &Value| {
-            (
-                row["enabled"].clone(),
-                row["reason"].clone(),
-                row["source"].clone(),
-                row["relaunch"].clone(),
-            )
-        };
-        let (on, off) = (
-            (json!(true), Value::Null, json!("build"), Value::Null),
-            (json!(false), json!("disabled"), json!("build"), Value::Null),
-        );
-        assert_eq!(state(&rig.row("tiny").unwrap()), on);
-        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
-        assert!(rig.registry.process("tiny").is_some());
-
-        assert_eq!(state(&rig.life("disable", "tiny").unwrap()), off);
-        assert!(rig.call("tiny/say").is_none(), "its verb is no plugin's");
-        assert!(rig.registry.process("tiny").is_none());
-        assert_eq!(rig.records().unwrap()["tiny"]["enabled"], json!(false));
-        assert_eq!(
-            error(rig.life("uninstall", "tiny")),
-            (409, "not_installed".into())
-        );
-
-        std::fs::remove_file(rig.data("tiny").join("started")).unwrap();
-        rig.reboot_bundled(&bundled);
-        assert_eq!(
-            state(&rig.row("tiny").unwrap()),
-            off,
-            "a launch leaves it out"
-        );
-        assert!(rig.call("tiny/say").is_none());
-        assert!(!rig.started("tiny"));
-
-        assert_eq!(state(&rig.life("enable", "tiny").unwrap()), on);
-        assert!(rig.started("tiny"), "started once at its enable");
-        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
-        assert!(rig.records().unwrap().get("tiny").is_none());
-        rig.reboot_bundled(&bundled);
-        assert_eq!(state(&rig.row("tiny").unwrap()), on);
-        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
-    }
-
-    /// A bundled package turned off reads as itself: its row keeps its mark,
-    /// still served, and lists the layers and panes its manifest declares,
-    /// at once and after a launch leaves it out; nothing of it is seated.
-    #[test]
-    fn heavy_a_bundled_package_turned_off_keeps_its_mark_and_lists_what_it_declares() {
         let mut rig = Rig::new();
         let bundled = rig.root.path().join("bundled");
         let dir = bundled.join("tiny");
@@ -3292,34 +3267,49 @@ label = "Board"
         std::fs::write(dir.join("ui/index.js"), "").unwrap();
         taji_plugin::script::write_script(&dir.join("bin"), &program("tiny"));
         rig.reboot_bundled(&bundled);
+        let state = |row: &Value| {
+            (
+                row["enabled"].clone(),
+                row["reason"].clone(),
+                row["source"].clone(),
+                row["relaunch"].clone(),
+            )
+        };
+        let (on, off) = (
+            (json!(true), Value::Null, json!("build"), Value::Null),
+            (json!(false), json!("disabled"), json!("build"), Value::Null),
+        );
         let labels = |rows: &Value| -> Vec<Value> {
             let rows = rows.as_array().into_iter().flatten();
             rows.map(|row| row["label"].clone()).collect()
         };
-        let face = |rig: &Rig| {
+        let reads_as_itself = |rig: &Rig, step: &str| {
             let row = rig.row("tiny").unwrap();
-            (
-                row["enabled"].clone(),
-                row["mark"]["src"].clone(),
-                labels(&row["layers"]),
-                labels(&row["ui"]["panes"]),
+            assert_eq!(row["mark"]["src"], json!("/plugin/tiny/mark"), "{step}");
+            assert_eq!(labels(&row["layers"]), [json!("Walls")], "{step}");
+            assert_eq!(labels(&row["ui"]["panes"]), [json!("Board")], "{step}");
+            assert_eq!(
                 rig.registry.mark("tiny").map(|(bytes, _)| bytes.to_vec()),
-            )
-        };
-        let read = |on: bool| {
-            (
-                json!(on),
-                json!("/plugin/tiny/mark"),
-                vec![json!("Walls")],
-                vec![json!("Board")],
                 Some(b"<svg/>".to_vec()),
-            )
+                "{step}"
+            );
         };
-        assert_eq!(face(&rig), read(true));
+        assert_eq!(state(&rig.row("tiny").unwrap()), on);
+        reads_as_itself(&rig, "on");
+        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
+        assert!(rig.registry.process("tiny").is_some());
 
-        rig.life("disable", "tiny").unwrap();
-        assert_eq!(face(&rig), read(false), "taken off");
+        assert_eq!(state(&rig.life("disable", "tiny").unwrap()), off);
+        assert!(rig.call("tiny/say").is_none(), "its verb is no plugin's");
+        assert!(rig.registry.process("tiny").is_none());
+        assert_eq!(rig.records().unwrap()["tiny"]["enabled"], json!(false));
+        assert_eq!(
+            error(rig.life("uninstall", "tiny")),
+            (409, "not_installed".into())
+        );
         let row = rig.row("tiny").unwrap();
+        assert_eq!(state(&row), off);
+        reads_as_itself(&rig, "taken off");
         assert_eq!(
             (&row["verbs"], &row["nodes"], &row["products"]),
             (&json!([]), &json!([]), &json!([])),
@@ -3327,14 +3317,33 @@ label = "Board"
         );
         assert!(!rig.registry.pane_kind("tiny.board"), "no pane of it opens");
 
+        std::fs::remove_file(rig.data("tiny").join("started")).unwrap();
         rig.reboot_bundled(&bundled);
-        assert_eq!(face(&rig), read(false), "left out by a launch");
+        assert_eq!(
+            state(&rig.row("tiny").unwrap()),
+            off,
+            "a launch leaves it out"
+        );
+        assert!(rig.call("tiny/say").is_none());
+        assert!(!rig.started("tiny"));
+        reads_as_itself(&rig, "left out by a launch");
         assert!(!rig.registry.pane_kind("tiny.board"));
+
+        assert_eq!(state(&rig.life("enable", "tiny").unwrap()), on);
+        assert!(rig.started("tiny"), "started once at its enable");
+        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
+        assert!(rig.records().unwrap().get("tiny").is_none());
+        rig.reboot_bundled(&bundled);
+        assert_eq!(state(&rig.row("tiny").unwrap()), on);
+        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
     }
 
     /// A compiled-in plugin's switch is recorded and read by the next launch
     /// alone: off, it runs on, its row's `relaunch` false, until a launch
-    /// leaves it out; on, it stays out, `relaunch` true, until the next.
+    /// leaves it out; on, it stays out, `relaunch` true, until the next. One
+    /// with no card has no switch: no verb moves it under a record left from
+    /// before this build held its id, and an off record, which no switch
+    /// wrote, leaves nothing out at the next launch.
     #[test]
     fn a_compiled_in_plugin_switches_at_the_next_launch() {
         const SHIPPED: &str = "id = \"shipped\"\nname = \"Shipped\"\nversion = \"0.1.0\"\nmark = { file = \"ui/mark.svg\" }\n\n[card]\nvalue = \"Says.\"\n\n[[kernel.verbs]]\nroute = \"shipped/say\"\ndescription = \"Says.\"\nschema = { type = \"object\" }\nscopes = [\"local\"]\n";
@@ -3392,60 +3401,54 @@ label = "Board"
             (json!(true), Value::Null, Value::Null)
         );
         assert_eq!(rig.call("shipped/say"), said);
-    }
 
-    /// `[orders]` widens a grant as a start at boot does: a bundled plugin
-    /// declaring it, started only by a call, waits for your consent by hand.
-    #[test]
-    fn heavy_a_bundled_plugin_with_orders_waits_for_consent() {
-        let mut rig = Rig::new();
-        let bundled = rig.root.path().join("bundled");
-        early(&bundled, "0.1.0", "", &[]);
-        let manifest = bundled.join("early").join(MANIFEST);
-        let toml = std::fs::read_to_string(&manifest).unwrap();
-        std::fs::write(&manifest, toml.replace("start = \"boot\"\n", "") + ORDERS).unwrap();
-        rig.reboot_bundled(&bundled);
-        let row = rig.row("early").unwrap();
-        assert_eq!(
-            (&row["enabled"], &row["reason"], &row["source"]),
-            (&json!(false), &json!("consent"), &json!("build")),
-            "{row}"
-        );
-        let (lines, digest) = (&row["consent"]["lines"], &row["consent"]["digest"]);
-        assert!(
-            (lines.as_array().unwrap().iter())
-                .any(|l| l.as_str().unwrap().starts_with("Proposes strategies ")),
-            "{row}"
-        );
-        let refused = rig.consent("early", None).unwrap_err();
-        assert_eq!(refused.status, 409, "{}", body_of(&refused));
-        let by_wire = rig.installed.enable("early", digest.as_str(), false);
-        let Err(refused) = rig.rt.block_on(by_wire) else {
-            panic!("consented not by hand")
+        let add = |registry: &mut Registry, wake: &crate::data::Wake| {
+            let held = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n";
+            registry.add(crate::plugin::tests::of(held), wake, None);
         };
-        assert_eq!(refused.status, 403, "{}", body_of(&refused));
-        let consented = rig.consent("early", digest.as_str()).unwrap();
+        let mut rig = Rig::with(add);
+        let record = json!({"tiny": {"version": "0.1.0", "publisher": "Acme", "sha256": "00", "lines": [], "enabled": true}});
+        std::fs::write(rig.state().join(RECORDS), record.to_string()).unwrap();
+        rig.installed = Rig::open(&rig.rt, &rig.registry, rig.host(unsandboxed()));
+        for (verb, id) in ["enable", "disable", "uninstall"]
+            .into_iter()
+            .flat_map(|verb| [(verb, "tiny"), (verb, "nobody")])
+        {
+            assert_eq!(
+                error(rig.life(verb, id)),
+                (409, "not_installed".into()),
+                "no card: {verb} {id}"
+            );
+        }
+        assert_eq!(rig.row("tiny").unwrap()["source"], json!("build"));
+        assert_eq!(rig.records().unwrap()["tiny"]["enabled"], json!(true));
+
+        let record = json!({ "tiny": Record::off() });
+        std::fs::write(rig.state().join(RECORDS), record.to_string()).unwrap();
+        rig.reboot_with(add);
+        let row = rig.row("tiny").unwrap();
         assert_eq!(
-            (&consented["enabled"], &consented["consent"]),
-            (&json!(true), &row["consent"]),
-            "{consented}"
+            (&row["enabled"], &row["reason"]),
+            (&json!(true), &Value::Null),
+            "no card: its off record leaves nothing out"
         );
     }
 
     /// Disabling a consented bundled plugin forgets the consent and ends its
     /// process and its sidecar, asked; its row waits for your consent again,
-    /// which starts it once more.
+    /// which starts it once more. A package that changed on disk since the
+    /// boot read it is loaded anew at the consent after a disable: it seats
+    /// not on the lines you consented to before, but answers 409 `consent`
+    /// with its own, which its row then shows; consenting to those seats what
+    /// you were shown.
     #[test]
     fn heavy_disabling_a_consented_bundled_plugin_ends_its_helpers_and_waits_for_consent_again() {
         let mut rig = Rig::new();
         let bundled = rig.root.path().join("bundled");
         let side = "\n[[sidecars]]\nname = \"side\"\nrun = [\"side\"]\n";
-        early(
-            &bundled,
-            "0.1.0",
-            side,
-            &[("side", "#!/bin/sh\nexec sleep 600\n")],
-        );
+        let and_aide = format!("{side}\n[[sidecars]]\nname = \"aide\"\nrun = [\"aide\"]\n");
+        let sleeps = "#!/bin/sh\nexec sleep 600\n";
+        early(&bundled, "0.1.0", side, &[("side", sleeps)]);
         rig.reboot_bundled(&bundled);
         let row = rig.row("early").unwrap();
         assert_eq!(
@@ -3484,28 +3487,13 @@ label = "Board"
         std::fs::remove_file(rig.data("early").join("started")).unwrap();
         rig.consent("early", digest.as_str()).unwrap();
         taji_types::testing::until("started at its next consent", || rig.started("early"));
-    }
 
-    /// A package that changed on disk since the boot read it is loaded anew
-    /// at the consent after a disable: it seats not on the lines you
-    /// consented to before, but answers 409 `consent` with its own, which
-    /// its row then shows; consenting to those seats what you were shown.
-    #[test]
-    fn heavy_a_package_changed_since_boot_is_not_seated_on_the_consent_to_its_old_lines() {
-        let mut rig = Rig::new();
-        let bundled = rig.root.path().join("bundled");
-        early(&bundled, "0.1.0", "", &[]);
-        rig.reboot_bundled(&bundled);
-        let digest = rig.row("early").unwrap()["consent"]["digest"].clone();
-        rig.consent("early", digest.as_str()).unwrap();
         rig.life("disable", "early").unwrap();
-
-        let side = "\n[[sidecars]]\nname = \"side\"\nrun = [\"side\"]\n";
         early(
             &bundled,
             "0.2.0",
-            side,
-            &[("side", "#!/bin/sh\nexec sleep 600\n")],
+            &and_aide,
+            &[("side", sleeps), ("aide", sleeps)],
         );
         let refused = rig.consent("early", digest.as_str()).unwrap_err();
         let body = body_of(&refused);
@@ -3516,7 +3504,7 @@ label = "Board"
         );
         assert_ne!(body["digest"], digest, "{body}");
         let helper =
-            json!("Runs side in the sandbox as its helper “side”, reaching only its own hosts.");
+            json!("Runs aide in the sandbox as its helper “aide”, reaching only its own hosts.");
         assert!(
             body["lines"].as_array().unwrap().contains(&helper),
             "{body}"
@@ -3574,6 +3562,9 @@ label = "Board"
         (status, body["error"].as_str().unwrap().to_string())
     }
 
+    /// An install whose process ends before its hello leaves no file and no
+    /// record; one that lands serves, is `installed` to its own artifact
+    /// again and to its offer, and is seated idle by the next boot.
     #[test]
     fn heavy_pack_then_install_round_trips() {
         let mut rig = Rig::new();
@@ -3582,6 +3573,16 @@ label = "Board"
             (sources.len(), arms.len())
         };
         let before = seats(&rig);
+        let ends = [("bin", "#!/bin/sh\nexit 0\n")];
+        let dir = rig.dir("tiny", &tiny("0.1.0", ""), &ends);
+        rig.pack(&[dir]);
+        assert_eq!(error(rig.install("tiny", "0.1.0")), (502, "start".into()));
+        assert!(rig.bare("tiny"));
+        assert!(rig.records().is_none());
+        assert!(rig.row("tiny").is_none());
+        assert!(rig.call("tiny/say").is_none());
+
+        rig.edit(|index| index.plugins.clear());
         rig.packed(&tiny("0.1.0", ""));
         let offer = rig.offer("tiny");
         let m = Manifest::parse(&tiny("0.1.0", ""));
@@ -3620,6 +3621,19 @@ label = "Board"
             json!({"version": "0.1.0", "publisher": "Acme", "enabled": true})
         );
 
+        let records = std::fs::read(rig.state().join(RECORDS)).unwrap();
+        let offer = rig.offer("tiny");
+        let (status, body) = said(rig.install("tiny", "0.1.0"));
+        assert_eq!(
+            (status, &body["error"], &body["reason"]),
+            (409, &json!("installed"), &json!("Tiny 0.1.0 is installed"))
+        );
+        assert_eq!(std::fs::read(rig.state().join(RECORDS)).unwrap(), records);
+        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
+        assert_eq!(offer["refused"], body, "its offer said so");
+        assert_eq!(offer["lines"], json!(lines));
+        assert_eq!(offer["added"], json!([]));
+
         let started = rig.state().join("plugins/tiny/data/started");
         std::fs::remove_file(&started).unwrap();
         rig.reboot();
@@ -3630,21 +3644,30 @@ label = "Board"
     }
 
     #[test]
-    fn no_registry_and_no_key_are_503() {
+    fn an_index_unnamed_unsigned_or_unlike_its_manifests_refuses_the_read_and_the_install() {
         let rig = Rig::new();
-        std::fs::remove_file(rig.state().join("settings.json")).unwrap();
-        let no = rig.installed.index(&[]).map(drop).unwrap_err();
-        assert_eq!(
-            (no.status, said_by(&no)["error"].clone()),
-            (503, json!("no_registry"))
-        );
-        assert_eq!(
-            error(rig.install_with("tiny", "0.1.0", "x")),
-            (503, "no_registry".into())
-        );
+        rig.packed(&tiny("0.1.0", ""));
+        let digest = rig.offer("tiny")["digest"].as_str().unwrap().to_string();
+        let refused = |step: &str, version: &str, status: u16, code: &str| {
+            let read = rig.installed.index(&[]).map(drop).unwrap_err();
+            assert_eq!(
+                (read.status, said_by(&read)["error"].clone()),
+                (status, json!(code)),
+                "{step}: the read"
+            );
+            assert_eq!(
+                error(rig.install_with("tiny", version, &digest)),
+                (status, code.into()),
+                "{step}: the install"
+            );
+            assert!(rig.bare("tiny"), "{step}");
+        };
+        let settings = rig.state().join("settings.json");
+        std::fs::remove_file(&settings).unwrap();
+        refused("no setting", "0.1.0", 503, "no_registry");
         let url = json!({ SETTING: "https://registry.example" }).to_string();
-        std::fs::write(rig.state().join("settings.json"), url).unwrap();
-        assert_eq!(rig.installed.index(&[]).unwrap_err().status, 503);
+        std::fs::write(&settings, url).unwrap();
+        refused("no file:// URL", "0.1.0", 503, "no_registry");
         for key in [None, Some("zz".to_string()), Some(hex(&[1; 31]))] {
             let refused = verifying(key).unwrap_err();
             assert_eq!(
@@ -3652,28 +3675,31 @@ label = "Board"
                 (503, json!("no_registry"))
             );
         }
-    }
+        rig.point(&rig.reg());
 
-    #[test]
-    fn a_bad_signature_refuses_the_read_and_the_install() {
-        let rig = Rig::new();
-        rig.packed(&tiny("0.1.0", ""));
-        let digest = rig.offer("tiny")["digest"].as_str().unwrap().to_string();
         let path = rig.reg().join("index.json");
-        let mut bytes = std::fs::read(&path).unwrap();
+        let signed = std::fs::read(&path).unwrap();
+        let mut bytes = signed.clone();
         let at = bytes.iter().position(|&b| b == b'A').unwrap();
         bytes[at] = b'B';
         std::fs::write(&path, bytes).unwrap();
-        let read = rig.installed.index(&[]).unwrap_err();
-        assert_eq!(
-            (read.status, said_by(&read)["error"].clone()),
-            (502, json!("signature"))
-        );
-        assert_eq!(
-            error(rig.install_with("tiny", "0.1.0", &digest)),
-            (502, "signature".into())
-        );
-        assert!(rig.bare("tiny"));
+        refused("a byte changed", "0.1.0", 502, "signature");
+        std::fs::write(&path, signed).unwrap();
+
+        rig.edit(|index| index.plugins[0].version = "0.2.0".into());
+        refused("another version", "0.2.0", 502, "registry");
+        rig.edit(|index| {
+            index.plugins[0].version = "0.1.0".into();
+            index.plugins[0].id = "tinier".into();
+        });
+        assert_eq!(rig.installed.index(&[]).unwrap_err().status, 502);
+        rig.edit(|index| {
+            index.plugins[0].id = "tiny".into();
+            index.plugins[0]
+                .texts
+                .insert("SKILL.md".into(), "extra".into());
+        });
+        refused("a text it does not show", "0.1.0", 502, "registry");
     }
 
     #[test]
@@ -3810,88 +3836,6 @@ label = "Board"
     }
 
     #[test]
-    fn an_entry_whose_id_or_version_or_texts_are_not_its_manifests_is_registry() {
-        let rig = Rig::new();
-        rig.packed(&tiny("0.1.0", ""));
-        rig.edit(|index| index.plugins[0].version = "0.2.0".into());
-        let read = rig.installed.index(&[]).unwrap_err();
-        assert_eq!(
-            (read.status, said_by(&read)["error"].clone()),
-            (502, json!("registry"))
-        );
-        assert_eq!(
-            error(rig.install_with("tiny", "0.2.0", "x")),
-            (502, "registry".into())
-        );
-        rig.edit(|index| {
-            index.plugins[0].version = "0.1.0".into();
-            index.plugins[0].id = "tinier".into();
-        });
-        assert_eq!(rig.installed.index(&[]).unwrap_err().status, 502);
-        rig.edit(|index| {
-            index.plugins[0].id = "tiny".into();
-            index.plugins[0]
-                .texts
-                .insert("SKILL.md".into(), "extra".into());
-        });
-        let read = rig.installed.index(&[]).unwrap_err();
-        assert_eq!(
-            (read.status, said_by(&read)["error"].clone()),
-            (502, json!("registry"))
-        );
-        assert!(rig.bare("tiny"));
-    }
-
-    /// An id the build holds, a first party's, and one the package's own
-    /// `plugins/` holds, reserved whether or not the package's copy loaded
-    /// (decision 11).
-    #[test]
-    fn an_id_taji_holds_is_claim_to_a_registry_plugin() {
-        let rig = Rig::with(|registry, wake| {
-            let held = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n";
-            registry.add(crate::plugin::tests::of(held), wake, None);
-        });
-        rig.packed(&tiny("0.1.0", ""));
-        assert_eq!(error(rig.install("tiny", "0.1.0")), (409, "claim".into()));
-        assert!(rig.bare("tiny"));
-        let alpaca = tiny("0.1.0", "")
-            .replace("\"tiny\"", "\"alpaca\"")
-            .replace("tiny/say", "alpaca/say");
-        rig.packed(&alpaca);
-        assert_eq!(error(rig.install("alpaca", "0.1.0")), (409, "claim".into()));
-        assert!(rig.bare("alpaca"));
-        assert_eq!(
-            rig.offer("alpaca")["refused"]["error"],
-            json!("claim"),
-            "its offer says so before an install"
-        );
-
-        let package = tempfile::tempdir().unwrap();
-        std::fs::create_dir(package.path().join("tiny")).unwrap();
-        std::fs::write(
-            package.path().join("tiny/taji-plugin.toml"),
-            "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n",
-        )
-        .unwrap();
-        let rig = Rig::with(|registry, _| registry.reserve(package.path()));
-        rig.packed(&tiny("0.1.0", ""));
-        assert_eq!(
-            said(rig.install("tiny", "0.1.0")),
-            (
-                409,
-                json!({
-                    "error": "claim",
-                    "reason": format!(
-                        "tiny ships in this Taji's package, at {}: a registry plugin takes an id of its own",
-                        package.path().join("tiny").display()
-                    )
-                })
-            )
-        );
-        assert!(rig.bare("tiny"));
-    }
-
-    #[test]
     fn a_venue_host_in_sign_in_or_net_hosts_is_claim() {
         let rig = Rig::with(|registry, wake| {
             registry.add(Arc::new(crate::plugin::tests::Brokery), wake, None);
@@ -3976,51 +3920,6 @@ label = "Board"
     }
 
     #[test]
-    fn a_manifest_with_no_process_is_unsupported() {
-        let registry = Registry::default();
-        let verb = tiny("0.1.0", "").replace("[process]\nrun = [\"bin\"]\n", "");
-        let refused =
-            admit(&Manifest::parse(&verb), &BTreeMap::new(), None, &registry).unwrap_err();
-        assert_eq!(
-            (refused.status, said_by(&refused)),
-            (
-                409,
-                json!({"error": "unsupported", "reason": "tiny: [[kernel.verbs]] needs a [process]"})
-            )
-        );
-        let products = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.1.0\"\n\n[[products]]\nname = \"p\"\ndescription = \"P.\"\ncolumns = [{ name = \"ts_utc\", type = \"int\" }]\n";
-        let refused = admit(
-            &Manifest::parse(products),
-            &BTreeMap::new(),
-            None,
-            &registry,
-        )
-        .unwrap_err();
-        assert_eq!(
-            (refused.status, said_by(&refused)),
-            (
-                409,
-                json!({"error": "unsupported", "reason": "tiny: [[products]] needs a [process]"})
-            )
-        );
-        let sidecars = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[[sidecars]]\nname = \"x\"\nrun = [\"taji-tailscale\"]\nruntime = \"bun\"\nsource = \"../evil.ts\"\n";
-        let refused = admit(
-            &Manifest::parse(sidecars),
-            &BTreeMap::new(),
-            None,
-            &registry,
-        )
-        .unwrap_err();
-        assert_eq!(
-            (refused.status, said_by(&refused)),
-            (
-                409,
-                json!({"error": "unsupported", "reason": "tiny: [[sidecars]] needs a [process]"})
-            )
-        );
-    }
-
-    #[test]
     fn an_offer_carries_its_manifests_description_and_pane_labels() {
         let rig = Rig::new();
         let ui = "\n[[ui.panes]]\nkind = \"tiny.levels\"\nlabel = \"Levels\"\n\n[[ui.panes]]\nkind = \"tiny.board\"\nlabel = \"Board\"\n";
@@ -4038,19 +3937,26 @@ label = "Board"
     }
 
     #[test]
-    fn a_pane_reads_only_a_catalog_get_or_its_own_product() {
+    fn a_pane_reads_only_a_catalog_get_or_its_own_product_and_a_grant_only_a_data_product() {
         let registry = Registry::default();
+        let admitted = |extra: String| {
+            let m = Manifest::parse(&tiny("0.1.0", &extra));
+            admit(&m, &BTreeMap::new(), None, &registry)
+        };
         let pane = |reads: &str| {
             let product = "\n[[products]]\nname = \"levels\"\ndescription = \"Levels.\"\ncolumns = [{ name = \"price\", type = \"decimal\" }]\n";
-            let ui = format!(
-                "\n[[ui.panes]]\nkind = \"tiny.levels\"\nlabel = \"Levels\"\nreads = [{reads}]\n"
+            admitted(format!(
+                "{product}\n[[ui.panes]]\nkind = \"tiny.levels\"\nlabel = \"Levels\"\nreads = [{reads}]\n"
+            ))
+        };
+        let grant = |reads: &str| admitted(format!("\n[grants]\nreads = [{reads}]\n"));
+        let refused = |read: &str, answer: Result<(), Reply>, reason: String| {
+            let refused = answer.unwrap_err();
+            assert_eq!(
+                (refused.status, said_by(&refused)),
+                (400, json!({"error": "reads", "reason": reason})),
+                "{read}"
             );
-            admit(
-                &Manifest::parse(&tiny("0.1.0", &format!("{product}{ui}"))),
-                &BTreeMap::new(),
-                None,
-                &registry,
-            )
         };
         pane(r#""/get/bars", "/get/tiny.levels", "/read/desk/<id>/layout", "/read/desk/<id>/chart/<pane>/view", "/read/trading/<acct>/ticket""#)
             .expect("each a GET the catalog or tiny holds");
@@ -4062,31 +3968,12 @@ label = "Board"
             "/verb/ui/quit",
             "/read/trading/<acct>/positions",
         ] {
-            let refused = pane(&format!("\"{read}\"")).unwrap_err();
-            assert_eq!(
-                (refused.status, said_by(&refused)),
-                (
-                    400,
-                    json!({"error": "reads", "reason": format!("[[ui.panes]] `tiny.levels`: reads `{read}` is no GET the route table or tiny's products hold")})
-                ),
-                "{read}"
+            let why = format!(
+                "[[ui.panes]] `tiny.levels`: reads `{read}` is no GET the route table or tiny's products hold"
             );
+            refused(read, pane(&format!("\"{read}\"")), why);
         }
-    }
-
-    #[test]
-    fn a_grant_reads_only_a_data_product() {
-        let registry = Registry::default();
-        let granting = |reads: &str| {
-            let grants = format!("\n[grants]\nreads = [{reads}]\n");
-            admit(
-                &Manifest::parse(&tiny("0.1.0", &grants)),
-                &BTreeMap::new(),
-                None,
-                &registry,
-            )
-        };
-        granting(r#""bars", "quotes", "tide.daily", "other-plugin.depth_2""#)
+        grant(r#""bars", "quotes", "tide.daily", "other-plugin.depth_2""#)
             .expect("each a core product or a plugin's");
         for read in [
             "positions",
@@ -4097,32 +3984,11 @@ label = "Board"
             "tide.",
             "a.b.c",
         ] {
-            let refused = granting(&format!("\"{read}\"")).unwrap_err();
-            assert_eq!(
-                (refused.status, said_by(&refused)),
-                (
-                    400,
-                    json!({"error": "reads", "reason": format!("grants: reads `{read}` is no data product: a core product's word or a plugin's `<id>.<name>`")})
-                ),
-                "{read}"
+            let why = format!(
+                "grants: reads `{read}` is no data product: a core product's word or a plugin's `<id>.<name>`"
             );
+            refused(read, grant(&format!("\"{read}\"")), why);
         }
-    }
-
-    #[test]
-    fn heavy_a_failed_install_leaves_no_file_and_no_record() {
-        let rig = Rig::new();
-        let dir = rig.dir(
-            "tiny",
-            &tiny("0.1.0", ""),
-            &[("bin", "#!/bin/sh\nexit 0\n")],
-        );
-        rig.pack(&[dir]);
-        assert_eq!(error(rig.install("tiny", "0.1.0")), (502, "start".into()));
-        assert!(rig.bare("tiny"));
-        assert!(rig.records().is_none());
-        assert!(rig.row("tiny").is_none());
-        assert!(rig.call("tiny/say").is_none());
     }
 
     #[test]
@@ -4351,6 +4217,22 @@ hint = "a symbol"
             ordering.contains(&"Proposes strategies that place equity and option orders (market, limit) on an account you choose; none trades until you arm it in Taji's window.".to_string()),
             "{ordering:#?}"
         );
+
+        let at = |url: &str| EVERY.replace("https://auth.every.example/authorize", url);
+        let got = lines(
+            &Manifest::parse(&at("https://auth.every.example/authorize?client=x#y")),
+            "Acme",
+            &BTreeMap::new(),
+        );
+        assert!(
+            got.iter()
+                .any(|l| l.starts_with("Signs you in at auth.every.example with")),
+            "{got:#?}"
+        );
+        assert_eq!(
+            Manifest::try_parse(&at("https://auth.every.example@example.com/authorize")).err(),
+            Some("taji-plugin.toml: sign_in: authorize is https://, with no user@".into())
+        );
     }
 
     const ORDERS: &str = "\n[orders]\nclasses = [\"option\", \"equity\"]\nkinds = [\"limit\", \"market\"]\nreprice = false\nruns = [\"child\"]\n";
@@ -4416,25 +4298,6 @@ hint = "a symbol"
         assert!(got.contains(&"Its panes place no orders.".to_string()));
     }
 
-    #[test]
-    fn a_sign_in_shows_its_authorize_host_alone_and_a_user_at_is_refused() {
-        let at = |url: &str| EVERY.replace("https://auth.every.example/authorize", url);
-        let got = lines(
-            &Manifest::parse(&at("https://auth.every.example/authorize?client=x#y")),
-            "Acme",
-            &BTreeMap::new(),
-        );
-        assert!(
-            got.iter()
-                .any(|l| l.starts_with("Signs you in at auth.every.example with")),
-            "{got:#?}"
-        );
-        assert_eq!(
-            Manifest::try_parse(&at("https://auth.every.example@example.com/authorize")).err(),
-            Some("taji-plugin.toml: sign_in: authorize is https://, with no user@".into())
-        );
-    }
-
     /// `tiny` with `top` above its `taji` range and `skill` naming `SKILL.md` and `refs/levels.md`.
     fn two_skills(top: &str) -> Manifest {
         Manifest::parse(&tiny("0.1.0", "").replacen(
@@ -4491,8 +4354,36 @@ hint = "a symbol"
         assert_ne!(one, two, "a changed refs/levels.md");
     }
 
+    /// The digest is a function of the lines and the artifact's sha256, and
+    /// `desk_records`, `notices` and a page each add one line to move it.
     #[test]
-    fn desk_records_notices_and_a_page_each_add_one_line_and_move_the_digest() {
+    fn the_digest_moves_with_any_line_and_the_sha() {
+        let shown = lines(
+            &Manifest::parse(&tiny("0.1.0", "")),
+            "Acme",
+            &BTreeMap::new(),
+        );
+        let sha = sha256(b"artifact");
+        let base = digest(&shown, &sha);
+        assert_eq!(
+            base,
+            digest(&shown.clone(), &sha),
+            "a function of its inputs"
+        );
+        assert_ne!(base, digest(&shown, &sha256(b"other")));
+        for i in 0..shown.len() {
+            let mut moved = shown.clone();
+            moved[i].push(' ');
+            assert_ne!(base, digest(&moved, &sha), "line {i}");
+        }
+        let mut joined = shown.clone();
+        let last = joined.pop().unwrap();
+        *joined.last_mut().unwrap() += &format!("\n{last}");
+        assert_ne!(base, digest(&joined, &sha), "two lines are not one");
+        let mut other = shown.clone();
+        other[0] = other[0].replace("Acme", "Other");
+        assert_ne!(base, digest(&other, &sha), "the publisher");
+
         let pane = "\n[[ui.panes]]\nkind = \"tiny.levels\"\nlabel = \"Levels\"\n";
         let paned = |panes: &str| Manifest::parse(&tiny("0.1.0", panes));
         let none = BTreeMap::new();
@@ -4503,7 +4394,6 @@ hint = "a symbol"
                 "Levels are strikes.\n".repeat(80),
             ),
         ]);
-        let sha = sha256(b"artifact");
         for (key, with, without, texts, line) in [
             (
                 "desk_records",
@@ -4542,37 +4432,55 @@ hint = "a symbol"
         }
     }
 
-    #[test]
-    fn the_digest_moves_with_any_line_and_the_sha() {
-        let lines = lines(
-            &Manifest::parse(&tiny("0.1.0", "")),
-            "Acme",
-            &BTreeMap::new(),
-        );
-        let sha = sha256(b"artifact");
-        let base = digest(&lines, &sha);
-        assert_eq!(
-            base,
-            digest(&lines.clone(), &sha),
-            "a function of its inputs"
-        );
-        assert_ne!(base, digest(&lines, &sha256(b"other")));
-        for i in 0..lines.len() {
-            let mut moved = lines.clone();
-            moved[i].push(' ');
-            assert_ne!(base, digest(&moved, &sha), "line {i}");
-        }
-        let mut joined = lines.clone();
-        let last = joined.pop().unwrap();
-        *joined.last_mut().unwrap() += &format!("\n{last}");
-        assert_ne!(base, digest(&joined, &sha), "two lines are not one");
-        let mut other = lines.clone();
-        other[0] = other[0].replace("Acme", "Other");
-        assert_ne!(base, digest(&other, &sha), "the publisher");
-    }
-
+    /// An id the build holds, a first party's, and one the package's own
+    /// `plugins/` holds, reserved whether or not the package's copy loaded
+    /// (decision 11); a `taji` range this one is out of; a claim another
+    /// plugin holds.
     #[test]
     fn a_plugin_this_kernel_will_not_seat_is_never_started() {
+        let rig = Rig::with(|registry, wake| {
+            let held = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n";
+            registry.add(crate::plugin::tests::of(held), wake, None);
+        });
+        rig.packed(&tiny("0.1.0", ""));
+        assert_eq!(error(rig.install("tiny", "0.1.0")), (409, "claim".into()));
+        assert!(rig.bare("tiny"));
+        let alpaca = tiny("0.1.0", "")
+            .replace("\"tiny\"", "\"alpaca\"")
+            .replace("tiny/say", "alpaca/say");
+        rig.packed(&alpaca);
+        assert_eq!(error(rig.install("alpaca", "0.1.0")), (409, "claim".into()));
+        assert!(rig.bare("alpaca"));
+        assert_eq!(
+            rig.offer("alpaca")["refused"]["error"],
+            json!("claim"),
+            "its offer says so before an install"
+        );
+
+        let package = tempfile::tempdir().unwrap();
+        std::fs::create_dir(package.path().join("tiny")).unwrap();
+        std::fs::write(
+            package.path().join("tiny/taji-plugin.toml"),
+            "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n",
+        )
+        .unwrap();
+        let rig = Rig::with(|registry, _| registry.reserve(package.path()));
+        rig.packed(&tiny("0.1.0", ""));
+        assert_eq!(
+            said(rig.install("tiny", "0.1.0")),
+            (
+                409,
+                json!({
+                    "error": "claim",
+                    "reason": format!(
+                        "tiny ships in this Taji's package, at {}: a registry plugin takes an id of its own",
+                        package.path().join("tiny").display()
+                    )
+                })
+            )
+        );
+        assert!(rig.bare("tiny"));
+
         let rig = Rig::with(|registry, wake| {
             let held =
                 "id = \"holder\"\nname = \"Holder\"\nversion = \"0.0.1\"\nclaims = [\"shared\"]\n";
@@ -4595,26 +4503,6 @@ hint = "a symbol"
         assert_eq!(error(rig.install("tiny", "0.2.0")), (409, "claim".into()));
         assert!(rig.bare("tiny"));
         assert!(!rig.state().join("plugins/tiny/data/started").exists());
-    }
-
-    #[test]
-    fn heavy_the_same_artifact_again_is_installed_to_its_install_and_its_offer() {
-        let rig = Rig::new();
-        rig.packed(&tiny("0.1.0", ""));
-        rig.install("tiny", "0.1.0").expect("installed");
-        let records = std::fs::read(rig.state().join(RECORDS)).unwrap();
-        let offer = rig.offer("tiny");
-        let (status, body) = said(rig.install("tiny", "0.1.0"));
-        assert_eq!(
-            (status, &body["error"], &body["reason"]),
-            (409, &json!("installed"), &json!("Tiny 0.1.0 is installed"))
-        );
-        assert_eq!(std::fs::read(rig.state().join(RECORDS)).unwrap(), records);
-        assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
-        assert_eq!(offer["refused"], body, "its offer said so");
-        let m = Manifest::parse(&tiny("0.1.0", ""));
-        assert_eq!(offer["lines"], json!(lines(&m, "Acme", &BTreeMap::new())));
-        assert_eq!(offer["added"], json!([]));
     }
 
     #[test]
@@ -4642,20 +4530,29 @@ hint = "a symbol"
         assert_eq!(get("test-page").0, 200);
     }
 
+    /// The manifest's `run[0]` packs 0755 and every other file 0644, whatever
+    /// mode the host's filesystem gave them (Windows has none): one tree, one digest.
+    /// A `[process.bun]` plugin's `run[0]` is a script Taji's Bun runs, not a program: 0644.
+    /// `.venv`, `node_modules` and `ui/`'s sources stay out.
     #[test]
-    fn pack_names_the_manifest_a_directory_lacks() {
+    fn pack_ships_the_manifests_files_and_modes_whatever_the_host_gave_them() {
         let rig = Rig::new();
-        let dir = rig.root.path().join("bare");
-        std::fs::create_dir(&dir).unwrap();
         let key = rig.root.path().join("key");
-        let why = pack::pack(&rig.reg(), &key, "Acme", std::slice::from_ref(&dir)).unwrap_err();
-        let named = format!("{}: ", dir.join("taji-plugin.toml").display());
-        assert!(why.starts_with(&named), "{why}");
-    }
-
-    #[test]
-    fn pack_leaves_out_venv_node_modules_and_ui_sources() {
-        let rig = Rig::new();
+        let packed = |dir: &PathBuf, registry: &str| {
+            let registry = rig.root.path().join(registry);
+            pack::pack(&registry, &key, "Acme", std::slice::from_ref(dir)).unwrap();
+            std::fs::read(registry.join("artifacts/tiny-0.1.0.tar.gz")).unwrap()
+        };
+        let modes = |gz: &[u8]| -> Vec<(String, u32)> {
+            let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(gz));
+            (archive.entries().unwrap())
+                .map(|e| {
+                    let e = e.unwrap();
+                    let name = e.path().unwrap().to_string_lossy().into_owned();
+                    (name, e.header().mode().unwrap())
+                })
+                .collect()
+        };
         let files = [
             (".venv/lib/x.py", "x"),
             ("node_modules/y/index.js", "y"),
@@ -4666,39 +4563,47 @@ hint = "a symbol"
             ("ui/app.tsx", "source"),
             ("ui/src/main.ts", "source"),
             ("lib/helper.sh", "helper"),
+            ("lib/tool", "x"),
         ];
         let dir = rig.dir("tiny", &tiny("0.1.0", ""), &files);
-        rig.pack(std::slice::from_ref(&dir));
-        let gz = std::fs::read(rig.reg().join("artifacts/tiny-0.1.0.tar.gz")).unwrap();
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(gz.as_slice()));
-        let names: Vec<String> = (archive.entries().unwrap())
-            .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
-            .collect();
+        let unix = packed(&dir, "unix");
+        assert_eq!(packed(&dir, "again"), unix, "deterministic");
+        for (file, mode) in [("bin", 0o644), ("lib/tool", 0o755)] {
+            std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        }
+        let other = packed(&dir, "other");
         assert_eq!(
-            names,
+            modes(&other),
             [
-                "bin",
-                "lib/helper.sh",
-                "taji-plugin.toml",
-                "ui/index.css",
-                "ui/index.js",
-                "ui/notes.svg"
+                ("bin", 0o755),
+                ("lib/helper.sh", 0o644),
+                ("lib/tool", 0o644),
+                ("taji-plugin.toml", 0o644),
+                ("ui/index.css", 0o644),
+                ("ui/index.js", 0o644),
+                ("ui/notes.svg", 0o644),
             ]
+            .map(|(name, mode)| (name.to_string(), mode))
         );
+        assert_eq!(unix, other, "the host's modes are not in the digest");
         let again = rig.root.path().join("again");
-        pack::pack(&again, &rig.root.path().join("key"), "Acme", &[dir]).unwrap();
-        assert_eq!(
-            std::fs::read(again.join("artifacts/tiny-0.1.0.tar.gz")).unwrap(),
-            gz,
-            "deterministic"
-        );
-        let refused = pack::pack(
-            &again,
-            &rig.root.path().join("key"),
-            "Other",
-            &[rig.root.path().join("src/tiny")],
-        );
-        assert!(refused.unwrap_err().contains("in the index already"));
+        let refused = pack::pack(&again, &key, "Other", &[dir]).unwrap_err();
+        assert!(refused.contains("in the index already"), "{refused}");
+
+        let toml =
+            tiny("0.1.0", "").replace("run = [\"bin\"]", "run = [\"main.ts\"]\n[process.bun]");
+        let bun = rig.dir("bun", &toml, &[("main.ts", "x")]);
+        std::fs::set_permissions(bun.join("main.ts"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let bun = modes(&packed(&bun, "bun"));
+        assert!(bun.contains(&("main.ts".to_string(), 0o644)), "{bun:?}");
+
+        let bare = rig.root.path().join("bare");
+        std::fs::create_dir(&bare).unwrap();
+        let why = pack::pack(&rig.reg(), &key, "Acme", std::slice::from_ref(&bare)).unwrap_err();
+        let named = format!("{}: ", bare.join("taji-plugin.toml").display());
+        assert!(why.starts_with(&named), "{why}");
     }
 
     /// A feature plugin's layers name a builder script and a shader under
@@ -4750,59 +4655,6 @@ shader = "ui/walls.wgsl"
         assert_eq!(row["enabled"], json!(true));
     }
 
-    /// The manifest's `run[0]` packs 0755 and every other file 0644, whatever
-    /// mode the host's filesystem gave them (Windows has none): one tree, one digest.
-    /// A `[process.bun]` plugin's `run[0]` is a script Taji's Bun runs, not a program: 0644.
-    #[test]
-    fn pack_takes_a_files_mode_from_the_manifest_not_the_host() {
-        let rig = Rig::new();
-        let packed = |dir: &PathBuf, registry: &str| {
-            let registry = rig.root.path().join(registry);
-            pack::pack(
-                &registry,
-                &rig.root.path().join("key"),
-                "Acme",
-                std::slice::from_ref(dir),
-            )
-            .unwrap();
-            std::fs::read(registry.join("artifacts/tiny-0.1.0.tar.gz")).unwrap()
-        };
-        let modes = |gz: &[u8]| -> Vec<(String, u32)> {
-            let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(gz));
-            (archive.entries().unwrap())
-                .map(|e| {
-                    let e = e.unwrap();
-                    let name = e.path().unwrap().to_string_lossy().into_owned();
-                    (name, e.header().mode().unwrap())
-                })
-                .collect()
-        };
-        let dir = rig.dir("tiny", &tiny("0.1.0", ""), &[("lib/tool", "x")]);
-        let unix = packed(&dir, "unix");
-        for (file, mode) in [("bin", 0o644), ("lib/tool", 0o755)] {
-            std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(mode))
-                .unwrap();
-        }
-        let other = packed(&dir, "other");
-        assert_eq!(
-            modes(&other),
-            [
-                ("bin".to_string(), 0o755),
-                ("lib/tool".to_string(), 0o644),
-                ("taji-plugin.toml".to_string(), 0o644)
-            ]
-        );
-        assert_eq!(unix, other, "the host's modes are not in the digest");
-
-        let toml =
-            tiny("0.1.0", "").replace("run = [\"bin\"]", "run = [\"main.ts\"]\n[process.bun]");
-        let bun = rig.dir("bun", &toml, &[("main.ts", "x")]);
-        std::fs::set_permissions(bun.join("main.ts"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        let bun = modes(&packed(&bun, "bun"));
-        assert!(bun.contains(&("main.ts".to_string(), 0o644)), "{bun:?}");
-    }
-
     /// `name` and `description` frontmatter, then `body`.
     fn skill(id: &str, body: &str) -> String {
         format!("---\nname: {id}\ndescription: How to use {id}.\n---\n\n{body}")
@@ -4843,8 +4695,10 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         serde_json::from_value(v.clone()).unwrap()
     }
 
+    /// An update enables, showing first the lines it adds; the same artifact
+    /// from another publisher shows every line, and is seated as theirs.
     #[test]
-    fn heavy_an_update_enables_and_reports_added() {
+    fn heavy_an_update_asks_the_lines_it_adds_and_another_publisher_every_line() {
         let rig = Rig::new();
         let one = skilled_toml(&tiny("0.1.0", ""));
         let dir = rig.dir(
@@ -4869,7 +4723,7 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             "\n[grants.net]\nhosts = [\"api.tiny.example\"]\n",
         ));
         let dir = rig.dir("tiny2", &two, &[("SKILL.md", &text)]);
-        rig.pack(&[dir]);
+        rig.pack(std::slice::from_ref(&dir));
         let offer = rig.offer_at("tiny", "0.2.0");
         let (lines, added) = (strings(&offer["lines"]), strings(&offer["added"]));
         assert_eq!(lines[0], "Updates Tiny from 0.1.0 to 0.2.0.");
@@ -4899,14 +4753,7 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         );
         assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
         assert_eq!(skill_of(&rig, "tiny"), Some(text));
-    }
 
-    #[test]
-    fn heavy_another_publisher_asks_every_line() {
-        let rig = Rig::new();
-        let dir = rig.dir("tiny", &tiny("0.1.0", ""), &[]);
-        rig.pack(std::slice::from_ref(&dir));
-        rig.install("tiny", "0.1.0").expect("installed");
         let sha = rig.sha("tiny");
         let other = rig.root.path().join("other");
         pack::pack(&other, &rig.root.path().join("key"), "Other", &[dir]).unwrap();
@@ -4918,7 +4765,7 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             "tiny is installed from Acme; this one is published by Other. Its link is not carried over."
         );
         assert_eq!(offer["added"], offer["lines"]);
-        let row = rig.install("tiny", "0.1.0").expect("installed from Other");
+        let row = rig.install("tiny", "0.2.0").expect("installed from Other");
         assert_eq!(row["publisher"], json!("Other"));
         assert_eq!(rig.records().unwrap()["tiny"]["publisher"], json!("Other"));
         assert_eq!(rig.sha("tiny"), sha, "the same artifact");
@@ -4930,71 +4777,6 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             .collect();
         assert_eq!(packages, [package(&rig.state(), "tiny", &sha)]);
         assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
-    }
-
-    /// A compiled-in plugin with no card has no switch (a carded one's:
-    /// `a_compiled_in_plugin_switches_at_the_next_launch`): no verb moves it
-    /// under a record left from before this build held its id, and an off
-    /// record, which no switch wrote, leaves nothing out at the next launch.
-    #[test]
-    fn a_compiled_in_plugin_with_no_card_is_switched_by_no_verb_and_no_record() {
-        let add = |registry: &mut Registry, wake: &crate::data::Wake| {
-            let held = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.0.1\"\n";
-            registry.add(crate::plugin::tests::of(held), wake, None);
-        };
-        let mut rig = Rig::with(add);
-        let record = json!({"tiny": {"version": "0.1.0", "publisher": "Acme", "sha256": "00", "lines": [], "enabled": true}});
-        std::fs::write(rig.state().join(RECORDS), record.to_string()).unwrap();
-        rig.installed = Rig::open(&rig.rt, &rig.registry, rig.host(unsandboxed()));
-        for (verb, id) in ["enable", "disable", "uninstall"]
-            .into_iter()
-            .flat_map(|verb| [(verb, "tiny"), (verb, "nobody")])
-        {
-            assert_eq!(
-                error(rig.life(verb, id)),
-                (409, "not_installed".into()),
-                "{verb} {id}"
-            );
-        }
-        assert_eq!(rig.row("tiny").unwrap()["source"], json!("build"));
-        assert_eq!(rig.records().unwrap()["tiny"]["enabled"], json!(true));
-
-        let record = json!({ "tiny": Record::off() });
-        std::fs::write(rig.state().join(RECORDS), record.to_string()).unwrap();
-        rig.reboot_with(add);
-        let row = rig.row("tiny").unwrap();
-        assert_eq!(
-            (&row["enabled"], &row["reason"]),
-            (&json!(true), &Value::Null)
-        );
-    }
-
-    #[test]
-    fn heavy_a_disabled_plugin_serves_no_form_and_no_skill() {
-        let rig = Rig::new();
-        let text = skill("tiny", "Use tiny/say.\n");
-        let toml = skilled_toml(&tiny("0.1.0", &LINK.replace("FORM", "tiny-note")));
-        let dir = rig.dir("tiny", &toml, &[("SKILL.md", &text)]);
-        rig.pack(&[dir]);
-        rig.install("tiny", "0.1.0").expect("installed");
-        assert_eq!(
-            (forms_of(&rig, "tiny"), skill_of(&rig, "tiny")),
-            (1, Some(text.clone()))
-        );
-        rig.life("disable", "tiny").expect("disabled");
-        assert_eq!((forms_of(&rig, "tiny"), skill_of(&rig, "tiny")), (0, None));
-        rig.life("enable", "tiny").expect("enabled");
-        assert_eq!(
-            (forms_of(&rig, "tiny"), skill_of(&rig, "tiny")),
-            (1, Some(text))
-        );
-        rig.rt.block_on(rig.registry.stop());
-        assert_eq!(rig.row("tiny").unwrap()["enabled"], json!(false));
-        assert_eq!(
-            forms_of(&rig, "tiny"),
-            0,
-            "a process that is off serves no form"
-        );
     }
 
     /// tiny with `SKILL.md` and `refs/levels.md`, packed, installed and its
@@ -5023,8 +4805,8 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
     }
 
     #[test]
-    fn heavy_an_uninstalled_plugins_skill_folder_is_removed() {
-        let rig = Rig::new();
+    fn heavy_uninstall_leaves_no_file_or_record() {
+        let mut rig = Rig::new();
         let laid = two_skills_installed(&rig);
         let folder = laid.join("references/plugins/tiny");
         assert_eq!(
@@ -5039,19 +4821,6 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             std::fs::read_to_string(laid.join("SKILL.md")).unwrap(),
             "# taji\n"
         );
-
-        rig.life("uninstall", "tiny").expect("uninstalled");
-        crate::resources::lay_plugins_into(&laid, &rig.registry);
-        assert!(!folder.exists());
-        let index = std::fs::read_to_string(laid.join("references/plugins.md")).unwrap();
-        assert!(!index.contains("tiny"), "{index}");
-    }
-
-    #[test]
-    fn heavy_uninstall_leaves_no_file_or_record() {
-        let mut rig = Rig::new();
-        rig.packed(&tiny("0.1.0", ""));
-        rig.install("tiny", "0.1.0").expect("installed");
         assert_eq!(rig.call("tiny/say"), Some((200, json!({"said": "hi"}))));
         let pid = std::fs::read_to_string(rig.state().join("plugins/tiny/pid")).unwrap();
         let pid = pid.split(' ').next().unwrap().to_string();
@@ -5069,6 +4838,10 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             .unwrap()
             .success();
         assert!(!alive, "its process is stopped");
+        crate::resources::lay_plugins_into(&laid, &rig.registry);
+        assert!(!folder.exists(), "its skill folder is removed");
+        let index = std::fs::read_to_string(laid.join("references/plugins.md")).unwrap();
+        assert!(!index.contains("tiny"), "{index}");
         rig.reboot();
         assert!(rig.row("tiny").is_none() && rig.bare("tiny"));
         assert_eq!(
@@ -5078,36 +4851,7 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
     }
 
     #[test]
-    fn heavy_an_uninstall_whose_plugin_locked_a_data_folder_leaves_nothing_for_the_next_install() {
-        let rig = Rig::new();
-        rig.packed(&tiny("0.1.0", ""));
-        rig.install("tiny", "0.1.0").expect("installed");
-        let outside = tempfile::tempdir().unwrap();
-        std::fs::write(outside.path().join("mine"), "mine").unwrap();
-        let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
-        let before = mode(outside.path());
-        // What a plugin can do inside its own `data/` from its sandbox.
-        let data = rig.state().join("plugins/tiny/data");
-        let locked = data.join("desks/d1");
-        std::fs::create_dir_all(locked.join("sub")).unwrap();
-        std::fs::write(locked.join("sub/x"), "x").unwrap();
-        for (dir, mode) in [(locked.join("sub"), 0o000), (locked.clone(), 0o500)] {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
-        }
-        std::os::unix::fs::symlink(outside.path(), data.join("up")).unwrap();
-        assert_eq!(
-            rig.life("uninstall", "tiny").expect("uninstalled"),
-            json!({"id": "tiny"})
-        );
-        assert!(rig.bare("tiny"), "nothing of tiny is left");
-        assert_eq!(mode(outside.path()), before, "a link out is not followed");
-        assert!(outside.path().join("mine").exists());
-        rig.install("tiny", "0.1.0").expect("installed again");
-        assert!(!data.join("desks").exists());
-    }
-
-    #[test]
-    fn heavy_an_uninstall_that_cannot_remove_its_folder_keeps_its_record_turned_off() {
+    fn heavy_an_uninstall_keeps_its_record_until_its_folder_is_gone_even_one_its_plugin_locked() {
         let mut rig = Rig::new();
         rig.packed(&tiny("0.1.0", ""));
         rig.install("tiny", "0.1.0").expect("installed");
@@ -5129,6 +4873,30 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         rig.life("uninstall", "tiny")
             .expect("uninstalled once it can be");
         assert!(rig.bare("tiny") && rig.row("tiny").is_none());
+
+        rig.install("tiny", "0.1.0").expect("installed again");
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("mine"), "mine").unwrap();
+        let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        let before = mode(outside.path());
+        // What a plugin can do inside its own `data/` from its sandbox.
+        let data = rig.state().join("plugins/tiny/data");
+        let locked = data.join("desks/d1");
+        std::fs::create_dir_all(locked.join("sub")).unwrap();
+        std::fs::write(locked.join("sub/x"), "x").unwrap();
+        for (dir, mode) in [(locked.join("sub"), 0o000), (locked.clone(), 0o500)] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::os::unix::fs::symlink(outside.path(), data.join("up")).unwrap();
+        assert_eq!(
+            rig.life("uninstall", "tiny").expect("uninstalled"),
+            json!({"id": "tiny"})
+        );
+        assert!(rig.bare("tiny"), "nothing of tiny is left");
+        assert_eq!(mode(outside.path()), before, "a link out is not followed");
+        assert!(outside.path().join("mine").exists());
+        rig.install("tiny", "0.1.0").expect("and again");
+        assert!(!data.join("desks").exists());
     }
 
     #[test]
@@ -5170,6 +4938,22 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             "its offer says the same"
         );
         assert!(rig.bare("tiny"));
+        let products = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.1.0\"\n\n[[products]]\nname = \"p\"\ndescription = \"P.\"\ncolumns = [{ name = \"ts_utc\", type = \"int\" }]\n";
+        let sidecars = "id = \"tiny\"\nname = \"Tiny\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[[sidecars]]\nname = \"x\"\nrun = [\"taji-tailscale\"]\nruntime = \"bun\"\nsource = \"../evil.ts\"\n";
+        for (table, toml) in [
+            ("[[kernel.verbs]]", needs.as_str()),
+            ("[[products]]", products),
+            ("[[sidecars]]", sidecars),
+        ] {
+            let m = Manifest::parse(toml);
+            let refused = admit(&m, &BTreeMap::new(), None, &Registry::default()).unwrap_err();
+            let reason = format!("tiny: {table} needs a [process]");
+            assert_eq!(
+                (refused.status, said_by(&refused)),
+                (409, json!({"error": "unsupported", "reason": reason})),
+                "{table}"
+            );
+        }
     }
 
     /// A budget left under an id no record names (a `TAJI_PLUGINS` or
@@ -5240,10 +5024,20 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         assert_eq!(names("tiny"), [json!("main")], "disabled");
     }
 
+    /// A written version seated clears the boot's refusal of its id; a
+    /// registry plugin under that id is refused, and its versions stay.
     #[test]
     fn heavy_a_registry_plugin_under_a_written_plugins_id_is_refused_and_keeps_its_versions() {
         let rig = Rig::new();
+        let held = Held::Stale {
+            version: 1,
+            why: "the boot's".into(),
+        };
+        lock(&rig.installed.refused).insert("tiny".into(), held);
         stored(&rig, "tiny", written("tiny", ""));
+        assert_eq!(rig.installed.versions("tiny").unwrap().seated, Some(1));
+        assert_eq!(lock(&rig.installed.refused).get("tiny"), None);
+
         rig.packed(&tiny("0.1.0", ""));
         let reason =
             "tiny is a plugin written on this machine: a registry plugin takes an id of its own";
@@ -5265,19 +5059,6 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             rig.records().unwrap()["tiny"]["written"]["versions"][0]["n"],
             1
         );
-    }
-
-    #[test]
-    fn heavy_a_written_version_seated_clears_the_boots_refusal_of_its_id() {
-        let rig = Rig::new();
-        let held = Held::Stale {
-            version: 1,
-            why: "the boot's".into(),
-        };
-        lock(&rig.installed.refused).insert("mine".into(), held);
-        stored(&rig, "mine", written("mine", ""));
-        assert_eq!(rig.installed.versions("mine").unwrap().seated, Some(1));
-        assert_eq!(lock(&rig.installed.refused).get("mine"), None);
     }
 
     #[test]
@@ -5345,7 +5126,7 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
     }
 
     #[test]
-    fn a_skill_without_its_frontmatter_or_of_500_lines_is_refused() {
+    fn a_skill_without_its_frontmatter_or_past_500_lines_or_64_kib_is_refused() {
         let wordy = format!(
             "---\nname: tiny\ndescription: {}\n---\n\nUse tiny/say.\n",
             "a".repeat(1025)
@@ -5393,10 +5174,7 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         ] {
             assert_eq!(skilled(id, text), Ok(()));
         }
-    }
 
-    #[test]
-    fn skills_past_64_kib_are_refused() {
         let line = format!("{}\n", "Use tiny/say. ".repeat(14));
         let past = skill("tiny", &line.repeat(400));
         assert!(past.len() > taji_plugin::SKILL_BYTES && past.lines().count() < 500);
@@ -5433,12 +5211,14 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         );
     }
 
+    /// A plugin's link form, skill and indicator script are served while it
+    /// is on: none while it is disabled or uninstalled, no form while its
+    /// process is off; its offer shows the script whole.
     #[test]
-    fn heavy_an_indicator_script_is_shown_whole_and_in_the_catalog_while_its_plugin_is_on() {
+    fn heavy_a_plugins_form_skill_and_script_are_served_only_while_it_is_on() {
         let rsi = include_str!("../../../../plugins/hello/indicators/hello_rsi.rs");
         let row = "\n[[kernel.indicators]]\nname = \"tiny_rsi\"\nsource = \"rsi.rs\"\n";
-        let toml = tiny("0.1.0", row);
-        let m = Manifest::parse(&toml);
+        let m = Manifest::parse(&tiny("0.1.0", row));
         assert_eq!(shown(&m), ["rsi.rs"]);
         let sha = sha256(b"artifact");
         let [one, two] = [rsi, "export default {};\n"].map(|text| {
@@ -5448,13 +5228,25 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         assert_ne!(one, two, "a changed script");
 
         let rig = Rig::new();
-        let source = |rig: &Rig| {
-            (rig.registry.indicators().script("tiny_rsi"))
-                .map(|(version, _)| version.source.to_string())
+        let served = |rig: &Rig| {
+            let script = (rig.registry.indicators().script("tiny_rsi"))
+                .map(|(version, owner)| (version.source.to_string(), owner.to_string()));
+            (forms_of(rig, "tiny"), skill_of(rig, "tiny"), script)
         };
-        let one = rig.dir("tiny", &toml, &[("rsi.rs", rsi)]);
+        let text = skill("tiny", "Use tiny/say.\n");
+        let on = |script: &str| {
+            let script = (script.to_string(), "tiny".to_string());
+            (1, Some(text.clone()), Some(script))
+        };
+        let toml = |version: &str| {
+            let form = LINK.replace("FORM", "tiny-note");
+            skilled_toml(&tiny(version, &format!("{form}{row}")))
+        };
         let changed = format!("{rsi}\n// 0.2.0\n");
-        let two = rig.dir("tiny2", &tiny("0.2.0", row), &[("rsi.rs", &changed)]);
+        let one = [("SKILL.md", text.as_str()), ("rsi.rs", rsi)];
+        let one = rig.dir("tiny", &toml("0.1.0"), &one);
+        let two = [("SKILL.md", text.as_str()), ("rsi.rs", changed.as_str())];
+        let two = rig.dir("tiny2", &toml("0.2.0"), &two);
         rig.pack(&[one, two]);
         let line = format!(
             "Adds the indicator tiny_rsi to the chart's catalog. Its script (rsi.rs):\n{rsi}"
@@ -5466,20 +5258,24 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
                 .contains(&json!(line))
         );
         rig.install("tiny", "0.1.0").expect("installed");
-        let (version, owner) = rig
-            .registry
-            .indicators()
-            .script("tiny_rsi")
-            .expect("listed");
-        assert_eq!((&*version.source, &*owner), (rsi, "tiny"));
+        assert_eq!(served(&rig), on(rsi));
         rig.life("disable", "tiny").expect("disabled");
-        assert_eq!(source(&rig), None);
+        assert_eq!(served(&rig), (0, None, None));
         rig.life("enable", "tiny").expect("enabled");
-        assert_eq!(source(&rig).as_deref(), Some(rsi));
+        assert_eq!(served(&rig), on(rsi));
         rig.install("tiny", "0.2.0").expect("updated");
-        assert_eq!(source(&rig), Some(changed));
+        assert_eq!(served(&rig), on(&changed));
         rig.life("uninstall", "tiny").expect("uninstalled");
-        assert_eq!(source(&rig), None);
+        assert_eq!(served(&rig), (0, None, None));
+
+        rig.install("tiny", "0.1.0").expect("installed again");
+        rig.rt.block_on(rig.registry.stop());
+        assert_eq!(rig.row("tiny").unwrap()["enabled"], json!(false));
+        assert_eq!(
+            forms_of(&rig, "tiny"),
+            0,
+            "a process that is off serves no form"
+        );
     }
 
     /// An alert above 70 on `plot`'s `rsi` on SPY, named `name`.
@@ -5517,7 +5313,7 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
     }
 
     #[test]
-    fn heavy_an_update_lists_each_alert_pinned_to_the_version_it_leaves() {
+    fn heavy_an_offer_lists_each_desk_that_keeps_its_own_script_and_each_alert_it_stops() {
         let rsi = include_str!("../../../../plugins/hello/indicators/hello_rsi.rs");
         let row = "\n[[kernel.indicators]]\nname = \"tiny_rsi\"\nsource = \"rsi.rs\"\n";
         let rig = Rig::new();
@@ -5525,42 +5321,6 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         let two = rig.dir("tiny2", &tiny("0.2.0", row), &[("rsi.rs", rsi)]);
         let dropping = rig.dir("tiny3", &tiny("0.3.0", ""), &[]);
         rig.pack(&[one, two, dropping]);
-        rig.install("tiny", "0.1.0").expect("installed");
-        let read = rig.offer_at("tiny", "0.2.0")["digest"].clone();
-
-        rig.desks.borrow_mut().push(Desk {
-            named: "“Swing”".into(),
-            watches: vec![rsi_alert("RSI high", "tiny_rsi@0.1.0")],
-            customs: Vec::new(),
-        });
-        let lines = strings(&rig.offer_at("tiny", "0.3.0")["lines"]);
-        assert_eq!(
-            lines[1],
-            "Stops the alert “RSI high” on SPY: it runs tiny_rsi@0.1.0, which Tiny 0.3.0 no longer has."
-        );
-
-        (rig.desks.borrow_mut()[0].watches).push(rsi_alert("RSI bare", "tiny_rsi"));
-        let lines = strings(&rig.offer_at("tiny", "0.2.0")["lines"]);
-        let stop = "Stops the alert “RSI high” on SPY: it runs tiny_rsi@0.1.0; set it again on tiny_rsi@0.2.0 to keep it.";
-        assert_eq!(lines[..2], ["Updates Tiny from 0.1.0 to 0.2.0.", stop]);
-        assert!(!lines.iter().any(|l| l.contains("RSI bare")));
-        assert_eq!(
-            error(rig.install_with("tiny", "0.2.0", read.as_str().unwrap())),
-            (409, "consent".into()),
-            "an alert added since the offer was read"
-        );
-        rig.install("tiny", "0.2.0").expect("updated");
-        assert!(!strings(&rig.records().unwrap()["tiny"]["lines"]).contains(&stop.to_string()));
-    }
-
-    #[test]
-    fn heavy_installing_a_script_over_a_desks_own_lists_that_desk() {
-        let rsi = include_str!("../../../../plugins/hello/indicators/hello_rsi.rs");
-        let row = "\n[[kernel.indicators]]\nname = \"tiny_rsi\"\nsource = \"rsi.rs\"\n";
-        let rig = Rig::new();
-        let one = rig.dir("tiny", &tiny("0.1.0", row), &[("rsi.rs", rsi)]);
-        let two = rig.dir("tiny2", &tiny("0.2.0", row), &[("rsi.rs", rsi)]);
-        rig.pack(&[one, two]);
         rig.desks.borrow_mut().extend([
             Desk {
                 named: "“Swing”".into(),
@@ -5584,11 +5344,32 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
             [over]
         );
         rig.install("tiny", "0.1.0").expect("installed");
-        let lines = strings(&rig.offer_at("tiny", "0.2.0")["lines"]);
+        let next = rig.offer_at("tiny", "0.2.0");
         assert!(
-            !lines.iter().any(|l| l.starts_with("On ")),
+            !strings(&next["lines"]).iter().any(|l| l.starts_with("On ")),
             "the installed version already runs it"
         );
+        let read = next["digest"].clone();
+
+        (rig.desks.borrow_mut()[1].watches).push(rsi_alert("RSI high", "tiny_rsi@0.1.0"));
+        let lines = strings(&rig.offer_at("tiny", "0.3.0")["lines"]);
+        assert_eq!(
+            lines[1],
+            "Stops the alert “RSI high” on SPY: it runs tiny_rsi@0.1.0, which Tiny 0.3.0 no longer has."
+        );
+
+        (rig.desks.borrow_mut()[1].watches).push(rsi_alert("RSI bare", "tiny_rsi"));
+        let lines = strings(&rig.offer_at("tiny", "0.2.0")["lines"]);
+        let stop = "Stops the alert “RSI high” on SPY: it runs tiny_rsi@0.1.0; set it again on tiny_rsi@0.2.0 to keep it.";
+        assert_eq!(lines[..2], ["Updates Tiny from 0.1.0 to 0.2.0.", stop]);
+        assert!(!lines.iter().any(|l| l.contains("RSI bare")));
+        assert_eq!(
+            error(rig.install_with("tiny", "0.2.0", read.as_str().unwrap())),
+            (409, "consent".into()),
+            "an alert added since the offer was read"
+        );
+        rig.install("tiny", "0.2.0").expect("updated");
+        assert!(!strings(&rig.records().unwrap()["tiny"]["lines"]).contains(&stop.to_string()));
     }
 
     /// `GET /read/routes` lists an enabled plugin's verb and product, and
@@ -5701,11 +5482,16 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         vault
     }
 
+    /// A data source with no link uninstalls under a locked vault; one whose
+    /// link is sealed only once the vault is open, its link forgotten with it.
     #[test]
-    fn heavy_a_data_source_passes_admit_and_uninstalls_with_no_link_record() {
+    fn heavy_uninstall_forgets_sealed_link_only_when_vault_is_open() {
         let _guard = crate::entitlements::vault::SESSION_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let _reset = SessionReset;
+        crate::entitlements::vault::lock_session();
+
         let id = "toy-l13-30";
         let toml = toy_source(id, "0.1.0");
         assert!(
@@ -5723,7 +5509,8 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         assert_eq!(row["enabled"], json!(true));
         let (sources, _) = rig.registry.vendors().seat();
         assert!(sources.iter().any(|s| s.facts().id == id));
-
+        // The vault that stays locked holds another source's link.
+        seal_test_record(&rig.state(), "toy-l13-33");
         assert_eq!(
             rig.life("uninstall", id).expect("uninstalled"),
             json!({ "id": id })
@@ -5731,18 +5518,8 @@ fields = [{ name = "note", label = "Note", kind = "text" }]
         assert!(rig.bare(id));
         let (sources, _) = rig.registry.vendors().seat();
         assert!(!sources.iter().any(|s| s.facts().id == id));
-    }
-
-    #[test]
-    fn heavy_uninstall_forgets_sealed_link_only_when_vault_is_open() {
-        let _guard = crate::entitlements::vault::SESSION_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let _reset = SessionReset;
-        crate::entitlements::vault::lock_session();
 
         let id = "toy-l13-31";
-        let rig = Rig::new();
         rig.packed(&toy_source(id, "0.1.0"));
         rig.install(id, "0.1.0").expect("installed");
         let vault = seal_test_record(&rig.state(), id);

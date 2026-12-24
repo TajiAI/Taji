@@ -2,18 +2,17 @@
 //! replays it with no worker call. `yahoo.py`'s `chain`, `expiries` and `info`
 //! are a fake worker's: no yfinance call, no network, no Python.
 
-use std::future::Ready;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{Value, json};
 use taji_brokerage::{DataProduct, InstrumentClass, Policy, Subject};
 
-use crate::error::TradingError;
 use crate::hub::Hub;
-use crate::hub::products::{self, Unit, serve_read};
+use crate::hub::products::{self, Unit};
 use crate::hub::raw;
 use crate::hub::store::{self, Store};
+use crate::hub::tests::rebuilt::{Chain, Seat};
 use crate::hub::tests::store as a_store;
 
 const FORMAT: &str = taji_yahoo::CHAINS_FORMAT;
@@ -274,135 +273,14 @@ async fn a_chain_is_not_knowable_before_it_answered() {
     assert!(refused.is_err(), "{refused:?}");
 }
 
-/// What the store alone answers: the vendor would panic.
-fn from_the_store(ask: &Unit, store: &Store, now: i64) -> Value {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    rt.block_on(serve_read(
-        ask,
-        taji_yahoo::provider(),
-        store,
-        now,
-        |_| -> Ready<Result<Value, TradingError>> { panic!("a vendor call: {ask:?}") },
-    ))
-    .expect("held")
-}
-
-fn read_held(store: &Store, day: &str) -> Vec<String> {
-    store::read_chain(
-        &store.root,
-        &store::chain_id(&item("AAPL"), taji_yahoo::provider()),
-        day,
-        i64::MIN,
-        i64::MAX,
-        i64::MAX,
-    )
-    .expect("the day")
-    .iter()
-    .map(|row| format!("{row:?}"))
-    .collect()
-}
-
-/// The first life of [`a_rebuild_answers_the_chain_from_the_log`]: a chain and a
-/// listing off the vendor, then what the store answers and holds of them, to
-/// `TAJI_STORE_CRASH_READ`.
-#[test]
-#[ignore = "a rebuild test's first life"]
-fn chain_child() {
-    let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-        return;
-    };
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let store = Store::new(root.into());
-    let hub = rt.block_on(seated(&store));
-    for words in ["", "strikes=0"] {
-        rt.block_on(hub.fetch_cut(&products::chain_ask(&item("AAPL"), words), &yahoo()))
-            .expect("a read");
-        store.settled().expect("landed");
+/// Two expiries of a call and a put, then their listing.
+pub(crate) fn chain() -> Chain {
+    Chain {
+        seat: |rt, store| Seat::over(rt.block_on(seated(store)), ()),
+        reads: vec![
+            (chain_unit("AAPL", &[]), 4, 2),
+            (chain_unit("AAPL", &[("strikes", "0")]), 0, 2),
+        ],
+        dumped: false,
     }
-    let asks = [
-        chain_unit("AAPL", &[]),
-        chain_unit("AAPL", &[("strikes", "0")]),
-    ];
-    let (read, ats): (Vec<Value>, Vec<i64>) = asks
-        .iter()
-        .zip(pulls(&store))
-        .map(|(ask, pull)| {
-            let at = pull.done_utc.expect("landed");
-            (from_the_store(ask, &store, at), at)
-        })
-        .unzip();
-    let day = jiff::Timestamp::from_microsecond(stamped_at(&read[0]))
-        .expect("a stamp")
-        .in_tz("America/New_York")
-        .expect("New York")
-        .date()
-        .to_string();
-    let held = read_held(&store, &day);
-    std::fs::write(
-        std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-        json!({"ats": ats, "day": day, "read": read, "held": held}).to_string(),
-    )
-    .expect("written");
-}
-
-/// With `catalog.db` and `taji.duckdb` gone a vendor that panics answers the JSON it
-/// answered byte for byte, the held rows carry the figures they carried, and every
-/// pull opens clean.
-#[test]
-fn a_rebuild_answers_the_chain_from_the_log() {
-    let tmp = tempfile::tempdir().expect("a root");
-    let root = tmp.path().join("store");
-    let read = tmp.path().join("read");
-    let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-        .args([
-            "--exact",
-            "hub::tests::raw_yahoo_chains::chain_child",
-            "--ignored",
-        ])
-        .env("TAJI_STORE_CRASH_ROOT", &root)
-        .env("TAJI_STORE_CRASH_READ", &read)
-        .output()
-        .expect("the child");
-    assert!(first.status.success(), "{first:?}");
-    for file in ["catalog.db", "taji.duckdb"] {
-        for suffix in ["", "-wal", "-shm", ".wal"] {
-            let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-        }
-    }
-    let before: Value =
-        serde_json::from_str(&std::fs::read_to_string(&read).expect("the first life's"))
-            .expect("json");
-    let store = Store::new(root);
-    let asks = [
-        chain_unit("AAPL", &[]),
-        chain_unit("AAPL", &[("strikes", "0")]),
-    ];
-    for (i, ask) in asks.iter().enumerate() {
-        let again = from_the_store(ask, &store, before["ats"][i].as_i64().unwrap());
-        assert_eq!(before["read"][i].to_string(), again.to_string());
-    }
-    assert_eq!(before["read"][0]["rows"].as_array().map(Vec::len), Some(4));
-    assert_eq!(before["read"][1]["rows"].as_array().map(Vec::len), Some(0));
-    assert_eq!(
-        before["read"][1]["expiries"].as_array().map(Vec::len),
-        Some(2)
-    );
-    let was: Vec<String> = serde_json::from_value(before["held"].clone()).expect("rows");
-    assert_eq!(was.len(), 4, "{before}");
-    assert!(was.iter().all(|row| row.contains("delta: Some")), "{was:?}");
-    assert_eq!(read_held(&store, before["day"].as_str().unwrap()), was);
-    store.settled().expect("open");
-    let logged = store.pull_rows().expect("the log").len();
-    let c = rusqlite::Connection::open(store.root.join("catalog.db")).expect("the catalog");
-    let mut errors = c
-        .prepare("SELECT error FROM applied ORDER BY pull_id")
-        .expect("a query");
-    let errors: Vec<Option<String>> = errors
-        .query_map([], |r| r.get(0))
-        .expect("rows")
-        .collect::<Result<_, _>>()
-        .expect("errors");
-    assert_eq!(errors.len(), logged, "a pull each");
-    assert!(logged >= 3, "two vendor pulls and the held chain's");
-    assert!(errors.iter().all(Option::is_none), "{errors:?}");
 }

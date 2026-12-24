@@ -1036,81 +1036,130 @@ mod tests {
         gap.is_valid(0).then(|| gap.value(0))
     }
 
+    /// A summed column adds per price and over the slice, a null adding nothing, and the sum of
+    /// a slice's 1-second sums is the sum of its rows.
     #[test]
-    fn a_summed_column_adds_per_price_and_over_the_slice_and_a_null_adds_nothing() {
-        let mut slice = summing(Grid::Every(5000));
+    fn a_summed_column_adds_per_price_and_over_the_slice_by_its_rows_or_by_their_sums() {
         let (a, b, c) = (100 * ONE, 101 * ONE, 102 * ONE);
-        let closed = slice
-            .take(&sized(&[
-                (1_000, vec![(a, Some(1.0)), (b, None)], Some(2)),
-                (2_000, vec![(b, Some(3.0)), (c, None)], None),
-                (3_000, vec![(a, Some(4.0))], Some(1)),
-                (5_000, vec![(a, Some(2.0))], None),
-            ]))
-            .unwrap()
-            .expect("the slice at 0 closed");
-        assert_eq!(prices(&closed), [a, b, c]);
-        assert_eq!(values_at(&closed, "value"), [Some(5.0), Some(3.0), None]);
-        assert_eq!(gap(&closed), Some(3));
-        let open = slice.open().unwrap();
-        assert_eq!(values_at(&open, "value"), [Some(2.0)]);
-        assert_eq!(gap(&open), None);
-    }
-
-    #[test]
-    fn a_sum_of_sums_is_the_sum_of_the_rows() {
-        let rows = sized(&[
-            (1_000, vec![(ONE, Some(1.0)), (2 * ONE, Some(2.0))], Some(1)),
-            (1_500, vec![(2 * ONE, Some(3.0))], None),
-            (2_000, vec![(ONE, None), (3 * ONE, Some(4.0))], Some(2)),
-            (4_200, vec![(3 * ONE, Some(5.0))], None),
-        ]);
-        let mut seconds = summing(Grid::Every(1000));
-        let mut framed: Vec<RecordBatch> = seconds.take(&rows).unwrap().into_iter().collect();
-        framed.extend(seconds.close());
-        let mut of_folds = summing(Grid::Every(5000));
-        for frame in framed {
-            of_folds
-                .take(&frame.project(&[0, 1, 2, 3, 4, 5]).unwrap())
-                .unwrap();
+        // A frame's prices, their values and its gap: those closed, then the open one.
+        for (case, rows, closed, open) in [
+            (
+                "a null in each column",
+                sized(&[
+                    (1_000, vec![(a, Some(1.0)), (b, None)], Some(2)),
+                    (2_000, vec![(b, Some(3.0)), (c, None)], None),
+                    (3_000, vec![(a, Some(4.0))], Some(1)),
+                    (5_000, vec![(a, Some(2.0))], None),
+                ]),
+                vec![(vec![a, b, c], vec![Some(5.0), Some(3.0), None], Some(3))],
+                (vec![a], vec![Some(2.0)], None),
+            ),
+            (
+                "two rows in a second",
+                sized(&[
+                    (1_000, vec![(ONE, Some(1.0)), (2 * ONE, Some(2.0))], Some(1)),
+                    (1_500, vec![(2 * ONE, Some(3.0))], None),
+                    (2_000, vec![(ONE, None), (3 * ONE, Some(4.0))], Some(2)),
+                    (4_200, vec![(3 * ONE, Some(5.0))], None),
+                ]),
+                vec![],
+                (
+                    vec![ONE, 2 * ONE, 3 * ONE],
+                    vec![Some(1.0), Some(5.0), Some(9.0)],
+                    Some(3),
+                ),
+            ),
+        ] {
+            let mut seconds = summing(Grid::Every(1000));
+            let mut framed: Vec<RecordBatch> = seconds.take(&rows).unwrap().into_iter().collect();
+            framed.extend(seconds.close());
+            let sums = (framed.iter())
+                .map(|frame| frame.project(&[0, 1, 2, 3, 4, 5]).unwrap())
+                .collect();
+            for (by, taken) in [("its rows", vec![rows]), ("their sums", sums)] {
+                let read = |f: RecordBatch| (prices(&f), values_at(&f, "value"), gap(&f));
+                let mut slice = summing(Grid::Every(5000));
+                let ended: Vec<_> = (taken.iter())
+                    .filter_map(|rows| slice.take(rows).unwrap())
+                    .map(read)
+                    .collect();
+                assert_eq!(ended, closed, "{case}, by {by}");
+                assert_eq!(slice.open().map(read).unwrap(), open, "{case}, by {by}");
+            }
         }
-        let mut of_rows = summing(Grid::Every(5000));
-        of_rows.take(&rows).unwrap();
-        let (of_folds, of_rows) = (of_folds.open().unwrap(), of_rows.open().unwrap());
-        assert_eq!(prices(&of_folds), prices(&of_rows));
-        assert_eq!(values_at(&of_folds, "value"), values_at(&of_rows, "value"));
-        assert_eq!(
-            values_at(&of_rows, "value"),
-            [Some(1.0), Some(5.0), Some(9.0)]
-        );
-        assert_eq!(gap(&of_folds), gap(&of_rows));
-        assert_eq!(gap(&of_rows), Some(3));
     }
 
+    /// A bar's or a span's slice starts and ends at its own, and a row none holds is in none.
     #[test]
-    fn a_bars_grid_starts_slices_at_its_bars_skips_rows_no_bar_counts_and_ends_a_bar_on() {
+    fn a_slice_of_bars_or_spans_ends_at_its_own_end_and_a_row_none_holds_is_in_none() {
         // Bars of a minute from 30 s; nothing before it counts.
         let bars = Grid::Bars {
             span_ms: 60_000,
             start: Arc::new(|ms| (ms >= 30_000).then(|| 30_000 + (ms - 30_000) / 60_000 * 60_000)),
         };
-        let mut slice = summing(bars);
-        let rows = sized(&[
-            (10_000, vec![(ONE, Some(8.0))], Some(8)),
-            (30_000, vec![(ONE, Some(1.0))], None),
-            (80_000, vec![(ONE, Some(2.0))], Some(1)),
-            (95_000, vec![(ONE, Some(4.0))], None),
-        ]);
-        let closed = slice.take(&rows).unwrap().expect("the bar at 30 s closed");
-        assert_eq!(at::<Int64Type>(&closed, "ts_ms"), 30_000);
-        assert_eq!(at::<Int64Type>(&closed, "span_ms"), 60_000);
-        assert_eq!(values_at(&closed, "value"), [Some(3.0)]);
-        assert_eq!(gap(&closed), Some(1));
-        let open = slice.open().unwrap();
-        assert_eq!(at::<Int64Type>(&open, "ts_ms"), 90_000);
-        assert!(forming(&open));
-        assert_eq!(slice.end(), Some(150_000));
-        assert_eq!(slice.late(&rows).unwrap(), [30_000]);
+        // 13 s to 20 s is in no span.
+        let bounds = |ms: i64| {
+            [(0, 10_000), (10_000, 13_000), (20_000, 50_000)]
+                .into_iter()
+                .find(|&(start, end)| (start..end).contains(&ms))
+        };
+        let spans = Grid::Spans {
+            bounds: Arc::new(bounds),
+        };
+        let one = |ms, value, gap| (ms, vec![(ONE, Some(value))], gap);
+        // A frame's start (ms), span, value and gap: those closed, in order, then the open one.
+        for (case, grid, rows, closed, open, end, late) in [
+            (
+                "bars",
+                bars,
+                vec![
+                    one(10_000, 8.0, Some(8)),
+                    one(30_000, 1.0, None),
+                    one(80_000, 2.0, Some(1)),
+                    one(95_000, 4.0, None),
+                ],
+                vec![(30_000, 60_000, vec![3.0], Some(1))],
+                (90_000, 60_000, vec![4.0], None),
+                150_000,
+                vec![30_000],
+            ),
+            (
+                "spans",
+                spans,
+                vec![
+                    one(1_000, 1.0, None),
+                    one(11_000, 1.0, None),
+                    one(12_000, 2.0, None),
+                    one(15_000, 8.0, None),
+                    one(20_000, 4.0, None),
+                    one(21_000, 2.0, None),
+                    one(60_000, 8.0, None),
+                ],
+                vec![
+                    (0, 10_000, vec![1.0], None),
+                    (10_000, 3_000, vec![3.0], None),
+                ],
+                (20_000, 30_000, vec![6.0], None),
+                50_000,
+                vec![0, 10_000],
+            ),
+        ] {
+            let read = |f: &RecordBatch| {
+                let ms = |col| at::<Int64Type>(f, col);
+                (ms("ts_ms"), ms("span_ms"), cells(f, "value"), gap(f))
+            };
+            let (mut slice, rows) = (summing(grid), sized(&rows));
+            let ended = slice.take(&rows).unwrap().expect(case);
+            let ended: Vec<_> = (0..ended.num_rows())
+                .map(|i| read(&ended.slice(i, 1)))
+                .collect();
+            assert_eq!(ended, closed, "{case}");
+            let now = slice.open().unwrap();
+            assert_eq!(read(&now), open, "{case}");
+            assert!(forming(&now), "{case}");
+            assert_eq!(slice.end(), Some(end), "{case}");
+            assert_eq!(slice.late(&rows).unwrap(), late, "{case}");
+        }
     }
 
     #[test]
@@ -1674,46 +1723,6 @@ mod tests {
         assert_eq!(slice.open().unwrap(), unfolded(2001));
     }
 
-    /// Spans `[0, 10 s)`, `[10 s, 13 s)` and `[20 s, 50 s)`; 13 s to 20 s is in none.
-    fn spans() -> Slice {
-        let bounds = |ms: i64| {
-            [(0, 10_000), (10_000, 13_000), (20_000, 50_000)]
-                .into_iter()
-                .find(|&(start, end)| (start..end).contains(&ms))
-        };
-        summing(Grid::Spans {
-            bounds: Arc::new(bounds),
-        })
-    }
-
-    #[test]
-    fn a_span_slice_closes_at_its_own_end_and_a_row_no_span_holds_is_in_none() {
-        let mut slice = spans();
-        let rows = sized(&[
-            (1_000, vec![(ONE, Some(1.0))], None),
-            (11_000, vec![(ONE, Some(1.0))], None),
-            (12_000, vec![(ONE, Some(2.0))], None),
-            (15_000, vec![(ONE, Some(8.0))], None),
-            (20_000, vec![(ONE, Some(4.0))], None),
-            (21_000, vec![(ONE, Some(2.0))], None),
-            (60_000, vec![(ONE, Some(8.0))], None),
-        ]);
-        let closed = slice.take(&rows).unwrap().expect("two spans closed");
-        let col = |name: &str| {
-            let held = closed.column_by_name(name).unwrap();
-            held.as_primitive::<Int64Type>().values().to_vec()
-        };
-        assert_eq!(col("ts_ms"), [0, 10_000]);
-        assert_eq!(col("span_ms"), [10_000, 3_000]);
-        assert_eq!(values_at(&closed, "value"), [Some(1.0)]);
-        assert_eq!(values_at(&closed.slice(1, 1), "value"), [Some(3.0)]);
-        let open = slice.open().unwrap();
-        assert_eq!(at::<Int64Type>(&open, "span_ms"), 30_000);
-        assert_eq!(values_at(&open, "value"), [Some(6.0)]);
-        assert_eq!(slice.end(), Some(50_000));
-        assert_eq!(slice.late(&rows).unwrap(), [0, 10_000]);
-    }
-
     /// A footprint second: its ms and `(price, buy, sell)` cells, `value` their sum.
     type Second = (i64, Vec<(i128, f64, f64)>);
 
@@ -1969,52 +1978,51 @@ mod tests {
         }
     }
 
-    /// Past 512 rows the members are one folded row: the extremes are the slice's own state.
+    /// Past 512 rows the members are one folded row, its figure lists null: the extremes are the
+    /// slice's own state, and the lists are figured off what it folded.
     #[test]
-    fn max_and_min_delta_are_the_running_deltas_extremes() {
-        let seconds: Vec<Second> = (0..600)
-            .map(|i| {
-                let (buy, sell) = if i < 300 { (1.0, 0.0) } else { (0.0, 2.0) };
-                (i * 10, vec![(px("100"), buy, sell)])
-            })
-            .collect();
-        let mut slice = figured(Some(("0", Some("0.01"))));
-        slice.take(&footprint(&seconds)).unwrap();
-        let open = slice.open().unwrap();
-        assert_eq!(float(&open, "delta"), Some(-300.0));
-        assert_eq!(float(&open, "max_delta"), Some(300.0));
-        assert_eq!(float(&open, "min_delta"), Some(-300.0));
-        let closed = slice
-            .take(&footprint(&[(60_000, vec![(px("100"), 0.0, 1.0)])]))
-            .unwrap()
-            .expect("the minute at 0 closed");
-        assert_eq!(float(&closed, "max_delta"), Some(300.0));
-        let open = slice.open().unwrap();
-        assert_eq!(float(&open, "max_delta"), Some(0.0));
-        assert_eq!(float(&open, "min_delta"), Some(-1.0));
-    }
-
-    #[test]
-    fn a_base_rows_null_figure_lists_fold() {
-        let seconds: Vec<Second> = (0..600)
-            .map(|i| {
-                (
-                    i * 10,
-                    vec![(px("100"), 1.0, 0.0), (px("100.01"), 0.0, 1.0)],
-                )
-            })
-            .collect();
-        let mut slice = figured(Some(("0", Some("0.01"))));
-        slice.take(&footprint(&seconds)).unwrap();
-        assert!(
-            slice.members[0]
-                .column_by_name("delta_at")
+    fn past_512_rows_the_deltas_are_the_running_extremes_and_each_prices_own() {
+        let (at, up) = (px("100"), px("100.01"));
+        let both = vec![(at, 1.0, 0.0), (up, 0.0, 1.0)];
+        for (case, first, then, [delta, max, min], buy, delta_at) in [
+            (
+                "bought, then sold",
+                vec![(at, 1.0, 0.0)],
+                vec![(at, 0.0, 2.0)],
+                [-300.0, 300.0, -300.0],
+                vec![300.0],
+                vec![-300.0],
+            ),
+            (
+                "a price for each side",
+                both.clone(),
+                both,
+                [0.0; 3],
+                vec![600.0, 0.0],
+                vec![600.0, -600.0],
+            ),
+        ] {
+            let second = |i: i64| (i * 10, (if i < 300 { &first } else { &then }).clone());
+            let seconds: Vec<Second> = (0..600).map(second).collect();
+            let mut slice = figured(Some(("0", Some("0.01"))));
+            slice.take(&footprint(&seconds)).unwrap();
+            let folded = slice.members[0].column_by_name("delta_at").unwrap();
+            assert!(folded.is_null(0), "{case}");
+            let open = slice.open().unwrap();
+            assert_eq!(float(&open, "delta"), Some(delta), "{case}");
+            assert_eq!(float(&open, "max_delta"), Some(max), "{case}");
+            assert_eq!(float(&open, "min_delta"), Some(min), "{case}");
+            assert_eq!(cells(&open, "buy"), buy, "{case}");
+            assert_eq!(cells(&open, "delta_at"), delta_at, "{case}");
+            let closed = slice
+                .take(&footprint(&[(60_000, vec![(at, 0.0, 1.0)])]))
                 .unwrap()
-                .is_null(0)
-        );
-        let open = slice.open().unwrap();
-        assert_eq!(values_at(&open, "buy"), [Some(600.0), Some(0.0)]);
-        assert_eq!(values_at(&open, "delta_at"), [Some(600.0), Some(-600.0)]);
+                .expect("the minute at 0 closed");
+            assert_eq!(float(&closed, "max_delta"), Some(max), "{case}");
+            let open = slice.open().unwrap();
+            assert_eq!(float(&open, "max_delta"), Some(0.0), "{case}");
+            assert_eq!(float(&open, "min_delta"), Some(-1.0), "{case}");
+        }
     }
 
     #[test]

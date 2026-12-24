@@ -133,9 +133,12 @@ fn a_record_is_present_without_a_password_and_reads_after_a_reopen_until_deleted
 }
 
 /// `present` gates every read and delete, because `unlock` on an absent vault
-/// CREATES one: it must answer false and leave no file behind.
+/// CREATES one: it must answer false and leave no file behind. A handle that
+/// saw the vault absent and unlocks after another created it must LOAD it, by
+/// the re-read under the creation lock, never mint a second, divergent vault
+/// (another salt and DEK) that would strand the first creator's records.
 #[test]
-fn an_absent_vault_holds_nothing_and_is_created_on_first_unlock() {
+fn an_absent_vault_holds_nothing_until_one_unlock_creates_it_and_a_late_one_loads_it() {
     let dir = setup();
     let handle = VaultHandle::open(dir.path()).unwrap();
     assert!(!handle.exists(), "no vault file before first unlock");
@@ -144,6 +147,13 @@ fn an_absent_vault_holds_nothing_and_is_created_on_first_unlock() {
         !vault_path(&dir).exists(),
         "a presence read must not create a vault"
     );
+    // This handle's snapshot is `Absent` from here on.
+    let late = VaultHandle::open(dir.path()).unwrap();
+    assert!(
+        !late.exists(),
+        "vault must start absent for the late handle"
+    );
+
     let vault = handle.unlock(&key()).unwrap();
     assert!(
         vault_path(&dir).exists(),
@@ -153,14 +163,26 @@ fn an_absent_vault_holds_nothing_and_is_created_on_first_unlock() {
         vault.read(&pid("first")).unwrap().is_none(),
         "the new vault holds no record"
     );
+    vault
+        .store(&pid("first"), &SecretBytes::from_slice(b"k"))
+        .unwrap();
+    vault.lock();
+
+    // Same password either way: what the lock protects is the salt + DEK the
+    // records were sealed under.
+    let v = late.unlock(&key()).unwrap();
+    assert_eq!(v.read(&pid("first")).unwrap().unwrap().expose(), b"k");
 }
 
 // ── Nonce uniqueness ─────────────────────────────────────────────────────────
 
+/// Every record of a vault is sealed under its own nonce, and another vault
+/// sealed to the same password mints its own salt, DEK, nonce and key id, so
+/// its wrapped DEK differs.
 #[test]
-fn record_nonces_are_unique() {
-    let dir = setup();
-    let v = VaultHandle::open(dir.path())
+fn records_have_distinct_nonces_and_vaults_distinct_dek_material() {
+    let d1 = setup();
+    let v = VaultHandle::open(d1.path())
         .unwrap()
         .unlock(&key())
         .unwrap();
@@ -170,37 +192,22 @@ fn record_nonces_are_unique() {
     }
     v.lock();
 
-    let bytes = std::fs::read(vault_path(&dir)).unwrap();
-    let (_hdr, rest) = format::Header::parse(&bytes).unwrap();
+    let b1 = std::fs::read(vault_path(&d1)).unwrap();
+    let (h1, rest) = format::Header::parse(&b1).unwrap();
     let records = format::read_records(rest).unwrap();
     let mut nonces: Vec<_> = records.iter().map(|r| r.nonce).collect();
     nonces.sort_unstable();
     nonces.dedup();
     assert_eq!(nonces.len(), 3, "each record must have a distinct nonce");
-}
 
-#[test]
-fn distinct_vaults_have_distinct_dek_material() {
-    let d1 = setup();
     let d2 = tempfile::tempdir().unwrap();
-    VaultHandle::open(d1.path())
-        .unwrap()
-        .unlock(&key())
-        .unwrap()
-        .lock();
     VaultHandle::open(d2.path())
         .unwrap()
         .unlock(&key())
         .unwrap()
         .lock();
-
-    let b1 = std::fs::read(vault_path(&d1)).unwrap();
     let b2 = std::fs::read(d2.path().join("secrets").join("vault.taji")).unwrap();
-    let (h1, _) = format::Header::parse(&b1).unwrap();
     let (h2, _) = format::Header::parse(&b2).unwrap();
-
-    // Same password, but a fresh salt + DEK + nonce + key_id per vault → the
-    // wrapped DEK differs.
     assert_ne!(h1.dek_nonce, h2.dek_nonce);
     assert_ne!(h1.key_id, h2.key_id);
     assert_ne!(h1.wrapped_dek, h2.wrapped_dek);
@@ -525,39 +532,6 @@ fn concurrent_first_unlock_is_consistent() {
             .unwrap();
         assert_eq!(vault.read(&pid("first")).unwrap().unwrap().expose(), b"k");
     }
-}
-
-#[test]
-fn create_absent_double_checks_and_loads_a_concurrent_create() {
-    // If the vault appears (created by another handle/process) between our
-    // `open()` Absent-snapshot and `create_absent`, the under-lock re-read must
-    // LOAD it — never mint a second, divergent vault (different salt/DEK) that
-    // would strand the first creator's records. This is the double-check that
-    // makes the creation lock correct rather than merely serialized.
-    let dir = tempfile::tempdir().expect("tempdir");
-
-    // Open while the vault is absent, so this handle's snapshot is `Absent`.
-    let handle = VaultHandle::open(dir.path()).unwrap();
-    assert!(!handle.exists(), "vault must start absent for this test");
-
-    // Someone else creates and populates the vault in the meantime.
-    {
-        let other = VaultHandle::open(dir.path())
-            .unwrap()
-            .unlock(&key())
-            .unwrap();
-        other
-            .store(&pid("first"), &SecretBytes::from_slice(b"k"))
-            .unwrap();
-        other.lock();
-    }
-
-    // Our stale-`Absent` handle now unlocks: `create_absent` must observe the
-    // vault-now-exists under the lock and load it, so we see the other's record
-    // (proving no divergent re-creation clobbered it). Same password either way:
-    // what the lock protects is the salt + DEK the records were sealed under.
-    let v = handle.unlock(&key()).unwrap();
-    assert_eq!(v.read(&pid("first")).unwrap().unwrap().expose(), b"k");
 }
 
 /// The password every process in the cross-process race holds. The race is
@@ -939,8 +913,11 @@ fn reads_first(v: &crate::UnlockedVault) {
     assert_eq!(v.read(&pid("first")).unwrap().unwrap().expose(), b"ka");
 }
 
+/// A device slot, enrolled in an open vault or sealed with the password at
+/// once, names its credential and opens for its own secret alone, the password
+/// opening the vault still; with no vault or no slot there is no device.
 #[test]
-fn a_device_slot_opens_for_its_secret_alone() {
+fn a_device_slot_enrolled_or_sealed_at_once_opens_for_its_secret_alone_beside_the_password() {
     let bare = setup();
     assert!(
         matches!(device_err(&bare, &SECRET), VaultError::NoDevice),
@@ -955,35 +932,37 @@ fn a_device_slot_opens_for_its_secret_alone() {
         "a vault with no slot"
     );
 
-    let dir = setup();
-    enrolled(&dir);
-    let h = VaultHandle::open(dir.path()).unwrap();
-    assert_eq!(h.device(), Some((CREDENTIAL.to_vec(), SALT)));
-    reads_first(&h.unlock_device(&SECRET).unwrap());
-    assert!(matches!(
-        device_err(&dir, &[8; 32]),
-        VaultError::DeviceInvalid
-    ));
-    reads_first(&h.unlock(&key()).unwrap());
+    for sealed in [false, true] {
+        eprintln!("case: sealed at once: {sealed}");
+        let dir = setup();
+        let h = if sealed {
+            let v = VaultHandle::open(dir.path())
+                .unwrap()
+                .seal(&key(), (CREDENTIAL, &SALT, &SECRET))
+                .unwrap();
+            let h = VaultHandle::open(dir.path()).unwrap();
+            v.store(&pid("first"), &SecretBytes::from_slice(b"ka"))
+                .unwrap();
+            h
+        } else {
+            enrolled(&dir);
+            VaultHandle::open(dir.path()).unwrap()
+        };
+        assert_eq!(h.device(), Some((CREDENTIAL.to_vec(), SALT)));
+        reads_first(&h.unlock_device(&SECRET).unwrap());
+        assert!(matches!(
+            device_err(&dir, &[8; 32]),
+            VaultError::DeviceInvalid
+        ));
+        reads_first(&h.unlock(&key()).unwrap());
+    }
 }
 
+/// A new password leaves the device slot byte identical and the old password
+/// opening nothing; another device's enrolment replaces the slot, and the first
+/// device's secret opens nothing.
 #[test]
-fn seal_writes_both_slots_at_once() {
-    let dir = setup();
-    let v = VaultHandle::open(dir.path())
-        .unwrap()
-        .seal(&key(), (CREDENTIAL, &SALT, &SECRET))
-        .unwrap();
-    let h = VaultHandle::open(dir.path()).unwrap();
-    assert_eq!(h.device(), Some((CREDENTIAL.to_vec(), SALT)));
-    v.store(&pid("first"), &SecretBytes::from_slice(b"ka"))
-        .unwrap();
-    reads_first(&h.unlock_device(&SECRET).unwrap());
-    reads_first(&h.unlock(&key()).unwrap());
-}
-
-#[test]
-fn rekey_keeps_the_device_slot_byte_identical() {
+fn a_rekey_keeps_the_device_slot_until_another_device_replaces_it() {
     let dir = setup();
     enrolled(&dir);
     let path = vault_path(&dir);
@@ -1003,12 +982,7 @@ fn rekey_keeps_the_device_slot_byte_identical() {
     ));
     reads_first(&h.unlock(&pass("new")).unwrap());
     reads_first(&h.unlock_device(&SECRET).unwrap());
-}
 
-#[test]
-fn another_device_replaces_the_slot() {
-    let dir = setup();
-    enrolled(&dir);
     let other: [u8; 32] = [3; 32];
     VaultHandle::open(dir.path())
         .unwrap()

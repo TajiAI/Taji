@@ -18,8 +18,8 @@ use taji_ibkr::{Dial, IbkrError, Snapshot, Tws, data};
 use taji_plugin::vendor::{Span, TickAsk, TickEvent, VendorError};
 use taji_types::px;
 
-mod chain_tests;
-mod raw_tests;
+pub(super) mod chain_tests;
+pub(super) mod raw_tests;
 
 /// A continuous future is refused before any dial; a future's book is its
 /// listing's own, an equity's smart depth on SMART.
@@ -465,35 +465,6 @@ fn aapl_calls(strikes: &[f64]) -> taji_ibkr::fake::FakeTws {
     fake
 }
 
-/// A live index chain streams every root's contracts.
-#[tokio::test]
-async fn a_live_index_chain_streams_every_root() {
-    use std::sync::Arc;
-    let fake = Arc::new(spx_calls());
-    let (tx, _rx) = crate::hub::tick_channel(16);
-    let ask = TickAsk {
-        asked: "index:$SPX".parse().unwrap(),
-        ..live_chain(1.0, 10_000.0)
-    };
-    let tws = fake.clone();
-    let held = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current());
-    let task = tokio::spawn(async move {
-        chain_live(tws.as_ref(), &ask, &held.cx(taji_ibkr::provider()), &tx).await
-    });
-    crate::hub::tests::settle("both roots opened", || {
-        fake.streams.lock().unwrap().len() == 2
-    })
-    .await;
-    assert_eq!(
-        *fake.streams.lock().unwrap(),
-        [
-            "market_data SPX   261218C05800000",
-            "market_data SPXW  261218C05800000"
-        ]
-    );
-    task.abort();
-}
-
 fn live_chain(strike_min: f64, strike_max: f64) -> TickAsk {
     TickAsk {
         class: InstrumentClass::Option,
@@ -544,10 +515,11 @@ struct LiveChain {
     rows: Vec<(&'static str, &'static str, &'static str, Option<Decimal>)>,
 }
 
-/// One quote stream per contract inside the filter; each change is one row in
-/// the chain quote's keys, an equity option's under its OCC, a future option's
-/// under the contract's spelling, its trading class as the root and the class's
-/// multiplier; a refusal on any contract ends the chain in IB's words.
+/// One quote stream per contract inside the filter, an index's on every root;
+/// each change is one row in the chain quote's keys, an equity option's under
+/// its OCC, a future option's under the contract's spelling, its trading class
+/// as the root and the class's multiplier; a refusal on any contract ends the
+/// chain in IB's words.
 #[tokio::test]
 async fn a_live_chain_streams_one_row_per_change_under_its_contract() {
     for case in [
@@ -579,6 +551,16 @@ async fn a_live_chain_streams_one_row_per_change_under_its_contract() {
             streams: ["NQZ26 C28750", "NQZ26 C29000"],
             ticks: vec![(1, TickType::DelayedBid, 410.5)],
             rows: vec![("NQZ26 C29000", "NQZ26", "NQ", px::from_f64(410.5))],
+        },
+        LiveChain {
+            fake: spx_calls(),
+            ask: TickAsk {
+                asked: "index:$SPX".parse().unwrap(),
+                ..live_chain(1.0, 10_000.0)
+            },
+            streams: ["SPX   261218C05800000", "SPXW  261218C05800000"],
+            ticks: vec![],
+            rows: vec![],
         },
     ] {
         let (class, asked) = (case.ask.class, case.ask.asked.to_string());

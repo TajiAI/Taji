@@ -141,7 +141,7 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use taji_plugin::report::Said;
-    use wiremock::matchers::{body_json, method};
+    use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn secret(url: &str) -> Secret {
@@ -188,43 +188,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn link_posts_hello_and_links_on_2xx() {
+    async fn link_posts_hello_and_links_only_when_it_lands() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
+            .and(path("/"))
             .and(body_json(serde_json::json!({ "text": "Linked to Taji." })))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
             .mount(&server)
             .await;
-        let (report, log) = recorder();
-        let linked = Webhook::default()
-            .link(secret(&server.uri()), &report)
-            .await
-            .unwrap();
-        assert!(linked.owner.is_none());
-        assert_eq!(linked.secret, secret(&server.uri()));
-        assert_eq!(*log.lock().unwrap(), vec![Said::At("type".into())]);
-    }
-
-    #[tokio::test]
-    async fn link_refuses_with_send_when_the_hello_does_not_land() {
-        let server = MockServer::start().await;
         Mock::given(method("POST"))
+            .and(path("/broken"))
             .respond_with(ResponseTemplate::new(500))
             .expect(1)
             .mount(&server)
             .await;
-        for (case, url) in [
-            ("a 500", server.uri()),
+        for (case, url, lands) in [
+            ("a 204", server.uri(), true),
+            ("a 500", format!("{}/broken", server.uri()), false),
             // Port 1 is never an ephemeral port, so no parallel test listens there.
-            ("a dead port", "http://127.0.0.1:1/h".to_string()),
+            ("a dead port", "http://127.0.0.1:1/h".to_string(), false),
         ] {
             let (report, log) = recorder();
-            let Err(Failed::Word(word)) = Webhook::default().link(secret(&url), &report).await
-            else {
-                panic!("{case}: expected Word(\"send\")");
-            };
-            assert_eq!(word, "send", "{case}");
+            match Webhook::default().link(secret(&url), &report).await {
+                Ok(linked) if lands => {
+                    assert!(linked.owner.is_none(), "{case}");
+                    assert_eq!(linked.secret, secret(&url), "{case}");
+                }
+                Err(Failed::Word(word)) if !lands => assert_eq!(word, "send", "{case}"),
+                Ok(_) => panic!("{case}: linked"),
+                Err(why) => panic!("{case}: {why:?}"),
+            }
             assert_eq!(
                 *log.lock().unwrap(),
                 vec![Said::At("type".into())],
@@ -277,15 +271,37 @@ mod tests {
         }
     }
 
+    /// A redirect is a refusal, never followed.
     #[tokio::test]
     async fn a_failed_send_says_why_without_the_url() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
+            .and(path("/secret-token"))
             .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/moved/secret-token"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}/target", server.uri())),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/target"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
             .mount(&server)
             .await;
         for (case, base, want) in [
             ("a 500", server.uri(), ("refused", "500")),
+            (
+                "a redirect",
+                format!("{}/moved", server.uri()),
+                ("refused", "307"),
+            ),
             (
                 "a dead port",
                 "http://127.0.0.1:1".to_string(),
@@ -382,31 +398,5 @@ mod tests {
         };
         assert!(why.contains("waits 0 s"), "{why}");
         assert!(hook.send(&url, "", &text("c")).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn redirects_are_not_followed() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(wiremock::matchers::path("/start"))
-            .respond_with(
-                ResponseTemplate::new(307)
-                    .insert_header("location", format!("{}/target", server.uri())),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(wiremock::matchers::path("/target"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let url = format!("{}/start", server.uri());
-        let Err(Failed::Refused(e)) = Webhook::default().send(&secret(&url), "", &text("x")).await
-        else {
-            panic!("expected Refused on 307 redirect");
-        };
-        assert!(e.contains("307"), "expected 307 in error, got: {e}");
     }
 }

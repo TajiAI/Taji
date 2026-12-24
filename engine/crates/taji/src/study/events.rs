@@ -1028,8 +1028,29 @@ mod tests {
         run::measure(spec, &plan, &key, &bars, &ends, None, &rows, cx).expect("measures")
     }
 
+    /// A row is entered at the first session open from the instant it is
+    /// knowable; one knowable after the span's end is no event, and every
+    /// read is as of that end.
     #[test]
-    fn a_row_knowable_after_the_span_scores_nothing() {
+    fn a_row_enters_at_the_first_open_from_its_instant_and_after_the_span_scores_nothing() {
+        let all = bars(30);
+        // Mondays: one dated, one knowable at 10:00 ET, after the open.
+        let (dated, ten) = (all[5].time, all[10].time);
+        let read = earnings_reader(vec![
+            earning(dated, None, None),
+            earnings::Row {
+                knowable_utc: ten + 15 * 3_600,
+                ..earning(ten, None, None)
+            },
+        ]);
+        let entering = spec(json!({
+            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
+            "horizons": [1],
+        }));
+        let m = with(&all, &read, |cx| measured(&entering, cx));
+        let entered: Vec<i64> = m.events.iter().map(|e| e.at).collect();
+        assert_eq!(entered, [all[6].time, all[11].time]);
+
         let bars = bars(60);
         let to = bars[40].time;
         let rows = vec![
@@ -1049,27 +1070,6 @@ mod tests {
         }));
         let study: Study = with(&bars, &read, |cx| run::run(spec, cx)).expect("runs");
         assert_eq!(study.card.rows[0].scored.events, 1, "{}", study.card.text());
-    }
-
-    #[test]
-    fn a_daily_bar_is_entered_at_its_session_open() {
-        let bars = bars(30);
-        // Mondays: one dated, one knowable at 10:00 ET, after the open.
-        let (dated, ten) = (bars[5].time, bars[10].time);
-        let read = earnings_reader(vec![
-            earning(dated, None, None),
-            earnings::Row {
-                knowable_utc: ten + 15 * 3_600,
-                ..earning(ten, None, None)
-            },
-        ]);
-        let spec = spec(json!({
-            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
-            "horizons": [1],
-        }));
-        let m = with(&bars, &read, |cx| measured(&spec, cx));
-        let entered: Vec<i64> = m.events.iter().map(|e| e.at).collect();
-        assert_eq!(entered, [bars[6].time, bars[11].time]);
     }
 
     #[test]
@@ -1131,9 +1131,11 @@ mod tests {
     /// prior session's, amc the report day's, an untimed row's the bar before
     /// entry. Run with `each_event`, each timed case reads its implied move
     /// at that close, 16:00 in New York (21:00Z in winter), until five
-    /// minutes past it; an untimed row reads none.
+    /// minutes past it. An untimed row, and a study not run with
+    /// `each_event`, not a `window` or not of earnings, reads no chain.
     #[test]
-    fn an_earnings_window_starts_at_the_close_before_its_report_and_reads_its_implied_move_there() {
+    fn an_earnings_window_starts_at_the_close_before_its_report_and_only_each_event_reads_a_move_there()
+     {
         let bars = bars(60);
         // Mondays; a date-only row enters on Tuesday.
         let (bmo, amc) = (20, 30);
@@ -1142,10 +1144,8 @@ mod tests {
             earning(bars[amc].time, Some("amc"), None),
             earning(bars[40].time, None, None),
         ]);
-        let windows = spec(json!({
-            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
-            "measure": "window", "horizons": [1],
-        }));
+        let earnings = json!({"product": "earnings", "symbols": ["equity:AAPL"]});
+        let windows = spec(json!({"events": earnings, "measure": "window", "horizons": [1]}));
         let m = with(&bars, &read, |cx| measured(&windows, cx));
         let close = |i: usize| px::to_f64(bars[i].close);
         let window = |base: usize| close(base + 1) / close(base) - 1.0;
@@ -1160,6 +1160,20 @@ mod tests {
             (asked.borrow_mut()).push((symbol.to_string(), day.to_string(), close, until));
             Some(0.041)
         };
+        let listed = json!({"list": [{"symbol": "equity:AAPL", "at_utc": bars[bmo].time}]});
+        for spec in [
+            windows.clone(),
+            spec(json!({"events": earnings, "horizons": [1], "each_event": true})),
+            spec(
+                json!({"events": listed, "measure": "window", "horizons": [1], "each_event": true}),
+            ),
+        ] {
+            let m = with_implied(&bars, &read, Some(&implied), |cx| measured(&spec, cx));
+            assert!(!m.events.is_empty(), "{spec:?}");
+            assert!(m.events.iter().all(|e| e.implied.is_none()), "{spec:?}");
+            assert_eq!((asked.borrow().len(), m.reports), (0, 0), "{spec:?}");
+        }
+
         let each = Spec {
             each_event: true,
             ..windows
@@ -1167,55 +1181,18 @@ mod tests {
         let m = with_implied(&bars, &read, Some(&implied), |cx| measured(&each, cx));
         let closed = |i: usize| bars[i].time + 21 * 3_600;
         let day = |i: usize| date(bars[i].time).to_string();
-        assert_eq!(
-            asked.into_inner(),
-            [
-                (
-                    "equity:AAPL".to_owned(),
-                    day(bmo),
-                    closed(bmo - 1),
-                    closed(bmo - 1) + 300
-                ),
-                (
-                    "equity:AAPL".to_owned(),
-                    day(amc),
-                    closed(amc),
-                    closed(amc) + 300
-                ),
-            ]
-        );
+        let ask = |report: usize, from: usize| {
+            (
+                "equity:AAPL".to_owned(),
+                day(report),
+                closed(from),
+                closed(from) + 300,
+            )
+        };
+        assert_eq!(asked.into_inner(), [ask(bmo, bmo - 1), ask(amc, amc)]);
         let implied: Vec<Option<f64>> = m.events.iter().map(|e| e.implied).collect();
         assert_eq!(implied, [Some(0.041), Some(0.041), None]);
         assert_eq!(m.reports, 2);
-    }
-
-    /// A study not run with `each_event`, not a `window`, or not of earnings
-    /// reads no chain.
-    #[test]
-    fn only_an_each_event_earnings_window_reads_an_implied_move() {
-        let bars = bars(60);
-        let read = earnings_reader(vec![
-            earning(bars[20].time, Some("bmo"), None),
-            earning(bars[30].time, Some("amc"), None),
-        ]);
-        let asked = std::cell::Cell::new(0);
-        let implied = |_: &Subject, _: jiff::civil::Date, _: i64, _: i64| {
-            asked.set(asked.get() + 1);
-            Some(0.041)
-        };
-        let earnings = json!({"product": "earnings", "symbols": ["equity:AAPL"]});
-        let listed = json!({"list": [{"symbol": "equity:AAPL", "at_utc": bars[20].time}]});
-        for spec in [
-            json!({"events": earnings, "measure": "window", "horizons": [1]}),
-            json!({"events": earnings, "horizons": [1], "each_event": true}),
-            json!({"events": listed, "measure": "window", "horizons": [1], "each_event": true}),
-        ] {
-            let spec = self::spec(spec);
-            let m = with_implied(&bars, &read, Some(&implied), |cx| measured(&spec, cx));
-            assert!(!m.events.is_empty(), "{spec:?}");
-            assert!(m.events.iter().all(|e| e.implied.is_none()), "{spec:?}");
-            assert_eq!((asked.get(), m.reports), (0, 0), "{spec:?}");
-        }
     }
 
     #[test]
@@ -1297,43 +1274,32 @@ mod tests {
         assert!(run::plan(&listed, MONDAY).unwrap_err().starts_with("C4: "));
     }
 
-    /// A `where` on a column the rows lack, and a `column` feature, which
-    /// compares a number, on a column of text: refused, not read as unread at
-    /// every event.
+    /// A hit on a column is judged on each event's own row: an annualised
+    /// threshold scaled to each horizon, a `touches` level as it stands, each
+    /// session open's reach kept for the events' mean to judge.
     #[test]
-    fn a_column_the_rows_lack_or_a_feature_on_a_column_of_text_is_a_gap() {
-        for (n, row, body, why) in [
-            (
-                30,
-                (5, None, None),
-                json!({"events": {"product": "earnings", "symbols": ["equity:AAPL"],
-                                  "where": {"nope": {"above": 0}}}}),
-                "earnings has no column nope",
-            ),
-            (
-                40,
-                (10, Some("bmo"), Some(0.05)),
-                json!({"events": {"product": "earnings", "symbols": ["equity:AAPL"]},
-                       "horizons": [1],
-                       "splits": [{"of": {"column": "timing"}, "above": 0}]}),
-                "timing is not a number: a column feature compares a numeric column",
-            ),
-        ] {
-            let bars = bars(n);
-            let (i, timing, surprise) = row;
-            let read = earnings_reader(vec![earning(bars[i].time, timing, surprise)]);
-            let study = with(&bars, &read, |cx| run::run(spec(body), cx)).expect("runs");
-            let text = study.card.text();
-            assert_eq!(study.card.gaps[0].why, why, "{text}");
-            assert!(text.contains(why), "{text}");
-        }
-        assert!(product("bars").is_err());
-    }
+    fn a_hit_on_a_column_judges_each_event_at_its_own_rows_threshold_or_level() {
+        let sixty = bars(60);
+        let read = earnings_reader(vec![earning(sixty[10].time, None, Some(0.32))]);
+        let exceeds = spec(json!({
+            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
+            "horizons": [4, 16], "hit": "exceeds",
+            "threshold": {"column": "eps_surprise_pct", "per_year": 256},
+        }));
+        let m = with(&sixty, &read, |cx| measured(&exceeds, cx));
+        let thresholds: Vec<f64> = (m.events[0].outcomes.iter())
+            .map(|o| o.expect("fits").threshold)
+            .collect();
+        // 0.32 × √(4 ÷ 256) and 0.32 × √(16 ÷ 256).
+        assert_eq!(thresholds, [0.04, 0.08]);
+        let mut unscaled = exceeds;
+        unscaled.threshold = Some(Threshold::Column {
+            column: "eps_surprise_pct".into(),
+            per_year: Some(0.0),
+        });
+        let why = run::plan(&unscaled, MONDAY).unwrap_err();
+        assert!(why.contains("per_year"), "{why}");
 
-    /// `touches` on a column of each event's row tests that row's own level;
-    /// each session open's reach is kept for the events' mean to judge.
-    #[test]
-    fn touches_tests_each_rows_own_level() {
         let bars: Vec<OHLCV> = bars(40)
             .into_iter()
             .enumerate()
@@ -1409,8 +1375,39 @@ mod tests {
         }
     }
 
+    /// Rows a study cannot judge are a gap saying why, not events read as
+    /// unread: a `where` on a column the rows lack, a `column` feature, which
+    /// compares a number, on a column of text, and a read refused, naming the
+    /// providers tried.
     #[test]
-    fn a_product_read_refused_is_a_gap_naming_the_providers_tried() {
+    fn a_products_rows_refused_or_lacking_a_column_it_can_judge_are_a_gap() {
+        for (n, row, body, why) in [
+            (
+                30,
+                (5, None, None),
+                json!({"events": {"product": "earnings", "symbols": ["equity:AAPL"],
+                                  "where": {"nope": {"above": 0}}}}),
+                "earnings has no column nope",
+            ),
+            (
+                40,
+                (10, Some("bmo"), Some(0.05)),
+                json!({"events": {"product": "earnings", "symbols": ["equity:AAPL"]},
+                       "horizons": [1],
+                       "splits": [{"of": {"column": "timing"}, "above": 0}]}),
+                "timing is not a number: a column feature compares a numeric column",
+            ),
+        ] {
+            let bars = bars(n);
+            let (i, timing, surprise) = row;
+            let read = earnings_reader(vec![earning(bars[i].time, timing, surprise)]);
+            let study = with(&bars, &read, |cx| run::run(spec(body), cx)).expect("runs");
+            let text = study.card.text();
+            assert_eq!(study.card.gaps[0].why, why, "{text}");
+            assert!(text.contains(why), "{text}");
+        }
+        assert!(product("bars").is_err());
+
         let bars = bars(30);
         let read = hub_served(&Refusing, bars[29].time);
         let spec = spec(json!({
@@ -1517,33 +1514,6 @@ mod tests {
         assert_eq!((cost.points, cost.ret), (Some(1.0), 0.01));
         assert!(quoted(&quotes(&[(0.0, 1.0), (101.0, 99.0)])).is_none());
         assert!(quoted(&[]).is_none());
-    }
-
-    #[test]
-    fn an_annualised_threshold_column_is_scaled_to_each_horizon() {
-        let bars = bars(60);
-        let read = earnings_reader(vec![earning(bars[10].time, None, Some(0.32))]);
-        let spec = spec(json!({
-            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
-            "horizons": [4, 16], "hit": "exceeds",
-            "threshold": {"column": "eps_surprise_pct", "per_year": 256},
-        }));
-        let m = with(&bars, &read, |cx| measured(&spec, cx));
-        let thresholds: Vec<f64> = (m.events[0].outcomes.iter())
-            .map(|o| o.expect("fits").threshold)
-            .collect();
-        // 0.32 × √(4 ÷ 256) and 0.32 × √(16 ÷ 256).
-        assert_eq!(thresholds, [0.04, 0.08]);
-        let mut unscaled = spec.clone();
-        unscaled.threshold = Some(Threshold::Column {
-            column: "eps_surprise_pct".into(),
-            per_year: Some(0.0),
-        });
-        assert!(
-            run::plan(&unscaled, MONDAY)
-                .unwrap_err()
-                .contains("per_year")
-        );
     }
 
     /// The ten symbols a rank study ranks.
@@ -1890,65 +1860,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_row_knowable_after_a_periods_instant_does_not_rank_there() {
-        let bars = bars(30);
-        let periods = periods(Each::Week, MONDAY, MONDAY + 21 * 86_400);
-        // 2024-01-01 is a holiday: the week's first session opens Tuesday, 09:30 New York.
-        assert_eq!(periods[0], MONDAY + 86_400 + 14 * 3_600 + 30 * 60);
-        assert_eq!(periods.len(), 3);
-        // SIM0 scores low until a high score knowable a second after the second period.
-        let rows_of = HashMap::from([
-            (
-                "equity:SIM0".to_owned(),
-                scores("equity:SIM0", &[(MONDAY, 10.0), (periods[1] + 1, 99.0)]),
-            ),
-            (
-                "equity:SIM1".to_owned(),
-                scores("equity:SIM1", &[(MONDAY, 50.0)]),
-            ),
-        ]);
-        let read = |g: &Get| Ok(vec![rows_of[&g.symbols[0].to_string()].clone().into()]);
-        let dir = tempfile::tempdir().unwrap();
-        ranked_table(
-            dir.path(),
-            "table-two",
-            json!({"list": ["equity:SIM0", "equity:SIM1"]}),
-            json!([{"statistic": "iv_rank"}]),
-            "iv_rank",
-        );
-        let table = ranking(dir.path(), "table-two").expect("a ranking");
-        let ranked: Ranked =
-            serde_json::from_value(json!({"rank": "table-two", "top": 1, "each": "week"})).unwrap();
-        let Picks {
-            listed, gaps, done, ..
-        } = with(&bars, &read, |cx| {
-            picks(
-                &ranked,
-                &table,
-                &periods,
-                &run::Context {
-                    dir: dir.path(),
-                    ..*cx
-                },
-                &mut |_| true,
-            )
-        })
-        .expect("picks");
-        let picked: Vec<(String, i64)> = (listed.iter())
-            .map(|l| (l.symbol.to_string(), l.at_utc))
-            .collect();
-        assert_eq!(
-            picked,
-            [
-                ("equity:SIM1".to_owned(), periods[0]),
-                ("equity:SIM1".to_owned(), periods[1]),
-                ("equity:SIM0".to_owned(), periods[2]),
-            ]
-        );
-        assert_eq!((gaps.len(), done), (0, 3));
-    }
-
     /// A rank study ranked on fundamentals from a provider other than EDGAR
     /// says so on its card: the provider is its part's, not the row's.
     #[test]
@@ -2041,12 +1952,74 @@ mod tests {
         );
     }
 
+    /// A rank study ranks each period on the rows knowable by its instant
+    /// (C4), whether a statistic's or those a study column's study reads.
     #[test]
-    fn a_study_column_in_a_rank_study_sees_no_row_after_its_periods_instant() {
+    fn a_row_knowable_after_a_periods_instant_does_not_rank_there() {
         let bars = bars(30);
+        // `columns` ranked by `by` over `rows_of` the two symbols: each period's top one.
+        let top = |id: &str,
+                   columns: serde_json::Value,
+                   by: &str,
+                   rows_of: [RecordBatch; 2],
+                   periods: &[i64]| {
+            let asked = RefCell::new(Vec::new());
+            let read = |g: &Get| {
+                asked.borrow_mut().push(g.at);
+                let k = usize::from(g.symbols[0] == crate::it("equity:SIM1"));
+                Ok(vec![rows_of[k].clone().into()])
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let list = json!({"list": ["equity:SIM0", "equity:SIM1"]});
+            ranked_table(dir.path(), id, list, columns, by);
+            let table = ranking(dir.path(), id).expect("a ranking");
+            let ranked: Ranked =
+                serde_json::from_value(json!({"rank": id, "top": 1, "each": "week"})).unwrap();
+            let picked = with(&bars, &read, |cx| {
+                let cx = run::Context {
+                    dir: dir.path(),
+                    ..*cx
+                };
+                picks(&ranked, &table, periods, &cx, &mut |_| true)
+            })
+            .expect("picks");
+            let mut ats: Vec<i64> = (asked.into_inner().into_iter())
+                .map(|at| at.expect("as of"))
+                .collect();
+            ats.dedup();
+            assert_eq!(ats, periods, "{id}: each read as of its period");
+            picked
+        };
+        let listed = |picks: &Picks| -> Vec<(String, i64)> {
+            (picks.listed.iter())
+                .map(|l| (l.symbol.to_string(), l.at_utc))
+                .collect()
+        };
+
+        let weeks = periods(Each::Week, MONDAY, MONDAY + 21 * 86_400);
+        // 2024-01-01 is a holiday: the week's first session opens Tuesday, 09:30 New York.
+        assert_eq!(weeks[0], MONDAY + 86_400 + 14 * 3_600 + 30 * 60);
+        assert_eq!(weeks.len(), 3);
+        // SIM0 scores low until a high score knowable a second after the second period.
+        let rows_of = [
+            scores("equity:SIM0", &[(MONDAY, 10.0), (weeks[1] + 1, 99.0)]),
+            scores("equity:SIM1", &[(MONDAY, 50.0)]),
+        ];
+        let statistic = json!([{"statistic": "iv_rank"}]);
+        let picked = top("table-two", statistic, "iv_rank", rows_of, &weeks);
+        assert_eq!(
+            listed(&picked),
+            [
+                ("equity:SIM1".to_owned(), weeks[0]),
+                ("equity:SIM1".to_owned(), weeks[1]),
+                ("equity:SIM0".to_owned(), weeks[2]),
+            ]
+        );
+        assert_eq!((picked.gaps.len(), picked.done), (0, 3));
+
         // From the week of 2024-01-15: opens on the 16th, the 22nd and the 29th.
-        let periods = periods(Each::Week, bars[10].time, bars[21].time);
-        assert_eq!(periods.len(), 3);
+        let weeks = periods(Each::Week, bars[10].time, bars[21].time);
+        assert_eq!(weeks.len(), 3);
         let report = |item: &str, knowable: i64| earnings::Row {
             symbol: item.split(':').next_back().unwrap().into(),
             item: item.into(),
@@ -2056,65 +2029,29 @@ mod tests {
         // Each reported once long before. SIM1 again a second before the second
         // period's open, its one-bar outcome closing after it, and a second
         // after it. Tied, SIM0 ranks first, by the universe's order.
-        let rows_of = HashMap::from([
-            (
-                "equity:SIM0".to_owned(),
-                earnings::to_batch(&[report("equity:SIM0", bars[2].time + 12 * 3_600)]).unwrap(),
-            ),
-            (
-                "equity:SIM1".to_owned(),
-                earnings::to_batch(&[
-                    report("equity:SIM1", bars[3].time + 12 * 3_600),
-                    report("equity:SIM1", periods[1] - 1),
-                    report("equity:SIM1", periods[1] + 1),
-                ])
-                .unwrap(),
-            ),
-        ]);
-        let asked = RefCell::new(Vec::new());
-        let read = |g: &Get| {
-            asked.borrow_mut().push(g.at);
-            Ok(vec![rows_of[&g.symbols[0].to_string()].clone().into()])
-        };
-        let dir = tempfile::tempdir().unwrap();
+        let rows_of = [
+            earnings::to_batch(&[report("equity:SIM0", bars[2].time + 12 * 3_600)]).unwrap(),
+            earnings::to_batch(&[
+                report("equity:SIM1", bars[3].time + 12 * 3_600),
+                report("equity:SIM1", weeks[1] - 1),
+                report("equity:SIM1", weeks[1] + 1),
+            ])
+            .unwrap(),
+        ];
         let study = json!({"events": {"product": "earnings"}, "horizons": [1]});
-        ranked_table(
-            dir.path(),
-            "table-studied",
-            json!({"list": ["equity:SIM0", "equity:SIM1"]}),
-            json!([{"study": study, "field": "events", "as": "reports"}]),
-            "reports",
-        );
-        let table = ranking(dir.path(), "table-studied").expect("a ranking");
-        let ranked: Ranked =
-            serde_json::from_value(json!({"rank": "table-studied", "top": 1, "each": "week"}))
-                .unwrap();
-        let Picks { listed, gaps, .. } = with(&bars, &read, |cx| {
-            let cx = run::Context {
-                dir: dir.path(),
-                ..*cx
-            };
-            picks(&ranked, &table, &periods, &cx, &mut |_| true)
-        })
-        .expect("picks");
-        let picked: Vec<(String, i64)> = (listed.iter())
-            .map(|l| (l.symbol.to_string(), l.at_utc))
-            .collect();
+        let studied = json!([{"study": study, "field": "events", "as": "reports"}]);
+        let picked = top("table-studied", studied, "reports", rows_of, &weeks);
         // SIM1's later reports count only once their row and bars are knowable: at the third period.
         assert_eq!(
-            picked,
+            listed(&picked),
             [
-                ("equity:SIM0".to_owned(), periods[0]),
-                ("equity:SIM0".to_owned(), periods[1]),
-                ("equity:SIM1".to_owned(), periods[2]),
+                ("equity:SIM0".to_owned(), weeks[0]),
+                ("equity:SIM0".to_owned(), weeks[1]),
+                ("equity:SIM1".to_owned(), weeks[2]),
             ],
-            "{gaps:?}"
+            "{:?}",
+            picked.gaps
         );
-        let mut ats: Vec<i64> = (asked.into_inner().into_iter())
-            .map(|at| at.expect("as of"))
-            .collect();
-        ats.dedup();
-        assert_eq!(ats, periods, "each study read as of its period");
     }
 
     /// A row's knowable instant is read as an alert reads it
@@ -2283,15 +2220,20 @@ mod tests {
         (key, bars, ends)
     }
 
-    /// A trigger on a product's column replays at each bar's close on the
-    /// row knowable by it: every planted crossing is an event, and one whose
-    /// row was knowable only after its close is none (C4).
+    /// A trigger on a product's column is judged at each bar's close on the
+    /// row knowable by it (C4). As a study's events, every planted crossing
+    /// is one, and one whose row was knowable only after its close is none.
+    /// As a feature it is 1 where it fires at the entry bar's close, else 0.
+    /// As a `touches` level it is the wall each event crossed: the walls move
+    /// between events, each touched or not on its own, so neither the newest
+    /// wall nor any one wall scores alike; a column the trigger does not read
+    /// is C4's refusal.
     #[test]
-    fn a_product_trigger_recovers_its_planted_crossings_and_no_late_one() {
+    fn a_trigger_on_a_products_column_reads_it_at_each_close_as_event_feature_and_level() {
         let bars = bars(60);
-        let spec = spec(json!({"events": {"trigger": wall("crosses_up")}, "horizons": [1]}));
-        let (key, closed, ends) = classified(&bars, &spec);
-        let Events::Trigger { trigger, .. } = &spec.events else {
+        let crossing = spec(json!({"events": {"trigger": wall("crosses_up")}, "horizons": [1]}));
+        let (key, closed, ends) = classified(&bars, &crossing);
+        let Events::Trigger { trigger, .. } = &crossing.events else {
             unreachable!("a trigger");
         };
         for (late, fired) in [(None, &PLANTED[..]), (Some(30), &[10, 20, 40][..])] {
@@ -2302,52 +2244,35 @@ mod tests {
                     .0
             });
             assert_eq!(got, fired, "late {late:?}");
-            let study = with(&bars, &read, |cx| run::run(spec.clone(), cx)).expect("runs");
+            let study = with(&bars, &read, |cx| run::run(crossing.clone(), cx)).expect("runs");
             assert_eq!(
                 study.card.rows[0].scored.events,
                 fired.len(),
-                "{}",
+                "late {late:?}: {}",
                 study.card.text()
             );
         }
-    }
 
-    /// A `trigger` feature on a product's column is 1 where it fires at the
-    /// entry bar's close, else 0.
-    #[test]
-    fn a_trigger_feature_on_a_product_column_parts_the_events() {
-        let bars = bars(60);
         let net = json!({"symbol": "equity:AAPL", "when": "above", "price": 0, "session": "regular",
             "of": {"product": {"name": "toy-k3.levels", "column": "net"}}});
-        let spec = spec(
+        let split = spec(
             json!({"events": {"trigger": wall("crosses_up")}, "horizons": [1],
             "splits": [{"of": {"trigger": net}, "above": 0}]}),
         );
-        let (_, closed, ends) = classified(&bars, &spec);
         let read = levels_reader(planted(&closed, &ends, None));
-        let study = with(&bars, &read, |cx| run::run(spec, cx)).expect("runs");
+        let study = with(&bars, &read, |cx| run::run(split, cx)).expect("runs");
         let sides: Vec<(bool, usize)> = (study.card.splits[0].rows.iter())
             .map(|row| (row.above, row.scored.events))
             .collect();
         assert_eq!(sides, [(true, 2), (false, 2)], "{}", study.card.text());
-    }
 
-    /// A trigger's `touches` level is the column it crossed, as it stood at
-    /// each event's bar: the walls move between events, each touched or not
-    /// on its own, so neither the newest wall nor any one wall scores alike.
-    /// A column the trigger does not read is C4's refusal.
-    #[test]
-    fn a_trigger_touches_the_wall_it_crossed_as_it_stood_then() {
-        let bars = bars(60);
         let touching = |column: &str| {
             spec(
                 json!({"events": {"trigger": wall("crosses_up")}, "horizons": [1],
                 "hit": {"touches": {"level": {"column": column}}}}),
             )
         };
-        let spec = touching("call_wall");
-        assert!(run::plan(&spec, MONDAY).is_ok());
-        let (_, closed, ends) = classified(&bars, &spec);
+        assert!(run::plan(&touching("call_wall"), MONDAY).is_ok());
         let row = |knowable: i64, wall: f64| json!({"knowable_utc": knowable, "ts_utc": knowable, "call_wall": wall, "net": 0.0});
         let mut rows = vec![row(closed[0].time, 1_000.0)];
         // Each crossing's bar, and whether its wall is the next bar's close.
@@ -2361,7 +2286,7 @@ mod tests {
             rows.push(row(ends[p] + 2, 1_000.0));
         }
         let read = levels_reader(rows);
-        let study = with(&bars, &read, |cx| run::run(spec, cx)).expect("runs");
+        let study = with(&bars, &read, |cx| run::run(touching("call_wall"), cx)).expect("runs");
         let scored = &study.card.rows[0].scored;
         assert_eq!(
             (scored.events, scored.all.hits),
@@ -2369,7 +2294,6 @@ mod tests {
             "{}",
             study.card.text()
         );
-
         let why = run::plan(&touching("net"), MONDAY).expect_err("refused");
         assert!(
             why.starts_with("C4: net would be read as it is now"),

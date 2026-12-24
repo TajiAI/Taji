@@ -2,14 +2,12 @@
 //! each pull's raw answer, the worker's JSON, and a rebuild that answers the same
 //! JSON with no worker call. No yfinance call, no network, no Python.
 
-use std::future::Ready;
-
 use serde_json::{Value, json};
 use taji_brokerage::{DataProduct, InstrumentClass};
 
-use super::super::products::serve_read;
 use super::super::store::Store;
 use super::super::{Hub, tests::store as a_store};
+use super::rebuilt::{Products, Seat, Stored};
 use super::*;
 
 /// 2024-01-02, a Tuesday, at UTC midnight.
@@ -155,7 +153,7 @@ fn unit(
 
 /// Every stored Yahoo product, with the format its pull holds, and the
 /// calls it makes.
-fn stored_asks() -> Vec<(&'static str, usize, Unit)> {
+fn stored_asks() -> Vec<Stored> {
     use DataProduct as P;
     use InstrumentClass as C;
     let week = Some((JAN_2, JAN_2 + 7 * DAY));
@@ -226,149 +224,27 @@ fn stored_asks() -> Vec<(&'static str, usize, Unit)> {
     ]
 }
 
-/// What the store alone answers `ask`: the worker would not be asked.
-fn from_the_store(ask: &Unit, store: &Store, now: i64) -> Value {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    rt.block_on(serve_read(
-        ask,
-        taji_yahoo::provider(),
-        store,
-        now,
-        |_| -> Ready<Result<Value, TradingError>> { panic!("a vendor call: {ask:?}") },
-    ))
-    .expect("held")
-}
-
-/// Each pull: `format`, the worker's JSON in `body` a document per call, `request`
-/// its calls and no secret.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stored_yahoo_product_keeps_its_raw_answer() {
-    let (_tmp, store) = a_store();
-    let hub = seated(&store).await;
-    for (format, calls, ask) in stored_asks() {
-        let before = store.pull_rows().expect("the log").len();
-        hub.serve_product(taji_yahoo::provider(), &ask, &store)
-            .await
-            .unwrap_or_else(|e| panic!("{ask:?}: {e}"));
-        let rows = store.pull_rows().expect("the log");
-        // A range's write logs a free pull of its tail beside the vendor's.
-        let vendors: Vec<_> = rows[before..]
-            .iter()
-            .filter(|row| row.ask["local"] != true)
-            .collect();
-        let [pull] = vendors.as_slice() else {
-            panic!("one pull of {ask:?}: {vendors:?}")
-        };
-        assert_eq!(pull.format.as_deref(), Some(format), "{ask:?}");
-        assert_eq!(pull.status, "ok", "{ask:?}");
-        let body = pull.body.as_deref().expect("a body");
-        assert_eq!(pull.body_len, Some(i64::try_from(body.len()).unwrap()));
-        let documents = serde_json::Deserializer::from_slice(body)
-            .into_iter::<Value>()
-            .count();
-        assert_eq!(documents, calls, "{ask:?}: one document a call");
-        assert_eq!(
-            pull.request.as_array().map(Vec::len),
-            Some(calls),
-            "{ask:?}"
-        );
-        assert_eq!(pull.request[0]["method"], "yfinance", "{ask:?}");
-        let request = pull.request.to_string().to_lowercase();
-        for secret in ["authorization", "cookie", "crumb", "token", "key"] {
-            assert!(!request.contains(secret), "{request}");
-        }
+/// The worker's JSON, a document a call.
+pub(super) fn stored_products() -> Products {
+    Products {
+        seat: |rt, store, _| Seat::over(rt.block_on(seated(store)), ()),
+        asks: |_| stored_asks(),
+        secrets: &["authorization", "cookie", "crumb", "token", "key"],
+        call: |call| call["method"] == "yfinance",
+        documents: |calls| calls,
+        kept: |_, _| (),
+        answers: |was, _| {
+            let rows = |format, market: bool| {
+                let at = (stored_asks().iter())
+                    .position(|(f, _, a)| *f == format && a.asked.is_none() == market)
+                    .expect("asked");
+                was[at]["rows"].as_array().map(Vec::len)
+            };
+            // A full page and one over on the first day, one on the next.
+            assert_eq!(rows(taji_yahoo::EARNINGS_FORMAT, true), Some(102));
+            assert_eq!(rows(taji_yahoo::IPOS_FORMAT, true), Some(2));
+        },
     }
-}
-
-/// The first life of [`a_rebuild_answers_every_product_from_the_log`]: what the
-/// store then answers, and at what instant, to `TAJI_STORE_CRASH_READ`.
-#[test]
-#[ignore = "a rebuild test's first life"]
-fn products_child() {
-    let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-        return;
-    };
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let store = Store::new(root.into());
-    let hub = rt.block_on(seated(&store));
-    let asks = stored_asks();
-    for (_, _, ask) in &asks {
-        rt.block_on(hub.serve_product(taji_yahoo::provider(), ask, &store))
-            .unwrap_or_else(|e| panic!("{ask:?}: {e}"));
-    }
-    store.settled().expect("landed");
-    let now = taji_types::clock::now().as_second();
-    let read: Vec<Value> = asks
-        .iter()
-        .map(|(_, _, ask)| from_the_store(ask, &store, now))
-        .collect();
-    std::fs::write(
-        std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-        json!({"now": now, "read": read}).to_string(),
-    )
-    .expect("written");
-}
-
-/// Delete everything derived, reopen, and read with a vendor that panics and no
-/// client seated: every product answers the JSON it answered, byte for byte, its
-/// pulls clean.
-#[test]
-fn a_rebuild_answers_every_product_from_the_log() {
-    let tmp = tempfile::tempdir().expect("a root");
-    let root = tmp.path().join("store");
-    let read = tmp.path().join("read");
-    let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-        .args([
-            "--exact",
-            "hub::tests::raw_yahoo_products::products_child",
-            "--ignored",
-        ])
-        .env("TAJI_STORE_CRASH_ROOT", &root)
-        .env("TAJI_STORE_CRASH_READ", &read)
-        .output()
-        .expect("the child");
-    assert!(first.status.success(), "{first:?}");
-    for file in ["catalog.db", "taji.duckdb"] {
-        for suffix in ["", "-wal", "-shm", ".wal"] {
-            let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-        }
-    }
-    let before: Value =
-        serde_json::from_str(&std::fs::read_to_string(&read).expect("the first life's"))
-            .expect("json");
-    let now = before["now"].as_i64().expect("its instant");
-    let store = Store::new(root);
-    store.settled().expect("open");
-    let c = rusqlite::Connection::open(store.root.join("catalog.db")).expect("the catalog");
-    let mut errors = c
-        .prepare("SELECT error FROM applied ORDER BY pull_id")
-        .expect("a query");
-    let errors: Vec<Option<String>> = errors
-        .query_map([], |r| r.get(0))
-        .expect("rows")
-        .collect::<Result<_, _>>()
-        .expect("errors");
-    assert!(errors.iter().all(Option::is_none), "{errors:?}");
-    let asks = stored_asks();
-    assert_eq!(errors.len(), asks.len(), "{errors:?}");
-    let was = before["read"].as_array().expect("its reads");
-    assert_eq!(was.len(), asks.len());
-    for (i, (_, _, ask)) in asks.iter().enumerate() {
-        let again = from_the_store(ask, &store, now);
-        assert_ne!(again, Value::Null, "{ask:?}");
-        assert_eq!(was[i].to_string(), again.to_string(), "{ask:?}");
-    }
-    // The market's earnings: a full page and one over on the first day, one on the next.
-    let market = asks
-        .iter()
-        .position(|(f, _, a)| *f == taji_yahoo::EARNINGS_FORMAT && a.asked.is_none())
-        .expect("the market's earnings");
-    assert_eq!(was[market]["rows"].as_array().map(Vec::len), Some(102));
-    let offerings = asks
-        .iter()
-        .position(|(f, ..)| *f == taji_yahoo::IPOS_FORMAT)
-        .expect("the offerings");
-    assert_eq!(was[offerings]["rows"].as_array().map(Vec::len), Some(2));
 }
 
 /// A symbol Yahoo does not list is refused as `NotListed`, and a statement it

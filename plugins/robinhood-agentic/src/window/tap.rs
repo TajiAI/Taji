@@ -817,9 +817,12 @@ mod tests {
         );
     }
 
-    /// A frame's `Order` rows go out together as its book; a future's rows, dated, are keyed without the exchange.
+    /// A frame's `Order` rows go out together as its book; a future's rows, dated, are keyed without the exchange. Live
+    /// Legend `Order` rows carry no `source` field: the tap attaches the `source` from the channel's
+    /// `FEED_SUBSCRIPTION` (seen live 2026-12-21 on `/MESH27:XCME`).
     #[test]
-    fn order_rows_go_out_as_a_book_and_a_futures_rows_lose_the_exchange() {
+    fn order_rows_go_out_as_a_book_from_their_subscriptions_source_a_futures_without_the_exchange()
+    {
         let mut tap = opened();
         let order = |symbol: &str, index: i64| json!({"eventType": "Order", "eventSymbol": symbol, "eventFlags": 0, "index": index, "orderSide": "BUY", "price": 1.0, "size": 1.0, "source": "GLBX"});
         let quote = json!({"askPrice": 1.25, "bidPrice": 1.0, "eventSymbol": "/MESH27:XCME", "eventType": "Quote"});
@@ -839,10 +842,44 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+
+        let mut tap = Tap::default();
+        tap.event(
+            &ev("Network.webSocketCreated", json!({"requestId": SOCKET})),
+            1,
+        );
+        sent(
+            &mut tap,
+            json!({
+                "type": "FEED_SUBSCRIPTION",
+                "channel": CH,
+                "add": [{"type": "Order", "symbol": "/MESH27:XCME", "source": "GLBX"}],
+            }),
+        );
+        let out = received(
+            &mut tap,
+            vec![json!({
+                "eventType": "Order",
+                "eventSymbol": "/MESH27:XCME",
+                "eventFlags": 12,
+                "index": "1001",
+                "side": "BUY",
+                "price": 6100.0,
+                "size": 3,
+                "time": 1_800_000_000_000_i64,
+            })],
+        );
+        assert_eq!(out.len(), 1);
+        let Out::Book(rows) = &out[0] else {
+            panic!("{out:?}");
+        };
+        assert_eq!(rows[0]["eventSymbol"], "/MESH27");
+        assert_eq!(rows[0]["source"], "GLBX");
     }
 
+    /// A deep series at a hub interval is carried like a 1m one; one at no hub interval is not, nor a windowed one.
     #[test]
-    fn a_deep_series_rows_are_history_until_its_snapshot_ends_and_a_windowed_series_is_dropped() {
+    fn a_hub_intervals_deep_series_is_history_until_its_snapshot_ends_and_any_other_dropped() {
         let mut tap = opened();
         assert!(sent(&mut tap, add(AAPL_M, 1_700_000_000_000)).is_empty());
         for (case, row) in [
@@ -882,6 +919,26 @@ mod tests {
             bars(&received(&mut tap, vec![candle(AAPL_M, 180_000, 0)])),
             [180_000]
         );
+
+        let five = "AAPL{=5m,tho=false,a=m}";
+        let mut tap = opened();
+        assert!(sent(&mut tap, add(five, DEEP)).is_empty());
+        assert_eq!(
+            deep(&received(&mut tap, vec![candle(five, 0, BEGIN | END)])),
+            [0]
+        );
+        assert_eq!(
+            bars(&received(&mut tap, vec![candle(five, 300_000, 0)])),
+            [300_000]
+        );
+        assert_eq!(
+            sent(&mut tap, json!({"type": "CHANNEL_CANCEL", "channel": CH})),
+            vec![Out::Gone(vec![("AAPL".into(), Interval::FiveMinute)])]
+        );
+
+        let two = "AAPL{=2m,tho=false,a=m}";
+        sent(&mut tap, add(two, DEEP));
+        assert!(received(&mut tap, vec![candle(two, 0, BEGIN | END)]).is_empty());
     }
 
     const BTC_M: &str = "BTC/USD:CXBITS{=m,a=m}";
@@ -933,30 +990,6 @@ mod tests {
             }
             other => panic!("no /MES bar: {other:?}"),
         }
-    }
-
-    /// A deep series at a hub interval is carried like a 1m one; one at no hub interval is not.
-    #[test]
-    fn a_five_minute_deep_series_is_carried_and_a_two_minute_one_is_not() {
-        let five = "AAPL{=5m,tho=false,a=m}";
-        let mut tap = opened();
-        assert!(sent(&mut tap, add(five, DEEP)).is_empty());
-        assert_eq!(
-            deep(&received(&mut tap, vec![candle(five, 0, BEGIN | END)])),
-            [0]
-        );
-        assert_eq!(
-            bars(&received(&mut tap, vec![candle(five, 300_000, 0)])),
-            [300_000]
-        );
-        assert_eq!(
-            sent(&mut tap, json!({"type": "CHANNEL_CANCEL", "channel": CH})),
-            vec![Out::Gone(vec![("AAPL".into(), Interval::FiveMinute)])]
-        );
-
-        let two = "AAPL{=2m,tho=false,a=m}";
-        sent(&mut tap, add(two, DEEP));
-        assert!(received(&mut tap, vec![candle(two, 0, BEGIN | END)]).is_empty());
     }
 
     #[test]
@@ -1399,9 +1432,12 @@ mod tests {
         }
     }
 
-    /// Two reads of one key fetched in parallel: the later response's body is kept whichever fetch ends last.
+    /// Two reads of one key fetched in parallel: the later response's body is kept whichever fetch ends last. A kept
+    /// body past what any reader asks of it is dropped at the next body kept: a roll or a session row after a day, any
+    /// other after 10 minutes.
     #[test]
-    fn the_newest_responses_body_per_key_is_loaded() {
+    fn the_newest_responses_body_per_key_is_loaded_until_past_its_readers() {
+        const DAY: u64 = 24 * 3600 * 1000;
         let mut tap = Tap::default();
         assert_eq!(tap.loaded(FEED, ID), None);
         tap.body(FEED, ID.into(), 1, "{\"n\":1}".into(), 10);
@@ -1429,13 +1465,7 @@ mod tests {
             tap.body(FEED, ID.into(), *answer, body, 30);
         }
         assert_eq!(tap.loaded(FEED, ID), Some(("{\"r\":\"F2\"}", 30)));
-    }
 
-    /// A kept body past what any reader asks of it is dropped at the next body kept: a roll or a session row
-    /// after a day, any other after 10 minutes.
-    #[test]
-    fn bodies_past_their_readers_are_dropped() {
-        const DAY: u64 = 24 * 3600 * 1000;
         let mut tap = Tap::default();
         tap.body(FEED, "old".into(), 1, "{}".into(), 0);
         tap.body(ROLLS, "roll".into(), 2, "{}".into(), 0);
@@ -1449,43 +1479,5 @@ mod tests {
         tap.body(EARNINGS, ID.into(), 6, "{}".into(), DAY + 1);
         assert_eq!(tap.loaded(ROLLS, "roll"), None);
         assert_eq!(tap.kept(FEED).count(), 0);
-    }
-
-    /// Live Legend `Order` rows carry no `source` field: the tap attaches the `source` from the channel's
-    /// `FEED_SUBSCRIPTION` (seen live 2026-12-21 on `/MESH27:XCME`).
-    #[test]
-    fn order_rows_inherit_source_from_their_subscription() {
-        let mut tap = Tap::default();
-        tap.event(
-            &ev("Network.webSocketCreated", json!({"requestId": SOCKET})),
-            1,
-        );
-        sent(
-            &mut tap,
-            json!({
-                "type": "FEED_SUBSCRIPTION",
-                "channel": CH,
-                "add": [{"type": "Order", "symbol": "/MESH27:XCME", "source": "GLBX"}],
-            }),
-        );
-        let out = received(
-            &mut tap,
-            vec![json!({
-                "eventType": "Order",
-                "eventSymbol": "/MESH27:XCME",
-                "eventFlags": 12,
-                "index": "1001",
-                "side": "BUY",
-                "price": 6100.0,
-                "size": 3,
-                "time": 1_800_000_000_000_i64,
-            })],
-        );
-        assert_eq!(out.len(), 1);
-        let Out::Book(rows) = &out[0] else {
-            panic!("{out:?}");
-        };
-        assert_eq!(rows[0]["eventSymbol"], "/MESH27");
-        assert_eq!(rows[0]["source"], "GLBX");
     }
 }

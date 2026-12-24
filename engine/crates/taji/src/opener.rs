@@ -183,27 +183,15 @@ fn shell_execute(_url: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// A sign-in's page opens through the platform's own opener; `/usr/bin/open` is macOS alone.
+    /// Only a web page is opened, a sign-in's among them, through the
+    /// platform's own opener; `/usr/bin/open` is macOS alone.
     #[test]
-    fn each_os_has_its_own_opener() {
+    fn only_a_web_page_is_opened_through_the_platforms_own_opener() {
         assert_eq!(opener("macos"), Opener::Program("/usr/bin/open"));
         assert_eq!(opener("linux"), Opener::Program("xdg-open"));
         assert_eq!(opener("freebsd"), Opener::Program("xdg-open"));
         assert_eq!(opener("windows"), Opener::ShellExecute);
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_spawned_opener_leaves_no_zombie() {
-        let pid = spawn("/bin/sh", &["-c", "exit 0"]).expect("sh starts") as libc::pid_t;
-        // SAFETY: signal 0 sends nothing; it only asks whether `pid` names a process, a zombie included.
-        taji_types::testing::until(&format!("pid {pid} is a zombie"), || unsafe {
-            libc::kill(pid, 0) != 0
-        });
-    }
-
-    #[test]
-    fn only_a_web_page_is_opened() {
         assert!(is_web("https://robinhood.com/oauth?a=1&b=2"));
         assert!(is_web("http://127.0.0.1:7780/app/"));
         for url in [
@@ -216,6 +204,16 @@ mod tests {
             assert!(!is_web(url), "{url}");
             assert!(!open(url), "{url}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_spawned_opener_leaves_no_zombie() {
+        let pid = spawn("/bin/sh", &["-c", "exit 0"]).expect("sh starts") as libc::pid_t;
+        // SAFETY: signal 0 sends nothing; it only asks whether `pid` names a process, a zombie included.
+        taji_types::testing::until(&format!("pid {pid} is a zombie"), || unsafe {
+            libc::kill(pid, 0) != 0
+        });
     }
 
     #[test]

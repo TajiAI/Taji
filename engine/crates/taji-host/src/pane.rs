@@ -358,8 +358,11 @@ mod heavy_transform {
         export default definePlugin({ id: \"p\", panes: [{ kind: \"k\", label: \"K\", Body: () => <div><Row n={1} /></div> }] });\n";
     const ROW: &str = "export function Row(p: { n: number }) {\n  return <span>{`row-marker-${p.n}`}</span>;\n}\n";
 
+    /// Its sheet is left to the frame and its code out of the log. The child that builds it, told
+    /// to read the Bun binary, the test's own binary, the write's `ui/plugin.tsx` by its path and
+    /// `ui/row.tsx` from its cwd, reads only the first.
     #[test]
-    fn a_panes_own_files_bundle_to_one_module_without_its_sheet_and_out_of_the_bun_log() {
+    fn a_panes_own_files_bundle_to_one_module_in_a_child_that_reads_the_bun_binary_alone() {
         let w = write(&[("ui/plugin.tsx", PLUGIN), ("ui/row.tsx", ROW)]);
         let t = w.transformed();
         assert_eq!(t.errors, Vec::new());
@@ -385,6 +388,28 @@ mod heavy_transform {
         let said = std::fs::read_to_string(&logged).unwrap_or_default();
         assert!(!said.contains("row-marker-"), "its code is logged: {said}");
         assert!(!said.contains("\"mappings\""), "its map is logged: {said}");
+
+        let bun = real(&taji_bun::tool("bun").unwrap()).unwrap();
+        let paths = [
+            bun.clone(),
+            std::env::current_exe().unwrap(),
+            real(&w.dir.path().join("ui/plugin.tsx")).unwrap(),
+            PathBuf::from("ui/row.tsx"),
+        ];
+        let t = helped(&reading(&paths), &w.files, None, &probe(false), &w.runs).unwrap();
+        assert!(
+            bundle(&t).code.contains("row-marker-"),
+            "Bun ran the helper"
+        );
+        let tried: Vec<(String, String)> = (t.errors.into_iter())
+            .map(|e| (e.file, e.message))
+            .collect();
+        let read: Vec<&str> = (tried.iter())
+            .filter(|(_, said)| said == "read")
+            .map(|(file, _)| file.as_str())
+            .collect();
+        assert_eq!(tried.len(), paths.len(), "{tried:?}");
+        assert_eq!(read, [bun.to_string_lossy()], "{tried:?}");
 
         let pane = "import \"./look.css\";\nexport default 1;\n";
         let w = write(&[("ui/plugin.tsx", pane)]);
@@ -596,34 +621,5 @@ mod heavy_transform {
             .filter(|name| name.starts_with("pane-"))
             .collect();
         assert_eq!(left, Vec::<String>::new());
-    }
-
-    /// The helper, under the sandbox, its child first reading the Bun binary,
-    /// the test's own binary, the write's `ui/plugin.tsx` by its path and
-    /// `ui/row.tsx` from its cwd: only the first is read.
-    #[test]
-    fn the_child_reads_nothing_but_the_bun_binary() {
-        let w = write(&[("ui/plugin.tsx", PLUGIN), ("ui/row.tsx", ROW)]);
-        let bun = real(&taji_bun::tool("bun").unwrap()).unwrap();
-        let paths = [
-            bun.clone(),
-            std::env::current_exe().unwrap(),
-            real(&w.dir.path().join("ui/plugin.tsx")).unwrap(),
-            PathBuf::from("ui/row.tsx"),
-        ];
-        let t = helped(&reading(&paths), &w.files, None, &probe(false), &w.runs).unwrap();
-        assert!(
-            bundle(&t).code.contains("row-marker-"),
-            "Bun ran the helper"
-        );
-        let tried: Vec<(String, String)> = (t.errors.into_iter())
-            .map(|e| (e.file, e.message))
-            .collect();
-        let read: Vec<&str> = (tried.iter())
-            .filter(|(_, said)| said == "read")
-            .map(|(file, _)| file.as_str())
-            .collect();
-        assert_eq!(tried.len(), paths.len(), "{tried:?}");
-        assert_eq!(read, [bun.to_string_lossy()], "{tried:?}");
     }
 }

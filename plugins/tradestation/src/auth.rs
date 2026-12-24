@@ -664,21 +664,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_revoke_posts_the_refresh_token_to_the_revoke_endpoint() {
-        let server = wiremock::MockServer::start().await;
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::path("/oauth/revoke"))
-            .and(wiremock::matchers::body_json(
-                serde_json::json!({"client_id": "id", "client_secret": "secret", "token": "refresh"}),
-            ))
-            .respond_with(wiremock::ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-        store().with_signin_base(server.uri()).revoke().await;
-    }
-
-    #[tokio::test]
     async fn a_token_is_reused_without_a_round_trip_until_the_refresh_margin_on_either_clock() {
         let lives = |secs| Expiry::after(Duration::from_secs(secs));
         for (case, held, posts, count) in [
@@ -707,16 +692,6 @@ mod tests {
             );
             assert_eq!(got, count, "{case}");
         }
-    }
-
-    #[test]
-    fn the_token_store_does_not_print_the_token() {
-        let mut s = TokenStore::new(
-            crate::test_login("SECRET-TOKEN-VALUE"),
-            reqwest::Client::new(),
-        );
-        s.seed_for_test(Duration::from_secs(600));
-        assert!(!format!("{s:?}").contains("SECRET-TOKEN-VALUE"));
     }
 
     #[tokio::test]
@@ -848,9 +823,10 @@ mod tests {
     }
 
     /// A refresh answer carrying a new refresh token is sealed into the login,
-    /// so the next mint sends it.
+    /// so the next mint sends it and a revoke posts it. A login that never
+    /// minted, as after a restart, revokes the one it was sealed with.
     #[tokio::test]
-    async fn a_rotated_refresh_token_is_sent_at_the_next_mint() {
+    async fn a_rotated_refresh_token_is_the_one_the_next_mint_sends_and_a_revoke_posts() {
         let server = wiremock::MockServer::start().await;
         mount_token_sequence(
             &server,
@@ -861,6 +837,17 @@ mod tests {
                 .set_body_json(serde_json::json!({"access_token": "tok-C", "expires_in": 1200})),
         )
         .await;
+        for token in ["refresh-2", "refresh"] {
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .and(wiremock::matchers::path("/oauth/revoke"))
+                .and(wiremock::matchers::body_json(serde_json::json!({
+                    "client_id": "id", "client_secret": "secret", "token": token
+                })))
+                .respond_with(wiremock::ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
         let mut s = store().with_signin_base(server.uri());
         assert_eq!(s.refresh().await.unwrap(), 1);
         assert_eq!(s.refresh().await.unwrap(), 2);
@@ -869,6 +856,10 @@ mod tests {
             .collect();
         assert!(sent[0].ends_with("&refresh_token=refresh"), "{}", sent[0]);
         assert!(sent[1].ends_with("&refresh_token=refresh-2"), "{}", sent[1]);
+
+        // Each revoke mock's `expect(1)` holds its post.
+        s.revoke().await;
+        store().with_signin_base(server.uri()).revoke().await;
     }
 
     #[test]

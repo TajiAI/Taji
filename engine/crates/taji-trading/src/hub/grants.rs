@@ -874,43 +874,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn forgetting_learned_keeps_the_probed_grants_and_other_providers() {
-        let held = Mutex::new(massive(&[(Equity, delayed())]));
-        learn(
-            &held,
-            taji_tradestation::provider(),
-            Equity,
-            DataProduct::Depth,
-            Access::Refused,
-        );
-        learn(
-            &held,
-            taji_massive::provider(),
-            Equity,
-            Fundamentals,
-            Access::Refused,
-        );
-        let refused = |p, product| {
-            super::super::lock(&held).access(p, Equity, Some(product)) == Some(Access::Refused)
-        };
-        assert!(refused(taji_tradestation::provider(), DataProduct::Depth));
-        forget_learned(&held, taji_tradestation::provider());
-        assert!(
-            !refused(taji_tradestation::provider(), DataProduct::Depth),
-            "the relink forgot it"
-        );
-        assert!(
-            refused(taji_massive::provider(), Fundamentals),
-            "another provider's stays"
-        );
-        assert_eq!(
-            super::super::lock(&held).access(taji_massive::provider(), Equity, None),
-            Some(Access::Delayed { late_s: 900 }),
-            "the probed grants stay"
-        );
-    }
-
     /// A refusal learned off a stream refuses only streaming; one off a read
     /// outranks it, whichever came first.
     #[test]
@@ -984,37 +947,66 @@ mod tests {
         }
     }
 
+    /// What a link seats is what its file loads, and each forget drops its own
+    /// alone: a relink the provider's learned refusals, a seat those and no
+    /// class it answers `None` for, a provider's forget its grants, and a full
+    /// Forget everything, writing no file.
     #[test]
-    fn seated_grants_round_trip_the_file_and_a_none_keeps_the_prior() {
+    fn seated_grants_round_trip_the_file_and_each_forget_drops_its_own() {
+        let (massive, tradestation) = (taji_massive::provider(), taji_tradestation::provider());
         let dir = tempfile::tempdir().expect("a state dir");
         let held = Mutex::new(Grants::default());
         seat(
             &held,
             dir.path(),
-            taji_massive::provider(),
+            massive,
             BTreeMap::from([(Equity, Some(delayed())), (Future, Some(basic()))]),
         );
-        super::super::lock(&held).learned.insert(
-            (taji_massive::provider(), Equity, Fundamentals),
-            Access::Refused,
+        let refuse = |p, product| learn(&held, p, Equity, product, Access::Refused);
+        let refused = |p, product| {
+            super::super::lock(&held).access(p, Equity, Some(product)) == Some(Access::Refused)
+        };
+        refuse(tradestation, DataProduct::Depth);
+        refuse(massive, Fundamentals);
+        assert!(refused(tradestation, DataProduct::Depth));
+
+        forget_learned(&held, tradestation);
+        assert!(
+            !refused(tradestation, DataProduct::Depth),
+            "the relink forgot it"
+        );
+        assert!(refused(massive, Fundamentals), "another provider's stays");
+        assert_eq!(
+            super::super::lock(&held).access(massive, Equity, None),
+            Some(Access::Delayed { late_s: 900 }),
+            "the probed grants stay"
+        );
+
+        seat(
+            &held,
+            dir.path(),
+            tradestation,
+            BTreeMap::from([(Future, Some(basic()))]),
+        );
+        refuse(tradestation, Quotes);
+        let others = (
+            BTreeMap::from([(tradestation, BTreeMap::from([(Future, basic())]))]),
+            BTreeMap::from([((tradestation, Equity, Quotes), Access::Refused)]),
         );
         seat(
             &held,
             dir.path(),
-            taji_massive::provider(),
+            massive,
             BTreeMap::from([(Equity, None), (Index, None)]),
         );
         let seated = super::super::lock(&held).clone();
-        assert!(seated.learned.is_empty(), "a seat clears the learned");
+        assert_eq!(seated.learned, others.1, "a seat clears its own learned");
         let loaded = Grants::load(dir.path());
         assert_eq!(loaded.probed, seated.probed);
+        assert_eq!(loaded.class(massive, Equity), Some(&delayed()));
+        assert_eq!(loaded.class(massive, Index), None);
         assert_eq!(
-            loaded.class(taji_massive::provider(), Equity),
-            Some(&delayed())
-        );
-        assert_eq!(loaded.class(taji_massive::provider(), Index), None);
-        assert_eq!(
-            loaded.words(taji_massive::provider()),
+            loaded.words(massive),
             json!({
                 "equity": "delayed",
                 "option": null,
@@ -1024,37 +1016,24 @@ mod tests {
                 "forex": null,
             })
         );
-        forget(&held, dir.path(), taji_massive::provider(), &[]);
-        assert!(Grants::load(dir.path()).probed.is_empty());
-    }
 
-    #[test]
-    fn forgetting_every_grant_empties_memory_and_writes_nothing() {
-        let dir = tempfile::tempdir().expect("a state dir");
-        let held = Mutex::new(Grants::default());
+        forget(&held, dir.path(), massive, &[]);
+        assert_eq!(Grants::load(dir.path()).probed, others.0);
+        let left = super::super::lock(&held).clone();
+        assert_eq!(
+            (left.probed, left.learned),
+            others,
+            "a forget drops its own"
+        );
+
         seat(
             &held,
             dir.path(),
-            taji_massive::provider(),
+            massive,
             BTreeMap::from([(Equity, Some(delayed()))]),
         );
-        seat(
-            &held,
-            dir.path(),
-            taji_tradestation::provider(),
-            BTreeMap::from([(Future, Some(basic()))]),
-        );
-        learn(
-            &held,
-            taji_tradestation::provider(),
-            Equity,
-            Quotes,
-            Access::Refused,
-        );
         std::fs::remove_file(file(dir.path())).expect("the file a Forget removes");
-
         forget_every(&held);
-
         let left = super::super::lock(&held).clone();
         assert!(left.probed.is_empty(), "{:?}", left.probed);
         assert!(left.learned.is_empty(), "{:?}", left.learned);

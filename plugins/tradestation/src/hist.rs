@@ -595,10 +595,13 @@ mod tests {
         taji_plugin::vendor::types::px::from_f64(v).unwrap()
     }
 
-    /// A bar's text reads exactly, past f64's 15 digits; a fractional share
-    /// is refused naming the vendor, a coin's kept.
+    /// A bar's text reads exactly, past f64's 15 digits; a share's volume is
+    /// whole, a coin's kept. The minute bar of `bars::tests::wire_bar` reads as
+    /// each class's history: `Bar` is one schema for every class
+    /// (api.tradestation.com/docs/specification, fetched 2026-12-04).
     #[test]
-    fn a_bar_reads_exactly_and_a_share_is_whole() {
+    fn a_history_bar_reads_exactly_in_whole_shares_and_fills_what_facts_declares() {
+        use taji_plugin::vendor::brokerage::DataProduct;
         let bar = |volume: &str| {
             let raw = serde_json::json!({
                 "TimeStamp": "2026-08-03T13:31:00Z", "Open": "1234.56789012345678",
@@ -612,14 +615,7 @@ mod tests {
         assert_eq!(read.close.to_string(), "0.3");
         assert_eq!(ohlcv(&bar("10.5"), false).unwrap().volume, d(10.0));
         assert_eq!(ohlcv(&bar("0.25"), true).unwrap().volume, d(0.25));
-    }
 
-    /// The minute bar of `bars::tests::wire_bar` read as each class's
-    /// history: `Bar` is one schema for every class (api.tradestation.com/docs/specification,
-    /// fetched 2026-12-04).
-    #[test]
-    fn a_history_bar_fills_what_facts_declares() {
-        use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
         let bar = bars::Bar::from_json(&bars::tests::wire_bar(), BarUnit::one_minute()).unwrap();
         for class in [
             InstrumentClass::Equity,
@@ -755,11 +751,25 @@ mod tests {
         assert_eq!(globex.start(et(30, 17, 0), four), Some(et(30, 14, 0)));
     }
 
-    /// An hour tier is asked of the sessions whose grid is Taji's and refused
-    /// for every other.
+    /// A minute's extended session is asked of the class's own template and its
+    /// regular session of none; an hour tier is asked of the sessions whose
+    /// grid is Taji's and refused for every other.
     #[test]
-    fn an_hour_tier_is_asked_only_where_the_grid_is_taji_s() {
+    fn a_session_is_asked_by_its_classs_template_and_an_hour_tier_only_on_taji_s_grid() {
         use InstrumentClass::{Crypto, Equity, Future};
+        let template = |item, session| shape(&it(item), Timeframe::OneMinute, session).unwrap().1;
+        let option = "option:SPY261203C00739000";
+        assert_eq!(
+            template(option, EquitySession::Extended),
+            Some(SessionTemplate::UsOptPreAndPost)
+        );
+        assert_eq!(template(option, EquitySession::Regular), None);
+        assert_eq!(
+            template("equity:AAPL", EquitySession::Extended),
+            Some(SessionTemplate::Useq24Hour)
+        );
+        assert_eq!(template("equity:AAPL", EquitySession::Regular), None);
+
         assert_eq!(
             hour_session(Some(Equity), None).unwrap(),
             (Some(SessionTemplate::Default), Grid::Regular)
@@ -775,24 +785,6 @@ mod tests {
         assert!(hour_session(Some(Equity), Some(SessionTemplate::UseqPre)).is_err());
         assert!(hour_session(Some(Crypto), None).is_err());
         assert!(hour_session(Some(Future), Some(SessionTemplate::Useq24Hour)).is_err());
-    }
-
-    /// An option's extended session is asked of `USOptPreAndPost`, an
-    /// equity's of `USEQ24Hour`; the regular session of either sends none.
-    #[test]
-    fn the_extended_template_is_the_class_s_own() {
-        let template = |item, session| shape(&it(item), Timeframe::OneMinute, session).unwrap().1;
-        let option = "option:SPY261203C00739000";
-        assert_eq!(
-            template(option, EquitySession::Extended),
-            Some(SessionTemplate::UsOptPreAndPost)
-        );
-        assert_eq!(template(option, EquitySession::Regular), None);
-        assert_eq!(
-            template("equity:AAPL", EquitySession::Extended),
-            Some(SessionTemplate::Useq24Hour)
-        );
-        assert_eq!(template("equity:AAPL", EquitySession::Regular), None);
     }
 
     /// Answers each window with a closed bar at its first and last archive
@@ -1123,39 +1115,6 @@ mod tests {
         }
     }
 
-    /// The current month, cut at now, that has no session yet is an empty
-    /// window after an answered month, not a missing one; its 404 adds no bars
-    /// and keeps the boundary bar the earlier window returned.
-    #[tokio::test]
-    async fn a_later_windows_404_keeps_the_boundary_bar_the_earlier_one_returned() {
-        let server = MockServer::start().await;
-        let seams = Seams(Arc::default());
-        Mock::given(method("GET"))
-            .and(path("/v3/marketdata/barcharts/SPY"))
-            .respond_with(WholeMonths(seams.clone()))
-            .mount(&server)
-            .await;
-        let mut tokens = TokenStore::new(crate::test_login("tok"), reqwest::Client::new());
-        tokens.seed_for_test(Duration::from_secs(1200));
-        let bars = TsBars::new("now-test", tokens, Arc::new(RateLimits::new()))
-            .with_test_base(server.uri());
-
-        let (start, end) = (utc(2026, 10, 15), utc(2026, 11, 2));
-        let rows = bars
-            .bars_at(
-                &it("equity:SPY"),
-                Timeframe::OneMinute,
-                (start, end),
-                EquitySession::Regular,
-                end,
-            )
-            .await
-            .expect("the answered month stands");
-        let times: Vec<i64> = rows.iter().map(|bar| bar.time).collect();
-        // The first window's inclusive-end bar stands: no later window holds it again.
-        assert_eq!(times, [start, utc(2026, 11, 1)]);
-    }
-
     /// 404s a window that starts before `listed`, as the vendor does for a
     /// contract's span before its listing (`AAPL 261218C330` on SIM,
     /// 2026-09-29), else answers as [`Seams`] does.
@@ -1179,29 +1138,53 @@ mod tests {
         }
     }
 
-    /// A 404 on the span before a contract listed clamps the history to the
+    /// A 404 is a window with no bars. The current month, cut at now, that has
+    /// no session yet adds none and keeps the boundary bar the earlier window
+    /// returned; the span before a contract listed clamps the history to the
     /// span that exists, within a day; a symbol that 404s everywhere has no
-    /// bars, and a 5xx is a refusal.
+    /// bars. A 5xx is a refusal.
     #[tokio::test]
-    async fn a_span_before_the_listing_clamps_to_what_exists() {
+    async fn a_404_is_a_window_with_no_bars_and_a_5xx_is_a_refusal() {
         let server = MockServer::start().await;
         let listed = utc(2026, 9, 20);
         Mock::given(method("GET"))
-            .and(path("/v3/marketdata/barcharts/NQZ26"))
-            .respond_with(Listed(Seams(Arc::default()), listed))
+            .and(path("/v3/marketdata/barcharts/SPY"))
+            .respond_with(WholeMonths(Seams(Arc::default())))
             .mount(&server)
             .await;
+        for (symbol, listed) in [("NQZ26", listed), ("NQH27", i64::MAX)] {
+            Mock::given(method("GET"))
+                .and(path(format!("/v3/marketdata/barcharts/{symbol}")))
+                .respond_with(Listed(Seams(Arc::default()), listed))
+                .mount(&server)
+                .await;
+        }
         Mock::given(method("GET"))
-            .and(path("/v3/marketdata/barcharts/NQH27"))
-            .respond_with(Listed(Seams(Arc::default()), i64::MAX))
+            .and(path("/v3/marketdata/barcharts/NQM27"))
+            .respond_with(ResponseTemplate::new(503))
             .mount(&server)
             .await;
         let mut tokens = TokenStore::new(crate::test_login("tok"), reqwest::Client::new());
         tokens.seed_for_test(Duration::from_secs(1200));
-        let bars = TsBars::new("listed-test", tokens, Arc::new(RateLimits::new()))
+        let bars = TsBars::new("no-bars-test", tokens, Arc::new(RateLimits::new()))
             .with_test_base(server.uri());
-        let (start, end) = (utc(2026, 8, 15), utc(2026, 9, 29));
 
+        let (start, now) = (utc(2026, 10, 15), utc(2026, 11, 2));
+        let rows = bars
+            .bars_at(
+                &it("equity:SPY"),
+                Timeframe::OneMinute,
+                (start, now),
+                EquitySession::Regular,
+                now,
+            )
+            .await
+            .expect("the answered month stands");
+        let times: Vec<i64> = rows.iter().map(|bar| bar.time).collect();
+        // The first window's inclusive-end bar stands: no later window holds it again.
+        assert_eq!(times, [start, utc(2026, 11, 1)]);
+
+        let (start, end) = (utc(2026, 8, 15), utc(2026, 9, 29));
         let rows = bars
             .get_bars(&it("future:NQZ26"), Timeframe::OneMinute, start, end)
             .await
@@ -1218,11 +1201,6 @@ mod tests {
             .expect("never traded is no bars");
         assert!(none.is_empty(), "{none:?}");
 
-        Mock::given(method("GET"))
-            .and(path("/v3/marketdata/barcharts/NQM27"))
-            .respond_with(ResponseTemplate::new(503))
-            .mount(&server)
-            .await;
         let refused = bars
             .get_bars(&it("future:NQM27"), Timeframe::OneMinute, start, end)
             .await

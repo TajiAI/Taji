@@ -751,7 +751,7 @@ mod heavy_tests {
     }
 
     #[test]
-    fn a_released_or_dropped_definition_is_compiled_afresh_and_its_instances_run_on() {
+    fn a_definition_is_the_one_a_compile_answers_until_released_and_a_kept_scratch_in_its_place() {
         let lane = Lane::start();
         let bars = fixture();
         let def = lane.compile(RSI).unwrap().def;
@@ -776,11 +776,8 @@ mod heavy_tests {
         lane.release(RSI);
         assert!(lane.instance(def, &Value::Null).is_err());
         assert_ne!(lane.compile(RSI).unwrap().def, def);
-    }
 
-    #[test]
-    fn a_kept_scratch_definition_is_the_one_a_compile_answers() {
-        let lane = Lane::start();
+        lane.release(RSI);
         let kept = lane.scratch(RSI).unwrap().def;
         assert!(!lane.holds(RSI));
         lane.keep(kept, RSI);
@@ -1022,24 +1019,6 @@ mod heavy_tests {
         cache
     }
 
-    #[test]
-    fn a_cached_module_of_another_abi_is_compiled_again_and_replaced() {
-        let dir = Dir::new("abi");
-        let source = own("abi");
-        let first = rsi_on(&over(&dir), &source);
-        let wasm = dir.one(".wasm");
-        let built = std::fs::read(&wasm).unwrap();
-        let lane = over(&dir);
-        lane.cache()
-            .unwrap()
-            .put(&wasm, &wasm::heavy_tests::liar("__abi", 2));
-        let before = compiles();
-        let second = rsi_on(&over(&dir), &source);
-        assert_eq!(compiles().0, before.0 + 2, "rustc ran again");
-        assert_eq!(std::fs::read(&wasm).unwrap(), built);
-        assert_bitwise(&second, &first, "the module compiled again");
-    }
-
     /// Each ELF section header's name and byte range in `elf`, a 64-bit little-endian object.
     fn sections(elf: &[u8]) -> Vec<(String, std::ops::Range<usize>)> {
         let word = |at: usize, n: usize| {
@@ -1066,7 +1045,7 @@ mod heavy_tests {
 
     /// A second lane over a cache compiles nothing. A `.cwasm` another program wrote, headed by the sha256 of its
     /// rest (native code another program planted would run in the kernel), or one damaged is never loaded:
-    /// wasmtime compiles it again.
+    /// wasmtime compiles it again. A `.wasm` of another ABI is rustc's to compile again.
     #[test]
     fn a_planted_or_damaged_precompiled_module_is_never_loaded_but_compiled_again_and_replaced() {
         let dir = Dir::new("damaged");
@@ -1075,7 +1054,7 @@ mod heavy_tests {
         let first = rsi_on(&over(&dir), &source);
         assert_eq!(compiles(), (before.0 + 2, before.1 + 1));
         assert_eq!(dir.files().len(), 2, "{:?}", dir.files());
-        dir.one(".wasm");
+        let wasm = dir.one(".wasm");
         let cwasm = dir.one(".cwasm");
         let before = compiles();
         let second = rsi_on(&over(&dir), &source);
@@ -1114,6 +1093,17 @@ mod heavy_tests {
             rsi_on(&over(&dir), &source);
             assert_eq!(compiles(), before, "{what}: the replacement loads");
         }
+
+        let built = std::fs::read(&wasm).unwrap();
+        let lane = over(&dir);
+        lane.cache()
+            .unwrap()
+            .put(&wasm, &wasm::heavy_tests::liar("__abi", 2));
+        let before = compiles();
+        let again = rsi_on(&over(&dir), &source);
+        assert_eq!(compiles().0, before.0 + 2, "rustc ran again");
+        assert_eq!(std::fs::read(&wasm).unwrap(), built);
+        assert_bitwise(&again, &first, "the module compiled again");
     }
 
     #[test]
@@ -1192,11 +1182,14 @@ mod heavy_tests {
         );
     }
 
-    /// A refused write leaves the cache as it was; a stored one fills it, so the next lane compiles nothing.
+    /// Only `keep` writes the cache: neither a write refused, a miss, nor a `.cwasm` gone, which wasmtime alone
+    /// compiles again, does. A scratch compile of a source a live scratch holds, one kept on this lane or one kept by
+    /// another into the cache runs rustc for nothing, under an id of its own, and carries its rustc build, so
+    /// whichever is kept fills the cache and the next lane compiles nothing.
     #[test]
-    fn a_write_the_check_refuses_leaves_the_cache_dir_unchanged() {
+    fn a_scratch_compile_writes_nothing_until_kept_and_of_a_source_held_or_cached_runs_no_rustc() {
         use crate::wasm::heavy_tests::script;
-        let dir = Dir::new("write");
+        let dir = Dir::new("kept");
         let lane = over(&dir);
         let refused = script("v: Plot,", "S { v: d.plot(\"v\", Kind::Line) }", "loop {}");
         let def = lane.scratch(&refused).unwrap().def;
@@ -1205,26 +1198,7 @@ mod heavy_tests {
         let unbuilt = script("v: Plot,", "loop {}", "out.set(self.v, 1.0);");
         assert!(lane.scratch(&unbuilt).is_err());
         assert_eq!(dir.files(), Vec::<String>::new());
-        // Passed and stored: kept, and only then written.
-        let source = own("write");
-        let def = lane.scratch(&source).unwrap().def;
-        assert!(lane.check(def, &Value::Null, &Value::Null).fault.is_none());
-        assert_eq!(dir.files(), Vec::<String>::new());
-        lane.keep(def, &source);
-        assert_eq!(dir.files().len(), 2, "{:?}", dir.files());
-        let before = compiles();
-        rsi_on(&over(&dir), &source);
-        assert_eq!(compiles(), before);
-    }
 
-    /// A scratch compile of a source a live scratch holds, one kept on this lane or one kept by another into the
-    /// cache runs rustc for nothing, under an id of its own, and carries its rustc build, so whichever is kept
-    /// fills the cache. Only `keep` writes there: neither a miss nor a `.cwasm` gone, which wasmtime alone compiles
-    /// again, does.
-    #[test]
-    fn a_scratch_compile_of_a_source_held_or_cached_runs_rustc_for_nothing_and_writes_nothing() {
-        let dir = Dir::new("kept");
-        let lane = over(&dir);
         let source = own("kept");
         let first = lane.scratch(&source).unwrap();
         assert_eq!(dir.files(), Vec::<String>::new(), "a miss written");
@@ -1234,10 +1208,11 @@ mod heavy_tests {
         assert_ne!(second.def, first.def);
         assert_eq!(second.manifest, first.manifest);
         lane.drop_def(first.def);
-        let id = lane.instance(second.def, &Value::Null).unwrap();
-        lane.drop_instance(id);
-        assert_eq!(dir.files(), Vec::<String>::new());
         let kept = second.def;
+        let id = lane.instance(kept, &Value::Null).unwrap();
+        lane.drop_instance(id);
+        assert!(lane.check(kept, &Value::Null, &Value::Null).fault.is_none());
+        assert_eq!(dir.files(), Vec::<String>::new());
         lane.keep(kept, &source);
         assert_eq!(dir.files().len(), 2, "{:?}", dir.files());
 
@@ -1257,6 +1232,8 @@ mod heavy_tests {
         assert_eq!(compiles(), before, "read from the cache");
         assert!(!other.holds(&source));
         other.drop_def(scratch);
+        rsi_on(&over(&dir), &source);
+        assert_eq!(compiles(), before);
 
         let wasm = dir.one(".wasm");
         std::fs::remove_file(dir.one(".cwasm")).unwrap();

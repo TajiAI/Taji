@@ -543,21 +543,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_second_consumer_joins_the_one_upstream_and_hears_the_last_frame() {
-        let (hub, opens) = faked(&venues());
-        let (mut first, order) = three(&hub, &opens).await;
-        send(&opens, order[0], &[("bid", 100, 1)]);
-        sleep(2_100).await;
-        assert_eq!(frames(&mut first).len(), 1);
-        let mut second = open(&hub, "crypto:BTC/USD").expect("served");
-        sleep(150).await;
-        let joined = frames(&mut second);
-        assert_eq!(joined.len(), 1, "the last frame, on the next tick");
-        assert_eq!(rows(&joined[0]), [row("bid", 100, 1, None)]);
-        assert_eq!(opens.lock().unwrap().len(), 3, "no part opened twice");
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn at_most_one_frame_each_100_ms() {
         let (hub, opens) = faked(&venues());
         let (mut feed, order) = three(&hub, &opens).await;
@@ -576,17 +561,28 @@ mod tests {
         assert_eq!(rows(sent.last().unwrap()), [row("bid", 100, 100, None)]);
     }
 
+    /// A silent part holds the first frame until gather elapses, then is named
+    /// missing in it; a consumer joining after hears that last frame off the
+    /// one upstream.
     #[tokio::test(start_paused = true)]
-    async fn a_silent_part_is_named_missing_once_gather_elapses() {
+    async fn a_silent_part_is_named_missing_once_gather_elapses_and_a_joiner_hears_that_frame() {
         let (hub, opens) = faked(&venues());
-        let (mut feed, order) = three(&hub, &opens).await;
+        let (mut first, order) = three(&hub, &opens).await;
         send(&opens, order[0], &[("bid", 100, 1)]);
         send(&opens, order[1], &[("bid", 100, 2)]);
         sleep(500).await;
-        assert!(frames(&mut feed).is_empty());
+        assert!(frames(&mut first).is_empty());
         sleep(1_700).await;
-        let last = frames(&mut feed).pop().expect("framed once gather elapsed");
-        assert_eq!(rows(&last), [row("bid", 100, 3, None)]);
-        assert_eq!(named(&last), (ids(&order[..2]), ids(&order[2..])));
+        let sent = frames(&mut first);
+        assert_eq!(sent.len(), 1, "framed once gather elapsed");
+        assert_eq!(rows(&sent[0]), [row("bid", 100, 3, None)]);
+        assert_eq!(named(&sent[0]), (ids(&order[..2]), ids(&order[2..])));
+
+        let mut second = open(&hub, "crypto:BTC/USD").expect("served");
+        sleep(150).await;
+        let joined = frames(&mut second);
+        assert_eq!(joined.len(), 1, "the last frame, on the next tick");
+        assert_eq!(rows(&joined[0]), [row("bid", 100, 3, None)]);
+        assert_eq!(opens.lock().unwrap().len(), 3, "no part opened twice");
     }
 }

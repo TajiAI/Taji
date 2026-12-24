@@ -887,10 +887,8 @@ pub fn run(runs: &Runs, setup: Setup, asked: Asked, opens: Opens) -> Result<Repl
             let _ = notes.send(Note::Ended(ended));
         })
         .expect("spawn a playbook");
-    let runs = runs.clone();
-    Ok(Runs::answer(heard, move |_| {
-        Playing::reply(&playing, &runs, desk, &dir)
-    }))
+    let held = runs.clone();
+    Ok(runs.answer(heard, move |_| Playing::reply(&playing, &held, desk, &dir)))
 }
 
 /// `recipe` bound to `given` and its defaults by [`check`], every param
@@ -1711,9 +1709,33 @@ mod tests {
         json!({"list": [{"symbol": "equity:SIMQ", "at_utc": 1_700_000_000}]})
     }
 
+    /// Every shipped playbook renders to a file that parses back equal, and
+    /// its recipe checks, its `## Desk` too, bound at its params' defaults.
     #[test]
     fn every_shipped_playbook_checks() {
         assert!(!SHIPPED.is_empty());
+        for p in SHIPPED.iter() {
+            let text = p
+                .written()
+                .file()
+                .unwrap_or_else(|why| panic!("{}: {why}", p.id));
+            let again = Parsed::parse(&p.id, &text).unwrap_or_else(|why| panic!("{why}\n{text}"));
+            assert_eq!(&again, p);
+        }
+
+        // Before any plugin's product is registered: a desk needs none.
+        let desks: Vec<_> = shipped().filter(|p| p.prose.desk.is_some()).collect();
+        assert!(!desks.is_empty());
+        for p in desks {
+            let desk = p.prose.desk.as_ref().expect("a desk");
+            let played = crate::recipe::played(desk, &p.recipe, &defaults(&p.recipe.params))
+                .unwrap_or_else(|why| panic!("{}: {why}", p.id));
+            let played = serde_json::to_value(&played).expect("serializes");
+            if let Err(refused) = crate::recipe::tests::checked(played) {
+                panic!("{}: {refused:?}", p.id);
+            }
+        }
+
         // `taji.sessions` is the kernel's plugin's, registered at boot.
         taji_host::register_products(&taji_plugin::Plugin::manifest(&crate::sessions::Sessions))
             .expect("registers");
@@ -1793,41 +1815,33 @@ mod tests {
         assert_eq!(studies[0]["each_event"], true, "{}", studies[0]);
     }
 
-    /// A shipped `## Desk`, bound at its params' defaults, is a recipe `check` passes.
-    #[test]
-    fn every_shipped_desk_checks() {
-        let desks: Vec<_> = shipped().filter(|p| p.prose.desk.is_some()).collect();
-        assert!(!desks.is_empty());
-        for p in desks {
-            let desk = p.prose.desk.as_ref().expect("a desk");
-            let played = crate::recipe::played(desk, &p.recipe, &defaults(&p.recipe.params))
-                .unwrap_or_else(|why| panic!("{}: {why}", p.id));
-            let played = serde_json::to_value(&played).expect("serializes");
-            if let Err(refused) = crate::recipe::tests::checked(played) {
-                panic!("{}: {refused:?}", p.id);
-            }
-        }
-    }
-
-    #[test]
-    fn every_shipped_playbook_renders_and_parses_back_equal() {
-        for p in SHIPPED.iter() {
-            let text = p
-                .written()
-                .file()
-                .unwrap_or_else(|why| panic!("{}: {why}", p.id));
-            let again = Parsed::parse(&p.id, &text).unwrap_or_else(|why| panic!("{why}\n{text}"));
-            assert_eq!(&again, p);
-        }
-    }
-
     fn desked(desk: &str) -> String {
         let text = "---\nid: x\nquestion: \"[A]: real?\"\nsteps: []\n---\n## When\nAsked.\n## Say\nCounts.\n## Never\nLevels.\n## Keep\nAn alert.\n";
         format!("{text}## Desk\n\n{desk}\n")
     }
 
+    /// Front matter reads words, JSON and lists of JSON, the prose its four
+    /// headings, and a `## Desk` one JSON block holding a recipe, nothing
+    /// beside it. A file named for another id is refused.
     #[test]
-    fn a_desk_is_one_json_block_holding_a_recipe() {
+    fn a_playbook_file_reads_its_front_matter_its_prose_and_one_desk_block() {
+        let text = "---\nid: x\nquestion: Is it: real?\nparams: {\"h\": {\"default\": [5]}}\nsteps:\n  - {\"study\":\n     {\"events\": \"$when\"}}\n  - {\"read\": {}}\ncard: {\"lead\": \"verdict\"}\n---\n## When\nAsked.\n\n## Say\nCounts.\n## Never\nLevels.\n## Keep\nAn alert.\n";
+        let p = Parsed::parse("x", text).expect("parses");
+        assert_eq!(p.question, "Is it: real?");
+        assert_eq!(
+            p.recipe.steps,
+            [
+                Step::Study(json!({"events": "$when"})),
+                Step::Read(json!({}))
+            ]
+        );
+        assert_eq!(p.prose.say, "Counts.");
+        assert_eq!(p.prose.desk, None);
+        let err = Parsed::parse("y", text).expect_err("misnamed");
+        assert_eq!(err, "id x in a file named y");
+        let err = Parsed::parse("x", &text.replace("## Keep", "## Later")).expect_err("a heading");
+        assert!(err.starts_with("## later"), "{err}");
+
         let block = "```json\n{\"layouts\": [{\"name\": \"Main\", \"tree\": {\"stack\": {\"panes\": [{\"kind\": \"chart\", \"timeframe\": \"D\"}]}}}], \"tools\": [{\"table\": {\"as\": \"t\"}}]}\n```";
         let p = Parsed::parse("x", &desked(block)).expect("parses");
         assert_eq!(p.question, "[A]: real?");
@@ -1845,13 +1859,14 @@ mod tests {
             Parsed::parse("x", &p.written().text()).expect("reads back"),
             p
         );
-
-        let prose = Parsed::parse("x", &desked(&format!("A desk for it.\n\n{block}")));
-        assert_eq!(prose.expect_err("prose"), DESK_PROSE);
-        let after = Parsed::parse("x", &desked(&format!("{block}\nThen trade.")));
-        assert_eq!(after.expect_err("prose after"), DESK_PROSE);
-        let second = Parsed::parse("x", &desked(&format!("{block}\n\n{block}")));
-        assert_eq!(second.expect_err("a second block"), DESK_SECOND);
+        for (case, desk, why) in [
+            ("prose", format!("A desk for it.\n\n{block}"), DESK_PROSE),
+            ("prose after", format!("{block}\nThen trade."), DESK_PROSE),
+            ("a second block", format!("{block}\n\n{block}"), DESK_SECOND),
+        ] {
+            let refused = Parsed::parse("x", &desked(&desk)).expect_err(case);
+            assert_eq!(refused, why, "{case}");
+        }
         let unknown = Parsed::parse(
             "x",
             &desked("```json\n{\"layouts\": [], \"panes\": []}\n```"),
@@ -1861,26 +1876,6 @@ mod tests {
                 .expect_err("no recipe")
                 .starts_with("## Desk: unknown field `panes`")
         );
-    }
-
-    #[test]
-    fn front_matter_reads_words_json_and_lists_of_json() {
-        let text = "---\nid: x\nquestion: Is it: real?\nparams: {\"h\": {\"default\": [5]}}\nsteps:\n  - {\"study\":\n     {\"events\": \"$when\"}}\n  - {\"read\": {}}\ncard: {\"lead\": \"verdict\"}\n---\n## When\nAsked.\n\n## Say\nCounts.\n## Never\nLevels.\n## Keep\nAn alert.\n";
-        let p = Parsed::parse("x", text).expect("parses");
-        assert_eq!(p.question, "Is it: real?");
-        assert_eq!(
-            p.recipe.steps,
-            [
-                Step::Study(json!({"events": "$when"})),
-                Step::Read(json!({}))
-            ]
-        );
-        assert_eq!(p.prose.say, "Counts.");
-        assert_eq!(p.prose.desk, None);
-        let err = Parsed::parse("y", text).expect_err("misnamed");
-        assert_eq!(err, "id x in a file named y");
-        let err = Parsed::parse("x", &text.replace("## Keep", "## Later")).expect_err("a heading");
-        assert!(err.starts_with("## later"), "{err}");
     }
 
     #[test]
@@ -2114,8 +2109,14 @@ mod tests {
             .entry(world, Origin::Taji)
     }
 
+    /// Earnings-season's index lists what its table and study read, and its
+    /// readiness what is missing of it: with nothing linked every product,
+    /// with all but earnings served that one, naming its provider.
     #[test]
-    fn earnings_seasons_index_lists_what_its_table_and_study_read() {
+    fn earnings_seasons_index_lists_what_it_reads_and_what_no_provider_linked_serves() {
+        use crate::plugin::readiness::Server;
+        use taji_brokerage::InstrumentClass::{Equity, Index, Option as Opt};
+        use taji_plugin::vendor::Span::History;
         let entry = earnings_season(&World::default());
         let read: BTreeSet<&str> = entry.needs.iter().map(|n| n.product.as_str()).collect();
         assert_eq!(
@@ -2136,13 +2137,7 @@ mod tests {
             missing,
             BTreeSet::from(["bars", "chains", "constituents", "details", "earnings"])
         );
-    }
 
-    #[test]
-    fn earnings_seasons_readiness_names_the_earnings_provider_not_linked() {
-        use crate::plugin::readiness::Server;
-        use taji_brokerage::InstrumentClass::{Equity, Index, Option as Opt};
-        use taji_plugin::vendor::Span::History;
         let server = |id: &'static str, on, reads, fills| Server {
             id,
             name: id.to_owned(),
@@ -2372,7 +2367,8 @@ mod tests {
     #[test]
     fn a_step_failing_after_the_answer_leaves_its_reason_in_the_read_back() {
         let (open, gate) = mpsc::channel();
-        let (runs, dir) = (Runs::default(), tempfile::tempdir().unwrap());
+        let (mut runs, dir) = (Runs::default(), tempfile::tempdir().unwrap());
+        runs.answer = std::time::Duration::from_millis(1);
         let setup = Setup {
             desk: taji_chart_objects::DeskId::new(),
             dir: dir.path().to_owned(),
@@ -2471,15 +2467,18 @@ mod tests {
         }
     }
 
+    /// A saved playbook reads back as posted, is listed after the shipped and
+    /// runs; one no Desk saved is 404. One whose param has no default saves the
+    /// same, and its run asks for the param, then runs on it.
     #[test]
-    fn a_saved_playbook_reads_back_as_posted_listed_after_the_shipped_and_runs() {
+    fn a_saved_playbook_reads_back_as_posted_and_runs_once_its_params_are_given() {
         let dir = tempfile::tempdir().unwrap();
         let written = mine("highest", "Which is highest?");
         let answered = saved(dir.path(), written.clone()).expect("saved");
         assert_eq!(posted(&answered, &written), written);
         assert_eq!(answered.entry.origin, Origin::Yours);
-        let one = one(Some(dir.path()), "highest", &World::default()).expect("read back");
-        assert_eq!(posted(&one, &written), written);
+        let read = one(Some(dir.path()), "highest", &World::default()).expect("read back");
+        assert_eq!(posted(&read, &written), written);
 
         let index = index(Some(dir.path()), &World::default()).0;
         let ids: Vec<(&str, Origin)> = index.iter().map(|p| (p.id.as_str(), p.origin)).collect();
@@ -2491,22 +2490,47 @@ mod tests {
                 .all(|(_, origin)| *origin == Origin::Taji)
         );
 
-        let asked = |id: &str| Asked::Named {
-            id: id.to_owned(),
-            params: BTreeMap::new(),
-        };
-        let opens = || Opens {
-            chart: None,
-            add: Box::new(|_| Err("no window".into())),
-        };
         let runs = Runs::default();
-        let answered = run(&runs, refusing(dir.path()), asked("highest"), opens())
-            .expect("runs")
-            .settled();
-        let ran: Value = serde_json::from_slice(&answered.body).expect("a run");
-        assert_eq!(ran["tables"].as_array().map(Vec::len), Some(1), "{ran}");
-        let none = run(&runs, refusing(dir.path()), asked("lowest"), opens()).expect_err("none");
+        let ran = |id: &str, params: Value| {
+            let asked = Asked::Named {
+                id: id.to_owned(),
+                params: serde_json::from_value(params).unwrap(),
+            };
+            let opens = Opens {
+                chart: None,
+                add: Box::new(|_| Err("no window".into())),
+            };
+            run(&runs, refusing(dir.path()), asked, opens).map(|answered| {
+                serde_json::from_slice::<Value>(&answered.settled().body).expect("a run")
+            })
+        };
+        let highest = ran("highest", json!({})).expect("runs");
+        assert_eq!(
+            highest["tables"].as_array().map(Vec::len),
+            Some(1),
+            "{highest}"
+        );
+        let none = ran("lowest", json!({})).expect_err("none");
         assert_eq!(none.status, 404);
+
+        let real = SHIPPED.iter().find(|p| p.id == "is-this-real").unwrap();
+        let mut written = json!(real.written());
+        written["id"] = json!("my-real");
+        let answered = saved(dir.path(), written.clone()).expect("saved");
+        assert_eq!(posted(&answered, &written), written);
+        let read = one(Some(dir.path()), "my-real", &World::default()).expect("read back");
+        assert_eq!(posted(&read, &written), written);
+        let refused = ran("my-real", json!({})).expect_err("asks for when");
+        assert_eq!(
+            (refused.status, refused.reason()),
+            (400, "param when has no default: give it".to_owned())
+        );
+        let given = ran("my-real", json!({"when": listed()})).expect("runs");
+        assert_eq!(
+            given["studies"].as_array().map(Vec::len),
+            Some(1),
+            "{given}"
+        );
     }
 
     #[test]
@@ -2525,44 +2549,6 @@ mod tests {
             report.is_object() && report.get("fills").is_none(),
             "{report}"
         );
-    }
-
-    #[test]
-    fn a_param_with_no_default_saves_and_its_run_asks_for_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = SHIPPED.iter().find(|p| p.id == "is-this-real").unwrap();
-        let mut written = json!(real.written());
-        written["id"] = json!("my-real");
-        let answered = saved(dir.path(), written.clone()).expect("saved");
-        assert_eq!(posted(&answered, &written), written);
-        let one = one(Some(dir.path()), "my-real", &World::default()).expect("read back");
-        assert_eq!(posted(&one, &written), written);
-
-        let asked = |params: Value| Asked::Named {
-            id: "my-real".to_owned(),
-            params: serde_json::from_value(params).unwrap(),
-        };
-        let opens = || Opens {
-            chart: None,
-            add: Box::new(|_| Err("no window".into())),
-        };
-        let runs = Runs::default();
-        let refused =
-            run(&runs, refusing(dir.path()), asked(json!({})), opens()).expect_err("asks for when");
-        assert_eq!(
-            (refused.status, refused.reason()),
-            (400, "param when has no default: give it".to_owned())
-        );
-        let answered = run(
-            &runs,
-            refusing(dir.path()),
-            asked(json!({"when": listed()})),
-            opens(),
-        )
-        .expect("runs")
-        .settled();
-        let ran: Value = serde_json::from_slice(&answered.body).expect("a run");
-        assert_eq!(ran["studies"].as_array().map(Vec::len), Some(1), "{ran}");
     }
 
     /// The `when` the window's ask box builds for Is this real? on a horizontal line drawn at 100.5 on a
@@ -2654,8 +2640,11 @@ mod tests {
             .collect()
     }
 
+    /// A write keeps every version before it and seats its own; the head's
+    /// text written again stores nothing. The version seated is what the index
+    /// and a run read, until a write or a seat of the head.
     #[test]
-    fn a_second_write_keeps_the_first_version() {
+    fn a_seated_playbook_is_what_saved_reads() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().join(crate::desks_dir::PLAYBOOKS).join("highest");
         saved(dir.path(), mine("highest", "Which is highest?")).expect("saved");
@@ -2667,10 +2656,11 @@ mod tests {
             (held.head, held.seated, held.versions.len()),
             (Some(2), Some(2), 2)
         );
+        let world = World::default();
         let first = saved_at(dir.path(), "highest", Some(1)).expect("version 1");
         assert_eq!(first.question, "Which is highest?");
-        let row = crate::catalog::saved_playbook(dir.path(), "highest@1", &World::default())
-            .expect("highest@1");
+        let row =
+            crate::catalog::saved_playbook(dir.path(), "highest@1", &world).expect("highest@1");
         let source = row.authored.expect("its text").source;
         assert!(
             source.contains("question: \"Which is highest?\"\n"),
@@ -2679,30 +2669,20 @@ mod tests {
         assert_eq!(row.id, "highest");
         for missing in ["highest@3", "highest@01", "highest@x", "nope@1"] {
             assert!(
-                crate::catalog::saved_playbook(dir.path(), missing, &World::default()).is_none(),
+                crate::catalog::saved_playbook(dir.path(), missing, &world).is_none(),
                 "{missing}"
             );
         }
-
         saved(dir.path(), mine("highest", "Which is highest now?")).expect("saved");
         assert_eq!(
             crate::desks_dir::kept(&at, crate::desks_dir::PLAYBOOK_FILES).len(),
             2,
             "the head's text stores nothing"
         );
-    }
-
-    #[test]
-    fn a_seated_playbook_is_what_saved_reads() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = dir.path().join(crate::desks_dir::PLAYBOOKS).join("highest");
-        saved(dir.path(), mine("highest", "Which is highest?")).expect("saved");
-        saved(dir.path(), mine("highest", "Which is highest now?")).expect("saved");
 
         let held = seat(dir.path(), "highest", 1).expect("seated");
         assert_eq!((held.head, held.seated), (Some(2), Some(1)));
         assert_eq!(questions(dir.path()), ["Which is highest?"]);
-        let world = World::default();
         let one = one(Some(dir.path()), "highest", &world).expect("highest");
         assert_eq!(one.entry.question, "Which is highest?");
 

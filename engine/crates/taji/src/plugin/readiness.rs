@@ -907,7 +907,8 @@ mod tests {
     const DEPTH_LIVE: &str = "{ product = \"depth\", span = \"live\" }";
 
     /// A gap's `would` names the unlinked providers that serve the need even
-    /// where a linked one serves it too and failed.
+    /// where a linked one serves it too and failed, and never a metered one
+    /// whose product `/fetch` does not buy.
     #[test]
     fn a_need_is_ready_on_a_linked_on_provider_and_else_names_who_would_serve_it() {
         let (m, layer) = layered(DEPTH_LIVE);
@@ -959,6 +960,24 @@ mod tests {
         };
         let w = world(vec![server("failed", true), server("unlinked", false)]);
         assert_eq!(w.plan(&need, None).would, ["unlinked"]);
+
+        static FLOW: [(InstrumentClass, DataProduct, Span); 1] =
+            [(Opt, DataProduct::OptionFlow, Span::History)];
+        let metered = |metered| Server {
+            reads: &FLOW,
+            metered,
+            ..server("m", false)
+        };
+        let (m, layer) =
+            layered("{ product = \"option_flow\", span = \"history\", class = \"option\" }");
+        assert_eq!(
+            world(vec![metered(true)]).layer(&m, &layer)[0].missing,
+            [missing("option_flow", "history", &[])]
+        );
+        assert_eq!(
+            world(vec![metered(false)]).layer(&m, &layer)[0].missing,
+            [missing("option_flow", "history", &["m"])]
+        );
     }
 
     /// Order flow's heatmap reads its history off the kernel's book tape, never a provider's: a provider streaming a
@@ -984,20 +1003,28 @@ mod tests {
         assert_eq!(future.missing, [], "{}", future.sentence);
     }
 
+    /// A provider serves a field it fills, or whose inputs it fills.
+    /// `implied_move` is one provider's chain: a provider quoting option bids
+    /// and asks serves it with no `statistics` read; one stating every other
+    /// statistic but no chain does not, and the miss names `chains`.
     #[test]
     fn a_field_is_served_where_the_provider_fills_it_or_its_inputs() {
+        type Fills = &'static [(InstrumentClass, DataProduct, &'static [&'static str])];
         static CHAINS: [(InstrumentClass, DataProduct, Span); 1] =
             [(Opt, DataProduct::Chains, Span::History)];
-        let chains = |id, fills, on| Server {
+        static STATS: [(InstrumentClass, DataProduct, Span); 1] =
+            [(Equity, DataProduct::Statistics, Span::History)];
+        let server = |id, reads, fills: Fills, on| Server {
             id,
             name: id.to_uppercase(),
-            reads: &CHAINS,
+            reads,
             fills,
             unclassed: &[],
             metered: false,
             linked: on,
             on,
         };
+        let chains = |id, fills, on| server(id, &CHAINS, fills, on);
         let (m, layer) = layered(
             "{ product = \"chains\", span = \"history\", class = \"option\", fields = [\"delta\", \"open_interest\"] }",
         );
@@ -1036,38 +1063,16 @@ mod tests {
         for stat in ["iv_rank", "iv_percentile"] {
             assert!(reached(DataProduct::Statistics, stat, &["iv"]), "{stat}");
         }
-    }
 
-    /// `implied_move` is one provider's chain: a provider quoting option bids
-    /// and asks serves it with no `statistics` read; one stating every other
-    /// statistic but no chain does not, and the miss names `chains`.
-    #[test]
-    fn the_implied_move_is_served_by_a_quoted_chain() {
-        static CHAINS: [(InstrumentClass, DataProduct, Span); 1] =
-            [(Opt, DataProduct::Chains, Span::History)];
-        static STATS: [(InstrumentClass, DataProduct, Span); 1] =
-            [(Equity, DataProduct::Statistics, Span::History)];
-        let server = |id, reads, fills| Server {
-            id,
-            name: id.to_uppercase(),
-            reads,
-            fills,
-            unclassed: &[],
-            metered: false,
-            linked: true,
-            on: true,
-        };
         let (m, layer) = layered(
             "{ product = \"statistics\", span = \"history\", fields = [\"implied_move\"] }",
         );
         let judged = |servers| world(servers).layer(&m, &layer)[0].missing.clone();
-        let quoted: &[(InstrumentClass, DataProduct, &[&str])] =
-            &[(Opt, DataProduct::Chains, &["bid", "ask"])];
-        assert_eq!(judged(vec![server("a", &CHAINS, quoted)]), []);
-        let stated: &[(InstrumentClass, DataProduct, &[&str])] =
-            &[(Equity, DataProduct::Statistics, Stat::WORDS)];
+        let quoted: Fills = &[(Opt, DataProduct::Chains, &["bid", "ask"])];
+        assert_eq!(judged(vec![chains("a", quoted, true)]), []);
+        let stated: Fills = &[(Equity, DataProduct::Statistics, Stat::WORDS)];
         assert_eq!(
-            judged(vec![server("b", &STATS, stated)]),
+            judged(vec![server("b", &STATS, stated, true)]),
             [missing("chains", "history", &[])]
         );
         let implied = Need {
@@ -1080,8 +1085,8 @@ mod tests {
             optional: false,
         };
         let w = world(vec![
-            server("a", &CHAINS, quoted),
-            server("b", &STATS, stated),
+            chains("a", quoted, true),
+            server("b", &STATS, stated, true),
         ]);
         assert_eq!(w.plan(&implied, Some(Equity)).asks, ["a"]);
     }
@@ -1181,10 +1186,18 @@ mod tests {
         assert_eq!(classes(&w), [("equity", 0), ("index", 0)]);
     }
 
-    /// A provider linked with its data off is worded apart from one unlinked;
-    /// every ready need names who is asked.
+    /// Every core product has words of its own. A provider linked with its data
+    /// off is worded apart from one unlinked; every ready need names who is
+    /// asked, its short form two of them.
     #[test]
-    fn the_sentence_says_link_or_turn_on_and_who_is_asked_and_short_names_two() {
+    fn the_sentence_names_the_product_who_is_asked_and_who_to_link_or_turn_on() {
+        let all: Vec<DataProduct> = DataProduct::ALL.into_iter().chain(UNCLASSED).collect();
+        let mut said: Vec<&str> = all.iter().map(|p| words::of(*p)).collect();
+        assert!(said.iter().all(|w| !w.is_empty()), "{said:?}");
+        said.sort_unstable();
+        said.dedup();
+        assert_eq!(said.len(), all.len());
+
         let (m, layer) = layered(DEPTH_LIVE);
         let mut off = server("off", false);
         off.linked = true;
@@ -1207,43 +1220,6 @@ mod tests {
         assert_eq!(w.layer(&m, &layer)[0].short, "Ready · A, B");
         assert_eq!(words::ready(&[]), "Ready");
         assert_eq!(words::few("Ready", &[]), "Ready");
-    }
-
-    /// Every core product has words of its own.
-    #[test]
-    fn every_data_product_has_words() {
-        let all: Vec<DataProduct> = DataProduct::ALL.into_iter().chain(UNCLASSED).collect();
-        let mut said: Vec<&str> = all.iter().map(|p| words::of(*p)).collect();
-        assert!(said.iter().all(|w| !w.is_empty()), "{said:?}");
-        said.sort_unstable();
-        said.dedup();
-        assert_eq!(said.len(), all.len());
-    }
-
-    #[test]
-    fn a_metered_provider_never_serves_a_product_fetch_does_not_buy() {
-        static FLOW: [(InstrumentClass, DataProduct, Span); 1] =
-            [(Opt, DataProduct::OptionFlow, Span::History)];
-        let metered = |metered| Server {
-            id: "m",
-            name: "M".into(),
-            reads: &FLOW,
-            fills: &[],
-            unclassed: &[],
-            metered,
-            linked: false,
-            on: false,
-        };
-        let (m, layer) =
-            layered("{ product = \"option_flow\", span = \"history\", class = \"option\" }");
-        assert_eq!(
-            world(vec![metered(true)]).layer(&m, &layer)[0].missing,
-            [missing("option_flow", "history", &[])]
-        );
-        assert_eq!(
-            world(vec![metered(false)]).layer(&m, &layer)[0].missing,
-            [missing("option_flow", "history", &["m"])]
-        );
     }
 
     /// GEX levels read a future's chain as future options and an equity's or

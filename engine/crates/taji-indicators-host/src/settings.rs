@@ -1019,7 +1019,7 @@ mod tests {
     }
 
     #[test]
-    fn split_refuses_with_the_message() {
+    fn split_refuses_each_setting_and_style_range_with_its_message() {
         let calc = format!("calc 7x: {INTERVAL_WORDS}");
         let offset = "offset: bars, an integer from -500 to 500";
         for (name, params, want) in [
@@ -1047,10 +1047,76 @@ mod tests {
             let err = split(Some(def(name)), &params).unwrap_err();
             assert_eq!(err, want, "{name} {params}");
         }
+
+        let cases = [
+            (
+                json!({"plots": {"macd": {"color": "teal"}}}),
+                "plots.macd.color",
+            ),
+            (
+                json!({"plots": {"macd": {"width": 5}}}),
+                "plots.macd.width: 1 to 4",
+            ),
+            (
+                json!({"plots": {"macd": {"width": 0}}}),
+                "plots.macd.width: 1 to 4",
+            ),
+            (
+                json!({"plots": {"macd": {"kind": "bars"}}}),
+                "plots.macd.kind",
+            ),
+            (
+                json!({"plots": {"macd": {"line": "wavy"}}}),
+                "plots.macd.line: solid dashed dotted",
+            ),
+            (
+                json!({"plots": {"macd": {"price_line": "yes"}}}),
+                "plots.macd.price_line",
+            ),
+            (
+                json!({"levels": [{"line": "wavy"}]}),
+                "levels[0].line: solid dashed dotted",
+            ),
+            (json!({"levels": [{"value": "high"}]}), "levels[0].value"),
+            (json!({"levels": [{"color": "#12345"}]}), "levels[0].color"),
+            (
+                json!({"fills": [{"colors": ["#00E676E"]}]}),
+                "fills[0].colors",
+            ),
+            (json!({"precision": 9}), "precision: 0 to 8"),
+            (json!({"fills": [{"alpha": 1.5}]}), "fills[0].alpha: 0 to 1"),
+            (
+                json!({"visibility": {"minutes": [1, 60]}}),
+                "visibility.minutes",
+            ),
+            (
+                json!({"visibility": {"hours": [0, 24]}}),
+                "visibility.hours",
+            ),
+            (json!({"visibility": {"days": [1, 367]}}), "visibility.days"),
+            (
+                json!({"visibility": {"weeks": [1, 53]}}),
+                "visibility.weeks",
+            ),
+            (
+                json!({"visibility": {"months": [1, 13]}}),
+                "visibility.months",
+            ),
+            (json!({"visibility": {"days": [5, 2]}}), "visibility.days"),
+            (json!({"visibility": {"days": true}}), "visibility.days"),
+            (json!({"nope": 1}), "nope"),
+        ];
+        for (style, want) in cases {
+            let err = split(Some(def("macd")), &json!({ "style": style })).unwrap_err();
+            assert!(
+                err.starts_with("style: ") && err.contains(want),
+                "{style}: {err}"
+            );
+        }
     }
 
     #[test]
-    fn the_schema_carries_titles_and_orders_the_settings_the_def_takes() {
+    fn the_schema_titles_and_orders_the_settings_the_def_takes_its_own_offset_a_param() {
         for (name, reads) in [("ema", true), ("vwap", true), ("ichimoku", false)] {
             assert_eq!(reads_source(def(name)), reads, "{name}");
             let properties = &schema(def(name))["properties"];
@@ -1099,6 +1165,22 @@ mod tests {
                 .first(),
             Some(&json!("conversion_length"))
         );
+
+        for name in ["alma", "lsma"] {
+            let params = json!({"offset": 0.5});
+            let (rest, s) = split(Some(def(name)), &params).unwrap();
+            assert_eq!(rest, params, "{name}");
+            assert_eq!(s.offset, None, "{name}");
+            let schema = schema(def(name));
+            let offset = &schema["properties"]["offset"];
+            assert_eq!(offset["title"], "Offset", "{name}");
+            assert!(
+                offset["description"].is_null(),
+                "{name}: not the reserved one"
+            );
+            let order = schema["x-order"].as_array().unwrap();
+            assert_eq!(order.iter().filter(|k| *k == "offset").count(), 1, "{name}");
+        }
     }
 
     #[test]
@@ -1385,25 +1467,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_defs_own_offset_param_stays_its_param() {
-        for name in ["alma", "lsma"] {
-            let params = json!({"offset": 0.5});
-            let (rest, s) = split(Some(def(name)), &params).unwrap();
-            assert_eq!(rest, params, "{name}");
-            assert_eq!(s.offset, None, "{name}");
-            let schema = schema(def(name));
-            let offset = &schema["properties"]["offset"];
-            assert_eq!(offset["title"], "Offset", "{name}");
-            assert!(
-                offset["description"].is_null(),
-                "{name}: not the reserved one"
-            );
-            let order = schema["x-order"].as_array().unwrap();
-            assert_eq!(order.iter().filter(|k| *k == "offset").count(), 1, "{name}");
-        }
-    }
-
     /// The dialect's well-formedness over one served schema.
     fn assert_dialect(name: &str, schema: &Value) {
         let properties = schema["properties"].as_object().unwrap();
@@ -1523,10 +1586,6 @@ mod tests {
         }
     }
 
-    fn style_err(params: Value) -> String {
-        split(Some(def("macd")), &json!({ "style": params })).unwrap_err()
-    }
-
     #[test]
     fn style_takes_every_plot_style_word_and_alpha_colours() {
         for kind in &KINDS[..STYLES] {
@@ -1556,75 +1615,6 @@ mod tests {
             (level.color.as_deref(), level.value, level.line.as_deref()),
             (Some("#787b8680"), Some(55.5), Some("dotted"))
         );
-    }
-
-    #[test]
-    fn split_refuses_each_style_range() {
-        let cases = [
-            (
-                json!({"plots": {"macd": {"color": "teal"}}}),
-                "plots.macd.color",
-            ),
-            (
-                json!({"plots": {"macd": {"width": 5}}}),
-                "plots.macd.width: 1 to 4",
-            ),
-            (
-                json!({"plots": {"macd": {"width": 0}}}),
-                "plots.macd.width: 1 to 4",
-            ),
-            (
-                json!({"plots": {"macd": {"kind": "bars"}}}),
-                "plots.macd.kind",
-            ),
-            (
-                json!({"plots": {"macd": {"line": "wavy"}}}),
-                "plots.macd.line: solid dashed dotted",
-            ),
-            (
-                json!({"plots": {"macd": {"price_line": "yes"}}}),
-                "plots.macd.price_line",
-            ),
-            (
-                json!({"levels": [{"line": "wavy"}]}),
-                "levels[0].line: solid dashed dotted",
-            ),
-            (json!({"levels": [{"value": "high"}]}), "levels[0].value"),
-            (json!({"levels": [{"color": "#12345"}]}), "levels[0].color"),
-            (
-                json!({"fills": [{"colors": ["#00E676E"]}]}),
-                "fills[0].colors",
-            ),
-            (json!({"precision": 9}), "precision: 0 to 8"),
-            (json!({"fills": [{"alpha": 1.5}]}), "fills[0].alpha: 0 to 1"),
-            (
-                json!({"visibility": {"minutes": [1, 60]}}),
-                "visibility.minutes",
-            ),
-            (
-                json!({"visibility": {"hours": [0, 24]}}),
-                "visibility.hours",
-            ),
-            (json!({"visibility": {"days": [1, 367]}}), "visibility.days"),
-            (
-                json!({"visibility": {"weeks": [1, 53]}}),
-                "visibility.weeks",
-            ),
-            (
-                json!({"visibility": {"months": [1, 13]}}),
-                "visibility.months",
-            ),
-            (json!({"visibility": {"days": [5, 2]}}), "visibility.days"),
-            (json!({"visibility": {"days": true}}), "visibility.days"),
-            (json!({"nope": 1}), "nope"),
-        ];
-        for (style, want) in cases {
-            let err = style_err(style.clone());
-            assert!(
-                err.starts_with("style: ") && err.contains(want),
-                "{style}: {err}"
-            );
-        }
     }
 
     #[test]

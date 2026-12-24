@@ -78,10 +78,26 @@ impl RateLimits {
 mod tests {
     use super::*;
 
+    /// Market data draws one budget, the trader API another, and an account's order writes its
+    /// own, which reads as a scope under the last four of the hash.
     #[test]
-    fn every_scope_answers_with_its_draws() {
+    fn each_path_draws_its_budget_and_each_budget_answers_as_a_scope() {
         let limits = RateLimits::default();
-        let _ = limits.budget(true, "/trader/v1/accounts/ABCD00001234/orders");
+        let name = |write, path| limits.budget(write, path).name().to_string();
+        assert_eq!(name(false, "/marketdata/v1/pricehistory"), "schwab-market");
+        assert_eq!(
+            name(false, "/trader/v1/accounts/ABCD00001234/orders"),
+            "schwab-account"
+        );
+        assert_eq!(name(false, "/trader/v1/userPreference"), "schwab-account");
+        assert_eq!(
+            name(true, "/trader/v1/accounts/ABCD00001234/orders/7"),
+            "schwab-orders ABCD00001234"
+        );
+        assert_eq!(
+            name(true, "/trader/v1/accounts/ABCD00001234/previewOrder"),
+            "schwab-orders ABCD00001234"
+        );
         let all = limits.spend();
         let names: Vec<_> = all.iter().map(|s| (s.name.as_str(), s.quota)).collect();
         assert_eq!(

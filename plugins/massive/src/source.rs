@@ -2858,20 +2858,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn a_closed_socket_is_a_plan_refusal_on_auth_failed_and_a_lapse_on_anything_else() {
-        let end = ended("auth_failed: authentication failed");
-        assert!(
-            matches!(&end, TickEvent::PlanRefused(w) if w == "massive: auth_failed: authentication failed"),
-            "{end:?}"
-        );
-        let end = ended("connection reset");
-        assert!(
-            matches!(&end, TickEvent::Lapsed(w) if w == "connection reset"),
-            "{end:?}"
-        );
-    }
-
     /// A `/v3/snapshot/options` row (`api.massive.com/openapi`'s keys) as its
     /// chain row, and back off its batch. A fractional open interest is the
     /// row's parse error, never truncated.
@@ -2982,10 +2968,10 @@ pub(crate) mod tests {
 
     /// A contract snapshot in the keys the chain's rows read (no recorded
     /// body: the key's plan answers 403): the book at `last_updated`, the last
-    /// undated; an index's value at its own.
+    /// undated; an index's value at its own. Off the socket a stock `Q` is the
+    /// book and an index `V` the value as its trade, each at its `t` (ms).
     #[test]
-    fn an_option_snapshot_is_a_pair() {
-        let d = |text: &str| text.parse::<rust_decimal::Decimal>().expect("a decimal");
+    fn a_snapshot_and_a_socket_quote_are_a_book_or_a_last_at_its_own_stamp() {
         let body = json!({"symbol": "SPY251219C00650000", "ts_utc": 1,
             "last_quote": {"bid": 2.0, "ask": 2.1, "last_updated": 1_704_205_800_123_456_789_i64},
             "last_trade": {"price": 2.05}, "open_interest": 1234, "greeks": {"delta": 0.5}});
@@ -3014,6 +3000,32 @@ pub(crate) mod tests {
         assert_eq!(
             trade.map(|t| (t.price, t.ts_event)),
             Some((d("5000"), Some(1_704_205_800_000_000_000)))
+        );
+
+        let q = json!({"ev": "Q", "sym": "AAPL", "bx": 4, "bp": 213.49, "bs": 3, "ax": 7, "ap": 213.51, "as": 2, "c": 0, "t": 1_790_087_405_301_i64, "z": 3});
+        let (book, trade) = quote_row(("AAPL", InstrumentClass::Equity), &q, true, 9);
+        let book = book.expect("a book");
+        assert_eq!(
+            [book.bid_price, book.ask_price, book.bid_size, book.ask_size],
+            [
+                Some(d("213.49")),
+                Some(d("213.51")),
+                Some(3.into()),
+                Some(2.into())
+            ]
+        );
+        assert_eq!(
+            (book.ts_event, book.ts_init),
+            (Some(1_790_087_405_301_000_000), 9)
+        );
+        assert_eq!((trade, book.delayed), (None, Some(true)));
+        let v = json!({"ev": "V", "T": "I:SPX", "val": 5000.1, "t": 1_790_087_405_999_i64});
+        let (book, trade) = quote_row(("$SPX", InstrumentClass::Index), &v, false, 9);
+        assert_eq!(book, None);
+        let trade = trade.expect("a value");
+        assert_eq!(
+            (trade.price, trade.size, trade.ts_event),
+            (d("5000.1"), None, Some(1_790_087_405_999_000_000))
         );
     }
 
@@ -3127,65 +3139,32 @@ pub(crate) mod tests {
         }
     }
 
-    /// A stock `Q` is the book and an index `V` the value as its trade, each
-    /// at its `t` (ms); a `T` a print, its `c` its conditions.
+    /// A `T` is a print, its `c` its conditions. A stock print is off-exchange
+    /// where its `trf_id` (socket `trfi`) is set or its exchange is 4 (FINRA
+    /// ADF) or 62 (ORF); any other exchange's is not. No other class states it,
+    /// and none states an aggressor. An odd lot (37) or out-of-sequence (33)
+    /// stock print never sets the last; a regular sale or a sweep (14, 41)
+    /// does; a crypto print's codes are not the stock table's.
     #[test]
-    fn socket_quotes_and_prints_are_typed() {
-        let q = json!({"ev": "Q", "sym": "AAPL", "bx": 4, "bp": 213.49, "bs": 3, "ax": 7, "ap": 213.51, "as": 2, "c": 0, "t": 1_790_087_405_301_i64, "z": 3});
-        let (book, trade) = quote_row(("AAPL", InstrumentClass::Equity), &q, true, 9);
-        let book = book.expect("a book");
-        assert_eq!(
-            [book.bid_price, book.ask_price, book.bid_size, book.ask_size],
-            [
-                Some(rust_decimal::Decimal::new(21349, 2)),
-                Some(rust_decimal::Decimal::new(21351, 2)),
-                Some(3.into()),
-                Some(2.into())
-            ]
-        );
-        assert_eq!(
-            (book.ts_event, book.ts_init),
-            (Some(1_790_087_405_301_000_000), 9)
-        );
-        assert_eq!((trade, book.delayed), (None, Some(true)));
-
-        let v = json!({"ev": "V", "T": "I:SPX", "val": 5000.1, "t": 1_790_087_405_999_i64});
-        let (book, trade) = quote_row(("$SPX", InstrumentClass::Index), &v, false, 9);
-        assert_eq!(book, None);
-        let trade = trade.expect("a value");
-        assert_eq!(
-            (trade.price, trade.size, trade.ts_event),
-            (
-                rust_decimal::Decimal::new(50001, 1),
-                None,
-                Some(1_790_087_405_999_000_000)
-            )
-        );
-
+    fn a_print_states_its_venue_and_its_last_eligibility_by_its_classes_codes() {
+        let of = ("AAPL", InstrumentClass::Equity);
         let t = json!({"ev": "T", "sym": "AAPL", "x": 4, "p": 213.5, "s": 100, "c": [12], "t": 1_790_087_405_301_i64});
-        let print = print(("AAPL", InstrumentClass::Equity), &t, false, 9).expect("a print");
+        let typed = print(of, &t, false, 9).expect("a print");
         assert_eq!(
-            (print.price, print.size, print.ts_event, print.ts_init),
+            (typed.price, typed.size, typed.ts_event, typed.ts_init),
             (
-                rust_decimal::Decimal::new(2135, 1),
+                d("213.5"),
                 Some(100.into()),
                 Some(1_790_087_405_301_000_000),
                 9
             )
         );
         assert_eq!(
-            (print.conditions, print.exchange, print.last_eligible),
+            (typed.conditions, typed.exchange, typed.last_eligible),
             (vec!["12".to_string()], None, Some(false))
         );
-        assert_eq!(print.off_exchange, Some(true));
-    }
+        assert_eq!(typed.off_exchange, Some(true));
 
-    /// A stock print is off-exchange where its `trf_id` (socket `trfi`) is set
-    /// or its exchange is 4 (FINRA ADF) or 62 (ORF); any other exchange's is
-    /// not. No other class states it, and none states an aggressor.
-    #[test]
-    fn a_stock_print_states_whether_it_was_reported_off_exchange() {
-        let of = ("AAPL", InstrumentClass::Equity);
         let base = json!({"ev": "T", "sym": "AAPL", "p": 213.5, "s": 100, "t": 1_i64});
         let socket = |key: &str, v: Value| {
             let mut t = base.clone();
@@ -3217,13 +3196,7 @@ pub(crate) mod tests {
             json!({"price": 50000, "size": 1, "exchange": 4, "participant_timestamp": 1_i64});
         let coin = print_at(("X", InstrumentClass::Crypto, crate::provider()), &coin);
         assert_eq!(coin.expect("a print").off_exchange, None);
-    }
 
-    /// An odd lot (37) or out-of-sequence (33) stock print never sets the
-    /// last; a regular sale or a sweep (14, 41) does; a crypto print's codes
-    /// are not the stock table's.
-    #[test]
-    fn a_socket_print_is_last_eligible_by_its_conditions() {
         let eligible = |class, c: Value| {
             let t = json!({"ev": "T", "sym": "AAPL", "p": 213.5, "s": 5, "c": c, "t": 1_i64});
             print(("AAPL", class), &t, false, 9)
@@ -4411,62 +4384,11 @@ pub(crate) mod tests {
         assert!(reference::screener::to_batch(&rows).is_ok());
     }
 
-    /// `/options/v1/open-interest/underlying`'s shape, its figures made up: each
-    /// side's open interest at its session's UTC midnight, knowable after that
-    /// day's close in New York. The vendor states no ratio, so none is a row.
-    #[test]
-    fn statistics_rows_map_an_underlyings_open_interest() {
-        use reference::Stat;
-        let ns = 1_000_000_000;
-        let (session, known) = (1_769_126_400, 1_769_126_400 + 29 * 3_600);
-        let body = json!({"symbol": "SPY", "rows": [{"date": "2026-01-23", "open_interest": 20_987_654,
-            "open_interest_calls": 8_765_432, "open_interest_puts": 12_222_222,
-            "underlying_ticker": "SPY", "ts_utc": session}]});
-        let rows = statistics_rows(&body, SEEN);
-        holds(InstrumentClass::Equity, DataProduct::Statistics, &rows);
-        let got: Vec<_> = rows
-            .iter()
-            .map(|r| {
-                (
-                    r.symbol.as_str(),
-                    r.stat,
-                    r.price,
-                    r.quantity,
-                    r.ts_event,
-                    r.ts_init,
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            [
-                (
-                    "SPY",
-                    Some(Stat::CallOi),
-                    Some(d("8765432")),
-                    None,
-                    session * ns,
-                    known * ns
-                ),
-                (
-                    "SPY",
-                    Some(Stat::PutOi),
-                    Some(d("12222222")),
-                    None,
-                    session * ns,
-                    known * ns
-                ),
-            ]
-        );
-    }
-
     /// The option contract snapshot's shape (its open interest, with or
-    /// without a quote), the futures snapshot's (its previous session's
-    /// settlement; `settlement_price` may still be running), each at the fetch;
-    /// and `/futures/v1/aggs`' `1session` shape (each settlement at the end
-    /// of its session's date in New York, EST).
+    /// without a quote) and the futures snapshot's (its previous session's
+    /// settlement; `settlement_price` may still be running), each at the fetch.
     #[test]
-    fn statistics_rows_map_snapshots_and_settlements() {
+    fn statistics_rows_map_a_contracts_snapshot_at_the_fetch() {
         use reference::Stat;
         let seen_ns = SEEN * 1_000_000_000;
         let option = json!({"symbol": "AAPL230616C00150000", "rows": [{"break_even_price": 152.5,
@@ -4531,6 +4453,41 @@ pub(crate) mod tests {
                 Some(d("219.5"))
             )
         );
+    }
+
+    /// `/options/v1/open-interest/underlying`'s shape, its figures made up: each
+    /// side's open interest at its session's UTC midnight, knowable after that
+    /// day's close in New York; the vendor states no ratio, so none is a row.
+    /// `/futures/v1/aggs`' `1session` shape: each settlement at the end of its
+    /// session's date in New York (EST), under the asked symbol, never one
+    /// guessed off a trading day: SR3 lists 40 quarters, so `SR3Z1` trades in
+    /// 2026 as `SR3Z31`. A session still open at the fetch has no settlement
+    /// yet: a row dated the fetch's New York day is dropped, the day before kept.
+    #[test]
+    fn statistics_rows_map_each_finished_session_under_the_asked_symbol() {
+        use reference::Stat;
+        let ns = 1_000_000_000;
+        let (session, known) = (1_769_126_400, 1_769_126_400 + 29 * 3_600);
+        let body = json!({"symbol": "SPY", "rows": [{"date": "2026-01-23", "open_interest": 20_987_654,
+            "open_interest_calls": 8_765_432, "open_interest_puts": 12_222_222,
+            "underlying_ticker": "SPY", "ts_utc": session}]});
+        let rows = statistics_rows(&body, SEEN);
+        holds(InstrumentClass::Equity, DataProduct::Statistics, &rows);
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                let at = (r.ts_event, r.ts_init);
+                (r.symbol.as_str(), r.stat, r.price, r.quantity, at)
+            })
+            .collect();
+        let at = (session * ns, known * ns);
+        assert_eq!(
+            got,
+            [
+                ("SPY", Some(Stat::CallOi), Some(d("8765432")), None, at),
+                ("SPY", Some(Stat::PutOi), Some(d("12222222")), None, at),
+            ]
+        );
 
         let sessions = json!({"symbol": "GCJ25", "rows": [
             {"close": 2000.5, "dollar_volume": 100_000_000, "high": 2010.5, "low": 1990.5, "open": 2000,
@@ -4565,12 +4522,28 @@ pub(crate) mod tests {
             ]
         );
         assert!(reference::statistics::to_batch(&rows).is_ok());
+
+        let row =
+            json!({"session_end_date": "2026-05-01", "settlement_price": 96.1, "ticker": "SR3Z1"});
+        let asked = statistics_rows(&json!({"symbol": "SR3Z31", "rows": [row]}), SEEN);
+        assert_eq!(asked[0].symbol, "SR3Z31");
+        assert_eq!(statistics_rows(&json!({"rows": [row]}), SEEN), vec![]);
+        let day =
+            |date| json!({"session_end_date": date, "settlement_price": 96.1, "ticker": "SR3Z6"});
+        let rows = statistics_rows(
+            &json!({"symbol": "SR3Z26", "rows": [day("2026-09-20"), day("2026-09-21")]}),
+            SEEN, // 2026-09-21 10:13 New York
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].ts_event, knowable(None, on(2026, 9, 20), 0) * ns);
     }
 
     /// A NOI element shaped as massive.com/docs/websocket/stocks/imbalances,
-    /// alone and in a body.
+    /// alone, in a body and as a stream frame, initiated at the receive second
+    /// rounded up. One inside the second Taji fetched it is received no earlier
+    /// than it happened: `first_seen` is floored to the second.
     #[test]
-    fn imbalance_rows_map_a_noi() {
+    fn a_noi_is_an_imbalance_row_and_frame_received_no_earlier_than_it_happened() {
         let noi = json!({"ev": "NOI", "T": "NTEST.Q", "t": 1_601_318_039_223_013_600_i64, "at": 930,
             "a": "M", "i": 44, "x": 10, "o": 500, "p": 400, "b": 25});
         let rows = imbalance_rows(&noi, SEEN);
@@ -4597,14 +4570,21 @@ pub(crate) mod tests {
         assert_eq!(imbalance_rows(&json!({"rows": [noi]}), SEEN), rows);
         assert!(reference::imbalance::to_batch(&rows).is_ok());
         holds(InstrumentClass::Equity, DataProduct::Imbalance, &rows);
+
+        frame(Channel::Noi, &noi, reference::imbalance::schema());
+        let inside = SEEN * 1_000_000_000 + 500_000_000;
+        let noi = json!({"ev": "NOI", "T": "NTEST.Q", "t": inside, "a": "M", "o": 500, "p": 400, "b": 25});
+        let r = &imbalance_rows(&noi, SEEN)[0];
+        assert_eq!((r.ts_event, r.ts_init), (inside, inside));
     }
 
     /// `/futures/v1/market-status`' shape as the asked contract's status,
     /// and LULD elements (massive.com/docs/websocket/stocks/luld) in both the
-    /// table's ms and 19-digit ns:
-    /// a halt, a band update, and a ns-stamped band update.
+    /// table's ms and 19-digit ns: a halt, a band update, and a ns-stamped band
+    /// update; the halt as a stream frame too. Neither is received earlier than
+    /// it happened, inside the second Taji fetched it.
     #[test]
-    fn status_rows_map_market_status_and_luld() {
+    fn market_status_and_luld_are_status_rows_received_no_earlier_than_they_happened() {
         let seen_ns = SEEN * 1_000_000_000;
         let body = json!({"symbol": "ERLZ25", "rows": [{"market_event": "open",
             "name": "ERCOT North 345 kV Hub Day-Ahead 5 MW Off-Peak Futures", "product_code": "ERL",
@@ -4633,9 +4613,11 @@ pub(crate) mod tests {
             (r.reason.as_deref(), r.is_quoting, r.is_short_restricted),
             (None, None, None)
         );
+        holds(InstrumentClass::Future, DataProduct::Status, &rows);
 
         let luld = |i: Value, t: i64| json!({"ev": "LULD", "T": "MSFT", "h": 500.0, "l": 450.0, "i": i, "z": 3, "t": t, "q": 1001});
-        let halt = status_rows(&luld(json!([17]), 1_764_086_430_905), SEEN);
+        let element = luld(json!([17]), 1_764_086_430_905);
+        let halt = status_rows(&element, SEEN);
         assert_eq!(
             (
                 halt[0].symbol.as_str(),
@@ -4670,49 +4652,18 @@ pub(crate) mod tests {
             ("MSFT", 1_764_086_430_905_642_800, seen_ns, None, None)
         );
         assert!(reference::status::to_batch(&halt).is_ok());
-        holds(InstrumentClass::Future, DataProduct::Status, &rows);
-        let luld = [halt, band, ns_band].concat();
-        holds(InstrumentClass::Equity, DataProduct::Status, &luld);
-    }
-
-    /// The LULD and NOI samples above as stream frames: each its product's
-    /// schema, initiated at the receive second rounded up.
-    #[test]
-    fn luld_and_noi_elements_are_frames() {
-        use arrow::array::AsArray;
-        let now = SEEN * 1_000_000_000 + 1;
-        let luld = json!({"ev": "LULD", "T": "MSFT", "h": 500.0, "l": 450.0, "i": [17], "z": 3,
-            "t": 1_764_086_430_905_i64, "q": 1001});
-        let noi = json!({"ev": "NOI", "T": "NTEST.Q", "t": 1_601_318_039_223_013_600_i64, "at": 930,
-            "a": "M", "i": 44, "x": 10, "o": 500, "p": 400, "b": 25});
-        for (channel, element, schema) in [
-            (Channel::Luld, luld, reference::status::schema()),
-            (Channel::Noi, noi, reference::imbalance::schema()),
-        ] {
-            let Some(TickEvent::Batch(batch)) = element_event(channel, &element, now) else {
-                panic!("a frame of {element}");
-            };
-            assert_eq!(batch.schema(), schema);
-            let init = batch.column_by_name("ts_init").unwrap();
-            assert_eq!(
-                init.as_primitive::<arrow::datatypes::Int64Type>().value(0),
-                (SEEN + 1) * 1_000_000_000
-            );
-        }
+        holds(
+            InstrumentClass::Equity,
+            DataProduct::Status,
+            &[halt, band, ns_band].concat(),
+        );
+        frame(Channel::Luld, &element, reference::status::schema());
         assert_eq!(
-            element_event(Channel::Luld, &json!({"ev": "LULD"}), now),
+            element_event(Channel::Luld, &json!({"ev": "LULD"}), seen_ns + 1),
             None
         );
-    }
 
-    /// A tick inside the second Taji fetched it is received no earlier than
-    /// it happened: `first_seen` is floored to the second.
-    #[test]
-    fn a_tick_is_never_received_before_it_happens() {
-        let inside = SEEN * 1_000_000_000 + 500_000_000;
-        let noi = json!({"ev": "NOI", "T": "NTEST.Q", "t": inside, "a": "M", "o": 500, "p": 400, "b": 25});
-        let r = &imbalance_rows(&noi, SEEN)[0];
-        assert_eq!((r.ts_event, r.ts_init), (inside, inside));
+        let inside = seen_ns + 500_000_000;
         let luld = json!({"ev": "LULD", "T": "MSFT", "i": [17], "t": SEEN * 1_000 + 500});
         let r = &status_rows(&luld, SEEN)[0];
         assert_eq!((r.ts_event, r.ts_init), (inside, inside));
@@ -4722,33 +4673,37 @@ pub(crate) mod tests {
         assert_eq!((r.ts_event, r.ts_init), (inside, inside));
     }
 
-    /// A session's contract is the asked symbol, never guessed off a trading
-    /// day: SR3 lists 40 quarters, so `SR3Z1` trades in 2026 as `SR3Z31`. A
-    /// session still open at the fetch has no settlement yet: a `1session` row
-    /// dated the fetch's New York day is dropped, the day before kept.
-    #[test]
-    fn a_settlement_is_the_asked_symbols_and_only_of_a_session_that_is_over() {
-        let row =
-            json!({"session_end_date": "2026-05-01", "settlement_price": 96.1, "ticker": "SR3Z1"});
-        let asked = statistics_rows(&json!({"symbol": "SR3Z31", "rows": [row]}), SEEN);
-        assert_eq!(asked[0].symbol, "SR3Z31");
-        assert_eq!(statistics_rows(&json!({"rows": [row]}), SEEN), vec![]);
-
-        let day =
-            |date| json!({"session_end_date": date, "settlement_price": 96.1, "ticker": "SR3Z6"});
-        let rows = statistics_rows(
-            &json!({"symbol": "SR3Z26", "rows": [day("2026-09-20"), day("2026-09-21")]}),
-            SEEN, // 2026-09-21 10:13 New York
-        );
-        assert_eq!(rows.len(), 1);
+    /// `element` as a stream frame: its product's `schema`, initiated at the
+    /// receive second rounded up.
+    fn frame(channel: Channel, element: &Value, schema: arrow::datatypes::SchemaRef) {
+        use arrow::array::AsArray;
+        let now = SEEN * 1_000_000_000 + 1;
+        let Some(TickEvent::Batch(batch)) = element_event(channel, element, now) else {
+            panic!("a frame of {element}");
+        };
+        assert_eq!(batch.schema(), schema);
+        let init = batch.column_by_name("ts_init").unwrap();
         assert_eq!(
-            rows[0].ts_event,
-            knowable(None, NaiveDate::from_ymd_opt(2026, 9, 20), 0) * 1_000_000_000
+            init.as_primitive::<arrow::datatypes::Int64Type>().value(0),
+            (SEEN + 1) * 1_000_000_000
         );
     }
 
+    /// Only `auth_failed` ends a stream as the plan's refusal; anything else is
+    /// a lapse, and a lagged relay goes on until its socket closes.
     #[tokio::test]
-    async fn tick_relay_logs_lag_and_continues() {
+    async fn a_tick_stream_outlives_lag_and_ends_in_a_lapse_or_the_plans_refusal() {
+        let end = ended("auth_failed: authentication failed");
+        assert!(
+            matches!(&end, TickEvent::PlanRefused(w) if w == "massive: auth_failed: authentication failed"),
+            "{end:?}"
+        );
+        let end = ended("connection reset");
+        assert!(
+            matches!(&end, TickEvent::Lapsed(w) if w == "connection reset"),
+            "{end:?}"
+        );
+
         let (in_tx, in_rx) = broadcast::channel(1);
         let (out_tx, mut out_rx) = taji_plugin::vendor::tick_channel(4);
         let _ = in_tx
@@ -4807,16 +4762,19 @@ pub(crate) mod tests {
 
     /// A print takes the last quote at or before its stamp, an equal one
     /// included; before any quote, or on a plan without option quotes, none.
+    /// Its multiplier is the contract's `shares_per_contract`, else none; `O:`
+    /// is stripped; conditions are the ids as strings. Two contracts clamped at
+    /// different seconds: the answer stops before the earlier last second,
+    /// whichever contract each print is of, in time order.
     #[test]
-    fn a_flow_print_stands_at_the_last_quote_at_or_before_it_or_states_none() {
-        use rust_decimal::Decimal;
-        let d = |n: i64| Some(Decimal::from(n));
+    fn a_flow_print_stands_at_its_last_quote_names_its_contract_and_is_cut_where_clamped() {
+        let n = |n: i64| Some(rust_decimal::Decimal::from(n));
         for (case, prints, quotes, expected) in [
             (
                 "quoted",
                 vec![flow_print(5), flow_print(10), flow_print(15)],
                 Some(vec![flow_quote(10, 1, 2), flow_quote(12, 3, 4)]),
-                vec![Some((None, None)), Some((d(1), d(2))), Some((d(3), d(4)))],
+                vec![Some((None, None)), Some((n(1), n(2))), Some((n(3), n(4)))],
             ),
             (
                 "a plan without option quotes",
@@ -4838,13 +4796,7 @@ pub(crate) mod tests {
             assert_eq!(book, expected, "{case}");
             assert!(!clamped, "{case}");
         }
-    }
 
-    /// The multiplier is the contract's `shares_per_contract`, else none; `O:` is
-    /// stripped; conditions are the ids as strings.
-    #[test]
-    fn a_flow_print_carries_its_contracts_multiplier_name_and_conditions() {
-        use rust_decimal::Decimal;
         let pages = flow(
             json!([{"ticker": CALL, "shares_per_contract": 100}, {"ticker": PUT}]),
             vec![
@@ -4862,8 +4814,7 @@ pub(crate) mod tests {
             (call.symbol.as_str(), call.contract.as_str()),
             ("SPY", "SPY261218C00600000")
         );
-        assert_eq!(call.multiplier, Some(Decimal::from(100)));
-        assert_eq!(put.multiplier, None);
+        assert_eq!((call.multiplier, put.multiplier), (n(100), None));
         assert_eq!(
             call.conditions,
             Some(vec!["209".to_string(), "12".to_string()])
@@ -4871,25 +4822,13 @@ pub(crate) mod tests {
         assert_eq!((call.ts_event, call.ts_init), (10, 10));
         let held: Vec<_> = prints.into_iter().flatten().collect();
         holds(InstrumentClass::Option, DataProduct::OptionFlow, &held);
-    }
 
-    /// Two contracts clamped at different seconds: the answer stops before the
-    /// earlier last second, whichever contract each print is of, in time order.
-    #[test]
-    fn a_clamped_flow_is_cut_at_the_earliest_last_second() {
+        let late = [2 * SEC, 3 * SEC + 7, 9 * SEC].map(flow_print).to_vec();
         let pages = flow(
             json!([{"ticker": CALL}, {"ticker": PUT}]),
             vec![
                 (CALL, vec![flow_print(SEC), flow_print(5 * SEC)], true),
-                (
-                    PUT,
-                    vec![
-                        flow_print(2 * SEC),
-                        flow_print(3 * SEC + 7),
-                        flow_print(9 * SEC),
-                    ],
-                    true,
-                ),
+                (PUT, late, true),
             ],
             Some(vec![]),
         );

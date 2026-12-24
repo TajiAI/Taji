@@ -872,7 +872,7 @@ mod tests {
     // ── The secret never leaks through Debug ────────────────────────────
 
     #[test]
-    fn credentials_debug_never_prints_the_secret() {
+    fn credentials_never_print_their_secret_and_round_trip_as_json() {
         let creds = Credentials::new(
             "AKIA_TEST_KEY".to_string(),
             "super-secret-value".to_string(),
@@ -881,15 +881,14 @@ mod tests {
         assert_eq!(debug, "Credentials(<redacted>)");
         assert!(!debug.contains("AKIA_TEST_KEY"));
         assert!(!debug.contains("super-secret-value"));
-    }
 
-    #[test]
-    fn credentials_json_round_trips_and_a_malformed_payload_is_no_pair() {
-        let creds = Credentials::new("key-123".to_string(), "secret-456".to_string());
         let json = credentials_to_json(&creds);
         assert!(!json.is_empty());
         let parsed = credentials_from_json(&json).expect("round trip parses");
-        assert_eq!(parsed.expose_for_test(), ("key-123", "secret-456"));
+        assert_eq!(
+            parsed.expose_for_test(),
+            ("AKIA_TEST_KEY", "super-secret-value")
+        );
 
         for malformed in ["not json", r#"{"key":"only-key"}"#, "{}"] {
             assert!(credentials_from_json(malformed).is_none(), "{malformed}");
@@ -909,71 +908,75 @@ mod tests {
         |id| vault.delete(id).is_ok()
     }
 
+    /// A pair is sealed under its env's own record, the one that env's arm
+    /// reads, never under the other's; it is the one a re-detect reads, with its
+    /// env, until an unlink deletes it. An unlink on an empty state dir finds
+    /// nothing sealed without a prompt, and mints no vault, as an unlock would.
     #[test]
-    fn alpaca_credential_round_trips_through_the_vault() {
-        let dir = tempfile::tempdir().unwrap();
-        let creds = Credentials::new(
-            "AKIA_TEST_KEY".to_string(),
-            "super-secret-value".to_string(),
-        );
-
-        // Store creates the vault and writes the "alpaca" record.
-        let vault = test_vault(dir.path());
-        store_credentials_vault_at(
-            &vault,
-            taji_alpaca::venue(),
-            taji_trading::Env::Paper,
-            &creds,
-        )
-        .expect("store");
-
-        // Read back the exact key+secret.
-        let (env, read) = sealed_pair_at(dir.path(), taji_alpaca::venue(), &vault).expect("read");
-        assert_eq!(env, taji_trading::Env::Paper);
-        assert_eq!(
-            read.expose_for_test(),
-            ("AKIA_TEST_KEY", "super-secret-value")
-        );
-
-        // Delete removes the record; a further read finds none (the vault
-        // file still exists, the record is gone).
-        assert_eq!(
-            disconnect_at(
+    fn a_pair_is_sealed_under_its_envs_own_record_until_an_unlink() {
+        use taji_trading::Env;
+        let _vendors = crate::wire::fixture::composed();
+        for (env, other, record, key, secret) in [
+            (
+                Env::Paper,
+                Env::Live,
+                "alpaca",
+                "AKIA_TEST_KEY",
+                "super-secret-value",
+            ),
+            (
+                Env::Live,
+                Env::Paper,
+                "alpaca-live",
+                "AK_FAKE_LIVE",
+                "fake-live-secret",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let unlinked = disconnect_at(
                 dir.path(),
-                Some(deletes(&vault)),
+                None::<fn(&taji_secrets::ProviderId) -> bool>,
                 &Egress::new(),
                 taji_alpaca::venue(),
-                None
-            ),
-            DisconnectOutcome::Disconnected
-        );
-        assert!(
-            sealed_pair_at(dir.path(), taji_alpaca::venue(), &vault).is_none(),
-            "absent after delete"
-        );
-    }
+                None,
+            );
+            assert_eq!(unlinked, DisconnectOutcome::Unlinked, "{record}");
+            assert!(
+                !dir.path().join("secrets").join("vault.taji").exists(),
+                "{record}: the presence pre-check must not create a vault"
+            );
 
-    /// A pair linked live alone is sealed under `alpaca-live`, which the live arm
-    /// reads, never under the paper record, and is the one a re-detect reads,
-    /// with its env.
-    #[test]
-    fn a_live_pair_is_sealed_under_its_own_record_and_reads_back_with_its_env() {
-        let dir = tempfile::tempdir().unwrap();
-        let creds = Credentials::new("AK_FAKE_LIVE".to_string(), "fake-live-secret".to_string());
-        let vault = test_vault(dir.path());
-        let (paper, live) = (taji_trading::Env::Paper, taji_trading::Env::Live);
-        store_credentials_vault_at(&vault, taji_alpaca::venue(), live, &creds).expect("store");
-        assert!(
-            read_sealed_at(dir.path(), taji_alpaca::venue(), paper, &vault).is_none(),
-            "the paper record stays absent"
-        );
-        let sealed = taji_secrets::pair::read(dir.path(), "alpaca-live", None, Some(&vault))
-            .expect("the live record reads");
-        assert_eq!(sealed.key(), "AK_FAKE_LIVE");
-        let (env, read) =
-            sealed_pair_at(dir.path(), taji_alpaca::venue(), &vault).expect("the live pair");
-        assert_eq!(env, live);
-        assert_eq!(read.expose_for_test(), ("AK_FAKE_LIVE", "fake-live-secret"));
+            let vault = test_vault(dir.path());
+            let creds = Credentials::new(key.to_string(), secret.to_string());
+            store_credentials_vault_at(&vault, taji_alpaca::venue(), env, &creds).expect("store");
+            assert!(
+                read_sealed_at(dir.path(), taji_alpaca::venue(), other, &vault).is_none(),
+                "{record}: the other env's record stays absent"
+            );
+            let sealed = taji_secrets::pair::read(dir.path(), record, None, Some(&vault))
+                .expect("the record reads");
+            assert_eq!(sealed.key(), key);
+            let (held, read) =
+                sealed_pair_at(dir.path(), taji_alpaca::venue(), &vault).expect("the pair");
+            assert_eq!(held, env);
+            assert_eq!(read.expose_for_test(), (key, secret));
+
+            assert_eq!(
+                disconnect_at(
+                    dir.path(),
+                    Some(deletes(&vault)),
+                    &Egress::new(),
+                    taji_alpaca::venue(),
+                    None
+                ),
+                DisconnectOutcome::Disconnected,
+                "{record}"
+            );
+            assert!(
+                sealed_pair_at(dir.path(), taji_alpaca::venue(), &vault).is_none(),
+                "{record}: absent after delete"
+            );
+        }
     }
 
     /// The unlink names its venue: a second venue's record goes and Alpaca's
@@ -1103,73 +1106,14 @@ mod tests {
         assert!(sealed("alpaca"));
     }
 
-    /// An unlink forgets each deleted record in the egress table, with no
-    /// hub, boot or arm behind it: the Tradovate login the link's commit
-    /// admitted leaves the table, so admitting it again is a new login, and
-    /// the other env's stays.
+    /// An unlink forgets each record it deleted, with no hub, boot or arm
+    /// behind it: the Tradovate login the link's commit admitted leaves the
+    /// egress table, so admitting it again is a new login, and the other env's
+    /// stays. One whose delete fails after another landed answers `Failed` with
+    /// the record that did go, and forgets that one alone, its row's handle no
+    /// longer routing.
     #[test]
-    fn an_unlink_forgets_each_deleted_record_in_the_egress_table() {
-        use taji_trading::Env;
-        let dir = tempfile::tempdir().unwrap();
-        let vault = test_vault(dir.path());
-        let egress = Egress::new();
-        let typed = [
-            ("name", "name-test"),
-            ("password", "pw-test"),
-            ("cid", "cid-test"),
-            ("sec", "sec-test"),
-        ];
-        let record = LoginRecord(taji_trading::accounts::login_record(&typed, None));
-        let auth = crate::wire::fixture::composed()
-            .vendors()
-            .auth(taji_tradovate::venue().wire());
-        let auth = auth.expect("tradovate's auth");
-        let admit = |env| {
-            let hosts = auth.hosts(env);
-            taji_trading::accounts::admit_login_link(
-                &egress,
-                taji_tradovate::venue(),
-                env,
-                &record.0,
-                &hosts,
-            );
-        };
-        for env in [Env::Paper, Env::Live] {
-            store_login_at(&vault, taji_tradovate::venue(), env, &record).unwrap();
-            admit(env);
-        }
-        let login = |env| {
-            let name = taji_trading::config::key_record(env, taji_tradovate::venue()).unwrap();
-            egress.login(taji_tradovate::venue().wire(), name)
-        };
-        let linked = login(Env::Paper)
-            .expect("admitted at the commit")
-            .id()
-            .clone();
-        assert_eq!(
-            disconnect_at(
-                dir.path(),
-                Some(deletes(&vault)),
-                &egress,
-                taji_tradovate::venue(),
-                Some(Env::Paper)
-            ),
-            DisconnectOutcome::Disconnected
-        );
-        assert!(
-            login(Env::Paper).is_none(),
-            "the unlinked login is still in the table"
-        );
-        assert!(login(Env::Live).is_some(), "the live login stays");
-        admit(Env::Paper);
-        assert_ne!(login(Env::Paper).expect("admitted again").id(), &linked);
-    }
-
-    /// A delete that fails after another landed still forgets the one that
-    /// landed: its login leaves the table and its row's handle stops routing,
-    /// and the unlink answers `Failed` with the record that did go.
-    #[test]
-    fn an_unlink_that_fails_partway_forgets_what_it_deleted() {
+    fn an_unlink_forgets_each_record_it_deleted_one_failing_partway_too() {
         use taji_brokerage::InstrumentClass;
         use taji_trading::Env;
         let dir = tempfile::tempdir().unwrap();
@@ -1183,17 +1127,43 @@ mod tests {
             ("sec", "sec-test"),
         ];
         let record = LoginRecord(taji_trading::accounts::login_record(&typed, None));
-        let hosts = |env| {
-            let auth = crate::wire::fixture::composed()
-                .vendors()
-                .auth(venue.wire());
-            auth.expect("tradovate's auth").hosts(env)
+        let auth = crate::wire::fixture::composed()
+            .vendors()
+            .auth(venue.wire());
+        let auth = auth.expect("tradovate's auth");
+        // What the link's commit does: sealed, then admitted.
+        let link = |env| {
+            store_login_at(&vault, venue, env, &record).unwrap();
+            let hosts = auth.hosts(env);
+            taji_trading::accounts::admit_login_link(&egress, venue, env, &record.0, &hosts);
         };
         let name = |env| taji_trading::config::key_record(env, venue).unwrap();
-        let mut handles = Vec::new();
-        for (env, number) in [(Env::Paper, "D0000001"), (Env::Live, "L0000002")] {
-            store_login_at(&vault, venue, env, &record).unwrap();
-            taji_trading::accounts::admit_login_link(&egress, venue, env, &record.0, &hosts(env));
+        let login = |env| egress.login(venue.wire(), name(env));
+        link(Env::Paper);
+        link(Env::Live);
+        let linked = login(Env::Paper)
+            .expect("admitted at the commit")
+            .id()
+            .clone();
+        assert_eq!(
+            disconnect_at(
+                dir.path(),
+                Some(deletes(&vault)),
+                &egress,
+                venue,
+                Some(Env::Paper)
+            ),
+            DisconnectOutcome::Disconnected
+        );
+        assert!(
+            login(Env::Paper).is_none(),
+            "the unlinked login is still in the table"
+        );
+        assert!(login(Env::Live).is_some(), "the live login stays");
+        link(Env::Paper);
+        assert_ne!(login(Env::Paper).expect("admitted again").id(), &linked);
+
+        let handles = [(Env::Paper, "D0000001"), (Env::Live, "L0000002")].map(|(env, number)| {
             let brokerage = taji_trading::Brokerage::of(venue);
             let live = env == Env::Live;
             let row = taji_trading::accounts::mint(
@@ -1205,8 +1175,8 @@ mod tests {
                 "",
                 name(env),
             );
-            handles.push(row.expect("a row").id);
-        }
+            row.expect("a row").id
+        });
         let route = |class, handle: &str| {
             let value = serde_json::json!(handle);
             super::super::prefer::write_at(dir.path(), "orders", Some(class), &value)
@@ -1221,7 +1191,6 @@ mod tests {
         let outcome = disconnect_at(dir.path(), Some(refuses_live), &egress, venue, None);
 
         assert_eq!(outcome, DisconnectOutcome::Failed(vec![name(Env::Paper)]));
-        let login = |env| egress.login(venue.wire(), name(env));
         assert!(
             login(Env::Paper).is_none(),
             "the deleted login is still in the table"
@@ -1232,67 +1201,32 @@ mod tests {
         assert_eq!(routed("future"), handles[1]);
     }
 
-    #[test]
-    fn present_precheck_is_promptless_and_never_creates_a_vault() {
-        // The pre-check that gates the delete in disconnect must answer
-        // "absent" on an empty state dir WITHOUT minting a vault file
-        // (unlock-on-absent would create one; `present()` must not).
-        let dir = tempfile::tempdir().unwrap();
-        let unlinked = disconnect_at(
-            dir.path(),
-            None::<fn(&taji_secrets::ProviderId) -> bool>,
-            &Egress::new(),
-            taji_alpaca::venue(),
-            None,
-        );
-        assert_eq!(unlinked, DisconnectOutcome::Unlinked);
-        assert!(
-            !dir.path().join("secrets").join("vault.taji").exists(),
-            "the presence pre-check must not create a vault"
-        );
-    }
-
     // ── Marker round-trip (tempdir — never the real state dir) ─────────
 
-    /// An undetected tier never persists as a fake one.
+    /// Absent, a marker reads as none. Written, it reads back its tier and date,
+    /// an undetected tier never as a fake one nor as the tier written before it.
+    /// Malformed or not linked, it reads as none again.
     #[test]
-    fn a_marker_reads_back_its_tier_and_date_an_undetected_tier_as_none() {
+    fn a_marker_reads_back_its_tier_and_date_and_one_not_linked_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = marker_path_at(dir.path(), taji_alpaca::venue());
+        let marker = || marker_at(dir.path(), taji_alpaca::venue());
+        assert!(marker().is_none(), "absent");
         for (tier, read) in [
             (PlanTier::AlgoTraderPlus, Some(PlanTier::AlgoTraderPlus)),
             (PlanTier::Undetected, None),
         ] {
-            let dir = tempfile::tempdir().unwrap();
-            write_marker_at(
-                &marker_path_at(dir.path(), taji_alpaca::venue()),
-                Some(tier),
-                Some("2026-07-13"),
-                LinkMethod::Key,
-                None,
-            )
-            .unwrap();
-            let marker = marker_at(dir.path(), taji_alpaca::venue()).expect("marker reads back");
+            write_marker_at(&path, Some(tier), Some("2026-07-13"), LinkMethod::Key, None).unwrap();
+            let marker = marker().expect("marker reads back");
             assert_eq!(marker.tier, read, "{tier:?}");
             assert_eq!(marker.as_of.as_deref(), Some("2026-07-13"), "{tier:?}");
         }
-    }
-
-    #[test]
-    fn a_marker_absent_malformed_or_not_linked_reads_as_none() {
         for written in [
-            None,
-            Some("not json"),
-            Some(r#"{"linked":false,"tier":"atp","asOf":"2026-07-13"}"#),
+            "not json",
+            r#"{"linked":false,"tier":"atp","asOf":"2026-07-13"}"#,
         ] {
-            let dir = tempfile::tempdir().unwrap();
-            if let Some(text) = written {
-                let path = marker_path_at(dir.path(), taji_alpaca::venue());
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, text).unwrap();
-            }
-            assert!(
-                marker_at(dir.path(), taji_alpaca::venue()).is_none(),
-                "{written:?}"
-            );
+            std::fs::write(&path, written).unwrap();
+            assert!(marker().is_none(), "{written}");
         }
     }
 

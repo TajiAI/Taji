@@ -2,8 +2,7 @@
 //! NaNs and an infinity, built natively (the SDK's host rlibs `build.rs` lays in `taji-native/`, the kernel's
 //! crate root, its `COMMON` and `RLIB` flags, `substrate/taji-sdk/native.rs` as the runner) and
 //! to wasm through the lane, run over the fixture: every output equal bit for bit, a NaN equal to any NaN,
-//! and every log line equal. A source observing a NaN's sign is outside the promise: its difference is
-//! printed, not asserted.
+//! and every log line equal. A source observing a NaN's sign is outside the promise.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -50,32 +49,6 @@ impl Indicator for Hazards {
 }
 
 taji::export!(Hazards);
-"#;
-
-/// `copysign` reads the sign of `sqrt(-1)`'s NaN, which `libm` makes negative natively on x86_64 and
-/// positive in wasm.
-const NAN_SIGN: &str = r#"use taji::*;
-
-#[derive(Clone)]
-pub struct Sign {
-    sign: Plot,
-}
-
-impl Indicator for Sign {
-    const NAME: &'static str = "Sign";
-    const PANE: Pane = Pane::Own;
-    fn new(d: &mut Declare) -> Self {
-        Sign {
-            sign: d.plot("sign", Kind::Line),
-        }
-    }
-    fn next(&mut self, bar: &Bar, _: &Ctx, out: &mut Out<'_>) {
-        let zero = bar.close - bar.close;
-        out.set(self.sign, 1.0_f64.copysign((zero - 1.0).sqrt()));
-    }
-}
-
-taji::export!(Sign);
 "#;
 
 /// A product's columns and their kinds, in pool order.
@@ -625,25 +598,6 @@ fn every_source_built_natively_equals_its_module() {
             && !hazards.logs.is_empty(),
         "the hazards are not what they test"
     );
-}
-
-/// Outside the promise (decision 14): printed, not asserted.
-#[test]
-fn a_nan_sign_observed_is_printed() {
-    let lane = Lane::shared();
-    let scratch =
-        Scratch(std::env::temp_dir().join(format!("taji-native-sign-{}", std::process::id())));
-    let g = given(lane, "nan_sign", NAN_SIGN);
-    let w = wasm(lane, "nan_sign", &g);
-    let n = native(&scratch.0, "nan_sign", &g);
-    let differs = differences("nan_sign", &w, &n);
-    println!(
-        "a NaN's sign observed: wasm {}, natively {}",
-        w.values[0][0], n.values[0][0]
-    );
-    for d in &differs {
-        println!("{d}");
-    }
 }
 
 const OVERFLOW: &str = r#"use taji::*;

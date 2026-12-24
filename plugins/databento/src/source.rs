@@ -2824,24 +2824,29 @@ pub(crate) mod tests {
     }
 
     /// A chain is the root's parent, over the UTC day of the New York date:
-    /// 01:00 UTC on the 24th is still the 23rd in New York.
+    /// 01:00 UTC on the 24th is still the 23rd in New York. It may step back three
+    /// sessions, newest first, NYSE's alone: a Sunday starts at the Friday.
     #[test]
-    fn a_chain_buys_the_parent_for_the_new_york_day() {
-        let chains = Unit {
+    fn a_chain_buys_the_parent_for_the_new_york_day_or_one_of_three_sessions_back() {
+        let dated = Unit {
             words: BTreeMap::from([("expiry".to_string(), "2026-10-16".to_string())]),
             ..ask(DataProduct::Chains, InstrumentClass::Option, None)
         };
         // 2026-09-24 01:00 UTC.
         let now = 1_790_211_600;
-        let (dataset, schema, stype_in, symbol, from, to) = target(&chains, now).unwrap();
+        let (dataset, schema, stype_in, symbol, from, to) = target(&dated, now).unwrap();
         assert_eq!(
             (dataset, schema, stype_in, symbol.as_str()),
             ("OPRA.PILLAR", "definition", Stype::Parent, "AAPL.OPT")
         );
         assert_eq!((from, to), (1_790_121_600, 1_790_208_000), "2026-09-23 UTC");
+        assert_eq!(
+            read::point_span(&dated, now + 6 * 3_600),
+            (1_790_208_000, 1_790_294_400)
+        );
         let index = Unit {
             asked: Some("index:SPX".parse().unwrap()),
-            ..chains.clone()
+            ..dated
         };
         assert_eq!(target(&index, now).unwrap().3, "SPX.OPT,SPXW.OPT");
         let weekly = Unit {
@@ -2849,9 +2854,23 @@ pub(crate) mod tests {
             ..index
         };
         assert_eq!(target(&weekly, now).unwrap().3, "SPXW.OPT");
+
+        let days = |now: i64| {
+            chain_sessions(&chains(), now)
+                .iter()
+                .map(|(from, to)| {
+                    assert_eq!(to - from, DAY);
+                    date_of(from * 1_000_000_000)
+                })
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            read::point_span(&chains, now + 6 * 3_600),
-            (1_790_208_000, 1_790_294_400)
+            days(SEP_24 + 10 * 3_600),
+            ["2026-09-24", "2026-09-23", "2026-09-22", "2026-09-21"]
+        );
+        assert_eq!(
+            days(SEP_24 + 3 * DAY + 12 * 3_600),
+            ["2026-09-25", "2026-09-24", "2026-09-23", "2026-09-22"]
         );
     }
 
@@ -2874,28 +2893,6 @@ pub(crate) mod tests {
             status: 403,
             body: "license_not_found_unauthorized: a live data license is required".into(),
         }
-    }
-
-    /// Newest first, NYSE sessions alone: a Sunday starts at the Friday.
-    #[test]
-    fn a_chain_may_step_back_three_sessions() {
-        let days = |now: i64| {
-            chain_sessions(&chains(), now)
-                .iter()
-                .map(|(from, to)| {
-                    assert_eq!(to - from, DAY);
-                    date_of(from * 1_000_000_000)
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            days(SEP_24 + 10 * 3_600),
-            ["2026-09-24", "2026-09-23", "2026-09-22", "2026-09-21"]
-        );
-        assert_eq!(
-            days(SEP_24 + 3 * DAY + 12 * 3_600),
-            ["2026-09-25", "2026-09-24", "2026-09-23", "2026-09-22"]
-        );
     }
 
     /// Today's 422 and yesterday's 403 each step back; any other refusal is
@@ -3030,17 +3027,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_batch_job_is_looked_at_once_and_only_a_done_one_is_read() {
-        assert_eq!(next("done"), Next::Rows);
-        assert_eq!(next("expired"), Next::Resubmit);
-        assert_eq!(next("missing"), Next::Resubmit);
-        assert_eq!(next("queued"), Next::AskAgain);
-        assert_eq!(next("processing"), Next::AskAgain);
-        assert_eq!(next("received"), Next::AskAgain);
-        assert_eq!(next("paused"), Next::AskAgain);
-    }
-
     /// `asks` reads of one oversize ask through [`batch`] against `mocks`, the
     /// ask's job `held` from an earlier read if given; every mock's `expect`
     /// is verified.
@@ -3108,9 +3094,22 @@ pub(crate) mod tests {
         matches!(read, Err(VendorError::Vendor(why)) if why.contains(SUBMIT_UNCONFIRMED))
     }
 
-    /// A 5xx answer to a submit may still have queued and billed the job.
+    /// A held job is looked at once an ask and read only once done. A 5xx answer to a submit may
+    /// still have queued and billed the job, so it is never sent again; a 429 reaches the hub as
+    /// a rate limit, not as the vendor's words.
     #[test]
-    fn a_submit_answered_5xx_is_never_sent_again() {
+    fn a_batch_ask_reads_a_done_job_alone_and_never_resubmits_one_answered_5xx() {
+        for (state, then) in [
+            ("done", Next::Rows),
+            ("expired", Next::Resubmit),
+            ("missing", Next::Resubmit),
+            ("queued", Next::AskAgain),
+            ("processing", Next::AskAgain),
+            ("received", Next::AskAgain),
+            ("paused", Next::AskAgain),
+        ] {
+            assert_eq!(next(state), then, "{state}");
+        }
         let reads = batch_over(
             vec![
                 no_jobs(),
@@ -3120,11 +3119,6 @@ pub(crate) mod tests {
             2,
         );
         assert!(reads.iter().all(unconfirmed), "{reads:?}");
-    }
-
-    /// A vendor 429 reaches the hub as a rate limit, not as the vendor's words.
-    #[test]
-    fn a_429_from_the_vendor_is_a_rate_limit() {
         let limited = wiremock::Mock::given(wiremock::matchers::path("/v0/batch.list_jobs"))
             .respond_with(wiremock::ResponseTemplate::new(429))
             .expect(1);
@@ -3140,29 +3134,6 @@ pub(crate) mod tests {
     fn a_second_ask_reuses_the_keys_client() {
         let login = databento_login("test-databento-key-reuse-0000000");
         assert!(Arc::ptr_eq(&client(login.clone()), &client(login)));
-    }
-
-    #[test]
-    fn a_row_is_stamped_by_its_receive_second_and_levels_ride_the_book_alone() {
-        let record = Record {
-            ts_recv_ns: 1_790_087_405_200_000_000,
-            ts_event_ns: 1_790_087_405_100_000_000,
-            publisher_id: 95,
-            instrument_id: 38,
-            action: "T".into(),
-            side: "N".into(),
-            depth: Some(0),
-            price: Some(d(100.25)),
-            size: 3,
-            flags: 128,
-            sequence: Some(0),
-            levels: Vec::new(),
-        };
-        let trade = row(DataProduct::Trades, "EQUS.MINI", &record);
-        assert_eq!(trade["ts_utc"], 1_790_087_405);
-        assert!(trade.get("levels").is_none(), "{trade}");
-        let quote = row(DataProduct::Quotes, "EQUS.MINI", &record);
-        assert_eq!(quote["levels"], json!([]));
     }
 
     /// The eight live cells and each venue's status stream the dataset and
@@ -3432,9 +3403,10 @@ pub(crate) mod tests {
 
     /// Nasdaq's open and close cross, CME's settlement and open interest
     /// (README: a price with `ts_ref`, open interest a quantity and no
-    /// price), OPRA's open interest. A price limit is LULD on equities alone.
+    /// price), OPRA's open interest; Nasdaq's closing-cross imbalance, its near and
+    /// far prices stated. A price limit is LULD on equities alone.
     #[test]
-    fn each_venues_statistics_fill_what_facts_declares_and_luld_is_equities_alone() {
+    fn each_venues_statistics_and_imbalance_fill_what_facts_declares_luld_on_equities_alone() {
         let stat = |dataset, stat_type, price: Option<f64>, quantity, ts_ref_ns| {
             let stat = Statistic {
                 ts_recv_ns: 1_790_087_405_200_000_000,
@@ -3492,11 +3464,7 @@ pub(crate) mod tests {
             let word = rows(vec![limit]).first().and_then(|r| r.stat);
             assert_eq!(word, want, "{dataset} {ty}");
         }
-    }
 
-    /// Nasdaq's closing-cross imbalance, its near and far prices stated.
-    #[test]
-    fn an_auction_imbalance_fills_what_facts_declares() {
         let imbalance = Imbalance {
             ts_recv_ns: 1_790_087_405_200_000_000,
             ts_event_ns: 1_790_087_405_100_000_000,
@@ -3609,8 +3577,10 @@ pub(crate) mod tests {
         assert!(status_rows(&json!({ "rows": raw["rows"] }), 7).is_empty());
     }
 
+    /// Each stamped by its receive second. A print's row holds no levels and a quote's its own,
+    /// here none; a book's levels are its rows, one a populated side.
     #[test]
-    fn a_book_record_is_a_row_per_populated_side_of_each_level() {
+    fn a_records_row_is_stamped_at_receipt_and_a_books_is_one_per_populated_side() {
         let level = |bid: Option<f64>, ask: Option<f64>, ct: u64| crate::Level {
             bid_px: bid.map(d),
             ask_px: ask.map(d),
@@ -3677,6 +3647,20 @@ pub(crate) mod tests {
             DataProduct::Depth,
             &depth_rows(&globex, 7),
         );
+
+        let print = Record {
+            publisher_id: 95,
+            action: "T".into(),
+            side: "N".into(),
+            sequence: Some(0),
+            levels: Vec::new(),
+            ..record
+        };
+        let trade = row(DataProduct::Trades, "EQUS.MINI", &print);
+        assert_eq!(trade["ts_utc"], 1_790_087_405);
+        assert!(trade.get("levels").is_none(), "{trade}");
+        let quote = row(DataProduct::Quotes, "EQUS.MINI", &print);
+        assert_eq!(quote["levels"], json!([]));
     }
 
     #[tokio::test]

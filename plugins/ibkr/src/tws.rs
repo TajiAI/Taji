@@ -2755,9 +2755,10 @@ mod tests {
 
     /// Five reads on one connection, a pushed change between: one summary is
     /// ever opened, each read answers the asked tags as last sent, and a row
-    /// is stamped with its arrival, never with the read.
+    /// is stamped with its arrival, never with the read. Then two resets: each
+    /// stop is said once and the next read opens again, on the slots it freed.
     #[tokio::test(start_paused = true)]
-    async fn account_summaries_hold_one_subscription() {
+    async fn account_summaries_hold_one_subscription_and_open_again_after_each_reset() {
         let (standing, gateway) = (Arc::new(Standing::new()), FakeGateway::default());
         CLOCK.store(100, std::sync::atomic::Ordering::SeqCst);
         for n in 0..5 {
@@ -2782,16 +2783,7 @@ mod tests {
             assert_eq!(summary.asof_utc, asof, "read {n}");
         }
         assert_eq!(gateway.opened(), 1);
-    }
 
-    /// Two resets of the connection: each stop is said once and the next
-    /// read opens again, on the slots the reset freed.
-    #[tokio::test(start_paused = true)]
-    async fn a_summary_opens_again_after_each_reset() {
-        let (standing, gateway) = (Arc::new(Standing::new()), FakeGateway::default());
-        summary_read(&standing, &gateway, opening, &["Leverage"])
-            .await
-            .unwrap();
         for _ in 0..2 {
             gateway.reset();
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -2935,11 +2927,43 @@ mod tests {
         Ok(SubscriptionItem::Notice(n))
     }
 
-    /// A live tick or its delayed twin lands in one field; IB's -1 "unset"
-    /// leaves it empty.
+    /// Ticks 32, 33 and 84 land as IB's letters and `RequestParameters` names
+    /// their alphabet; a letter is a change, the alphabet alone is not. A live
+    /// number or its delayed twin lands in one field; IB's -1 "unset" leaves it
+    /// empty.
     #[test]
-    fn a_snapshot_takes_live_and_delayed_ticks_alike() {
+    fn a_snapshot_takes_each_tick_live_or_delayed_into_its_field() {
+        use ibapi::market_data::realtime::TickRequestParameters;
+        let letters = |tick_type, value: &str| {
+            TickTypes::String(TickString {
+                tick_type,
+                value: value.into(),
+            })
+        };
         let mut snap = Snapshot::default();
+        assert!(
+            !snap.apply(TickTypes::RequestParameters(TickRequestParameters {
+                min_tick: 0.01,
+                bbo_exchange: "a6".into(),
+                snapshot_permissions: 3,
+                ..TickRequestParameters::default()
+            }))
+        );
+        assert!(snap.apply(letters(TickType::BidExch, "PQZ")));
+        assert!(snap.apply(letters(TickType::AskExch, "Q")));
+        assert!(snap.apply(letters(TickType::LastExch, "D")));
+        assert!(!snap.apply(letters(TickType::LastExch, "D")));
+        assert_eq!(
+            (
+                snap.bid_exch.as_deref(),
+                snap.ask_exch.as_deref(),
+                snap.last_exch.as_deref(),
+                snap.bbo.as_deref()
+            ),
+            (Some("PQZ"), Some("Q"), Some("D"), Some("a6"))
+        );
+        assert!(snap.ticks.is_empty(), "letters say nothing of the tier");
+
         snap.take(1, 10.0);
         snap.take(67, 11.0);
         snap.take(68, -1.0);
@@ -3194,18 +3218,12 @@ mod tests {
         assert_eq!(got.text(59), Some("1.00,1.10,20261109,0.25"));
     }
 
-    /// A one-shot the Gateway never answers gives up at `LIST_TIMEOUT`.
-    #[tokio::test(start_paused = true)]
-    async fn a_silent_one_shot_times_out() {
-        let never = std::future::pending::<Result<(), IbkrError>>();
-        assert!(within(never).await.is_err());
-    }
-
     /// An unrouted 321 ends a list the Gateway will not answer, well before
     /// `LIST_TIMEOUT`, other notices read past; with no 321 the list times out,
-    /// and a closed notice stream leaves the list to finish.
+    /// and a closed notice stream leaves the list to finish. A one-shot never
+    /// answered gives up at `LIST_TIMEOUT` too.
     #[tokio::test(start_paused = true)]
-    async fn a_read_only_refusal_ends_the_list() {
+    async fn a_request_the_gateway_will_not_answer_ends_at_a_321_or_at_list_timeout() {
         let notice = |code, message: &str| Notice {
             request_id: None,
             code,
@@ -3243,6 +3261,9 @@ mod tests {
         let rows = futures_util::stream::iter([Ok(SubscriptionItem::Data(7))]);
         let closed = futures_util::stream::empty();
         assert_eq!(listed(closed, rows, keep).await.unwrap(), [7]);
+
+        let silent = std::future::pending::<Result<(), IbkrError>>();
+        assert!(within(silent).await.is_err());
     }
 
     /// Headlines run to the stream's end; a notice that is not a warning ends
@@ -3286,42 +3307,6 @@ mod tests {
             ["a", "b"],
             "a warning is read past"
         );
-    }
-
-    /// Ticks 32, 33 and 84 land as IB's letters and `RequestParameters`
-    /// names their alphabet; a letter is a change, the alphabet alone is not.
-    #[test]
-    fn exchange_ticks_keep_the_letters_and_their_alphabet() {
-        use ibapi::market_data::realtime::TickRequestParameters;
-        let letters = |tick_type, value: &str| {
-            TickTypes::String(TickString {
-                tick_type,
-                value: value.into(),
-            })
-        };
-        let mut snap = Snapshot::default();
-        assert!(
-            !snap.apply(TickTypes::RequestParameters(TickRequestParameters {
-                min_tick: 0.01,
-                bbo_exchange: "a6".into(),
-                snapshot_permissions: 3,
-                ..TickRequestParameters::default()
-            }))
-        );
-        assert!(snap.apply(letters(TickType::BidExch, "PQZ")));
-        assert!(snap.apply(letters(TickType::AskExch, "Q")));
-        assert!(snap.apply(letters(TickType::LastExch, "D")));
-        assert!(!snap.apply(letters(TickType::LastExch, "D")));
-        assert_eq!(
-            (snap.bid_exch, snap.ask_exch, snap.last_exch, snap.bbo),
-            (
-                Some("PQZ".into()),
-                Some("Q".into()),
-                Some("D".into()),
-                Some("a6".into())
-            )
-        );
-        assert!(snap.ticks.is_empty(), "letters say nothing of the tier");
     }
 
     /// A scan answers its first frame past a warning, IB's 165 (a bond scan's

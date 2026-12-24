@@ -106,18 +106,15 @@ fn order_plan() -> ExitPlan {
 }
 
 fn plan_state() -> PlanState {
-    plan_state_with(None)
+    plan_state_with(&long_plan(), None)
 }
 
-/// The same 200-share POSITION plan, with the venue-minted group its tranches
-/// sit in named. A Position-anchored plan carries no entry of its own -- the
-/// shares are already held -- so a fixture that wants the pair-seat route hand-
-/// binds one, which is exactly the shape a caller that placed the order itself
-/// takes.
-fn plan_state_with(entry: Option<(Uuid, Vec<String>)>) -> PlanState {
-    let plan = long_plan();
-    let binding = PlanBinding::mint(&plan, entry);
-    PlanState::attach(plan, binding)
+/// `plan` over the venue-minted group its tranches sit in, where `entry` names
+/// one. A Position-anchored plan carries no entry of its own -- the shares are
+/// already held -- so a fixture that wants the pair-seat route hand-binds one,
+/// which is exactly the shape a caller that placed the order itself takes.
+fn plan_state_with(plan: &ExitPlan, entry: Option<(Uuid, Vec<String>)>) -> PlanState {
+    PlanState::attach(plan.clone(), PlanBinding::mint(plan, entry))
 }
 
 /// One acked entry holding every tranche that could take the single seat
@@ -172,22 +169,23 @@ fn ctx() -> ResidencyCtx {
 }
 
 fn driver(root: &Arc<TradingRoot>, cap: ProtectionCapability) -> RulesDriver {
-    driver_with(root, cap, Tri::Unverified, None)
+    driver_with(root, &long_plan(), cap, Tri::Unverified, None)
 }
 
-/// The same driver, with the two facts the replace route is adjudicated from
-/// said out loud: what the venue declares about replacing, and which acked
-/// intent holds the venue-minted group each pair seat would be moved through,
-/// which rides the plan's own binding.
+/// The same driver over `plan`, with the two facts the replace route is
+/// adjudicated from said out loud: what the venue declares about replacing, and
+/// which acked intent holds the venue-minted group each pair seat would be moved
+/// through, which rides the plan's own binding.
 fn driver_with(
     root: &Arc<TradingRoot>,
+    plan: &ExitPlan,
     cap: ProtectionCapability,
     replace_support: Tri,
     entry: Option<(Uuid, Vec<String>)>,
 ) -> RulesDriver {
     let mut driver = RulesDriver::new(root, ACCOUNT, SYMBOL, cap, replace_support, ctx())
         .expect("the booted account has a handle");
-    driver.arm_plan(plan_state_with(entry), vec![breakeven(), trail()]);
+    driver.arm_plan(plan_state_with(plan, entry), vec![breakeven(), trail()]);
     driver
 }
 
@@ -644,35 +642,59 @@ fn replace_requests(events: &[Event]) -> Vec<(String, Option<Leg>, Option<Decima
 /// A venue that declares the verb, pair seats whose stop moved, and an armed
 /// entry to address: the driver issues one stop-only replace per moved seat
 /// through the group's entry intent (one on a Position plan, one per moved
-/// tranche on an Order-anchored multibracket), and leaves every non-`Replaced`
-/// seat in `pairs_unmoved`.
+/// tranche on an Order-anchored multibracket). An unmovable seat (`Unverified`
+/// replace support) or a native route with no bound entry touches no wire.
+/// Every non-`Replaced` seat is left in `pairs_unmoved`.
 #[tokio::test]
-async fn a_native_pair_route_issues_stop_only_replaces_for_each_moved_seat() {
-    for (case, plan, want_seats) in [
-        ("position plan (single seat)", long_plan(), &["tp2"][..]),
+async fn a_moved_pair_seat_is_asked_by_a_stop_only_replace_where_routable_and_left_in_the_residual()
+{
+    const NONE: &[&str] = &[];
+    for (case, plan, replace_support, bind_entry, moved, asked) in [
+        (
+            "position plan (single seat)",
+            long_plan(),
+            Tri::Yes,
+            true,
+            &["tp2"][..],
+            &["tp2"][..],
+        ),
         (
             "order plan (multibracket)",
             order_plan(),
+            Tri::Yes,
+            true,
             &["tp2", "run"][..],
+            &["tp2", "run"][..],
+        ),
+        (
+            "unverified replace support",
+            long_plan(),
+            Tri::Unverified,
+            true,
+            &["tp2"][..],
+            NONE,
+        ),
+        (
+            "no bound entry",
+            long_plan(),
+            Tri::Yes,
+            false,
+            &["tp2"][..],
+            NONE,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-        let entry = working_entry(&root).await;
-        let tranches: Vec<String> = plan.tranches.iter().map(|t| t.id.clone()).collect();
-        let want_tranches: Vec<Option<u32>> = want_seats
+        let entry = if bind_entry {
+            one_group(working_entry(&root).await)
+        } else {
+            None
+        };
+        let want_tranches: Vec<Option<u32>> = asked
             .iter()
-            .map(|id| tranches.iter().position(|t| t == id).map(|i| i as u32))
+            .map(|id| (plan.tranches.iter().position(|t| t.id == *id)).map(|i| i as u32))
             .collect();
-        let mut driver = RulesDriver::new(&root, ACCOUNT, SYMBOL, native_pair(), Tri::Yes, ctx())
-            .expect("the booted account has a handle");
-        driver.arm_plan(
-            PlanState::attach(
-                plan.clone(),
-                PlanBinding::mint(&plan, Some((entry, tranches))),
-            ),
-            vec![breakeven(), trail()],
-        );
+        let mut driver = driver_with(&root, &plan, native_pair(), replace_support, entry);
 
         let fired = driver.on_target_fill("tp1", now()).await.expect("applied");
         let fire = &fired[0];
@@ -681,8 +703,8 @@ async fn a_native_pair_route_issues_stop_only_replaces_for_each_moved_seat() {
                 .iter()
                 .map(|(t, _)| t.as_str())
                 .collect::<Vec<_>>(),
-            want_seats,
-            "{case}: one row per seat that moved: {fire:?}"
+            asked,
+            "{case}: one row per seat asked: {fire:?}"
         );
         assert!(
             fire.cancelled.is_none() && fire.submitted.is_none(),
@@ -690,7 +712,7 @@ async fn a_native_pair_route_issues_stop_only_replaces_for_each_moved_seat() {
         );
 
         let asks = replace_requests(&events(&root).await);
-        assert_eq!(asks.len(), want_seats.len(), "{case}: {asks:?}");
+        assert_eq!(asks.len(), asked.len(), "{case}: {asks:?}");
         for ask in &asks {
             assert_eq!(
                 (ask.1, ask.2),
@@ -703,51 +725,13 @@ async fn a_native_pair_route_issues_stop_only_replaces_for_each_moved_seat() {
             want_tranches,
             "{case}: each ask names its tranche's member"
         );
-        // `SimBroker` declares `No` and the trait default refuses, so the ask cannot
+        // `SimBroker` declares `No` and the trait default refuses, so an ask cannot
         // come back `Replaced` here -- and the residual is per tranche rather than
         // all-or-nothing.
         assert_eq!(
             fire.pairs_unmoved,
-            want_seats
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect::<Vec<_>>(),
+            moved.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
             "{case}: a non-Replaced outcome leaves the seat unmoved at the venue: {fire:?}"
-        );
-    }
-}
-
-/// An unmovable pair seat (`Unverified` replace support) or a native route with
-/// no bound entry touches no wire and lands in `pairs_unmoved`.
-#[tokio::test]
-async fn an_unroutable_pair_seat_touches_no_wire_and_lands_in_the_residual() {
-    for (case, replace_support, bind_entry) in [
-        ("unverified replace support", Tri::Unverified, true),
-        ("no bound entry", Tri::Yes, false),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-        let entry = if bind_entry {
-            one_group(working_entry(&root).await)
-        } else {
-            None
-        };
-        let mut driver = driver_with(&root, native_pair(), replace_support, entry);
-
-        let fired = driver.on_target_fill("tp1", now()).await.expect("applied");
-        let fire = &fired[0];
-        assert!(
-            fire.pair_replaces.is_empty(),
-            "{case}: nothing was asked: {fire:?}"
-        );
-        assert!(
-            fire.cancelled.is_none() && fire.submitted.is_none(),
-            "{case}: {fire:?}"
-        );
-        assert_eq!(fire.pairs_unmoved, vec!["tp2".to_string()], "{case}");
-        assert!(
-            replace_requests(&events(&root).await).is_empty(),
-            "{case}: reaches no wire at all"
         );
     }
 }

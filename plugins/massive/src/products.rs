@@ -922,172 +922,116 @@ mod tests {
         instrument_row(&client.instrument_raw(item).await?.pages, item, now)
     }
 
-    #[test]
-    fn a_symbol_splits_into_the_vendors_parts() {
-        assert_eq!(occ_root("O:SPY251219C00650000"), "SPY");
-        assert_eq!(
-            occ_expiry("O:SPY251219C00650000").as_deref(),
-            Some("2025-12-19")
-        );
-        assert_eq!(future_root("MNQZ6"), "MNQ");
-        assert_eq!(future_root("GCJ5"), "GC");
+    /// A span of trades, a span of quotes (the NBBO, a contract's or a
+    /// future's top of book) and a tail of quotes: each class asks its own path
+    /// in its own words and reads its own stamp, the vendor's fields kept. A
+    /// tail is one newest-first page, its `next_url` not followed.
+    #[tokio::test]
+    async fn a_tick_read_asks_each_class_off_its_own_path_and_reads_its_own_stamp() {
+        let server = MockServer::start().await;
+        let client = client(&server);
+        let (from, to) = (OPEN * NS, (OPEN + 60) * NS);
+        let ranged = format!("timestamp.gte={from}&timestamp.lt={to}&limit=50000");
+        let span = format!("{ranged}&order=asc&sort=timestamp");
+        let future_span = format!("{ranged}&sort=timestamp.asc");
+        let tail = format!("timestamp.lte={from}&limit=1&sort=timestamp&order=desc");
+        let future_tail = format!("timestamp.lte={from}&limit=1&sort=timestamp.desc");
+        let (sip, coin, future) = ("sip_timestamp", "participant_timestamp", "timestamp");
+        let (aapl, mnq) = ("equity:AAPL", "future:MNQZ26");
+        let option = "option:SPY251219C00650000";
+        for (read, item, at, query, stamp) in [
+            ("trades", aapl, "/v3/trades/AAPL", &span, sip),
+            (
+                "trades",
+                option,
+                "/v3/trades/O:SPY251219C00650000",
+                &span,
+                sip,
+            ),
+            (
+                "trades",
+                "crypto:BTC/USD",
+                "/v3/trades/X:BTCUSD",
+                &span,
+                coin,
+            ),
+            (
+                "trades",
+                mnq,
+                "/futures/v1/trades/MNQZ6",
+                &future_span,
+                future,
+            ),
+            ("quotes", aapl, "/v3/quotes/AAPL", &span, sip),
+            (
+                "quotes",
+                option,
+                "/v3/quotes/O:SPY251219C00650000",
+                &span,
+                sip,
+            ),
+            (
+                "quotes",
+                mnq,
+                "/futures/v1/quotes/MNQZ6",
+                &future_span,
+                future,
+            ),
+            ("tail", aapl, "/v3/quotes/AAPL", &tail, sip),
+            (
+                "tail",
+                mnq,
+                "/futures/v1/quotes/MNQZ6",
+                &future_tail,
+                future,
+            ),
+        ] {
+            let case = format!("{read} of {item}");
+            let mut row = match read {
+                "trades" => json!({"price": 1.5, "size": 2}),
+                _ => json!({"bid_price": 1.0, "ask_price": 1.1}),
+            };
+            row[stamp] = json!((OPEN + 1) * NS);
+            let mut body = json!({"results": [row]});
+            if read == "tail" {
+                body["next_url"] = json!(format!("{}{at}?cursor=p1", server.uri()));
+            }
+            server.reset().await;
+            Mock::given(method("GET"))
+                .respond_with(ok(body))
+                .mount(&server)
+                .await;
+            let item = it(item);
+            let (rows, clamped) = match read {
+                "trades" => client.trades(&item, OPEN, OPEN + 60).await,
+                "quotes" => client.quotes(&item, OPEN, OPEN + 60).await,
+                _ => (client.quote_tail(&item, OPEN, 1).await).map(|rows| (rows, false)),
+            }
+            .expect(&case);
+            assert!(!clamped, "{case}");
+            row["ts_utc"] = json!(OPEN + 1);
+            assert_eq!(rows, [row], "{case}");
+            let sent = server.received_requests().await.expect("recorded");
+            let asked: Vec<(&str, &str)> = sent
+                .iter()
+                .map(|r| (r.url.path(), r.url.query().unwrap_or("")))
+                .collect();
+            assert_eq!(asked, [(at, query.as_str())], "{case}");
+        }
         assert_eq!(
             path_ticker(&it("crypto:BTC/USD")).ok().as_deref(),
             Some("X:BTCUSD")
         );
-    }
-
-    #[tokio::test]
-    async fn trades_read_each_class_off_its_own_path_and_stamp() {
-        let server = MockServer::start().await;
-        let (from, to) = ((OPEN * NS).to_string(), ((OPEN + 60) * NS).to_string());
-        for (at, stamp) in [
-            ("/v3/trades/AAPL", "sip_timestamp"),
-            ("/v3/trades/O:SPY251219C00650000", "sip_timestamp"),
-            ("/v3/trades/X:BTCUSD", "participant_timestamp"),
-        ] {
-            Mock::given(method("GET"))
-                .and(path(at))
-                .and(query_param("timestamp.gte", from.as_str()))
-                .and(query_param("timestamp.lt", to.as_str()))
-                .and(query_param("order", "asc"))
-                .and(query_param("limit", "50000"))
-                .respond_with(ok(
-                    json!({"results": [{stamp: (OPEN + 1) * NS, "price": 1.5, "size": 2}]}),
-                ))
-                .mount(&server)
-                .await;
-        }
-        Mock::given(path("/futures/v1/trades/MNQZ6"))
-            .and(query_param("sort", "timestamp.asc"))
-            .respond_with(ok(
-                json!({"results": [{"timestamp": (OPEN + 2) * NS, "price": 20_000.25, "size": 1}]}),
-            ))
-            .mount(&server)
-            .await;
-        let client = client(&server);
-        for (symbol, ts) in [
-            ("equity:AAPL", OPEN + 1),
-            ("option:SPY251219C00650000", OPEN + 1),
-            ("crypto:BTC/USD", OPEN + 1),
-            ("future:MNQZ26", OPEN + 2),
-        ] {
-            let (rows, clamped) = client
-                .trades(&it(symbol), OPEN, OPEN + 60)
-                .await
-                .expect(symbol);
-            assert!(!clamped, "{symbol}");
-            assert_eq!(rows.len(), 1, "{symbol}");
-            assert_eq!(rows[0]["ts_utc"], ts, "{symbol}");
-            assert!(
-                rows[0]["price"].is_number(),
-                "the vendor's own fields: {symbol}"
-            );
-        }
         assert!(matches!(
             client.trades(&it("index:$SPX.X"), OPEN, OPEN + 60).await,
             Err(BrokerageError::Unsupported(_))
         ));
-    }
-
-    #[tokio::test]
-    async fn quote_history_is_the_nbbo_the_contracts_or_the_top_of_book() {
-        let server = MockServer::start().await;
-        Mock::given(path("/v3/quotes/AAPL"))
-            .and(query_param("sort", "timestamp"))
-            .respond_with(ok(json!({"results": [{"sip_timestamp": OPEN * NS, "bid_price": 1.0, "ask_price": 1.1}]})))
-            .mount(&server)
-            .await;
-        Mock::given(path("/v3/quotes/O:SPY251219C00650000"))
-            .respond_with(ok(
-                json!({"results": [{"sip_timestamp": OPEN * NS, "bid_price": 2.0}]}),
-            ))
-            .mount(&server)
-            .await;
-        Mock::given(path("/futures/v1/quotes/MNQZ6"))
-            .and(query_param("sort", "timestamp.asc"))
-            .respond_with(ok(
-                json!({"results": [{"timestamp": OPEN * NS, "bid_price": 3.0}]}),
-            ))
-            .mount(&server)
-            .await;
-        let client = client(&server);
-        for symbol in ["equity:AAPL", "option:SPY251219C00650000", "future:MNQZ26"] {
-            let (rows, clamped) = client
-                .quotes(&it(symbol), OPEN, OPEN + 60)
-                .await
-                .expect(symbol);
-            assert!(!clamped, "{symbol}");
-            assert_eq!(rows[0]["ts_utc"], OPEN, "{symbol}");
-        }
         assert!(
             client
                 .quotes(&it("crypto:BTC/USD"), OPEN, OPEN + 60)
                 .await
                 .is_err()
         );
-    }
-
-    #[tokio::test]
-    async fn a_quote_tail_is_one_newest_first_request_and_a_span_is_unchanged() {
-        let server = MockServer::start().await;
-        Mock::given(path("/v3/quotes/AAPL"))
-            .respond_with(ok(json!({
-                "results": [{"sip_timestamp": OPEN * NS, "bid_price": 1.0, "ask_price": 1.1}],
-                "next_url": format!("{}/v3/quotes/AAPL?cursor=p1", server.uri()),
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(path("/futures/v1/quotes/MNQZ6"))
-            .respond_with(ok(json!({"results": [{"timestamp": OPEN * NS}]})))
-            .mount(&server)
-            .await;
-        let c = client(&server);
-        let rows = c
-            .quote_tail(&it("equity:AAPL"), OPEN, 1)
-            .await
-            .expect("a tail");
-        assert_eq!(rows[0]["ts_utc"], OPEN);
-        c.quote_tail(&it("future:MNQZ26"), OPEN, 1)
-            .await
-            .expect("a tail");
-        c.quotes(&it("equity:AAPL"), OPEN - 10, OPEN)
-            .await
-            .expect("a span");
-
-        let queries: Vec<(String, String)> = server
-            .received_requests()
-            .await
-            .expect("recorded")
-            .iter()
-            .map(|r| {
-                (
-                    r.url.path().to_string(),
-                    r.url.query().unwrap_or("").to_string(),
-                )
-            })
-            .collect();
-        let at = OPEN * NS;
-        assert_eq!(
-            queries[0],
-            (
-                "/v3/quotes/AAPL".into(),
-                format!("timestamp.lte={at}&limit=1&sort=timestamp&order=desc")
-            ),
-            "a tail is one page: the next_url is not followed"
-        );
-        assert_eq!(
-            queries[1],
-            (
-                "/futures/v1/quotes/MNQZ6".into(),
-                format!("timestamp.lte={at}&limit=1&sort=timestamp.desc")
-            )
-        );
-        let span = format!(
-            "timestamp.gte={}&timestamp.lt={at}&limit=50000&order=asc&sort=timestamp",
-            (OPEN - 10) * NS
-        );
-        assert_eq!(queries[2], ("/v3/quotes/AAPL".into(), span));
     }
 
     #[tokio::test]
@@ -1245,8 +1189,10 @@ mod tests {
         );
     }
 
+    /// A contract is asked as of its expiry. Only the vendor's own `NOT_FOUND`
+    /// says a symbol is not listed; any other 404 is a failure.
     #[tokio::test]
-    async fn an_instrument_is_its_row_per_class() {
+    async fn an_instrument_is_its_row_per_class_or_unlisted_by_the_vendors_own_404() {
         let server = MockServer::start().await;
         Mock::given(path("/v3/reference/tickers/AAPL"))
             .respond_with(ok(
@@ -1279,6 +1225,11 @@ mod tests {
             .await
             .expect("an expired contract");
         assert_eq!(option["facts"], json!({"multiplier": "100"}));
+        assert_eq!(occ_root("O:SPY251219C00650000"), "SPY");
+        assert_eq!(
+            occ_expiry("O:SPY251219C00650000").as_deref(),
+            Some("2025-12-19")
+        );
         let future = instrument(&client, &it("future:MNQZ26"), OPEN)
             .await
             .expect("a contract");
@@ -1290,53 +1241,54 @@ mod tests {
             )
         );
         assert_eq!(future["ts_utc"], OPEN);
-    }
 
-    #[tokio::test]
-    async fn an_instrument_the_vendor_does_not_list_is_unlisted_and_no_other_404_is() {
-        let server = MockServer::start().await;
-        Mock::given(path("/v3/reference/tickers/ZZZZZ"))
-            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
-                "status": "NOT_FOUND", "request_id": "r", "message": "Ticker not found."
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(path("/v3/reference/options/contracts/O:SPY201218C00300000"))
-            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
-                "status": "NOT_FOUND", "request_id": "r", "message": "Contract not found."
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(path("/v3/reference/tickers/GONE"))
-            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
-                "status": "ERROR", "message": "no route"
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(path("/v3/reference/tickers/PLAIN"))
-            .respond_with(ResponseTemplate::new(404).set_body_string("404 page not found"))
-            .mount(&server)
-            .await;
-        let client = client(&server);
-        for symbol in ["equity:ZZZZZ", "option:SPY201218C00300000"] {
-            let e = instrument(&client, &it(symbol), OPEN)
-                .await
-                .expect_err(symbol);
-            assert!(crate::unlisted(&e), "{symbol}: {e:?}");
-        }
-        for symbol in ["equity:GONE", "equity:PLAIN"] {
-            let e = instrument(&client, &it(symbol), OPEN)
-                .await
-                .expect_err(symbol);
+        let says = |status: &str, message: &str| {
+            json!({"status": status, "request_id": "r", "message": message}).to_string()
+        };
+        let (tickers, contracts) = ("/v3/reference/tickers", "/v3/reference/options/contracts");
+        for (item, at, body, unlisted) in [
+            (
+                "equity:ZZZZZ",
+                format!("{tickers}/ZZZZZ"),
+                says("NOT_FOUND", "Ticker not found."),
+                true,
+            ),
+            (
+                "option:SPY201218C00999000",
+                format!("{contracts}/O:SPY201218C00999000"),
+                says("NOT_FOUND", "Contract not found."),
+                true,
+            ),
+            (
+                "equity:GONE",
+                format!("{tickers}/GONE"),
+                says("ERROR", "no route"),
+                false,
+            ),
+            (
+                "equity:PLAIN",
+                format!("{tickers}/PLAIN"),
+                "404 page not found".to_string(),
+                false,
+            ),
+        ] {
+            Mock::given(path(at))
+                .respond_with(ResponseTemplate::new(404).set_body_string(body))
+                .mount(&server)
+                .await;
+            let e = instrument(&client, &it(item), OPEN).await.expect_err(item);
+            assert_eq!(crate::unlisted(&e), unlisted, "{item}: {e:?}");
             assert!(
-                !crate::unlisted(&e) && matches!(e, BrokerageError::Provider(_)),
-                "{symbol}: {e:?}"
+                unlisted || matches!(e, BrokerageError::Provider(_)),
+                "{item}: {e:?}"
             );
         }
     }
 
     #[tokio::test]
     async fn a_futures_status_is_its_products_market_status() {
+        assert_eq!(future_root("MNQZ6"), "MNQ");
+        assert_eq!(future_root("GCJ5"), "GC");
         let server = MockServer::start().await;
         Mock::given(path("/futures/v1/market-status"))
             .and(query_param("product_code", "MNQ"))

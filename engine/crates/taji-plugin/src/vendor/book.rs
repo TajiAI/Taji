@@ -98,7 +98,8 @@ mod tests {
         Decimal::from(n)
     }
 
-    fn book() -> PriceBook {
+    #[test]
+    fn a_book_reads_best_first_as_its_levels_are_set_removed_trimmed_and_cleared() {
         let mut b = PriceBook::default();
         for (p, s) in [(99, 1), (100, 2), (98, 3)] {
             b.set(BookSide::Bid, d(p), d(s));
@@ -106,34 +107,6 @@ mod tests {
         for (p, s) in [(102, 4), (101, 5)] {
             b.set(BookSide::Ask, d(p), d(s));
         }
-        b
-    }
-
-    #[test]
-    fn set_overwrites_a_level_and_a_zero_size_removes_it() {
-        let mut b = book();
-        b.set(BookSide::Bid, d(100), d(7));
-        assert_eq!(b.best_bid(), Some((d(100), d(7))));
-        assert_eq!(b.rows("X", 0, 0).len(), 5);
-
-        let mut b = book();
-        b.set(BookSide::Bid, d(100), d(0));
-        b.set(BookSide::Ask, d(101), d(0));
-        assert_eq!(b.best_bid(), Some((d(99), d(1))));
-        assert_eq!(b.best_ask(), Some((d(102), d(4))));
-    }
-
-    #[test]
-    fn clear_empties() {
-        let mut b = book();
-        b.clear();
-        assert!(b.rows("X", 0, 0).is_empty());
-        assert_eq!((b.best_bid(), b.best_ask()), (None, None));
-    }
-
-    #[test]
-    fn a_book_reads_best_first() {
-        let b = book();
         let rows = b.rows("X", 5, 6);
         let got: Vec<_> = rows
             .iter()
@@ -155,13 +128,23 @@ mod tests {
         assert_eq!(b.top(BookSide::Ask, 5), [(d(101), d(5)), (d(102), d(4))]);
         assert_eq!(b.best_bid(), Some((d(100), d(2))));
         assert_eq!(b.best_ask(), Some((d(101), d(5))));
-    }
 
-    #[test]
-    fn trim_keeps_the_best_levels() {
-        let mut b = book();
+        b.set(BookSide::Bid, d(100), d(7));
+        assert_eq!(b.best_bid(), Some((d(100), d(7))));
+        assert_eq!(b.rows("X", 0, 0).len(), 5);
+        b.set(BookSide::Bid, d(100), d(0));
+        b.set(BookSide::Ask, d(101), d(0));
+        assert_eq!(b.best_bid(), Some((d(99), d(1))));
+        assert_eq!(b.best_ask(), Some((d(102), d(4))));
+
+        b.set(BookSide::Bid, d(100), d(2));
+        b.set(BookSide::Ask, d(101), d(5));
         b.trim(1);
         assert_eq!(b.top(BookSide::Bid, 9), [(d(100), d(2))]);
         assert_eq!(b.top(BookSide::Ask, 9), [(d(101), d(5))]);
+
+        b.clear();
+        assert!(b.rows("X", 0, 0).is_empty());
+        assert_eq!((b.best_bid(), b.best_ask()), (None, None));
     }
 }

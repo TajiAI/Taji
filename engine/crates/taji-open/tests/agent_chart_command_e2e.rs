@@ -194,9 +194,28 @@ impl IndicatorRegistry for StubRegistry {
 }
 
 #[test]
-fn an_annotations_raw_json_flows_through_gate_and_dispatch_and_its_delete_clears_the_set() {
+fn an_annotations_raw_json_is_rejected_for_an_unknown_pane_and_else_drawn_until_its_delete() {
     let (mut stack, pane) = stack_with_aapl_pane();
     let tid = stack.active_id().unwrap();
+
+    // pane_id 999 is structurally valid (a plain u32 in range) so the gate
+    // accepts it — pane existence is a routing fact only the engine holds. No
+    // pane with this id exists (only the single minted pane does).
+    let command = ingest_chart_command(TOOL_ADD_ANNOTATION, &add_annotation_json(999, 150.0, "x"))
+        .expect("a structurally valid command passes the gate regardless of pane existence");
+
+    // The dispatcher rejects it at routing time with a structured unknown_pane.
+    let rejection =
+        dispatch_agent_chart_command(&mut stack, tid, Some(TurnId::new()), None, None, command)
+            .expect_err("an unresolvable pane_id is rejected at dispatch");
+    assert_eq!(rejection.violations[0].code, ViolationCode::UnknownPane);
+    assert_eq!(rejection.violations[0].pointer, "/pane_id");
+
+    // No phantom set was created for the unresolved pane's (absent) symbol.
+    assert!(
+        stack.active().unwrap().annotations.is_empty(),
+        "a rejected routing never mutates chart state"
+    );
 
     // Gate: raw JSON → typed AgentCommand (validate-before-deserialize).
     let command = ingest_chart_command(
@@ -281,31 +300,6 @@ fn an_annotations_raw_json_flows_through_gate_and_dispatch_and_its_delete_clears
             .get(&key)
             .is_some_and(|set| set.state.objects.is_empty()),
         "the round-tripped delete removed the annotation"
-    );
-}
-
-#[test]
-fn valid_json_with_unknown_pane_is_rejected_at_dispatch_not_the_gate() {
-    let (mut stack, _pane) = stack_with_aapl_pane();
-    let tid = stack.active_id().unwrap();
-
-    // pane_id 999 is structurally valid (a plain u32 in range) so the gate
-    // accepts it — pane existence is a routing fact only the engine holds. No
-    // pane with this id exists (only the single minted pane does).
-    let command = ingest_chart_command(TOOL_ADD_ANNOTATION, &add_annotation_json(999, 150.0, "x"))
-        .expect("a structurally valid command passes the gate regardless of pane existence");
-
-    // The dispatcher rejects it at routing time with a structured unknown_pane.
-    let rejection =
-        dispatch_agent_chart_command(&mut stack, tid, Some(TurnId::new()), None, None, command)
-            .expect_err("an unresolvable pane_id is rejected at dispatch");
-    assert_eq!(rejection.violations[0].code, ViolationCode::UnknownPane);
-    assert_eq!(rejection.violations[0].pointer, "/pane_id");
-
-    // No phantom set was created for the unresolved pane's (absent) symbol.
-    assert!(
-        stack.active().unwrap().annotations.is_empty(),
-        "a rejected routing never mutates chart state"
     );
 }
 

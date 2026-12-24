@@ -256,10 +256,11 @@ mod tests {
         assert!(!rendered.contains("super-secret"));
     }
 
-    /// The rotation loop: what [`store`] seals, [`read`] reads back, and a
-    /// second store replaces rather than duplicates.
+    /// The rotation loop: what [`store`] seals, [`read`] reads back, a second
+    /// store replaces rather than duplicates, and a vault that locked, or none,
+    /// writes nothing.
     #[test]
-    fn a_stored_pair_reads_back_and_a_rotation_replaces_it() {
+    fn a_stored_pair_reads_back_until_a_rotation_replaces_it_and_a_locked_vault_takes_none() {
         let dir = tempfile::tempdir().unwrap();
         let vault = VaultHandle::open(dir.path())
             .unwrap()
@@ -274,24 +275,13 @@ mod tests {
         let rotated =
             read(dir.path(), "second", None, Some(&vault)).expect("the record reads back");
         assert_eq!(rotated.key(), "refresh-2", "the spent token is gone");
-    }
 
-    /// A vault that locked writes nothing.
-    #[test]
-    fn a_store_on_a_locked_vault_writes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = VaultHandle::open(dir.path())
-            .unwrap()
-            .unlock(&SecretBytes::new(b"a-test-passphrase".to_vec()))
-            .unwrap();
         vault.lock();
-        assert!(!store(Some(&vault), "second", "refresh-1", "device-1"));
-        assert!(!store(None, "second", "refresh-1", "device-1"));
-        assert!(
-            !VaultHandle::open(dir.path())
-                .unwrap()
-                .present(&ProviderId::new("second").unwrap())
-        );
+        assert!(!store(Some(&vault), "third", "refresh-1", "device-1"));
+        assert!(!store(None, "third", "refresh-1", "device-1"));
+        let held = VaultHandle::open(dir.path()).unwrap();
+        assert!(held.present(&ProviderId::new("second").unwrap()));
+        assert!(!held.present(&ProviderId::new("third").unwrap()));
     }
 
     /// The precedence is spelled twice — once as the read, once as the
@@ -341,9 +331,11 @@ mod tests {
 
     /// The precedence pin. With the session's vault the sealed record reads;
     /// a run without it refuses rather than falling through, even with a
-    /// perfectly good `.env` beside it.
+    /// perfectly good `.env` beside it. A vault file that does not parse is a
+    /// present-but-unreadable vault: both questions refuse there too.
     #[test]
-    fn a_sealed_record_reads_through_its_vault_and_never_falls_back_to_env() {
+    fn a_sealed_record_reads_through_its_vault_and_never_falls_back_to_env_nor_does_a_corrupt_one()
+    {
         let dir = tempfile::tempdir().unwrap();
         let provider = ProviderId::new(PAPER).unwrap();
         let vault = VaultHandle::open(dir.path())
@@ -379,26 +371,17 @@ mod tests {
         );
         // The record is where the credential is, readable this run or not.
         assert_eq!(source(dir.path(), PAPER, Some(PAIR)), Some(Source::Vault));
-    }
 
-    /// A vault file that does not parse is a present-but-unreadable vault: both
-    /// questions refuse rather than fall through to the `.env` beside it.
-    #[test]
-    fn a_corrupt_vault_never_falls_back_to_env() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("secrets")).unwrap();
         std::fs::write(
             dir.path().join("secrets").join("vault.taji"),
             b"not a vault",
         )
         .unwrap();
-        std::fs::write(
-            dir.path().join(ENV_FILE),
-            "FIRST_API_KEY=env-key\nFIRST_API_SECRET=env-secret\n",
-        )
-        .unwrap();
         assert!(VaultHandle::open(dir.path()).is_err());
-        assert!(read(dir.path(), PAPER, Some(PAIR), None).is_none());
+        assert!(
+            read(dir.path(), PAPER, Some(PAIR), None).is_none(),
+            "a corrupt vault, a good `.env` beside it"
+        );
         assert_eq!(source(dir.path(), PAPER, Some(PAIR)), None);
     }
 

@@ -387,38 +387,50 @@ pub(super) mod tests {
     }
 
     /// The seat the kernel places once an entry is done
-    /// ([`OrderKind::protected_exit`], GTC over the filled shares) is the
-    /// venue's OCO as it stands, argument for argument.
+    /// ([`OrderKind::protected_exit`] over the filled shares) is the venue's OCO as
+    /// it stands, argument for argument, a day's `gfd`; its snapshot asks the
+    /// take's limit and the stop.
     #[test]
     fn the_kernels_seat_shape_is_the_venues_oco() {
-        let mut intent = sell_oco();
-        intent.intent_id = "01900000-0000-7000-8000-000000000001"
-            .parse()
-            .expect("an id");
-        intent.kind = OrderKind::protected_exit(
-            "AAPL",
-            Side::Sell,
-            Tif::Gtc,
-            Tranche {
-                qty: px("10"),
-                take: Some(px("120")),
-                stop: Stop {
-                    price: px("90"),
-                    limit: None,
-                    adjust: None,
+        for (tif, word) in [(Tif::Gtc, "gtc"), (Tif::Day, "gfd")] {
+            let mut intent = sell_oco();
+            intent.intent_id = "01900000-0000-7000-8000-000000000001"
+                .parse()
+                .expect("an id");
+            intent.kind = OrderKind::protected_exit(
+                "AAPL",
+                Side::Sell,
+                tif,
+                Tranche {
+                    qty: px("10"),
+                    take: Some(px("120")),
+                    stop: Stop {
+                        price: px("90"),
+                        limit: None,
+                        adjust: None,
+                    },
+                    oca: OcaMode::default(),
                 },
-                oca: OcaMode::default(),
-            },
-        )
-        .expect("an equity seat");
-        let (oco, _) = order(&account(), &intent).expect("the venue's OCO");
-        let call = crate::mcp::calls::OrderCall::PlaceAdvanced(Box::new(oco));
-        assert_eq!(call.tool_name(), "place_advanced_order");
-        assert_eq!(call.arguments().to_string(), SEAT_ARGUMENTS);
+            )
+            .expect("an equity seat");
+            let (oco, snapshot) = order(&account(), &intent).expect("the venue's OCO");
+            let call = crate::mcp::calls::OrderCall::PlaceAdvanced(Box::new(oco));
+            assert_eq!(call.tool_name(), "place_advanced_order", "{word}");
+            assert_eq!(
+                call.arguments().to_string(),
+                SEAT_ARGUMENTS.replace("gtc", word)
+            );
+            let asked = snapshot.asked.expect("asked");
+            assert_eq!(
+                (asked.limit, asked.stop),
+                (Some(px("120")), Some(px("90"))),
+                "{word}"
+            );
+        }
     }
 
     /// [`the_kernels_seat_shape_is_the_venues_oco`]'s `place_advanced_order`
-    /// arguments, byte for byte.
+    /// arguments for a GTC seat, byte for byte.
     const SEAT_ARGUMENTS: &str = r#"{"account_number":"RH1EXAMPLE01","market_hours":"regular_hours","quantity":"10","ref_id":"01900000-0000-7000-8000-000000000001","side":"sell","stop_loss_stop_price":"90","symbol":"AAPL","take_profit_limit_price":"120","time_in_force":"gtc"}"#;
 
     /// Each of the tool's rules refuses locally, naming what it refused. Long
@@ -512,33 +524,6 @@ pub(super) mod tests {
             order(&account(), &buy).is_ok(),
             "a buy's stop is above its take"
         );
-    }
-
-    /// Day is `gfd`; the pair is asked as its take limit and its stop.
-    #[test]
-    fn a_day_oco_is_gfd_and_asks_its_two_prices() {
-        let day = edited(|kind| {
-            if let OrderKind::Order { tif, .. } = kind {
-                *tif = Tif::Day;
-            }
-        });
-        let (oco, snapshot) = order(&account(), &day).expect("a day OCO");
-        assert_eq!(
-            oco,
-            OcoOrder::new(
-                account(),
-                day.intent_id,
-                "AAPL",
-                crate::mcp::calls::EquitySide::Sell,
-                px("10"),
-                px("120"),
-                px("90"),
-                crate::mcp::calls::EquityTif::Gfd,
-            )
-            .expect("the OCO")
-        );
-        let asked = snapshot.asked.expect("asked");
-        assert_eq!((asked.limit, asked.stop), (Some(px("120")), Some(px("90"))));
     }
 
     /// One leg as `get_equity_orders` spells a row; `stop` makes it the
@@ -702,9 +687,11 @@ pub(super) mod tests {
         }
     }
 
-    /// A link naming its order by id alone takes its leg from the equity rows.
+    /// A working pair is cancelable under its own id. A link carries its leg's order, or names it
+    /// by id alone and takes it from the equity rows; a pair with no links, or whose leg no row
+    /// lists, is loud rather than one-legged.
     #[test]
-    fn a_working_pair_is_cancelable_under_its_own_id_its_legs_off_its_links_or_the_equity_rows() {
+    fn a_pair_reads_both_legs_off_its_links_or_the_equity_rows_or_is_loud() {
         let stop = || leg("leg-stop", "confirmed", true, "0.00000000");
         for (case, group, stop_link, equity) in [
             (
@@ -745,11 +732,7 @@ pub(super) mod tests {
                 "{case}"
             );
         }
-    }
 
-    /// Loud rather than one-legged.
-    #[test]
-    fn a_pair_with_no_links_or_a_leg_no_equity_row_lists_is_loud() {
         let unlisted = pair(
             "adv-1",
             Some("confirmed"),

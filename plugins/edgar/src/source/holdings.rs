@@ -1379,11 +1379,14 @@ mod tests {
         );
     }
 
-    /// A quarter asked for is that report, its change against the one before
-    /// (none without one: nothing is compared), and a unit that was a guess
-    /// is said on its lines.
+    /// What an ask reads. A quarter asked for is that report, its change
+    /// against the one before (none without one: nothing is compared). A notice
+    /// names itself in the summary and has no rows; a filer with no 13F, an
+    /// unknown quarter and a read before every report are rows none, no
+    /// summary. A filer and a symbol together, and a malformed word, are the
+    /// ask's to answer for.
     #[tokio::test]
-    async fn an_asked_quarter_without_a_prior_compares_nothing() {
+    async fn an_ask_reads_its_quarter_a_notice_no_rows_or_is_refused() {
         let (hub, edgar) = seated(fund);
         let cx = hub.cx(crate::provider());
         let body = read_filer(&edgar, &cx, &ask("1", &[("quarter", "2026-03-31")], None))
@@ -1398,15 +1401,7 @@ mod tests {
         );
         assert_eq!(body["summary"]["turnover"], Value::Null);
         assert_eq!(body["summary"]["value"], "43000");
-    }
 
-    /// A notice names itself in the summary and has no rows; a filer with no
-    /// 13F, an unknown quarter and a read before every report are rows none,
-    /// no summary.
-    #[tokio::test]
-    async fn a_notice_and_an_absent_report_have_no_rows() {
-        let (hub, edgar) = seated(fund);
-        let cx = hub.cx(crate::provider());
         let notice = read_filer(&edgar, &cx, &ask("1", &[("quarter", "2025-12-31")], None))
             .await
             .expect("read");
@@ -1415,15 +1410,36 @@ mod tests {
             notice["summary"],
             json!({"notice": {"accession": "NT", "form": "13F-NT", "filed": "2026-02-12"}})
         );
-        for ask in [
+        for absent in [
             ask("2", &[], None),
             ask("1", &[("quarter", "2024-12-31")], None),
             ask("1", &[], Some(1_700_000_000)),
         ] {
-            let body = read_filer(&edgar, &cx, &ask).await.expect("read");
+            let body = read_filer(&edgar, &cx, &absent).await.expect("read");
             assert!(body["rows"].as_array().unwrap().is_empty(), "{body}");
             assert!(body.get("summary").is_none(), "{body}");
         }
+
+        let mut by_symbol = ask("1", &[], None);
+        by_symbol.asked = "equity:AAPL".parse().ok();
+        for (case, bad) in [
+            ("a filer and a symbol", by_symbol),
+            ("a filer not in digits", ask("apple", &[], None)),
+            (
+                "a quarter that is no date",
+                ask("1", &[("quarter", "2026-Q2")], None),
+            ),
+        ] {
+            let answer = read_filer(&edgar, &cx, &bad).await;
+            assert!(matches!(answer, Err(VendorError::Ask(_))), "{case}");
+        }
+        let mut bad =
+            crate::source::testing::now_ask(DataProduct::Holdings, InstrumentClass::Equity);
+        bad.words.insert("quarters".into(), "9".into());
+        assert!(matches!(
+            read(&edgar, &cx, &bad).await,
+            Err(VendorError::Ask(_))
+        ));
     }
 
     /// One period's reports: a restatement replaces what it follows, an
@@ -1507,36 +1523,6 @@ mod tests {
                 .expect("read");
             assert_eq!(held(&body), want, "at {day}");
         }
-    }
-
-    /// A filer and a symbol together, and a malformed word, are the ask's.
-    #[tokio::test]
-    async fn a_symbol_is_not_a_filer() {
-        let (hub, edgar) = seated(fund);
-        let cx = hub.cx(crate::provider());
-        let mut by_symbol = ask("1", &[], None);
-        by_symbol.asked = "equity:AAPL".parse().ok();
-        assert!(matches!(
-            read_filer(&edgar, &cx, &by_symbol).await,
-            Err(VendorError::Ask(_))
-        ));
-        let bad = ask("apple", &[], None);
-        assert!(matches!(
-            read_filer(&edgar, &cx, &bad).await,
-            Err(VendorError::Ask(_))
-        ));
-        let bad = ask("1", &[("quarter", "2026-Q2")], None);
-        assert!(matches!(
-            read_filer(&edgar, &cx, &bad).await,
-            Err(VendorError::Ask(_))
-        ));
-        let mut bad =
-            crate::source::testing::now_ask(DataProduct::Holdings, InstrumentClass::Equity);
-        bad.words.insert("quarters".into(), "9".into());
-        assert!(matches!(
-            read(&edgar, &cx, &bad).await,
-            Err(VendorError::Ask(_))
-        ));
     }
 
     fn evening(day: &str) -> Option<i64> {

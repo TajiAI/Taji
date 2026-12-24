@@ -265,17 +265,29 @@ async fn a_book_frame_names_its_levels_and_account_activity_rides_the_correl_id(
 }
 
 /// A dropped socket is dialled again, logged in afresh, and every held
-/// subscription sent again in one SUBS per service.
+/// subscription sent again in one SUBS per service. Every connect, the first
+/// and each redial, wakes an account-activity consumer, so its reconcile
+/// reads what the gap missed.
 #[tokio::test]
-async fn a_lost_socket_reconnects_and_resubscribes() {
+async fn a_lost_socket_reconnects_resubscribes_and_wakes_account_activity() {
     let (server, mut conns) = streamer().await;
     let stream = SchwabStream::of(client(&server));
     let mut quotes = stream
         .subscribe(Service::LevelOneEquities, &it("equity:AAPL"))
         .expect("subscribed");
+    let mut activity = stream.account_activity();
+    let heard = async |activity: &mut broadcast::Receiver<Value>| {
+        let row = tokio::time::timeout(Duration::from_secs(10), activity.recv())
+            .await
+            .expect("a wake")
+            .expect("a row");
+        assert_eq!(row["status"], "connected", "{row}");
+    };
     let mut first = next(&mut conns).await;
     first.logged_in().await;
     first.request("LEVELONE_EQUITIES", "SUBS").await;
+    first.request("ACCT_ACTIVITY", "SUBS").await;
+    heard(&mut activity).await;
     let _more = stream
         .subscribe(Service::LevelOneEquities, &it("equity:MSFT"))
         .expect("subscribed");
@@ -291,6 +303,8 @@ async fn a_lost_socket_reconnects_and_resubscribes() {
         .collect();
     keys.sort_unstable();
     assert_eq!(keys, ["AAPL", "MSFT"]);
+    second.request("ACCT_ACTIVITY", "SUBS").await;
+    heard(&mut activity).await;
     second.send(&data(
         "LEVELONE_EQUITIES",
         &json!({"key": "AAPL", "3": 190.5}),
@@ -421,31 +435,6 @@ async fn a_silent_socket_is_redialled_at_the_read_deadline() {
     let mut second = next(&mut conns).await;
     second.logged_in().await;
     second.request("LEVELONE_EQUITIES", "SUBS").await;
-}
-
-/// Every connect, the first and each redial, wakes an account-activity
-/// consumer, so its reconcile reads what the gap missed.
-#[tokio::test]
-async fn each_connect_wakes_account_activity() {
-    let (server, mut conns) = streamer().await;
-    let stream = SchwabStream::of(client(&server));
-    let mut activity = stream.account_activity();
-    let heard = async |activity: &mut broadcast::Receiver<Value>| {
-        let row = tokio::time::timeout(Duration::from_secs(10), activity.recv())
-            .await
-            .expect("a wake")
-            .expect("a row");
-        assert_eq!(row["status"], "connected", "{row}");
-    };
-    let mut first = next(&mut conns).await;
-    first.logged_in().await;
-    first.request("ACCT_ACTIVITY", "SUBS").await;
-    heard(&mut activity).await;
-    first.push.send(None).expect("closed");
-    let mut second = next(&mut conns).await;
-    second.logged_in().await;
-    second.request("ACCT_ACTIVITY", "SUBS").await;
-    heard(&mut activity).await;
 }
 
 #[test]
@@ -655,9 +644,14 @@ async fn charted_within(key: &str, grace: Duration) -> Charted {
 /// Level-one trades form the minute (open, high, low, close; volume off
 /// `TOTAL_VOLUME`), sent forming; a bid or ask moving alone sends nothing;
 /// the chart row is the minute's truth and seals it, so a late trade
-/// stamped in it is dropped and its volume counts to no later minute.
+/// stamped in it is dropped and its volume counts to no later minute. A
+/// minute whose chart row never comes is never closed off its trades: the
+/// next forms meanwhile, the next chart row seals both, and only chart rows
+/// go out closed (the relay drops the held partial: `closes_every_bar`).
+/// `TOTAL_VOLUME` dropping mid-minute (a session reset) re-bases the
+/// minute's volume, which keeps what it counted.
 #[tokio::test]
-async fn level_one_trades_form_the_minute_and_its_chart_row_seals_it() {
+async fn level_one_trades_form_each_minute_and_only_a_chart_row_closes_it() {
     let (_server, _stream, conn, mut bars) = charted("AAPL").await;
     conn.send(&trade("AAPL", 100.0, 5, 1000));
     let first = snapshot(&mut bars).await;
@@ -693,6 +687,34 @@ async fn level_one_trades_form_the_minute_and_its_chart_row_seals_it() {
         ohlcv(&next_minute),
         ["100.5", "100.5", "100.5", "100.5", "40"]
     );
+
+    // T0 + 60's chart row never comes.
+    conn.send(&trade("AAPL", 100.5, 125, 1410));
+    let forming = snapshot(&mut bars).await;
+    assert!(!forming.is_closed);
+    assert_eq!(forming.bar.time, T0 + 120);
+    conn.send(&chart_row(
+        "AAPL",
+        T0 + 120,
+        [100.4, 100.6, 100.4, 100.5, 12.0],
+    ));
+    let closed = snapshot(&mut bars).await;
+    assert!(closed.is_closed);
+    assert_eq!(
+        closed.bar.time,
+        T0 + 120,
+        "the chart's own minute, never T0 + 60's partial"
+    );
+    conn.send(&trade("AAPL", 100.75, 185, 1510));
+    let next = snapshot(&mut bars).await;
+    assert!(!next.is_closed);
+    assert_eq!(next.bar.time, T0 + 180);
+
+    assert_eq!(ohlcv(&next)[4], "100");
+    conn.send(&trade("AAPL", 100.1, 190, 50));
+    assert_eq!(ohlcv(&snapshot(&mut bars).await)[4], "100");
+    conn.send(&trade("AAPL", 100.2, 195, 80));
+    assert_eq!(ohlcv(&snapshot(&mut bars).await)[4], "130");
 }
 
 /// The first row after subscribing or a connect is the day so far: it sets
@@ -860,37 +882,6 @@ async fn quiet(bars: &mut broadcast::Receiver<BarEvent>, wait: Duration) {
     }
 }
 
-/// A minute whose chart row never comes is never closed off its trades: the
-/// next minute forms meanwhile, the next chart row seals both, and only
-/// chart rows go out closed (the relay drops the held partial:
-/// `closes_every_bar`).
-#[tokio::test]
-async fn a_missing_chart_row_never_closes_a_minute_off_trades() {
-    let (_server, _stream, conn, mut bars) = charted("AAPL").await;
-    conn.send(&trade("AAPL", 100.0, 5, 1000));
-    assert!(!snapshot(&mut bars).await.is_closed);
-    conn.send(&trade("AAPL", 100.5, 65, 1010));
-    let forming = snapshot(&mut bars).await;
-    assert!(!forming.is_closed);
-    assert_eq!(forming.bar.time, T0 + 60);
-    conn.send(&chart_row(
-        "AAPL",
-        T0 + 60,
-        [100.4, 100.6, 100.4, 100.5, 12.0],
-    ));
-    let closed = snapshot(&mut bars).await;
-    assert!(closed.is_closed);
-    assert_eq!(
-        closed.bar.time,
-        T0 + 60,
-        "the chart's own minute, never T0's partial"
-    );
-    conn.send(&trade("AAPL", 100.75, 125, 1020));
-    let next = snapshot(&mut bars).await;
-    assert!(!next.is_closed);
-    assert_eq!(next.bar.time, T0 + 120);
-}
-
 /// Only an advancing trade time is a trade: overnight, yesterday's last
 /// trade and a volume reset send nothing, nor a trade a minute behind the
 /// clock or a volume that moves alone.
@@ -939,19 +930,6 @@ async fn only_a_trade_time_advancing_near_the_clock_forms_the_minute() {
         ["100", "100.5", "100", "100.5", "25"],
         "neither the volume nor the price moving alone was a trade"
     );
-}
-
-/// `TOTAL_VOLUME` dropping mid-minute (a session reset) re-bases the
-/// minute's volume, which keeps what it counted.
-#[tokio::test]
-async fn a_total_volume_drop_rebases_the_minute() {
-    let (_server, _stream, conn, mut bars) = charted("AAPL").await;
-    conn.send(&trade("AAPL", 100.0, 5, 1000));
-    assert_eq!(ohlcv(&snapshot(&mut bars).await)[4], "100");
-    conn.send(&trade("AAPL", 100.1, 10, 50));
-    assert_eq!(ohlcv(&snapshot(&mut bars).await)[4], "100");
-    conn.send(&trade("AAPL", 100.2, 15, 80));
-    assert_eq!(ohlcv(&snapshot(&mut bars).await)[4], "130");
 }
 
 /// A front future (`@ES`, Schwab's `/ES`) forms and closes off rows keyed

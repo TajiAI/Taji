@@ -3686,12 +3686,10 @@ mod tests {
         }
     }
 
-    /// The store's files and their logs count toward its size, a stranger in
-    /// its directory does not, and a store in memory takes none.
     /// A temp store never opens a directory a dead test process left behind
-    /// under a reused process id.
+    /// under a reused process id, and removes its own as it drops.
     #[test]
-    fn a_temp_store_never_opens_a_leftover_directory() {
+    fn a_temp_stores_directory_is_its_own_and_goes_with_it() {
         let left: Vec<_> = (0..64)
             .map(|n| std::env::temp_dir().join(format!("taji-hub-{}-{n}", std::process::id())))
             .collect();
@@ -3705,8 +3703,20 @@ mod tests {
             fs::remove_dir_all(dir).unwrap();
         }
         assert!(!opened, "{}", store.root.display());
+
+        store.connect().expect("opened");
+        committed(
+            &store.root,
+            "CREATE TABLE t(x INT); INSERT INTO t VALUES (1)",
+        );
+        let dir = store.root.parent().expect("its dir").to_path_buf();
+        assert!(dir.join("datasets").join(FILE).exists());
+        drop(store);
+        assert!(!dir.exists());
     }
 
+    /// The store's files and their logs count toward its size, a stranger in
+    /// its directory does not, and a store in memory takes none.
     #[test]
     fn disk_bytes_are_the_store_files() {
         let (_tmp, store) = store();
@@ -3971,7 +3981,9 @@ mod tests {
     }
 
     /// A write that fails part way, on a delete or on rows appended through the
-    /// `Appender`, rolls back whole.
+    /// `Appender`, rolls back whole; a bars write that fails takes back the
+    /// span it logged as answered when queued, so a composed read fetches it
+    /// again.
     #[test]
     fn a_failed_write_leaves_nothing() {
         let (_tmp, store) = store();
@@ -4040,13 +4052,7 @@ mod tests {
         );
         assert!(outside.is_err(), "a row outside its piece");
         assert_eq!(find_id(&store.root, &held.id), Some(held));
-    }
 
-    /// A bars write that fails takes back the span it logged as answered
-    /// when queued, so a composed read fetches it again.
-    #[test]
-    fn a_failed_bars_write_leaves_its_span_unanswered() {
-        let (_tmp, store) = store();
         let key = Series {
             symbol: "UNWRITTEN".into(),
             ..series(Interval::Daily, Adjustment::Raw, taji_databento::provider())
@@ -4071,6 +4077,41 @@ mod tests {
     #[test]
     fn a_bars_figures_read_back_exactly_or_are_refused_by_name() {
         let (_tmp, store) = store();
+        // A 9-dp price and a crypto size.
+        let fine = OHLCV {
+            open: d("187.987654321"),
+            vwap: Some(d("187.987654321")),
+            volume: d("0.0001"),
+            ..bar(JAN_31_1430)
+        };
+        let pair = Series {
+            symbol: "BTC/USD".into(),
+            class: InstrumentClass::Crypto,
+            ..series(
+                Interval::OneMinute,
+                Adjustment::Raw,
+                taji_alpaca::provider(),
+            )
+        };
+        let (from, to) = (JAN_31_1430, JAN_31_1430 + 60);
+        let held = store
+            .seed(
+                &pair,
+                &[fine],
+                (from, to),
+                false,
+                fetch(from, from, to, Decimal::ZERO),
+                None,
+                None,
+            )
+            .expect("written");
+        let back = store
+            .read(&held, Timeframe::OneMinute, from, to)
+            .expect("reads");
+        assert_eq!(back, [fine]);
+        assert_eq!(back[0].open.to_string(), "187.987654321");
+        assert_eq!(back[0].volume.to_string(), "0.0001");
+
         let (start, end) = (JAN_2_2024, JAN_2_2024 + DAY);
         let put = |provider, row: OHLCV, at, replace| {
             store.seed(
@@ -4646,6 +4687,25 @@ mod tests {
             held,
             "a restated forget moves it"
         );
+
+        let id = product_id(&trades());
+        let rows = [(1, "{\"ts_utc\":1}".to_string())];
+        store.write(&trades(), &rows, (0, 60), 100).expect("rows");
+        store.settled().expect("landed");
+        let first = version(&store.root, &id).expect("a stamp");
+        store.forget(&trades()).expect("forgotten");
+        store
+            .write(&trades(), &rows, (0, 60), 200)
+            .expect("the same rows");
+        store.settled().expect("landed");
+        assert!(
+            version(&store.root, &id).expect("a stamp") > first,
+            "the same rows refetched after a forget move it"
+        );
+        assert_eq!(
+            version(&store.root, "trades:alpaca:equity:MSFT:regular"),
+            Err("trades:alpaca:equity:MSFT:regular: not held".into())
+        );
     }
 
     /// A restatement that answered nothing, and a metered one's wipe with no span,
@@ -5164,34 +5224,6 @@ mod tests {
         assert!(!root.join(format!("{FILE}.bad")).exists());
     }
 
-    /// Nothing is set aside to be rebuilt from a log that does not open.
-    #[test]
-    fn a_damaged_log_sets_no_file_aside() {
-        type Spoil = fn(&Path);
-        let ways: [(&str, Spoil); 3] = [
-            ("rows", |root| junk(root, FILE)),
-            ("catalog", |root| junk(root, catalog::FILE)),
-            ("an older layout", |root| set_schema(root, db::SCHEMA - 1)),
-        ];
-        for (how, spoil) in ways {
-            let (_tmp, store) = store();
-            let root = store.root.clone();
-            let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
-            answered_pull(&store, &named("AAPL"), piece, 0);
-            store.checkpoint().expect("folded");
-            drop(store);
-            spoil(&root);
-            junk(&root, pulls::FILE);
-            let read = |file: &str| fs::read(root.join(file)).ok();
-            let before = [FILE, catalog::FILE].map(read);
-            let Err(Open::Failed(why)) = Store::new(root.clone()).connect() else {
-                panic!("{how}: opened");
-            };
-            assert!(why.contains("pulls.db is damaged"), "{how}: {why}");
-            assert!([FILE, catalog::FILE].map(read) == before, "{how}: moved");
-        }
-    }
-
     /// A new log starts with nothing applied: a purchase it records, lost before
     /// its rows were written, is replayed though the old log's pull of that
     /// number was applied.
@@ -5235,7 +5267,8 @@ mod tests {
     }
 
     /// A damaged log is the person's to replace: the open names it, says what
-    /// happened and what to do, and leaves all three files as they were.
+    /// happened and what to do, and leaves all three files as they were. Nothing
+    /// is set aside to be rebuilt from a log that does not open.
     #[test]
     fn a_damaged_log_is_named_and_left() {
         let (_tmp, store) = store();
@@ -5267,6 +5300,30 @@ mod tests {
                 assert!(root.join(file).exists(), "{how}: {file}");
                 assert!(!root.join(format!("{file}.bad")).exists(), "{how}: {file}");
             }
+        }
+
+        type Spoil = fn(&Path);
+        let ways: [(&str, Spoil); 3] = [
+            ("rows", |root| junk(root, FILE)),
+            ("catalog", |root| junk(root, catalog::FILE)),
+            ("an older layout", |root| set_schema(root, db::SCHEMA - 1)),
+        ];
+        for (how, spoil) in ways {
+            let (_tmp, store) = self::store();
+            let root = store.root.clone();
+            let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
+            answered_pull(&store, &named("AAPL"), piece, 0);
+            store.checkpoint().expect("folded");
+            drop(store);
+            spoil(&root);
+            junk(&root, pulls::FILE);
+            let read = |file: &str| fs::read(root.join(file)).ok();
+            let before = [FILE, catalog::FILE].map(read);
+            let Err(Open::Failed(why)) = Store::new(root.clone()).connect() else {
+                panic!("{how}: opened");
+            };
+            assert!(why.contains("pulls.db is damaged"), "{how}: {why}");
+            assert!([FILE, catalog::FILE].map(read) == before, "{how}: moved");
         }
     }
 
@@ -5389,7 +5446,8 @@ mod tests {
 
     /// A dump clears a dataset's rows and coverage, marks its `applied` rows
     /// dumped and keeps its pulls and the spend; an ask after it buys the dataset
-    /// again, and only the new pull is applied clean.
+    /// again, and only the new pull is applied clean. A claim or a `pending` pull
+    /// on the dataset refuses its dump.
     #[test]
     fn a_dump_clears_the_dataset_and_keeps_its_pulls_and_spend() {
         let (_tmp, store) = store();
@@ -5428,6 +5486,24 @@ mod tests {
             "the new pull alone clean"
         );
         assert_eq!((store.spend(), logged(&store)), (spent * Decimal::TWO, 2));
+
+        let series = named("AAPL");
+        let claim = store.fetching(&series).claim(&[piece]).expect("free");
+        assert_eq!(store.dump(dataset), Err(Refused::Busy), "claimed");
+        drop(claim);
+        let pending = store
+            .pull(&PullAsk {
+                at_utc: piece.1,
+                provider: series.provider.wire(),
+                product: "bars",
+                dataset: &id,
+                ask: json!({}),
+                cost_usd: Decimal::ZERO,
+            })
+            .expect("begun");
+        assert_eq!(store.dump(dataset), Err(Refused::Busy), "a pull pending");
+        drop(pending);
+        assert_eq!(store.dump(dataset), Ok(()));
     }
 
     /// A source seated at another version of its plugin loses the free rows held
@@ -5471,32 +5547,6 @@ mod tests {
         assert_eq!(seat("0.2.0", &["bars"]), Ok(()));
         assert_eq!(seat("0.3.0", &["earnings"]), Ok(()));
         assert_eq!(held(), [true; 3]);
-    }
-
-    /// A claim or a `pending` pull on the dataset refuses its dump.
-    #[test]
-    fn a_dump_waits_out_a_fetch_in_flight() {
-        let (_tmp, store) = store();
-        let piece = (JAN_2_2024, JAN_2_2024 + 2 * DAY);
-        let series = named("AAPL");
-        let dataset = layout::dataset_id(&series_id(&series));
-        held_aapl(&store, piece);
-        let claim = store.fetching(&series).claim(&[piece]).expect("free");
-        assert_eq!(store.dump(dataset), Err(Refused::Busy));
-        drop(claim);
-        let pending = store
-            .pull(&PullAsk {
-                at_utc: piece.1,
-                provider: series.provider.wire(),
-                product: "bars",
-                dataset: &series_id(&series),
-                ask: json!({}),
-                cost_usd: Decimal::ZERO,
-            })
-            .expect("begun");
-        assert_eq!(store.dump(dataset), Err(Refused::Busy));
-        drop(pending);
-        assert_eq!(store.dump(dataset), Ok(()));
     }
 
     /// The dump children: `dump` holds `AAPL` and dumps it, `newer` pulls it again
@@ -5565,12 +5615,31 @@ mod tests {
         }
     }
 
+    /// A registered series keeps the column its rule reads, by name.
     /// A registered table, an empty one and a file read as before off `pulls.db`
     /// alone, to the bit and under the same stamp, and a dumped one stays gone.
     #[test]
     fn a_rebuild_brings_back_what_was_registered() {
         let (_tmp, store) = store();
         let root = store.root.clone();
+        let mut earnings = registered(
+            "earnings",
+            1,
+            Available::Column {
+                column: "released".into(),
+            },
+        );
+        if let Origin::Custom(custom) = &mut earnings.origin {
+            custom.columns = vec!["eps".into(), "released".into()];
+        }
+        let released = Table {
+            columns: vec!["eps".into(), "released".into()],
+            rows: vec![(JAN_2_2024, vec![1.5, (JAN_2_2024 + 3_600) as f64])],
+        };
+        write_table(&root, &earnings, &released).expect("written");
+        assert_eq!(read_table(&root, &earnings.id).expect("read"), released);
+        assert_eq!(find_id(&root, &earnings.id), Some(earnings));
+
         let table = Table {
             columns: vec!["a".into(), "b".into()],
             rows: vec![
@@ -5786,10 +5855,10 @@ mod tests {
         assert_eq!(gone, 0);
     }
 
-    /// An in-memory store appends and reads as a file does; its catalog is a
-    /// memdb database, no file under its root.
+    /// The memory store appends, writes, logs and lists as a file does; its
+    /// catalog is a memdb database, and it leaves no file behind.
     #[test]
-    fn a_memory_store_appends_and_reads_with_no_catalog_file() {
+    fn the_memory_store_reads_what_it_writes_and_leaves_no_file() {
         let store = Store::memory();
         let key = instrument(Some("memory=append"));
         store
@@ -5806,6 +5875,40 @@ mod tests {
         );
         assert!(find_id(&store.root, &series_id(&named("MEMORY"))).is_some());
         assert!(!store.root.join(catalog::FILE).exists());
+
+        let key = Series {
+            symbol: "MEMORYONLY".into(),
+            ..series(Interval::Daily, Adjustment::Raw, taji_databento::provider())
+        };
+        let p = store
+            .seed(
+                &key,
+                &[bar(JAN_2_2024)],
+                (JAN_2_2024, JAN_2_2024 + DAY),
+                false,
+                fetch(JAN_2_2024, JAN_2_2024, JAN_2_2024 + DAY, Decimal::ZERO),
+                None,
+                None,
+            )
+            .expect("written");
+        assert!(list(&store.root).contains(&p));
+        store
+            .pull(&PullAsk {
+                at_utc: 100,
+                dataset: "bars:memory",
+                ask: json!({"from": 0, "to": 60}),
+                ..bought(Decimal::new(25, 2))
+            })
+            .expect("begun")
+            .answered(1);
+        let dataset = layout::dataset_id("bars:memory");
+        assert!(
+            (store.pull_rows().expect("the log").iter())
+                .any(|row| row.dataset == dataset && row.status == "ok"),
+            "the log holds the pull"
+        );
+        assert!(!store.root.join(pulls::FILE).exists());
+        assert!(!store.root.exists());
     }
 
     /// `chains` holds `chain_fields()` by name and type, a decimal at its
@@ -5853,62 +5956,22 @@ mod tests {
         assert_eq!(held[5..], want[..]);
     }
 
-    /// A range product's span is its one `held` row, as a series' coverage is.
-    #[test]
-    fn a_range_product_keeps_its_span_in_held() {
-        let (_tmp, store) = store();
-        let key = ProductKey {
-            provider: taji_alpaca::provider(),
-            product: DataProduct::Trades,
-            class: InstrumentClass::Equity,
-            symbol: Some("AAPL".into()),
-            session: EquitySession::Regular,
-            asked: None,
-        };
-        store
-            .write(&key, &[(1, "{}".into())], (1, 30), 100)
-            .expect("rows");
-        store.settled().expect("landed");
-        let id = layout::dataset_id(&product_id(&key));
-        let span = db::catalog(&store.root)
-            .expect("the store")
-            .read(|c| catalog::range_span(c, id))
-            .expect("the span");
-        assert_eq!(span, Some((1, 30)));
-        assert_eq!(
-            store.range(&key).map(|h| (h.from_utc, h.to_utc)),
-            Some((1, 30))
-        );
-    }
-
     /// A plugin's own products are held to their cap across their keys, the
     /// oldest instants dropped first and each span starting past them; its
-    /// core products are not.
+    /// core products are not. A trim runs once a hundredth of the cap is written
+    /// since the last, not on each write.
     #[test]
     fn a_plugins_own_products_drop_their_oldest_rows_past_its_cap() {
-        use arrow::datatypes::{DataType, Field, Schema};
         let (_tmp, store) = store();
-        let provider = ProviderId::register("trim-toy").expect("an id");
-        let levels = DataProduct::register(
-            "trim-toy.levels",
-            "",
-            &[],
-            Arc::new(Schema::new(vec![Field::new(
-                "ts_utc",
-                DataType::Int64,
-                false,
-            )])),
-        )
-        .expect("registered");
+        let levels = own_product("trim-toy", "trim-toy.levels", &["ts_utc"]);
+        let provider = levels.provider;
         let key = |product, asked: &str| ProductKey {
-            provider,
             product,
-            class: InstrumentClass::Index,
-            symbol: Some("$TOY".into()),
-            session: EquitySession::Regular,
             asked: Some(asked.into()),
+            ..levels.clone()
         };
-        let (a, b) = (key(levels, "lens=a"), key(levels, "lens=b"));
+        let a = key(levels.product, "lens=a");
+        let b = key(levels.product, "lens=b");
         let core = key(DataProduct::Trades, "x");
         // Each row's text is 13 bytes.
         let row = |ts: i64| (ts, format!("{{\"ts_utc\":{ts}}}"));
@@ -5935,6 +5998,27 @@ mod tests {
         store.trim(provider, 26).expect("nothing past it");
         assert_eq!(held(&b), (vec![row(40)], Some((21, 41))));
         assert_eq!(held(&core), (vec![row(5)], Some((5, 6))));
+
+        let key = own_product("trim-after-toy", "trim-after-toy.levels", &["ts_utc"]);
+        let provider = key.provider;
+        // Each row's text is 14 bytes: 101 rows are over a cap of 1,400.
+        let rows: Vec<_> = (100..=200).map(row).collect();
+        store.write(&key, &rows, (100, 201), 0).expect("written");
+        let count = || {
+            store.settled().expect("landed");
+            store.load(&key, 0, 1_000).expect("loaded").len()
+        };
+        store.trim_after(provider, 13, 1_400).expect("not due");
+        assert_eq!(count(), 101);
+        store.trim_after(provider, 1, 1_400).expect("due");
+        assert_eq!(count(), 100);
+        store
+            .write(&key, &[row(201)], (201, 202), 0)
+            .expect("written");
+        store
+            .trim_after(provider, 13, 1_400)
+            .expect("counted from the trim");
+        assert_eq!(count(), 101);
     }
 
     /// `provider`'s own product `word`, its rows' `columns` all integers.
@@ -5954,12 +6038,14 @@ mod tests {
         }
     }
 
-    /// A plugin's own product keeps every identical row a write carries, in
-    /// `ts_ms` order within a second; a write again of the same rows restates
-    /// them, and only a copy past those held is added. A push is new events: an
-    /// identical row pushed again at the same instant is a row of its own.
+    /// Rows in one second read back in their instants' order, not in their JSON
+    /// text's: a quote's `timestamp_ns`, a plugin's own product's `ts_ms`. The
+    /// product keeps every identical row a write carries; a write again of the
+    /// same rows restates them, and only a copy past those held is added. A push
+    /// is new events: an identical row pushed again at the same instant is a row
+    /// of its own.
     #[test]
-    fn a_plugin_products_identical_rows_are_each_kept_in_instant_order() {
+    fn rows_in_one_second_read_in_instant_order_each_identical_one_kept() {
         let (_tmp, store) = store();
         let columns = ["ts_utc", "ts_ms"];
         let key = own_product("twin-toy", "twin-toy.prints", &columns);
@@ -5997,6 +6083,22 @@ mod tests {
             .write(&key, std::slice::from_ref(&a), (10, 11), 0)
             .expect("restated");
         assert_eq!(held(&key), [a.clone(), a], "written over the pushed");
+
+        let quotes = ProductKey {
+            product: DataProduct::Quotes,
+            ..trades()
+        };
+        let quote = |bid: u8, ns: i64| {
+            let text = format!("{{\"bid\":{bid},\"timestamp_ns\":{ns},\"ts_utc\":1}}");
+            (1, text)
+        };
+        let [later, earlier] = [quote(1, 1_000_000_985), quote(2, 1_000_000_955)];
+        store
+            .write(&quotes, &[later.clone(), earlier.clone()], (0, 60), 100)
+            .expect("rows");
+        store.settled().expect("landed");
+        let read = store.load(&quotes, 0, 60).expect("held");
+        assert_eq!(read, [earlier, later]);
     }
 
     /// Adjacent pushes of a plugin's own product, or keeps of one tape, grow one
@@ -6157,54 +6259,6 @@ mod tests {
         );
     }
 
-    /// A trim runs once a hundredth of its cap is written since the last,
-    /// not on each write.
-    #[test]
-    fn a_trim_runs_once_a_hundredth_of_its_cap_is_written() {
-        let (_tmp, store) = store();
-        let provider = ProviderId::register("trim-after-toy").expect("an id");
-        let key = ProductKey {
-            provider,
-            product: DataProduct::register(
-                "trim-after-toy.levels",
-                "",
-                &[],
-                Arc::new(arrow::datatypes::Schema::new(vec![
-                    arrow::datatypes::Field::new(
-                        "ts_utc",
-                        arrow::datatypes::DataType::Int64,
-                        false,
-                    ),
-                ])),
-            )
-            .expect("registered"),
-            class: InstrumentClass::Index,
-            symbol: Some("$TOY".into()),
-            session: EquitySession::Regular,
-            asked: None,
-        };
-        // Each row's text is 14 bytes: 101 rows are over a cap of 1,400.
-        let rows: Vec<_> = (100..=200_i64)
-            .map(|ts| (ts, format!("{{\"ts_utc\":{ts}}}")))
-            .collect();
-        store.write(&key, &rows, (100, 201), 0).expect("written");
-        let held = || {
-            store.settled().expect("landed");
-            store.load(&key, 0, 1_000).expect("loaded").len()
-        };
-        store.trim_after(provider, 13, 1_400).expect("not due");
-        assert_eq!(held(), 101);
-        store.trim_after(provider, 1, 1_400).expect("due");
-        assert_eq!(held(), 100);
-        store
-            .write(&key, &[(201, "{\"ts_utc\":201}".into())], (201, 202), 0)
-            .expect("written");
-        store
-            .trim_after(provider, 13, 1_400)
-            .expect("counted from the trim");
-        assert_eq!(held(), 101);
-    }
-
     /// A write past the newest held row appends, the held
     /// rows untouched (their `rowid`s kept); a repeated newest row is held once
     /// and an earlier row is joined in order. A row's `seq` counts within its
@@ -6332,11 +6386,35 @@ mod tests {
         );
     }
 
-    /// `held` is the truth, not its hull: an ask over a gap is a miss, and the
+    /// `held` is the truth, not its hull or its rows: a vendor's empty answer
+    /// covers its piece and reads no rows, an ask over a gap is a miss, and the
     /// rows a gap still holds stay invisible.
     #[test]
-    fn a_gap_in_held_is_a_miss_and_reads_no_rows() {
+    fn held_is_what_is_covered_whatever_the_hull_or_the_rows() {
         let (_tmp, store) = store();
+        let key = series(Interval::Daily, Adjustment::Raw, taji_databento::provider());
+        let (a, b) = (JAN_2_2024, JAN_2_2024 + 5 * DAY);
+        let p = store
+            .seed(
+                &key,
+                &[],
+                (a, b),
+                false,
+                fetch(b, a, b, Decimal::ZERO),
+                None,
+                None,
+            )
+            .expect("a ledger");
+        assert_eq!(p.held(), [(a, b)]);
+        assert!(covered(&p, a, b));
+        assert!(
+            store
+                .read(&p, Timeframe::Daily, a, b)
+                .expect("read")
+                .is_empty()
+        );
+
+        let (_gap_tmp, store) = self::store();
         let (start, end) = (JAN_2_2024, JAN_2_2024 + 5 * DAY);
         let bars: Vec<OHLCV> = (0..5).map(|i| bar(start + i * DAY)).collect();
         let key = series(Interval::Daily, Adjustment::Raw, taji_databento::provider());
@@ -6754,7 +6832,6 @@ mod tests {
         assert_eq!(id(Some(taji_alpaca::provider()), EquitySession::Pre), None);
     }
 
-    /// A daily id names no session, and a 1m series is one per (provider,
     /// The catalog's words are the `DataProduct` and `Timeframe` words:
     /// `chains` for a chain, `D` for the daily tier, `series` for a registration.
     #[test]
@@ -6772,6 +6849,7 @@ mod tests {
         assert_eq!(custom_id("vix", 2), "series:vix@2");
     }
 
+    /// A daily id names no session, and a 1m series is one per (provider,
     /// symbol, adjustment): `find` reads it in any session its spans cover.
     #[test]
     fn a_bars_id_names_no_session() {
@@ -6990,21 +7068,15 @@ mod tests {
         }
     }
 
-    /// A write records the span held under its lock grown by its own, never
-    /// the caller's alone: a narrower later write does not shrink it, and a
-    /// span apart from it is not claimed.
+    /// A write records the span held under its lock grown by its own, in its one
+    /// `held` row, never the caller's alone: a narrower later write does not
+    /// shrink it, and a span apart from it is not claimed. It touches only the
+    /// rows in the window it carries: those held outside it are not rewritten,
+    /// and a read still serves all in order.
     #[test]
-    fn a_product_write_never_shrinks_or_gaps_the_held_span() {
-        let tmp = tempfile::tempdir().expect("a temp cache");
-        let store = Store::new(tmp.path().join("store"));
-        let key = ProductKey {
-            provider: taji_alpaca::provider(),
-            product: DataProduct::Trades,
-            class: InstrumentClass::Equity,
-            symbol: Some("AAPL".into()),
-            session: EquitySession::Regular,
-            asked: None,
-        };
+    fn a_product_write_grows_the_held_span_and_touches_its_window_alone() {
+        let (_tmp, store) = store();
+        let key = trades();
         let row = |ts: i64| (ts, format!("{{\"ts_utc\":{ts}}}"));
         let span = |store: &Store| {
             store.settled().expect("landed");
@@ -7012,6 +7084,12 @@ mod tests {
             (held.from_utc, held.to_utc)
         };
         store.write(&key, &[row(1)], (1, 30), 100).expect("rows");
+        assert_eq!(span(&store), (1, 30));
+        let held = db::catalog(&store.root)
+            .expect("the store")
+            .read(|c| catalog::range_span(c, layout::dataset_id(&product_id(&key))))
+            .expect("the span");
+        assert_eq!(held, Some((1, 30)));
         store
             .write(&key, &[row(6)], (5, 8), 100)
             .expect("a narrower write");
@@ -7024,6 +7102,18 @@ mod tests {
             .write(&key, &[row(31)], (30, 35), 100)
             .expect("a touching write");
         assert_eq!(span(&store), (1, 35));
+
+        let (_window_tmp, store) = self::store();
+        let late: Vec<_> = (10..13).map(row).collect();
+        let early: Vec<_> = (1..4).map(row).collect();
+        store.write(&key, &late, (10, 13), 100).expect("late rows");
+        store.write(&key, &early, (1, 10), 100).expect("early rows");
+        store.settled().expect("landed");
+        let all = store.load(&key, 0, 100).expect("rows");
+        assert_eq!(
+            all.iter().map(|r| r.0).collect::<Vec<_>>(),
+            [1, 2, 3, 10, 11, 12]
+        );
     }
 
     /// A lock nobody holds is dropped from its map, so a sweep of many series
@@ -7038,32 +7128,6 @@ mod tests {
         }
         assert!(map.lock().expect("map").len() < 2_000);
         assert!(Arc::ptr_eq(&held, &shared_in(&map, root, "held")));
-    }
-
-    /// A product write touches only the rows in the window it carries: the
-    /// held rows outside it are not rewritten, and a read still serves all in order.
-    #[test]
-    fn a_product_write_leaves_held_rows_outside_its_window_alone() {
-        let (_tmp, store) = store();
-        let key = ProductKey {
-            provider: taji_alpaca::provider(),
-            product: DataProduct::Trades,
-            class: InstrumentClass::Equity,
-            symbol: Some("AAPL".into()),
-            session: EquitySession::Regular,
-            asked: None,
-        };
-        let row = |ts: i64| (ts, format!("{{\"ts_utc\":{ts}}}"));
-        let late: Vec<_> = (10..13).map(row).collect();
-        let early: Vec<_> = (1..4).map(row).collect();
-        store.write(&key, &late, (10, 13), 100).expect("late rows");
-        store.write(&key, &early, (1, 10), 100).expect("early rows");
-        store.settled().expect("landed");
-        let all = store.load(&key, 0, 100).expect("rows");
-        assert_eq!(
-            all.iter().map(|r| r.0).collect::<Vec<_>>(),
-            [1, 2, 3, 10, 11, 12]
-        );
     }
 
     /// What a product buy paid stays spent through a grown span and a
@@ -7101,30 +7165,6 @@ mod tests {
             .seed_pull(&product_id(&key), &paid(Decimal::new(5, 1)))
             .expect("charged again");
         assert_eq!(store.spend(), Decimal::new(75, 2));
-    }
-
-    /// Two quotes in one second read back in `timestamp_ns` order, not in
-    /// their JSON text's.
-    #[test]
-    fn rows_in_one_second_order_by_their_nanoseconds() {
-        let (_tmp, store) = store();
-        let key = ProductKey {
-            provider: taji_alpaca::provider(),
-            product: DataProduct::Quotes,
-            class: InstrumentClass::Equity,
-            symbol: Some("AAPL".into()),
-            session: EquitySession::Regular,
-            asked: None,
-        };
-        let row = |bid: u8, ns: i64| {
-            let text = format!("{{\"bid\":{bid},\"timestamp_ns\":{ns},\"ts_utc\":1}}");
-            (1, text)
-        };
-        let rows = [row(1, 1_000_000_985), row(2, 1_000_000_955)];
-        store.write(&key, &rows, (0, 60), 100).expect("rows");
-        store.settled().expect("landed");
-        let held = store.load(&key, 0, 60).expect("held");
-        assert_eq!(held, vec![rows[1].clone(), rows[0].clone()]);
     }
 
     /// A Schwab SPY chain at 2024-01-02 15:00 UTC of one call bid `bid`.
@@ -7296,51 +7336,13 @@ mod tests {
         assert!(held);
     }
 
-    /// The store's figures are the vendor's: a 9-dp price and a crypto
-    /// volume of `0.0001` read back exactly.
-    #[test]
-    fn decimals_round_trip_exactly() {
-        let (_tmp, store) = store();
-        let price: rust_decimal::Decimal = "187.987654321".parse().expect("9 dp");
-        let volume: rust_decimal::Decimal = "0.0001".parse().expect("a crypto size");
-        let row = OHLCV {
-            open: price,
-            vwap: Some(price),
-            volume,
-            ..bar(JAN_31_1430)
-        };
-        let key = Series {
-            symbol: "BTC/USD".into(),
-            class: InstrumentClass::Crypto,
-            ..series(
-                Interval::OneMinute,
-                Adjustment::Raw,
-                taji_alpaca::provider(),
-            )
-        };
-        let p = store
-            .seed(
-                &key,
-                &[row],
-                (JAN_31_1430, JAN_31_1430 + 60),
-                false,
-                fetch(JAN_31_1430, JAN_31_1430, JAN_31_1430 + 60, Decimal::ZERO),
-                None,
-                None,
-            )
-            .expect("written");
-        let read = store
-            .read(&p, Timeframe::OneMinute, JAN_31_1430, JAN_31_1430 + 60)
-            .expect("read");
-        assert_eq!(read, vec![row]);
-        assert_eq!(read[0].open.to_string(), "187.987654321");
-        assert_eq!(read[0].volume.to_string(), "0.0001");
-    }
-
     /// A chain row comes back as it was held, every stated figure exact, and a
-    /// listing quoting no bid or ask is held as given.
+    /// listing quoting no bid or ask is held as given. Its price, IV and greek
+    /// columns carry 9 places under 1e9, its counts under 1e12: a row just
+    /// inside is held exactly, one just past is refused, named, and nothing of
+    /// it held.
     #[test]
-    fn a_chain_row_round_trips_exactly() {
+    fn a_chain_rows_figures_read_back_exactly_or_are_refused_by_name() {
         let mut quoted = spy_chain(Some(2));
         let row = &mut quoted.rows[0];
         row.ask = Some("2.051234567".parse().expect("9 dp"));
@@ -7381,13 +7383,7 @@ mod tests {
                 "{case}: the day is held"
             );
         }
-    }
 
-    /// A chain's price, IV and greek columns carry 9 places under 1e9, its
-    /// counts under 1e12: a row just inside is held exactly, one just past is
-    /// refused, named, and nothing of it held.
-    #[test]
-    fn a_chain_figure_past_its_column_is_refused() {
         let (_tmp, store) = store();
         let chain = |ask: &str, open_interest: u64| {
             let mut chain = spy_chain(Some(2));
@@ -7412,57 +7408,6 @@ mod tests {
             assert!(refused.contains(&format!(" {field} ")), "{refused}");
         }
         assert_eq!(chain_day(&store).len(), 1);
-    }
-
-    /// A vendor's empty answer over a piece is held: the piece is covered and
-    /// reads no rows.
-    #[test]
-    fn held_empty_answers_empty() {
-        let (_tmp, store) = store();
-        let key = series(Interval::Daily, Adjustment::Raw, taji_databento::provider());
-        let (a, b) = (JAN_2_2024, JAN_2_2024 + 5 * DAY);
-        let p = store
-            .seed(
-                &key,
-                &[],
-                (a, b),
-                false,
-                fetch(b, a, b, Decimal::ZERO),
-                None,
-                None,
-            )
-            .expect("a ledger");
-        assert_eq!(p.held(), [(a, b)]);
-        assert!(covered(&p, a, b));
-        assert!(
-            store
-                .read(&p, Timeframe::Daily, a, b)
-                .expect("read")
-                .is_empty()
-        );
-    }
-
-    /// A registered series keeps the column its rule reads, by name.
-    #[test]
-    fn a_series_keeps_its_availability_column() {
-        let (_tmp, store) = store();
-        let mut p = registered(
-            "earnings",
-            1,
-            Available::Column {
-                column: "released".into(),
-            },
-        );
-        if let Origin::Custom(custom) = &mut p.origin {
-            custom.columns = vec!["eps".into(), "released".into()];
-        }
-        let table = Table {
-            columns: vec!["eps".into(), "released".into()],
-            rows: vec![(JAN_2_2024, vec![1.5, (JAN_2_2024 + 3_600) as f64])],
-        };
-        write_table(&store.root, &p, &table).expect("written");
-        assert_eq!(read_table(&store.root, &p.id).expect("read"), table);
-        assert_eq!(find_id(&store.root, &p.id), Some(p));
     }
 
     /// The test binary, run again on one ignored test with `env` set.
@@ -7614,9 +7559,11 @@ mod tests {
 
     /// A plugin's spend is what its own pulls cost, the device's every pull,
     /// as the log a store opens holds them and as pulls are begun; its ceiling
-    /// holds it alone.
+    /// holds it alone. What the vendor bills above a pull's quote counts in it,
+    /// as the store runs and as a log opened again reads it, so the plugin's
+    /// next buy is held to what was billed.
     #[test]
-    fn a_plugins_spend_counts_only_its_own_pulls() {
+    fn a_plugins_spend_is_what_its_own_pulls_cost_as_billed() {
         let tmp = tempfile::tempdir().expect("a root");
         let root = tmp.path().join("store");
         let log = Pulls::open_for_test(&root);
@@ -7645,13 +7592,7 @@ mod tests {
             "{over:?}"
         );
         (store.reserve(Decimal::new(15, 2), Decimal::TEN, false, half)).expect("on its ceiling");
-    }
 
-    /// What the vendor bills above a plugin's pull's quote counts in the
-    /// plugin's spend, as the store runs and as a log opened again reads it,
-    /// so its next buy is held to what was billed.
-    #[test]
-    fn a_billed_raise_counts_in_the_plugins_spend() {
         let tmp = tempfile::tempdir().expect("a root");
         let root = tmp.path().join("store");
         let store = Store::new(root.clone());
@@ -7701,6 +7642,9 @@ mod tests {
         .expect("committed");
     }
 
+    /// A root's files close as its last store drops. That drop is back once a
+    /// write queued before it has ended, its end reaching the root by path as
+    /// [`Store::extend`]'s does: no store query outlives its owner.
     #[test]
     fn a_root_closes_with_its_last_store() {
         let tmp = tempfile::tempdir().expect("a dir");
@@ -7718,13 +7662,7 @@ mod tests {
         assert!(!db::opened(tmp.path()), "closed as the last store drops");
         let store = Store::new(tmp.path().to_path_buf());
         assert_eq!(rows_in(&store.root, "kept"), 1);
-    }
 
-    /// The last store's drop is back once a write queued before it has ended,
-    /// its end reaching the root by path as [`Store::extend`]'s does, and the
-    /// root's files are closed: no store query outlives its owner.
-    #[test]
-    fn the_last_store_drops_once_its_queued_write_ends() {
         let tmp = tempfile::tempdir().expect("a dir");
         let store = Store::new(tmp.path().to_path_buf());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -7751,87 +7689,6 @@ mod tests {
         assert!(!db::opened(tmp.path()));
         let store = Store::new(tmp.path().to_path_buf());
         assert_eq!(rows_in(&store.root, "late"), 1);
-    }
-
-    #[test]
-    fn a_temp_store_removes_its_dir() {
-        let store = Store::temp();
-        store.connect().expect("opened");
-        committed(
-            &store.root,
-            "CREATE TABLE t(x INT); INSERT INTO t VALUES (1)",
-        );
-        let dir = store.root.parent().expect("its dir").to_path_buf();
-        assert!(dir.join("datasets").join(FILE).exists());
-        drop(store);
-        assert!(!dir.exists());
-    }
-
-    /// The memory store writes, logs and lists, and leaves no file behind.
-    #[test]
-    fn the_memory_store_writes_no_file() {
-        let store = Store::memory();
-        let key = Series {
-            symbol: "MEMORYONLY".into(),
-            ..series(Interval::Daily, Adjustment::Raw, taji_databento::provider())
-        };
-        let p = store
-            .seed(
-                &key,
-                &[bar(JAN_2_2024)],
-                (JAN_2_2024, JAN_2_2024 + DAY),
-                false,
-                fetch(JAN_2_2024, JAN_2_2024, JAN_2_2024 + DAY, Decimal::ZERO),
-                None,
-                None,
-            )
-            .expect("written");
-        assert!(list(&store.root).contains(&p));
-        store
-            .pull(&PullAsk {
-                at_utc: 100,
-                dataset: "bars:memory",
-                ask: json!({"from": 0, "to": 60}),
-                ..bought(Decimal::new(25, 2))
-            })
-            .expect("begun")
-            .answered(1);
-        let dataset = layout::dataset_id("bars:memory");
-        assert!(
-            (store.pull_rows().expect("the log").iter())
-                .any(|row| row.dataset == dataset && row.status == "ok"),
-            "the log holds the pull"
-        );
-        assert!(!store.root.join(pulls::FILE).exists());
-        assert!(!store.root.exists());
-    }
-
-    /// A refetch of the same rows after a `forget` is a new write: its stamp moves.
-    #[test]
-    fn a_refetch_after_forget_moves_the_stamp() {
-        let (_tmp, store) = store();
-        let key = ProductKey {
-            provider: taji_alpaca::provider(),
-            product: DataProduct::Trades,
-            class: InstrumentClass::Equity,
-            symbol: Some("AAPL".into()),
-            session: EquitySession::Regular,
-            asked: None,
-        };
-        let rows = [(1, "{\"ts_utc\":1}".to_string())];
-        store.write(&key, &rows, (0, 60), 100).expect("rows");
-        store.settled().expect("landed");
-        let first = version(&store.root, &product_id(&key)).expect("a stamp");
-        store.forget(&key).expect("forgotten");
-        store
-            .write(&key, &rows, (0, 60), 200)
-            .expect("the same rows");
-        store.settled().expect("landed");
-        assert!(version(&store.root, &product_id(&key)).expect("a stamp") > first);
-        assert_eq!(
-            version(&store.root, "trades:alpaca:equity:MSFT:regular"),
-            Err("trades:alpaca:equity:MSFT:regular: not held".into())
-        );
     }
 
     /// No product's read answers a row knowable after its cut.
@@ -8015,7 +7872,9 @@ mod tests {
     }
 
     /// A write moves a window opened before it was queued, landed or not, and
-    /// leaves one opened once it has ended.
+    /// leaves one opened once it has ended; an undeclared one moves every window
+    /// opened before it. A settle and a checkpoint take their turn on the writer
+    /// and end past the watermark, but move none.
     #[test]
     fn a_write_moves_the_window_opened_before_it_alone() {
         let (_tmp, store) = store();
@@ -8033,6 +7892,40 @@ mod tests {
             Err(moved),
             "landed, it still moved the window"
         );
+
+        let (_undeclared_tmp, store) = self::store();
+        let first = store.window().expect("a window");
+        touching(&store, db::Touches::Some(vec![7]));
+        let second = store.window().expect("a window");
+        touching(&store, db::Touches::All);
+        for window in [&first, &second] {
+            assert_eq!(window.untouched(&[8]).map_err(|m| m.dataset), Err(None));
+            assert_eq!(window.untouched(&[]).map_err(|m| m.dataset), Err(None));
+        }
+        assert_eq!(declared(&second), (Vec::new(), true));
+
+        type Act = fn(&Store) -> Result<(), String>;
+        let acts: [(&str, Act); 2] = [
+            ("settled", Store::settled),
+            ("checkpoint", Store::checkpoint),
+        ];
+        for (case, act) in acts {
+            eprintln!("case: {case}");
+            let (_tmp, store) = self::store();
+            let window = store.window().expect("a window");
+            act(&store).expect(case);
+            assert_eq!(declared(&window), (Vec::new(), false), "{case}");
+            assert_eq!(window.untouched(&[7]), Ok(()), "{case}");
+            assert!(
+                store.window().expect("a window").from > window.from,
+                "{case}: past the watermark"
+            );
+            touching(&store, db::Touches::Some(vec![7]));
+            assert!(
+                window.untouched(&[7]).is_err(),
+                "{case}: a write that touches it moves it"
+            );
+        }
     }
 
     /// A window opened after a write's rows committed and before its catalog
@@ -8080,48 +7973,6 @@ mod tests {
                 window.untouched(&[7]).map_err(|m| m.dataset),
                 Err(Some(7)),
                 "batched: {batched}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_undeclared_write_moves_every_window() {
-        let (_tmp, store) = store();
-        let first = store.window().expect("a window");
-        touching(&store, db::Touches::Some(vec![7]));
-        let second = store.window().expect("a window");
-        touching(&store, db::Touches::All);
-        for window in [&first, &second] {
-            assert_eq!(window.untouched(&[8]).map_err(|m| m.dataset), Err(None));
-            assert_eq!(window.untouched(&[]).map_err(|m| m.dataset), Err(None));
-        }
-        assert_eq!(declared(&second), (Vec::new(), true));
-    }
-
-    /// A settle and a checkpoint take their turn on the writer and end past the
-    /// watermark, but move no window.
-    #[test]
-    fn a_settle_and_a_checkpoint_move_no_window() {
-        type Act = fn(&Store) -> Result<(), String>;
-        let acts: [(&str, Act); 2] = [
-            ("settled", Store::settled),
-            ("checkpoint", Store::checkpoint),
-        ];
-        for (case, act) in acts {
-            eprintln!("case: {case}");
-            let (_tmp, store) = store();
-            let window = store.window().expect("a window");
-            act(&store).expect(case);
-            assert_eq!(declared(&window), (Vec::new(), false), "{case}");
-            assert_eq!(window.untouched(&[7]), Ok(()), "{case}");
-            assert!(
-                store.window().expect("a window").from > window.from,
-                "{case}: past the watermark"
-            );
-            touching(&store, db::Touches::Some(vec![7]));
-            assert!(
-                window.untouched(&[7]).is_err(),
-                "{case}: a write that touches it moves it"
             );
         }
     }

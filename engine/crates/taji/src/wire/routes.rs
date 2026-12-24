@@ -1558,10 +1558,11 @@ mod tests {
         );
     }
 
-    /// Any header cell that writes a status number in refusal form
-    /// (`<4xx|5xx> `...``) must yield at least one `(status, code)` pair.
+    /// What a header row is read for: a cell that writes a status number in refusal form
+    /// (`<4xx|5xx> `...``) yields at least one `(status, code)` pair, and a `GET` its query
+    /// words, no `POST` any.
     #[test]
-    fn every_refusal_form_cell_yields_a_pair() {
+    fn a_header_rows_refusals_and_query_words_are_read_off_it() {
         let unparsed: Vec<String> = documented()
             .into_iter()
             .filter(|d| has_refusal_form(d.answer) && d.refusals.is_empty())
@@ -1570,6 +1571,22 @@ mod tests {
         assert!(
             unparsed.is_empty(),
             "header cells with refusal form yielding no (status, code) pair: {unparsed:?}"
+        );
+        let query = |route: &str| {
+            (documented().into_iter())
+                .filter(|d| d.method == "GET" && d.route == route)
+                .flat_map(|d| d.query)
+                .collect::<Vec<_>>()
+        };
+        // Documented twice: bare, then with `q`.
+        assert_eq!(query("/read/desks"), ["q"]);
+        assert_eq!(query("/get/series"), ["symbols", "from", "to", "limit"]);
+        assert_eq!(query("/read/routes"), Vec::<String>::new());
+        assert_eq!(
+            (documented().iter())
+                .filter(|d| d.method == "POST" && !d.query.is_empty())
+                .count(),
+            0
         );
     }
 
@@ -1590,16 +1607,12 @@ mod tests {
         assert!(CORE_ROWS.iter().all(|r| r.route != "/get/<product>"));
     }
 
+    /// A target reads one gate whichever `CORE` row binds it: none begins with a binding,
+    /// two that overlap agree in scopes, gate and effect, and [`gate_of`] takes the first.
     #[test]
-    fn no_row_begins_with_a_binding() {
-        for row in CORE {
-            assert!(!row.route.starts_with('{'), "{}", row.route);
-        }
-    }
-
-    #[test]
-    fn rows_that_bind_one_target_agree() {
+    fn a_target_has_one_gate_whichever_core_row_binds_it() {
         for (i, a) in CORE.iter().enumerate() {
+            assert!(!a.route.starts_with('{'), "{}", a.route);
             for b in &CORE[i + 1..] {
                 if overlap(a.route, b.route) && !a.route.starts_with("trading/orders/{class}/") {
                     assert_eq!(
@@ -1612,6 +1625,9 @@ mod tests {
                 }
             }
         }
+        assert_eq!(gate_of("link/prefer"), Some(Gate::Always));
+        assert_eq!(gate_of("link/accounts/x/approve"), Some(Gate::Hand));
+        assert_eq!(gate_of("no/such/verb"), None);
     }
 
     /// The `asks` rows no gate holds.
@@ -1700,34 +1716,12 @@ mod tests {
         (status, body["error"].clone())
     }
 
-    /// Each `CORE` row, its bindings filled, answers a token its scopes omit
-    /// 403 `scope`, and a token they hold neither that nor 404 `unknown_route`.
-    #[test]
-    fn every_post_answers_as_its_row_says() {
-        let (addr, _) = counted();
-        for row in CORE {
-            let route = erased(row.route, '{', '}').replace("{}", "x");
-            let path = if route.starts_with('/') {
-                route
-            } else {
-                format!("/verb/{route}")
-            };
-            for (token, scope) in TOKENS {
-                let got = refusal(super::super::tests::post_as(addr, token, &path, "{}"));
-                if row.scopes.contains(&scope) {
-                    assert_ne!(got, (403, json!("scope")), "{path} as {scope}");
-                    assert_ne!(got, (404, json!("unknown_route")), "{path} as {scope}");
-                } else {
-                    assert_eq!(got, (403, json!("scope")), "{path} as {scope}");
-                }
-            }
-        }
-    }
-
     /// A `POST` no row binds is 404 `unknown_route` under every token, and no
-    /// handler hears it; a plugin's verb is bound under `/verb/` alone.
+    /// handler hears it. Each `CORE` row, its bindings filled, answers a token its
+    /// scopes omit 403 `scope`, and a token they hold neither that nor the 404.
+    /// A plugin's verb is bound under `/verb/` alone.
     #[test]
-    fn an_unlisted_post_is_no_route_before_a_handler() {
+    fn a_post_answers_as_its_row_says_and_one_with_none_is_no_route_before_a_handler() {
         let (addr, calls) = counted();
         let unlisted = [
             "/nope",
@@ -1746,6 +1740,25 @@ mod tests {
             }
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        for row in CORE {
+            let route = erased(row.route, '{', '}').replace("{}", "x");
+            let path = if route.starts_with('/') {
+                route
+            } else {
+                format!("/verb/{route}")
+            };
+            for (token, scope) in TOKENS {
+                let got = refusal(super::super::tests::post_as(addr, token, &path, "{}"));
+                if row.scopes.contains(&scope) {
+                    assert_ne!(got, (403, json!("scope")), "{path} as {scope}");
+                    assert_ne!(got, (404, json!("unknown_route")), "{path} as {scope}");
+                } else {
+                    assert_eq!(got, (403, json!("scope")), "{path} as {scope}");
+                }
+            }
+        }
+        assert!(calls.load(Ordering::SeqCst) > 0, "a listed one is heard");
 
         let echo = r#"id = "echo"
 name = "Echo"
@@ -2026,66 +2039,47 @@ schema = { type = "object" }
         assert!(verbs > 0, "no shipped verb read under {}", dir.display());
     }
 
-    /// `data/register` reads any path the kernel can and answers its header:
-    /// the local and agent tokens', never a page's or the sheet's. Every
-    /// chat's transcript is the user's to search, never the agent's.
+    /// Whose token each of these admits, any other 403 `scope`. `data/register` reads
+    /// any path the kernel can and answers its header: never a page's or the sheet's.
+    /// Every chat's transcript is the user's to search, never the agent's. A raw place
+    /// carries no draft: never the sheet's, nor the agent's, whose refusal names its
+    /// draft's stage and place.
     #[test]
-    fn data_register_refuses_the_page_and_the_sheet_and_a_chat_search_the_agent() {
+    fn a_register_a_chat_search_and_a_raw_place_refuse_the_tokens_they_are_not_for() {
         let (addr, _) = counted();
-        let register =
-            |token: &str| super::super::tests::post_as(addr, token, "/verb/data/register", "{}");
-        let search =
-            |token: &str| super::super::tests::get_as(addr, token, "/read/agent/search?q=key");
-        for (token, scope) in TOKENS {
-            for (route, got, refused) in [
-                (
-                    "data/register",
-                    refusal(register(token)),
-                    matches!(scope, Page | Sheet),
-                ),
-                ("agent/search", refusal(search(token)), scope == Agent),
-            ] {
-                assert_eq!(
-                    got == (403, json!("scope")),
-                    refused,
-                    "{route} as {scope}: {got:?}"
-                );
-            }
-        }
-    }
-
-    /// A raw place carries no draft: the agent's is 403 `scope` naming its
-    /// draft's stage and place, the sheet's 403 `scope`; `local`'s and the
-    /// page's are admitted.
-    #[test]
-    fn the_agent_places_only_its_draft() {
-        let (addr, _) = counted();
-        for (path, acct) in [
-            ("/verb/trading/orders/equity/place", "<acct>"),
-            ("/verb/trading/taji_sim/account/market", "taji_sim"),
+        for (path, refused, acct) in [
+            ("/verb/data/register", &[Page, Sheet][..], None),
+            ("/read/agent/search?q=key", &[Agent][..], None),
+            (
+                "/verb/trading/orders/equity/place",
+                &[Agent, Sheet][..],
+                Some("<acct>"),
+            ),
+            (
+                "/verb/trading/taji_sim/account/market",
+                &[Agent, Sheet][..],
+                Some("taji_sim"),
+            ),
         ] {
             for (token, scope) in TOKENS {
-                let (status, body) = super::super::tests::post_as(addr, token, path, "{}");
+                let (status, body) = if path.starts_with("/read/") {
+                    super::super::tests::get_as(addr, token, path)
+                } else {
+                    super::super::tests::post_as(addr, token, path, "{}")
+                };
                 let body: Value = serde_json::from_str(&body).unwrap_or_default();
-                match scope {
-                    Agent => {
-                        assert_eq!((status, &body["error"]), (403, &json!("scope")), "{path}");
-                        let reason = body["reason"].as_str().unwrap_or_default();
-                        let draft = format!(
-                            "stage through `verb/trading/{acct}/draft/stage` and place through `verb/trading/{acct}/draft/place` with its `rev`"
-                        );
-                        assert!(reason.contains(&draft), "{path}: {reason}");
-                    }
-                    Local | Page => {
-                        assert_ne!(
-                            (status, &body["error"]),
-                            (403, &json!("scope")),
-                            "{path} as {scope}"
-                        );
-                    }
-                    Sheet => {
-                        assert_eq!((status, &body["error"]), (403, &json!("scope")), "{path}");
-                    }
+                let got = (status, body["error"].clone());
+                assert_eq!(
+                    got == (403, json!("scope")),
+                    refused.contains(&scope),
+                    "{path} as {scope}: {got:?}"
+                );
+                if let (Agent, Some(acct)) = (scope, acct) {
+                    let reason = body["reason"].as_str().unwrap_or_default();
+                    let draft = format!(
+                        "stage through `verb/trading/{acct}/draft/stage` and place through `verb/trading/{acct}/draft/place` with its `rev`"
+                    );
+                    assert!(reason.contains(&draft), "{path}: {reason}");
                 }
             }
         }
@@ -2370,33 +2364,6 @@ schema = { type = "object" }
             }
         }
         assert_eq!(sends, Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_documented_get_names_its_query_words() {
-        let query = |route: &str| {
-            (documented().into_iter())
-                .filter(|d| d.method == "GET" && d.route == route)
-                .flat_map(|d| d.query)
-                .collect::<Vec<_>>()
-        };
-        // Documented twice: bare, then with `q`.
-        assert_eq!(query("/read/desks"), ["q"]);
-        assert_eq!(query("/get/series"), ["symbols", "from", "to", "limit"]);
-        assert_eq!(query("/read/routes"), Vec::<String>::new());
-        assert_eq!(
-            (documented().iter())
-                .filter(|d| d.method == "POST" && !d.query.is_empty())
-                .count(),
-            0
-        );
-    }
-
-    #[test]
-    fn a_target_has_the_gate_of_the_first_core_row_that_binds_it() {
-        assert_eq!(gate_of("link/prefer"), Some(Gate::Always));
-        assert_eq!(gate_of("link/accounts/x/approve"), Some(Gate::Hand));
-        assert_eq!(gate_of("no/such/verb"), None);
     }
 
     #[test]

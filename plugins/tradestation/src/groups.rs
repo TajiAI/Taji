@@ -329,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn the_measured_frame_is_one_signed_vertical_and_every_position_id() {
+    fn a_frame_is_its_position_ids_and_live_groups_and_one_of_no_known_shape_is_refused() {
         let f = frame(0);
         let got = decode_groups(&f).unwrap();
         assert_eq!(got.groups, vec![measured_group()]);
@@ -347,10 +347,7 @@ mod tests {
         ] {
             assert_eq!(got.position_ids[symbol], id, "{symbol}");
         }
-    }
 
-    #[test]
-    fn a_frame_holds_its_live_groups_alone_and_one_of_no_known_shape_is_refused() {
         let deleted = |word: Value| {
             let mut f = frame(0);
             f["Groups"][0]["Deleted"] = word;
@@ -411,53 +408,50 @@ mod tests {
         server
     }
 
+    /// The marker alone is no groups; a stream that stops short of it is an error.
     #[tokio::test]
-    async fn a_stream_is_read_to_its_marker_and_the_marker_alone_is_no_groups() {
+    async fn a_stream_is_read_to_its_marker_and_one_that_stops_before_it_is_an_error() {
         const MARKER: &str = "{\"StreamStatus\":\"EndSnapshot\"}\n";
         for (case, body, groups) in [
-            ("the tape", TAPE.to_string(), vec![measured_group()]),
+            ("the tape", TAPE.to_string(), Some(vec![measured_group()])),
             // The futures account's measured shape.
-            ("the marker alone", MARKER.to_string(), vec![]),
+            ("the marker alone", MARKER.to_string(), Some(vec![])),
             (
                 "a positions-only frame",
                 format!("{}\n{MARKER}", positions_only()),
-                vec![],
+                Some(vec![]),
             ),
             (
                 "an account with no groups",
                 format!("{{\"Positions\":[],\"Groups\":[]}}\n{MARKER}"),
-                vec![],
+                Some(vec![]),
             ),
-        ] {
-            let server = serving(&body).await;
-            let got = read_groups(&client_at(&server), "SIM1234567M")
-                .await
-                .expect(case);
-            assert_eq!(got, groups, "{case}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_stream_that_ends_goes_away_or_errs_before_the_marker_is_an_error() {
-        for (case, body) in [
-            ("the response ends", TAPE.lines().next().unwrap()),
+            (
+                "the response ends",
+                TAPE.lines().next().unwrap().to_string(),
+                None,
+            ),
             (
                 "a go-away",
-                "{\"StreamStatus\":\"GoAway\"}\n{\"StreamStatus\":\"EndSnapshot\"}\n",
+                format!("{{\"StreamStatus\":\"GoAway\"}}\n{MARKER}"),
+                None,
             ),
             (
                 "an error frame",
-                "{\"Error\":\"Forbidden\",\"Message\":\"no\"}\n",
+                "{\"Error\":\"Forbidden\",\"Message\":\"no\"}\n".to_string(),
+                None,
             ),
         ] {
-            let server = serving(body).await;
-            let e = read_groups(&client_at(&server), "SIM1234567M")
-                .await
-                .expect_err(case);
-            assert!(
-                matches!(e, TsError::StreamControl { status: None, .. }),
-                "{case}: {e:?}"
-            );
+            eprintln!("case: {case}");
+            let server = serving(&body).await;
+            let got = read_groups(&client_at(&server), "SIM1234567M").await;
+            match groups {
+                Some(groups) => assert_eq!(got.expect(case), groups, "{case}"),
+                None => assert!(
+                    matches!(got, Err(TsError::StreamControl { status: None, .. })),
+                    "{case}: {got:?}"
+                ),
+            }
         }
     }
 
@@ -594,9 +588,13 @@ mod tests {
     }
 
     /// The edit sent against a mock that serves the tape and the one write, matched on method, path
-    /// and the measured body, answering the measured answer.
-    async fn regrouped(name: &str, edit: &GroupEdit) -> Result<Vec<String>> {
-        let (mut request, answered) = measured(name);
+    /// and the measured body, answering `answered`.
+    async fn regrouped(
+        name: &str,
+        edit: &GroupEdit,
+        answered: ResponseTemplate,
+    ) -> Result<Vec<String>> {
+        let (mut request, _) = measured(name);
         request["AccountID"] = "SIM1234567M".into();
         let server = serving(TAPE).await;
         let c = call("SIM1234567M", edit, &held()).unwrap();
@@ -608,7 +606,7 @@ mod tests {
         Mock::given(method(verb))
             .and(path(format!("/v3/{}", c.path)))
             .and(body_json(request))
-            .respond_with(ResponseTemplate::new(200).set_body_json(answered))
+            .respond_with(answered)
             .expect(1)
             .mount(&server)
             .await;
@@ -616,29 +614,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_edit_resolves_ids_from_a_snapshot_and_sends_once() {
+    async fn every_edit_resolves_ids_from_a_snapshot_sends_once_and_errs_when_refused() {
         for (name, edit, _, _, ids) in the_five_edits() {
-            assert_eq!(regrouped(name, &edit).await.unwrap(), ids, "{name}");
-        }
-    }
+            eprintln!("case: {name}");
+            let answered = ResponseTemplate::new(200).set_body_json(measured(name).1);
+            let got = regrouped(name, &edit, answered).await;
+            assert_eq!(got.unwrap(), ids, "{name}");
 
-    #[tokio::test]
-    async fn a_refused_write_is_an_error() {
-        let server = serving(TAPE).await;
-        Mock::given(method("POST"))
-            .respond_with(
-                ResponseTemplate::new(400)
-                    .set_body_json(serde_json::json!({"Error": "BadRequest", "Message": "no"})),
-            )
-            .mount(&server)
-            .await;
-        let edit = GroupEdit::Create {
-            members: vertical(1),
-        };
-        assert!(
-            regroup(&client_at(&server), "SIM1234567M", &edit)
-                .await
-                .is_err()
-        );
+            let refusal = ResponseTemplate::new(400)
+                .set_body_json(json!({"Error": "BadRequest", "Message": "no"}));
+            let got = regrouped(name, &edit, refusal).await;
+            assert!(got.is_err(), "{name} refused: {got:?}");
+        }
     }
 }

@@ -2157,7 +2157,7 @@ mod tests {
     use crate::session::tests::{session_on, spend_reads, token};
     use taji_plugin::vendor::brokerage::EquitySession;
     use taji_plugin::vendor::brokerage::intent::{Constraints, Instrument, OcaMode, Stop, Tranche};
-    use wiremock::matchers::{body_json, body_partial_json, method, path, path_regex, query_param};
+    use wiremock::matchers::{body_json, body_partial_json, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn account() -> Account {
@@ -2704,101 +2704,6 @@ mod tests {
         }
     }
 
-    /// A penalised write answers 200 with a ticket and was not handled.
-    async fn ticketed_broker(server: &MockServer) -> TradovateBroker {
-        Mock::given(method("GET"))
-            .and(path("/v1/orderVersion/deps"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([version(
-                1,
-                112345,
-                "Limit",
-                Some(21000.0),
-                None
-            ),])))
-            .mount(server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v1/command/deps"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!([command(1, 112345, "New", "c")])),
-            )
-            .mount(server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path_regex("/v1/order/(placeorder|cancelorder|modifyorder)"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"p-ticket": "tk", "p-time": 12})),
-            )
-            .expect(1)
-            .mount(server)
-            .await;
-        broker_on(server).await
-    }
-
-    /// A `p-ticket` write was not handled: the caller waits `p-time`.
-    #[tokio::test]
-    async fn a_penalised_write_is_rate_limited_and_not_resent() {
-        let up = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
-        for write in [
-            "/v1/order/placeorder",
-            "/v1/order/cancelorder",
-            "/v1/order/modifyorder",
-        ] {
-            let server = MockServer::start().await;
-            let broker = ticketed_broker(&server).await;
-            let err = match write {
-                "/v1/order/placeorder" => broker
-                    .place_order("", &intent(Exec::Market, Tif::Day))
-                    .await
-                    .unwrap_err(),
-                "/v1/order/cancelorder" => broker.cancel_order("", "112345").await.unwrap_err(),
-                _ => broker.replace_order("", "112345", &up).await.unwrap_err(),
-            };
-            assert!(
-                matches!(
-                    err,
-                    BrokerageError::RateLimited {
-                        retry_after_ms: 12_000
-                    }
-                ),
-                "{write}: {err:?}"
-            );
-            let posts = server.received_requests().await.unwrap();
-            let sent = posts.iter().filter(|r| r.url.path() == write).count();
-            assert_eq!(sent, 1, "{write}");
-        }
-    }
-
-    /// The venue says nothing on whether a place it answered 429 was
-    /// handled: unconfirmed, sent once, and every call after held.
-    #[tokio::test]
-    async fn a_429_place_is_unconfirmed() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/order/placeorder"))
-            .respond_with(ResponseTemplate::new(429))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let broker = broker_on(&server).await;
-        let err = broker
-            .place_order("", &intent(Exec::Market, Tif::Day))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
-        let again = broker
-            .place_order("", &intent(Exec::Market, Tif::Day))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&again, BrokerageError::RateLimited { .. }),
-            "{again:?}"
-        );
-    }
-
     #[tokio::test]
     async fn orders_since_joins_versions_and_fills_for_this_account_alone() {
         let server = MockServer::start().await;
@@ -2966,70 +2871,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn positions_read_net_pos_and_a_failed_read_is_never_flat() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/position/list"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                position(5, 41, 3570, -2, 21010.5),
-                position(6, 41, 3571, 0, 5000.0),
-                position(7, 99, 3570, 1, 21000.0),
-            ])))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v1/contract/item"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(contract(3570, "MNQZ6")))
-            .mount(&server)
-            .await;
-        let broker = broker_on(&server).await;
-        let book = broker.positions("", "tradovate_paper_0000").await.unwrap();
-        assert_eq!(
-            book,
-            vec![InstrumentPosition {
-                instrument_id: "MNQZ26".into(),
-                side_quantity: Decimal::new(-2, 0),
-                avg_entry_price: Some(px(2_101_050)),
-                current_price: None,
-            }]
-        );
-
-        let down = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/position/list"))
-            .respond_with(ResponseTemplate::new(503))
-            .mount(&down)
-            .await;
-        assert!(
-            broker_on(&down)
+    async fn positions_read_net_pos_under_tajis_handle_alone_and_a_failed_read_is_never_flat() {
+        let listed = |rows: Value| ResponseTemplate::new(200).set_body_json(rows);
+        let short = InstrumentPosition {
+            instrument_id: "MNQZ26".into(),
+            side_quantity: Decimal::new(-2, 0),
+            avg_entry_price: Some(px(2_101_050)),
+            current_price: None,
+        };
+        for (case, answer, book) in [
+            (
+                "one held, one flat, one another account's",
+                listed(json!([
+                    position(5, 41, 3570, -2, 21010.5),
+                    position(6, 41, 3571, 0, 5000.0),
+                    position(7, 99, 3570, 1, 21000.0),
+                ])),
+                Some(vec![short]),
+            ),
+            ("none", listed(json!([])), Some(vec![])),
+            ("a failed read", ResponseTemplate::new(503), None),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v1/position/list"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1/contract/item"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(contract(3570, "MNQZ6")))
+                .mount(&server)
+                .await;
+            let broker = broker_on(&server).await;
+            let read = broker.positions("", "tradovate_paper_0000").await;
+            assert_eq!(read.as_ref().ok(), book.as_ref(), "{case}: {read:?}");
+            let refused = broker
+                .positions("", "tradovate_paper_000000")
                 .await
-                .positions("", "tradovate_paper_0000")
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn the_book_answers_tajis_handle_and_never_names_the_number() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/position/list"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-            .mount(&server)
-            .await;
-        let broker = broker_on(&server).await;
-        assert!(
-            broker
-                .future_positions("", "tradovate_paper_0000")
-                .await
-                .is_ok()
-        );
-        let refused = broker
-            .future_positions("", "tradovate_paper_000000")
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(!refused.contains("DEMO0000000"), "{refused}");
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refused.contains("not tradovate_paper_000000") && !refused.contains("DEMO0000000"),
+                "{case}, another handle: {refused}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -3761,7 +3647,6 @@ mod tests {
                 ),
             ]
         );
-        assert!(working("Working"), "a working member keeps the group open");
     }
 
     #[tokio::test]
@@ -3988,24 +3873,6 @@ mod tests {
             err.to_string()
                 .contains("does not send a stop price on Limit"),
             "{err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_contract_name_resolves_to_its_id_once() {
-        let server = MockServer::start().await;
-        let broker = broker_on(&server).await;
-        assert_eq!(broker.contract_id("MNQZ6", "MNQZ26").await.unwrap(), 3570);
-        assert_eq!(broker.contract_id("MNQZ6", "MNQZ26").await.unwrap(), 3570);
-        // The reverse read is the same cache.
-        assert_eq!(broker.contract_word(3570).await.unwrap(), "MNQZ26");
-        let asked = server.received_requests().await.unwrap();
-        assert_eq!(
-            asked
-                .iter()
-                .filter(|r| r.url.path() == "/v1/contract/find")
-                .count(),
-            1
         );
     }
 
@@ -4301,9 +4168,12 @@ mod tests {
 
     /// The listing reads every strategy's links in ONE call, however many
     /// strategies the account holds: the demo answered 429 once a pass read
-    /// each strategy's own (walk, 2026-10-01).
+    /// each strategy's own (walk, 2026-10-01). It is made after the orders', so
+    /// none they link is taken for an order of its own. An entry filled while
+    /// its strategy runs has exits coming: until one is listed the strategy is
+    /// still filling.
     #[tokio::test]
-    async fn a_restart_adopts_a_strategy_by_its_uuid_and_hides_its_members() {
+    async fn a_restart_adopts_a_strategy_by_its_uuid_hides_its_members_and_awaits_its_exits() {
         let server = MockServer::start().await;
         let uuid = "0192f1c0-0000-7000-8000-0000000000aa";
         Mock::given(method("GET"))
@@ -4312,6 +4182,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 strategy(77, "ActiveStrategy", uuid),
                 strategy(78, "ExecutionFailed", "other"),
+                strategy(79, "ActiveStrategy", "entered"),
             ])))
             .mount(&server)
             .await;
@@ -4320,18 +4191,26 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"id": 1, "orderStrategyId": 77, "orderId": 112345, "label": "Entry"},
                 {"id": 2, "orderStrategyId": 5, "orderId": 612345, "label": "another's"},
+                {"id": 3, "orderStrategyId": 79, "orderId": 712345, "label": "256"},
+                {"id": 4, "orderStrategyId": 79, "orderId": 812345, "label": "0"},
             ])))
             .expect(1)
             .mount(&server)
             .await;
+        // Strategy 79's exit, 812345, is linked and not listed.
         lists_on(
             &server,
-            json!([listed(112345, "Working"), listed(612345, "Working")]),
+            json!([
+                listed(112345, "Working"),
+                listed(612345, "Working"),
+                listed(712345, "Filled"),
+            ]),
             json!([
                 version(1, 112345, "Limit", Some(21000.0), None),
                 version(9, 612345, "Limit", Some(1.0), None),
+                version(10, 712345, "Limit", Some(21000.0), None),
             ]),
-            json!([]),
+            json!([fill(100, 712345, "2026-09-30T14:00:01Z", 21000.0)]),
             json!([command(9, 612345, "New", "another")]),
         )
         .await;
@@ -4351,86 +4230,29 @@ mod tests {
                 ("612345", Some("another"), "working"),
                 ("strategy:77", Some(uuid), "working"),
                 ("strategy:78", Some("other"), "rejected"),
+                ("strategy:79", Some("entered"), "filling"),
             ]
         );
-    }
-
-    #[tokio::test]
-    async fn a_cancel_interrupts_the_strategy_then_each_working_member() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/orderStrategy/interruptorderstrategy"))
-            .and(body_json(json!({"orderStrategyId": 77})))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "orderStrategy": strategy(77, "ExecutionInterrupted", "u"),
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        links_on(
-            &server,
-            77,
-            &[(112345, "Entry"), (212345, "TP1"), (312345, "SL1")],
-        )
-        .await;
-        lists_on(
-            &server,
-            json!([
-                listed(112345, "Filled"),
-                listed(212345, "Working"),
-                listed(312345, "Canceled")
-            ]),
-            json!([]),
-            json!([]),
-            json!([]),
-        )
-        .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/order/cancelorder"))
-            .and(body_json(
-                json!({"orderId": 212345, "clOrdId": "cancel:212345"}),
-            ))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"failureReason": "Success", "commandId": 1})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let broker = broker_on(&server).await;
-        broker.cancel_order("", "strategy:77").await.unwrap();
+        let asked = server.received_requests().await.unwrap();
+        let at = |path: &str| asked.iter().position(|r| r.url.path() == path).unwrap();
+        assert!(at("/v1/orderStrategyLink/list") > at("/v1/order/list"));
     }
 
     /// Before the entry fills the strategy has no member to move: the venue
     /// cannot move the leg or the entry in place, and only the member list is
-    /// read.
+    /// read. Demo 2026-11-05: after the fill each exit is an order labelled by
+    /// its bracket index, `modifyorder` moves it in place, the rows are
+    /// unordered.
     #[tokio::test]
-    async fn a_multibracket_leg_before_the_fill_is_not_in_place() {
+    async fn a_multibrackets_exit_moves_in_place_by_bracket_index_once_its_entry_fills() {
         let server = MockServer::start().await;
-        links_on(&server, 77, &[]).await;
-        Mock::given(method("POST"))
-            .and(path("/v1/order/modifyorder"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
+        Mock::given(method("GET"))
+            .and(path("/v1/orderStrategyLink/deps"))
+            .and(query_param("masterid", "77"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .up_to_n_times(1)
             .mount(&server)
             .await;
-        let broker = broker_on(&server).await;
-        let leg = ReplaceRequest::new(Some(Leg::Take), Some(px(2_101_025)), None).unwrap();
-        let entry = ReplaceRequest::new(None, Some(px(2_101_025)), None).unwrap();
-        for req in [leg, entry] {
-            let err = broker
-                .replace_order("", "strategy:77", &req)
-                .await
-                .unwrap_err();
-            assert!(matches!(err, BrokerageError::NotInPlace(_)), "{err:?}");
-        }
-    }
-
-    /// Demo 2026-11-05: after the fill each exit is an order labelled by its
-    /// bracket index, `modifyorder` moves it in place, the rows are unordered.
-    #[tokio::test]
-    async fn a_filled_multibrackets_exit_moves_in_place_by_bracket_index() {
-        let server = MockServer::start().await;
         links_on(
             &server,
             77,
@@ -4443,68 +4265,48 @@ mod tests {
             ],
         )
         .await;
-        for (id, v, c) in [
-            (
-                212345,
-                version(12, 212345, "Limit", Some(21200.0), None),
-                "t0",
-            ),
-            (
-                312345,
-                version(13, 312345, "Stop", None, Some(20800.0)),
-                "s0",
-            ),
-            (
-                412345,
-                version(14, 412345, "Limit", Some(21300.0), None),
-                "t1",
-            ),
-            (
-                512345,
-                version(15, 512345, "Stop", None, Some(20750.0)),
-                "s1",
-            ),
+        for (id, at, kind, price, stop, client) in [
+            (212345, 12, "Limit", Some(21200.0), None, "t0"),
+            (312345, 13, "Stop", None, Some(20800.0), "s0"),
+            (412345, 14, "Limit", Some(21300.0), None, "t1"),
+            (512345, 15, "Stop", None, Some(20750.0), "s1"),
         ] {
-            Mock::given(method("GET"))
-                .and(path("/v1/orderVersion/deps"))
-                .and(query_param("masterid", id.to_string()))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!([v])))
-                .mount(&server)
-                .await;
-            Mock::given(method("GET"))
-                .and(path("/v1/command/deps"))
-                .and(query_param("masterid", id.to_string()))
+            versioned(&server, id, version(at, id, kind, price, stop), client).await;
+        }
+        for body in [
+            json!({
+                "orderId": 412345, "clOrdId": "modify:14", "orderQty": 1, "orderType": "Limit",
+                "price": 21300.5, "timeInForce": "Day", "isAutomated": true,
+            }),
+            json!({
+                "orderId": 312345, "clOrdId": "modify:13", "orderQty": 1, "orderType": "Stop",
+                "stopPrice": 20799.75, "timeInForce": "Day", "isAutomated": true,
+            }),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/v1/order/modifyorder"))
+                .and(body_json(body))
                 .respond_with(
-                    ResponseTemplate::new(200).set_body_json(json!([command(id, id, "New", c)])),
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"failureReason": "Success", "commandId": 5})),
                 )
+                .expect(1)
                 .mount(&server)
                 .await;
         }
-        let ok = || {
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"failureReason": "Success", "commandId": 5}))
-        };
-        Mock::given(method("POST"))
-            .and(path("/v1/order/modifyorder"))
-            .and(body_json(json!({
-                "orderId": 412345, "clOrdId": "modify:14", "orderQty": 1, "orderType": "Limit",
-                "price": 21300.5, "timeInForce": "Day", "isAutomated": true,
-            })))
-            .respond_with(ok())
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/order/modifyorder"))
-            .and(body_json(json!({
-                "orderId": 312345, "clOrdId": "modify:13", "orderQty": 1, "orderType": "Stop",
-                "stopPrice": 20799.75, "timeInForce": "Day", "isAutomated": true,
-            })))
-            .respond_with(ok())
-            .expect(1)
-            .mount(&server)
-            .await;
         let broker = broker_on(&server).await;
+
+        let leg = ReplaceRequest::new(Some(Leg::Take), Some(px(2_101_025)), None).unwrap();
+        let entry = ReplaceRequest::new(None, Some(px(2_101_025)), None).unwrap();
+        for req in [leg, entry] {
+            let err = broker
+                .replace_order("", "strategy:77", &req)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, BrokerageError::NotInPlace(_)), "{err:?}");
+        }
+        let sent = writes(&server).await;
+        assert!(sent.is_empty(), "before the fill: {sent:?}");
 
         let mut take = ReplaceRequest::new(Some(Leg::Take), Some(px(2_130_050)), None).unwrap();
         take.tranche = Some(1);
@@ -4540,7 +4342,8 @@ mod tests {
             )
     }
 
-    async fn moves(server: &MockServer, id: i64, version: Value, client: &str) {
+    /// `id`'s one version and the command that placed it under `client`.
+    async fn versioned(server: &MockServer, id: i64, version: Value, client: &str) {
         Mock::given(method("GET"))
             .and(path("/v1/orderVersion/deps"))
             .and(query_param("masterid", id.to_string()))
@@ -4555,6 +4358,10 @@ mod tests {
             )
             .mount(server)
             .await;
+    }
+
+    async fn moves(server: &MockServer, id: i64, version: Value, client: &str) {
+        versioned(server, id, version, client).await;
         Mock::given(method("POST"))
             .and(path("/v1/order/modifyorder"))
             .and(body_partial_json(json!({"orderId": id})))
@@ -4567,10 +4374,35 @@ mod tests {
             .await;
     }
 
+    /// Strategy 77's interrupt, taken.
+    fn interrupted() -> Mock {
+        Mock::given(method("POST"))
+            .and(path("/v1/orderStrategy/interruptorderstrategy"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "orderStrategy": strategy(77, "ExecutionInterrupted", "u"),
+            })))
+    }
+
+    /// Each order write `server` took: its path and body.
+    async fn writes(server: &MockServer) -> Vec<(String, Value)> {
+        (server.received_requests().await.unwrap().iter())
+            .filter(|r| r.method.as_str() == "POST")
+            .filter(|r| r.url.path() != "/v1/auth/accesstokenrequest")
+            .map(|r| (r.url.path().to_string(), r.body_json().unwrap()))
+            .collect()
+    }
+
+    fn cancel_of(id: i64) -> (String, Value) {
+        (
+            "/v1/order/cancelorder".into(),
+            json!({"orderId": id, "clOrdId": format!("cancel:{id}")}),
+        )
+    }
+
     /// Reconcile can spend the user's reads; a write's own reads are
     /// charged as writes, so placing, moving and cancelling still go.
     #[tokio::test]
-    async fn a_bracket_is_placed_moved_and_cancelled_on_a_spent_read_budget() {
+    async fn a_bracket_and_a_multibracket_are_placed_moved_and_cancelled_on_a_spent_read_budget() {
         let server = MockServer::start().await;
         let placed = bracket(Exec::Limit(px(2_100_000)));
         let client = placed.intent_id.to_string();
@@ -4579,39 +4411,9 @@ mod tests {
             json!({"failureReason": "Success", "orderId": 112345, "oso1Id": 212345, "oso2Id": 312345}),
         )
         .await;
-        moves(
-            &server,
-            312345,
-            version(3, 312345, "Stop", None, Some(20900.0)),
-            &format!("{client}:sl"),
-        )
-        .await;
-        lists_on(
-            &server,
-            json!([
-                listed(112345, "Working"),
-                listed(212345, "Working"),
-                listed(312345, "Working"),
-            ]),
-            json!([]),
-            json!([]),
-            json!([]),
-        )
-        .await;
-        cancelled().expect(3).mount(&server).await;
-        let broker = broker_on(&server).await;
-        token(&broker.session).await.unwrap();
-        spend_reads(&broker.session);
-
-        broker.place_order("", &placed).await.unwrap();
-        let stop = ReplaceRequest::new(Some(Leg::Stop), None, Some(px(2_095_000))).unwrap();
-        broker.replace_order("", "112345", &stop).await.unwrap();
-        broker.cancel_order("", "112345").await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_multibracket_is_started_moved_and_cancelled_on_a_spent_read_budget() {
-        let server = MockServer::start().await;
+        let resting = |id| version(id, id, "Stop", None, Some(20900.0));
+        moves(&server, 312345, resting(312345), &format!("{client}:sl")).await;
+        // The strategy's members: its entry filled, its take and its stop working.
         strategy_reads(&server).await;
         Mock::given(method("POST"))
             .and(path("/v1/orderStrategy/startorderstrategy"))
@@ -4621,129 +4423,46 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        links_on(
-            &server,
-            77,
-            &[(112345, "Entry"), (212345, "0"), (312345, "0")],
-        )
-        .await;
-        Mock::given(method("GET"))
-            .and(path("/v1/orderVersion/deps"))
-            .and(query_param("masterid", "212345"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([version(
-                2,
-                212345,
-                "Limit",
-                Some(21100.0),
-                None
-            )])))
-            .mount(&server)
-            .await;
-        moves(
-            &server,
-            312345,
-            version(3, 312345, "Stop", None, Some(20900.0)),
-            "s0",
-        )
-        .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/orderStrategy/interruptorderstrategy"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "orderStrategy": strategy(77, "ExecutionInterrupted", "u"),
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
+        links_on(&server, 77, &[(9001, "Entry"), (9002, "0"), (9003, "0")]).await;
+        let take = version(2, 9002, "Limit", Some(21100.0), None);
+        versioned(&server, 9002, take, "t0").await;
+        moves(&server, 9003, resting(9003), "s0").await;
+        interrupted().expect(1).mount(&server).await;
         lists_on(
             &server,
             json!([
-                listed(112345, "Filled"),
+                listed(112345, "Working"),
                 listed(212345, "Working"),
                 listed(312345, "Working"),
+                listed(9001, "Filled"),
+                listed(9002, "Working"),
+                listed(9003, "Working"),
             ]),
             json!([]),
             json!([]),
             json!([]),
         )
         .await;
-        cancelled().expect(2).mount(&server).await;
+        cancelled().mount(&server).await;
         let broker = broker_on(&server).await;
         token(&broker.session).await.unwrap();
         spend_reads(&broker.session);
 
         let long = multibracket(Side::Buy, &[(2_101_000, 2_099_000), (2_102_000, 2_099_500)]);
-        broker.place_order("", &long).await.unwrap();
         let stop = ReplaceRequest::new(Some(Leg::Stop), None, Some(px(2_095_000))).unwrap();
-        broker
-            .replace_order("", "strategy:77", &stop)
-            .await
-            .unwrap();
-        broker.cancel_order("", "strategy:77").await.unwrap();
-    }
-
-    /// A modify reads its order's commands first: a 429 there sends nothing.
-    #[tokio::test]
-    async fn a_modify_whose_commands_cannot_be_read_is_not_sent() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/orderVersion/deps"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([version(
-                1,
-                112345,
-                "Limit",
-                Some(21000.0),
-                None
-            )])))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/order/modifyorder"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v1/command/deps"))
-            .respond_with(ResponseTemplate::new(429).set_body_json(json!({})))
-            .mount(&server)
-            .await;
-        let broker = broker_on(&server).await;
-        let entry = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
-        let err = broker
-            .replace_order("", "112345", &entry)
-            .await
-            .unwrap_err();
-        assert!(
-            !matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
-    }
-
-    /// A 429 on the read after an interrupt went through: the venue holds the
-    /// write, so the kernel reconciles rather than retries.
-    #[tokio::test]
-    async fn a_write_whose_follow_up_read_fails_is_unconfirmed() {
-        let penalty = || ResponseTemplate::new(429).set_body_json(json!({}));
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/orderStrategy/interruptorderstrategy"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "orderStrategy": strategy(77, "ExecutionInterrupted", "u"),
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v1/orderStrategyLink/deps"))
-            .respond_with(penalty())
-            .mount(&server)
-            .await;
-        let broker = broker_on(&server).await;
-        let err = broker.cancel_order("", "strategy:77").await.unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
+        for (group, head, members) in [
+            (&placed, "112345", &[112345, 212345, 312345][..]),
+            (&long, "strategy:77", &[9002, 9003][..]),
+        ] {
+            let before = writes(&server).await.len();
+            broker.place_order("", group).await.expect(head);
+            broker.replace_order("", head, &stop).await.expect(head);
+            broker.cancel_order("", head).await.expect(head);
+            let mut sent = writes(&server).await.split_off(before);
+            sent.retain(|(at, _)| at == "/v1/order/cancelorder");
+            let each: Vec<_> = members.iter().map(|id| cancel_of(*id)).collect();
+            assert_eq!(sent, each, "{head}: each working member cancelled once");
+        }
     }
 
     /// What the engine reads off the adapter: its name, every order it sends, and
@@ -5007,10 +4726,10 @@ mod tests {
         );
     }
 
-    /// The year is the contract's maturity's, not the clock's: an expired
-    /// contract still listed reads as itself.
+    /// A contract's id and word are one cache, either read filling it. The year is the contract's
+    /// maturity's, not the clock's: an expired contract still listed reads as itself.
     #[tokio::test]
-    async fn a_contracts_year_is_its_maturitys() {
+    async fn a_contract_is_looked_up_once_and_its_year_is_its_maturitys() {
         let server = MockServer::start().await;
         for (id, name, maturity, month) in
             [(4100, "ESZ5", 51100, 202512), (4200, "CLF7", 51200, 202612)]
@@ -5034,8 +4753,23 @@ mod tests {
                 .await;
         }
         let broker = broker_on(&server).await;
+        assert_eq!(broker.contract_id("MNQZ6", "MNQZ26").await.unwrap(), 3570);
+        assert_eq!(broker.contract_id("MNQZ6", "MNQZ26").await.unwrap(), 3570);
+        // No `contract/item` answers for it: the word is the place's.
+        assert_eq!(broker.contract_word(3570).await.unwrap(), "MNQZ26");
+        let asked = server.received_requests().await.unwrap();
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|r| r.url.path() == "/v1/contract/find")
+                .count(),
+            1
+        );
+
         assert_eq!(broker.contract_word(4100).await.unwrap(), "ESZ25");
         assert_eq!(broker.contract_word(4100).await.unwrap(), "ESZ25");
+        // No `contract/find` answers for it: the id is the word's.
+        assert_eq!(broker.contract_id("ESZ5", "ESZ25").await.unwrap(), 4100);
         // Crude's January contract expires in December.
         assert_eq!(broker.contract_word(4200).await.unwrap(), "CLF27");
     }
@@ -5158,118 +4892,135 @@ mod tests {
 
     /// A filled head goes off the lists before its exits do: the cancel still
     /// reaches each exit, and with no member listed the venue is asked of all.
+    /// A strategy is interrupted first.
     #[tokio::test]
-    async fn a_cancel_of_a_group_whose_head_is_unlisted_reaches_its_exits() {
-        for (orders, reached) in [
+    async fn a_cancel_reaches_each_working_member_of_a_group_or_a_strategy() {
+        for (case, id, orders, sent) in [
             (
+                "a group's head unlisted",
+                "112345",
                 json!([listed(212345, "Working"), listed(312345, "Working")]),
-                vec![212345, 312345],
+                vec![cancel_of(212345), cancel_of(312345)],
             ),
-            (json!([]), vec![112345, 212345, 312345]),
+            (
+                "no member of a group listed",
+                "112345",
+                json!([]),
+                vec![cancel_of(112345), cancel_of(212345), cancel_of(312345)],
+            ),
+            (
+                "a strategy, one of its members working",
+                "strategy:77",
+                json!([
+                    listed(112345, "Filled"),
+                    listed(212345, "Working"),
+                    listed(312345, "Canceled")
+                ]),
+                vec![
+                    (
+                        "/v1/orderStrategy/interruptorderstrategy".into(),
+                        json!({"orderStrategyId": 77}),
+                    ),
+                    cancel_of(212345),
+                ],
+            ),
         ] {
             let server = MockServer::start().await;
             lists_on(&server, orders, json!([]), json!([]), json!([])).await;
+            interrupted().mount(&server).await;
+            let members = [(112345, "Entry"), (212345, "TP1"), (312345, "SL1")];
+            links_on(&server, 77, &members).await;
             cancelled().mount(&server).await;
             let broker = broker_on(&server).await;
-            broker.groups.lock().unwrap().insert(
-                112345,
-                Members {
-                    tp: Some(212345),
-                    sl: Some(312345),
-                },
-            );
-            broker.cancel_order("", "112345").await.unwrap();
-            let sent: Vec<i64> = (server.received_requests().await.unwrap().iter())
-                .filter(|r| r.url.path().ends_with("/cancelorder"))
-                .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap())
-                .filter_map(|body| body["orderId"].as_i64())
-                .collect();
-            assert_eq!(sent, reached);
+            if id == "112345" {
+                broker.groups.lock().unwrap().insert(
+                    112345,
+                    Members {
+                        tp: Some(212345),
+                        sl: Some(312345),
+                    },
+                );
+            }
+            broker.cancel_order("", id).await.expect(case);
+            assert_eq!(writes(&server).await, sent, "{case}");
         }
     }
 
-    /// An entry filled while its strategy runs has exits coming: until one is
-    /// read the group is still filling, and the links are read after the
-    /// orders, so none they name is taken for an order of its own.
+    /// What the venue cannot hold is not sent or waits (in ms): the login or a read ahead of the
+    /// write failed, or a ticket was answered. A 400 is its refusal. What it may hold is
+    /// unconfirmed: a 408, a 429'd place, an interrupt whose follow-up read failed. No write
+    /// leaves twice, and a 429 alone holds the next.
     #[tokio::test]
-    async fn a_filled_multibracket_whose_exits_are_unread_is_not_over() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/orderStrategy/deps"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([strategy(
-                77,
-                "ActiveStrategy",
-                "u"
-            )])))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v1/orderStrategyLink/list"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"id": 1, "orderStrategyId": 77, "orderId": 112345, "label": "256"},
-                {"id": 2, "orderStrategyId": 77, "orderId": 212345, "label": "0"},
-            ])))
-            .mount(&server)
-            .await;
-        lists_on(
-            &server,
-            json!([listed(112345, "Filled")]),
-            json!([version(1, 112345, "Limit", Some(21000.0), None)]),
-            json!([fill(100, 112345, "2026-09-30T14:00:01Z", 21000.0)]),
-            json!([]),
-        )
-        .await;
-        let read = broker_on(&server)
-            .await
-            .orders_since(
-                "",
-                "tradovate_paper_0000",
-                "2026-09-30T00:00:00Z".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let read: Vec<_> = (read.iter())
-            .map(|o| (o.order_id.as_str(), o.state.as_str()))
-            .collect();
-        assert_eq!(read, [("strategy:77", "filling")]);
-        let asked = server.received_requests().await.unwrap();
-        let at = |path: &str| asked.iter().position(|r| r.url.path() == path).unwrap();
-        assert!(at("/v1/orderStrategyLink/list") > at("/v1/order/list"));
-    }
-
-    /// Nothing leaves before a login: a place, a cancel or a modify it refuses
-    /// was never sent, and nor was one whose tick could not be read.
-    #[tokio::test]
-    async fn a_write_that_ends_before_its_send_is_not_sent() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/auth/accesstokenrequest"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "errorText": "Incorrect username or password. Please try again."
-            })))
-            .with_priority(1)
-            .mount(&server)
-            .await;
-        let broker = broker_on(&server).await;
-        let two = multibracket(Side::Buy, &[(2_101_000, 2_099_000), (2_102_000, 2_099_000)]);
-        let up = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
-        for err in [
-            broker.place_order("", &two).await.unwrap_err(),
-            broker.cancel_order("", "112345").await.unwrap_err(),
-            broker.replace_order("", "112345", &up).await.unwrap_err(),
+    async fn a_failed_write_is_told_by_whether_the_venue_may_hold_it() {
+        const LOGIN: &str = "/v1/auth/accesstokenrequest";
+        const TICK: &str = "/v1/product/find";
+        const COMMANDS: &str = "/v1/command/deps";
+        const LINKS: &str = "/v1/orderStrategyLink/deps";
+        const ORDER: &str = "/v1/order/placeorder";
+        const CANCEL: &str = "/v1/order/cancelorder";
+        const MODIFY: &str = "/v1/order/modifyorder";
+        const START: &str = "/v1/orderStrategy/startorderstrategy";
+        const INTERRUPT: &str = "/v1/orderStrategy/interruptorderstrategy";
+        async fn failed(broker: &TradovateBroker, write: &str) -> BrokerageError {
+            let market = intent(Exec::Market, Tif::Day);
+            let two = multibracket(Side::Buy, &[(2_101_000, 2_099_000), (2_102_000, 2_099_000)]);
+            let up = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
+            match write {
+                ORDER => broker.place_order("", &market).await.unwrap_err(),
+                START => broker.place_order("", &two).await.unwrap_err(),
+                CANCEL => broker.cancel_order("", "112345").await.unwrap_err(),
+                INTERRUPT => broker.cancel_order("", "strategy:77").await.unwrap_err(),
+                _ => broker.replace_order("", "112345", &up).await.unwrap_err(),
+            }
+        }
+        let denied = r#"{"errorText": "Incorrect username or password. Please try again."}"#;
+        let ticket = r#"{"p-ticket": "tk", "p-time": 12}"#;
+        for (failing, status, answer, write, sent, told) in [
+            (LOGIN, 200_u16, denied, START, 0, "not sent"),
+            (LOGIN, 200, denied, CANCEL, 0, "not sent"),
+            (LOGIN, 200, denied, MODIFY, 0, "not sent"),
+            (TICK, 503, "", START, 0, "not sent"),
+            (COMMANDS, 429, "{}", MODIFY, 0, "wait 3600000"),
+            (ORDER, 200, ticket, ORDER, 1, "wait 12000"),
+            (CANCEL, 200, ticket, CANCEL, 1, "wait 12000"),
+            (MODIFY, 200, ticket, MODIFY, 1, "wait 12000"),
+            (CANCEL, 400, "no such order", CANCEL, 1, "refused 400"),
+            (ORDER, 408, "", ORDER, 1, "unconfirmed"),
+            (CANCEL, 408, "", CANCEL, 1, "unconfirmed"),
+            (MODIFY, 408, "", MODIFY, 1, "unconfirmed"),
+            (ORDER, 429, "", ORDER, 1, "unconfirmed"),
+            (LINKS, 429, "{}", INTERRUPT, 1, "unconfirmed"),
         ] {
-            assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
-        }
+            let case = format!("{write}, {failing} answering {status} {answer}");
+            let server = MockServer::start().await;
+            Mock::given(path(failing))
+                .respond_with(ResponseTemplate::new(status).set_body_string(answer))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            strategy_reads(&server).await;
+            let resting = version(1, 112345, "Limit", Some(21000.0), None);
+            versioned(&server, 112345, resting, "intent-1").await;
+            interrupted().mount(&server).await;
+            let broker = broker_on(&server).await;
+            let err = failed(&broker, write).await;
+            let left: Vec<String> = (writes(&server).await.into_iter()).map(|w| w.0).collect();
+            assert_eq!(left, vec![write; sent], "{case}");
+            let said = match &err {
+                BrokerageError::NotSent(_) => "not sent".to_string(),
+                BrokerageError::RateLimited { retry_after_ms } => format!("wait {retry_after_ms}"),
+                BrokerageError::Refused { status, .. } => format!("refused {status}"),
+                BrokerageError::AckedUnconfirmed(_) => "unconfirmed".to_string(),
+                _ => "none of these".to_string(),
+            };
+            assert_eq!(said, told, "{case}: {err:?}");
 
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/product/find"))
-            .respond_with(ResponseTemplate::new(503))
-            .mount(&server)
-            .await;
-        let broker = broker_on(&server).await;
-        let err = broker.place_order("", &two).await.unwrap_err();
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
+            let asked = server.received_requests().await.unwrap().len();
+            let next = failed(&broker, write).await;
+            let held = matches!(next, BrokerageError::RateLimited { .. })
+                && server.received_requests().await.unwrap().len() == asked;
+            assert_eq!(held, status == 429, "{case}, again: {next:?}");
+        }
     }
 
     /// A field a modify leaves out is empty on the new version, so an order
@@ -5358,64 +5109,6 @@ mod tests {
                 "a fill's {field}: {read:?}"
             );
         }
-    }
-
-    /// A 408 says neither that the venue took a write nor that it did not; a
-    /// 400 is its refusal.
-    #[tokio::test]
-    async fn a_408_on_a_write_is_unconfirmed_and_a_400_is_a_refusal() {
-        let server = MockServer::start().await;
-        for at in ["placeorder", "cancelorder", "modifyorder"] {
-            Mock::given(method("POST"))
-                .and(path(format!("/v1/order/{at}")))
-                .respond_with(ResponseTemplate::new(408))
-                .expect(1)
-                .mount(&server)
-                .await;
-        }
-        for (at, body) in [
-            (
-                "/v1/orderVersion/deps",
-                json!([version(1, 112345, "Limit", Some(21000.0), None)]),
-            ),
-            (
-                "/v1/command/deps",
-                json!([command(1, 112345, "New", "intent-1")]),
-            ),
-        ] {
-            Mock::given(method("GET"))
-                .and(path(at))
-                .respond_with(ResponseTemplate::new(200).set_body_json(body))
-                .mount(&server)
-                .await;
-        }
-        let broker = broker_on(&server).await;
-        let placed = broker
-            .place_order("", &intent(Exec::Market, Tif::Day))
-            .await
-            .unwrap_err();
-        let cancelled = broker.cancel_order("", "112345").await.unwrap_err();
-        let up = ReplaceRequest::new(None, Some(px(2_100_025)), None).unwrap();
-        let moved = broker.replace_order("", "112345", &up).await.unwrap_err();
-        for (write, err) in [("place", placed), ("cancel", cancelled), ("modify", moved)] {
-            assert!(
-                matches!(err, BrokerageError::AckedUnconfirmed(_)),
-                "{write}: {err:?}"
-            );
-        }
-
-        let refusing = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/order/cancelorder"))
-            .respond_with(ResponseTemplate::new(400).set_body_string("no such order"))
-            .mount(&refusing)
-            .await;
-        let broker = broker_on(&refusing).await;
-        let err = broker.cancel_order("", "1").await.unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::Refused { status: 400, .. }),
-            "{err:?}"
-        );
     }
 
     /// Exits must rest, which IOC and FOK never do: nothing is sent.

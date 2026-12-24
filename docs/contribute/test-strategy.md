@@ -58,9 +58,12 @@ A test that fails at some hour is fixed by pinning what it reads. Never rerun it
 
 When it proves a new rule. A new input to a rule that a test already proves is a row of that test's table; one more fact of an act a test already performs is an assertion in it. The suite reached 12,000 Rust tests by writing one function per input: 20 of them refused an unknown member, each on another route. Every test is compiled into one program per crate on one core, so a copy costs each pull request, not just its reader.
 
+The workspace holds at most 7,500 `#[test]` functions, and CI's lint refuses one more. The number does not rise as Taji grows: a feature that brings new rules joins tests that share one, in the code it touches.
+
+- Facts that follow from one another (an order held, sent, filled, read back after a relaunch) are one test of that flow: each step's assertions stand right after its act, name the step, and come before the next act. A check that nothing was sent stands at its own step, ahead of one that does send and proves the path was live.
 - A row carries a short name, and every assertion in the loop prints it: a failure must say which row. Where a row waits on something, print the name before the wait, since a hang prints nothing after.
 - Each row holds its own exact expected value. Never weaken `assert_eq!(err, X)` to `is_err()` so that rows share a shape.
-- A test stays apart when its failure would mean something else: another rule, another stage, another process-wide state (a `static`, an environment variable, a notice given once).
+- A test stays apart when its failure would mean something else: another rule, another stage, another process-wide state (a `static`, an environment variable, a notice given once). Two rules that share only a set-up are two tests.
 
 ## How do you know a test still tests something?
 

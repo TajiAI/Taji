@@ -326,9 +326,10 @@ mod tests {
     /// An expiry's contracts inside the ask's right and strikes join the poll's
     /// option rotation, and each quote row the poll answers for one goes out
     /// as its contract's chain row; a contract the ask narrows out is neither
-    /// asked nor relayed.
+    /// asked nor relayed. The chain is `Shut` when the regular session closes
+    /// and the poll's option rows stop.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_live_chain_relays_the_polled_quotes_of_its_contracts() {
+    async fn a_live_chain_relays_the_polled_quotes_of_its_contracts_until_the_session_closes() {
         let expiry = taji_plugin::clock::now()
             .in_tz("America/New_York")
             .unwrap()
@@ -364,7 +365,7 @@ mod tests {
             json!({"instruments": [instrument("put-10", "put", "10.0000", &date)]}),
         )
         .await;
-        let (poll, fake) = poller(|_| Ok(Vec::new()), true);
+        let (poll, fake, _, regular) = hours(|_| Ok(Vec::new()), |_| Vec::new(), None, true, true);
         answer_options(
             &fake,
             vec![quote("call-10", "1.20"), quote("put-10", "0.40")],
@@ -404,6 +405,19 @@ mod tests {
         assert!(asked.contains(&"call-10".to_string()) && asked.contains(&"call-12".to_string()));
         assert!(!asked.iter().any(|id| id == "call-15" || id == "put-10"));
         assert!(rx.try_recv().is_err(), "the put is not relayed");
+
+        regular.store(false, std::sync::atomic::Ordering::Relaxed);
+        let shut = "robinhood-agentic: option quotes publish 09:30 to 16:15 ET on trading days";
+        let edge = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match rx.recv().await.expect("open") {
+                    TickEvent::Shut(why) if why == shut => return,
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert!(edge.is_ok(), "no Shut at the session's close");
     }
 
     /// A contract moving into view and out: the poll's row, then the window's quote and greeks folded onto it, a
@@ -562,52 +576,6 @@ mod tests {
         )
         .await;
         server
-    }
-
-    /// A held chain is `Shut` once when the regular session closes and the poll's option rows stop.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_live_chain_shuts_at_the_session_edge() {
-        let expiry = taji_plugin::clock::now()
-            .in_tz("America/New_York")
-            .unwrap()
-            .date()
-            .checked_add(jiff::Span::new().days(7))
-            .unwrap();
-        let server = one_call(expiry).await;
-        let (poll, fake, _, regular) = hours(|_| Ok(Vec::new()), |_| Vec::new(), None, true, true);
-        answer_options(&fake, vec![quote("call-10", "1.20")]);
-        let rh = RobinhoodAgentic {
-            held: Some(Arc::new(session_primed(
-                server.uri(),
-                Duration::from_secs(5),
-            ))),
-            polled: Some(poll),
-            ..RobinhoodAgentic::default()
-        };
-        let host: Arc<dyn Host> = Arc::new(Rows(Arc::new(Gate::new(8))));
-        let cx = Cx::hub(
-            Arc::downgrade(&host),
-            tokio::runtime::Handle::current(),
-            FACTS.id,
-        );
-        let (tx, mut rx) = tick_channel(64);
-        let _held = rh.open_ticks(&cx, &chain_ask(expiry), tx).expect("opened");
-        tokio::time::timeout(Duration::from_secs(10), rx.recv())
-            .await
-            .expect("a row within a pass")
-            .expect("open");
-        regular.store(false, std::sync::atomic::Ordering::Relaxed);
-        let shut = "robinhood-agentic: option quotes publish 09:30 to 16:15 ET on trading days";
-        let edge = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                match rx.recv().await.expect("open") {
-                    TickEvent::Shut(why) if why == shut => return,
-                    _ => {}
-                }
-            }
-        })
-        .await;
-        assert!(edge.is_ok(), "no Shut at the session's close");
     }
 
     /// With the window seated, a contract's `Quote` row goes out as its chain row though the poll answers none.

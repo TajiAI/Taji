@@ -1268,8 +1268,11 @@ mod tests {
         );
     }
 
+    /// An id two kinds share is two rows, each read alone by its kind. A pane's row serves
+    /// its need, its props' schema and `forkable`, whether a write can fork it; a product's
+    /// its columns, and never `forkable`.
     #[test]
-    fn an_id_two_kinds_share_is_two_rows_each_read_alone() {
+    fn a_row_is_read_by_its_kind_and_id_and_serves_what_its_kind_holds() {
         let registry = registry();
         let parts = parts(&registry);
         let news: Vec<Kind> = (parts.rows(&Kind::ALL).into_iter())
@@ -1282,17 +1285,12 @@ mod tests {
             assert_eq!((one.kind, one.id.as_str()), (kind, "news"));
         }
         assert!(parts.one(Kind::Playbook, "news").is_none());
+
         let pane = parts.one(Kind::Pane, "chart").unwrap();
         assert_eq!(pane.needs[0].product, "bars", "{:?}", pane.needs);
         let product = parts.one(Kind::Product, "bars").unwrap();
         assert!(product.columns.is_some_and(|c| c.is_some()));
-    }
 
-    /// `forkable`, whether a write can fork it, is a core pane's word; no product has it.
-    #[test]
-    fn a_core_panes_row_serves_its_props_schema_and_says_whether_it_forks() {
-        let registry = registry();
-        let parts = parts(&registry);
         let schema = parts.one(Kind::Pane, "calendar").unwrap().schema;
         let schema =
             serde_json::to_string(&schema.expect("calendar's row carries a schema")).unwrap();
@@ -1377,61 +1375,12 @@ mod tests {
         assert!(Asked::of("kind=indicator,widget").is_err());
     }
 
-    /// A plugin's script's row answers at its bare name and at its plugin's version,
-    /// which reaches it on a Desk whose own custom has its name too.
+    /// A plugin's script's row takes its `[[kernel.indicators]]` row's category and
+    /// description, and the plugin's id without them or with its plugin off, whose manifest
+    /// is read no more. It answers at its bare name and at its plugin's version, which
+    /// reaches it on a Desk whose own custom has its name too.
     #[test]
-    fn the_catalogs_plugin_script_row_is_reached_at_its_version_past_a_custom_of_its_name() {
-        let host = taji_indicators_host::IndicatorHost::default();
-        let script = || taji_indicators_host::customs::Version {
-            name: "gex_net".into(),
-            n: 1,
-            source: "".into(),
-            manifest: Some(
-                serde_json::from_str(
-                    r#"{"name":"Net","pane":"own","inputs":[],"plots":[["net",{"kind":"line"}]]}"#,
-                )
-                .unwrap(),
-            ),
-            held: None,
-        };
-        let owner = taji_indicators_host::Owner {
-            plugin: "taji-gex".into(),
-            version: "0.1.0".into(),
-            enabled: std::sync::Arc::new(|| Ok(())),
-        };
-        host.replug(vec![(script(), owner)], Vec::new());
-        let desk = taji_types::DeskId::new();
-        host.customs.insert(Some(desk), script());
-        let world = crate::plugin::readiness::World {
-            shipped: Vec::new(),
-            servers: Vec::new(),
-            plugins: Vec::new(),
-            written: Vec::new(),
-        };
-        let registry = Registry::default();
-        let parts = Parts {
-            host: &host,
-            registry: &registry,
-            world,
-        };
-        let rows = parts.rows(&[Kind::Indicator]);
-        assert!(rows.iter().any(|r| r.id == "gex_net"));
-        assert!(matches!(
-            host.resolve(Some(desk), "gex_net@0.1.0"),
-            Ok(taji_indicators_host::Found::Script(None, _))
-        ));
-        // An alert's pin, and a binding added at it, reads the same row.
-        for definition in ["gex_net", "gex_net@0.1.0"] {
-            let one = parts.one(Kind::Indicator, definition).map(|r| r.id);
-            assert_eq!(one.as_deref(), Some("gex_net"), "{definition}");
-        }
-        assert!(parts.one(Kind::Indicator, "gex_net@0.2.0").is_none());
-    }
-
-    /// A plugin's script's catalog row takes its `[[kernel.indicators]]` row's
-    /// category and description, and the plugin's id without them.
-    #[test]
-    fn the_catalogs_plugin_script_row_takes_its_declared_category_and_description() {
+    fn a_plugin_scripts_row_takes_its_declared_words_and_is_reached_past_a_custom_of_its_name() {
         let host = taji_indicators_host::IndicatorHost::default();
         let script = |name: &str| {
             taji_indicators_host::customs::Version {
@@ -1447,15 +1396,21 @@ mod tests {
             held: None,
         }
         };
-        let owner = || taji_indicators_host::Owner {
-            plugin: "toy".into(),
+        let owner = |plugin: &str| taji_indicators_host::Owner {
+            plugin: plugin.into(),
             version: "0.1.0".into(),
             enabled: std::sync::Arc::new(|| Ok(())),
         };
         host.replug(
-            vec![(script("rank"), owner()), (script("bare"), owner())],
+            vec![
+                (script("rank"), owner("toy")),
+                (script("bare"), owner("toy")),
+                (script("off"), owner("gone")),
+            ],
             Vec::new(),
         );
+        let desk = taji_types::DeskId::new();
+        host.customs.insert(Some(desk), script("rank"));
         let world = crate::plugin::readiness::World {
             shipped: Vec::new(),
             servers: Vec::new(),
@@ -1478,6 +1433,22 @@ mod tests {
         };
         assert_eq!(of("rank"), ("Volatility", "Where it sits."));
         assert_eq!(of("bare"), ("toy", ""));
+        assert_eq!(of("off"), ("gone", ""));
+
+        assert!(matches!(
+            host.resolve(Some(desk), "rank@0.1.0"),
+            Ok(taji_indicators_host::Found::Script(None, _))
+        ));
+        // An alert's pin, and a binding added at it, reads the same row.
+        for (definition, id) in [
+            ("rank", "rank"),
+            ("rank@0.1.0", "rank"),
+            ("off@0.1.0", "off"),
+        ] {
+            let one = parts.one(Kind::Indicator, definition).map(|r| r.id);
+            assert_eq!(one.as_deref(), Some(id), "{definition}");
+        }
+        assert!(parts.one(Kind::Indicator, "rank@0.2.0").is_none());
     }
 
     /// A native's catalog row judges readiness off its plugin's manifest row's

@@ -1322,51 +1322,58 @@ mod tests {
         assert!(row.get("positions").is_none(), "{row}");
     }
 
+    /// A start refused is a `skipped` row with its sentence, never tried again; one
+    /// refused for the moment (`starting`) is tried again 5 seconds later, unless the
+    /// watch's switch is off by then.
     #[test]
-    fn a_refused_start_is_a_skipped_row_with_its_sentence() {
-        let rig = Rig::new();
-        let wakes = rig.wakes(1_000);
-        let refused = Reply::refusal(
-            Code::BadAgent,
-            "Agents: `claude` (Claude Code: not installed).",
-        );
-        rig.refusals.lock().unwrap().push_back(refused);
-        rig.fire("w1", true, 1_010, false, 1_010);
-        notes(&wakes, 1_010);
-        let row = &rows(&wakes)[0];
-        assert_eq!(
-            (row.state, row.why.as_deref(), row.session.as_deref()),
+    fn only_a_start_refused_for_the_moment_is_tried_again_while_its_switch_is_on() {
+        let uninstalled = "Agents: `claude` (Claude Code: not installed).";
+        let starting = "An Agent chat is already starting.";
+        for (case, refusal, still_on, refused, retried) in [
             (
-                WakeState::Skipped,
-                Some("Agents: `claude` (Claude Code: not installed)."),
-                None
-            )
-        );
-        wakes.tick(2_000);
-        assert_eq!(rig.woken(), 0, "never tried again");
-    }
-
-    #[test]
-    fn a_starting_refusal_is_tried_again_unless_the_switch_is_off_by_then() {
-        for (case, still_on, woken) in [("still on", true, 1), ("turned off", false, 0)] {
+                "not installed",
+                Reply::refusal(Code::BadAgent, uninstalled),
+                true,
+                vec![(WakeState::Skipped, Some(uninstalled.to_string()), None)],
+                0,
+            ),
+            (
+                "still on",
+                Reply::refusal(Code::Starting, starting),
+                true,
+                Vec::new(),
+                1,
+            ),
+            (
+                "turned off",
+                Reply::refusal(Code::Starting, starting),
+                false,
+                Vec::new(),
+                0,
+            ),
+        ] {
             let rig = Rig::new();
             let wakes = rig.wakes(1_000);
-            rig.refusals.lock().unwrap().push_back(Reply::refusal(
-                Code::Starting,
-                "An Agent chat is already starting.",
-            ));
+            rig.refusals.lock().unwrap().push_back(refusal);
             rig.fire("w1", true, 1_010, false, 1_010);
             notes(&wakes, 1_010);
-            assert!(rows(&wakes).is_empty(), "{case}");
+            let told: Vec<_> = (rows(&wakes).into_iter())
+                .map(|row| (row.state, row.why, row.session))
+                .collect();
+            assert_eq!(told, refused, "{case}");
             if !still_on {
                 rig.fire("w1", false, 1_010, false, 1_010);
             }
             wakes.tick(1_014);
             assert_eq!(rig.woken(), 0, "{case}: before its time");
             wakes.tick(1_015);
-            assert_eq!(rig.woken(), woken, "{case}");
+            assert_eq!(rig.woken(), retried, "{case}");
+            wakes.tick(2_000);
+            assert_eq!(rig.woken(), retried, "{case}: never tried again");
             let states: Vec<_> = rows(&wakes).iter().map(|row| row.state).collect();
-            assert_eq!(states, vec![WakeState::Running; woken], "{case}");
+            let mut want = vec![WakeState::Running; retried];
+            want.extend(refused.iter().map(|(state, ..)| *state));
+            assert_eq!(states, want, "{case}");
         }
     }
 
@@ -1429,8 +1436,10 @@ mod tests {
         ledger.ended(&id, WakeState::Done, None);
     }
 
+    /// An event folds into its own subject's wake, one live or under 300 seconds old, and
+    /// into no other's. The seventh start in an hour, whatever its subject, is skipped.
     #[test]
-    fn a_wake_on_a_subject_with_one_live_or_under_300_seconds_old_folds() {
+    fn an_event_folds_into_its_subjects_live_or_300_second_wake_and_a_seventh_an_hour_skips() {
         let mut ledger = ledger();
         ledger.started(WakeKind::Fault, SUBJECT, "t", None, "s", "claude", 0);
         assert_eq!(
@@ -1447,6 +1456,25 @@ mod tests {
         let at = |secs: i64| ledger.admit(WakeKind::Watch, "desk/d1/watches/w1", 1_000 + secs);
         assert_eq!(at(299), Verdict::Fold);
         assert_eq!(at(300), Verdict::Start);
+
+        // An hour of none started before it.
+        let base = 20_000;
+        for one in 0..6 {
+            let subject = format!("desk/d1/watches/w{one}");
+            assert_eq!(
+                ledger.admit(WakeKind::Watch, &subject, base + one),
+                Verdict::Start
+            );
+            ran(&mut ledger, WakeKind::Watch, &subject, base + one);
+        }
+        assert_eq!(
+            ledger.admit(WakeKind::Watch, "desk/d1/watches/w7", base + 60),
+            Verdict::Skip(HOUR_CAP.to_string())
+        );
+        assert_eq!(
+            ledger.admit(WakeKind::Watch, "desk/d1/watches/w7", base + HOUR_SECS + 6),
+            Verdict::Start
+        );
     }
 
     #[test]
@@ -1493,72 +1521,33 @@ mod tests {
         );
     }
 
+    /// The log is kept in its file, a row still running when it was written `stopped` by
+    /// the next run, and holds the newest hundred.
     #[test]
-    fn the_seventh_start_in_an_hour_skips() {
-        let mut ledger = ledger();
-        for one in 0..6 {
-            let subject = format!("desk/d1/watches/w{one}");
-            assert_eq!(ledger.admit(WakeKind::Watch, &subject, one), Verdict::Start);
-            ran(&mut ledger, WakeKind::Watch, &subject, one);
-        }
-        assert_eq!(
-            ledger.admit(WakeKind::Watch, "desk/d1/watches/w7", 60),
-            Verdict::Skip(HOUR_CAP.to_string())
-        );
-        assert_eq!(
-            ledger.admit(WakeKind::Watch, "desk/d1/watches/w7", HOUR_SECS + 6),
-            Verdict::Start
-        );
-    }
-
-    #[test]
-    fn read_marks_rows_and_unread_counts_the_rest() {
-        let mut ledger = ledger();
-        ran(&mut ledger, WakeKind::Watch, "desk/d1/watches/w1", 0);
-        ran(&mut ledger, WakeKind::Watch, "desk/d1/watches/w2", 0);
-        assert_eq!(ledger.log().unread, 2);
-        let first = ledger.rows[1].id.clone();
-        ledger.read(Some(std::slice::from_ref(&first))).unwrap();
-        assert_eq!(ledger.log().unread, 1);
-        assert!(ledger.rows[1].read);
-        assert_eq!(
-            ledger.read(Some(&["nope".to_string()])),
-            Err("no wake nope".to_string())
-        );
-        assert_eq!(ledger.log().unread, 1, "a refused read marks none");
-        ledger.read(None).unwrap();
-        assert_eq!(ledger.log().unread, 0);
-    }
-
-    #[test]
-    fn the_file_round_trips_and_a_running_row_loads_stopped() {
+    fn the_file_round_trips_a_running_row_stopped_and_keeps_the_newest_hundred() {
         let state = tempfile::tempdir().unwrap().keep();
         let mut ledger = Ledger::load(&state);
         ran(&mut ledger, WakeKind::Watch, "desk/d1/watches/w1", 0);
         ledger.started(WakeKind::Fault, SUBJECT, "t", Some("d1"), "s2", "codex", 5);
         let before = ledger.rows.clone();
-        let again = Ledger::load(&state);
+        let mut again = Ledger::load(&state);
         assert_eq!(again.rows[1], before[1]);
         assert_eq!(
             (again.rows[0].state, again.rows[0].why.as_deref()),
             (WakeState::Stopped, Some(RESTARTED))
         );
         assert_eq!(again.rows[0].session.as_deref(), Some("s2"));
-    }
 
-    #[test]
-    fn the_log_keeps_the_newest_hundred() {
-        let mut ledger = ledger();
         for at in 0..(KEPT as i64 + 5) {
             ran(
-                &mut ledger,
+                &mut again,
                 WakeKind::Watch,
                 &format!("desk/d1/watches/w{at}"),
                 at,
             );
         }
-        assert_eq!(ledger.rows.len(), KEPT);
-        assert_eq!(ledger.rows[0].at_utc, KEPT as i64 + 4);
+        assert_eq!(again.rows.len(), KEPT);
+        assert_eq!(again.rows[0].at_utc, KEPT as i64 + 4);
     }
 
     #[test]
@@ -1574,6 +1563,8 @@ mod tests {
         assert!(!state.join(FILE).exists());
     }
 
+    /// `read/agent/wakes` counts the unread, and `agent/wakes/read` marks the ids it is
+    /// handed, every row with none, framing `agent/wakes`; an id no row has marks nothing.
     #[test]
     fn the_routes_read_the_log_and_mark_it_read() {
         let state = tempfile::tempdir().unwrap().keep();
@@ -1585,12 +1576,14 @@ mod tests {
             Stamper::booted(),
         );
         let mut frames = wakes.changes.subscribe();
-        ran(
-            &mut wakes.ledger.lock().unwrap(),
-            WakeKind::Watch,
-            "desk/d1/watches/w1",
-            0,
-        );
+        for subject in ["desk/d1/watches/w1", "desk/d1/watches/w2"] {
+            ran(
+                &mut wakes.ledger.lock().unwrap(),
+                WakeKind::Watch,
+                subject,
+                0,
+            );
+        }
         let request = |method: &str, path: &str, body: &str| {
             super::super::in_process(
                 method,
@@ -1599,11 +1592,35 @@ mod tests {
                 taji_plugin::Scope::Local,
             )
         };
-        let read = wakes
-            .route(&request("GET", "/read/agent/wakes", ""))
-            .unwrap();
-        let log: serde_json::Value = serde_json::from_slice(&read.body).unwrap();
-        assert_eq!((read.status, &log["unread"]), (200, &serde_json::json!(1)));
+        let unread = || {
+            let read = wakes
+                .route(&request("GET", "/read/agent/wakes", ""))
+                .unwrap();
+            let log: serde_json::Value = serde_json::from_slice(&read.body).unwrap();
+            (read.status, log["unread"].clone())
+        };
+        let mut marked = |body: &str| {
+            let marked = wakes
+                .route(&request("POST", "/verb/agent/wakes/read", body))
+                .unwrap();
+            assert_eq!(
+                marked.status,
+                200,
+                "{}",
+                String::from_utf8_lossy(&marked.body)
+            );
+            assert!(matches!(
+                frames.try_recv(),
+                Ok(super::super::ws::Stamped(_, ModelEvent::Changed { path })) if path == "agent/wakes"
+            ));
+        };
+        assert_eq!(unread(), (200, json!(2)));
+
+        let first = rows(&wakes)[1].id.clone();
+        marked(&json!({ "ids": [first] }).to_string());
+        assert_eq!(unread(), (200, json!(1)));
+        assert!(rows(&wakes)[1].read);
+
         let refused = wakes
             .route(&request(
                 "POST",
@@ -1612,19 +1629,12 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(refused.status, 404);
-        let marked = wakes
-            .route(&request("POST", "/verb/agent/wakes/read", ""))
-            .unwrap();
-        assert_eq!(
-            marked.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&marked.body)
-        );
-        assert!(matches!(
-            frames.try_recv(),
-            Ok(super::super::ws::Stamped(_, ModelEvent::Changed { path })) if path == "agent/wakes"
-        ));
+        let body: Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!(body["reason"], "no wake nope");
+        assert_eq!(unread(), (200, json!(1)), "a refused read marks none");
+
+        marked("");
+        assert_eq!(unread(), (200, json!(0)));
         assert!(wakes.route(&request("GET", "/read/agent", "")).is_none());
     }
 }

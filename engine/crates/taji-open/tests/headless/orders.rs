@@ -13,32 +13,44 @@ use super::{boot, boot_at, boot_in, stream};
 pub const COVERS: &[(&str, fn())] = &[
     (
         "trading/{account}/draft/stage",
-        a_draft_is_staged_edited_cleared_and_placed,
+        a_draft_is_staged_edited_cleared_kept_through_a_relaunch_and_placed,
     ),
     (
         "trading/{account}/draft/edit",
-        a_draft_is_staged_edited_cleared_and_placed,
+        a_draft_is_staged_edited_cleared_kept_through_a_relaunch_and_placed,
     ),
     (
         "trading/{account}/draft/clear",
-        a_draft_is_staged_edited_cleared_and_placed,
+        a_draft_is_staged_edited_cleared_kept_through_a_relaunch_and_placed,
     ),
     (
         "trading/{account}/draft/place",
-        a_draft_is_staged_edited_cleared_and_placed,
+        a_draft_is_staged_edited_cleared_kept_through_a_relaunch_and_placed,
     ),
     (
         "/read/trading/taji_sim/ticket",
-        a_draft_is_staged_edited_cleared_and_placed,
+        a_draft_is_staged_edited_cleared_kept_through_a_relaunch_and_placed,
     ),
     ("trading/orders/{class}/preview", classes),
     ("trading/orders/{class}/place", classes),
     ("/read/trading/taji_sim/fills", classes),
-    ("/read/trading/taji_sim/orders", cancel),
-    ("trading/{account}/orders/{order}/cancel", cancel),
-    ("/read/events", cancel),
-    ("trading/{account}/orders/cancel_all", cancel),
-    ("trading/{account}/orders/{order}/reprice", reprice),
+    (
+        "/read/trading/taji_sim/orders",
+        a_resting_order_is_cancelled_or_repriced,
+    ),
+    (
+        "trading/{account}/orders/{order}/cancel",
+        a_resting_order_is_cancelled_or_repriced,
+    ),
+    ("/read/events", a_resting_order_is_cancelled_or_repriced),
+    (
+        "trading/{account}/orders/cancel_all",
+        a_resting_order_is_cancelled_or_repriced,
+    ),
+    (
+        "trading/{account}/orders/{order}/reprice",
+        a_resting_order_is_cancelled_or_repriced,
+    ),
     ("trading/{account}/account/market", positions),
     ("/read/busy", positions),
     ("/read/trading/taji_sim/account", positions),
@@ -146,11 +158,13 @@ impl Kernel {
 
 /// An edit with nothing staged is refused. A limit staged on the ticket is
 /// edited, each edit naming the rev the last answer gave, its quantity and then
-/// its price and side, each read back off the ticket; it is cleared, staged
-/// again and sent.
+/// its price and side, each read back off the ticket. It is cleared and staged
+/// again; the kernel stopped, the next launch judges and prices it again with
+/// nothing edited on it, under a rev of its own: the one it was staged with
+/// sends nothing.
 #[test]
-fn a_draft_is_staged_edited_cleared_and_placed() {
-    let kernel = boot();
+fn a_draft_is_staged_edited_cleared_kept_through_a_relaunch_and_placed() {
+    let mut kernel = boot();
     let edit = |body: Value| kernel.post("/verb/trading/taji_sim/draft/edit", &body);
     let (code, said) = edit(json!({"qty": "3", "rev": "00000000-0000-0000-0000-000000000000"}));
     assert_eq!(
@@ -188,10 +202,20 @@ fn a_draft_is_staged_edited_cleared_and_placed() {
 
     let (code, staged) = kernel.post("/verb/trading/taji_sim/draft/stage", &stage);
     assert_eq!(code, 200, "{staged}");
-    let (code, placed) = kernel.post(
-        "/verb/trading/taji_sim/draft/place",
-        &json!({"rev": staged["rev"]}),
-    );
+    let clear = |face: &Value| face["disposition"]["chip"] == "ADVISORY · CLEAR";
+    kernel.until(TICKET, clear);
+
+    let root = std::mem::replace(&mut kernel.root, tempfile::tempdir().unwrap());
+    drop(kernel);
+    let kernel = boot_in(root);
+    let face = kernel.until(TICKET, clear);
+    assert_eq!(face["header"], "FAKE · BUY · LIMIT 50.00", "{face}");
+
+    let place =
+        |rev: &Value| kernel.post("/verb/trading/taji_sim/draft/place", &json!({ "rev": rev }));
+    let (code, said) = place(&staged["rev"]);
+    assert_eq!(code, 409, "{said}");
+    let (code, placed) = place(&face["rev"]);
     assert_eq!(code, 202, "{placed}");
     let id = placed["intent_id"].as_str().expect("an intent id");
     let row = kernel.order(id, true, |row| row["line_state"] == "WORKING");
@@ -308,9 +332,10 @@ fn classes() {
     }
 }
 
-/// Cancel one resting limit, then cancel_all over two more.
+/// Cancel one resting limit, then cancel_all over two more, then move a last
+/// one's price.
 #[test]
-fn cancel() {
+fn a_resting_order_is_cancelled_or_repriced() {
     let kernel = boot();
     let id = kernel.buy(json!({"Limit": "50"}));
     kernel.order(&id, true, |row| row["line_state"] == "WORKING");
@@ -350,13 +375,8 @@ fn cancel() {
     assert_eq!(said["answer"], "CANCELLED 2 of 2", "{said}");
     let working = kernel.read("/read/trading/taji_sim/orders?working=1");
     assert_eq!(working["rows"], json!([]), "{working}");
-}
 
-/// Move a resting limit's price.
-#[test]
-fn reprice() {
-    let kernel = boot();
-    let id = kernel.buy(json!({"Limit": "50"}));
+    let id = kernel.buy(json!({"Limit": "47"}));
     kernel.order(&id, true, |row| row["line_state"] == "WORKING");
     let (code, said) = kernel.post(
         &format!("/verb/trading/taji_sim/orders/{id}/reprice"),
@@ -525,25 +545,4 @@ fn a_repeat_after_a_relaunch_places_nothing() {
     );
     let orders = kernel.read("/read/trading/taji_sim/orders");
     assert_eq!(orders["rows_total"], 1, "{orders}");
-}
-
-/// A draft on the ticket when the kernel stopped is judged and priced again at
-/// the next launch, with nothing edited on it.
-#[test]
-fn a_draft_kept_through_a_relaunch_is_judged_again() {
-    let mut kernel = boot();
-    let stage = json!({
-        "symbol": "equity:FAKE", "side": "buy", "price": "50", "spot": "101.15",
-        "qty": "1", "order_type": "limit", "tif": "GTC",
-    });
-    let (code, staged) = kernel.post("/verb/trading/taji_sim/draft/stage", &stage);
-    assert_eq!(code, 200, "{staged}");
-    let clear = |face: &Value| face["disposition"]["chip"] == "ADVISORY · CLEAR";
-    kernel.until(TICKET, clear);
-
-    let root = std::mem::replace(&mut kernel.root, tempfile::tempdir().unwrap());
-    drop(kernel);
-    let kernel = boot_in(root);
-    let face = kernel.until(TICKET, clear);
-    assert_eq!(face["rev"], staged["rev"], "{face}");
 }

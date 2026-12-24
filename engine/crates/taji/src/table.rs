@@ -1939,27 +1939,6 @@ mod tests {
     /// Monday 2024-04-01, midnight UTC: eight weeks with no market holiday.
     const MONDAY: i64 = 1_711_929_600;
 
-    /// A trigger it does not read is refused with that trigger's fault; a
-    /// member beside `trigger` is refused by name.
-    #[test]
-    fn a_where_answers_its_own_error() {
-        let refused = |filter: Value| {
-            serde_json::from_value::<Where>(filter)
-                .unwrap_err()
-                .to_string()
-        };
-        let trigger = |of: Value| {
-            json!({"symbol": "equity:SPY", "when": "crosses_up", "of": of,
-                   "price": 3, "session": "regular"})
-        };
-        let said = refused(
-            json!({"trigger": trigger(json!({"indicator": {"name": "rsi", "plot": "rsi"}}))}),
-        );
-        assert!(said.contains("missing field `params`"), "{said}");
-        let said = refused(json!({"trigger": trigger(json!("price")), "and": 1}));
-        assert!(said.contains("unknown field `and`"), "{said}");
-    }
-
     /// `n` weekday bars from [`MONDAY`], bar `i` closing at `base + i`.
     fn bars(n: usize, base: f64) -> Vec<OHLCV> {
         (0..n)
@@ -2245,8 +2224,11 @@ mod tests {
         )
     }
 
+    /// A line is its latest row knowable by the table's instant (C4): before a
+    /// row is, it fills nothing and is a gap. One not from EDGAR is named not
+    /// point-in-time.
     #[test]
-    fn a_line_is_its_latest_row_and_one_not_from_edgar_is_named_not_point_in_time() {
+    fn a_line_is_its_latest_row_knowable_by_the_instant_and_one_not_from_edgar_is_named() {
         let plane = Planted::default();
         let plane = lines(
             plane,
@@ -2285,10 +2267,7 @@ mod tests {
             roe.how
         );
         assert!(table.gaps.is_empty(), "{:?}", table.gaps);
-    }
 
-    #[test]
-    fn a_look_ahead_row_fills_nothing_as_of_before_it() {
         let knowable = day(20) + 15 * 3_600;
         let plane = lines(
             Planted::default(),
@@ -2614,7 +2593,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fold_over_fundamentals_keeps_the_period_it_names() {
+    fn a_fold_over_fundamentals_keeps_the_period_it_names_and_names_rows_not_point_in_time() {
         let income = |knowable: i64, period: Period, value: f64| fundamentals::Row {
             kind: Some(FundamentalKind::Income),
             period: Some(period),
@@ -2666,10 +2645,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(why.starts_with("no period yearly: annual, "), "{why}");
-    }
 
-    #[test]
-    fn a_fold_over_fundamentals_names_the_providers_that_are_not_point_in_time() {
         let plane = lines(
             Planted::default(),
             "equity:SIMA",
@@ -2817,8 +2793,10 @@ mod tests {
         assert!(why.contains("its events name none"), "{why}");
     }
 
+    /// A trigger a `where` does not read is refused with that trigger's fault;
+    /// a member beside `trigger` is refused by name.
     #[test]
-    fn where_keeps_the_rows_its_tests_or_its_trigger_pass() {
+    fn a_where_keeps_the_rows_its_tests_or_its_trigger_pass_and_answers_its_own_error() {
         let plane = Planted::default()
             .bars("equity:SIMA", bars(40, 100.0))
             .bars("equity:SIMB", bars(40, 50.0));
@@ -2849,6 +2827,22 @@ mod tests {
         let latest = json!({"universe": universe, "columns": ["last"], "where": {"last": {"eq_latest": true}}});
         let refused = on(&plane, latest, at(), &[], dir.path()).unwrap_err();
         assert!(refused.contains("where last: eq_latest"), "{refused}");
+
+        let refused = |filter: Value| {
+            serde_json::from_value::<Where>(filter)
+                .unwrap_err()
+                .to_string()
+        };
+        let trigger = |of: Value| {
+            json!({"symbol": "equity:SPY", "when": "crosses_up", "of": of,
+                   "price": 3, "session": "regular"})
+        };
+        let said = refused(
+            json!({"trigger": trigger(json!({"indicator": {"name": "rsi", "plot": "rsi"}}))}),
+        );
+        assert!(said.contains("missing field `params`"), "{said}");
+        let said = refused(json!({"trigger": trigger(json!("price")), "and": 1}));
+        assert!(said.contains("unknown field `and`"), "{said}");
     }
 
     #[test]
@@ -3111,8 +3105,11 @@ mod tests {
         }
     }
 
+    /// Bars that stop sessions before the last the calendar closes by the
+    /// instant (a live edge refused) are no `last`: a stale close is null,
+    /// its gap naming the provider and the day it answered through.
     #[test]
-    fn a_refused_read_is_a_null_cell_and_a_gap_naming_the_providers_tried() {
+    fn a_refused_read_or_a_stale_close_is_a_null_cell_and_a_gap_naming_the_providers_tried() {
         let table = computed(
             &Refusing,
             json!({"universe": {"list": ["equity:SIMA", "equity:SIMB"]},
@@ -3134,13 +3131,7 @@ mod tests {
                 (Some("equity:SIMB"), vec![provider()])
             ]
         );
-    }
 
-    /// Bars that stop sessions before the last the calendar closes by the
-    /// instant (a live edge refused) are no `last`: a stale close is null,
-    /// its gap naming the provider and the day it answered through.
-    #[test]
-    fn a_close_older_than_the_last_bar_closed_by_the_instant_is_null_with_a_gap() {
         let plane = (Planted::default())
             .bars("equity:SIMA", bars(25, 100.0))
             .bars("equity:SIMB", bars(40, 100.0));

@@ -549,25 +549,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_link_that_held_no_lock_lands_as_last_alone() {
-        let mut linking = Linking::default();
-        linking.landed("data/link", "databento", Some("rejected"), None);
-        let (held, last) = linking.node();
-        assert_eq!(held["record"], Value::Null);
-        assert_eq!(
-            (&last["verb"], &last["record"], &last["ok"], &last["err"]),
-            (
-                &json!("data/link"),
-                &json!("databento"),
-                &json!(false),
-                &json!("rejected")
-            )
-        );
-        assert!(last["at_utc"].is_i64(), "{last}");
-        assert!(linking.refusal().is_none(), "no lock is taken");
-    }
-
+    /// The node reads the link in flight, then how it ended; one that held no
+    /// lock, a data key's, lands as the last alone.
     #[test]
     fn the_node_reads_linking_then_last() {
         let mut linking = Linking::default();
@@ -593,5 +576,20 @@ mod tests {
         assert_eq!(last["err"], "denied");
         assert_eq!(last["record"], "tradestation");
         assert_eq!(last["accounts"], json!([]));
+
+        linking.landed("data/link", "databento", Some("rejected"), None);
+        let (held, last) = linking.node();
+        assert_eq!(held["record"], Value::Null);
+        assert_eq!(
+            (&last["verb"], &last["record"], &last["ok"], &last["err"]),
+            (
+                &json!("data/link"),
+                &json!("databento"),
+                &json!(false),
+                &json!("rejected")
+            )
+        );
+        assert!(last["at_utc"].is_i64(), "{last}");
+        assert!(linking.refusal().is_none(), "no lock is taken");
     }
 }

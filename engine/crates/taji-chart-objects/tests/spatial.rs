@@ -154,7 +154,7 @@ fn objects_in_region_returns_every_entry_the_region_meets_and_no_other() {
 }
 
 #[test]
-fn update_moves_its_entry_and_leaves_the_others_where_they_were() {
+fn update_moves_its_entry_alone_and_refuses_an_id_it_does_not_hold() {
     // Each of `others` comes with a point it is found at.
     for (case, target, others, new_aabb, old_point, new_point, radius) in [
         (
@@ -217,11 +217,8 @@ fn update_moves_its_entry_and_leaves_the_others_where_they_were() {
             );
         }
     }
-}
 
-#[test]
-fn spatial_update_missing_id_returns_not_found() {
-    // caller bug surfaces via NotFound rather than silent insert.
+    // A caller's bug: refused, never a silent insert.
     let mut idx = SpatialIndex::new();
     let phantom_id = ObjectId::new();
     let new_aabb = ChartAabb {
@@ -235,6 +232,5 @@ fn spatial_update_missing_id_returns_not_found() {
         Err(SpatialIndexError::NotFound { id }) => assert_eq!(id, phantom_id),
         other => panic!("expected NotFound, got {other:?}"),
     }
-    // No silent insert: index still empty.
     assert_eq!(idx.len(), 0);
 }

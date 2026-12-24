@@ -419,44 +419,21 @@ mod tests {
         );
     }
 
-    /// Re-seating the root: `reseat` drops the
-    /// bridge and boots another. NOTHING of the old one may still be running —
-    /// the old root owns the hub, which owns the venue's ONE stream socket, so
-    /// a task still holding it means two sockets in one process and every dial
-    /// the new root makes answers 406 for the rest of its life.
-    ///
-    /// A `Weak` rather than a strong count: the question is whether the root is
-    /// GONE, and every owner that can keep it is upstream of this assertion.
-    #[test]
-    fn a_replaced_bridge_leaves_no_root_behind() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let sim = accounts::ensure_sim(dir.path()).expect("the sim row");
-        let rt = runtime();
-        let bridge =
-            booted(&[sim], &rt, dir.path().to_path_buf(), None, None).expect("the sim arm boots");
-        let root = Arc::downgrade(&bridge.root);
-
-        // `reseat`: the bridge goes after its arms were taken by
-        // `carry()`, then another boots over them.
-        let carry = bridge.root.carry();
-        drop(bridge);
-
-        // The tasks are aborted on the runtime, which needs a turn to drop
-        // what they held.
-        taji_types::testing::until("the replaced root is still owned by something", || {
-            root.strong_count() == 0
-        });
-        drop(carry);
-    }
-
     /// A re-seat hands the new root the hub the old one held, so the vendor
     /// upstreams outlive the boot, when the hub [`carries`] the rows, and
     /// binds every row the old root carried, though the vault is locked.
     /// Without one it opens its own.
     ///
+    /// NOTHING of the old root may still be running: it owns the hub, which
+    /// owns the venue's ONE stream socket, so a task still holding it means two
+    /// sockets in one process and every dial the new root makes answers 406 for
+    /// the rest of its life. A `Weak` rather than a strong count: the question
+    /// is whether the root is GONE, and every owner that can keep it is upstream
+    /// of this assertion.
+    ///
     /// [`carries`]: taji_trading::hub::Hub::carries
     #[test]
-    fn a_re_seat_carries_the_hub_and_binds_its_arms_without_the_vault() {
+    fn a_re_seat_carries_the_hub_binds_its_arms_without_the_vault_and_leaves_no_root_behind() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let sim = accounts::ensure_sim(dir.path()).expect("the sim row");
         let rt = runtime();
@@ -470,6 +447,7 @@ mod tests {
         .expect("the sim arm boots");
         let accounts = first.accounts.clone();
         let hub = first.root.hub().clone();
+        let root = Arc::downgrade(&first.root);
         assert!(
             hub.carries(std::slice::from_ref(&sim), dir.path(), None),
             "the rows that booted the hub want what it holds"
@@ -477,6 +455,11 @@ mod tests {
         let carry = first.root.carry();
         assert!(Arc::ptr_eq(&carry.hub, &hub));
         drop(first);
+        // The tasks are aborted on the runtime, which needs a turn to drop
+        // what they held.
+        taji_types::testing::until("the replaced root is still owned by something", || {
+            root.strong_count() == 0
+        });
 
         let carried = booted(
             std::slice::from_ref(&sim),

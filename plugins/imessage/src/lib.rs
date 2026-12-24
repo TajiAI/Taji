@@ -713,6 +713,8 @@ mod tests {
         );
     }
 
+    /// Of the rows, the owner's iMessage in the self-chat alone is heard. No other
+    /// conversation's text is so much as read off the database, and `hear` refuses one.
     #[test]
     fn only_the_owners_imessage_in_the_self_chat_is_heard() {
         let mut f = Fixture::new("owner");
@@ -723,7 +725,18 @@ mod tests {
         });
         f.insert(Msg {
             handle: 2,
+            chat: 2,
+            from_me: true,
+            ..Msg::owner("the owner's text to a stranger")
+        });
+        f.insert(Msg {
+            handle: 2,
             ..Msg::owner("a stranger in the self-chat")
+        });
+        f.insert(Msg {
+            handle: 2,
+            chat: 3,
+            ..Msg::owner("a group member")
         });
         f.insert(Msg {
             chat: 3,
@@ -751,8 +764,12 @@ mod tests {
         );
         assert_eq!(heard[0].at_utc, APPLE_EPOCH + 800_000_000);
 
-        // `fetch`'s SQL drops each of the others first: `hear` refuses them by itself too.
         let own = own_addresses(&reader).unwrap();
+        let rows = fetch(&reader, &own, 0).unwrap();
+        let texts: Vec<_> = rows.iter().filter_map(|(_, r)| r.text.as_deref()).collect();
+        assert_eq!(texts, ["a sent receipt", "mine"]);
+
+        // `hear` refuses each of the others by itself too.
         let hears = |change: fn(&mut Row)| {
             let mut row = Row {
                 guid: "guid".into(),
@@ -774,40 +791,6 @@ mod tests {
         assert!(!hears(|r| r.style = Some(43)), "a group");
         assert!(!hears(|r| r.service = Some("SMS".into())), "an SMS");
         assert!(!hears(|r| r.from_me = true), "a sent receipt");
-    }
-
-    #[test]
-    fn another_persons_and_a_group_row_never_reach_hear() {
-        let mut f = Fixture::new("reach");
-        f.insert(Msg {
-            handle: 2,
-            chat: 2,
-            ..Msg::owner("a stranger's DM")
-        });
-        f.insert(Msg {
-            handle: 2,
-            chat: 2,
-            from_me: true,
-            ..Msg::owner("the owner's text to a stranger")
-        });
-        f.insert(Msg {
-            handle: 2,
-            chat: 3,
-            ..Msg::owner("a group member")
-        });
-        f.insert(Msg {
-            chat: 3,
-            ..Msg::owner("the owner in a group")
-        });
-        f.insert(Msg {
-            service: "SMS",
-            ..Msg::owner("an SMS")
-        });
-        f.insert(Msg::owner("mine"));
-        let reader = open(&f.path).unwrap();
-        let rows = fetch(&reader, &own_addresses(&reader).unwrap(), 0).unwrap();
-        let texts: Vec<_> = rows.iter().filter_map(|(_, r)| r.text.as_deref()).collect();
-        assert_eq!(texts, ["mine"]);
     }
 
     #[test]

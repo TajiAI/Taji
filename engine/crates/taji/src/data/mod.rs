@@ -2939,6 +2939,9 @@ pub(crate) mod static_pipeline_tests {
         taji_types::px::from_f64(v).unwrap()
     }
 
+    /// A new chart's session is the last chosen, else its class's own. A future
+    /// whose calendar is one session (LE) names none, as an index: no RTH/ETH
+    /// to pick.
     #[test]
     fn a_charts_default_session_is_the_last_chosen_else_its_classs_own() {
         let tf = Timeframe::FiveMinute;
@@ -3002,12 +3005,6 @@ pub(crate) mod static_pipeline_tests {
         ] {
             assert_eq!(key.session, session, "{key:?}");
         }
-    }
-
-    /// A future whose calendar is one session (LE) names none, as an index: no RTH/ETH to pick.
-    #[test]
-    fn a_one_session_future_names_no_session() {
-        let tf = Timeframe::FiveMinute;
         assert!(chart_named(&crate::it("future:ESZ26"), tf));
         assert!(!chart_named(&crate::it("future:LEZ26"), tf));
         assert!(!chart_named(&crate::it("index:$SPX"), tf));
@@ -3019,8 +3016,6 @@ pub(crate) mod static_pipeline_tests {
     struct Fake {
         streams: Option<ProviderId>,
         history: Option<ProviderId>,
-        linked: Vec<ProviderId>,
-        grants: hub::grants::Grants,
     }
 
     impl Fake {
@@ -3035,14 +3030,6 @@ pub(crate) mod static_pipeline_tests {
 
     #[async_trait::async_trait]
     impl HistoryPlane for Fake {
-        fn linked(&self) -> Vec<ProviderId> {
-            self.linked.clone()
-        }
-
-        fn grants(&self) -> hub::grants::Grants {
-            self.grants.clone()
-        }
-
         fn source(
             &self,
             ask: &Get,
@@ -3369,57 +3356,12 @@ pub(crate) mod static_pipeline_tests {
             );
         }
     }
-    /// A session's last intraday bucket, cut short by the close, goes final on
-    /// its last minute.
-    #[test]
-    fn a_sessions_last_short_bucket_closes_at_the_close() {
-        for (case, session, at, last) in [
-            (
-                "a regular 1h 15:30",
-                EquitySession::Regular,
-                RTH_OPEN + 6 * 3600,
-                true,
-            ),
-            // Fri 2026-11-27 12:30 ET, a 13:00 close.
-            (
-                "a half day's 12:30",
-                EquitySession::Regular,
-                1_795_800_600,
-                true,
-            ),
-            (
-                "a pre session's 09:00, at the regular open",
-                EquitySession::Pre,
-                RTH_OPEN - 30 * 60,
-                true,
-            ),
-            (
-                "a bucket the session runs past, at its half",
-                EquitySession::Regular,
-                RTH_OPEN,
-                false,
-            ),
-        ] {
-            let times: Vec<i64> = (0..30).map(|m| at + m * 60).collect();
-            let out = step(
-                Timeframe::OneHour,
-                &mut on(session),
-                closed(&times),
-                &crate::it("equity:AAPL"),
-                ANY,
-            );
-            assert_eq!(
-                out.last().map(|(bar, fin)| (bar.time, *fin)),
-                Some((at, last)),
-                "{case}"
-            );
-        }
-    }
 
     /// A folded intraday bar is final only once a closed minute, or a seconds
-    /// chart's closed second, ends its bucket; a daily one never, its last
-    /// minute closing at the session's end. A 1m or 1 s chart folds nothing:
-    /// it forwards each as it is.
+    /// chart's closed second, ends its bucket or the session that cuts it
+    /// short, each session's buckets counting from its own open; a daily one
+    /// never, its last minute closing at the session's end. A 1m or 1 s chart
+    /// folds nothing: it forwards each as it is.
     #[test]
     fn a_folded_bar_closes_with_its_last_minute() {
         let t0 = 1_790_279_700; // 15:55 ET, a 5m bucket start
@@ -3428,10 +3370,52 @@ pub(crate) mod static_pipeline_tests {
         let seconds: Vec<FeedEvent> = (0..6)
             .map(|s| FeedEvent::closed(minute(t0 + s, 1.0, 1.0)))
             .collect();
-        for (case, tf, events, now, bars) in [
+        let half_hour = |at: i64| closed(&(0..30).map(|m| at + m * 60).collect::<Vec<_>>());
+        // Its bars, the last final or not.
+        let hourly = |at: i64, last: bool| -> Vec<(i64, bool)> {
+            (0..30).map(|m| (at, last && m == 29)).collect()
+        };
+        let regular = EquitySession::Regular;
+        let (half_past_three, pre_nine) = (RTH_OPEN + 6 * 3600, RTH_OPEN - 30 * 60);
+        // Fri 2026-11-27 12:30 ET, a 13:00 close.
+        let half_day = 1_795_800_600;
+        for (case, tf, session, events, now, bars) in [
+            (
+                "a regular 1h 15:30",
+                Timeframe::OneHour,
+                regular,
+                half_hour(half_past_three),
+                ANY,
+                hourly(half_past_three, true),
+            ),
+            (
+                "a half day's 12:30",
+                Timeframe::OneHour,
+                regular,
+                half_hour(half_day),
+                ANY,
+                hourly(half_day, true),
+            ),
+            (
+                "a pre session's 09:00, at the regular open",
+                Timeframe::OneHour,
+                EquitySession::Pre,
+                half_hour(pre_nine),
+                ANY,
+                hourly(pre_nine, true),
+            ),
+            (
+                "a bucket the session runs past, at its half",
+                Timeframe::OneHour,
+                regular,
+                half_hour(RTH_OPEN),
+                ANY,
+                hourly(RTH_OPEN, false),
+            ),
             (
                 "a 5m bar on its fifth minute",
                 Timeframe::FiveMinute,
+                regular,
                 vec![
                     FeedEvent::closed(minute(t0 + 180, 1.0, 1.0)),
                     FeedEvent::Forming(minute(t0 + 240, 1.0, 1.0)),
@@ -3443,6 +3427,7 @@ pub(crate) mod static_pipeline_tests {
             (
                 "the vendor's day, not 15:59's close, is the final bar",
                 Timeframe::Daily,
+                regular,
                 vec![
                     FeedEvent::closed(minute(t0 + 180, 1.0, 1.0)),
                     FeedEvent::closed(minute(t0 + 240, 1.0, 1.0)),
@@ -3453,6 +3438,7 @@ pub(crate) mod static_pipeline_tests {
             (
                 "a 5 s bar on its fifth second, not its first",
                 word("5s"),
+                regular,
                 seconds.clone(),
                 ANY,
                 vec![
@@ -3467,25 +3453,20 @@ pub(crate) mod static_pipeline_tests {
             (
                 "a 1 s bar each second",
                 word("1s"),
+                regular,
                 seconds,
                 ANY,
                 (0..6).map(|s| (t0 + s, true)).collect(),
             ),
         ] {
-            let out = step(
-                tf,
-                &mut on(EquitySession::Regular),
-                events,
-                &crate::it("equity:AAPL"),
-                now,
-            );
+            let out = step(tf, &mut on(session), events, &crate::it("equity:AAPL"), now);
             let said: Vec<(i64, bool)> = out.iter().map(|(bar, c)| (bar.time, *c)).collect();
             assert_eq!(said, bars, "{case}");
         }
         let (closed, forming) = (minute(t0, 1.0, 10.0), minute(t0 + 60, 2.0, 5.0));
         let out = step(
             Timeframe::OneMinute,
-            &mut on(EquitySession::Regular),
+            &mut on(regular),
             vec![FeedEvent::closed(closed), FeedEvent::Forming(forming)],
             &crate::it("equity:AAPL"),
             ANY,
@@ -3604,7 +3585,8 @@ pub(crate) mod static_pipeline_tests {
 
     /// An equity's day is its regular hours; a future's opens 18:00 ET the day
     /// before and dates by its 17:00 close; crypto's is the UTC day, weekend
-    /// included.
+    /// included. Over a history the bar takes that series' daily stamp, not UTC
+    /// midnight.
     #[test]
     fn a_daily_fold_takes_its_classs_own_session_alone() {
         let at_1558 = 1_790_279_880; // 2026-09-24 15:58 ET
@@ -3613,20 +3595,49 @@ pub(crate) mod static_pipeline_tests {
         let wednesday = tuesday + 86_400;
         let at_1759 = tuesday + 79_140; // 17:59 EDT
         let sunday_0200 = tuesday + 5 * 86_400 + 7_200;
+        // A series stamped 04:00Z whose last bar is at `base`.
+        let after = |base: i64| Fold {
+            base: Some(minute(base, 1.0, 1.0)),
+            stamp: 14_400,
+            ..on(EquitySession::Regular)
+        };
+        let bare = || on(EquitySession::Regular);
         // `first`, a close a minute from it, the clock, and each bar's day and close.
-        for (case, symbol, first, closes, volume, now, bars) in [
+        for (case, symbol, mut fold, first, closes, volume, now, bars) in [
+            (
+                "a new day after yesterday's bar takes the series' stamp",
+                "equity:AAPL",
+                after(thursday - 86_400 + 14_400),
+                at_1558,
+                &[2.0][..],
+                1.0,
+                at_1558 + 60,
+                &[(thursday + 14_400, 2.0)][..],
+            ),
+            (
+                "today's bar keeps its own stamp",
+                "equity:AAPL",
+                after(thursday + 18_000),
+                at_1558,
+                &[2.0],
+                1.0,
+                at_1558 + 60,
+                &[(thursday + 18_000, 2.0)],
+            ),
             (
                 "15:58 and 15:59 emit; 16:00 on do not",
                 "equity:AAPL",
+                bare(),
                 at_1558,
-                &[100.0, 101.0, 102.0, 103.0, 104.0][..],
+                &[100.0, 101.0, 102.0, 103.0, 104.0],
                 10.0,
                 at_1558 + 60,
-                &[(thursday, 100.0), (thursday, 101.0)][..],
+                &[(thursday, 100.0), (thursday, 101.0)],
             ),
             (
                 "17:59 is the break; 18:00 and 18:01 emit, Wednesday's",
                 "future:ESZ26",
+                bare(),
                 at_1759,
                 &[1.0, 2.0, 3.0],
                 1.0,
@@ -3636,6 +3647,7 @@ pub(crate) mod static_pipeline_tests {
             (
                 "Sunday's",
                 "crypto:BTC/USD",
+                bare(),
                 sunday_0200,
                 &[1.0],
                 1.0,
@@ -3646,45 +3658,11 @@ pub(crate) mod static_pipeline_tests {
             let events = (closes.iter().zip(0..))
                 .map(|(close, i)| FeedEvent::closed(minute(first + i * 60, *close, volume)))
                 .collect();
-            let out = fold_step(
-                Timeframe::Daily,
-                &mut on(EquitySession::Regular),
-                events,
-                symbol,
-                now,
-            );
+            let out = fold_step(Timeframe::Daily, &mut fold, events, symbol, now);
             let said: Vec<_> = out.iter().map(|bar| (bar.time, bar.close)).collect();
             let bars: Vec<_> = bars.iter().map(|&(day, close)| (day, d(close))).collect();
             assert_eq!(said, bars, "{case}: {out:?}");
         }
-    }
-
-    /// The new day's first bar takes the history's stamp, not UTC midnight.
-    #[test]
-    fn a_daily_fold_stamps_the_new_day_the_series_way() {
-        let at_1558 = 1_790_279_880; // 2026-09-24 15:58 ET
-        let midnight = bar_start(at_1558, Timeframe::Daily);
-        let fold_on = |base: i64| {
-            let mut fold = Fold {
-                base: Some(minute(base, 1.0, 1.0)),
-                stamp: 14_400,
-                ..on(EquitySession::Regular)
-            };
-            fold_step(
-                Timeframe::Daily,
-                &mut fold,
-                vec![FeedEvent::closed(minute(at_1558, 2.0, 1.0))],
-                "equity:AAPL",
-                at_1558 + 60,
-            )[0]
-            .time
-        };
-        assert_eq!(fold_on(midnight - 86_400 + 14_400), midnight + 14_400);
-        assert_eq!(
-            fold_on(midnight + 18_000),
-            midnight + 18_000,
-            "the base's own"
-        );
     }
 
     /// A closed minute landing in an older bucket, minutes or a day later,
@@ -3839,25 +3817,33 @@ pub(crate) mod static_pipeline_tests {
         }
     }
 
-    /// Today's daily bar keeps the history's open, range and volume, extended
+    /// A bar above intraday keeps the history's open, range and volume, extended
     /// hours and all, and adds only the minutes after the seed's (7.02M read
     /// 6.0M once live), with no seed minutes too (a refused seed read): a live
-    /// minute never stands in for the day.
+    /// minute never stands in for the day, nor a week's later day for its
+    /// earlier one.
     #[test]
-    fn a_live_minute_adds_to_the_historys_daily_bar() {
+    fn a_live_minute_adds_to_the_historys_daily_or_weekly_bar() {
         let at_1558 = 1_790_279_880; // 2026-09-24 15:58 ET
         let open = at_1558 - 23_280; // 09:30 ET
         let today = bar_start(at_1558, Timeframe::Daily) + 14_400;
-        for (case, day, minutes, seeded, [o, h, l, c, v]) in [
+        let monday = bar_start(RTH_OPEN, Timeframe::Weekly);
+        // The history's bar, the seed's minutes at `loaded` and what they send,
+        // each live minute's time, close, volume and clock, and the bar after them.
+        for (case, tf, held, minutes, loaded, seeded, live, (time, [o, h, l, c, v])) in [
             (
                 "seeded",
+                Timeframe::Daily,
                 minute(today, 2.0, 1_000.0),
                 vec![minute(open, 1.0, 10.0), minute(open + 60, 2.0, 20.0)],
+                at_1558,
                 vec![(today, d(1_000.0))],
-                [2.0, 3.0, 1.0, 3.0, 1_005.0],
+                vec![(at_1558, 3.0, 5.0, at_1558 + 60)],
+                (today, [2.0, 3.0, 1.0, 3.0, 1_005.0]),
             ),
             (
                 "no seed minutes",
+                Timeframe::Daily,
                 OHLCV {
                     open: d(1.0),
                     high: d(9.0),
@@ -3865,25 +3851,46 @@ pub(crate) mod static_pipeline_tests {
                     ..minute(today, 2.0, 1_000.0)
                 },
                 Vec::new(),
+                at_1558,
                 Vec::new(),
-                [1.0, 9.0, 0.5, 3.0, 1_005.0],
+                vec![(at_1558, 3.0, 5.0, at_1558 + 60)],
+                (today, [1.0, 9.0, 0.5, 3.0, 1_005.0]),
+            ),
+            (
+                "a week's second day lays onto its first",
+                Timeframe::Weekly,
+                OHLCV {
+                    open: d(2.0),
+                    high: d(5.0),
+                    low: d(1.0),
+                    close: d(2.0),
+                    volume: d(1_000.0),
+                    ..minute(monday, 2.0, 0.0)
+                },
+                Vec::new(),
+                RTH_OPEN,
+                Vec::new(),
+                vec![
+                    (RTH_OPEN + 60, 9.0, 10.0, RTH_OPEN + 60),
+                    (RTH_OPEN + 86_400, 3.0, 20.0, RTH_OPEN + 86_400),
+                ],
+                (monday, [2.0, 9.0, 1.0, 3.0, 1_030.0]),
             ),
         ] {
-            let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::Daily);
-            let (mut fold, sent) = Fold::over(&key, &[day], minutes, at_1558);
+            let key = SubscriptionKey::new(crate::it("equity:AAPL"), tf);
+            let (mut fold, sent) = Fold::over(&key, &[held], minutes, loaded);
             let sent: Vec<_> = sent.iter().map(|(bar, _)| (bar.time, bar.volume)).collect();
             assert_eq!(sent, seeded, "{case}");
-            let out = fold_step(
-                Timeframe::Daily,
-                &mut fold,
-                vec![FeedEvent::closed(minute(at_1558, 3.0, 5.0))],
-                "equity:AAPL",
-                at_1558 + 60,
-            );
-            let said: Vec<_> = (out.iter())
+            let mut said = Vec::new();
+            for (at, close, volume, now) in live {
+                let event = vec![FeedEvent::closed(minute(at, close, volume))];
+                said = fold_step(tf, &mut fold, event, "equity:AAPL", now);
+                assert_eq!(said.len(), 1, "{case}: the bar at {at}");
+            }
+            let said: Vec<_> = (said.iter())
                 .map(|bar| (bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume))
                 .collect();
-            assert_eq!(said, [(today, d(o), d(h), d(l), d(c), d(v))], "{case}");
+            assert_eq!(said, [(time, d(o), d(h), d(l), d(c), d(v))], "{case}");
         }
     }
 
@@ -4067,40 +4074,6 @@ pub(crate) mod static_pipeline_tests {
         (minutes.iter())
             .map(|&(t, volume)| FeedEvent::closed(minute(t, 3.0, volume)))
             .collect()
-    }
-
-    /// A weekly bar keeps every post-load day of its week: the second day's
-    /// minutes lay onto the first's, not alone onto the history's bar.
-    #[test]
-    fn a_weekly_bar_counts_the_earlier_days_minutes() {
-        let monday = bar_start(RTH_OPEN, Timeframe::Weekly);
-        let week = OHLCV {
-            open: d(2.0),
-            high: d(5.0),
-            low: d(1.0),
-            close: d(2.0),
-            volume: d(1_000.0),
-            ..minute(monday, 2.0, 0.0)
-        };
-        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::Weekly);
-        let (mut fold, _) = Fold::over(&key, &[week], Vec::new(), RTH_OPEN);
-        let mut bar = |time, close, volume| {
-            let event = vec![FeedEvent::closed(minute(time, close, volume))];
-            let out = fold_step(Timeframe::Weekly, &mut fold, event, "equity:AAPL", time);
-            *out.last().expect("the week's bar")
-        };
-        bar(RTH_OPEN + 60, 9.0, 10.0);
-        let friday = bar(RTH_OPEN + 86_400, 3.0, 20.0);
-        assert_eq!(
-            (
-                friday.time,
-                friday.high,
-                friday.low,
-                friday.close,
-                friday.volume
-            ),
-            (monday, d(9.0), d(1.0), d(3.0), d(1_030.0))
-        );
     }
 
     /// Today's equity daily bar is final at 16:00:00 ET with no closing
@@ -4387,40 +4360,9 @@ pub(crate) mod static_pipeline_tests {
         assert_eq!(lag(alpaca, Delayed, &aapl, &Fake::default()), Some(900));
     }
 
-    /// A refused bars stream on a linked IBKR granted delayed equity reads
-    /// delayed in hours, 15 minutes late.
-    #[tokio::test]
-    async fn an_ibkr_delayed_refusal_in_hours_reads_delayed() {
-        let at_1558 = 1_790_279_880; // 2026-09-24 15:58 ET
-        let hub = hub::Hub::quiet(tokio::runtime::Handle::current());
-        hub.seat_grants(
-            taji_ibkr::provider(),
-            BTreeMap::from([(
-                InstrumentClass::Equity,
-                Some(hub::grants::ClassGrant {
-                    access: Some(Access::Delayed { late_s: 900 }),
-                    ..hub::grants::ClassGrant::default()
-                }),
-            )]),
-        );
-        let plane = Fake {
-            linked: vec![taji_tradestation::provider(), taji_ibkr::provider()],
-            grants: hub.grants(),
-            ..Fake::default()
-        };
-        let feed = refused_feed(&plane, InstrumentClass::Equity);
-        assert_eq!(feed, Feed::Delayed(taji_ibkr::provider()));
-        let aapl = crate::it("equity:AAPL");
-        assert_eq!(
-            liveness(&aapl, EquitySession::Extended, feed, (at_1558, 0)),
-            LivenessState::Delayed
-        );
-        assert_eq!(lag(feed, LivenessState::Delayed, &aapl, &plane), Some(900));
-    }
-
     /// A refused bars stream reads delayed of the first linked provider granted
     /// delayed equity, in the order Alpaca, TradeStation, IBKR and Schwab rows
-    /// link in, however they were minted.
+    /// link in, however they were minted: in hours, 15 minutes late.
     #[test]
     fn a_refused_feed_is_the_first_linked_delayed_provider() {
         let _vendors = crate::wire::fixture::composed();
@@ -4475,14 +4417,25 @@ pub(crate) mod static_pipeline_tests {
                 }),
             )])
         };
+        let delayed = |p| hub.seat_grants(p, granted(Access::Delayed { late_s: 900 }));
         hub.seat_grants(taji_alpaca::provider(), granted(Access::Realtime));
-        for p in [
-            taji_schwab::provider(),
-            taji_ibkr::provider(),
-            taji_tradestation::provider(),
-        ] {
-            hub.seat_grants(p, granted(Access::Delayed { late_s: 900 }));
-        }
+        delayed(taji_ibkr::provider());
+        let feed = refused_feed(&*hub, InstrumentClass::Equity);
+        assert_eq!(
+            feed,
+            Feed::Delayed(taji_ibkr::provider()),
+            "TradeStation linked, its plan unknown"
+        );
+        let aapl = crate::it("equity:AAPL");
+        let at_1558 = 1_790_279_880; // 2026-09-24 15:58 ET
+        assert_eq!(
+            liveness(&aapl, EquitySession::Extended, feed, (at_1558, 0)),
+            LivenessState::Delayed
+        );
+        assert_eq!(lag(feed, LivenessState::Delayed, &aapl, &*hub), Some(900));
+
+        delayed(taji_schwab::provider());
+        delayed(taji_tradestation::provider());
         assert_eq!(
             refused_feed(&*hub, InstrumentClass::Equity),
             Feed::Delayed(taji_tradestation::provider())
@@ -4914,10 +4867,13 @@ pub(crate) mod static_pipeline_tests {
         });
     }
 
-    /// Two panes and a socket on one key are one load and one stream, and
-    /// each hears each bar once.
+    /// Two panes and a socket on one key are one load and one stream, and each
+    /// hears each bar once; a joiner is served from memory at once. No one
+    /// holding it ends its listeners by the next tick; the subscription lingers,
+    /// and coming back within [`LINGER_S`] is served from it. Past that it is
+    /// let go, and coming back reads the hub again.
     #[test]
-    fn two_panes_and_a_socket_on_one_key_are_one_load_and_hear_each_bar_once() {
+    fn a_key_held_or_lingering_is_one_load_and_one_stream_and_one_let_go_asks_again() {
         let rig = Rig::new();
         let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute)
             .session(EquitySession::Extended);
@@ -4925,29 +4881,67 @@ pub(crate) mod static_pipeline_tests {
             .pipeline
             .subscribe_from(key.clone(), None, Paint::default());
         let b = rig.pipeline.subscribe_from(key, None, Paint::default());
-        let mut socket = rig.socket("equity:AAPL");
-        socket.until("liveness", live);
+        let mut first = rig.socket("equity:AAPL");
+        first.until("liveness", live);
+        let asked_once = |case: &str| {
+            assert_eq!(rig.tape.loads("AAPL"), 1, "{case}: loads");
+            rig.streams(1);
+            assert_eq!(rig.vendor.asked().len(), 1, "{case}: streams");
+        };
         rig.streams(1);
         rig.at(T0 + 61);
         rig.vendor.publish(FakeStream::closed_bar(T0, 1.0));
-        socket.until("T0", bar_at(T0));
+        first.until("T0", bar_at(T0));
+        // The minute the feed landed in may come of history too: the next is the stream's alone.
+        let second = T0 + 60;
+        rig.vendor.publish(FakeStream::closed_bar(second, 1.0));
+        first.until("the second", bar_at(second));
         // Listeners are sent to in order: a bar the socket hears, the panes hold.
-        rig.vendor.publish(FakeStream::closed_bar(T0 + 60, 1.0));
-        socket.until("T0 + 60", bar_at(T0 + 60));
+        rig.at(T0 + 121);
+        rig.vendor.publish(FakeStream::closed_bar(T0 + 120, 1.0));
+        first.until("the third", bar_at(T0 + 120));
         let heard: Vec<DataMessage> = std::iter::from_fn(|| rig.pipeline.try_recv()).collect();
         let bars = |id: u64| {
             heard
                 .iter()
-                .filter(|m| m.request_id() == Some(id) && bar_at(T0)(std::slice::from_ref(*m)))
+                .filter(|m| m.request_id() == Some(id) && bar_at(second)(std::slice::from_ref(*m)))
                 .count()
         };
         assert_eq!((bars(a.request_id()), bars(b.request_id())), (1, 1));
-        let socket_bars = (socket.heard.iter())
-            .filter(|m| bar_at(T0)(std::slice::from_ref(*m)))
+        let socket_bars = (first.heard.iter())
+            .filter(|m| bar_at(second)(std::slice::from_ref(*m)))
             .count();
         assert_eq!(socket_bars, 1);
-        assert_eq!(rig.vendor.asked().len(), 1, "streams");
-        assert_eq!(rig.tape.loads("AAPL"), 1, "loads");
+        asked_once("two panes and a socket");
+
+        let mut joiner = rig.socket("equity:AAPL");
+        joiner.until("load", |heard| {
+            heard.first().is_some_and(
+                |m| matches!(m, DataMessage::AtomicLoad { bars, .. } if !bars.is_empty()),
+            )
+        });
+        asked_once("a joiner");
+
+        drop((a, b, first.handle.take(), joiner.handle.take()));
+        first.ends();
+        joiner.ends();
+        let mut again = rig.socket("equity:AAPL");
+        again.until("liveness", live);
+        asked_once("a revisit within the linger");
+        assert!(rig.vendor.left().is_empty(), "let go within the linger");
+
+        // The first load and its reach.
+        rig.tape.read(2);
+        drop(again.handle.take());
+        again.ends();
+        rig.at(T0 + 121 + LINGER_S + 1);
+        until("the subscription let go", || !rig.vendor.left().is_empty());
+        // Further back than the first load's reach, which the store holds now: only a
+        // subscription let go reads it, a kept one greeting from memory.
+        let asks = rig.tape.asks("AAPL");
+        let mut again = rig.warmed("equity:AAPL", 20);
+        again.until("load", loaded);
+        until("revisit asking again", || rig.tape.asks("AAPL") != asks);
     }
 
     /// A first paint at [`T0`] (10:31 ET Tuesday) with no pane sized reads
@@ -5024,14 +5018,57 @@ pub(crate) mod static_pipeline_tests {
         }
     }
 
-    /// A scroll-back past a year asks the vendor for older bars.
+    /// A scroll ask is always answered. On a series no subscription holds, at
+    /// once, empty and ended, to its asker; one out when its series loads afresh
+    /// (another pane's reload), empty, to the listeners that move to the new
+    /// load, as it went with the old load's task; and one past a year asks the
+    /// vendor for older bars.
     #[test]
-    fn a_scroll_back_past_a_year_still_reads() {
+    fn a_scroll_ask_is_answered_unheld_or_dropped_by_a_reload_and_reads_past_a_year() {
         let rig = Rig::new();
-        let mut socket = rig.socket("equity:AAPL");
-        socket.until("load", loaded);
         let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute)
             .session(EquitySession::Extended);
+        rig.pipeline.load_deep_history(&key, 41, None, 100, None);
+        let mut answered = None;
+        until("answer", || {
+            if let Some(DataMessage::DeepHistory {
+                scroll: true,
+                more: false,
+                request_id: 41,
+                bars,
+                ..
+            }) = rig.pipeline.try_recv()
+            {
+                answered = Some(bars);
+            }
+            answered.is_some()
+        });
+        assert!(answered.is_some_and(|bars| bars.is_empty()));
+
+        let mut socket = rig.socket("equity:AAPL");
+        socket.until("load", loaded);
+        let asker = socket.handle.as_ref().expect("held").request_id();
+        rig.pipeline.load_deep_history(&key, asker, None, 591, None);
+        let _again = rig.pipeline.reload(key.clone(), Paint::default());
+        socket.until("the ask's answer", |heard| {
+            heard.iter().any(|m| {
+                matches!(
+                    m,
+                    DataMessage::DeepHistory {
+                        scroll: true,
+                        more: false,
+                        ..
+                    }
+                )
+            })
+        });
+
+        socket.until("the new load", |heard| {
+            (heard.iter())
+                .filter(|m| matches!(m, DataMessage::AtomicLoad { .. }))
+                .count()
+                == 2
+        });
         let year = T0 - 365 * 86_400;
         rig.pipeline
             .load_deep_history(&key, 0, None, 400 * 1_440, None);
@@ -5080,57 +5117,22 @@ pub(crate) mod static_pipeline_tests {
         assert_eq!(held, since);
     }
 
-    /// A key a pane holds is served to a joiner from memory at once: no second
-    /// load, no second stream. No one holding it ends its listeners by the next
-    /// tick; the subscription lingers, and coming back within [`LINGER_S`] is
-    /// served from it. Past that it is let go, and coming back reads the hub
-    /// again.
+    /// What a held stream does, its chart hears: the forming minute reads
+    /// `closed: false` until its close arrives, each as the hub forwards it and
+    /// named by its stream's provider; [`SILENT_S`] of nothing in trading hours
+    /// reads stale, not live, until its next bar; and a re-dial `disconnected`
+    /// until the dial lands.
     #[test]
-    fn a_key_held_or_lingering_is_served_from_memory_and_one_let_go_asks_again() {
+    fn a_held_streams_bars_silence_and_redial_reach_its_chart() {
         let rig = Rig::new();
-        let mut first = rig.socket("equity:AAPL");
-        first.until("liveness", live);
-        let loads = rig.tape.loads("AAPL");
-        let asked_once = |case: &str| {
-            assert_eq!(rig.tape.loads("AAPL"), loads, "{case}: loads");
-            rig.streams(1);
-            assert_eq!(rig.vendor.asked().len(), 1, "{case}: streams");
+        let reads = |state: LivenessState| {
+            move |heard: &[DataMessage]| {
+                heard.iter().rev().find_map(|m| match m {
+                    DataMessage::LivenessUpdate { state, .. } => Some(*state),
+                    _ => None,
+                }) == Some(state)
+            }
         };
-        let mut joiner = rig.socket("equity:AAPL");
-        joiner.until("load", |heard| {
-            heard.first().is_some_and(
-                |m| matches!(m, DataMessage::AtomicLoad { bars, .. } if !bars.is_empty()),
-            )
-        });
-        asked_once("a joiner");
-
-        drop((first.handle.take(), joiner.handle.take()));
-        first.ends();
-        joiner.ends();
-        let mut again = rig.socket("equity:AAPL");
-        again.until("liveness", live);
-        asked_once("a revisit within the linger");
-        assert!(rig.vendor.left().is_empty(), "let go within the linger");
-
-        // The first load and its reach.
-        rig.tape.read(2);
-        drop(again.handle.take());
-        again.ends();
-        rig.at(T0 + LINGER_S + 1);
-        until("the subscription let go", || !rig.vendor.left().is_empty());
-        // Further back than the first load's reach, which the store holds now: only a
-        // subscription let go reads it, a kept one greeting from memory.
-        let asks = rig.tape.asks("AAPL");
-        let mut again = rig.warmed("equity:AAPL", 20);
-        again.until("load", loaded);
-        until("revisit asking again", || rig.tape.asks("AAPL") != asks);
-    }
-
-    /// The forming minute reads `closed: false` until its close arrives, each
-    /// as the hub forwards it, named by its stream's provider.
-    #[test]
-    fn a_forming_minute_is_sent_open_and_its_close_closed() {
-        let rig = Rig::new();
         let mut socket = rig.socket("equity:AAPL");
         socket.until("liveness", live);
         rig.streams(1);
@@ -5169,6 +5171,17 @@ pub(crate) mod static_pipeline_tests {
             closes(&socket.heard)[..2],
             [(d(1.0), false, alpaca), (d(2.0), true, alpaca)]
         );
+
+        rig.at(T0 + 61 + SILENT_S + 1);
+        socket.until("stale", reads(LivenessState::Stale));
+        rig.vendor.publish(FakeStream::closed_bar(T0 + 60, 1.0));
+        socket.until("live again", reads(LivenessState::Live));
+
+        rig.vendor.announce(StreamStatus::Reconnecting);
+        socket.until("disconnected", reads(LivenessState::Disconnected));
+        rig.vendor.announce(StreamStatus::Connected);
+        rig.vendor.publish(FakeStream::closed_bar(T0 + 120, 1.0));
+        socket.until("live once dialed", reads(LivenessState::Live));
     }
 
     /// A minute opening the next trading day is heard after the previous
@@ -5198,54 +5211,6 @@ pub(crate) mod static_pipeline_tests {
             close.zip(bar).is_some_and(|(close, bar)| close < bar),
             "Tuesday's close at {close:?}, Wednesday's bar at {bar:?}"
         );
-    }
-
-    /// A chart whose stream re-dials reads `disconnected` until the dial
-    /// lands.
-    #[test]
-    fn a_dialing_stream_reads_disconnected_then_live() {
-        let rig = Rig::new();
-        let mut socket = rig.socket("equity:AAPL");
-        socket.until("liveness", live);
-        rig.streams(1);
-        rig.vendor.announce(StreamStatus::Reconnecting);
-        let reads = |state: LivenessState| {
-            move |heard: &[DataMessage]| {
-                heard.iter().rev().find_map(|m| match m {
-                    DataMessage::LivenessUpdate { state, .. } => Some(*state),
-                    _ => None,
-                }) == Some(state)
-            }
-        };
-        socket.until("disconnected", reads(LivenessState::Disconnected));
-        rig.vendor.announce(StreamStatus::Connected);
-        rig.vendor.publish(FakeStream::closed_bar(T0, 1.0));
-        socket.until("live again", reads(LivenessState::Live));
-    }
-
-    /// A held feed that delivers nothing for [`SILENT_S`] in trading hours
-    /// reads stale, not live, and live again with its next bar.
-    #[test]
-    fn a_held_feed_that_goes_silent_reads_stale_until_it_delivers() {
-        let rig = Rig::new();
-        let reads = |state: LivenessState| {
-            move |heard: &[DataMessage]| {
-                heard.iter().rev().find_map(|m| match m {
-                    DataMessage::LivenessUpdate { state, .. } => Some(*state),
-                    _ => None,
-                }) == Some(state)
-            }
-        };
-        let mut socket = rig.socket("equity:AAPL");
-        socket.until("liveness", live);
-        rig.streams(1);
-        rig.at(T0 + 61);
-        rig.vendor.publish(FakeStream::closed_bar(T0, 1.0));
-        socket.until("T0", bar_at(T0));
-        rig.at(T0 + 61 + SILENT_S + 1);
-        socket.until("stale", reads(LivenessState::Stale));
-        rig.vendor.publish(FakeStream::closed_bar(T0 + 60, 1.0));
-        socket.until("live again", reads(LivenessState::Live));
     }
 
     /// A chart switching symbols on a provider full at its cap (Robinhood's
@@ -5339,33 +5304,6 @@ pub(crate) mod static_pipeline_tests {
         );
     }
 
-    /// A scroll ask out when its series loads afresh (another pane's reload)
-    /// is answered, empty, to the listeners that move to the new load: the
-    /// ask went with the old load's task.
-    #[test]
-    fn a_reload_answers_the_scroll_ask_it_drops() {
-        let rig = Rig::new();
-        let mut socket = rig.socket("equity:AAPL");
-        socket.until("load", loaded);
-        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute)
-            .session(EquitySession::Extended);
-        let asker = socket.handle.as_ref().expect("held").request_id();
-        rig.pipeline.load_deep_history(&key, asker, None, 591, None);
-        let _again = rig.pipeline.reload(key, Paint::default());
-        socket.until("the ask's answer", |heard| {
-            heard.iter().any(|m| {
-                matches!(
-                    m,
-                    DataMessage::DeepHistory {
-                        scroll: true,
-                        more: false,
-                        ..
-                    }
-                )
-            })
-        });
-    }
-
     /// An adjusted pane held through a trade-day roll loads afresh: a split's
     /// ex-date leaves its held bars on the old basis.
     #[test]
@@ -5392,31 +5330,6 @@ pub(crate) mod static_pipeline_tests {
         assert_eq!(loads(&socket.heard), 1);
         rig.at(T0 + 86_400);
         socket.until("a second load", |heard| loads(heard) == 2);
-    }
-
-    /// A scroll ask on a series no subscription holds is answered at once,
-    /// empty and ended, to its asker.
-    #[test]
-    fn a_scroll_ask_on_no_subscription_answers_its_asker() {
-        let rig = Rig::new();
-        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute)
-            .session(EquitySession::Extended);
-        rig.pipeline.load_deep_history(&key, 41, None, 100, None);
-        let mut answered = None;
-        until("answer", || {
-            if let Some(DataMessage::DeepHistory {
-                scroll: true,
-                more: false,
-                request_id: 41,
-                bars,
-                ..
-            }) = rig.pipeline.try_recv()
-            {
-                answered = Some(bars);
-            }
-            answered.is_some()
-        });
-        assert!(answered.is_some_and(|bars| bars.is_empty()));
     }
 
     /// Over [`IDLE_MAX`] idle subscriptions, the oldest is let go first.

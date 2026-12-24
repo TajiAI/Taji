@@ -53,7 +53,7 @@
 //! **Strictness that follows from the types:**
 //! - `taji_plugin::vendor::brokerage::intent::Side` is an exhaustive
 //!   2-variant enum (`Buy`/`Sell`), so a sideless `OrderKind::Order` cannot be
-//!   built. "Not a shape this adapter sends" is `rejects_non_equity_order_kind`
+//!   built. "Not a shape this adapter sends" is `refuses_m1_shapes_by_venue_and_shape`
 //!   (a `Future` intent handed to this translator).
 //! - `OrderKind::Order` carries a `tif: Tif` field independent of `exec`. This
 //!   module requires `tif == Tif::Day` for both `Moc`/`Moo` and rejects any TIF the
@@ -1845,11 +1845,13 @@ mod tests {
         );
     }
 
-    /// The one combination Alpaca actually honours for extended hours:
-    /// `type=limit` + `time_in_force=day|gtc` + `extended_hours=true`. Its one
-    /// flag covers the `24h` session too.
+    /// Alpaca honours extended hours on `type=limit` with `time_in_force=day|gtc` alone, and its
+    /// one flag covers the `24h` session too. Every other exec is refused in the vendor's own
+    /// words, which is the half that must never regress: `cls`/`opg` ARE time-in-force values, so
+    /// the flag on an auction exec is uninterpretable at the vendor rather than merely
+    /// unsupported here, and a market order cannot be extended-hours eligible.
     #[test]
-    fn an_extended_hours_limit_is_the_one_legal_extended_hours_shape() {
+    fn extended_hours_go_out_on_a_limit_alone() {
         for session in [EquitySession::Extended, EquitySession::H24] {
             let intent = equity_intent(
                 "AAPL",
@@ -1890,62 +1892,7 @@ mod tests {
         let body = serde_json::to_value(&req).unwrap();
         assert_eq!(body["time_in_force"], "gtc");
         assert_eq!(body["extended_hours"], true);
-    }
 
-    /// Non-positive prices and quantities on sendable simple equity shapes are
-    /// VALUE errors (`OrderRejected`), not shape errors.
-    #[test]
-    fn simple_equity_orders_reject_non_positive_prices_and_quantity() {
-        for (case, qty, exec, coid) in [
-            (
-                "zero limit",
-                Decimal::from(10),
-                Exec::Limit(Decimal::ZERO),
-                "c10",
-            ),
-            (
-                "negative limit",
-                Decimal::from(10),
-                Exec::Limit(Decimal::new(-100, 2)),
-                "c10",
-            ),
-            ("zero stop", Decimal::ONE, Exec::Stop(Decimal::ZERO), "c45"),
-            (
-                "negative stop_limit limit",
-                Decimal::ONE,
-                Exec::StopLimit {
-                    stop: Decimal::new(40000, 2),
-                    limit: Decimal::new(-1, 0),
-                },
-                "c45",
-            ),
-            ("zero quantity", Decimal::ZERO, Exec::Moc, "c6"),
-        ] {
-            let intent = equity_intent(
-                "AAPL",
-                Side::Buy,
-                qty,
-                exec,
-                Tif::Day,
-                EquitySession::Regular,
-            );
-            let err = build_alpaca_order(&intent, coid.to_string()).unwrap_err();
-            assert!(
-                matches!(err, BrokerageError::OrderRejected(_)),
-                "{case}: got {err:?}"
-            );
-        }
-    }
-
-    /// The guard refuses `extended_hours` on exactly the combinations Alpaca cannot honour.
-    ///
-    /// This is the half that must never regress: `cls`/`opg` ARE time-in-force
-    /// values, and Alpaca accepts extended-hours orders only as `type=limit` with
-    /// `day|gtc`, so `extended_hours` on an auction exec is uninterpretable at the
-    /// vendor rather than merely unsupported here. `Market` is refused for the same
-    /// reason -- a market order cannot be extended-hours eligible.
-    #[test]
-    fn rejects_extended_hours_on_every_exec_that_is_not_a_limit() {
         for exec in [
             Exec::Moc,
             Exec::Moo,
@@ -1974,7 +1921,7 @@ mod tests {
             );
             assert!(
                 err.to_string().contains(EXTENDED_HOURS_VENDOR_ENVELOPE),
-                "the refusal must quote Alpaca's own measured words: {err}"
+                "exec={label}: the refusal must quote Alpaca's own measured words: {err}"
             );
         }
     }
@@ -2388,46 +2335,91 @@ mod tests {
         assert_eq!(req.limit_price, None);
     }
 
+    /// A bad number inside a shape this adapter sends is a VALUE error (`OrderRejected`), not a
+    /// shape error, wherever it stands: an equity order's price or quantity, a protective group's
+    /// exits or its fractional quantity, half an option contract.
     #[test]
-    fn protective_groups_reject_bad_quantity_and_exit_prices() {
-        let cases = [
-            (
-                "fractional bracket qty",
-                Decimal::new(15, 1),
-                pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
-                "c49",
-            ),
-            (
-                "zero take_profit",
-                Decimal::ONE,
-                pair(Decimal::ZERO, Decimal::new(9000, 2), None),
-                "c50",
-            ),
-            (
-                "zero stop_price",
-                Decimal::ONE,
-                pair(Decimal::new(12000, 2), Decimal::ZERO, None),
-                "c50",
-            ),
-            (
-                "negative stop limit",
-                Decimal::ONE,
-                pair(
-                    Decimal::new(12000, 2),
-                    Decimal::new(9000, 2),
-                    Some(Decimal::new(-1, 0)),
-                ),
-                "c50",
-            ),
-        ];
-        for (case, qty, p, coid) in cases {
-            let intent = bracket_intent(
+    fn a_bad_price_or_quantity_in_a_sendable_shape_is_rejected() {
+        let simple = |qty, exec| {
+            equity_intent(
+                "AAPL",
+                Side::Buy,
+                qty,
+                exec,
+                Tif::Day,
+                EquitySession::Regular,
+            )
+        };
+        let bracket = |qty, p| {
+            bracket_intent(
                 qty,
                 Exec::Limit(Decimal::new(10000, 2)),
                 Tif::Day,
                 EquitySession::Regular,
                 p,
-            );
+            )
+        };
+        let (take, stop) = (Decimal::new(12000, 2), Decimal::new(9000, 2));
+        for (case, intent, coid) in [
+            (
+                "zero limit",
+                simple(Decimal::from(10), Exec::Limit(Decimal::ZERO)),
+                "c10",
+            ),
+            (
+                "negative limit",
+                simple(Decimal::from(10), Exec::Limit(Decimal::new(-100, 2))),
+                "c10",
+            ),
+            (
+                "zero stop",
+                simple(Decimal::ONE, Exec::Stop(Decimal::ZERO)),
+                "c45",
+            ),
+            (
+                "negative stop_limit limit",
+                simple(
+                    Decimal::ONE,
+                    Exec::StopLimit {
+                        stop: Decimal::new(40000, 2),
+                        limit: Decimal::new(-1, 0),
+                    },
+                ),
+                "c45",
+            ),
+            ("zero quantity", simple(Decimal::ZERO, Exec::Moc), "c6"),
+            (
+                "fractional bracket qty",
+                bracket(Decimal::new(15, 1), pair(take, stop, None)),
+                "c49",
+            ),
+            (
+                "zero take_profit",
+                bracket(Decimal::ONE, pair(Decimal::ZERO, stop, None)),
+                "c50",
+            ),
+            (
+                "zero stop_price",
+                bracket(Decimal::ONE, pair(take, Decimal::ZERO, None)),
+                "c50",
+            ),
+            (
+                "negative stop limit",
+                bracket(Decimal::ONE, pair(take, stop, Some(Decimal::new(-1, 0)))),
+                "c50",
+            ),
+            (
+                "half an option contract",
+                plain_intent(single(
+                    "F".to_string(),
+                    f_call(jiff::civil::date(2026, 10, 16), 25, Side::Buy),
+                    Decimal::new(5, 1),
+                    Exec::Market,
+                    Tif::Day,
+                )),
+                "c3",
+            ),
+        ] {
             let err = build_alpaca_order(&intent, coid.to_string()).unwrap_err();
             assert!(
                 matches!(err, BrokerageError::OrderRejected(_)),
@@ -2436,85 +2428,51 @@ mod tests {
         }
     }
 
-    /// `Moc`/`Moo` require a stamped `Tif::Day`, because auction participation
-    /// is a shape in this model and a non-`Day` TIF on an auction exec would be dead
-    /// data reading as meaningful.
+    /// A continuous shape carries the intent's own TIF onto the wire for every permitted cell,
+    /// `market` + `gtc` among them because Alpaca accepted it (HTTP 200). An auction exec takes a
+    /// stamped `Tif::Day` alone: auction participation is a shape in this model, and any other
+    /// TIF on one would be dead data reading as meaningful.
     #[test]
-    fn auction_execs_still_require_a_stamped_day_tif() {
+    fn a_continuous_order_sends_its_own_tif_and_an_auction_takes_day_alone() {
         let px = Decimal::new(10000, 2);
-        for exec in [Exec::Moc, Exec::Moo, Exec::Loo(px), Exec::Loc(px)] {
-            for tif in [Tif::Gtc, Tif::Ioc, Tif::Fok] {
-                let label = format!("{exec:?}");
-                let intent = equity_intent(
-                    "AAPL",
-                    Side::Buy,
-                    Decimal::from(10),
-                    exec.clone(),
-                    tif,
-                    EquitySession::Regular,
-                );
-                let err = build_alpaca_order(&intent, "c11".to_string()).unwrap_err();
-                assert!(
-                    matches!(err, BrokerageError::Unsupported(_)),
-                    "exec={label} tif={tif:?} got {err:?}"
-                );
-                assert!(
-                    err.to_string().contains("auction participation is a SHAPE"),
-                    "the refusal must name the rule it enforces: {err}"
-                );
-            }
-        }
-    }
-
-    /// The continuous shapes carry the intent's own TIF onto the wire,
-    /// byte-for-byte, for every permitted cell. `market` + `gtc` is in this list
-    /// because Alpaca accepted it (HTTP 200).
-    #[test]
-    fn continuous_shapes_serialize_the_intents_own_tif() {
-        let cases: [(Exec, Tif, &str, &str); 8] = [
-            (Exec::Market, Tif::Day, "market", "day"),
-            (Exec::Market, Tif::Gtc, "market", "gtc"),
-            (Exec::Market, Tif::Ioc, "market", "ioc"),
-            (Exec::Market, Tif::Fok, "market", "fok"),
-            (
-                Exec::Limit(Decimal::new(10000, 2)),
-                Tif::Day,
-                "limit",
-                "day",
-            ),
-            (
-                Exec::Limit(Decimal::new(10000, 2)),
-                Tif::Gtc,
-                "limit",
-                "gtc",
-            ),
-            (
-                Exec::Limit(Decimal::new(10000, 2)),
-                Tif::Ioc,
-                "limit",
-                "ioc",
-            ),
-            (
-                Exec::Limit(Decimal::new(10000, 2)),
-                Tif::Fok,
-                "limit",
-                "fok",
-            ),
-        ];
-        for (exec, tif, want_type, want_tif) in cases {
-            let label = format!("{exec:?} x {tif:?}");
-            let intent = equity_intent(
+        let intent = |qty: i64, exec, tif| {
+            equity_intent(
                 "AAPL",
                 Side::Buy,
-                Decimal::from(1),
+                Decimal::from(qty),
                 exec,
                 tif,
                 EquitySession::Regular,
-            );
-            let req = build_alpaca_order(&intent, "c12".to_string())
-                .unwrap_or_else(|e| panic!("{label} must translate: {e}"));
-            assert_eq!(req.order_type, want_type, "{label}");
-            assert_eq!(req.time_in_force, want_tif, "{label}");
+            )
+        };
+        for (exec, want_type) in [(Exec::Market, "market"), (Exec::Limit(px), "limit")] {
+            for (tif, want_tif) in [
+                (Tif::Day, "day"),
+                (Tif::Gtc, "gtc"),
+                (Tif::Ioc, "ioc"),
+                (Tif::Fok, "fok"),
+            ] {
+                let label = format!("{exec:?} x {tif:?}");
+                let req = build_alpaca_order(&intent(1, exec.clone(), tif), "c12".to_string())
+                    .unwrap_or_else(|e| panic!("{label} must translate: {e}"));
+                assert_eq!(req.order_type, want_type, "{label}");
+                assert_eq!(req.time_in_force, want_tif, "{label}");
+            }
+        }
+        for exec in [Exec::Moc, Exec::Moo, Exec::Loo(px), Exec::Loc(px)] {
+            for tif in [Tif::Gtc, Tif::Ioc, Tif::Fok] {
+                let label = format!("{exec:?} x {tif:?}");
+                let err = build_alpaca_order(&intent(10, exec.clone(), tif), "c11".to_string())
+                    .unwrap_err();
+                assert!(
+                    matches!(err, BrokerageError::Unsupported(_)),
+                    "{label} got {err:?}"
+                );
+                assert!(
+                    err.to_string().contains("auction participation is a SHAPE"),
+                    "{label}: the refusal must name the rule it enforces: {err}"
+                );
+            }
         }
     }
 
@@ -2573,9 +2531,12 @@ mod tests {
         assert!(groups.iter().all(|group| declared.kinds.contains(group)));
     }
 
+    /// What Alpaca is not sent is refused by the venue's name and its own: a TIF, an exec, an
+    /// asset class, or a TIF or exec its class does not take. A spread is no order this
+    /// translator builds either: `place_impl` branches on the kind and never hands it one.
     #[test]
     fn refuses_m1_shapes_by_venue_and_shape() {
-        use taji_plugin::vendor::brokerage::intent::Exec;
+        use taji_plugin::vendor::brokerage::{GoodTill, VolPer, VolReference};
         let px = Decimal::new(15000, 2);
         let equity = |exec, tif| {
             equity_intent(
@@ -2587,178 +2548,108 @@ mod tests {
                 EquitySession::Regular,
             )
         };
-        let with = |kind: OrderKind| OrderIntent {
-            kind,
-            ..equity(Exec::Market, Tif::Day)
+        let order = |instrument, exec, tif| {
+            plain_intent(OrderKind::Order {
+                instrument,
+                side: Side::Buy,
+                qty: Decimal::ONE,
+                entry: Some(exec),
+                exits: vec![],
+                tif,
+                session: EquitySession::Regular,
+                notional: None,
+                effect: None,
+                constraints: None,
+                chase: None,
+            })
         };
-        let refused = |intent: OrderIntent| match build_alpaca_order(&intent, "c".to_string()) {
-            Err(BrokerageError::Unsupported(words)) => words,
-            other => panic!("{:?} -> {other:?}", intent.kind),
+        let crypto = |exec, tif| {
+            let pair = "BTC/USD".to_string();
+            order(Instrument::Crypto { pair }, exec, tif)
         };
-        let leg = Leg {
+        let future = |month| {
+            let mnq = Instrument::Future {
+                root: "MNQ".into(),
+                year: 2026,
+                month,
+            };
+            order(mnq, Exec::Market, Tif::Day)
+        };
+        let expiry = jiff::civil::date(2026, 10, 16);
+        let aapl_call = Leg {
             instrument: Instrument::Option {
                 root: "AAPL".to_string(),
-                expiry: jiff::civil::date(2026, 10, 16),
+                expiry,
                 strike: px,
                 right: OptionRight::Call,
             },
-            side: Side::Buy,
-            ratio: 1,
-            effect: Some(PositionIntentEffect::Open),
+            ..f_call(expiry, 25, Side::Buy)
+        };
+        let gtd = Tif::Gtd(GoodTill::Date(jiff::civil::date(2026, 10, 30)));
+        let trail = Exec::TrailingStopLimit {
+            trail: Trail::Percent(px),
+            limit_offset: px,
+        };
+        let lit = Exec::Lit {
+            trigger: px,
+            limit: px,
+        };
+        let stop_limit = Exec::StopLimit {
+            stop: px,
+            limit: px,
+        };
+        let vol = Exec::Vol {
+            volatility: Decimal::new(25, 2),
+            per: VolPer::Annual,
+            continuous: false,
+            reference: VolReference::NbboAverage,
+            stock_range: None,
+            hedge: None,
+        };
+        let option = |root: &str, leg, exec, tif| {
+            plain_intent(single(root.to_string(), leg, Decimal::ONE, exec, tif))
         };
         for (intent, shape) in [
-            (
-                equity(
-                    Exec::Limit(px),
-                    Tif::Gtd(taji_plugin::vendor::brokerage::GoodTill::Date(
-                        jiff::civil::date(2026, 10, 30),
-                    )),
-                ),
-                "tif gtd",
-            ),
+            (equity(Exec::Limit(px), gtd), "tif gtd"),
             (equity(Exec::Limit(px), Tif::Dtc), "tif dtc"),
             (equity(Exec::Limit(px), Tif::Gtx), "tif gtx"),
-            (
-                equity(
-                    Exec::TrailingStopLimit {
-                        trail: Trail::Percent(px),
-                        limit_offset: px,
-                    },
-                    Tif::Day,
-                ),
-                "trailing_stop_limit",
-            ),
+            (equity(trail, Tif::Day), "trailing_stop_limit"),
             (equity(Exec::Mit(px), Tif::Day), "mit"),
-            (
-                equity(
-                    Exec::Lit {
-                        trigger: px,
-                        limit: px,
-                    },
-                    Tif::Day,
-                ),
-                "lit",
-            ),
+            (equity(lit, Tif::Day), "lit"),
             (equity(Exec::Mtl, Tif::Day), "mtl"),
             (equity(Exec::Auction(px), Tif::Day), "auction"),
+            (future(12), "future"),
+            (future(6), "future"),
             (
-                with(OrderKind::Order {
-                    instrument: Instrument::Future {
-                        root: "MNQ".into(),
-                        year: 2026,
-                        month: 12,
-                    },
-                    side: Side::Buy,
-                    qty: Decimal::ONE,
-                    entry: Some(taji_plugin::vendor::brokerage::intent::Exec::Market),
-                    exits: vec![],
-                    tif: Tif::Day,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-                "future",
-            ),
-            (
-                with(single(
-                    "AAPL".to_string(),
-                    leg.clone(),
-                    Decimal::ONE,
-                    Exec::Market,
-                    Tif::Ioc,
-                )),
+                option("AAPL", aapl_call, Exec::Market, Tif::Ioc),
                 "option tif ioc",
             ),
             (
-                with(OrderKind::Order {
-                    instrument: Instrument::Crypto {
-                        pair: "BTC/USD".to_string(),
-                    },
-                    side: Side::Buy,
-                    qty: Decimal::ONE,
-                    entry: Some(Exec::Market),
-                    exits: vec![],
-                    tif: Tif::Day,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-                "crypto tif day",
-            ),
-            (
-                with(OrderKind::Order {
-                    instrument: Instrument::Crypto {
-                        pair: "BTC/USD".to_string(),
-                    },
-                    side: Side::Buy,
-                    qty: Decimal::ONE,
-                    entry: Some(Exec::Stop(px)),
-                    exits: vec![],
-                    tif: Tif::Gtc,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-                "crypto stop",
-            ),
-            (
-                with(OrderKind::Order {
-                    instrument: Instrument::Crypto {
-                        pair: "BTC/USD".to_string(),
-                    },
-                    side: Side::Buy,
-                    qty: Decimal::ONE,
-                    entry: Some(Exec::StopLimit {
-                        stop: px,
-                        limit: px,
-                    }),
-                    exits: vec![],
-                    tif: Tif::Ioc,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-                "crypto stop_limit ioc",
-            ),
-            (
-                with(OrderKind::Order {
-                    instrument: Instrument::Option {
-                        root: "F".to_string(),
-                        expiry: jiff::civil::date(2026, 10, 16),
-                        strike: Decimal::from(25),
-                        right: OptionRight::Call,
-                    },
-                    side: Side::Buy,
-                    qty: Decimal::ONE,
-                    entry: Some(Exec::Vol {
-                        volatility: Decimal::new(25, 2),
-                        per: taji_plugin::vendor::brokerage::VolPer::Annual,
-                        continuous: false,
-                        reference: taji_plugin::vendor::brokerage::VolReference::NbboAverage,
-                        stock_range: None,
-                        hedge: None,
-                    }),
-                    exits: vec![],
-                    tif: Tif::Day,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: Some(PositionIntentEffect::Open),
-                    constraints: None,
-                    chase: None,
-                }),
+                option("F", f_call(expiry, 25, Side::Buy), vol, Tif::Day),
                 "vol",
             ),
+            (crypto(Exec::Market, Tif::Day), "crypto tif day"),
+            (crypto(Exec::Stop(px), Tif::Gtc), "crypto stop"),
+            (crypto(stop_limit, Tif::Ioc), "crypto stop_limit ioc"),
         ] {
-            assert_eq!(refused(intent), format!("alpaca does not send {shape}"));
+            match build_alpaca_order(&intent, "c".to_string()) {
+                Err(BrokerageError::Unsupported(words)) => {
+                    assert_eq!(words, format!("alpaca does not send {shape}"));
+                }
+                other => panic!("{:?} -> {other:?}", intent.kind),
+            }
         }
+
+        let mleg = spxw_condor_intent(
+            NetPrice::Credit(Decimal::from_str_exact("0.25").unwrap()),
+            Decimal::ONE,
+            Tif::Day,
+            "SPXW",
+        );
+        assert!(matches!(
+            build_alpaca_order(&mleg, "c9".to_string()).unwrap_err(),
+            BrokerageError::Unsupported(_)
+        ));
     }
 
     fn plain_intent(kind: OrderKind) -> OrderIntent {
@@ -2775,67 +2666,26 @@ mod tests {
         }
     }
 
-    /// A single-leg option is one simple POST on the OCC symbol, the leg's side
-    /// and its position intent; the root is `occ_root`'s where it has one.
-    #[test]
-    fn single_leg_option_serializes_exactly() {
-        use taji_plugin::vendor::brokerage::intent::Exec;
-        let leg = |strike: Decimal| Leg {
+    /// One F call bought or sold to open.
+    fn f_call(expiry: jiff::civil::Date, strike: i64, side: Side) -> Leg {
+        Leg {
             instrument: Instrument::Option {
                 root: "F".to_string(),
-                expiry: jiff::civil::date(2026, 10, 16),
-                strike,
+                expiry,
+                strike: Decimal::from(strike),
                 right: OptionRight::Call,
             },
-            side: Side::Buy,
+            side,
             ratio: 1,
             effect: Some(PositionIntentEffect::Open),
-        };
-        let intent = plain_intent(single(
-            "F".to_string(),
-            leg(Decimal::from(25)),
-            Decimal::ONE,
-            Exec::StopLimit {
-                stop: Decimal::new(50, 2),
-                limit: Decimal::new(55, 2),
-            },
-            Tif::Gtc,
-        ));
-        let req = build_alpaca_order(&intent, "c1".to_string()).unwrap();
-        assert_eq!(
-            serde_json::to_value(&req).unwrap(),
-            json!({"symbol": "F261016C00025000", "qty": "1", "side": "buy",
-                   "type": "stop_limit", "time_in_force": "gtc", "client_order_id": "c1",
-                   "position_intent": "buy_to_open", "limit_price": "0.55",
-                   "stop_price": "0.5"})
-        );
-        let spx = plain_intent(single(
-            "SPX".to_string(),
-            leg(Decimal::from(7640)),
-            Decimal::ONE,
-            Exec::Market,
-            Tif::Day,
-        ));
-        let req = build_alpaca_order(&spx, "c2".to_string()).unwrap();
-        assert_eq!(req.symbol, "SPX261016C07640000");
-        let half = plain_intent(single(
-            "F".to_string(),
-            leg(Decimal::from(25)),
-            Decimal::new(5, 1),
-            Exec::Market,
-            Tif::Day,
-        ));
-        assert!(matches!(
-            build_alpaca_order(&half, "c3".to_string()),
-            Err(BrokerageError::OrderRejected(_))
-        ));
+        }
     }
 
-    /// Every kind and TIF the option row declares goes out as
-    /// `CreateOrderRequest` spells it; a sell to open is `sell_to_open`.
+    /// A single-leg option is one simple POST on the OCC symbol, whose root is `occ_root`'s where
+    /// it has one, with the leg's side and its position intent: a sell to open is `sell_to_open`.
+    /// Every kind and TIF the option row declares goes out as `CreateOrderRequest` spells it.
     #[test]
     fn every_declared_option_shape_serializes() {
-        use taji_plugin::vendor::brokerage::intent::Exec;
         let declared = super::super::broker::alpaca_capabilities().option.orders;
         let execs = [
             (Exec::Market, "market", json!({})),
@@ -2858,6 +2708,7 @@ mod tests {
                 json!({"stop_price": "5", "limit_price": "5.05"}),
             ),
         ];
+        let november = jiff::civil::date(2026, 11, 20);
         for (exec, word, prices) in execs {
             for (tif, tif_word) in [(Tif::Day, "day"), (Tif::Gtc, "gtc")] {
                 assert!(declared.tifs.contains(&tif.tif_word()));
@@ -2865,24 +2716,8 @@ mod tests {
                     (Side::Buy, "buy", "buy_to_open"),
                     (Side::Sell, "sell", "sell_to_open"),
                 ] {
-                    let intent = plain_intent(OrderKind::Order {
-                        instrument: Instrument::Option {
-                            root: "F".to_string(),
-                            expiry: jiff::civil::date(2026, 11, 20),
-                            strike: Decimal::from(28),
-                            right: OptionRight::Call,
-                        },
-                        side,
-                        qty: Decimal::ONE,
-                        entry: Some(exec.clone()),
-                        exits: vec![],
-                        tif,
-                        session: EquitySession::Regular,
-                        notional: None,
-                        effect: Some(PositionIntentEffect::Open),
-                        constraints: None,
-                        chase: None,
-                    });
+                    let leg = f_call(november, 28, side);
+                    let intent = plain_intent(single("F", leg, Decimal::ONE, exec.clone(), tif));
                     let mut want = json!({"symbol": "F261120C00028000", "qty": "1",
                         "side": wire_side, "type": word, "time_in_force": tif_word,
                         "client_order_id": "c", "position_intent": intent_word});
@@ -2896,6 +2731,26 @@ mod tests {
         }
         assert_eq!(declared.kinds.len(), 4);
         assert_eq!(declared.short, Tri::Yes);
+
+        let october = jiff::civil::date(2026, 10, 16);
+        let cents = Exec::StopLimit {
+            stop: Decimal::new(50, 2),
+            limit: Decimal::new(55, 2),
+        };
+        let leg = f_call(october, 25, Side::Buy);
+        let intent = plain_intent(single("F", leg, Decimal::ONE, cents, Tif::Gtc));
+        let req = build_alpaca_order(&intent, "c1".to_string()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            json!({"symbol": "F261016C00025000", "qty": "1", "side": "buy",
+                   "type": "stop_limit", "time_in_force": "gtc", "client_order_id": "c1",
+                   "position_intent": "buy_to_open", "limit_price": "0.55",
+                   "stop_price": "0.5"})
+        );
+        let leg = f_call(october, 7640, Side::Buy);
+        let spx = plain_intent(single("SPX", leg, Decimal::ONE, Exec::Market, Tif::Day));
+        let req = build_alpaca_order(&spx, "c2".to_string()).unwrap();
+        assert_eq!(req.symbol, "SPX261016C07640000");
     }
 
     /// Crypto sends the pair verbatim, `notional` in place of `qty`, and no
@@ -2981,49 +2836,6 @@ mod tests {
                 assert!(legality_cell(shape, tif).is_some());
             }
         }
-    }
-
-    #[test]
-    fn rejects_non_equity_order_kind() {
-        let future = OrderIntent {
-            hedge_ref: None,
-            intent_id: taji_plugin::ids::mint("intent"),
-            account: "alpaca-acct-1".to_string(),
-            source: OrderSource::Seat("strategy".to_string()),
-            ref_price: Decimal::new(2100000, 2),
-            ref_price_asof: "2026-07-06T20:58:00Z".parse().unwrap(),
-            kind: OrderKind::Order {
-                instrument: Instrument::Future {
-                    root: "MNQ".into(),
-                    year: 2026,
-                    month: 6,
-                },
-                side: Side::Buy,
-                qty: Decimal::ONE,
-                entry: Some(taji_plugin::vendor::brokerage::intent::Exec::Market),
-                exits: vec![],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            },
-        };
-        let err = build_alpaca_order(&future, "c7".to_string()).unwrap_err();
-        assert!(matches!(err, BrokerageError::Unsupported(_)), "got {err:?}");
-
-        // `place_impl` branches on the kind and never hands this translator a spread.
-        let mleg = spxw_condor_intent(
-            NetPrice::Credit(Decimal::from_str_exact("0.25").unwrap()),
-            Decimal::ONE,
-            Tif::Day,
-            "SPXW",
-        );
-        assert!(matches!(
-            build_alpaca_order(&mleg, "c9".to_string()).unwrap_err(),
-            BrokerageError::Unsupported(_)
-        ));
     }
 
     // ---------------- order_class=mleg option orders ----------------

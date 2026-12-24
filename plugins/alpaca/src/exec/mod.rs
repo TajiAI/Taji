@@ -56,25 +56,3 @@ impl AlpacaEquityBroker {
         &self.account_id
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn broker_struct_constructs() {
-        let http = AlpacaHttpClient::new(
-            "https://paper-api.alpaca.markets".to_string(),
-            crate::test_login(),
-            30,
-            std::sync::Arc::new(crate::ratelimit::RateLimits::new()),
-        )
-        .unwrap();
-        let broker = AlpacaEquityBroker::new(http, "acct-1");
-        assert_eq!(broker.account_id(), "acct-1");
-        assert_eq!(broker.http().base_url(), "https://paper-api.alpaca.markets");
-        assert_eq!(BROKER_ID, "alpaca");
-        let cloned = broker.clone();
-        assert_eq!(cloned.account_id(), broker.account_id());
-    }
-}

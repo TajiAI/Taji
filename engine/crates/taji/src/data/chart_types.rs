@@ -815,10 +815,7 @@ mod tests {
             ],
             "heikin averages each bar on the last"
         );
-    }
 
-    #[test]
-    fn point_figure_one_step_back_takes_a_one_box_turn_at_a_reversal_of_one() {
         let path = closes(&[d("100"), d("101"), d("103"), d("102"), d("103"), d("104")]);
         let at = |one_step_back| {
             let kind = ChartType::PointFigure {
@@ -838,19 +835,24 @@ mod tests {
                 (d("101"), d("103"), true, None),
                 (d("102"), d("102"), false, None),
                 (d("103"), d("104"), true, None),
-            ]
+            ],
+            "point & figure at a reversal of one turns on a box"
         );
         assert_eq!(
             at(true),
             vec![
                 (d("101"), d("103"), true, None),
                 (d("103"), d("104"), true, Some(d("102"))),
-            ]
+            ],
+            "one step back takes that turn into the column"
         );
     }
 
+    /// Every style projects a forming bar: no row it touched is closed, and `tail` holds nothing of it. A bar's
+    /// close landing after the next bar's forming frame answers its rows and that projection again: what a client
+    /// holds is the series as if the close had come first.
     #[test]
-    fn a_forming_bar_never_closes_a_row_it_touched_and_tail_holds_nothing() {
+    fn a_forming_bar_is_projected_and_closes_nothing_a_late_close_included() {
         for (kind, bars) in fixtures() {
             let last = *bars.last().unwrap();
             let mut asked = all_closed(&bars);
@@ -871,22 +873,15 @@ mod tests {
                     row.n
                 );
             }
+            let k = bars.len();
             let mut fold = Fold::new(kind);
-            fold.absorb(&bars[..bars.len() - 1]).unwrap();
+            fold.absorb(&bars[..k - 1]).unwrap();
             assert_eq!(
                 fold.tail(&last).unwrap(),
                 fold.tail(&last).unwrap(),
                 "{kind:?}"
             );
-        }
-    }
 
-    /// A bar's close landing after the next bar's forming frame answers its rows and the forming bar's projection again:
-    /// what a client holds is the series as if the close had come first.
-    #[test]
-    fn a_late_close_keeps_the_later_forming_bar_projected() {
-        for (kind, bars) in fixtures() {
-            let k = bars.len();
             let mut fold = Fold::new(kind);
             let mut shown = fold.absorb(&bars[..k - 2]).unwrap();
             let apply = |shown: &mut Vec<Brick>, from: u64, rows: Vec<Brick>| {
@@ -899,9 +894,7 @@ mod tests {
                 Change::From(n, rows) => apply(&mut shown, n, rows),
                 Change::All(rows) => shown = rows,
             }
-            let mut asked = all_closed(&bars);
-            asked.last_mut().unwrap().1 = false;
-            assert_eq!(shown, transform(kind, &asked).unwrap(), "{kind:?}");
+            assert_eq!(shown, projected, "{kind:?}: a late close");
         }
     }
 

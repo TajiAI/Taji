@@ -653,113 +653,18 @@ mod tests {
         );
     }
 
-    /// The fold decides a batch before it is written: a batch the fold refuses
-    /// writes nothing, so the next boot never replays a refused line.
+    /// The fold judges a claim once, before it is written: beta's intent on
+    /// the key alpha holds writes nothing, so the next boot never replays a
+    /// refused line. A boot replays account by account, not in the order the
+    /// rows were written, so one that was sound when written is never
+    /// adjudicated again: beta's intent in b, released before alpha claimed the
+    /// key in a, replays after alpha's position.
     #[tokio::test]
-    async fn a_refused_fold_writes_nothing() {
-        use taji_brokerage::EquitySession;
-        use taji_brokerage::intent::*;
-        let intent = |seat: &str| OrderIntent {
-            hedge_ref: None,
-            intent_id: taji_types::ids::mint("intent"),
-            account: "a".into(),
-            source: OrderSource::Seat(seat.into()),
-            ref_price: rust_decimal::Decimal::new(500, 0),
-            ref_price_asof: "2026-07-06T14:29:55Z".parse().expect("a ts"),
-            kind: OrderKind::Order {
-                instrument: Instrument::Equity {
-                    symbol: "MNQ".into(),
-                },
-                side: Side::Buy,
-                qty: rust_decimal::Decimal::ONE,
-                entry: Some(Exec::Market),
-                exits: vec![],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            },
-        };
-        let event = |kind: EventKind| NewEvent::new("a", taji_types::clock::now(), kind);
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = dir.path().join("a.jsonl");
-        let paths = BTreeMap::from([("a".to_string(), path.clone())]);
-        let (journal, _) = NotifyingJournal::on_disk(&paths, &BTreeMap::new()).await;
-
-        // alpha holds MNQ in a, so beta's intent on it is refused.
-        let alpha = intent("alpha");
-        journal
-            .append_money(&[
-                event(EventKind::IntentReceived {
-                    intent: alpha.clone(),
-                }),
-                event(EventKind::LegFilled {
-                    intent_id: alpha.intent_id,
-                    broker: "sim".into(),
-                    order_id: "o-1".into(),
-                    instrument_id: "MNQ".into(),
-                    side: Side::Buy,
-                    price: rust_decimal::Decimal::new(500, 0),
-                    quantity: rust_decimal::Decimal::ONE,
-                    fee: None,
-                    fee_in_kind: None,
-                    execution_id: "x-1".into(),
-                    fill_source: taji_brokerage::FillSource::BrokerWire,
-                    role: None,
-                    tranche: None,
-                }),
-            ])
-            .await
-            .expect("alpha's buy and fill");
-        let before = std::fs::read_to_string(&path).expect("the file");
-
-        let refused = journal
-            .append_money(&[event(EventKind::IntentReceived {
-                intent: intent("beta"),
-            })])
-            .await;
-        assert!(
-            matches!(refused, Err(JournalError::OwnershipConflict { .. })),
-            "{refused:?}"
-        );
-        assert_eq!(std::fs::read_to_string(&path).expect("the file"), before);
-
-        let (reopened, unreadable) = NotifyingJournal::on_disk(&paths, &BTreeMap::new()).await;
-        assert!(unreadable.is_empty(), "{unreadable:?}");
-        assert_eq!(replayed(&reopened, "a").await, 2);
-    }
-
-    /// Boot replays account by account, not in the order the rows were written, so a claim
-    /// that was sound when written is never adjudicated again: beta's intent in b, released
-    /// before alpha claimed the key in a, replays after alpha's position.
-    #[tokio::test]
-    async fn a_claim_admitted_when_written_replays_in_any_account_order() {
-        use taji_brokerage::EquitySession;
-        use taji_brokerage::intent::*;
+    async fn a_claim_is_judged_before_it_is_written_and_never_again_at_boot() {
+        use taji_brokerage::intent::{OrderIntent, OrderSource, Side};
         let intent = |seat: &str, account: &str| OrderIntent {
-            hedge_ref: None,
-            intent_id: taji_types::ids::mint("intent"),
-            account: account.into(),
             source: OrderSource::Seat(seat.into()),
-            ref_price: rust_decimal::Decimal::new(500, 0),
-            ref_price_asof: "2026-07-06T14:29:55Z".parse().expect("a ts"),
-            kind: OrderKind::Order {
-                instrument: Instrument::Equity {
-                    symbol: "MNQ".into(),
-                },
-                side: Side::Buy,
-                qty: rust_decimal::Decimal::ONE,
-                entry: Some(Exec::Market),
-                exits: vec![],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: None,
-                constraints: None,
-                chase: None,
-            },
+            ..equity_intent(account)
         };
         let event = |account: &str, kind: EventKind| {
             NewEvent::new(account.to_string(), taji_types::clock::now(), kind)
@@ -772,12 +677,7 @@ mod tests {
         let beta = intent("beta", "b");
         journal
             .append_money(&[
-                event(
-                    "b",
-                    EventKind::IntentReceived {
-                        intent: beta.clone(),
-                    },
-                ),
+                received("b", &beta),
                 event(
                     "b",
                     EventKind::IntentRejected {
@@ -793,12 +693,7 @@ mod tests {
         let alpha = intent("alpha", "a");
         journal
             .append_money(&[
-                event(
-                    "a",
-                    EventKind::IntentReceived {
-                        intent: alpha.clone(),
-                    },
-                ),
+                received("a", &alpha),
                 event(
                     "a",
                     EventKind::LegFilled {
@@ -821,26 +716,36 @@ mod tests {
             .await
             .expect("alpha claims the released key and holds it");
 
+        let before = std::fs::read_to_string(path("a")).expect("the file");
+        let refused = journal
+            .append_money(&[received("a", &intent("beta", "a"))])
+            .await;
+        assert!(
+            matches!(refused, Err(JournalError::OwnershipConflict { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path("a")).expect("the file"),
+            before
+        );
+
         let (reopened, unreadable) = NotifyingJournal::on_disk(&paths, &BTreeMap::new()).await;
         assert!(unreadable.is_empty(), "{unreadable:?}");
         assert_eq!(replayed(&reopened, "a").await, 2);
         assert_eq!(replayed(&reopened, "b").await, 2);
         reopened
-            .append_money(&[event(
-                "a",
-                EventKind::IntentReceived {
-                    intent: intent("alpha", "a"),
-                },
-            )])
+            .append_money(&[received("a", &intent("alpha", "a"))])
             .await
             .expect("the holder's next order on its key");
     }
 
     /// One journal, one file per account: an append on one stream never
     /// reaches another's ledger, and a stream with no file folds in memory
-    /// alone.
+    /// alone. A write that fails on a later account of a batch refuses the
+    /// whole append: the earlier account's line is truncated away and nothing
+    /// is folded, so the batch is all or nothing.
     #[tokio::test]
-    async fn each_account_appends_to_its_own_file() {
+    async fn a_batch_appends_to_each_accounts_own_file_all_or_nothing() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = |account: &str| dir.path().join("journal").join(format!("{account}.jsonl"));
         let (journal, _) = NotifyingJournal::on_disk(
@@ -853,14 +758,35 @@ mod tests {
             .append_money(&[halted("a"), halted("sim")])
             .await
             .expect("the append commits");
-
         let read = |account: &str| std::fs::read_to_string(path(account)).expect("the file");
-        assert_eq!(read("a").lines().count(), 1);
+        let held = read("a");
+        assert_eq!(held.lines().count(), 1);
         assert_eq!(read("b").lines().count(), 0, "b never appended");
         assert!(
             !path("sim").exists(),
             "a stream with no file writes nothing to disk"
         );
+
+        // A read-only handle in b's place: its write fails after a's landed.
+        let unwritable = File::open(path("b")).expect("b's file");
+        journal
+            .files
+            .lock()
+            .unwrap()
+            .insert("b".to_string(), unwritable);
+        let refused = journal.append_money(&[halted("a"), halted("b")]).await;
+        assert!(
+            matches!(refused, Err(JournalError::Backend(_))),
+            "{refused:?}"
+        );
+        for (account, text, folded) in [("a", held.as_str(), 1), ("b", "", 0)] {
+            assert_eq!(read(account), text, "{account} kept a refused line");
+            assert_eq!(
+                replayed(&journal, account).await,
+                folded,
+                "{account} folded"
+            );
+        }
     }
 
     /// Whatever a crash or a stray edit left in the file, replay answers: the
@@ -908,35 +834,6 @@ mod tests {
             bound > 0 && refused > 0,
             "the mutations reach both outcomes: {bound} bound, {refused} refused"
         );
-    }
-
-    /// A write that fails on a later account of a batch refuses the whole
-    /// append: the earlier account's line is truncated away and nothing is
-    /// folded, so the batch is all or nothing.
-    #[tokio::test]
-    async fn a_failed_write_rolls_the_whole_batch_back() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = |account: &str| dir.path().join(format!("{account}.jsonl"));
-        let paths = BTreeMap::from([("a".to_string(), path("a")), ("b".to_string(), path("b"))]);
-        let (journal, _) = NotifyingJournal::on_disk(&paths, &BTreeMap::new()).await;
-        // A read-only handle in b's place: its write fails after a's landed.
-        let unwritable = File::open(path("b")).expect("b's file");
-        journal
-            .files
-            .lock()
-            .unwrap()
-            .insert("b".to_string(), unwritable);
-
-        let refused = journal.append_money(&[halted("a"), halted("b")]).await;
-        assert!(
-            matches!(refused, Err(JournalError::Backend(_))),
-            "{refused:?}"
-        );
-        for account in ["a", "b"] {
-            let text = std::fs::read_to_string(path(account)).expect("the file");
-            assert!(text.is_empty(), "{account} kept a refused line: {text:?}");
-            assert_eq!(replayed(&journal, account).await, 0, "{account} folded");
-        }
     }
 
     /// A probe leaves each file and the fold as they were, one file that takes no write refuses
@@ -1055,10 +952,11 @@ mod tests {
     }
 
     /// One intent id sent to a second account is refused before its line is
-    /// written, so a reopen folds it where it was placed, whichever account
-    /// sorts first.
+    /// written, naming the account that holds it, which is bound too or has its
+    /// file read beside; so a reopen folds it where it was placed, whichever
+    /// account sorts first.
     #[tokio::test]
-    async fn one_intent_id_on_two_accounts_is_refused_unwritten_in_either_order() {
+    async fn an_intent_another_account_holds_is_refused_unwritten_in_either_order() {
         for (first, second) in [("b", "a"), ("a", "b")] {
             let dir = tempfile::tempdir().expect("a temp dir");
             let path = |account: &str| dir.path().join(format!("{account}.jsonl"));
@@ -1096,6 +994,32 @@ mod tests {
                 (rows(&reopened, first).await, rows(&reopened, second).await),
                 live,
                 "{first} first, then {second}"
+            );
+            drop(reopened);
+
+            let (alone, unreadable) = NotifyingJournal::on_disk(
+                &BTreeMap::from([(second.to_string(), path(second))]),
+                &BTreeMap::from([(first.to_string(), path(first))]),
+            )
+            .await;
+            assert!(unreadable.is_empty(), "{unreadable:?}");
+            let refused = alone.append_money(&[received(second, &intent)]).await;
+            assert!(
+                matches!(&refused, Err(JournalError::IntentIdOnAnotherStream { intent_id, stream_id })
+                    if *intent_id == intent.intent_id && stream_id == first),
+                "{first} read beside: {refused:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(path(second)).expect("the file"),
+                "",
+                "{second} took a line, {first} read beside"
+            );
+            assert_eq!(
+                alone
+                    .intent_stream(intent.intent_id)
+                    .await
+                    .expect("answers"),
+                Some(first.to_string())
             );
         }
     }
@@ -1194,12 +1118,14 @@ mod tests {
         }
     }
 
-    /// A refused batch whose roll-back fails leaves a line the fold never
-    /// held, so its account takes no later row: a reopen folds that line
-    /// last, and no row served before it moves.
+    /// A refused batch moves no row, even on a file no roll-back can shrink.
+    /// The fold decides a batch before it is written, so one it refuses leaves
+    /// the file as it was and its account taking rows. One refused at its write
+    /// leaves a line the fold never held, so its account takes no later row: a
+    /// reopen folds that line last, and no row served before it moves.
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn an_account_whose_roll_back_failed_takes_no_later_row() {
+    async fn a_refused_batch_moves_no_row_on_a_file_that_cannot_shrink() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = |account: &str| dir.path().join(format!("{account}.jsonl"));
         let paths = BTreeMap::from([
@@ -1220,21 +1146,40 @@ mod tests {
             )
         };
         journal.append_money(&[halt("a", "a1")]).await.expect("a1");
+        let intent = equity_intent("c");
+        journal
+            .append_money(&[received("c", &intent)])
+            .await
+            .expect("c's intent");
         // a's file as a sealed memfd: it grows, and never shrinks back.
         let sealed: File =
             rustix::fs::memfd_create("a.jsonl", rustix::fs::MemfdFlags::ALLOW_SEALING)
                 .expect("a memfd")
                 .into();
-        (&sealed)
-            .write_all(&std::fs::read(path("a")).expect("a"))
-            .expect("a's lines");
+        let placed = std::fs::read(path("a")).expect("a");
+        (&sealed).write_all(&placed).expect("a's lines");
         rustix::fs::fcntl_add_seals(&sealed, rustix::fs::SealFlags::SHRINK).expect("sealed");
-        {
-            let mut files = journal.files.lock().unwrap();
-            files.insert("a".to_string(), sealed.try_clone().expect("a handle"));
-            files.insert("b".to_string(), File::open(path("b")).expect("b"));
-        }
+        journal.swap_file("a", sealed.try_clone().expect("a handle"));
+        let held = || {
+            let mut held = Vec::new();
+            (&sealed).seek(SeekFrom::Start(0)).expect("rewound");
+            (&sealed).read_to_end(&mut held).expect("a's lines");
+            held
+        };
 
+        let refused = journal.append_money(&[received("a", &intent)]).await;
+        assert!(
+            matches!(&refused, Err(JournalError::IntentIdOnAnotherStream { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(held(), placed, "refused by the fold");
+        assert!(journal.unrolled.lock().unwrap().is_empty());
+        journal
+            .append_money(&[halt("a", "a2")])
+            .await
+            .expect("a still takes rows");
+
+        journal.swap_file("b", File::open(path("b")).expect("b"));
         let refused = journal
             .append_money(&[halt("a", "refused"), halt("b", "refused")])
             .await;
@@ -1242,7 +1187,7 @@ mod tests {
             matches!(refused, Err(JournalError::Backend(_))),
             "{refused:?}"
         );
-        let later = journal.append_money(&[halt("a", "a2")]).await;
+        let later = journal.append_money(&[halt("a", "a3")]).await;
         assert!(
             matches!(later, Err(JournalError::Unavailable(_))),
             "{later:?}"
@@ -1252,95 +1197,15 @@ mod tests {
             .await
             .expect("another account still appends");
         let live = rows(&journal, "a").await;
-        assert_eq!(live, ["Halted a1"]);
+        assert_eq!(live, ["Halted a1", "Halted a2"]);
 
-        let mut held = Vec::new();
-        (&sealed).seek(SeekFrom::Start(0)).expect("rewound");
-        (&sealed).read_to_end(&mut held).expect("a's lines");
-        std::fs::write(path("a"), held).expect("a's file as the memfd holds it");
+        std::fs::write(path("a"), held()).expect("a's file as the memfd holds it");
         let (reopened, unreadable) = NotifyingJournal::on_disk(&paths, &BTreeMap::new()).await;
         assert!(unreadable.is_empty(), "{unreadable:?}");
-        assert_eq!(rows(&reopened, "a").await, ["Halted a1", "Halted refused"]);
-    }
-
-    /// An intent an unbound account's file holds is that account's: a bound
-    /// account's place under its id is refused with nothing written, and the
-    /// journal names its holder.
-    #[tokio::test]
-    async fn an_intent_an_unbound_accounts_file_holds_is_refused_unwritten() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = |account: &str| dir.path().join(format!("{account}.jsonl"));
-        let intent = equity_intent("q");
-        std::fs::write(path("q"), format!("{}\n", line_of(&received("q", &intent)))).expect("q");
-        let (journal, unreadable) = NotifyingJournal::on_disk(
-            &BTreeMap::from([("p".to_string(), path("p"))]),
-            &BTreeMap::from([("q".to_string(), path("q"))]),
-        )
-        .await;
-        assert!(unreadable.is_empty(), "{unreadable:?}");
-
-        let refused = journal.append_money(&[received("p", &intent)]).await;
-
-        assert!(
-            matches!(&refused, Err(JournalError::IntentIdOnAnotherStream { intent_id, stream_id })
-                if *intent_id == intent.intent_id && stream_id == "q"),
-            "{refused:?}"
-        );
-        assert_eq!(std::fs::read_to_string(path("p")).expect("p"), "");
         assert_eq!(
-            journal
-                .intent_stream(intent.intent_id)
-                .await
-                .expect("answers"),
-            Some("q".to_string())
+            rows(&reopened, "a").await,
+            ["Halted a1", "Halted a2", "Halted refused"]
         );
-    }
-
-    /// The fold decides a batch before it is written, so a batch it refuses
-    /// leaves the file as it was even where a roll-back could not shrink it,
-    /// and its account keeps taking rows.
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn a_refused_batch_never_reaches_a_file_that_cannot_shrink() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = |account: &str| dir.path().join(format!("{account}.jsonl"));
-        let (journal, _) = NotifyingJournal::on_disk(
-            &BTreeMap::from([("a".to_string(), path("a")), ("b".to_string(), path("b"))]),
-            &BTreeMap::new(),
-        )
-        .await;
-        let intent = equity_intent("a");
-        journal
-            .append_money(&[received("a", &intent)])
-            .await
-            .expect("a's intent");
-        // b's file as a sealed memfd: it grows, and never shrinks back.
-        let sealed: File =
-            rustix::fs::memfd_create("b.jsonl", rustix::fs::MemfdFlags::ALLOW_SEALING)
-                .expect("a memfd")
-                .into();
-        rustix::fs::fcntl_add_seals(&sealed, rustix::fs::SealFlags::SHRINK).expect("sealed");
-        journal
-            .files
-            .lock()
-            .unwrap()
-            .insert("b".to_string(), sealed.try_clone().expect("b's handle"));
-
-        let refused = journal.append_money(&[received("b", &intent)]).await;
-
-        assert!(
-            matches!(&refused, Err(JournalError::IntentIdOnAnotherStream { .. })),
-            "{refused:?}"
-        );
-        let mut held = String::new();
-        (&sealed).seek(SeekFrom::Start(0)).expect("rewound");
-        (&sealed).read_to_string(&mut held).expect("b's lines");
-        assert_eq!(held, "");
-        assert!(journal.unrolled.lock().unwrap().is_empty());
-        journal
-            .append_money(&[halted("b")])
-            .await
-            .expect("b still takes rows");
     }
 
     /// A reconcile pass's adoption is an append, so it announces its account:
