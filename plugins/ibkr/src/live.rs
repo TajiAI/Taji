@@ -24,7 +24,7 @@ use taji_plugin::vendor::types::{BarSnapshot, OHLCV, Timeframe, px};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::AbortHandle;
 
-use crate::contract::listing;
+use crate::contract::listed_contract;
 use crate::probe::REFUSED;
 use crate::{Frames, IbkrError, Tws, TwsFut};
 
@@ -104,7 +104,7 @@ impl IbkrLive {
             return Ok(rx);
         }
         let tws = (self.dial)(class).await?;
-        let contract = listing(tws.as_ref(), item).await?.contract;
+        let contract = listed_contract(tws.as_ref(), item).await?;
         let frames = tws.realtime_bars(contract, TradingHours::Extended).await?;
         let (notices, rail) = (tws.notice_stream().ok(), self.rail(&symbol));
         let (tx, rx) = broadcast::channel(DEPTH);

@@ -32,8 +32,8 @@ use taji_plugin::vendor::brokerage::{
 use time::OffsetDateTime;
 
 use crate::contract::{
-    class_token, contract_of, expiry_field, expiry_of, expiry_text, ib_right, ib_symbol, listing,
-    occ_of, occ_symbol, underlying_of,
+    Magnifier, as_quoted, class_token, contract_of, expiry_field, expiry_of, expiry_text, ib_right,
+    ib_symbol, listed_contract, listing, occ_of, occ_symbol, underlying_of,
 };
 use crate::history::{Pacer, ask_of};
 use crate::probe::PROBE_TIMEOUT;
@@ -186,7 +186,7 @@ impl IbkrData {
         done: &'static [TickType],
     ) -> Result<Vec<TickTypes>, IbkrError> {
         let tws = self.tws().await?;
-        let contract = listing(tws.as_ref(), item).await?.contract;
+        let contract = listed_contract(tws.as_ref(), item).await?;
         tws.market_data_ticks(contract, generic, TICKS_WAIT, done)
             .await
     }
@@ -236,7 +236,7 @@ impl IbkrData {
     /// The listing's, or the Gateway's.
     pub async fn open_interest(&self, item: &Subject) -> Result<Option<f64>, IbkrError> {
         let tws = self.tws().await?;
-        let contract = listing(tws.as_ref(), item).await?.contract;
+        let contract = listed_contract(tws.as_ref(), item).await?;
         open_interest(tws.as_ref(), contract).await
     }
 
@@ -246,7 +246,7 @@ impl IbkrData {
     /// The listing's, or the Gateway's.
     pub async fn head_timestamp(&self, item: &Subject) -> Result<OffsetDateTime, IbkrError> {
         let tws = self.tws().await?;
-        let contract = listing(tws.as_ref(), item).await?.contract;
+        let contract = listed_contract(tws.as_ref(), item).await?;
         tws.head_timestamp(contract, WhatToShow::Trades, TradingHours::Extended)
             .await
     }
@@ -294,7 +294,7 @@ pub async fn stat_bars(
     from: i64,
     to: i64,
 ) -> Result<Vec<Bar>, IbkrError> {
-    let contract = listing(tws, item).await?.contract;
+    let contract = listed_contract(tws, item).await?;
     let days = i32::try_from(((to - from).max(1) + 86_399) / 86_400).unwrap_or(i32::MAX);
     // IB takes at most 365 days as a day count.
     let duration = if days > 365 {
@@ -332,7 +332,7 @@ pub async fn histogram(
     item: &Subject,
     period: BarSize,
 ) -> Result<Vec<HistogramEntry>, IbkrError> {
-    let contract = listing(tws, item).await?.contract;
+    let contract = listed_contract(tws, item).await?;
     tws.histogram(contract, TradingHours::Regular, period).await
 }
 
@@ -508,7 +508,7 @@ pub fn bar_utc(bar: &Bar) -> i64 {
 /// # Errors
 /// The listing's, or the Gateway's.
 pub async fn quote(tws: &dyn Tws, item: &Subject) -> Result<Snapshot, IbkrError> {
-    let contract = listing(tws, item).await?.contract;
+    let contract = listed_contract(tws, item).await?;
     tws.market_data_snapshot(contract, PROBE_TIMEOUT).await
 }
 
@@ -716,7 +716,7 @@ pub async fn chain_contracts(
                 .contract_details(asked)
                 .await?
                 .into_iter()
-                .map(|d| d.contract)
+                .map(|d| as_quoted(&d))
                 .filter(|c| c.trading_class.is_empty() || c.trading_class == root)
                 .collect();
             listed.sort_by(|a, b| {
@@ -886,7 +886,8 @@ pub async fn chain(tws: &dyn Tws, root: &str, ask: &ChainAsk) -> Result<Chain, I
     Ok(chain)
 }
 
-/// One listed class of a dated future's options on one expiry.
+/// One listed class of a dated future's options on one expiry, its `multiplier`
+/// as IB states it and takes it in an ask.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FopRow {
     pub trading_class: String,
@@ -902,6 +903,9 @@ pub struct FopRow {
 pub struct FopChain {
     pub underlying: String,
     pub conid: i32,
+    /// The future's `priceMagnifier`, its options' too; `None` in a frame kept
+    /// before it was.
+    pub price_magnifier: Option<i32>,
     pub rows: Vec<FopRow>,
 }
 
@@ -914,19 +918,20 @@ pub struct FopChain {
 pub async fn future_option_classes(
     tws: &dyn Tws,
     future: &Subject,
-) -> Result<(Contract, Vec<Secdef>), IbkrError> {
+) -> Result<(ContractDetails, Vec<Secdef>), IbkrError> {
     if !matches!(future, Subject::Instrument(Instrument::Future { .. })) {
         return Err(IbkrError::Invalid(format!(
             "a future option chain is asked on a dated future (future:NQZ26), not {future}"
         )));
     }
-    let listed = listing(tws, future).await?.contract;
+    let listed = listing(tws, future).await?;
+    let contract = &listed.contract;
     let chains = tws
         .option_chain(
-            listed.symbol.as_str().to_string(),
+            contract.symbol.as_str().to_string(),
             SecurityType::Future,
-            listed.contract_id,
-            listed.exchange.as_str().to_string(),
+            contract.contract_id,
+            contract.exchange.as_str().to_string(),
         )
         .await?;
     Ok((listed, chains.iter().map(Secdef::from).collect()))
@@ -941,7 +946,8 @@ pub async fn future_option_chain(tws: &dyn Tws, future: &Subject) -> Result<FopC
     let (listed, classes) = future_option_classes(tws, future).await?;
     Ok(FopChain {
         underlying: future.key(),
-        conid: listed.contract_id,
+        conid: listed.contract.contract_id,
+        price_magnifier: Some(listed.price_magnifier),
         rows: fop_rows(&classes),
     })
 }
@@ -977,7 +983,8 @@ pub fn fop_rows(secdef: &[Secdef]) -> Vec<FopRow> {
 /// class listing `ask.expiry` (any within `expiry_from`..`expiry_to` without
 /// one), each right asked, the strikes [`kept`] around the future's last. Each
 /// is built off the chain's own class, exchange and multiplier, so no contract
-/// is looked up one by one; `occ` is its Taji spelling (`NQZ26 C28750`).
+/// is looked up one by one; `occ` is its Taji spelling (`NQZ26 C28750`). Beside
+/// them, what their multiplier is read by.
 ///
 /// # Errors
 /// As [`future_option_chain`]; `Invalid` for an expiry no class lists.
@@ -985,9 +992,11 @@ pub async fn future_option_contracts(
     tws: &dyn Tws,
     future: &Subject,
     ask: &ChainAsk,
-) -> Result<Vec<ChainContract>, IbkrError> {
+) -> Result<(Vec<ChainContract>, Magnifier), IbkrError> {
     let chain = future_option_chain(tws, future).await?;
-    let listed = listing(tws, future).await?.contract;
+    let details = listing(tws, future).await?;
+    let magnifier = Magnifier::of(&details);
+    let listed = details.contract;
     let rows: Vec<&FopRow> = chain
         .rows
         .iter()
@@ -1066,7 +1075,7 @@ pub async fn future_option_contracts(
             }));
         }
     }
-    Ok(out)
+    Ok((out, magnifier))
 }
 
 /// Hours a tick read asks: a future's and its option's are extended (Globex
@@ -1098,7 +1107,7 @@ pub async fn quotes_between(
     from: i64,
     to: i64,
 ) -> Result<(Vec<TickBidAsk>, bool), IbkrError> {
-    let contract = listing(tws, item).await?.contract;
+    let contract = listed_contract(tws, item).await?;
     let hours = tick_hours(item, EquitySession::Regular);
     // IB counts a BID_ASK page as two history requests.
     paged(
@@ -1128,7 +1137,7 @@ pub async fn quote_tail(
     to: i64,
     limit: usize,
 ) -> Result<(Vec<TickBidAsk>, bool), IbkrError> {
-    let contract = listing(tws, item).await?.contract;
+    let contract = listed_contract(tws, item).await?;
     let hours = tick_hours(item, EquitySession::Regular);
     pacer.pace(&contract, 2)?;
     let count = i32::try_from(limit).map_or(PAGE, |n| n.min(PAGE));
@@ -1184,7 +1193,7 @@ async fn trades_on(
     to: i64,
     session: EquitySession,
 ) -> Result<(Vec<TickLast>, bool), IbkrError> {
-    let mut contract = listing(tws, item).await?.contract;
+    let mut contract = listed_contract(tws, item).await?;
     let asked = contract_of(item, session)?;
     if item.class() == Some(InstrumentClass::Equity) {
         contract.exchange = asked.exchange;
@@ -1814,7 +1823,7 @@ mod tests {
             strike_min: Some(rust_decimal::Decimal::from(28_750)),
             ..ChainAsk::default()
         };
-        let contracts = future_option_contracts(&fake, &it("future:NQZ26"), &ask)
+        let (contracts, _) = future_option_contracts(&fake, &it("future:NQZ26"), &ask)
             .await
             .unwrap();
         let seen: Vec<_> = contracts
@@ -1854,7 +1863,7 @@ mod tests {
             expiry: Some(jiff::civil::date(2026, 12, 7)),
             ..ChainAsk::default()
         };
-        let both = future_option_contracts(&fake, &it("future:NQZ26"), &weekly)
+        let (both, _) = future_option_contracts(&fake, &it("future:NQZ26"), &weekly)
             .await
             .unwrap();
         let spelled: Vec<&str> = both.iter().map(|c| c.occ.as_str()).collect();
