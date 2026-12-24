@@ -186,7 +186,7 @@ impl Column {
 
 /// Whether `a` and `b` agree: within `tol`, unset as
 /// [`IndicatorCompare::tol`] says, `slack` the coarser side's.
-fn agree(a: f64, b: f64, tol: Option<f64>, slack: f64) -> bool {
+pub(crate) fn agree(a: f64, b: f64, tol: Option<f64>, slack: f64) -> bool {
     let larger = a.abs().max(b.abs());
     // A value exactly half a unit off is a few float steps past it.
     let unset = (1e-9 * larger).max(slack + 4.0 * f64::EPSILON * larger);
