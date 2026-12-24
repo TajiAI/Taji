@@ -206,6 +206,10 @@ if [[ $OS == linux ]]; then
         for tool in zig cargo-zigbuild; do
             command -v "$tool" > /dev/null || { echo "$tool is not on PATH (brew install zig cargo-zigbuild)" >&2; exit 1; }
         done
+        # An older zig's clang builds without evex512, which OpenSSL 4.1's AVX-512 code needs.
+        ZIG=$(zig version)
+        [[ $(printf '0.17\n%s\n' "$ZIG" | sort -V | head -1) == 0.17 ]] ||
+            { echo "zig on PATH is $ZIG; OpenSSL 4.1 needs 0.17 or later (brew upgrade zig)" >&2; exit 1; }
     fi
 fi
 mkdir -p "$2"
