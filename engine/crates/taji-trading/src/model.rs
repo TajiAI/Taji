@@ -8065,7 +8065,8 @@ impl TradingModel {
     ) -> Result<RepriceAnswer, TradingError> {
         self.clear_pending(from);
         self.hand_over(from, to);
-        self.failed(&format!("orders/{to}"), &reason);
+        self.framed(&format!("orders/{to}"), &reason);
+        self.say_unconfirmed(to, &reason);
         self.answered(to, RepriceAnswer::Unresolved { reason }, px)
             .await
     }
@@ -9854,7 +9855,8 @@ impl TradingModel {
                 Err((may_rest, why)) => {
                     let may_rest = may_rest.map(|(id, _)| id);
                     if let Some(id) = may_rest {
-                        self.failed(&format!("orders/{id}"), &format!("{tranche} · {why}"));
+                        self.framed(&format!("orders/{id}"), &format!("{tranche} · {why}"));
+                        self.say_unconfirmed(id, &why);
                     }
                     return (accepted, Some((tranche, may_rest, why)));
                 }
@@ -12833,6 +12835,12 @@ impl TradingModel {
         }
     }
 
+    /// The venue may hold the order `id`, its place's answer lost to `why`.
+    fn say_unconfirmed(&self, id: Uuid, why: &str) {
+        let words = format!("{UNCONFIRMED_PLACE} ({why})");
+        self.say_refused(&format!("orders/{id}"), &words, "refused", "unconfirmed");
+    }
+
     /// The venue may hold `intent_id`, its place answered `err`: pending for
     /// reconcile, never re-placed, said unconfirmed on `outcomes`, and ambiguous
     /// to every caller whatever the error.
@@ -12850,8 +12858,7 @@ impl TradingModel {
         if (self.order_view(intent_id))
             .is_none_or(|view| view.lifecycle.state == OrderState::PendingIntent)
         {
-            let words = format!("{UNCONFIRMED_PLACE} ({routed})");
-            self.say_refused(&path, &words, "refused", "unconfirmed");
+            self.say_unconfirmed(intent_id, &routed.to_string());
         }
         self.changed(&path);
         TradingError::AmbiguousSubmit { intent_id, detail }
@@ -30550,6 +30557,14 @@ mod tests {
             .collect()
     }
 
+    /// The kind and title said of an order whose answer is lost.
+    fn unconfirmed_on(symbol: &str, shape: &str) -> (String, String) {
+        (
+            "refused".into(),
+            format!("{shape} order unconfirmed on {symbol}"),
+        )
+    }
+
     /// A cancel the venue took but had not
     /// confirmed in the wait toasted "Limit order rejected" and nothing
     /// followed when it landed. Until a pass reads its end the row says
@@ -30929,6 +30944,11 @@ mod tests {
             Some(format!(
                 "held reprice 198.00 dropped: {placed} {UNCONFIRMED_ASK}"
             ))
+        );
+        assert!(
+            said_for(&model, placed).contains(&unconfirmed_on("AMD", "Limit")),
+            "a move whose answer is lost is not said rejected: {:?}",
+            said_for(&model, placed)
         );
         let again = model
             .reprice(id, None, d(19700, 2), false, Actor::Human)
@@ -40037,6 +40057,11 @@ mod tests {
             .filter(|kind| kind.word() == OrderWord::Limit)
             .count();
         assert_eq!(limits, 1, "the take is not placed again beside the OCO");
+        assert_eq!(
+            said_for(&model, oco).first(),
+            Some(&unconfirmed_on("AMD", "OCO")),
+            "a seat whose answer is lost is not said rejected"
+        );
         assert!(!model.plan("AMD").expect("the plan").armed);
         let said = plan_failure(&mut heard).expect("a failed plan frame");
         assert!(
