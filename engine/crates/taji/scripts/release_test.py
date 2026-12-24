@@ -3,7 +3,7 @@
 toolchain (whose build scripts and packages are third-party code) holds no environment, id-token or secret but the
 compile cache's, and a job that holds one runs no toolchain; only runs on main write that cache; only a verified tag on main whose commit passed
 every part of platforms.yml is signed, from those runs' packages, and attested on a push alone; the app is notarized and stapled before the image carries it."""
-import json, os, re, subprocess, tempfile, textwrap, unittest
+import io, json, os, re, subprocess, sys, tarfile, tempfile, textwrap, unittest
 from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parents[4] / ".github/workflows"
@@ -97,9 +97,9 @@ def packages(built, files):
         gh.write_text("""#!/bin/sh
 while [ $# -gt 1 ]; do case "$1" in repos/*) path=$1 ;; esac; shift; done
 case "$path" in
-  */jobs\\?*) echo "$JOBS" ;;
-  */check-runs/*) id=${path#*/check-runs/}; echo "$NOTICES" | jq ".[${id%/*}]" ;;
-  */artifacts\\?name=*) name=${path#*name=}; echo "$FILES" | jq --arg name "${name%%&*}" '.artifacts |= map(select(.name == $name))' ;;
+  */jobs\\?*) printf '%s' "$JOBS" ;;
+  */check-runs/*) id=${path#*/check-runs/}; printf '%s' "$NOTICES" | jq ".[${id%/*}]" ;;
+  */artifacts\\?name=*) name=${path#*name=}; printf '%s' "$FILES" | jq --arg name "${name%%&*}" '.artifacts |= map(select(.name == $name))' ;;
 esac | jq -r "$1"
 """)
         gh.chmod(0o755)
@@ -110,6 +110,27 @@ esac | jq -r "$1"
                "FILES": json.dumps({"artifacts": [{"id": n, "name": name, "digest": f"sha256:{digest}", "expired": False} for n, name, digest in files]})}
         ran = subprocess.run(("bash", "-e", "-c", textwrap.dedent(step.split("run: |\n", 1)[1])), env=env, capture_output=True, text=True)
         return dict(line.split("=") for line in output.read_text().splitlines()) if ran.returncode == 0 else ran.stdout + ran.stderr
+
+
+def deb_files(*more, profile=b"profile", left_out=None):
+    """deb_files.py over a package.sh .deb's files and `more`, each (name, type, link, mode, uid): what it refuses."""
+    entries = [("./opt/Taji/", tarfile.DIRTYPE, "", 0o755), ("./opt/Taji/resources/bin/taji", tarfile.REGTYPE, "", 0o755), ("./etc/apparmor.d/taji-window", tarfile.REGTYPE),
+               ("./usr/share/applications/taji.desktop", tarfile.REGTYPE), ("./usr/share/icons/hicolor/512x512/apps/taji.png", tarfile.REGTYPE),
+               ("./usr/bin/taji", tarfile.SYMTYPE, "/opt/Taji/resources/bin/taji", 0o777)]
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for entry in [entry for entry in entries if entry[0] != left_out] + list(more):
+            name, kind, link, mode, uid = (*entry, *("", 0o644, 0)[len(entry) - 2:])
+            member = tarfile.TarInfo(name)
+            member.type, member.linkname, member.mode, member.uid, member.uname, member.gname = kind, link, mode, uid, "root", "root"
+            member.size = len(profile) if kind == tarfile.REGTYPE else 0
+            tar.addfile(member, io.BytesIO(profile) if member.size else None)
+    with tempfile.NamedTemporaryFile() as committed:
+        committed.write(b"profile")
+        committed.flush()
+        ran = subprocess.run((sys.executable, "-I", str(PACKAGE.with_name("deb_files.py")), committed.name), input=packed.getvalue(), capture_output=True)
+    assert not ran.stderr and ran.returncode == bool(ran.stdout), ran
+    return ran.stdout.decode()
 
 
 class Release(unittest.TestCase):
@@ -157,18 +178,28 @@ class Release(unittest.TestCase):
 
     def test_the_linux_package_holds_nothing_else_that_runs_as_root(self):
         step = (WORKFLOWS / "release.yml").read_text().split("The root-run files are the commit's\n", 1)[1].split("uses:", 1)[0]
-        kept = re.search(r"grep -vE '(.*)'; then", step).group(1)
-        for line, allowed in (
-            ("-rw-r--r-- root/root 151 2026-12-23 11:48 ./etc/apparmor.d/taji-window", True),
-            ("-rwxr-xr-x root/root 9 2026-12-23 11:48 ./opt/Taji/resources/bin/taji", True),
-            ("lrwxrwxrwx root/root 0 2026-12-23 11:48 ./usr/bin/taji -> /opt/Taji/resources/bin/taji", True),
-            ("lrwxrwxrwx root/root 0 2026-12-23 11:48 ./usr/bin/taji -> /tmp/x", False),
-            ("-rw-r--r-- root/root 9 2026-12-23 11:48 ./etc/cron.d/x", False),
-            ("-rw-r--r-- root/root 9 2026-12-23 11:48 ./usr/lib/systemd/system/x.service", False),
-        ):
-            with self.subTest(line=line):
-                self.assertEqual(bool(re.search(kept, line)), allowed)
         self.assertIn('= "conffiles control postinst prerm" ]', step)
+        self.assertIn('dpkg-deb --fsys-tarfile "$deb" | python3 -I engine/crates/taji/scripts/deb_files.py window/linux/apparmor\n', step)
+        file, link, hard, device = tarfile.REGTYPE, tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.CHRTYPE
+        profile, taji = "./etc/apparmor.d/taji-window", "./opt/Taji/resources/bin/taji"
+        self.assertEqual(deb_files(), "")
+        for why, entry in (
+            ("is not one package.sh lays", ("./etc/cron.d/x", file)),
+            ("is not one package.sh lays", ("./etc/cron.d/x ./opt/Taji/x", file)),
+            ("is no file, directory or symbolic link", ("./etc/cron.d/x", hard, taji)),
+            ("is no file, directory or symbolic link", ("./opt/Taji/sda", device)),
+            ("is a link to ./opt/Taji/x", ("./etc/cron.d/x", link, "./opt/Taji/x")),
+            ("is a link to /etc/cron.d", ("./opt/Taji/x", link, "/etc/cron.d")),
+            ("climbs", ("./opt/Taji/../../etc/cron.d/x", file)),
+            ("has mode 4755", ("./opt/Taji/chrome-sandbox", file, "", 0o4755)),
+            ("has mode 777", ("./opt/Taji/x", tarfile.DIRTYPE, "", 0o777)),
+            ("is not root's", ("./opt/Taji/x", file, "", 0o644, 1000)),
+            ("is there twice", (profile, file)),
+        ):
+            with self.subTest(entry=entry):
+                self.assertEqual(deb_files(entry), f"::error::{entry[0]} {why}\n")
+        self.assertEqual(deb_files(profile=b"another"), f"::error::{profile} is not the commit's\n")
+        self.assertEqual(deb_files(left_out=profile), f"::error::{profile} is missing\n")
 
     def test_no_commit_rebuilds_the_cached_c_crates(self):
         # cc-rs rebuilds DuckDB and every other C crate when SOURCE_DATE_EPOCH changes: the commit's time once cost each package 20 minutes.
@@ -235,16 +266,21 @@ class Release(unittest.TestCase):
 
     def test_a_package_is_the_one_its_passed_job_built(self):
         mac, deb, windows = names = ("Taji-mac-unsigned.tar", "Taji-linux-x64.deb.unattested", "Taji-windows-unsigned.tar")
-        built = [(job, 1, "success", digest) for job, digest in zip(PACKAGES, "abc")]
-        files = [(10 + n, name, digest) for n, (name, digest) in enumerate(zip(names, "abc"))]
-        first = {"package-macos": "10 a", "package-linux": "11 b", "package-windows": "12 c"}
+        a, b, c, d, e = digests = [letter * 64 for letter in "abcde"]
+        built = [(job, 1, "success", digest) for job, digest in zip(PACKAGES, digests)]
+        files = [(10 + n, name, digest) for n, (name, digest) in enumerate(zip(names, digests))]
+        first = {"package-macos": f"10 {a}", "package-linux": f"11 {b}", "package-windows": f"12 {c}"}
         self.assertEqual(packages(built, files), first)
         # A rerun of one job lists the others again, with no notice. Its file has a lower id than the failed attempt's, as GitHub gave one on 2026-12-23.
-        rerun = [built[0], ("package-linux", 1, "failure", "b"), built[2], ("package-macos", 2, "success", ""), ("package-linux", 2, "success", "d"), ("package-windows", 2, "success", "")]
-        self.assertEqual(packages(rerun, [*files, (5, deb, "d")]), {**first, "package-linux": "5 d"})
+        rerun = [built[0], ("package-linux", 1, "failure", b), built[2], ("package-macos", 2, "success", ""), ("package-linux", 2, "success", d), ("package-windows", 2, "success", "")]
+        self.assertEqual(packages(rerun, [*files, (5, deb, d)]), {**first, "package-linux": f"5 {d}"})
         # Another job replaced it.
-        self.assertIn(f"holds no {windows} that a passed package-windows built (c)", packages(built, [*files[:2], (13, windows, "e")]))
-        self.assertIn(f"holds no {mac} that a passed package-macos built (no digest)", packages([("package-macos", 1, "failure", "a"), *built[1:]], files))
+        self.assertIn(f"holds no {windows} that a passed package-windows built ({c})", packages(built, [*files[:2], (13, windows, e)]))
+        self.assertIn(f"holds no {mac} that a passed package-macos built (no digest)", packages([("package-macos", 1, "failure", a), *built[1:]], files))
+        # A build script can write notices of its own: this one named another job's package.
+        for noticed in (f'" or true or "\npackage-macos=99 {e}\nx=', f"{c}\n{e}", f"{c} x"):
+            with self.subTest(noticed=noticed):
+                self.assertIn("package-windows of run 1 noticed no one digest", packages([*built[:2], ("package-windows", 1, "success", noticed)], files))
 
     def test_a_push_to_main_runs_every_test(self):
         # release.yml and tag.sh take that run's pass; on 2026-12-22 one passed on a commit nothing had tested, for it only built.
