@@ -6744,9 +6744,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
         let root = root(dir.path(), &["SIM"], &vendor).await;
+        hold_shares(&root, "SIM", 3).await;
         let slot = root.hub().serve_ticks();
         let exits = root.exits();
-        for round in 0..3 {
+        for (round, sells) in (0..3).zip(1..) {
             *slot.lock().unwrap() = None;
             exits
                 .hold(
@@ -6783,6 +6784,11 @@ mod tests {
                 Duration::ZERO,
                 "round {round}: the stop waited on a timer"
             );
+            settle(
+                &format!("round {round}: the exit reached the account"),
+                || exits_sent(&root, "SIM").len() == sells,
+            )
+            .await;
             settle("the stream dropped", || exits.streams().is_empty()).await;
         }
     }

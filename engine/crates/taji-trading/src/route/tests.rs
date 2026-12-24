@@ -663,7 +663,8 @@ fn flat(venue: Venue, cheap: Venue) -> Option<Fee> {
 
 /// Rule 4 between two venues is the fee table's alone: each table's cheaper
 /// venue wins whichever is linked first, and though its slippage makes its
-/// all-in the higher.
+/// all-in the higher. An unmeasured fee ranks after every measured one; two of
+/// them tie in link order.
 #[test]
 fn the_fee_alone_ranks_two_venues() {
     let one = row("first_paper_xxxx", Some(first()), false);
@@ -682,6 +683,38 @@ fn the_fee_alone_ranks_two_venues() {
                 rows[0].account
             );
         }
+    }
+
+    for rows in [[one.clone(), two.clone()], [two.clone(), one.clone()]] {
+        let ranked = |fees: FeeTable| {
+            let routed = route(&buy(), &rows, None, false, fees).expect("a row");
+            let lost = (routed
+                .rows
+                .iter()
+                .find(|row| row.verdict == Standing::Passed))
+            .expect("the loser");
+            (routed.account, routed.fee, lost.reason.clone(), lost.fee)
+        };
+        assert_eq!(
+            ranked(|venue, _| flat(venue, first()).filter(|_| venue == second())),
+            (
+                two.account.clone(),
+                Some(Decimal::from(2)),
+                Some("fee not measured".to_string()),
+                None
+            ),
+            "{} linked first",
+            rows[0].account
+        );
+        assert_eq!(
+            ranked(|_, _| None),
+            (
+                rows[0].account.clone(),
+                None,
+                Some("fee not measured: link order".to_string()),
+                None
+            )
+        );
     }
 
     let fees: FeeTable = |venue, _| flat(venue, first());
@@ -919,8 +952,8 @@ fn the_answer_carries_what_it_skipped() {
             .expect(case);
         assert_eq!(skipped.cost, None, "{case}");
         assert_eq!(
-            serde_json::to_value(skipped).unwrap()["cost"],
-            serde_json::Value::Null,
+            serde_json::to_value(skipped).unwrap().get("cost"),
+            Some(&serde_json::Value::Null),
             "{case}"
         );
     }
@@ -1044,6 +1077,18 @@ fn a_kind_is_its_route_intent() {
     assert!(
         !held.short && held.owned,
         "a sell against a holding closes it"
+    );
+    let ratio: OrderKind = serde_json::from_value(serde_json::json!({"Spread": {
+        "legs": [{"instrument": "future:ESZ26", "side": "Buy", "ratio": 1},
+            {"instrument": "future:ESH27", "side": "Sell", "ratio": 1}],
+        "qty": "1", "net": {"Debit": "1.20"}, "tif": "Day"
+    }}))
+    .expect("a futures spread");
+    let futures = RouteIntent::of(&ratio, &[], false, None);
+    assert_eq!(
+        (calendar().legs, futures.legs, intent.legs),
+        (2, 1, 1),
+        "the legs of an option spread alone"
     );
 }
 

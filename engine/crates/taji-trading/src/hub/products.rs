@@ -3152,7 +3152,7 @@ fn traded(body: &mut Value, class: InstrumentClass) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::tests::read_body;
+    use crate::hub::tests::{products_held, read_body};
     use InstrumentClass::{Equity, Option as Opt};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use taji_plugin::vendor::chain::per_expiry;
@@ -5553,7 +5553,7 @@ mod tests {
             assert_eq!(store.range(&key), None, "{case}");
             assert_eq!(store.newest(&key, i64::MAX), None, "{case}");
         }
-        assert!(super::super::store::list(&store.root).is_empty());
+        assert_eq!(products_held(&store), 0);
 
         let index = ask(DataProduct::Filings, None, None);
         assert_eq!(kept(&index, edgar), Kept::Now);
@@ -5562,6 +5562,7 @@ mod tests {
         })
         .expect("the index");
         assert!(store.newest(&key(&index, edgar), i64::MAX).is_some());
+        assert!(products_held(&store) > 0, "the index's rows");
     }
 
     /// A read-through vendor answering after 5 s, its call count, and whether
@@ -5647,7 +5648,7 @@ mod tests {
                 assert_eq!(store.range(&key), None, "{case}");
                 assert_eq!(store.newest(&key, i64::MAX), None, "{case}");
             }
-            assert!(super::super::store::list(&store.root).is_empty(), "{case}");
+            assert_eq!(products_held(&store), 0, "{case}");
         }
     }
 

@@ -784,18 +784,20 @@ mod tests {
 
     /// Alpaca's gate holds every call 25 s, inside an interactive read's 30 s
     /// deadline: a store-only read of MSFT, unheld, names its gap with no
-    /// quote before the gate opens, so nothing waits on it.
+    /// quote with the paused clock where it stood, so nothing waits on it.
     #[test]
     fn a_history_read_of_an_unheld_span_answers_while_the_gate_holds_and_prices_nothing() {
         const HELD: Duration = Duration::from_secs(25);
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a runtime");
         let (_tmp, store) = store();
         let hub = stored_hub(&runtime, &store);
         let vendor = Arc::new(FakeHistory::new());
         hub.seat(taji_alpaca::provider(), vendor.clone());
         let gate = fake::gate(&hub, taji_alpaca::provider()).expect("alpaca's gate");
-        // Before the not-before is set: a read that waits on the gate takes HELD.
-        let started = Instant::now();
         let held = gate.call(async {
             Err::<(), _>(VendorError::RateLimited {
                 retry_after_ms: u64::try_from(HELD.as_millis()).expect("ms"),
@@ -803,15 +805,15 @@ mod tests {
         });
         assert!(runtime.block_on(held).is_err(), "the gate's not-before");
         let mut read = hub.history(daily_ask(&["MSFT"], D0, D0 + 20 * DAY, None));
-        let read: Vec<_> = runtime.block_on(async {
+        let (read, waited) = runtime.block_on(async {
+            let started = tokio::time::Instant::now();
             let mut pages = Vec::new();
             while let Some(page) = read.next().await {
                 pages.push(page);
             }
-            pages
+            (pages, started.elapsed())
         });
-        let waited = started.elapsed();
-        assert!(waited < HELD, "waited {waited:?} on the gate");
+        assert_eq!(waited, Duration::ZERO, "waited on the gate");
         assert_eq!(vendor.costs(), 0, "fetch_cost was asked");
         assert_eq!(read.len(), 1, "{read:?}");
         assert_eq!(

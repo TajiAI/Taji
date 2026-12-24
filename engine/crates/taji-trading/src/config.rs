@@ -1020,7 +1020,7 @@ mod tests {
             ),
             ("one naming a live account too", vec![both], None),
             ("a sim row with no expiry", vec![unexpiring(SIM)], Some(SIM)),
-            ("a live row with no expiry", vec![unexpiring(LIVE)], None),
+            ("a live row", vec![listed(LIVE)], None),
             (
                 "one key on two accounts",
                 vec![listed(SIM), listed(OTHER)],
@@ -1045,14 +1045,23 @@ mod tests {
         }
     }
 
-    /// No row on a live account is in force yet, whatever it bounds; the
-    /// same row on a sim is.
+    /// No row on a live account is in force yet, whatever it bounds, and one
+    /// failing a live row's bounds is refused for that; the same row on a sim is
+    /// in force.
     #[test]
     fn a_row_on_a_live_account_is_not_in_force() {
         let (gate, refused) = gate_rows(&[listed(LIVE)], |_| Some(live()), now());
         assert!(gate.sources.is_empty());
         assert!(
             matches!(refused.as_slice(), [RowsError::Live { account, .. }] if account == LIVE),
+            "{refused:?}"
+        );
+        let mut unexpiring = listed(LIVE);
+        unexpiring.gate.expires = None;
+        let (gate, refused) = gate_rows(&[unexpiring], |_| Some(live()), now());
+        assert!(gate.sources.is_empty());
+        assert!(
+            matches!(refused.as_slice(), [RowsError::Bounds(why)] if why.contains("names no expiry")),
             "{refused:?}"
         );
         let (gate, refused) = gate_rows(&[listed(SIM)], |_| Some(Arm::Sim), now());

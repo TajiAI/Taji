@@ -1178,8 +1178,9 @@ mod tests {
         let rows = rt.block_on(searched_at(&hub, InstrumentClass::Equity, "aapld", now));
         assert!(seen.try_iter().count() > 0, "the vendor was asked");
         assert_eq!(
-            column(&rows, "symbol").first().map(String::as_str),
-            Some("AAPLD")
+            column(&rows, "symbol"),
+            ["AAPLD", "AAPL"],
+            "the listing's row, then the vendor's"
         );
     }
 

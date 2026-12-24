@@ -19800,8 +19800,23 @@ mod tests {
             None,
             "a crossed tick marks nothing"
         );
+        // The book shows only the last of two ticks: a feed of the test's own
+        // hears each mark sent.
+        let (sent, mut marks) = tokio::sync::mpsc::unbounded_channel();
+        let own = model.spawn_quote_feed(HELD_OPTION, sent);
+        until_async("the test's own stream opened", || {
+            plane.0.lock().unwrap().len() == 2
+        })
+        .await;
         tick(Some(200), Some(100));
         tick(Some(300), None);
+        let (_, first) = marks.recv().await.expect("a mark");
+        assert_eq!(
+            first.map(|mark| mark.close),
+            Some(d(300, 2)),
+            "the crossed tick marked"
+        );
+        own.abort();
         marked(300).await;
         tick(Some(0), Some(50));
         marked(50).await;
@@ -21255,6 +21270,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let model = model(dir.path()).await;
+            let exec = draft.inferred.exec;
             model.stage(draft).expect("a staged draft");
             model
                 .open_plan(
@@ -21270,8 +21286,11 @@ mod tests {
                 plan.split
             );
 
+            // Staging re-reads the shape off the price.
+            let mut entry = model.draft().expect("the staged draft");
+            entry.inferred.exec = exec;
             model
-                .arm_plan("AMD", false, false)
+                .arm_plan_over("AMD", Some(entry), false, false, &Actor::Human)
                 .await
                 .expect("the entry places");
 
@@ -24408,10 +24427,19 @@ mod tests {
     /// send would arm exits over those and never send the entry.
     #[tokio::test]
     async fn a_bracket_off_hours_or_over_held_shares_is_refused_before_the_venue() {
-        for (case, session, held) in [
-            ("extended", EquitySession::Extended, false),
-            ("24h", EquitySession::H24, false),
-            ("over held shares", EquitySession::Regular, true),
+        let off_hours =
+            format!("{EXTENDED_BRACKET}; clear the pairs or send in the regular session");
+        let over_held = "a bracket rides a limit or market entry on a flat equity:AMD; \
+                         clear the pairs to send it without a bracket";
+        for (case, session, held, why) in [
+            (
+                "extended",
+                EquitySession::Extended,
+                false,
+                off_hours.as_str(),
+            ),
+            ("24h", EquitySession::H24, false, &off_hours),
+            ("over held shares", EquitySession::Regular, true, over_held),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let model = model(dir.path()).await;
@@ -24429,7 +24457,11 @@ mod tests {
             let staged = model.draft().expect("the draft is staged");
             assert_eq!(staged.entry_session(), session, "{case}: not folded");
             let sent = sent_kinds(&model).len();
-            model.place(false).await.expect_err(case);
+            let refused = model.place(false).await.expect_err(case);
+            assert!(
+                matches!(&refused, TradingError::Refused(said) if said == why),
+                "{case}: {refused:?}"
+            );
 
             assert_eq!(sent_kinds(&model).len(), sent, "{case}: nothing sent");
             assert!(
@@ -30375,7 +30407,8 @@ mod tests {
         );
         let frames = failures(&mut heard);
         assert!(
-            !frames.iter().any(|(_, f)| f.contains("nothing rests")),
+            frames.iter().any(|(_, f)| f.contains("is unconfirmed"))
+                && !frames.iter().any(|(_, f)| f.contains("nothing rests")),
             "{frames:?}"
         );
     }
@@ -30792,9 +30825,12 @@ mod tests {
     async fn a_foreign_order_arrives_on_the_next_pass_and_announces_itself() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let (sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-
-        let (model, journal) =
-            launch_every(dir.path(), &ops, std::time::Duration::from_millis(200)).await;
+        let model = launch(dir.path(), &ops).await;
+        // Two passes, as a pass's own wakes follow its seat: the boot's are all
+        // sent before the loop listens.
+        for _ in 0..2 {
+            model.root.sighted(ACCOUNT).await.expect("a pass");
+        }
         tokio::spawn(model.clone().run(model.root.subscribe()));
         assert!(
             model.venue_orders().is_empty(),
@@ -30802,27 +30838,17 @@ mod tests {
         );
 
         let mut events = model.subscribe();
-        // A wake the order is not behind, as the boot pass's is on a slow
-        // runner: it announces `orders` before any pass has listed the order.
-        journal.wake(ACCOUNT);
         sim.inject_foreign(foreign_order());
-        let want = format!("trading/{ACCOUNT}/orders");
-        let heard = tokio::time::timeout(HANG, async {
-            while let Ok(event) = events.recv().await {
-                if event == (ModelEvent::Changed { path: want.clone() })
-                    && model.venue_orders().len() == 1
-                {
-                    return;
-                }
-            }
-            panic!("the model's event channel closed");
+        model.root.refresh(ACCOUNT);
+        let want = ModelEvent::Changed {
+            path: format!("trading/{ACCOUNT}/orders"),
+        };
+        tokio::time::timeout(HANG, async {
+            while events.recv().await.expect("the model's events") != want {}
         })
-        .await;
-        assert!(
-            heard.is_ok(),
-            "no changed frame for the orders node with the row seated: {:?}",
-            model.venue_orders(),
-        );
+        .await
+        .expect("a changed frame for the orders node");
+        assert_eq!(model.venue_orders().len(), 1, "the frame's row is seated");
     }
 
     /// The kinds journaled for `intent_id`, in order.

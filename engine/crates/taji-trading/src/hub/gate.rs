@@ -107,20 +107,21 @@ mod tests {
         }
     }
 
-    /// Every built-in source's and `CAPS` entry's shared permits keep bulk in
-    /// `1..permits`: at least one bulk permit, and never every shared permit.
-    #[test]
-    fn bulk_never_holds_every_shared_permit() {
-        for (provider, permits) in CAPS {
-            assert!((1..permits).contains(&(permits / 2)), "{}", provider.wire());
-        }
-        for source in crate::hub::Vendors::builtin().seat().0 {
-            let facts = source.facts();
-            assert!(
-                (1..facts.permits).contains(&(facts.permits / 2)),
-                "{}",
-                facts.id
-            );
+    /// Every built-in source's and `CAPS` entry's gate runs a bulk read, and
+    /// with bulk reads enough to take every shared permit waiting still runs an
+    /// interactive one.
+    #[tokio::test(start_paused = true)]
+    async fn bulk_never_holds_every_shared_permit() {
+        let sources = crate::hub::Vendors::builtin().seat().0;
+        let facts = (sources.iter().map(|source| source.facts()))
+            .filter_map(|facts| Some((ProviderId::from_wire(facts.id)?, facts.permits)));
+        let gates = gates(&sources);
+        for (provider, permits) in CAPS.into_iter().chain(facts) {
+            let gate = &gates[&provider];
+            let (_bulk, started) = hold(gate, Lane::Bulk, permits).await;
+            assert!(started > 0, "{}: no bulk read runs", provider.wire());
+            let (_read, started) = hold(gate, Lane::Interactive, 1).await;
+            assert_eq!(started, 1, "{}: bulk holds every permit", provider.wire());
         }
     }
 }

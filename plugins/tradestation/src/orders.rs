@@ -1587,8 +1587,7 @@ static WARNED_SHORT_SIGN_OBSERVATIONS: std::sync::OnceLock<
 /// `"Long"` row -- even the contradiction case, `"Long"` + negative
 /// `Quantity`, which [`parse_position_row`] refuses before this is ever
 /// called -- never returns `Some`); only the process-global wiring in
-/// [`warn_once_short_sign_observation`] needs its own, non-assertive
-/// integration test.
+/// [`warn_once_short_sign_observation`] needs its own integration test.
 fn short_sign_observation_key(long_short: &str, quantity: Decimal) -> Option<&'static str> {
     if long_short != "Short" {
         return None;
@@ -4384,14 +4383,23 @@ mod tests {
     /// [`warn_once_short_sign_observation`]) -- mirrors
     /// `census_and_warn_once_exercises_the_real_process_global_seen_set_without_panicking`:
     /// its only job is to prove the wiring (lock acquisition, `newly_seen`,
-    /// `log::warn!`) holds together, not to assert a call count against
-    /// shared process state under `cargo test`'s parallel execution.
+    /// `log::warn!`) holds together and leaves each sign in the set, not to
+    /// assert a call count against shared process state under `cargo test`'s
+    /// parallel execution.
     #[test]
     fn warn_once_short_sign_observation_exercises_the_real_process_global_seen_set_without_panicking()
      {
         warn_once_short_sign_observation("MNQU26", "3", "positive");
         warn_once_short_sign_observation("MNQU26", "3", "positive");
         warn_once_short_sign_observation("MNQU26", "-3", "negative");
+        let seen = WARNED_SHORT_SIGN_OBSERVATIONS.get().expect("the set");
+        let seen = seen.lock().expect("the signs");
+        for sign in ["positive", "negative"] {
+            assert!(
+                seen.contains(&format!("PositionShortSign::{sign}")),
+                "{seen:?}"
+            );
+        }
     }
 
     /// End-to-end proof that a `"Short"` row of EITHER sign still decodes
@@ -4518,7 +4526,8 @@ mod tests {
     /// (that property is [`newly_seen`]'s test, above, against a set this
     /// test does not share with anything else in the binary). This test's
     /// only job is to prove the wiring -- lock acquisition, `newly_seen`,
-    /// `log::warn!` -- holds together and does not panic when actually run.
+    /// `log::warn!` -- holds together, does not panic when actually run and
+    /// leaves the key in the set.
     #[test]
     fn census_and_warn_once_exercises_the_real_process_global_seen_set_without_panicking() {
         census_and_warn_once(
@@ -4528,6 +4537,12 @@ mod tests {
         census_and_warn_once(
             "CensusIntegrationContext",
             vec!["CensusIntegrationKey".to_string()],
+        );
+        let seen = WARNED_UNKNOWN_KEYS.get().expect("the set");
+        let seen = seen.lock().expect("the keys");
+        assert!(
+            seen.contains("CensusIntegrationContext::CensusIntegrationKey"),
+            "{seen:?}"
         );
     }
 

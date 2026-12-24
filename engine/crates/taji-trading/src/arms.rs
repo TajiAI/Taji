@@ -1523,7 +1523,7 @@ mod tests {
             .filter(|row| row.provider == taji_alpaca::provider())
             .collect();
         assert!(alpaca.iter().all(|row| !row.login.is_empty()));
-        assert!(alpaca.iter().all(|row| row.login != "ONLY"));
+        assert!(alpaca.iter().all(|row| row.login != "only"));
         let mine: Vec<_> = alpaca.iter().filter(|row| row.login == "0000").collect();
         assert_eq!(mine.len(), 1);
         let scopes: Vec<_> = (mine[0].limits.iter())

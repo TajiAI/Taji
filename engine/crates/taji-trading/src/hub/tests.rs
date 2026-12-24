@@ -3140,11 +3140,7 @@ fn no_piece_asks_past_now() {
         &|timeframe, from, to| vendor.serve(timeframe, from, to),
     )
     .expect("the vendor answers");
-    let asked = vendor.asked();
-    assert!(
-        asked.iter().all(|&(_, to)| to <= now),
-        "a piece asked past now: {asked:?}"
-    );
+    assert_eq!(vendor.asked(), [(ask.from, now)]);
 }
 
 /// An option or crypto bar states no basis — Alpaca's URL for either sends no
@@ -6902,7 +6898,8 @@ async fn daily_wires_close_in_batches() {
 
 /// What a batch did not answer is asked again in one call, whose rows close
 /// the wires, never sooner than its wait: a batch refused `RateLimited`, whole
-/// once its `retry_after` passed; the names answered no bar, alone after 60 s.
+/// once its `retry_after` passed; the names answered no bar, alone after 60 s,
+/// each within two of [`step`]'s half seconds.
 #[tokio::test(start_paused = true)]
 async fn a_close_re_asks_what_its_batch_did_not_answer() {
     let refused = BrokerageError::RateLimited {
@@ -6943,7 +6940,11 @@ async fn a_close_re_asks_what_its_batch_did_not_answer() {
         let (calls, at) = (vendor.calls(), vendor.at());
         assert_eq!(calls[0].0.len(), asked.len(), "{case}: {calls:?}");
         assert_eq!(calls[1].0, again, "{case}: {calls:?}");
-        assert!(at[1] - at[0] >= wait, "{case}: {:?}", at[1] - at[0]);
+        let waited = at[1] - at[0];
+        assert!(
+            (wait..=wait + Duration::from_secs(1)).contains(&waited),
+            "{case}: {waited:?}"
+        );
     }
 }
 
@@ -11571,9 +11572,9 @@ impl plugin::Source for Unseated {
     }
 }
 
-/// An unseat aborts the source's warm timers.
+/// An unlink aborts the source's warm timers.
 #[test]
-fn an_unseat_ends_the_sources_warm_timers() {
+fn an_unlink_ends_the_sources_warm_timers() {
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let dir = tempfile::tempdir().expect("a state dir");
     let hub = booted_over(
@@ -15491,6 +15492,8 @@ async fn a_venue_source_is_seated_only_while_a_row_links_it() {
     let (hub, pass, _store) = faked_gateway_hub(dir.path(), fake.clone());
     hub.unlocked(Some(&pass));
     assert!(!hub.seated().contains(&taji_ibkr::provider()));
+    // The clock is paused: the sleep ends once every task here is idle.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(fake.snapshot_asked.lock().unwrap().is_empty(), "no probe");
 
     ibkr_row(dir.path());
@@ -16858,14 +16861,17 @@ fn a_trades_span_is_read_through_and_never_stored() {
         .filter(|line| line.contains("/v3/trades/AAPL"))
         .count();
     assert_eq!(fetches, 2);
-    let held: Vec<String> = std::fs::read_dir(dir.path().join("store/products"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("_trades_"))
-        .collect();
-    assert!(held.is_empty(), "{held:?}");
+    assert_eq!(products_held(&hub.store), 0);
+}
+
+/// The rows `store`'s `products` table holds, every queued write landed.
+pub(crate) fn products_held(store: &Store) -> i64 {
+    store.settled().expect("the writes landed");
+    super::store::db::read(&store.root, |c| {
+        c.query_row("SELECT count(*) FROM products", [], |row| row.get(0))
+            .map_err(|e| e.to_string())
+    })
+    .expect("the products table")
 }
 
 /// An unpinned tick span over New York days goes down the stitch: its part
@@ -22823,13 +22829,11 @@ fn an_unpinned_span_and_tail_read_one_basis() {
             ..aapl.clone()
         };
         let mut ask = bars_get(&[aapl, msft]);
+        ask.adjustment = None;
         if tail {
-            ask.adjustment = None;
             ask.from = None;
             ask.to = from + 10 * DAY;
             ask.limit = Some(5);
-        } else {
-            ask.words.remove("adjustment");
         }
         let answer = hub
             .fetch_cut(

@@ -754,13 +754,18 @@ mod tests {
 
     /// Growth is on the row of the same line, period and symbol a year back (a
     /// 52/53-week year's end may drift by days), never the quarter before: null
-    /// where either is missing (no row) or the base is zero, and over the
-    /// base's magnitude, so a cost growing (more negative) is a fall.
+    /// where either is missing (no row) or the base is zero, on a ttm row, a
+    /// ratio and a net margin always, and over the base's magnitude, so a cost
+    /// growing (more negative) is a fall.
     #[test]
     fn growth_is_the_change_on_the_same_line_a_year_back_over_its_magnitude() {
         let of = |line, period, end, v| row(line, period, end, v, 1);
         let year = |line, y, v| of(line, Period::Annual, on(y, 12, 31), v);
         let quarter = |y, m, day, v| of(Line::Revenue, Period::Quarterly, on(y, m, day), v);
+        let ratio = |y, v| Row {
+            kind: Some(FundamentalKind::Ratios),
+            ..year(Line::Pe, y, v)
+        };
         for (case, mut rows, want) in [
             (
                 "a year missing",
@@ -800,17 +805,29 @@ mod tests {
                 vec![None, Some("-10")],
             ),
             (
-                "another line, a ttm row, a ratio",
+                "another line, period or symbol a year back",
                 vec![
                     year(Line::Revenue, 2021, "100"),
                     year(Line::GrossProfit, 2022, "50"),
-                    of(Line::Revenue, Period::Ttm, on(2022, 12, 31), "100"),
+                    of(Line::Revenue, Period::Quarterly, on(2022, 12, 31), "50"),
                     Row {
-                        kind: Some(FundamentalKind::Ratios),
-                        ..year(Line::Pe, 2022, "4")
+                        symbol: "MSFT".into(),
+                        ..year(Line::Revenue, 2022, "50")
                     },
                 ],
                 vec![None, None, None, None],
+            ),
+            (
+                "a ttm row, a ratio and a net margin, each with its own a year back",
+                vec![
+                    of(Line::Revenue, Period::Ttm, on(2021, 12, 31), "100"),
+                    of(Line::Revenue, Period::Ttm, on(2022, 12, 31), "110"),
+                    ratio(2021, "4"),
+                    ratio(2022, "5"),
+                    year(Line::NetMargin, 2021, "20"),
+                    year(Line::NetMargin, 2022, "25"),
+                ],
+                vec![None; 6],
             ),
         ] {
             let want: Vec<Option<Decimal>> = want.into_iter().map(|v| v.map(d)).collect();
