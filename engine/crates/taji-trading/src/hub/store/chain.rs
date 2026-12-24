@@ -302,75 +302,64 @@ pub fn window(rows: Vec<StampedRow>, window: &ChainWindow) -> (Vec<Expiry>, Vec<
 mod tests {
     use super::*;
 
-    /// `strike_min`, `strike_max` and `strike_pct` read into the band, which
-    /// keeps a strike inside all three and every strike with no spot.
-    #[test]
-    fn a_strike_band_reads_its_words() {
-        let words: BTreeMap<String, String> = [("strike_min", "90"), ("strike_pct", "5")]
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        let band = chain_window(&words, None, 1_791_421_200).unwrap().band;
-        assert_eq!(
-            (band.min, band.max, band.pct),
-            (Some(90.0), None, Some((5.0, 5.0)))
-        );
-        assert!(band.keeps(104.0, Some(100.0)));
-        assert!(!band.keeps(106.0, Some(100.0)));
-        assert!(!band.keeps(89.0, None));
-        assert!(band.keeps(200.0, None));
-        let bad: BTreeMap<String, String> = [("strike_pct".to_string(), "-1".to_string())].into();
-        assert!(chain_window(&bad, None, 1_791_421_200).is_err());
-    }
-
-    /// `dte` resolves against the ask's New York date, no word is the next 60
-    /// days, and an `expiry` word beside a `dte` word is refused.
+    /// `dte`, and `period` as the finder's words do, resolve against the ask's New
+    /// York date; no word is the next 60 days and 20 strikes; the `expiry*`,
+    /// `dte*` and `period` words do not mix.
     #[test]
     fn a_chain_window_reads_its_words() {
-        let words = |words: &[(&str, &str)]| -> BTreeMap<String, String> {
-            words
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                .collect()
-        };
-        // 2026-10-08 01:00Z is the 7th in New York.
-        let now = 1_791_421_200;
+        type Words = &'static [(&'static str, &'static str)];
         let day = jiff::civil::date;
-        let window = chain_window(&words(&[]), None, now).unwrap();
-        assert_eq!(
-            (window.today, window.from, window.to, window.strikes),
+        let today = day(2026, 10, 7);
+        let read: [(Words, _, _, Option<usize>); 6] = [
+            (&[], today, day(2026, 12, 6), Some(20)),
+            (&[("dte", "0"), ("strikes", "all")], today, today, None),
+            (&[("strikes", "0")], today, day(2026, 12, 6), Some(0)),
             (
-                day(2026, 10, 7),
-                day(2026, 10, 7),
-                day(2026, 12, 6),
-                Some(20)
-            )
-        );
-        let zero = chain_window(&words(&[("dte", "0"), ("strikes", "all")]), None, now).unwrap();
-        assert_eq!(
-            (zero.from, zero.to, zero.strikes),
-            (day(2026, 10, 7), day(2026, 10, 7), None)
-        );
-        assert_eq!(
-            chain_window(&words(&[("strikes", "0")]), None, now)
-                .unwrap()
-                .strikes,
-            Some(0)
-        );
-        for bad in [
-            &[("dte", "0"), ("expiry", "2026-10-17")][..],
+                &[("period", "this_week")],
+                today,
+                day(2026, 10, 11),
+                Some(20),
+            ),
+            (
+                &[("period", "next_month")],
+                day(2026, 11, 1),
+                day(2026, 11, 30),
+                Some(20),
+            ),
+            (
+                &[("period", "next_quarter")],
+                day(2027, 1, 1),
+                day(2027, 3, 31),
+                Some(20),
+            ),
+        ];
+        for (asked, from, to, strikes) in read {
+            let window = chain_window(&words(asked), None, NOW).unwrap();
+            assert_eq!(
+                (window.today, window.from, window.to, window.strikes),
+                (today, from, to, strikes),
+                "{asked:?}"
+            );
+        }
+        let refused: [Words; 7] = [
+            &[("dte", "0"), ("expiry", "2026-10-17")],
             &[("strikes", "-1")],
             &[("right", "both")],
             &[("expiry", "2026-10-17"), ("expiry_to", "2026-10-30")],
-        ] {
-            assert!(chain_window(&words(bad), None, now).is_err(), "{bad:?}");
+            &[("period", "this_week"), ("dte", "3")],
+            &[("period", "this_week"), ("expiry_to", "2026-10-30")],
+            &[("period", "someday")],
+        ];
+        for bad in refused {
+            assert!(chain_window(&words(bad), None, NOW).is_err(), "{bad:?}");
         }
     }
 
     /// A row the store holds no `iv`/`delta` for reads the model's at its
     /// own `knowable` and `spot`, its root's settlement stated (`SPX` AM,
     /// `SPXW` PM), as live completes a silent vendor's; a held figure and a
-    /// row with no spot are left as they are.
+    /// row with no spot are left as they are, a held row's `theo` and `std_dev`
+    /// the model's.
     #[test]
     fn a_stored_chain_without_figures_reads_live_figures() {
         // 2024-01-02 15:00 UTC is 10:00 ET.
@@ -398,6 +387,7 @@ mod tests {
             row("SPXW  240102C04760000", d("0.15"), d("0.33"), spot),
             row("SPXW  240102C04760000", None, d("0.33"), spot),
             row("SPXW  240102C04760000", None, None, None),
+            row("SPXW  240119C04760000", d("0.15"), d("0.4"), spot),
         ];
         let all = |_| {
             chain_window(
@@ -443,7 +433,16 @@ mod tests {
         assert_eq!(out[4].2.row.delta, d("0.33"), "a held delta stands");
         assert!(out[4].2.row.iv.is_some(), "its iv is solved");
         assert_eq!(figures(&out[5]), (None, None), "no spot");
+        let held = &out[6].2.row;
+        assert!(
+            held.theo.is_some() && held.std_dev.is_some(),
+            "held figures leave theo and std_dev to the model"
+        );
+        assert_eq!((held.iv, held.delta), (d("0.15"), d("0.4")));
     }
+
+    /// 2026-10-08 01:00Z: Wednesday the 7th in New York.
+    const NOW: i64 = 1_791_421_200;
 
     fn words(words: &[(&str, &str)]) -> BTreeMap<String, String> {
         words
@@ -452,38 +451,37 @@ mod tests {
             .collect()
     }
 
-    /// `period` resolves as the finder's words do, from the ask's New York
-    /// date, and mixes with no `expiry*` or `dte*` word.
-    #[test]
-    fn a_period_word_resolves_as_the_finder_does() {
-        // 2026-10-08 01:00Z is Wednesday the 7th in New York.
-        let now = 1_791_421_200;
-        let day = jiff::civil::date;
-        let span = |period: &str| {
-            let w = chain_window(&words(&[("period", period)]), None, now).unwrap();
-            (w.from, w.to)
-        };
-        assert_eq!(span("this_week"), (day(2026, 10, 7), day(2026, 10, 11)));
-        assert_eq!(span("next_month"), (day(2026, 11, 1), day(2026, 11, 30)));
-        assert_eq!(span("next_quarter"), (day(2027, 1, 1), day(2027, 3, 31)));
-        for bad in [
-            &[("period", "this_week"), ("dte", "3")][..],
-            &[("period", "this_week"), ("expiry_to", "2026-10-30")],
-            &[("period", "someday")],
-        ] {
-            assert!(chain_window(&words(bad), None, now).is_err(), "{bad:?}");
-        }
-    }
-
-    /// `strike_pct` takes one percent or `below:above`; `strike_sd` makes the
-    /// strikes default all; `spread_pct` reads `[!]lo:hi`.
+    /// `strike_min`, `strike_max` and `strike_pct`, one percent or `below:above`,
+    /// read into the band, which keeps a strike inside all three and every strike
+    /// with no spot; `strike_sd` makes the strikes default all; `spread_pct` reads
+    /// `[!]lo:hi`.
     #[test]
     fn the_figure_words_read() {
-        let now = 1_791_421_200;
-        let window = |w: &[(&str, &str)]| chain_window(&words(w), None, now);
-        let band = window(&[("strike_pct", "10:5")]).unwrap().band;
-        assert!(band.keeps(90.0, Some(100.0)) && !band.keeps(89.0, Some(100.0)));
-        assert!(band.keeps(105.0, Some(100.0)) && !band.keeps(106.0, Some(100.0)));
+        let window = |w: &[(&str, &str)]| chain_window(&words(w), None, NOW);
+        let even = window(&[("strike_min", "90"), ("strike_pct", "5")])
+            .unwrap()
+            .band;
+        assert_eq!(
+            (even.min, even.max, even.pct),
+            (Some(90.0), None, Some((5.0, 5.0)))
+        );
+        let split = window(&[("strike_pct", "10:5")]).unwrap().band;
+        for (band, strike, spot, kept) in [
+            (even, 104.0, Some(100.0), true),
+            (even, 106.0, Some(100.0), false),
+            (even, 89.0, None, false),
+            (even, 200.0, None, true),
+            (split, 90.0, Some(100.0), true),
+            (split, 89.0, Some(100.0), false),
+            (split, 105.0, Some(100.0), true),
+            (split, 106.0, Some(100.0), false),
+        ] {
+            assert_eq!(
+                band.keeps(strike, spot),
+                kept,
+                "{strike} of {spot:?} in {band:?}"
+            );
+        }
         let sd = window(&[("strike_sd", "1.5")]).unwrap();
         assert_eq!(
             (sd.strikes, sd.keep.strike_sd),
@@ -509,6 +507,7 @@ mod tests {
             ("spread_pct", "a:2"),
             ("strike_sd", "0"),
             ("strike_pct", "5:x"),
+            ("strike_pct", "-1"),
         ] {
             assert!(window(&[bad]).is_err(), "{bad:?}");
         }
@@ -523,76 +522,77 @@ mod tests {
         row.with_mid()
     }
 
-    /// `spread_pct=!1:3` keeps both tails and drops a row with no spread.
+    /// `spread_pct=!1:3` keeps both tails and drops a row with no spread;
+    /// `strike_sd` keeps |K−S| ≤ n·S·std_dev of the ATM call, else its put, and a
+    /// group with no spot or ATM `std_dev` whole.
     #[test]
-    fn spread_keeps_the_outside_and_drops_rows_without_one() {
-        let rows = vec![
+    fn a_kept_chain_is_the_rows_inside_its_spread_and_strike_sd() {
+        let spreads = vec![
             quoted(100, 'C', 998, 1002, None),
             quoted(101, 'C', 99, 101, None),
             quoted(102, 'C', 95, 105, None),
             quoted(103, 'C', 1, 2, None),
             ChainRow::listing("SPY", "SPY261016C00104000").unwrap(),
         ];
-        let window = chain_window(&words(&[("spread_pct", "!1:3")]), None, 1_791_421_200).unwrap();
-        let kept = keep(rows, Some(Decimal::from(100)), &window.keep);
-        let strikes: Vec<_> = kept.iter().map(|r| r.strike).collect();
-        // 0.08%, 2%, 10%, 66%: the 2% sits inside the band.
-        assert_eq!(
-            strikes,
-            [Decimal::from(100), Decimal::from(102), Decimal::from(103)]
-        );
-    }
-
-    /// `strike_sd` keeps |K−S| ≤ n·S·std_dev of the ATM call, else its put; a
-    /// group with no spot or ATM `std_dev` stays whole.
-    #[test]
-    fn strike_sd_reads_the_atm_std_dev() {
-        let rows = |atm_call: Option<i64>, atm_put: Option<i64>| {
+        let around = |atm_call: Option<i64>, atm_put: Option<i64>| {
             let mut rows: Vec<ChainRow> =
                 (96..=104).map(|k| quoted(k, 'C', 100, 110, None)).collect();
             rows.push(quoted(100, 'P', 100, 110, atm_put));
             rows[4].std_dev = atm_call.map(|s| Decimal::new(s, 2));
             rows
         };
+        let spread = chain_window(&words(&[("spread_pct", "!1:3")]), None, NOW)
+            .unwrap()
+            .keep;
         let sd = ChainKeep {
             strike_sd: Some(Decimal::ONE),
             spread: None,
         };
         let spot = Some(Decimal::from(100));
-        let strikes = |rows: Vec<ChainRow>, spot| {
-            keep(rows, spot, &sd)
-                .iter()
-                .map(|r| (r.strike, r.right))
-                .collect::<Vec<_>>()
+        let calls = |strikes: &[i64]| -> Vec<(Decimal, OptionRight)> {
+            (strikes.iter())
+                .map(|k| (Decimal::from(*k), OptionRight::Call))
+                .collect()
+        };
+        let and_put = |strikes: &[i64]| {
+            let mut kept = calls(strikes);
+            kept.push((Decimal::from(100), OptionRight::Put));
+            kept
         };
         // 100 × 0.02: 98 to 102 and the put at 100.
-        assert_eq!(strikes(rows(Some(2), None), spot).len(), 6);
-        assert_eq!(strikes(rows(None, Some(2)), spot).len(), 6);
-        assert_eq!(strikes(rows(None, None), spot).len(), 10);
-        assert_eq!(strikes(rows(Some(2), None), None).len(), 10);
-    }
-
-    /// A row held with `iv` and `delta` but no `theo` or `std_dev` reads the
-    /// model's.
-    #[test]
-    fn modelled_fills_theo_and_std_dev() {
-        // 2024-01-02 15:00 UTC is 10:00 ET.
-        let knowable = 1_704_207_600_000_000;
-        let d = |v: &str| Some(v.parse::<Decimal>().unwrap());
-        let mut row = ChainRow::listing("SPX", "SPXW  240119C04760000").unwrap();
-        (row.bid, row.ask, row.iv, row.delta) = (d("9.8"), d("10.2"), d("0.15"), d("0.4"));
-        row.facts.multiplier = d("100");
-        let mut held = (
-            knowable,
-            knowable,
-            ChainLine {
-                row,
-                listed: true,
-                spot: d("4750"),
-            },
-        );
-        modelled(&mut held);
-        assert!(held.2.row.theo.is_some() && held.2.row.std_dev.is_some());
-        assert_eq!((held.2.row.iv, held.2.row.delta), (d("0.15"), d("0.4")));
+        let near = and_put(&[98, 99, 100, 101, 102]);
+        let whole = and_put(&[96, 97, 98, 99, 100, 101, 102, 103, 104]);
+        for (case, rows, spot, by, want) in [
+            // 0.08%, 2%, 10%, 66%: the 2% sits inside the band.
+            ("spreads", spreads, spot, spread, calls(&[100, 102, 103])),
+            (
+                "the ATM call's std_dev",
+                around(Some(2), None),
+                spot,
+                sd,
+                near.clone(),
+            ),
+            (
+                "the ATM put's std_dev",
+                around(None, Some(2)),
+                spot,
+                sd,
+                near,
+            ),
+            (
+                "no ATM std_dev",
+                around(None, None),
+                spot,
+                sd,
+                whole.clone(),
+            ),
+            ("no spot", around(Some(2), None), None, sd, whole),
+        ] {
+            let kept: Vec<_> = keep(rows, spot, &by)
+                .iter()
+                .map(|r| (r.strike, r.right))
+                .collect();
+            assert_eq!(kept, want, "{case}");
+        }
     }
 }
