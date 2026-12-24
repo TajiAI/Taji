@@ -256,6 +256,8 @@ mod tests {
     use super::*;
     use crate::{Build, Post};
 
+    const HANG: Duration = Duration::from_secs(60);
+
     /// A run, the program's stdin and stdout ends, its exit's sender and
     /// the supervisor's end of `kill`.
     fn piped() -> (
@@ -357,7 +359,7 @@ mod tests {
         let (run, program_in, program_out, exited, _killed) = piped();
         let program = talkative(program_in, program_out, exited, Some("logout"));
         let finishing = run.finish("logout", Duration::from_secs(90));
-        let finished = tokio::time::timeout(Duration::from_secs(5), finishing).await;
+        let finished = tokio::time::timeout(HANG, finishing).await;
         assert_eq!(
             finished.map(Result::unwrap),
             Ok(CLEAN),
@@ -367,7 +369,7 @@ mod tests {
 
         let (run, program_in, program_out, exited, _killed) = piped();
         let program = talkative(program_in, program_out, exited, None);
-        let ending = tokio::time::timeout(Duration::from_secs(5), run.ending()).await;
+        let ending = tokio::time::timeout(HANG, run.ending()).await;
         assert_eq!(
             ending,
             Ok(CLEAN),

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -616,7 +616,7 @@ impl Release {
 /// answers a call with a line one byte over the maximum; `asker` sends each
 /// of a call's `asks` (`{<kind>: body}`) numbered, a `buy` naming `call: "this"` naming that call, then answers the call
 /// `{answers}` once `expect` of them (absent, every one) are answered, and
-/// any other call `{echo: args}`, after `pause_ms` unread (`exit: true`
+/// any other call `{echo: args}`, one holding `release` once it is let go (`exit: true`
 /// exits 3); `flood` sends 40 asks after its
 /// hello and never reads its stdin; `forge` refuses each call with its args'
 /// `status`, `error` and any `at`; `keyed` answers `check` by its hello's login label
@@ -1041,8 +1041,8 @@ fn asker(say: &mut impl FnMut(String, bool), record: &impl Fn(&str, &str)) -> ! 
             continue;
         }
         let Some(asks) = args["asks"].as_array() else {
-            if let Some(ms) = args["pause_ms"].as_u64() {
-                std::thread::sleep(Duration::from_millis(ms));
+            if let Some(at) = args["release"].as_str() {
+                held(at);
             }
             say(
                 json!({ "id": id, "ok": { "echo": args } }).to_string(),
@@ -2115,15 +2115,13 @@ fn a_push_after_a_recycle_is_not_kept() {
             frames.iter().any(|f| matches!(f, Frame::Field { .. }))
         })
         .await;
-        hosted.process().recycle().await;
-        // Until nothing more is posted for a second.
-        let mut quiet = 0;
-        while quiet < 10 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let more = landed(&hosted, &events);
-            quiet = if more.is_empty() { quiet + 1 } else { 0 };
-            frames.extend(more);
-        }
+        let p = hosted.process();
+        let open = p.call_open("verb", verb_on(Some("D1"), json!({ "hold": true })));
+        let open = open.await.unwrap();
+        p.recycle().await;
+        // Answered once every line of the run it was open in has been taken.
+        assert_eq!(open.await.unwrap_err().error, "plugin_exited");
+        frames.extend(landed(&hosted, &events));
         let cleared = frames.iter().position(|f| *f == Frame::Cleared);
         let after = &frames[cleared.expect("its recycle clears") + 1..];
         let late = after.iter().filter(|f| matches!(f, Frame::Field { .. }));
@@ -3188,13 +3186,14 @@ async fn heard(rx: &mut TickRx) -> TickEvent {
 /// until it comes: a deadline is armed by a task that may not have run when
 /// time first moves, so one jump past it is not enough.
 async fn advance_until_told(rx: &mut TickRx) -> TickEvent {
-    for _ in 0..100 {
+    let hung = std::time::Instant::now() + HANG;
+    loop {
         advance(Duration::from_secs(10)).await;
         if let Ok(event) = tokio::time::timeout(Duration::from_millis(50), told(rx)).await {
             return event;
         }
+        assert!(std::time::Instant::now() < hung, "nothing told in {HANG:?}");
     }
-    panic!("nothing told in 1000 s of the paused clock");
 }
 
 /// The next quote, past any other event.
@@ -3395,8 +3394,11 @@ fn an_unanswered_subscribe_lapses_the_subs_it_first_carried() {
         let (mut toy, _toy) = s.open("index:$TOY");
         quote(&mut toy).await;
         let (mut hang, _hang) = s.open("index:$HANG");
+        // One move, once the child has read it: a ping sent later is owed more.
+        until_async("$HANG's set read", || s.subs().len() == 2).await;
+        advance(HANG).await;
         assert_eq!(
-            advance_until_told(&mut hang).await,
+            told(&mut hang).await,
             TickEvent::Lapsed("stream: 504 timeout: stream did not answer in 60 s".into())
         );
         until_async("the next set sent", || {
@@ -3431,55 +3433,61 @@ fn the_fifth_exit_lapses_every_sub() {
     });
 }
 
+/// One process's flood stops at its pipe while its first row's handler waits:
+/// another's, begun after it, is heard whole meanwhile.
 fn a_flooding_process_is_held_by_its_pipe() {
-    let state = tempfile::tempdir().unwrap();
+    let [state, other] = [(); 2].map(|()| tempfile::tempdir().unwrap());
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            let p = process(state.path(), "stream");
+            // Told its 5000th row, its first row's handler waiting on `held`.
+            let flood = async |state: &Path, held: std::sync::mpsc::Receiver<()>| {
+                let p = process(state, "stream");
+                let held = Mutex::new(held);
+                let (drained, all_heard) = mpsc::unbounded_channel::<()>();
+                let heard = AtomicUsize::new(0);
+                p.on_message(move |kind, _| {
+                    if kind != "push" {
+                        return None;
+                    }
+                    match heard.fetch_add(1, Ordering::SeqCst) + 1 {
+                        1 => held.lock().unwrap().recv().unwrap(),
+                        5000 => drained.send(()).unwrap(),
+                        _ => {}
+                    }
+                    None
+                });
+                let sub = json!({ "sub": 1, "source": "stream", "product": "quotes",
+                    "class": "index", "asked": "$FLOOD" });
+                p.call("subscribe", json!({ "subs": [sub] })).await.unwrap();
+                (p, all_heard)
+            };
             let (release, held) = std::sync::mpsc::channel::<()>();
-            let held = Mutex::new(held);
-            let (drained, mut all_heard) = mpsc::unbounded_channel::<()>();
-            let heard = AtomicUsize::new(0);
-            // The runner's task stalls on the first push, so nothing drains its lines.
-            p.on_message(move |kind, _| {
-                if kind != "push" {
-                    return None;
-                }
-                match heard.fetch_add(1, Ordering::SeqCst) + 1 {
-                    1 => held.lock().unwrap().recv().unwrap(),
-                    5000 => drained.send(()).unwrap(),
-                    _ => {}
-                }
-                None
-            });
-            let sub = json!({ "sub": 1, "source": "stream", "product": "quotes", "class": "index",
-                "asked": "$FLOOD" });
-            p.call("subscribe", json!({ "subs": [sub] })).await.unwrap();
+            let (p, mut all_heard) = flood(state.path(), held).await;
             let file = state.path().join("plugins/stream/data/written");
             // A byte a row: no read lands mid-count.
             let written = || std::fs::metadata(&file).map_or(0, |m| m.len());
-            // A count that stops growing is held only once the flood began: a
-            // loaded child may say its first row late.
             until_async("the flood began", || written() > 0).await;
-            let mut last = u64::MAX;
-            while written() != last {
-                last = written();
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
+            let (go, free) = std::sync::mpsc::channel::<()>();
+            go.send(()).unwrap();
+            let (freed, mut freed_heard) = flood(other.path(), free).await;
+            tokio::time::timeout(HANG, freed_heard.recv())
+                .await
+                .expect("a flood nothing holds never drained");
             // Rows of 1 KiB: the pump's line, the reader's and its 8 KiB, and
             // the pipe's 64 KiB.
+            let last = written();
             assert!((1..128).contains(&last), "held at {last} of 5000");
             release.send(()).unwrap();
-            // The drain is the host hearing the 5000th row; the bound is a hang
-            // guard alone, as a loaded machine reads 5 MB at its own pace.
-            tokio::time::timeout(Duration::from_secs(300), all_heard.recv())
+            // The drain is the host hearing the 5000th row.
+            tokio::time::timeout(HANG, all_heard.recv())
                 .await
                 .expect("the flood never drained");
             p.stop().await;
+            freed.stop().await;
         });
 }
 
@@ -3488,26 +3496,37 @@ fn a_handlers_wait_holds_the_next_line() {
     block_on(async {
         // `chatty` says two sets after its hello, unasked.
         let p = process(state.path(), "chatty");
-        let (heard, mut nodes) = mpsc::unbounded_channel::<Value>();
+        let (heard, mut nodes) = mpsc::unbounded_channel::<(Value, bool)>();
         let (release, released) = tokio::sync::oneshot::channel::<()>();
         let released = Mutex::new(Some(released));
+        let over = Arc::new(AtomicBool::new(false));
         p.on_message(move |_, msg| {
-            heard.send(msg["node"].clone()).unwrap();
-            let released = released.lock().unwrap().take()?;
+            let after = over.load(Ordering::SeqCst);
+            heard.send((msg["node"].clone(), after)).unwrap();
+            let (released, over) = (released.lock().unwrap().take()?, over.clone());
             Some(Box::pin(async move {
                 let _ = released.await;
+                over.store(true, Ordering::SeqCst);
             }))
         });
-        p.start().await.unwrap();
-        assert_eq!(nodes.recv().await.unwrap(), "chatty");
-        assert!(
-            tokio::time::timeout(Duration::from_millis(500), nodes.recv())
-                .await
-                .is_err(),
-            "the second line was handed over while the first's wait held"
+        let home = state.path().join("plugins/chatty");
+        let drive = async {
+            // The child answers after both sets, so both are written by then.
+            until_async("the child answered", || {
+                std::fs::read_to_string(home.join("data/lines"))
+                    .is_ok_and(|t| t.contains(r#"\"ok\""#))
+            })
+            .await;
+            release.send(()).unwrap();
+        };
+        let (answered, ()) = tokio::join!(p.call("verb", verb(json!({}))), drive);
+        answered.unwrap();
+        assert_eq!(nodes.recv().await.unwrap(), (json!("chatty"), false));
+        assert_eq!(
+            nodes.recv().await.unwrap(),
+            (json!("undeclared"), true),
+            "the second line is handed over once the first's wait is over"
         );
-        release.send(()).unwrap();
-        assert_eq!(nodes.recv().await.unwrap(), "undeclared");
         p.stop().await;
     });
 }
@@ -6600,14 +6619,15 @@ fn an_events_feed_drops_no_frame_while_its_reader_is_slow() {
         let ask = json!({ "stream": { "product": "trades", "query": "symbols=equity:SPY" } });
         asked(p, json!([ask])).await;
         let tx = sender(&opened, 0);
-        let paused = p.call("verb", verb(json!({ "pause_ms": 3000 })));
+        let release = Release::new();
+        let held = p.call("verb", verb(json!({ "release": release.at() })));
         let drive = async {
             let lines = home.join("data/lines");
-            until_async("the child read the pause", || {
-                std::fs::read_to_string(&lines).is_ok_and(|t| t.contains("pause_ms"))
+            until_async("the child read the call it is held in", || {
+                std::fs::read_to_string(&lines).is_ok_and(|t| t.contains("release"))
             })
             .await;
-            // Past any pipe's buffer: unwritten while the child sleeps.
+            // Past any pipe's buffer: unwritten while the child is held.
             let big = Fed::Json {
                 knowable_utc: 1,
                 knowable_ms: 1000,
@@ -6622,14 +6642,17 @@ fn an_events_feed_drops_no_frame_while_its_reader_is_slow() {
                 trades(3, 4, 1),
                 Fed::Lost(1),
                 trades(4, 6, 1),
-                trades(5, 7, 3),
             ] {
                 tx.send(fed).await.unwrap();
             }
-            until_async("framed after the pause", || frames(&home).len() == 6).await;
+            // The feed's channel is full, so this one waits for the reader.
+            let last = tx.send(trades(5, 7, 3));
+            let (last, ()) = tokio::join!(last, async { release.go() });
+            last.unwrap();
+            until_async("framed once let go", || frames(&home).len() == 6).await;
         };
-        let (paused, ()) = tokio::join!(paused, drive);
-        paused.unwrap();
+        let (held, ()) = tokio::join!(held, drive);
+        held.unwrap();
         assert_eq!(
             heads(&home),
             [
@@ -7145,9 +7168,16 @@ fn a_feature_history_is_stamped_recorded_and_asked_once() {
 /// What a call records ends before the call began: a row landing while it
 /// ran is asked for again.
 fn a_recorded_claim_ends_before_its_call_began() {
-    let get: Get = Arc::new(|_, _| {
-        Box::pin(async {
-            tokio::time::sleep(Duration::from_millis(1100)).await;
+    let now = || {
+        let now = taji_plugin::clock::system_now().duration_since(std::time::UNIX_EPOCH);
+        i64::try_from(now.unwrap().as_secs()).unwrap()
+    };
+    let asked = Arc::new(std::sync::OnceLock::new());
+    let began = asked.clone();
+    let get: Get = Arc::new(move |_, _| {
+        let asked = *began.get_or_init(now);
+        Box::pin(async move {
+            until_async("the next second", || now() > asked).await;
             (200, ARROW.into(), quote_input(0, 0))
         })
     });
@@ -7156,21 +7186,14 @@ fn a_recorded_claim_ends_before_its_call_began() {
         let shelf = Arc::new(Shelf::default());
         let host: Weak<dyn Host> = Arc::downgrade(&(shelf.clone() as Arc<dyn Host>));
         let cx = Cx::hub(host, tokio::runtime::Handle::current(), "feature");
-        let now = || {
-            let now = taji_plugin::clock::system_now().duration_since(std::time::UNIX_EPOCH);
-            i64::try_from(now.unwrap().as_secs()).unwrap()
-        };
         let before = now();
         source
             .read(&cx, &levels(before - 120, before + 120, &[]))
             .await
             .unwrap();
-        let after = now();
+        let asked = *asked.get().unwrap();
         let end = shelf.0.lock().unwrap()[0].1.1;
-        assert!(
-            before - 1 <= end && end < after - 1,
-            "{before} {end} {after}"
-        );
+        assert!(before - 1 <= end && end < asked, "{before} {end} {asked}");
         hosted.process().stop().await;
     });
     every_line_validates(&state.path().join("plugins/feature"));

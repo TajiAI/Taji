@@ -1260,22 +1260,27 @@ fn a_stop_told_before_its_start_leaves_no_sidecar() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let state = common::real(state.path());
     let code = package(root.path(), &acme("[\"child\", \"echo\"]", &[]));
+    let idle = tempfile::tempdir().unwrap();
+    let (other, _) = followed(&code, &common::real(idle.path()), Ceiling::SIDECAR, |_| {});
     let (process, gate) = followed(&code, &state, Ceiling::SIDECAR, |process| {
-        let (me, (told, heard)) = (process.clone(), std::sync::mpsc::channel());
-        let heard = std::sync::Mutex::new(heard);
+        let me = process.clone();
         let once = std::sync::atomic::AtomicBool::new(false);
         // Told before the rows are: on the first start, a stop from another
-        // thread, given up to 2 s to be told before this start goes on.
-        process.on_life(move |life| match life {
-            taji_host::process::Life::Started if !once.swap(true, Ordering::SeqCst) => {
-                let me = me.clone();
-                std::thread::spawn(move || block_on(me.stop()));
-                let _ = heard.lock().unwrap().recv_timeout(Duration::from_secs(2));
+        // thread, and this start goes on once another process's stop, begun
+        // after it, is over.
+        process.on_life(move |life| {
+            if *life == taji_host::process::Life::Started && !once.swap(true, Ordering::SeqCst) {
+                let (me, other) = (me.clone(), other.clone());
+                let (stopping, begun) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    stopping.send(()).unwrap();
+                    block_on(me.stop());
+                });
+                begun.recv().unwrap();
+                std::thread::spawn(move || block_on(other.stop()))
+                    .join()
+                    .unwrap();
             }
-            taji_host::process::Life::Off(_) => {
-                let _ = told.send(());
-            }
-            _ => {}
         });
     });
     if let Err(shut) = &gate {
@@ -1292,7 +1297,9 @@ fn a_stop_told_before_its_start_leaves_no_sidecar() {
         // Each row's keep, spawned at the start, takes its turn; the stop
         // waits each turn out, so a row started past the stop has started.
         tokio::task::yield_now().await;
-        process.stop().await;
+        tokio::time::timeout(HANG, process.stop())
+            .await
+            .expect("the stop waits on a row left running");
         until_async("no sidecar left running", || !running(&pid)).await;
     });
 }

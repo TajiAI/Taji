@@ -755,39 +755,6 @@ fn a_stale_instances_store_or_delete_keeps_what_another_wrote() {
     }
 }
 
-/// A store from another instance, begun while `update`'s closure runs, lands
-/// after the update: the record ends as the store's, not the update's.
-#[test]
-fn an_update_holds_the_vault_against_a_store_until_it_lands() {
-    let dir = setup();
-    let a = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&key())
-        .unwrap();
-    a.store(&pid("fourth"), &pass("A")).unwrap();
-    let b = VaultHandle::open(dir.path())
-        .unwrap()
-        .unlock(&key())
-        .unwrap();
-    let (go, begun) = std::sync::mpsc::channel::<()>();
-    let (stored, landed) = std::sync::mpsc::channel::<()>();
-    let storer = std::thread::spawn(move || {
-        begun.recv().unwrap();
-        b.store(&pid("fourth"), &pass("B")).unwrap();
-        stored.send(()).unwrap();
-    });
-    a.update(&pid("fourth"), |held| {
-        assert_eq!(held.expose(), b"A");
-        go.send(()).unwrap();
-        // Unheld, the store lands well inside this wait.
-        let _ = landed.recv_timeout(std::time::Duration::from_millis(500));
-        Some(pass("A-prime"))
-    })
-    .unwrap();
-    storer.join().unwrap();
-    assert_eq!(a.read(&pid("fourth")).unwrap().unwrap().expose(), b"B");
-}
-
 // ── Re-sealing under a Taji-minted password ─────────────────────────────────
 
 /// `a`'s snapshot is older than `b`'s record when it seals. The dek_nonce is

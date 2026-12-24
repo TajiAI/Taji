@@ -195,10 +195,28 @@ fn hold() -> ! {
     park()
 }
 
+/// Never stops; answers the [`spared`] ask of the directory it runs in.
 fn park() -> ! {
+    while !Path::new("ask").exists() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::write(format!("answer-{}", std::process::id()), "");
     loop {
         std::thread::sleep(Duration::from_secs(60));
     }
+}
+
+/// Whether each of `pids`, programs parked in `state`, answers an ask made now:
+/// one a reap has killed runs no further, so it never does.
+fn spared(state: &Path, pids: &[u32]) -> bool {
+    std::fs::write(state.join("ask"), "").unwrap();
+    pids.iter().all(|&pid| {
+        let answered = || state.join(format!("answer-{pid}")).exists();
+        taji_types::testing::until("an answer or an end", || {
+            answered() || alive::exits_within(pid, Duration::from_millis(20))
+        });
+        answered()
+    })
 }
 
 fn block_on(test: impl Future<Output = ()>) {
@@ -465,8 +483,7 @@ fn reap_spares_a_dead_leaders_group_from_another_boot() {
         std::fs::write(&file, format!("{} {} another-boot", words[0], words[1])).unwrap();
     }
     taji_host::reap(state.path());
-    std::thread::sleep(Duration::from_millis(500));
-    let spared = children.iter().all(|&pid| alive::alive(pid));
+    let spared = spared(state.path(), &children);
     for pid in &children {
         std::process::Command::new("kill")
             .args(["-9", &pid.to_string()])
@@ -525,10 +542,9 @@ fn reap_spares(tag: &str, rewrite: fn(&str, u64, &[&str]) -> String) {
             held.push((slot, running, file));
         }
         taji_host::reap(state.path());
-        // A kill, had the reap sent one, has landed by now.
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let pids: Vec<u32> = held.iter().map(|(_, running, _)| running.pid).collect();
+        assert!(spared(state.path(), &pids), "a recycled pid is spared");
         for (_slot, running, file) in held {
-            assert!(alive::alive(running.pid), "a recycled pid is spared");
             assert!(!file.exists(), "{}", file.display());
             tokio::time::timeout(HANG, running.stop(Duration::ZERO))
                 .await

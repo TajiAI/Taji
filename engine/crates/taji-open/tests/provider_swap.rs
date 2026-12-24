@@ -78,7 +78,6 @@ type Socket = tungstenite::WebSocket<TcpStream>;
 /// `/ws/market` streaming the bars of the pane at `chart`, keyed as the
 /// window's pane keys them: its symbol, interval, session and dividends.
 fn stream(kernel: &Kernel, chart: &str) -> Socket {
-    let view = kernel.get(&format!("{chart}/view"));
     let ask = format!("ws://127.0.0.1:{}/ws/market", kernel.port)
         .into_client_request()
         .unwrap();
@@ -86,9 +85,21 @@ fn stream(kernel: &Kernel, chart: &str) -> Socket {
     tcp.set_read_timeout(Some(Duration::from_millis(500)))
         .unwrap();
     let (mut socket, _) = tungstenite::client(ask, tcp).unwrap();
+    let auth = json!({"type": "auth", "token": kernel.token});
+    socket.send(Message::text(auth.to_string())).unwrap();
+    let view = kernel.get(&format!("{chart}/view"));
+    ask_bars(&mut socket, &view, PANE);
+    socket
+}
+
+/// The stream of the pane's own bars.
+const PANE: &str = "pane";
+
+/// Asks `socket` to stream, as `id`, the bars `view` draws.
+fn ask_bars(socket: &mut Socket, view: &Value, id: &str) {
     let mut bars = json!({
         "type": "stream",
-        "id": "pane",
+        "id": id,
         "product": "bars",
         "symbols": [view["symbol"]],
         "timeframe": view["timeframe"],
@@ -99,22 +110,26 @@ fn stream(kernel: &Kernel, chart: &str) -> Socket {
     if view["adjust_dividends"] == true {
         bars["adjustment"] = "split-dividend-spinoff".into();
     }
-    for ask in [json!({"type": "auth", "token": kernel.token}), bars] {
-        socket.send(Message::text(ask.to_string())).unwrap();
-    }
-    socket
+    socket.send(Message::text(bars.to_string())).unwrap();
 }
 
-/// The headers of the frames `socket` hears within `wait`, up to the `status`
-/// that ends a load: only a load's absence takes all of `wait`.
-fn heard(socket: &mut Socket, wait: Duration) -> Vec<Value> {
-    let deadline = Instant::now() + wait;
-    let mut headers: Vec<Value> = Vec::new();
-    while Instant::now() < deadline && !ended(&headers) {
+/// The headers of the frames of the pane's stream `socket` hears until those
+/// of the stream `id` are `enough`.
+fn heard(socket: &mut Socket, id: &str, enough: fn(&[Value]) -> bool) -> Vec<Value> {
+    let deadline = Instant::now() + kernel::HANG;
+    let (mut pane, mut headers) = (Vec::<Value>::new(), Vec::<Value>::new());
+    while !enough(&headers) {
+        assert!(Instant::now() < deadline, "no load of {id}: {headers:?}");
         match socket.read() {
             Ok(Message::Binary(bytes)) => {
                 let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
-                headers.push(serde_json::from_slice(&bytes[4..4 + n]).unwrap());
+                let header: Value = serde_json::from_slice(&bytes[4..4 + n]).unwrap();
+                if header["id"] == PANE {
+                    pane.push(header.clone());
+                }
+                if header["id"] == id {
+                    headers.push(header);
+                }
             }
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
@@ -125,7 +140,7 @@ fn heard(socket: &mut Socket, wait: Duration) -> Vec<Value> {
             Err(e) => panic!("the socket broke: {e}"),
         }
     }
-    headers
+    pane
 }
 
 /// Whether `headers` hold a load afresh: its first history frame, or the
@@ -135,8 +150,9 @@ fn loaded(headers: &[Value]) -> bool {
     headers.iter().any(|h| begins(h) || refused(h))
 }
 
-/// Whether `headers` hold a load's end: a refusal, or a `status` after its
-/// first history frame.
+/// Whether `headers` hold the end of a stream's first load: a refusal, or a
+/// `status` after its first history frame. A later load says a `status` only
+/// where it changed.
 fn ended(headers: &[Value]) -> bool {
     headers.iter().any(refused)
         || (headers.iter().position(begins))
@@ -164,46 +180,44 @@ fn a_status_change_alone_is_no_load() {
 
 /// One open chart: its first load, then a quiet stream. An order preference
 /// loads nothing; a data preference and a data switch each load it again, each
-/// asked of a stream gone quiet, so no load answers for another.
+/// asked of a stream gone quiet, so no load answers for another. Quiet is no
+/// load of it by the first of a second stream of its bars, asked for after:
+/// that one joins the pane's, and so waits out any load the pane waits on.
 #[test]
 fn a_data_preference_or_switch_loads_the_open_chart_again_and_an_order_preference_does_not() {
     let kernel = boot(true);
-    let mut socket = stream(&kernel, &kernel.chart());
-    let first = heard(&mut socket, kernel::HANG);
-    assert!(loaded(&first), "the pane's first load: {first:?}");
-    let quiet = |socket: &mut Socket| {
-        let quiet = heard(socket, Duration::from_secs(2));
-        assert!(!loaded(&quiet), "a load nothing asked for: {quiet:?}");
+    let chart = kernel.chart();
+    let mut socket = stream(&kernel, &chart);
+    heard(&mut socket, PANE, ended);
+    let view = kernel.get(&format!("{chart}/view"));
+    let quiet = |socket: &mut Socket, joiner: &str, why: &str| {
+        ask_bars(socket, &view, joiner);
+        let quiet = heard(socket, joiner, ended);
+        assert!(!loaded(&quiet), "{why}: {quiet:?}");
     };
 
-    quiet(&mut socket);
+    quiet(&mut socket, "first", "a load nothing asked for");
     let (status, body) = kernel.verb(
         "link/prefer",
         &json!({"kind": "orders", "class": "equity", "value": "intelligent"}),
     );
     assert_eq!(status, 200, "{body}");
-    let after = heard(&mut socket, Duration::from_secs(5));
-    assert!(
-        !loaded(&after),
-        "an order route reloaded the chart: {after:?}"
-    );
+    quiet(&mut socket, "second", "an order route reloaded the chart");
 
     let (status, body) = kernel.verb(
         "link/prefer",
         &json!({"kind": "data", "class": "equity", "value": []}),
     );
     assert_eq!(status, 200, "{body}");
-    let after = heard(&mut socket, kernel::HANG);
-    assert!(loaded(&after), "no load after the preference: {after:?}");
+    heard(&mut socket, PANE, loaded);
 
-    quiet(&mut socket);
+    quiet(&mut socket, "third", "a load nothing asked for");
     let (status, body) = kernel.verb(
         "ui/settings/set",
         &json!({"key": "data.alpaca", "value": false}),
     );
     assert_eq!(status, 200, "{body}");
-    let after = heard(&mut socket, kernel::HANG);
-    assert!(loaded(&after), "no load after the switch: {after:?}");
+    heard(&mut socket, PANE, loaded);
 }
 
 /// A fresh install lays one desk and nothing on it: a chart of SPY, daily.

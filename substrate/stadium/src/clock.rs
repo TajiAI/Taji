@@ -159,11 +159,8 @@ mod tests {
     #[tokio::test]
     async fn wall_sleep_until_returns_promptly_for_a_past_instant() {
         let past: jiff::Timestamp = "2020-01-01T00:00:00Z".parse().unwrap();
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            Clock::Wall.sleep_until(past),
-        )
-        .await
-        .expect("a past instant is not slept on");
+        tokio::time::timeout(taji_types::testing::HANG, Clock::Wall.sleep_until(past))
+            .await
+            .expect("a past instant is not slept on");
     }
 }

@@ -824,6 +824,8 @@ mod update_tests {
     use crate::oauth::{OAuthRecord, keep_refresh, read, store};
     use crate::{ProviderId, SecretBytes, VaultHandle};
 
+    const HANG: std::time::Duration = std::time::Duration::from_secs(60);
+
     fn sign_in(client_id: &str, refresh: &str) -> OAuthRecord {
         OAuthRecord {
             env: "live".to_string(),
@@ -898,7 +900,7 @@ mod update_tests {
             })
         };
         // `update` clones the path's lock just before it waits on it: with the registry's and the test's, three.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = std::time::Instant::now() + HANG;
         while std::sync::Arc::strong_count(&lock) < 3 {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -914,5 +916,41 @@ mod update_tests {
             (back.client_id.as_str(), back.refresh_token.as_str()),
             ("CLIENT-RELINK", "REFRESH-RELINK")
         );
+    }
+
+    /// A store from another instance, begun while `update`'s closure runs, lands
+    /// after the update: the record ends as the store's, not the update's.
+    #[test]
+    fn an_update_holds_the_vault_against_a_store_until_it_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let pass = |s: &str| SecretBytes::from_slice(s.as_bytes());
+        let unlock = || {
+            (VaultHandle::open(dir.path()).unwrap())
+                .unlock(&pass("a-test-passphrase"))
+                .unwrap()
+        };
+        let id = ProviderId::new("fourth").unwrap();
+        let a = unlock();
+        a.store(&id, &pass("A")).unwrap();
+        let b = unlock();
+        let lock = write_lock_for(&dir.path().join("secrets").join("vault.taji"));
+        std::thread::scope(|scope| {
+            a.update(&id, |held| {
+                assert_eq!(held.expose(), b"A");
+                let storer = scope.spawn(|| b.store(&id, &pass("B")).unwrap());
+                // `store` clones the path's lock just before it waits on it: with the registry's, the test's and `update`'s, four.
+                let deadline = std::time::Instant::now() + HANG;
+                while !storer.is_finished() && std::sync::Arc::strong_count(&lock) < 4 {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the store never reached the lock"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Some(pass("A-prime"))
+            })
+            .unwrap();
+        });
+        assert_eq!(a.read(&id).unwrap().unwrap().expose(), b"B");
     }
 }

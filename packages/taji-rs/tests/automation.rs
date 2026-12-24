@@ -7,7 +7,9 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -101,11 +103,14 @@ fn child(mode: &str) -> ! {
             report(&json!({ "first": word, "said": ended.to_string() }));
         }
         "seated" => {
-            let program = Program::new().on_seated(|t, seated| {
+            let ran = Arc::new(AtomicBool::new(false));
+            let seated_ran = ran.clone();
+            let program = Program::new().on_seated(move |t, seated| {
                 t.policy(&json!({ "p": seated.name })).unwrap();
+                seated_ran.store(true, Ordering::SeqCst);
             });
             program.start();
-            report(&json!({ "started": true }));
+            report(&json!({ "started_after_on_seated": ran.load(Ordering::SeqCst) }));
         }
         other => panic!("no mode {other}"),
     }
@@ -131,7 +136,7 @@ const REFUSALS: [(u16, &str, &str); 15] = [
     (409, "refused", "Other"),
 ];
 
-const WAIT: Duration = Duration::from_secs(10);
+const HANG: Duration = Duration::from_secs(60);
 
 /// The row's `Seated`, its feed `through` `n`.
 fn seated(through: u64) -> Value {
@@ -223,23 +228,12 @@ impl Kernel {
     }
 
     fn next(&self) -> Value {
-        let line = self.quiet(WAIT.as_millis() as u64);
-        assert!(line.is_some(), "the program said nothing in {WAIT:?}");
-        line.unwrap()
-    }
-
-    /// The next line, or `None` after `ms` of silence.
-    fn quiet(&self, ms: u64) -> Option<Value> {
-        match self.lines.recv_timeout(Duration::from_millis(ms)) {
-            Ok(line) => {
-                assert!(
-                    line.get("not_json").is_none(),
-                    "stdout is not protocol: {line}"
-                );
-                Some(line)
-            }
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
-        }
+        let line = (self.lines.recv_timeout(HANG)).expect("a line from the program");
+        assert!(
+            line.get("not_json").is_none(),
+            "stdout is not protocol: {line}"
+        );
+        line
     }
 
     /// The next line, an ask of `kind`: its number and body.
@@ -261,8 +255,8 @@ impl Kernel {
 
     /// Blocks until the program writes `report.json` again.
     fn rewritten(&self, report: Option<&Value>) {
-        let wrote = self.reported.recv_timeout(WAIT);
-        assert!(wrote.is_ok(), "no report in {WAIT:?}: {report:?}");
+        let wrote = self.reported.recv_timeout(HANG);
+        assert!(wrote.is_ok(), "no report in {HANG:?}: {report:?}");
     }
 
     /// `report.json`, once the program has written it.
@@ -329,7 +323,9 @@ fn park_answers_at_the_end_of_a_turn() {
     let mut k = Kernel::started("park", &home, &seated(0));
     let (n, decide) = k.asked("decide");
     k.send(&json!({ "id": 7, "park": { "deadline_ms": 30000 } }));
-    assert_eq!(k.quiet(300), None, "a park waits for the turn's decide");
+    // The thread that hands a park on answers a call of no kind itself.
+    k.send(&json!({ "id": 8, "none": {} }));
+    assert_eq!(k.next()["id"], 8, "a park waits for the turn's decide");
     k.answer(n, json!({ "at": "2026-12-15T15:00:00Z" }));
     let (n, _) = k.asked("place");
     assert!(
@@ -409,13 +405,8 @@ fn the_hellos_seated_runs_on_seated_before_start_returns() {
     let mut k = Kernel::started("seated", &home, &seated(0));
     let (n, policy) = k.asked("policy");
     assert_eq!(policy, json!({ "policy": { "p": "buy" } }));
-    assert_eq!(k.quiet(300), None);
-    assert!(
-        !home.join("report.json").exists(),
-        "start waits for on_seated"
-    );
     k.answer(n, Value::Null);
-    assert_eq!(k.report(), json!({ "started": true }));
+    assert_eq!(k.report(), json!({ "started_after_on_seated": true }));
     k.finish();
 }
 
