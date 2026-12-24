@@ -823,20 +823,21 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_checker_reads_its_last_line() {
-        assert_eq!(
-            said("warming up\nerror: no such option\n\n").failed(),
-            "ty exit code 2: error: no such option"
-        );
-    }
-
-    #[test]
-    fn a_failed_checker_ending_on_a_cause_reads_each_cause_and_what_failed() {
-        let err = "noise\nty failed\n  Cause: Failed to read `C:\\u\\ty.toml`\n  Cause: Access is denied. (os error 5)\n";
-        assert_eq!(
-            said(err).failed(),
-            "ty exit code 2: ty failed Cause: Failed to read `C:\\u\\ty.toml` Cause: Access is denied. (os error 5)"
-        );
+    fn a_failed_checker_reads_its_last_line_or_each_cause_and_what_failed() {
+        for (case, err, failed) in [
+            (
+                "a last line",
+                "warming up\nerror: no such option\n\n",
+                "ty exit code 2: error: no such option",
+            ),
+            (
+                "a last line that is a cause",
+                "noise\nty failed\n  Cause: Failed to read `C:\\u\\ty.toml`\n  Cause: Access is denied. (os error 5)\n",
+                "ty exit code 2: ty failed Cause: Failed to read `C:\\u\\ty.toml` Cause: Access is denied. (os error 5)",
+            ),
+        ] {
+            assert_eq!(said(err).failed(), failed, "{case}");
+        }
     }
 
     /// Each pane import maps to declarations `tsc` reads, so a pane's check
@@ -973,49 +974,51 @@ mod heavy_typescript {
 
     #[test]
     #[ignore = "lays from a registry: needs the network"]
-    fn a_require_is_ts2591_at_its_line() {
+    fn a_fault_in_a_pane_is_a_finding_at_its_line_under_its_rule() {
+        for (case, files, line, rule) in [
+            (
+                "a member the pane is not given",
+                vec![(
+                    "ui/plugin.tsx",
+                    "export const a = 1;\nimport { verb } from \"@taji/plugin\";\nexport const b = verb;\n",
+                )],
+                2,
+                "TS2305",
+            ),
+            (
+                "a type error in JSX props",
+                vec![
+                    (
+                        "ui/plugin.tsx",
+                        "import { Row } from \"./row\";\n\nexport const a = <Row n=\"1\" />;\n",
+                    ),
+                    ("ui/row.tsx", ROW),
+                ],
+                3,
+                "TS2322",
+            ),
+            (
+                "a @ts-ignore",
+                vec![(
+                    "ui/plugin.tsx",
+                    "export const a = 1;\n// @ts-ignore\nexport const b: number = \"x\";\n",
+                )],
+                2,
+                "@ts-ignore",
+            ),
+        ] {
+            let found = found(&files, None);
+            assert_eq!(
+                placed(&found),
+                [("ui/plugin.tsx", line, rule)],
+                "{case}: {found:?}"
+            );
+        }
         let pane = "export const a = 1;\nexport const b = require(\"x\");\n";
         let found = found(&[("ui/plugin.tsx", pane)], None);
         assert!(
             placed(&found).contains(&("ui/plugin.tsx", 2, "TS2591")),
-            "{found:?}"
-        );
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_type_error_in_jsx_props_is_at_its_line() {
-        let pane = "import { Row } from \"./row\";\n\nexport const a = <Row n=\"1\" />;\n";
-        let found = found(&[("ui/plugin.tsx", pane), ("ui/row.tsx", ROW)], None);
-        assert_eq!(
-            placed(&found),
-            [("ui/plugin.tsx", 3, "TS2322")],
-            "{found:?}"
-        );
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_member_the_pane_is_not_given_is_ts2305_at_its_line() {
-        let pane =
-            "export const a = 1;\nimport { verb } from \"@taji/plugin\";\nexport const b = verb;\n";
-        let found = found(&[("ui/plugin.tsx", pane)], None);
-        assert_eq!(
-            placed(&found),
-            [("ui/plugin.tsx", 2, "TS2305")],
-            "{found:?}"
-        );
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_ts_ignore_in_a_tsx_is_a_finding() {
-        let pane = "export const a = 1;\n// @ts-ignore\nexport const b: number = \"x\";\n";
-        let found = found(&[("ui/plugin.tsx", pane)], None);
-        assert_eq!(
-            placed(&found),
-            [("ui/plugin.tsx", 2, "@ts-ignore")],
-            "{found:?}"
+            "a require: {found:?}"
         );
     }
 

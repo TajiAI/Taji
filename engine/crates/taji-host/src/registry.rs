@@ -545,11 +545,15 @@ mod tests {
         Err(io::Error::other("no network"))
     }
 
+    fn sinkholed(_: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        Ok(vec![SocketAddr::from(([0, 0, 0, 0], port))])
+    }
+
     #[test]
     #[ignore = "runs Python: python_gate.sh"]
-    fn a_lay_that_cannot_resolve_pypi_is_ended_at_its_first_connect() {
+    fn a_lay_that_cannot_reach_pypi_is_ended_unreached_and_leaves_no_tmp() {
         let (laid, seconds, tmp) = lay(offline);
-        println!("ended after {seconds:.2} s");
+        println!("unresolved: ended after {seconds:.2} s");
         assert_eq!(
             laid,
             Err(Fail::Unreached {
@@ -559,23 +563,15 @@ mod tests {
         );
         assert_eq!(OFFLINE.load(Ordering::SeqCst), 1, "one CONNECT, then ended");
         assert!(!tmp, "its .tmp is removed");
-    }
 
-    fn sinkholed(_: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-        Ok(vec![SocketAddr::from(([0, 0, 0, 0], port))])
-    }
-
-    #[test]
-    #[ignore = "runs Python: python_gate.sh"]
-    fn a_lay_whose_resolver_answers_no_public_address_is_unreached() {
         let (laid, seconds, tmp) = lay(sinkholed);
-        println!("ended after {seconds:.2} s");
+        println!("resolved to no public address: ended after {seconds:.2} s");
         let Err(Fail::Unreached { host, why }) = laid else {
-            panic!("{laid:?}");
+            panic!("resolved to no public address: {laid:?}");
         };
         assert_eq!(host, "pypi.org");
         assert!(why.starts_with("\"pypi.org\" resolved to 0.0.0.0"), "{why}");
-        assert!(!tmp);
+        assert!(!tmp, "resolved to no public address: its .tmp is removed");
     }
 
     /// Taji's Python running `script` in a `work` folder under `dir`.

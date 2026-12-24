@@ -255,28 +255,33 @@ mod tests {
     }
 
     #[test]
-    fn a_source_in_a_directory_under_ui_is_a_files_error() {
-        let errors = refused(&["ui/plugin.tsx", "ui/parts/row.tsx"]);
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        let e = &errors[0];
-        assert_eq!(
-            (e.file.as_str(), e.line, e.column),
-            ("ui/parts/row.tsx", 0, 0)
-        );
-        assert_eq!((e.rule.as_str(), e.step), ("files", Step::Pane));
-    }
-
-    #[test]
-    fn two_sources_of_one_stem_are_a_files_error() {
-        for pair in [["ui/a.ts", "ui/a.tsx"], ["ui/Table.tsx", "ui/table.ts"]] {
-            let errors = refused(&["ui/plugin.tsx", pair[0], pair[1]]);
-            assert_eq!(errors.len(), 1, "{pair:?}: {errors:?}");
-            let e = &errors[0];
-            assert_eq!(
-                (e.file.as_str(), e.line, e.rule.as_str()),
-                (pair[1], 0, "files")
-            );
-            assert!(e.message.contains(pair[0]), "{}", e.message);
+    fn a_source_in_a_directory_under_ui_or_of_anothers_stem_is_a_files_error() {
+        for (names, file, message) in [
+            (
+                &["ui/plugin.tsx", "ui/parts/row.tsx"][..],
+                "ui/parts/row.tsx",
+                "ui/parts/row.tsx: a pane's sources sit flat in ui/, in no directory under it",
+            ),
+            (
+                &["ui/plugin.tsx", "ui/a.ts", "ui/a.tsx"],
+                "ui/a.tsx",
+                "ui/a.tsx and ui/a.ts are one import, ./a: rename one",
+            ),
+            (
+                &["ui/plugin.tsx", "ui/Table.tsx", "ui/table.ts"],
+                "ui/table.ts",
+                "ui/table.ts and ui/Table.tsx are one import, ./table: rename one",
+            ),
+        ] {
+            let error = Diagnostic {
+                file: file.into(),
+                line: 0,
+                column: 0,
+                rule: "files".into(),
+                message: message.into(),
+                step: Step::Pane,
+            };
+            assert_eq!(refused(names), [error], "{names:?}");
         }
     }
 
@@ -354,7 +359,7 @@ mod heavy_transform {
     const ROW: &str = "export function Row(p: { n: number }) {\n  return <span>{`row-marker-${p.n}`}</span>;\n}\n";
 
     #[test]
-    fn two_own_files_bundle_to_one_module() {
+    fn a_panes_own_files_bundle_to_one_module_without_its_sheet_and_out_of_the_bun_log() {
         let w = write(&[("ui/plugin.tsx", PLUGIN), ("ui/row.tsx", ROW)]);
         let t = w.transformed();
         assert_eq!(t.errors, Vec::new());
@@ -376,66 +381,61 @@ mod heavy_transform {
         sources.sort_unstable();
         assert_eq!(sources, ["ui/plugin.tsx", "ui/row.tsx"]);
         assert_eq!(b.css, "");
-    }
-
-    #[test]
-    fn its_bundle_is_not_in_the_bun_log() {
-        let w = write(&[("ui/plugin.tsx", PLUGIN), ("ui/row.tsx", ROW)]);
-        assert!(bundle(&w.transformed()).code.contains("row-marker-"));
         let logged = w.home.path().join("run").join("bun.log");
         let said = std::fs::read_to_string(&logged).unwrap_or_default();
-        assert!(!said.contains("row-marker-"), "{said}");
-        assert!(!said.contains("\"mappings\""), "{said}");
-    }
+        assert!(!said.contains("row-marker-"), "its code is logged: {said}");
+        assert!(!said.contains("\"mappings\""), "its map is logged: {said}");
 
-    #[test]
-    fn an_own_css_import_adds_nothing() {
         let pane = "import \"./look.css\";\nexport default 1;\n";
         let w = write(&[("ui/plugin.tsx", pane)]);
         let b = w.transformed().bundle.unwrap();
-        assert_eq!(b.css, "");
+        assert_eq!(b.css, "", "the frame links its own sheet");
         assert!(!b.code.contains("look"), "{}", b.code);
     }
 
     #[test]
-    fn react_dom_client_is_a_transform_error_at_its_line() {
-        let pane = "const a = 1;\nimport { createRoot } from \"react-dom/client\";\nexport default [a, createRoot];\n";
-        let t = write(&[("ui/plugin.tsx", pane)]).transformed();
-        assert_eq!(
-            placed(&t),
-            [(
-                "ui/plugin.tsx",
-                2,
-                28,
-                "react-dom/client is not served to a pane"
-            )]
-        );
-    }
-
-    #[test]
-    fn a_bare_package_with_no_environment_is_a_transform_error_naming_it() {
-        let pane = "import { x } from \"./row\";\nexport default x;\n";
-        let row = "export const y = 1;\nimport pad from \"left-pad\";\nexport const x = pad;\n";
-        let t = write(&[("ui/plugin.tsx", pane), ("ui/row.ts", row)]).transformed();
-        assert_eq!(
-            placed(&t),
-            [(
-                "ui/row.ts",
-                2,
-                17,
-                "left-pad is no package of this pane: declare it in package.json"
-            )]
-        );
-    }
-
-    #[test]
-    fn a_syntax_error_answers_its_line_and_column() {
-        let t = write(&[("ui/plugin.tsx", "const a = 1;\nconst b = (;\n")]).transformed();
-        let placed: Vec<_> = placed(&t)
-            .into_iter()
-            .map(|(f, l, c, _)| (f, l, c))
-            .collect();
-        assert_eq!(placed, [("ui/plugin.tsx", 2, 12)]);
+    fn a_transform_error_is_at_its_line_and_column() {
+        for (case, files, at, message) in [
+            (
+                "react-dom/client",
+                vec![(
+                    "ui/plugin.tsx",
+                    "const a = 1;\nimport { createRoot } from \"react-dom/client\";\nexport default [a, createRoot];\n",
+                )],
+                ("ui/plugin.tsx", 2, 28),
+                Some("react-dom/client is not served to a pane"),
+            ),
+            (
+                "a bare package with no environment",
+                vec![
+                    (
+                        "ui/plugin.tsx",
+                        "import { x } from \"./row\";\nexport default x;\n",
+                    ),
+                    (
+                        "ui/row.ts",
+                        "export const y = 1;\nimport pad from \"left-pad\";\nexport const x = pad;\n",
+                    ),
+                ],
+                ("ui/row.ts", 2, 17),
+                Some("left-pad is no package of this pane: declare it in package.json"),
+            ),
+            (
+                "a syntax error",
+                vec![("ui/plugin.tsx", "const a = 1;\nconst b = (;\n")],
+                ("ui/plugin.tsx", 2, 12),
+                None,
+            ),
+        ] {
+            let t = write(&files).transformed();
+            let [(file, line, column, said)] = placed(&t)[..] else {
+                panic!("{case}: not one error: {t:?}");
+            };
+            assert_eq!((file, line, column), at, "{case}");
+            if let Some(message) = message {
+                assert_eq!(said, message, "{case}");
+            }
+        }
     }
 
     /// The spike of D4: a pane importing `d3-scale` (eight packages in Bun's

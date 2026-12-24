@@ -2308,34 +2308,38 @@ mod tests {
     }
 
     #[test]
-    fn a_bundled_program_in_the_packages_bin_reads_that_bin_alone() {
-        let packaged = bun("/opt/taji/bin/bun", "/opt/taji/bin/taji-process.js");
-        assert_eq!(packaged.reads(), [PathBuf::from("/opt/taji/bin")]);
-    }
-
-    #[test]
-    fn a_bundled_program_outside_a_bin_holding_its_bun_reads_the_two_files() {
-        for (exe, program) in [
+    fn a_process_on_bun_reads_the_packages_bin_alone_or_the_binary_and_its_program() {
+        for (case, exe, program, reads) in [
             (
+                "bundled in the package's bin",
+                "/opt/taji/bin/bun",
+                "/opt/taji/bin/taji-process.js",
+                &["/opt/taji/bin"][..],
+            ),
+            (
+                "bundled outside a bin",
                 "/repo/target/debug/bun",
                 "/repo/target/debug/taji-process.js",
+                &[
+                    "/repo/target/debug/bun",
+                    "/repo/target/debug/taji-process.js",
+                ],
             ),
-            ("/home/me/.bun/bin/bun", "/opt/taji/bin/taji-process.js"),
+            (
+                "bundled in a bin that holds no Bun of its own",
+                "/home/me/.bun/bin/bun",
+                "/opt/taji/bin/taji-process.js",
+                &["/home/me/.bun/bin/bun", "/opt/taji/bin/taji-process.js"],
+            ),
+            (
+                "the unbundled boot, by its directory",
+                "/home/me/.bun/bin/bun",
+                "/repo/packages/taji-ts/boot.ts",
+                &["/home/me/.bun/bin/bun", "/repo/packages/taji-ts"],
+            ),
         ] {
-            let reads = bun(exe, program).reads();
-            assert_eq!(reads, [PathBuf::from(exe), PathBuf::from(program)]);
+            let reads: Vec<PathBuf> = reads.iter().map(PathBuf::from).collect();
+            assert_eq!(bun(exe, program).reads(), reads, "{case}");
         }
-    }
-
-    #[test]
-    fn the_unbundled_boot_reads_its_directory_and_the_binary() {
-        let reads = bun("/home/me/.bun/bin/bun", "/repo/packages/taji-ts/boot.ts").reads();
-        assert_eq!(
-            reads,
-            [
-                PathBuf::from("/home/me/.bun/bin/bun"),
-                PathBuf::from("/repo/packages/taji-ts")
-            ]
-        );
     }
 }
