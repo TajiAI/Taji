@@ -9,9 +9,10 @@
 #   indicator  the docs' first indicator (`docs/indicators/examples/first-indicator/pulse.rs`), written on the
 #              package's `taji-rustc/` and bound on the boot chart (SPY daily): its `change` is the percent from the
 #              close before, to 0.01, on at least 20 of the chart's Yahoo bars.
-#   orderflow  the bundled `taji-orderflow`'s `bar_delta`, bound on the boot chart moved to `crypto:BTC/USD` minutes,
-#              counts volume on some bar from the trades the crypto venues stream keyless; it draws once the plugin's
-#              trade history reaches the chart's first bar, ~13 minutes on a fresh state, so the row waits 20.
+#   orderflow  the bundled `taji-orderflow`'s `bar_delta`, bound on the boot chart moved to `crypto:LTC/USD` minutes,
+#              counts volume on some bar from the trades the crypto venues serve keyless. It draws once the plugin has
+#              read trades back to the chart's first bar, 5 minutes a read, so the wait is short: the pane is sized one
+#              bar wide first and loads ~100 bars, not an unsized one's 400 and more, of a pair with few trades to page.
 #   yahoo      `get/bars` of QQQ daily (no chart holds it), pinned to `yahoo`, answers rows read from the vendor, not the store.
 #   sim        a buy of 1 SPY limit 1.00 on `taji_sim` rests in the working set, then is cancelled and leaves it (the
 #              sim alone: no account at a vendor is linked here). `agent_walk.py`'s order helpers place and wait.
@@ -148,14 +149,14 @@ def indicator():
 def orderflow():
     # The active Desk's: an instance computes only while a binding on it is read.
     pane = pane_of(wire, DESK)
-    wire.post(f"verb/desk/{DESK}/chart/{pane}/set_symbol", {"symbol": "crypto:BTC/USD"})
+    wire.post(f"verb/desk/{DESK}/chart/{pane}/set_width", {"width": 1, "spacing": 1})
+    wire.post(f"verb/desk/{DESK}/chart/{pane}/set_symbol", {"symbol": "crypto:LTC/USD"})
     wire.post(f"verb/desk/{DESK}/chart/{pane}/set_timeframe", {"timeframe": "1m"})
-    # It draws once the plugin's trade history, read back 5 minutes at a time, reaches the chart's first bar.
     got, seconds = bound(DESK, pane, "bar_delta", lambda got: any((r.get("volume") or 0) > 0 for r in got), 1200)
     if isinstance(got, str):
         return False, f"get/indicators {got}"
     counted = [r for r in got if (r.get("volume") or 0) > 0]
-    return bool(counted), f"{len(counted)} of {len(got)} BTC/USD minute bars count traded volume after {seconds:.0f} s"
+    return bool(counted), f"{len(counted)} of {len(got)} LTC/USD minute bars count traded volume after {seconds:.0f} s"
 
 
 def yahoo():
