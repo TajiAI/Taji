@@ -2580,12 +2580,23 @@ pub(crate) mod tests {
         (Owns::new(m).of(product).unwrap().clone(), provider)
     }
 
-    /// Its own product's `history` rows are held to its columns, and the
-    /// kernel's are the kernel's to state.
+    /// Its own product's rows, answered or pushed, are held to its columns, the
+    /// kernel's being the kernel's to state. A shapeless product's push is one
+    /// frame, rows sharing an instant (a ladder), each stamped by the kernel, and
+    /// is told to its health: the rows served, or a refused push with each row it
+    /// held and why.
     #[test]
-    fn an_answer_off_its_products_columns_is_refused() {
-        let (m, row) = levels("host-answer");
-        let (own, _) = own_of(&m, &row, "host-answer.levels");
+    fn a_plugins_rows_off_its_products_columns_are_refused_and_a_push_is_one_frame_told() {
+        let (m, row) = levels("host-frame");
+        let (_, provider) = facts(&m, &row).unwrap();
+        let teller = Teller::default();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = heard.clone();
+        teller.hear(move |told| lock(&into).push(told));
+        let owns = Owns::new(&m).told(&teller);
+        let own = owns
+            .of(DataProduct::of_wire("host-frame.levels").unwrap())
+            .unwrap();
         let typed = |rows: Value| -> Result<usize, String> {
             let stamped = own.stamped(&rows, |_| 9, false)?;
             own.product
@@ -2614,23 +2625,7 @@ pub(crate) mod tests {
                 Err(format!("row 1: no column {kernels}"))
             );
         }
-    }
 
-    /// A shapeless product's push is one frame, rows sharing an instant
-    /// (a ladder), each stamped by the kernel, and is told to its health: the
-    /// rows served, or a refused push with each row it held and why.
-    #[test]
-    fn a_push_of_its_own_product_is_one_frame_and_tells_its_rows_served_or_refused() {
-        let (m, row) = levels("host-frame");
-        let (_, provider) = facts(&m, &row).unwrap();
-        let teller = Teller::default();
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let into = heard.clone();
-        teller.hear(move |told| lock(&into).push(told));
-        let owns = Owns::new(&m).told(&teller);
-        let own = owns
-            .of(DataProduct::of_wire("host-frame.levels").unwrap())
-            .unwrap();
         let pushed = Pushed::new(
             own,
             "host-frame",
@@ -2857,8 +2852,11 @@ pub(crate) mod tests {
         );
     }
 
+    /// Its unrecorded pieces reach the recorded span and are cut on the grid, newest first, none
+    /// past the reach. A product declaring an int word `span_ms` is asked `piece_s` columns a
+    /// call, at its default column `piece_s` seconds; one declaring none, `piece_s` seconds.
     #[test]
-    fn a_span_asks_only_what_is_not_recorded_each_piece_reaching_it() {
+    fn a_span_asks_what_is_not_recorded_in_pieces_of_piece_s_columns_a_call() {
         assert_eq!(unrecorded((100, 200), (100, 200)), []);
         assert_eq!(unrecorded((120, 180), (100, 200)), []);
         assert_eq!(unrecorded((50, 150), (100, 200)), [(50, 100)]);
@@ -2866,6 +2864,83 @@ pub(crate) mod tests {
         assert_eq!(unrecorded((50, 250), (100, 200)), [(50, 100), (200, 250)]);
         assert_eq!(unrecorded((10, 20), (100, 200)), [(10, 100)]);
         assert_eq!(unrecorded((300, 400), (100, 200)), [(200, 400)]);
+
+        let piece = Some(300);
+        assert_eq!(
+            walk(vec![(1_000, 2_000)], None, piece, None),
+            (
+                vec![
+                    (1_800, 2_000),
+                    (1_500, 1_800),
+                    (1_200, 1_500),
+                    (1_000, 1_200)
+                ],
+                Vec::new()
+            )
+        );
+        assert_eq!(
+            walk(
+                vec![(600, 1_000), (2_000, 2_400)],
+                Some((1_000, 2_000)),
+                piece,
+                None
+            ),
+            (
+                vec![(900, 1_000), (600, 900), (2_000, 2_100), (2_100, 2_400)],
+                Vec::new()
+            ),
+            "past the recorded span oldest first, so each claim reaches it"
+        );
+        assert_eq!(
+            walk(vec![(1_000, 2_000)], None, piece, Some(1_700)),
+            (vec![(1_800, 2_000), (1_700, 1_800)], vec![(1_000, 1_700)])
+        );
+        assert_eq!(
+            walk(vec![(1_000, 2_000)], None, piece, Some(2_500)),
+            (Vec::new(), vec![(1_000, 2_000)])
+        );
+        assert_eq!(
+            walk(vec![(1_000, 2_000)], None, None, None),
+            (vec![(1_000, 2_000)], Vec::new())
+        );
+
+        let m = Manifest::parse(
+            "id = \"host-span\"\nname = \"S\"\nversion = \"0.1.0\"\n\n[process]\nrun = [\"s\"]\n\n[[sources]]\nid = \"host-span\"\nreads = [{ class = \"index\", product = \"host-span.p\", span = \"history\" }, { class = \"index\", product = \"host-span.q\", span = \"history\" }]\n\n[[products]]\nname = \"p\"\ndescription = \"P.\"\nshape = \"marks\"\nstore = true\npiece_s = 300\nwords = [{ name = \"span_ms\", type = \"int\", default = 1000, min = 100 }]\ncolumns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"price\", type = \"decimal\" }, { name = \"size\", type = \"float\" }]\n\n[[products]]\nname = \"q\"\ndescription = \"Q.\"\nshape = \"marks\"\nstore = true\npiece_s = 300\ncolumns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"price\", type = \"decimal\" }, { name = \"size\", type = \"float\" }]\n",
+        );
+        facts(&m, &m.sources[0]).unwrap();
+        let owns = Owns::new(&m);
+        let own = |name: &str| {
+            owns.of(DataProduct::of_wire(&format!("host-span.{name}")).unwrap())
+                .unwrap()
+        };
+        let ask = |product: DataProduct, span: Option<&str>| Unit {
+            product,
+            class: InstrumentClass::Index,
+            asked: None,
+            from: Some(0),
+            to: Some(86_400),
+            limit: None,
+            words: span
+                .map(|s| BTreeMap::from([("span_ms".to_string(), s.to_string())]))
+                .unwrap_or_default(),
+            refresh: false,
+        };
+        let (p, q) = (own("p"), own("q"));
+        let day = |piece| walk(vec![(0, 86_400)], None, piece, None).0;
+        assert_eq!(
+            day(p.piece_at(&ask(p.product, Some("60000")))),
+            [
+                (72_000, 86_400),
+                (54_000, 72_000),
+                (36_000, 54_000),
+                (18_000, 36_000),
+                (0, 18_000)
+            ],
+            "300 columns of a minute a call"
+        );
+        assert_eq!(p.piece_at(&ask(p.product, Some("100"))), Some(30));
+        assert_eq!(p.piece_at(&ask(p.product, None)), Some(300), "its default");
+        assert_eq!(q.piece_at(&ask(q.product, Some("60000"))), Some(300));
     }
 
     /// A store in memory as the hub's holds one: a key's span, its rows, and
@@ -3060,48 +3135,6 @@ pub(crate) mod tests {
         assert!(!asked.exists(), "its process was asked");
     }
 
-    #[test]
-    fn a_walk_cuts_its_lacks_on_the_grid_newest_first_and_asks_nothing_past_its_reach() {
-        let piece = Some(300);
-        assert_eq!(
-            walk(vec![(1_000, 2_000)], None, piece, None),
-            (
-                vec![
-                    (1_800, 2_000),
-                    (1_500, 1_800),
-                    (1_200, 1_500),
-                    (1_000, 1_200)
-                ],
-                Vec::new()
-            )
-        );
-        assert_eq!(
-            walk(
-                vec![(600, 1_000), (2_000, 2_400)],
-                Some((1_000, 2_000)),
-                piece,
-                None
-            ),
-            (
-                vec![(900, 1_000), (600, 900), (2_000, 2_100), (2_100, 2_400)],
-                Vec::new()
-            ),
-            "past the recorded span oldest first, so each claim reaches it"
-        );
-        assert_eq!(
-            walk(vec![(1_000, 2_000)], None, piece, Some(1_700)),
-            (vec![(1_800, 2_000), (1_700, 1_800)], vec![(1_000, 1_700)])
-        );
-        assert_eq!(
-            walk(vec![(1_000, 2_000)], None, piece, Some(2_500)),
-            (Vec::new(), vec![(1_000, 2_000)])
-        );
-        assert_eq!(
-            walk(vec![(1_000, 2_000)], None, None, None),
-            (vec![(1_000, 2_000)], Vec::new())
-        );
-    }
-
     /// A marks product `<id>.p` read at `history` with `keys`, its process answering
     /// each call two rows, at its `from` and the second after, and logging each call's
     /// `from` and `to` to `asked`.
@@ -3159,49 +3192,6 @@ pub(crate) mod tests {
             owns,
         };
         (remote, own)
-    }
-
-    /// A product declaring an int word `span_ms` is asked `piece_s` columns a call, at its
-    /// default column `piece_s` seconds; one declaring none, `piece_s` seconds.
-    #[test]
-    fn a_span_product_is_asked_piece_s_columns_a_call() {
-        let m = Manifest::parse(
-            "id = \"host-span\"\nname = \"S\"\nversion = \"0.1.0\"\n\n[process]\nrun = [\"s\"]\n\n[[sources]]\nid = \"host-span\"\nreads = [{ class = \"index\", product = \"host-span.p\", span = \"history\" }, { class = \"index\", product = \"host-span.q\", span = \"history\" }]\n\n[[products]]\nname = \"p\"\ndescription = \"P.\"\nshape = \"marks\"\nstore = true\npiece_s = 300\nwords = [{ name = \"span_ms\", type = \"int\", default = 1000, min = 100 }]\ncolumns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"price\", type = \"decimal\" }, { name = \"size\", type = \"float\" }]\n\n[[products]]\nname = \"q\"\ndescription = \"Q.\"\nshape = \"marks\"\nstore = true\npiece_s = 300\ncolumns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"price\", type = \"decimal\" }, { name = \"size\", type = \"float\" }]\n",
-        );
-        facts(&m, &m.sources[0]).unwrap();
-        let owns = Owns::new(&m);
-        let own = |name: &str| {
-            owns.of(DataProduct::of_wire(&format!("host-span.{name}")).unwrap())
-                .unwrap()
-        };
-        let ask = |product: DataProduct, span: Option<&str>| Unit {
-            product,
-            class: InstrumentClass::Index,
-            asked: None,
-            from: Some(0),
-            to: Some(86_400),
-            limit: None,
-            words: span
-                .map(|s| BTreeMap::from([("span_ms".to_string(), s.to_string())]))
-                .unwrap_or_default(),
-            refresh: false,
-        };
-        let (p, q) = (own("p"), own("q"));
-        let day = |piece| walk(vec![(0, 86_400)], None, piece, None).0;
-        assert_eq!(
-            day(p.piece_at(&ask(p.product, Some("60000")))),
-            [
-                (72_000, 86_400),
-                (54_000, 72_000),
-                (36_000, 54_000),
-                (18_000, 36_000),
-                (0, 18_000)
-            ],
-            "300 columns of a minute a call"
-        );
-        assert_eq!(p.piece_at(&ask(p.product, Some("100"))), Some(30));
-        assert_eq!(p.piece_at(&ask(p.product, None)), Some(300), "its default");
-        assert_eq!(q.piece_at(&ask(q.product, Some("60000"))), Some(300));
     }
 
     /// A product declaring `piece_s` is asked a span in pieces on its grid, newest first,
@@ -3727,6 +3717,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_rows_facts_are_what_it_and_its_manifest_declare() {
+        use taji_plugin::vendor::brokerage::Lane;
+        use taji_plugin::vendor::{Gate, within};
         let of = |m: &Manifest, row: &SourceDecl| facts(m, row).unwrap().0;
 
         let served = SERVED[0].0;
@@ -3736,6 +3728,18 @@ pub(crate) mod tests {
         assert_eq!(toy.id, "host-toy");
         assert_eq!(toy.reads, [(InstrumentClass::Index, served, Span::History)]);
         assert_eq!(toy.permits, 2, "none declared");
+        // The least `permits` leaves the bulk lanes a permit: a bulk read is
+        // admitted, not held forever.
+        let gate = Gate::new(toy.permits);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let read = within(Lane::Bulk, gate.call(async { Ok::<_, VendorError>(()) }));
+        let read = rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(1), read).await
+        });
+        assert!(matches!(read, Ok(Ok(()))), "{read:?}");
         assert_eq!(toy.fills, []);
 
         let (mut m, row) = levels("host-derive");
@@ -3939,50 +3943,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// The least `permits` leaves the bulk lanes a permit: a bulk read is
-    /// admitted, not held forever.
-    #[test]
-    fn a_process_sources_gate_admits_a_bulk_read() {
-        use taji_plugin::vendor::brokerage::Lane;
-        use taji_plugin::vendor::{Gate, within};
-        let (facts, _) = facts(
-            &bare(),
-            &decl("host-bulk", ["index", SERVED[0].0.wire(), "history"]),
-        )
-        .unwrap();
-        let gate = Gate::new(facts.permits);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
-        let read = within(Lane::Bulk, gate.call(async { Ok::<_, VendorError>(()) }));
-        let read = rt.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(1), read).await
-        });
-        assert!(matches!(read, Ok(Ok(()))), "{read:?}");
-    }
-
-    /// An answer holding a row of another symbol than the one asked is refused whole.
-    #[test]
-    fn an_answer_off_the_asked_symbol_is_refused() {
-        let ask = Unit {
-            product: SERVED[0].0,
-            class: InstrumentClass::Index,
-            asked: Some(parse_item("index:$TOY").unwrap()),
-            from: None,
-            to: None,
-            limit: None,
-            words: BTreeMap::new(),
-            refresh: false,
-        };
-        let row = |symbol: &str| json!({ "symbol": symbol, "ts_utc": 1, "close": "1.0", "knowable_utc": 1 });
-        assert_eq!(answered(&ask, &json!({ "rows": [row("$TOY")] })), Ok(()));
-        assert_eq!(
-            answered(&ask, &json!({ "rows": [row("$TOY"), row("SPX")] })),
-            Err("a row of SPX answers $TOY".into())
-        );
-    }
-
     #[test]
     fn a_row_off_taji_plugin_1_is_refused_in_a_sentence_and_interns_nothing() {
         let served = SERVED[0].0.wire();
@@ -4105,8 +4065,9 @@ pub(crate) mod tests {
         assert!(product().is_some(), "without its bad read it does");
     }
 
+    /// An answer holding a row of another symbol than the one asked is refused whole.
     #[test]
-    fn an_index_daily_answer_types_as_its_rows_and_one_off_them_is_refused() {
+    fn an_index_daily_answer_types_as_its_rows_and_one_off_them_or_the_ask_is_refused() {
         let raw = json!({ "rows": [
             { "symbol": "$TOY", "ts_utc": 1_704_153_600, "open": "10.0", "high": "11.0",
               "low": "9.5", "close": "10.5", "knowable_utc": 1_704_254_400 },
@@ -4162,6 +4123,23 @@ pub(crate) mod tests {
                 format!("row 1: knowable_utc {knowable} is not positive")
             );
         }
+
+        let ask = Unit {
+            product: DataProduct::IndexDaily,
+            class: InstrumentClass::Index,
+            asked: Some(parse_item("index:$TOY").unwrap()),
+            from: None,
+            to: None,
+            limit: None,
+            words: BTreeMap::new(),
+            refresh: false,
+        };
+        let row = |symbol: &str| json!({ "symbol": symbol, "ts_utc": 1, "close": "1.0", "knowable_utc": 1 });
+        assert_eq!(answered(&ask, &json!({ "rows": [row("$TOY")] })), Ok(()));
+        assert_eq!(
+            answered(&ask, &json!({ "rows": [row("$TOY"), row("SPX")] })),
+            Err("a row of SPX answers $TOY".into())
+        );
     }
 
     #[test]

@@ -983,15 +983,28 @@ mod tests {
     }
 
     /// A CME-only plan: `EQUS.MINI` refuses the key, `GLBX.MDP3` authenticates
-    /// it. Each dataset keeps its own answer.
-    #[test]
-    fn a_futures_only_plan_is_a_plan_on_its_dataset_alone() {
+    /// it. Each dataset keeps its own answer, and one that gave none is no plan's:
+    /// unreachable, or a login whose grant declared no reveal, its session never
+    /// opened and the probe refused before any connect.
+    #[tokio::test]
+    async fn a_plan_is_each_datasets_own_answer_and_no_answer_is_no_plan() {
         let equities: databento::Result<()> = Err(databento::Error::Auth("refused".into()));
         let futures: databento::Result<()> = Ok(());
         assert_eq!(access_of(&equities), Some(Access::History));
         assert_eq!(access_of(&futures), Some(Access::Realtime));
         let unreachable: databento::Result<()> = Err(databento::Error::Internal("down".into()));
         assert_eq!(access_of(&unreachable), None);
+
+        let (_, login) = taji_plugin::vendor::brokerage::egress::harness::fixed(
+            "databento",
+            &["key"],
+            &[("key", "test-databento-key-test-00000000")],
+        );
+        let answer = probe(&login).await;
+        assert!(
+            matches!(&answer, Err(BrokerageError::Provider(why)) if why.contains("not a declared reveal")),
+            "{answer:?}"
+        );
     }
 
     /// A DBN frame through the live path's decode: encoded with the
@@ -1192,49 +1205,16 @@ mod tests {
 
     /// A consumer that went and one that comes back to the same
     /// `(schema, symbol)` before the session's prune share its one gateway
-    /// subscription: a second would deliver every record twice.
+    /// subscription: a second would deliver every record twice. The `stream` row
+    /// counts the distinct symbols the sessions carry: a detached one until that
+    /// prune unsubscribes it, none once the gateway refused the key.
     #[test]
-    fn a_reattach_subscribes_the_gateway_once() {
+    fn a_reattach_subscribes_the_gateway_once_and_the_stream_row_counts_distinct_symbols() {
         let stream = DatabentoStream::new(crate::tests::login(
             "test-databento-key-zero-0000000000",
             LOOPBACK,
         ));
         let (control, mut orders) = mpsc::unbounded_channel();
-        locked(&stream.state).insert(
-            "XNAS.ITCH".to_string(),
-            Feed {
-                control: Some(control),
-                ..Feed::default()
-            },
-        );
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("runtime");
-        let first = runtime
-            .block_on(stream.subscribe_records("XNAS.ITCH", "status", "AAPL", None))
-            .expect("attached");
-        drop(first);
-        stream.detach("XNAS.ITCH", &(Schema::Status, "AAPL".to_string()));
-        let _again = runtime
-            .block_on(stream.subscribe_records("XNAS.ITCH", "status", "AAPL", None))
-            .expect("re-attached");
-        let mut adds = Vec::new();
-        while let Ok(Control(sub)) = orders.try_recv() {
-            adds.push(sub);
-        }
-        assert_eq!(adds, [(Schema::Status, "AAPL".to_string())]);
-    }
-
-    /// The `stream` row counts the distinct symbols the sessions carry: a
-    /// detached one until the session's prune unsubscribes it, none once the
-    /// gateway refused the key.
-    #[test]
-    fn the_stream_row_counts_the_distinct_symbols_its_sessions_carry() {
-        let stream = DatabentoStream::new(crate::tests::login(
-            "test-databento-key-zero-0000000000",
-            LOOPBACK,
-        ));
-        let (control, _orders) = mpsc::unbounded_channel();
         locked(&stream.state).insert(
             "XNAS.ITCH".to_string(),
             Feed {
@@ -1255,6 +1235,20 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime");
+        let first = runtime
+            .block_on(stream.subscribe_records("XNAS.ITCH", "status", "AAPL", None))
+            .expect("attached");
+        drop(first);
+        stream.detach("XNAS.ITCH", &(Schema::Status, "AAPL".to_string()));
+        let _again = runtime
+            .block_on(stream.subscribe_records("XNAS.ITCH", "status", "AAPL", None))
+            .expect("re-attached");
+        let mut adds = Vec::new();
+        while let Ok(Control(sub)) = orders.try_recv() {
+            adds.push(sub);
+        }
+        assert_eq!(adds, [(Schema::Status, "AAPL".to_string())]);
+
         for (schema, symbol) in [("trades", "AAPL"), ("mbp-1", "AAPL"), ("trades", "MSFT")] {
             let _rx = runtime
                 .block_on(stream.subscribe_records("XNAS.ITCH", schema, symbol, None))
@@ -1265,22 +1259,6 @@ mod tests {
         assert_eq!(stream.spend().used, 2, "no prune has run");
         ended(&stream.state, "XNAS.ITCH", &stream.status, "test");
         assert_eq!(stream.spend().used, 0);
-    }
-
-    /// A login whose grant declared no reveal opens no session: the probe
-    /// answers no plan, never `history`, refused before any connect.
-    #[tokio::test]
-    async fn a_refused_reveal_is_no_plan_answer() {
-        let (_, login) = taji_plugin::vendor::brokerage::egress::harness::fixed(
-            "databento",
-            &["key"],
-            &[("key", "test-databento-key-test-00000000")],
-        );
-        let answer = probe(&login).await;
-        assert!(
-            matches!(&answer, Err(BrokerageError::Provider(why)) if why.contains("not a declared reveal")),
-            "{answer:?}"
-        );
     }
 
     #[test]
@@ -1630,9 +1608,11 @@ mod tests {
     }
 
     /// `mbo` with the snapshot word is subscribed before `start`, and the
-    /// snapshot then live records reach the book as their events, in order.
+    /// snapshot then live records reach the book as their events, in order. A
+    /// dropped connection marks the book with a whole `Gap` at its newest stamp,
+    /// then is dialled again onto a fresh snapshot.
     #[tokio::test]
-    async fn a_book_opens_on_the_gateway_snapshot() {
+    async fn a_book_opens_on_the_gateway_snapshot_and_a_dropped_one_gaps_then_reopens_on_another() {
         let gateway = Gateway::bind().await;
         let (mut rx, _task) = book_of(&gateway);
         let mut conn = gateway.accept(OK).await;
@@ -1642,6 +1622,22 @@ mod tests {
                 && one.contains("snapshot=1")
                 && one.contains("stype_in=raw_symbol")
                 && one.contains("symbols=ESZ6")),
+            "{subscribed:?}"
+        );
+        snapshot(&mut conn).await;
+        assert_eq!(took(&mut rx, 2).await, [(Clear, 0, false), (Add, 11, true)]);
+
+        drop(conn);
+        let gap = tokio::time::timeout(PATIENCE, rx.recv())
+            .await
+            .expect("a gap")
+            .expect("the session sends on");
+        assert_eq!((gap.action, gap.ts_event, gap.last), (Gap, 2, true));
+
+        let mut conn = gateway.accept(OK).await;
+        let subscribed = conn.start().await;
+        assert!(
+            matches!(&subscribed[..], [one] if one.contains("snapshot=1")),
             "{subscribed:?}"
         );
         snapshot(&mut conn).await;
@@ -1658,33 +1654,6 @@ mod tests {
                 (Modify, 12, true)
             ]
         );
-    }
-
-    /// A dropped connection marks the book with a whole `Gap` at its newest
-    /// stamp, then is dialled again onto a fresh snapshot.
-    #[tokio::test]
-    async fn a_dropped_book_gaps_and_redials_onto_a_fresh_snapshot() {
-        let gateway = Gateway::bind().await;
-        let (mut rx, _task) = book_of(&gateway);
-        let mut conn = gateway.accept(OK).await;
-        conn.start().await;
-        snapshot(&mut conn).await;
-        assert_eq!(took(&mut rx, 2).await, [(Clear, 0, false), (Add, 11, true)]);
-
-        drop(conn);
-        let gap = tokio::time::timeout(PATIENCE, rx.recv())
-            .await
-            .expect("a gap")
-            .expect("the session sends on");
-        assert_eq!((gap.action, gap.ts_event, gap.last), (Gap, 2, true));
-        let mut conn = gateway.accept(OK).await;
-        let subscribed = conn.start().await;
-        assert!(
-            matches!(&subscribed[..], [one] if one.contains("snapshot=1")),
-            "{subscribed:?}"
-        );
-        snapshot(&mut conn).await;
-        assert_eq!(took(&mut rx, 2).await, [(Clear, 0, false), (Add, 11, true)]);
     }
 
     /// A bad-book record redials once; while the bit stays set the session

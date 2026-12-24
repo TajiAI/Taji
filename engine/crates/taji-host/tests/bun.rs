@@ -306,7 +306,7 @@ fn link(dir: &Path, env: &Path) {
 
 #[cfg(not(windows))]
 #[test]
-fn a_typescript_plugin_says_hello_and_answers_a_read() {
+fn a_typescript_plugin_says_hello_and_answers_a_read_with_no_path_in_its_environment() {
     let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     plugin(plugins.path(), &[]);
     let found = taji_host::load(
@@ -323,6 +323,15 @@ fn a_typescript_plugin_says_hello_and_answers_a_read() {
         let p = hosted.process();
         assert_eq!(probe(p, json!({})).await, json!({ "said": "hello" }));
         assert!(p.up());
+        let env = probe(p, json!({ "do": "env" })).await;
+        let names: Vec<&str> = (env["names"].as_array().unwrap().iter())
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(names.contains(&"HOME"), "{env}");
+        assert!(
+            !names.iter().any(|n| n.eq_ignore_ascii_case("PATH")),
+            "{env}"
+        );
         p.stop().await;
     });
 }
@@ -479,11 +488,12 @@ fn a_plugins_argv_is_taji_bun_programs_with_the_script_appended() {
 
 #[cfg(not(windows))]
 #[test]
-fn fetch_reaches_a_declared_host_and_the_proxy_refuses_another() {
+fn fetch_and_a_socket_reach_their_declared_hosts_and_the_proxy_refuses_another() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     block_on(async {
         let ((declared, ca, _), (other, _, reached)) = (tls_host().await, tls_host().await);
-        let code = plugin(root.path(), &[declared.to_string()]);
+        let echo = echo_host().await;
+        let code = plugin(root.path(), &[declared.to_string(), echo.to_string()]);
         let p = started(&code, state.path(), Vec::new());
         let fetched =
             |at: SocketAddr| json!({ "do": "fetch", "url": format!("https://{at}/"), "ca": ca });
@@ -497,82 +507,45 @@ fn fetch_reaches_a_declared_host_and_the_proxy_refuses_another() {
         assert_eq!(reached.load(Ordering::SeqCst), 0, "nothing reached {other}");
         let log = std::fs::read_to_string(state.path().join("plugins/bt/log")).unwrap();
         assert!(log.contains(&format!("refused CONNECT {other}")), "{log}");
-        p.stop().await;
-    });
-}
-
-#[cfg(not(windows))]
-#[test]
-fn a_socket_to_a_declared_host_echoes() {
-    let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    block_on(async {
-        let at = echo_host().await;
-        let code = plugin(root.path(), &[at.to_string()]);
-        let p = started(&code, state.path(), Vec::new());
-        let words = json!({ "do": "socket", "url": format!("ws://{at}/"), "text": "ping" });
+        let words = json!({ "do": "socket", "url": format!("ws://{echo}/"), "text": "ping" });
         assert_eq!(probe(&p, words).await, json!({ "echo": "ping" }));
         p.stop().await;
     });
 }
 
-/// P8: the link beside the script resolves only where the read grant holds
-/// what it names.
+/// P8: a `node_modules` above the plugin is out of its reach, and the link beside
+/// its script resolves only where the read grant holds what it names.
 #[cfg(not(windows))]
 #[test]
-fn a_node_modules_link_imports_its_package_only_inside_the_read_grant() {
+fn a_script_imports_a_package_only_by_a_link_inside_its_read_grant() {
     let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let env = tempfile::tempdir().unwrap();
+    package(root.path(), "planted");
     package(env.path(), "greet");
     let code = plugin(root.path(), &[]);
-    link(&code, env.path());
-    let import = json!({ "do": "import", "name": "greet" });
+    let import = |name: &str| json!({ "do": "import", "name": name });
     block_on(async {
+        let unlinked = started(&code, state.path(), Vec::new());
+        let refused = probe(&unlinked, import("planted")).await;
+        let error = refused["error"].as_str().unwrap_or_default();
+        assert!(error.contains("Cannot find package"), "above it: {refused}");
+        unlinked.stop().await;
+
+        link(&code, env.path());
         let granted = started(&code, state.path(), vec![env.path().to_path_buf()]);
         assert_eq!(
-            probe(&granted, import.clone()).await,
+            probe(&granted, import("greet")).await,
             json!({ "imported": "greet" })
         );
         granted.stop().await;
         let outside = started(&code, state.path(), Vec::new());
-        let refused = probe(&outside, import).await;
+        let refused = probe(&outside, import("greet")).await;
         let error = refused["error"].as_str().unwrap_or_default();
-        assert!(error.contains("Cannot find package"), "{refused}");
-        outside.stop().await;
-    });
-}
-
-#[cfg(not(windows))]
-#[test]
-fn a_node_modules_above_the_plugin_is_not_importable() {
-    let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    package(root.path(), "planted");
-    let code = plugin(root.path(), &[]);
-    block_on(async {
-        let p = started(&code, state.path(), Vec::new());
-        let refused = probe(&p, json!({ "do": "import", "name": "planted" })).await;
-        let error = refused["error"].as_str().unwrap_or_default();
-        assert!(error.contains("Cannot find package"), "{refused}");
-        p.stop().await;
-    });
-}
-
-#[cfg(not(windows))]
-#[test]
-fn the_childs_environment_holds_no_path() {
-    let (root, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let code = plugin(root.path(), &[]);
-    block_on(async {
-        let p = started(&code, state.path(), Vec::new());
-        let env = probe(&p, json!({ "do": "env" })).await;
-        let names: Vec<&str> = (env["names"].as_array().unwrap().iter())
-            .filter_map(Value::as_str)
-            .collect();
-        assert!(names.contains(&"HOME"), "{env}");
         assert!(
-            !names.iter().any(|n| n.eq_ignore_ascii_case("PATH")),
-            "{env}"
+            error.contains("Cannot find package"),
+            "ungranted: {refused}"
         );
-        p.stop().await;
+        outside.stop().await;
     });
 }
 

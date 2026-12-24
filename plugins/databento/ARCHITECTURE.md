@@ -206,7 +206,7 @@ body dataset=GLBX.MDP3&schema=ohlcv-1m&encoding=dbn&compression=zstd&stype_in=ra
 
 The vendor's answer is a zstd DBN stream, so no text capture exists. No DBN capture is kept either: the offline tests encode their records in memory (`RecordEncoder` in `plugins/databento/src/lib.rs` and `plugins/databento/src/live.rs`). `DATABENTO_LIVE=1 cargo test -p taji-databento --test live -- --ignored --test-threads=1` buys one such answer, but it does not write it to disk.
 
-**The vendor's refusal of a wrong key.** This is the body `a_wrong_key_is_refused_in_the_vendors_words` in `plugins/databento/src/lib.rs` replays on `/v0/metadata.get_cost`, as measured 2026-09-24:
+**The vendor's refusal of a wrong key.** This is the body `a_refusal_is_in_the_vendors_words_and_a_wrong_keys_is_the_keys` in `plugins/databento/src/lib.rs` replays on `/v0/metadata.get_cost`, as measured 2026-09-24:
 
 ```json
 {"detail":{"case":"auth_authentication_failed","message":"Authentication failed.","status_code":401,"docs":"https://databento.com/docs/portal/api-keys","payload":null}}

@@ -458,8 +458,9 @@ mod tests {
         }
     }
 
+    /// Memory past the ceiling's, or CPU where the ceiling bounds it: a sidecar's CPU never is.
     #[test]
-    fn a_breach_names_its_figures_over_the_whole_tree() {
+    fn a_breach_names_the_figure_its_ceiling_bounds_over_the_whole_tree() {
         walk(
             "a written plugin's",
             Ceiling::WRITTEN,
@@ -504,6 +505,20 @@ mod tests {
                 ),
             ],
         );
+        let hours: Vec<[Seen; 1]> = (1..=60)
+            .map(|s| [((7, 1), 4 << 30, own(3_600_000 * s))])
+            .collect();
+        let past = [((7, 1), (4 << 30) + 1, own(0))];
+        let mut steps: Vec<(u64, &[Seen], Option<&str>)> = (0..)
+            .zip(&hours)
+            .map(|(s, tree)| (s, &tree[..], None))
+            .collect();
+        steps.push((60, &past[..], Some("ceiling: memory 4.0 GiB past 4 GiB")));
+        walk(
+            "a sidecar's, an hour of CPU each second for a minute, then a byte more",
+            Ceiling::SIDECAR,
+            &steps,
+        );
         let half = 50 << 20;
         walk(
             "two halves, then a byte more",
@@ -519,21 +534,6 @@ mod tests {
         );
         assert_eq!(size(256 << 20), "256 MiB");
         assert_eq!(size(1000), "1000 bytes");
-    }
-
-    #[test]
-    fn a_sidecars_ceiling_bounds_memory_and_no_cpu() {
-        let mut tally = Tally::new(Ceiling::SIDECAR);
-        let start = Instant::now();
-        // An hour of CPU each second, for a minute.
-        for s in 0..60 {
-            let tree = [((7, 1), 4 << 30, own(3_600_000 * (s + 1)))];
-            assert_eq!(tally.take(at(start, s), &tree), None, "{s} s");
-        }
-        assert_eq!(
-            tally.take(at(start, 60), &[((7, 1), (4 << 30) + 1, own(0))]),
-            Some("ceiling: memory 4.0 GiB past 4 GiB".into())
-        );
     }
 
     #[test]
