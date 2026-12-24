@@ -69,6 +69,18 @@ The workspace holds at most 7,500 `#[test]` functions, and CI's lint refuses one
 
 A bug fix lands with a regression test, or a row of one, seen failing before the fix. A test you rewrite to wait on an event, or to drive a field instead of a clock, is checked the same way: break the behaviour it covers for one run, watch it fail, put it back. A test that cannot fail proves nothing, and one that asserted the wrong value locks the bug in: the intent-id test asserted the polluted id 3, so it passed over the bug it was written to catch.
 
+Joining or deleting tests can lose a check while every test stays green, so a cut is measured. `cargo mutants` plants faults in the files those tests cover, the same faults before and after, and none caught before may be missed after; one that is missed is a row to write. The cut from 8,601 Rust tests to 7,172 was measured over 15 groups of order, broker and security code: 64 faults missed before, 19 after, each of the 19 among the 64.
+
+## What does a change to order code have to beat?
+
+The last release. Its own tests and a review against its own spec share its author's understanding, so they agree with it where it is wrong. Before a change to what sends, changes, cancels or settles an order merges, a reader who did not write it, a person or an agent, is given the code and told to break it: an answer that never comes, a second press, a fill between two steps, a relaunch in the middle of a send. Each attack is a test, run on the change and on the last release ([how](testing.md#by-what-you-changed)):
+
+- The release passes and the change fails: it does not merge, however small it is.
+- Both fail: an old fault, fixed in a change of its own.
+- The release fails and the change passes: the fix's regression test.
+
+When each round still finds a new fault, the change comes out and is designed again. One did: 695 lines about lost broker answers passed three rounds of review against their spec and merged, then failed 16 cases that 0.5.3 passes, among them a second press on Close that sold twice. They were taken out before a release carried them.
+
 ## What happens when a test flakes?
 
 Nextest gives each test one retry, and a pass on the retry fails the run as flaky. The test is fixed at its cause. Taking it out of CI while the fix is written is allowed only with a line naming it, removed by the commit that fixes it. A red nightly is read before the next merge: the gates that run only there go unseen otherwise.
@@ -89,6 +101,8 @@ right: (502, "plugin_exited", "flood exited (sent 9 asks in a row past its 8 una
 ```
 
 The race was always there; a fast machine hid it.
+
+Where you suspect one timer, prove it: hold the test open at the step where it would fire, for longer than it takes. The test then fails every time, and passes under the same hold once fixed; then take the hold out. A Windows run for 0.5.4 failed because the voice bar's 1 s timer fired between two steps of a test that took 1.1 s, and the test held open for 1.6 s failed on any machine.
 
 ## What does CI not test, and why?
 
