@@ -430,123 +430,185 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_wire_bar_decodes_and_its_stamp_is_converted() {
-        let b = Bar::from_json(&wire_bar(), BarUnit::one_minute()).unwrap();
-        assert_eq!(
-            b.ts,
-            t(18, 56),
-            "vendor 18:57 close-stamp is archive 18:56 open-stamp"
-        );
-        assert_eq!(b.close, d(20005.75));
-        assert_eq!(b.volume, d(500.0));
-        assert_eq!(b.status, BarStatus::Closed);
-        assert_eq!(b.phase, Phase::Replay);
-        assert!(b.is_final());
+    fn a_wire_bar_decodes_whole_and_its_stamp_is_converted() {
+        let mut numbers = wire_bar();
+        numbers["Close"] = json!(20005.75);
+        numbers["TotalVolume"] = json!(500);
+        let body = json!({ "Bars": [wire_bar()] });
+        let of_body = decode_bars_response(&body, BarUnit::one_minute()).unwrap();
+        assert_eq!(of_body.len(), 1);
+        for (case, b) in [
+            (
+                "figures as text",
+                Bar::from_json(&wire_bar(), BarUnit::one_minute()).unwrap(),
+            ),
+            (
+                "figures as numbers",
+                Bar::from_json(&numbers, BarUnit::one_minute()).unwrap(),
+            ),
+            ("in a response body", of_body[0].clone()),
+        ] {
+            assert_eq!(
+                b.ts,
+                t(18, 56),
+                "{case}: vendor 18:57 close-stamp is archive 18:56 open-stamp"
+            );
+            assert_eq!(b.close, d(20005.75), "{case}");
+            assert_eq!(b.volume, d(500.0), "{case}");
+            assert_eq!(b.total_ticks, Some(d(500.0)), "{case}");
+            assert_eq!(b.up_volume, Some(d(300.0)), "{case}");
+            assert_eq!(b.down_volume, Some(d(200.0)), "{case}");
+            assert_eq!(b.status, BarStatus::Closed, "{case}");
+            assert_eq!(b.phase, Phase::Replay, "{case}");
+            assert!(b.is_final(), "{case}");
+        }
     }
 
     #[test]
-    fn a_wire_bar_keeps_ticks_and_up_down_volume() {
-        let b = Bar::from_json(&wire_bar(), BarUnit::one_minute()).unwrap();
-        assert_eq!(b.total_ticks, Some(d(500.0)));
-        assert_eq!(b.up_volume, Some(d(300.0)));
-        assert_eq!(b.down_volume, Some(d(200.0)));
+    fn a_wire_bar_tolerates_an_addition_and_refuses_an_omission_or_an_unknown_status() {
+        let decoded = |change: fn(&mut serde_json::Value)| {
+            let mut v = wire_bar();
+            change(&mut v);
+            Bar::from_json(&v, BarUnit::one_minute())
+        };
+        let whole = decoded(|_| {}).unwrap();
 
-        let mut v = wire_bar();
-        for key in ["TotalTicks", "UpVolume", "DownVolume"] {
-            v.as_object_mut().unwrap().remove(key);
-        }
-        let b = Bar::from_json(&v, BarUnit::one_minute()).unwrap();
+        let added = decoded(|v| v["SomeFieldTradeStationAddsNextYear"] = json!("whatever"));
+        assert_eq!(added.unwrap(), whole, "an added vendor field");
+
+        let missing = decoded(|v| {
+            v.as_object_mut().unwrap().remove("Close");
+        });
+        let e = missing.expect_err("a bar with no close").to_string();
+        assert!(e.contains("missing field `Close`"), "{e}");
+        let e = decoded(|v| v["BarStatus"] = json!("Provisional"))
+            .expect_err("a status that does not say what is final")
+            .to_string();
+        assert!(e.contains(r#"unknown BarStatus "Provisional""#), "{e}");
+
+        let b = decoded(|v| {
+            for key in ["TotalTicks", "UpVolume", "DownVolume"] {
+                v.as_object_mut().unwrap().remove(key);
+            }
+        })
+        .unwrap();
         assert_eq!(
             (b.total_ticks, b.up_volume, b.down_volume),
             (None, None, None)
         );
-    }
 
-    #[test]
-    fn numeric_strings_and_numbers_are_both_accepted() {
-        let mut v = wire_bar();
-        v["Close"] = json!(20005.75);
-        v["TotalVolume"] = json!(500);
-        let b = Bar::from_json(&v, BarUnit::one_minute()).unwrap();
-        assert_eq!(b.close, d(20005.75));
-        assert_eq!(b.volume, d(500.0));
-    }
-
-    #[test]
-    fn an_added_vendor_field_does_not_break_decoding() {
-        let mut v = wire_bar();
-        v["SomeFieldTradeStationAddsNextYear"] = json!("whatever");
-        assert!(Bar::from_json(&v, BarUnit::one_minute()).is_ok());
-    }
-
-    #[test]
-    fn a_missing_required_field_is_refused_rather_than_defaulted() {
-        let mut v = wire_bar();
-        v.as_object_mut().unwrap().remove("Close");
-        assert!(Bar::from_json(&v, BarUnit::one_minute()).is_err());
-    }
-
-    #[test]
-    fn an_unknown_bar_status_is_refused_because_the_field_decides_what_is_final() {
-        let mut v = wire_bar();
-        v["BarStatus"] = json!("Provisional");
-        assert!(Bar::from_json(&v, BarUnit::one_minute()).is_err());
-    }
-
-    #[test]
-    fn a_forming_bar_is_not_final_even_when_it_ends_the_history_burst() {
-        let mut v = wire_bar();
-        v["BarStatus"] = json!("Open");
-        v["IsEndOfHistory"] = json!(true);
-        let b = Bar::from_json(&v, BarUnit::one_minute()).unwrap();
+        let b = decoded(|v| {
+            v["BarStatus"] = json!("Open");
+            v["IsEndOfHistory"] = json!(true);
+        })
+        .unwrap();
         assert!(b.is_end_of_history);
         assert!(
             !b.is_final(),
             "the end-of-history frame is the FORMING bar, never a settled one"
         );
+
+        let live = decoded(|v| v["IsRealtime"] = json!(true)).unwrap();
+        assert_eq!(live.phase, Phase::Live);
+        // `IsRealtime` is documented optional on the vendor's own Bar schema (see
+        // `RawBar::is_realtime`'s doc).
+        let unsaid = decoded(|v| {
+            v.as_object_mut().unwrap().remove("IsRealtime");
+        });
+        assert_eq!(unsaid.unwrap().phase, Phase::Replay, "no IsRealtime");
     }
 
-    #[test]
-    fn is_realtime_drives_the_phase() {
-        let mut v = wire_bar();
-        v["IsRealtime"] = json!(true);
-        assert_eq!(
-            Bar::from_json(&v, BarUnit::one_minute()).unwrap().phase,
-            Phase::Live
-        );
-    }
-
-    /// `IsRealtime` is documented optional on the vendor's own Bar schema
-    /// (every *minute* capture this crate holds just happens to carry it --
-    /// see `RawBar::is_realtime`'s doc). An absent field must decode, not
-    /// error, and must land on the one value this field has ever taken on
-    /// this crate's REST path: `Phase::Replay`.
-    #[test]
-    fn a_missing_is_realtime_decodes_as_replay_rather_than_erroring() {
-        let mut v = wire_bar();
-        v.as_object_mut().unwrap().remove("IsRealtime");
-        let b = Bar::from_json(&v, BarUnit::one_minute()).unwrap();
-        assert_eq!(b.phase, Phase::Replay);
-    }
-
-    #[test]
-    fn window_requests_convert_bounds_outbound() {
-        let r = GetBars {
-            symbol: "NQU26".into(),
-            unit: BarUnit::one_minute(),
-            bound: Bound::Window {
-                start: t(18, 0),
-                end: t(18, 59),
-            },
+    fn get_bars(symbol: &str, unit: BarUnit, bound: Bound) -> Result<String> {
+        GetBars {
+            symbol: symbol.into(),
+            unit,
+            bound,
             session_template: None,
+        }
+        .url()
+    }
+
+    #[test]
+    fn a_request_url_is_v3_with_one_bound_a_minute_windows_end_shifted_and_a_daily_ones_dated() {
+        let minute = BarUnit::one_minute();
+        let daily = daily_bar_unit();
+        let hour = Bound::Window {
+            start: t(18, 0),
+            end: t(18, 59),
         };
-        let u = r.url().unwrap();
-        assert!(u.contains("firstdate=2026-07-29T18:00:00Z"), "{u}");
-        assert!(u.contains("lastdate=2026-07-29T19:00:00Z"), "{u}");
-        assert!(
-            !u.contains("barsback"),
-            "the two bounds are mutually exclusive on the wire"
-        );
+        let year = Bound::Window {
+            start: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
+            end: Utc.with_ymd_and_hms(2024, 12, 31, 0, 0, 0).unwrap(),
+        };
+        for (case, symbol, unit, bound, path) in [
+            (
+                "a minute window ends a bar's width past its last open",
+                "NQU26",
+                minute,
+                hour,
+                "NQU26?interval=1&unit=Minute&firstdate=2026-07-29T18:00:00Z&lastdate=2026-07-29T19:00:00Z",
+            ),
+            (
+                "the same window on another contract",
+                "CLM26",
+                minute,
+                hour,
+                "CLM26?interval=1&unit=Minute&firstdate=2026-07-29T18:00:00Z&lastdate=2026-07-29T19:00:00Z",
+            ),
+            (
+                "a daily window borrows no bar width",
+                "CLM26",
+                daily,
+                hour,
+                "CLM26?interval=1&unit=Daily&firstdate=2026-07-29&lastdate=2026-07-29",
+            ),
+            // Exactly the request measured live on 2026-08-02 (252 bars, 01-02 ..
+            // 12-31). If this URL ever stops matching, the measurement stops
+            // applying to it.
+            (
+                "a daily window sends bare dates, neither shifted",
+                "CLM26",
+                daily,
+                year,
+                "CLM26?interval=1&unit=Daily&firstdate=2024-01-01&lastdate=2024-12-31",
+            ),
+            (
+                "the last minute bars",
+                "NQU26",
+                minute,
+                Bound::BarsBack(10),
+                "NQU26?interval=1&unit=Minute&barsback=10",
+            ),
+            (
+                "the intraday ceiling itself",
+                "NQU26",
+                minute,
+                Bound::BarsBack(MAX_INTRADAY_BARS),
+                "NQU26?interval=1&unit=Minute&barsback=57600",
+            ),
+            (
+                "the last daily bars",
+                "$SPX.X",
+                daily,
+                Bound::BarsBack(5),
+                "$SPX.X?interval=1&unit=Daily&barsback=5",
+            ),
+            // MAX_INTRADAY_BARS is a Minute-only measurement (see its doc): there is no
+            // measured daily ceiling to refuse this against.
+            (
+                "daily bars past the intraday ceiling",
+                "$SPX.X",
+                daily,
+                Bound::BarsBack(MAX_INTRADAY_BARS + 1),
+                "$SPX.X?interval=1&unit=Daily&barsback=57601",
+            ),
+        ] {
+            assert_eq!(
+                get_bars(symbol, unit, bound).expect(case),
+                format!("https://api.tradestation.com/v3/marketdata/barcharts/{path}"),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -581,20 +643,46 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn barsback_is_bounded_locally_by_the_same_ceiling_the_server_enforces() {
-        let mk = |n| GetBars {
-            symbol: "NQU26".into(),
-            unit: BarUnit::one_minute(),
-            bound: Bound::BarsBack(n),
-            session_template: None,
+    fn a_request_the_venue_would_refuse_is_refused_locally() {
+        let inverted = Bound::Window {
+            start: Utc.with_ymd_and_hms(2024, 12, 31, 0, 0, 0).unwrap(),
+            end: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
         };
-        assert!(mk(MAX_INTRADAY_BARS).url().is_ok());
-        assert!(mk(0).url().is_err());
-        let e = mk(MAX_INTRADAY_BARS + 1).url().unwrap_err();
-        assert!(
-            format!("{e}").contains("page the range"),
-            "the error should name the fix"
-        );
+        for (case, symbol, unit, bound, words) in [
+            (
+                "no minute bars",
+                "NQU26",
+                BarUnit::one_minute(),
+                Bound::BarsBack(0),
+                "barsback must be greater than zero",
+            ),
+            (
+                "no daily bars",
+                "$SPX.X",
+                daily_bar_unit(),
+                Bound::BarsBack(0),
+                "barsback must be greater than zero",
+            ),
+            (
+                "past the intraday ceiling: the error names the fix",
+                "NQU26",
+                BarUnit::one_minute(),
+                Bound::BarsBack(MAX_INTRADAY_BARS + 1),
+                "page the range",
+            ),
+            (
+                "an inverted daily window",
+                "CLM26",
+                daily_bar_unit(),
+                inverted,
+                "precedes start",
+            ),
+        ] {
+            let Err(TsError::InvalidRequest(why)) = get_bars(symbol, unit, bound) else {
+                panic!("{case}: must be refused as an invalid request");
+            };
+            assert!(why.contains(words), "{case}: {why}");
+        }
     }
 
     fn daily_bar_unit() -> BarUnit {
@@ -602,140 +690,6 @@ pub(crate) mod tests {
             interval: 1,
             unit: Unit::Daily,
         }
-    }
-
-    #[test]
-    fn daily_unit_param_is_daily() {
-        let r = GetBars {
-            symbol: "$SPX.X".into(),
-            unit: daily_bar_unit(),
-            bound: Bound::BarsBack(5),
-            session_template: None,
-        };
-        let u = r.url().unwrap();
-        assert!(u.contains("unit=Daily"), "{u}");
-        assert!(!u.contains("unit=Minute"), "{u}");
-    }
-
-    /// A daily `Bound::Window` sends **bare dates**, not the instants a minute
-    /// window sends, and applies no shift to either end -- the arithmetic
-    /// `stamp::daily_window_bounds`'s measurement licenses.
-    #[test]
-    fn a_daily_window_sends_bare_dates_with_no_shift() {
-        let r = GetBars {
-            symbol: "CLM26".into(),
-            unit: daily_bar_unit(),
-            bound: Bound::Window {
-                start: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
-                end: Utc.with_ymd_and_hms(2024, 12, 31, 0, 0, 0).unwrap(),
-            },
-            session_template: None,
-        };
-        let u = r.url().unwrap();
-        // Exactly the request measured live on 2026-08-02 (252 bars, 01-02 ..
-        // 12-31). If this URL ever stops matching, the measurement stops
-        // applying to it.
-        assert!(u.contains("firstdate=2024-01-01"), "{u}");
-        assert!(u.contains("lastdate=2024-12-31"), "{u}");
-        assert!(
-            !u.contains("T00:00:00Z"),
-            "a daily bound carries no time-of-day: {u}"
-        );
-        assert!(
-            !u.contains("barsback"),
-            "the two bounds are mutually exclusive on the wire"
-        );
-    }
-
-    /// The daily arm must not silently borrow the Minute close-stamp
-    /// arithmetic: the same window under `Unit::Minute` pushes `lastdate` a
-    /// full bar width past the inclusive end, and the daily one must not.
-    #[test]
-    fn the_daily_window_arm_is_not_the_minute_arms_arithmetic() {
-        let window = Bound::Window {
-            start: t(18, 0),
-            end: t(18, 59),
-        };
-        let daily = GetBars {
-            symbol: "CLM26".into(),
-            unit: daily_bar_unit(),
-            bound: window,
-            session_template: None,
-        }
-        .url()
-        .unwrap();
-        let minute = GetBars {
-            symbol: "CLM26".into(),
-            unit: BarUnit::one_minute(),
-            bound: window,
-            session_template: None,
-        }
-        .url()
-        .unwrap();
-        assert!(daily.contains("lastdate=2026-07-29"), "{daily}");
-        assert!(
-            minute.contains("lastdate=2026-07-29T19:00:00Z"),
-            "the +1 width is Minute-only: {minute}"
-        );
-    }
-
-    /// An inverted window is refused for Daily the same as for Minute --
-    /// widening the daily path must not have opened a hole in the one check
-    /// both arms share.
-    #[test]
-    fn an_inverted_daily_window_is_refused() {
-        let r = GetBars {
-            symbol: "CLM26".into(),
-            unit: daily_bar_unit(),
-            bound: Bound::Window {
-                start: Utc.with_ymd_and_hms(2024, 12, 31, 0, 0, 0).unwrap(),
-                end: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
-            },
-            session_template: None,
-        };
-        assert!(matches!(r.url().unwrap_err(), TsError::InvalidRequest(_)));
-    }
-
-    #[test]
-    fn daily_barsback_builds_a_url_and_is_not_gated_by_the_intraday_ceiling() {
-        let mk = |n| GetBars {
-            symbol: "$SPX.X".into(),
-            unit: daily_bar_unit(),
-            bound: Bound::BarsBack(n),
-            session_template: None,
-        };
-        assert!(mk(0).url().is_err(), "zero is still refused for every unit");
-        // MAX_INTRADAY_BARS is a Minute-only measurement (see its doc); a
-        // daily request past that count is NOT locally refused -- there is
-        // no measured daily ceiling to refuse it against.
-        let u = mk(MAX_INTRADAY_BARS + 1).url().unwrap();
-        assert!(
-            u.contains(&format!("barsback={}", MAX_INTRADAY_BARS + 1)),
-            "{u}"
-        );
-    }
-
-    #[test]
-    fn every_url_is_a_v3_url() {
-        let r = GetBars {
-            symbol: "NQU26".into(),
-            unit: BarUnit::one_minute(),
-            bound: Bound::BarsBack(10),
-            session_template: None,
-        };
-        assert!(
-            r.url()
-                .unwrap()
-                .starts_with("https://api.tradestation.com/v3/")
-        );
-    }
-
-    #[test]
-    fn a_response_body_decodes_to_converted_bars() {
-        let body = json!({ "Bars": [wire_bar()] });
-        let bars = decode_bars_response(&body, BarUnit::one_minute()).unwrap();
-        assert_eq!(bars.len(), 1);
-        assert_eq!(bars[0].ts, t(18, 56));
     }
 
     #[test]

@@ -2007,25 +2007,6 @@ mod tests {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 
-    /// A vol order is IB's word; TradeStation refuses it by name.
-    #[test]
-    fn a_vol_exec_is_unsent() {
-        let err = exec_fields(
-            &taji_plugin::vendor::brokerage::intent::Exec::Vol {
-                volatility: Decimal::new(25, 2),
-                per: taji_plugin::vendor::brokerage::VolPer::Annual,
-                continuous: false,
-                reference: taji_plugin::vendor::brokerage::VolReference::NbboAverage,
-                stock_range: None,
-                hedge: None,
-            },
-            Tif::Day,
-            false,
-        )
-        .unwrap_err();
-        assert_eq!(err.to_string(), unsent("vol").to_string());
-    }
-
     /// The id the venue's sign-in returns: the only word its URLs accept.
     const VENUE_ACCOUNT: &str = "SIM1234567M";
     /// The account row's id, Taji's own name for the same account, which is
@@ -2118,6 +2099,54 @@ mod tests {
 
     fn equity_intent(side: Side, exec: Exec) -> OrderIntent {
         intent(equity(side, exec, Tif::Day))
+    }
+
+    fn f_shares() -> Instrument {
+        Instrument::Equity { symbol: "F".into() }
+    }
+
+    fn mnq() -> Instrument {
+        Instrument::Future {
+            root: "MNQ".into(),
+            year: 2026,
+            month: 12,
+        }
+    }
+
+    /// One lot of `on` in the regular session: `entry` over `exits`.
+    fn one_lot(
+        on: Instrument,
+        side: Side,
+        entry: Option<Exec>,
+        exits: Vec<Tranche>,
+        tif: Tif,
+        effect: Option<PositionIntentEffect>,
+    ) -> OrderKind {
+        OrderKind::Order {
+            instrument: on,
+            side,
+            qty: Decimal::ONE,
+            entry,
+            exits,
+            tif,
+            session: EquitySession::Regular,
+            notional: None,
+            effect,
+            constraints: None,
+            chase: None,
+        }
+    }
+
+    /// An OTO's one exit: [`pair`] without its take.
+    fn lone_stop() -> Tranche {
+        Tranche {
+            take: None,
+            ..pair()
+        }
+    }
+
+    fn answer(status: u16, body: Value) -> ResponseTemplate {
+        ResponseTemplate::new(status).set_body_json(body)
     }
 
     fn px(s: &str) -> Decimal {
@@ -2308,7 +2337,7 @@ mod tests {
     /// The POST's connection closes unanswered: the one working F buy at 5
     /// is adopted, a rejected twin and a 6 neighbour are not.
     #[tokio::test]
-    async fn a_transport_error_after_the_post_reads_the_order_back() {
+    async fn a_lost_ack_adopts_the_one_matching_order_and_none_is_unconfirmed() {
         let mut rejected = opened_now("100", "5");
         rejected["Status"] = json!("REJ");
         let placed = lost_ack(json!([
@@ -2319,6 +2348,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(placed.order_id, "102");
+
+        let err = lost_ack(json!([opened_now("101", "6")])).await.unwrap_err();
+        assert!(
+            matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("ZERO orders matching")),
+            "{err:?}"
+        );
     }
 
     /// Two like orders a moment apart, the second's answer lost: the first's id
@@ -2404,15 +2439,6 @@ mod tests {
                 "{err:?}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn place_order_read_back_with_no_candidate_is_acked_unconfirmed() {
-        let err = lost_ack(json!([opened_now("101", "6")])).await.unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::AckedUnconfirmed(why) if why.contains("ZERO orders matching")),
-            "{err:?}"
-        );
     }
 
     /// A broker over `server` whose place phases and cancel end at 100 ms.
@@ -2549,11 +2575,6 @@ mod tests {
         order_body(VENUE_ACCOUNT, &intent(kind), None, noon()).expect("a body")
     }
 
-    #[test]
-    fn the_broker_id_is_the_venue_word_the_arm_binds_under() {
-        assert_eq!(broker().broker_id(), crate::venue().broker_id());
-    }
-
     /// Each exec's `OrderType`, prices and duration, as the SIM rows echoed
     /// them (`tradestation.md ## Orders`).
     #[test]
@@ -2636,23 +2657,20 @@ mod tests {
             }
             assert_eq!(body, want, "{exec:?} {tif:?}");
         }
-    }
-
-    #[test]
-    fn extended_hours_takes_the_plus_durations() {
-        for (tif, duration) in [
-            (Tif::Day, "DYP"),
-            (Tif::Gtc, "GCP"),
+        // Extended hours takes the `+` durations.
+        for (tif, want) in [
+            (Tif::Day, json!({"Duration": "DYP"})),
+            (Tif::Gtc, json!({"Duration": "GCP"})),
             (
                 Tif::Gtd(GoodTill::Date(jiff::civil::date(2026, 10, 30))),
-                "GDP",
+                json!({"Duration": "GDP", "Expiration": "2026-10-30T00:00:00Z"}),
             ),
         ] {
             let mut kind = equity(Side::Buy, Exec::Limit(px("5")), tif);
             if let OrderKind::Order { session, .. } = &mut kind {
                 *session = EquitySession::Extended;
             }
-            assert_eq!(body_of(kind).1["TimeInForce"]["Duration"], duration);
+            assert_eq!(body_of(kind).1["TimeInForce"], want, "extended {tif:?}");
         }
     }
 
@@ -2789,19 +2807,149 @@ mod tests {
         assert_eq!(body["OSOs"][0]["Orders"][1]["Route"], "ARCX");
     }
 
-    /// A stop that would move once a price trades is no plain stop.
+    /// A shape no body is built for is refused by its one unsent word; the preview
+    /// refuses what the futures placement refuses.
     #[test]
-    fn a_group_refuses_an_adjusting_stop() {
-        let mut kind = equity(Side::Buy, Exec::Limit(px("5")), Tif::Gtc);
-        if let OrderKind::Order { exits, .. } = &mut kind {
-            let mut exit = pair();
-            exit.stop.adjust = Some(
-                serde_json::from_value(json!({"at": "6", "to": {"Stop": "5"}})).expect("an adjust"),
-            );
-            *exits = vec![exit];
+    fn a_shape_the_venue_is_not_sent_is_refused_by_name() {
+        let limit = |s: &str| Some(Exec::Limit(px(s)));
+        let extended = |mut kind: OrderKind| {
+            if let OrderKind::Order { session, .. } = &mut kind {
+                *session = EquitySession::Extended;
+            }
+            kind
+        };
+        let constrained = |mut kind: OrderKind, c: Constraints| {
+            if let OrderKind::Order { constraints, .. } = &mut kind {
+                *constraints = Some(c);
+            }
+            kind
+        };
+        // A stop that would move once a price trades is no plain stop.
+        let mut adjusting = pair();
+        adjusting.stop.adjust = Some(
+            serde_json::from_value(json!({"at": "6", "to": {"Stop": "5"}})).expect("an adjust"),
+        );
+        // TradeStation's `BRK` has one reduction of its own.
+        let oco = |oca| {
+            let exit = Tranche { oca, ..pair() };
+            one_lot(f_shares(), Side::Sell, None, vec![exit], Tif::Gtc, None)
+        };
+        let vol = Exec::Vol {
+            volatility: Decimal::new(25, 2),
+            per: taji_plugin::vendor::brokerage::VolPer::Annual,
+            continuous: false,
+            reference: taji_plugin::vendor::brokerage::VolReference::NbboAverage,
+            stock_range: None,
+            hedge: None,
+        };
+        for (kind, shape) in [
+            (equity(Side::Buy, vol, Tif::Day), "vol"),
+            (
+                one_lot(
+                    f_shares(),
+                    Side::Buy,
+                    limit("5"),
+                    vec![adjusting],
+                    Tif::Gtc,
+                    None,
+                ),
+                "bracket with adjust",
+            ),
+            (oco(OcaMode::ReduceNonBlock), "oca reduce_non_block"),
+            (
+                extended(one_lot(
+                    f_shares(),
+                    Side::Buy,
+                    limit("5"),
+                    vec![pair()],
+                    Tif::Day,
+                    None,
+                )),
+                "extended bracket",
+            ),
+            (
+                extended(one_lot(
+                    f_shares(),
+                    Side::Buy,
+                    limit("5"),
+                    vec![lone_stop()],
+                    Tif::Day,
+                    None,
+                )),
+                "extended oto",
+            ),
+            (
+                one_lot(
+                    mnq(),
+                    Side::Buy,
+                    Some(Exec::Stop(px("1"))),
+                    vec![pair()],
+                    Tif::Gtc,
+                    None,
+                ),
+                "stop entry",
+            ),
+            (
+                one_lot(
+                    mnq(),
+                    Side::Buy,
+                    Some(Exec::Market),
+                    vec![pair()],
+                    Tif::Ioc,
+                    None,
+                ),
+                "future group tif ioc",
+            ),
+            (
+                constrained(
+                    one_lot(
+                        mnq(),
+                        Side::Buy,
+                        Some(Exec::Stop(px("40000"))),
+                        vec![],
+                        Tif::Gtc,
+                        None,
+                    ),
+                    Constraints {
+                        all_or_none: true,
+                        ..Constraints::default()
+                    },
+                ),
+                "all_or_none on a future",
+            ),
+            (
+                constrained(
+                    one_lot(mnq(), Side::Buy, limit("40000"), vec![], Tif::Gtc, None),
+                    Constraints {
+                        book_only: true,
+                        ..Constraints::default()
+                    },
+                ),
+                "book_only on a future: equities only",
+            ),
+            (
+                one_lot(
+                    Instrument::FutureOption {
+                        contract: "NQZ26 C30750".into(),
+                    },
+                    Side::Buy,
+                    limit("10"),
+                    vec![],
+                    Tif::Day,
+                    None,
+                ),
+                "future_option",
+            ),
+        ] {
+            match order_body(VENUE_ACCOUNT, &intent(kind), None, noon()) {
+                Err(BrokerageError::Unsupported(words)) => {
+                    assert_eq!(words, format!("tradestation does not send {shape}"));
+                }
+                other => panic!("{shape}: {other:?}"),
+            }
         }
-        let err = order_body(VENUE_ACCOUNT, &intent(kind), None, noon()).unwrap_err();
-        assert!(err.to_string().contains("bracket with adjust"), "{err}");
+        let blocking = intent(oco(OcaMode::CancelWithBlock));
+        assert!(order_body(VENUE_ACCOUNT, &blocking, None, noon()).is_ok());
     }
 
     #[test]
@@ -2878,353 +3026,198 @@ mod tests {
         }
     }
 
-    /// An option group is the equity group's body on the contract's symbol,
-    /// with option actions: a long's exits `SELLTOCLOSE`.
-    #[test]
-    fn the_option_groups_and_trailing_stop_are_the_equity_bodies() {
-        let spy = |side, entry, exits, effect| OrderKind::Order {
-            instrument: Instrument::Option {
-                root: "SPY".into(),
-                expiry: jiff::civil::date(2026, 12, 18),
-                strike: px("700"),
-                right: OptionRight::Call,
-            },
-            side,
-            qty: Decimal::ONE,
-            entry,
-            exits,
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: Some(effect),
-            constraints: None,
-            chase: None,
-        };
-        let (endpoint, bracket) = body_of(spy(
-            Side::Buy,
-            Some(Exec::Limit(px("1.5"))),
-            vec![pair()],
-            PositionIntentEffect::Open,
-        ));
-        assert!(matches!(endpoint, Endpoint::Order));
-        assert_eq!(bracket["Symbol"], "SPY 261218C700");
-        assert_eq!(bracket["TradeAction"], "BUYTOOPEN");
-        assert_eq!(bracket["LimitPrice"], "1.5");
-        assert_eq!(bracket["OSOs"][0]["Type"], "BRK");
-        let exits: Vec<_> = bracket["OSOs"][0]["Orders"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|o| {
-                (
-                    o["Symbol"].clone(),
-                    o["TradeAction"].clone(),
-                    o["OrderType"].clone(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            exits,
-            [
-                (
-                    json!("SPY 261218C700"),
-                    json!("SELLTOCLOSE"),
-                    json!("Limit")
-                ),
-                (
-                    json!("SPY 261218C700"),
-                    json!("SELLTOCLOSE"),
-                    json!("StopMarket")
-                ),
-            ]
-        );
-        let (_, oto) = body_of(spy(
-            Side::Buy,
-            Some(Exec::Market),
-            vec![Tranche {
-                take: None,
-                ..pair()
-            }],
-            PositionIntentEffect::Open,
-        ));
-        assert_eq!(oto["OrderType"], "Market");
-        assert_eq!(oto["OSOs"][0]["Type"], "NORMAL");
-        assert_eq!(oto["OSOs"][0]["Orders"][0]["TradeAction"], "SELLTOCLOSE");
-        assert_eq!(oto["OSOs"][0]["Orders"][0]["StopPrice"], "4");
-        let (endpoint, oco) = body_of(spy(
-            Side::Sell,
-            None,
-            vec![pair()],
-            PositionIntentEffect::Close,
-        ));
-        assert!(matches!(endpoint, Endpoint::Group));
-        assert_eq!(oco["Type"], "BRK");
-        for order in oco["Orders"].as_array().unwrap() {
-            assert_eq!(order["Symbol"], "SPY 261218C700");
-            assert_eq!(order["TradeAction"], "SELLTOCLOSE");
-        }
-        let (_, trail) = body_of(spy(
-            Side::Sell,
-            Some(Exec::TrailingStop(Trail::Amount(px("0.10")))),
-            vec![],
-            PositionIntentEffect::Close,
-        ));
-        assert_eq!(trail["OrderType"], "StopMarket");
-        assert_eq!(trail["TradeAction"], "SELLTOCLOSE");
-        assert_eq!(
-            trail["AdvancedOptions"],
-            json!({"TrailingStop": {"Amount": "0.1"}})
-        );
-        assert!(trail.get("StopPrice").is_none());
-    }
-
-    /// TradeStation's `BRK` has one reduction of its own; any other `oca` is
-    /// refused by name.
-    #[test]
-    fn a_reduce_oca_is_unsent() {
-        let mut oco = OrderKind::Order {
-            instrument: Instrument::Equity { symbol: "F".into() },
-            side: Side::Sell,
-            qty: Decimal::ONE,
-            entry: None,
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                oca: taji_plugin::vendor::brokerage::OcaMode::ReduceNonBlock,
-                ..pair()
-            }],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        };
-        let err = order_body(VENUE_ACCOUNT, &intent(oco.clone()), None, noon()).unwrap_err();
-        assert!(err.to_string().contains("oca reduce_non_block"), "{err}");
-        if let OrderKind::Order { exits, .. } = &mut oco {
-            exits[0].oca = taji_plugin::vendor::brokerage::OcaMode::CancelWithBlock;
-        }
-        assert!(order_body(VENUE_ACCOUNT, &intent(oco), None, noon()).is_ok());
-    }
-
-    /// The bracket and OTO bodies SIM accepted (`100000052`, `100000064`) and
-    /// the held-position pair, grouped `BRK`.
-    #[test]
-    fn the_groups_are_the_measured_osos_and_ordergroups_bodies() {
-        let (endpoint, body) = body_of(OrderKind::Order {
-            instrument: Instrument::Equity { symbol: "F".into() },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px("5"))),
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                oca: Default::default(),
-                ..pair()
-            }],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        assert_eq!(endpoint, Endpoint::Order);
-        assert_eq!(body["TradeAction"], "BUY");
-        assert_eq!(body["OSOs"][0]["Type"], "BRK");
-        let exits = body["OSOs"][0]["Orders"].as_array().unwrap();
-        assert_eq!(exits[0]["OrderType"], "Limit");
-        assert_eq!(exits[0]["LimitPrice"], "20");
-        assert_eq!(exits[1]["OrderType"], "StopMarket");
-        assert_eq!(exits[1]["StopPrice"], "4");
-        assert!(exits.iter().all(|e| e["TradeAction"] == "SELL"));
-
-        let (_, oto) = body_of(OrderKind::Order {
-            instrument: Instrument::Equity { symbol: "F".into() },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px("5"))),
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                take: None,
-                stop: pair().stop,
-                oca: OcaMode::default(),
-            }],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        assert_eq!(oto["OSOs"][0]["Type"], "NORMAL");
-        assert_eq!(oto["OSOs"][0]["Orders"].as_array().unwrap().len(), 1);
-
-        let (endpoint, oco) = body_of(OrderKind::Order {
-            instrument: Instrument::Equity { symbol: "F".into() },
-            side: Side::Sell,
-            qty: Decimal::ONE,
-            entry: None,
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                oca: Default::default(),
-                ..pair()
-            }],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        assert_eq!(endpoint, Endpoint::Group);
-        assert_eq!(oco["Type"], "BRK");
-        assert_eq!(oco["Orders"].as_array().unwrap().len(), 2);
-    }
-
-    /// A future's groups are the equity groups' bodies on BUY/SELL, and its
+    /// The bracket and OTO bodies SIM accepted (`100000052`, `100000064`) and the
+    /// held-position pair, grouped `BRK`. An option's and a future's are the equity's on
+    /// their own symbol: an option's with option actions, a future's on BUY/SELL. A
     /// trailing stop is `StopMarket` plus `AdvancedOptions.TrailingStop`.
     #[test]
-    fn the_future_groups_and_trailing_stop_are_the_equity_bodies() {
-        let (endpoint, bracket) = body_of(OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Sell,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px("30000"))),
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                oca: OcaMode::default(),
-                ..pair()
-            }],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        assert_eq!(endpoint, Endpoint::Order);
-        assert_eq!(bracket["Symbol"], "MNQZ26");
-        assert_eq!(bracket["TradeAction"], "SELL");
-        assert_eq!(bracket["LimitPrice"], "30000");
-        assert_eq!(bracket["TimeInForce"], json!({"Duration": "GTC"}));
-        assert_eq!(bracket["OSOs"][0]["Type"], "BRK");
-        let exits = bracket["OSOs"][0]["Orders"].as_array().unwrap();
-        assert_eq!(exits[0]["OrderType"], "Limit");
-        assert_eq!(exits[1]["OrderType"], "StopMarket");
-        assert!(exits.iter().all(|e| e["TradeAction"] == "BUY"));
-
-        let (_, oto) = body_of(OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Market),
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                take: None,
-                stop: pair().stop,
-                oca: OcaMode::default(),
-            }],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        assert_eq!(oto["TradeAction"], "BUY");
-        assert_eq!(oto["OSOs"][0]["Type"], "NORMAL");
-        assert_eq!(oto["OSOs"][0]["Orders"][0]["TradeAction"], "SELL");
-
-        let (endpoint, oco) = body_of(OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Sell,
-            qty: Decimal::ONE,
-            entry: None,
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                oca: OcaMode::default(),
-                ..pair()
-            }],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        assert_eq!(endpoint, Endpoint::Group);
-        assert_eq!(oco["Type"], "BRK");
-        let legs = oco["Orders"].as_array().unwrap();
-        assert_eq!(legs.len(), 2);
-        assert!(legs.iter().all(|l| l["TradeAction"] == "SELL"));
-
-        let (_, trailing) = body_of(OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Sell,
-            qty: Decimal::ONE,
-            entry: Some(Exec::TrailingStop(Trail::Amount(px("2000")))),
-            exits: vec![],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        assert_eq!(trailing["OrderType"], "StopMarket");
-        assert_eq!(
-            trailing["AdvancedOptions"],
-            json!({"TrailingStop": {"Amount": "2000"}})
+    fn every_classes_groups_and_trailing_stops_are_the_measured_bodies() {
+        let call = || Instrument::Option {
+            root: "SPY".into(),
+            expiry: jiff::civil::date(2026, 12, 18),
+            strike: px("700"),
+            right: OptionRight::Call,
+        };
+        let (open, close) = (
+            Some(PositionIntentEffect::Open),
+            Some(PositionIntentEffect::Close),
         );
-        assert!(trailing.get("StopPrice").is_none());
-
-        for (entry, tif) in [(Exec::Stop(px("1")), Tif::Gtc), (Exec::Market, Tif::Ioc)] {
-            let refused = order_body(
-                VENUE_ACCOUNT,
-                &intent(OrderKind::Order {
-                    instrument: Instrument::Future {
-                        root: "MNQ".into(),
-                        year: 2026,
-                        month: 12,
-                    },
-                    side: Side::Buy,
-                    qty: Decimal::ONE,
-                    entry: Some(entry),
-                    exits: vec![Tranche {
-                        qty: Decimal::ONE,
-                        oca: OcaMode::default(),
-                        ..pair()
-                    }],
-                    tif,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-                None,
-                noon(),
-            );
-            assert!(
-                matches!(refused, Err(BrokerageError::Unsupported(_))),
-                "{refused:?}"
-            );
+        let limit = |s: &str| Some(Exec::Limit(px(s)));
+        let trail = |s: &str| Some(Exec::TrailingStop(Trail::Amount(px(s))));
+        let order = |symbol: &str, action: &str, duration: &str, fields: Value| {
+            let mut order = json!({
+                "AccountID": VENUE_ACCOUNT, "Symbol": symbol, "Quantity": "1",
+                "TradeAction": action, "Route": "Intelligent",
+                "TimeInForce": {"Duration": duration}
+            });
+            let fields = fields.as_object().expect("an order's own fields").clone();
+            order.as_object_mut().unwrap().extend(fields);
+            order
+        };
+        let lmt = |px: &str| json!({"OrderType": "Limit", "LimitPrice": px});
+        let stop = || json!({"OrderType": "StopMarket", "StopPrice": "4"});
+        let trailing = |amount: &str| {
+            json!({"OrderType": "StopMarket",
+                "AdvancedOptions": {"TrailingStop": {"Amount": amount}}})
+        };
+        let over = |mut entry: Value, group: &str, exits: Value| {
+            entry["OSOs"] = json!([{"Type": group, "Orders": exits}]);
+            entry
+        };
+        let (f, spy, z26) = ("F", "SPY 261218C700", "MNQZ26");
+        for (case, kind, endpoint, body) in [
+            (
+                "an equity bracket",
+                one_lot(
+                    f_shares(),
+                    Side::Buy,
+                    limit("5"),
+                    vec![pair()],
+                    Tif::Gtc,
+                    None,
+                ),
+                Endpoint::Order,
+                over(
+                    order(f, "BUY", "GTC", lmt("5")),
+                    "BRK",
+                    json!([
+                        order(f, "SELL", "GTC", lmt("20")),
+                        order(f, "SELL", "GTC", stop())
+                    ]),
+                ),
+            ),
+            (
+                "an equity OTO",
+                one_lot(
+                    f_shares(),
+                    Side::Buy,
+                    limit("5"),
+                    vec![lone_stop()],
+                    Tif::Gtc,
+                    None,
+                ),
+                Endpoint::Order,
+                over(
+                    order(f, "BUY", "GTC", lmt("5")),
+                    "NORMAL",
+                    json!([order(f, "SELL", "GTC", stop())]),
+                ),
+            ),
+            (
+                "an equity OCO",
+                one_lot(f_shares(), Side::Sell, None, vec![pair()], Tif::Gtc, None),
+                Endpoint::Group,
+                json!({"Type": "BRK", "Orders": [
+                    order(f, "SELL", "GTC", lmt("20")),
+                    order(f, "SELL", "GTC", stop())
+                ]}),
+            ),
+            (
+                "an option bracket",
+                one_lot(
+                    call(),
+                    Side::Buy,
+                    limit("1.5"),
+                    vec![pair()],
+                    Tif::Gtc,
+                    open,
+                ),
+                Endpoint::Order,
+                over(
+                    order(spy, "BUYTOOPEN", "GTC", lmt("1.5")),
+                    "BRK",
+                    json!([
+                        order(spy, "SELLTOCLOSE", "GTC", lmt("20")),
+                        order(spy, "SELLTOCLOSE", "GTC", stop())
+                    ]),
+                ),
+            ),
+            (
+                "an option OTO",
+                one_lot(
+                    call(),
+                    Side::Buy,
+                    Some(Exec::Market),
+                    vec![lone_stop()],
+                    Tif::Gtc,
+                    open,
+                ),
+                Endpoint::Order,
+                over(
+                    order(spy, "BUYTOOPEN", "GTC", json!({"OrderType": "Market"})),
+                    "NORMAL",
+                    json!([order(spy, "SELLTOCLOSE", "GTC", stop())]),
+                ),
+            ),
+            (
+                "an option OCO",
+                one_lot(call(), Side::Sell, None, vec![pair()], Tif::Gtc, close),
+                Endpoint::Group,
+                json!({"Type": "BRK", "Orders": [
+                    order(spy, "SELLTOCLOSE", "GTC", lmt("20")),
+                    order(spy, "SELLTOCLOSE", "GTC", stop())
+                ]}),
+            ),
+            (
+                "an option's trailing stop",
+                one_lot(call(), Side::Sell, trail("0.10"), vec![], Tif::Gtc, close),
+                Endpoint::Order,
+                order(spy, "SELLTOCLOSE", "GTC", trailing("0.1")),
+            ),
+            (
+                "a future bracket",
+                one_lot(
+                    mnq(),
+                    Side::Sell,
+                    limit("30000"),
+                    vec![pair()],
+                    Tif::Gtc,
+                    None,
+                ),
+                Endpoint::Order,
+                over(
+                    order(z26, "SELL", "GTC", lmt("30000")),
+                    "BRK",
+                    json!([
+                        order(z26, "BUY", "GTC", lmt("20")),
+                        order(z26, "BUY", "GTC", stop())
+                    ]),
+                ),
+            ),
+            (
+                "a future OTO",
+                one_lot(
+                    mnq(),
+                    Side::Buy,
+                    Some(Exec::Market),
+                    vec![lone_stop()],
+                    Tif::Day,
+                    None,
+                ),
+                Endpoint::Order,
+                over(
+                    order(z26, "BUY", "DAY", json!({"OrderType": "Market"})),
+                    "NORMAL",
+                    json!([order(z26, "SELL", "DAY", stop())]),
+                ),
+            ),
+            (
+                "a future OCO",
+                one_lot(mnq(), Side::Sell, None, vec![pair()], Tif::Gtc, None),
+                Endpoint::Group,
+                json!({"Type": "BRK", "Orders": [
+                    order(z26, "SELL", "GTC", lmt("20")),
+                    order(z26, "SELL", "GTC", stop())
+                ]}),
+            ),
+            (
+                "a future's trailing stop",
+                one_lot(mnq(), Side::Sell, trail("2000"), vec![], Tif::Gtc, None),
+                Endpoint::Order,
+                order(z26, "SELL", "GTC", trailing("2000")),
+            ),
+        ] {
+            assert_eq!(body_of(kind), (endpoint, body), "{case}");
         }
     }
 
@@ -3341,123 +3334,21 @@ mod tests {
         assert!(sent(&server, wiremock::http::Method::POST).await.is_empty());
     }
 
-    /// The preview refuses what the futures placement refuses.
-    #[test]
-    fn a_future_preview_refuses_all_or_none() {
-        let kind = OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Stop(px("40000"))),
-            exits: vec![],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: Some(Constraints {
-                all_or_none: true,
-                ..Constraints::default()
-            }),
-            chase: None,
-        };
-        match order_body(VENUE_ACCOUNT, &intent(kind), None, noon()) {
-            Err(BrokerageError::Unsupported(words)) => {
-                assert_eq!(words, "tradestation does not send all_or_none on a future");
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_future_option_is_refused() {
-        let kind = OrderKind::Order {
-            instrument: Instrument::FutureOption {
-                contract: "NQZ26 C30750".into(),
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px("10"))),
-            exits: vec![],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        };
-        match order_body(VENUE_ACCOUNT, &intent(kind), None, noon()) {
-            Err(BrokerageError::Unsupported(words)) => {
-                assert_eq!(words, "tradestation does not send future_option");
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_future_preview_refuses_book_only() {
-        let kind = OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px("40000"))),
-            exits: vec![],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: Some(Constraints {
-                book_only: true,
-                ..Constraints::default()
-            }),
-            chase: None,
-        };
-        match order_body(VENUE_ACCOUNT, &intent(kind), None, noon()) {
-            Err(BrokerageError::Unsupported(words)) => assert_eq!(
-                words,
-                "tradestation does not send book_only on a future: equities only"
-            ),
-            other => panic!("{other:?}"),
-        }
-    }
-
     /// The ref this adapter stakes is a pure function of the intent, and it is
-    /// the SAME string the placement body carries.
+    /// the SAME string the placement body carries. The answer is the POST's:
+    /// nothing is read back.
     #[tokio::test]
-    async fn expected_ref_is_the_order_confirm_id_that_goes_on_the_wire() {
+    async fn a_place_carries_the_staked_ref_and_replies_on_the_post() {
         let server = MockServer::start().await;
-        mount_post(
-            &server,
-            "/v3/orderexecution/orders",
-            json!({"Orders": [{"OrderID": "111"}]}),
-        )
-        .await;
+        mount_post(&server, "/v3/orderexecution/orders", json!({"Orders": [{"Message": "Sent order: Buy 1 F @ 5.00 Limit", "OrderID": "100000046"}]})).await;
         let b = broker_at(&server);
         let intent = equity_intent(Side::Buy, Exec::Limit(px("5")));
         let staked = b.expected_ref(&intent).expect("this adapter stakes one");
-        b.place_order("token", &intent).await.expect("the ack");
+        let snap = b.place_order("token", &intent).await.expect("the ack");
         assert_eq!(
             sent(&server, wiremock::http::Method::POST).await[0].1["OrderConfirmID"],
             staked
         );
-    }
-
-    /// The answer is the POST's: nothing is read back.
-    #[tokio::test]
-    async fn a_place_replies_on_the_post() {
-        let server = MockServer::start().await;
-        mount_post(&server, "/v3/orderexecution/orders", json!({"Orders": [{"Message": "Sent order: Buy 1 F @ 5.00 Limit", "OrderID": "100000046"}]})).await;
-        let snap = broker_at(&server)
-            .place_order("token", &equity_intent(Side::Buy, Exec::Limit(px("5"))))
-            .await
-            .expect("the ack");
         assert_eq!(snap.order_id, "100000046");
         assert_eq!(snap.native_id.as_deref(), Some("100000046"));
         assert!(snap.cancelable, "an acked order is working");
@@ -3512,308 +3403,108 @@ mod tests {
         );
     }
 
-    /// A 200 that REFUSES is a rejection, not an ack -- and nothing is read
-    /// back, because no order exists to read.
+    /// A 200 that REFUSES is a rejection, not an ack: on the member, or in the
+    /// documented top-level `Errors[]` beside `Orders[]` (OpenAPI `OrderResponses`).
+    /// A 429 naming its resource, and a 408 (the venue, or a proxy before it, not
+    /// answering in time), may follow a landed order: unconfirmed, never
+    /// `RateLimited`. Each is sent once.
     #[tokio::test]
-    async fn a_refusal_inside_a_two_hundred_is_a_rejection() {
-        let server = MockServer::start().await;
-        mount_post(&server, "/v3/orderexecution/orders", json!({"Orders": [{"Error": "FAILED", "Message": "Order failed. Reason: No Day orders after 4:00PM Eastern", "OrderID": "100000045"}]})).await;
-        let err = broker_at(&server)
-            .place_order("token", &equity_intent(Side::Buy, Exec::Market))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::OrderRejected(_)), "{err:?}");
-    }
-
-    /// The vendor's documented 200 also carries refusals in a top-level
-    /// `Errors[]` beside `Orders[]` (OpenAPI `OrderResponses`).
-    #[tokio::test]
-    async fn a_refusal_in_the_documented_errors_array_is_a_rejection() {
-        let server = MockServer::start().await;
-        mount_post(&server, "/v3/orderexecution/orders", json!({"Orders": [], "Errors": [{"Error": "FAILED", "Message": "Order failed. Reason: Type = LMT has invalid Price greater than absolute maximum", "OrderID": "1234567"}]})).await;
-        let err = broker_at(&server)
-            .place_order("token", &equity_intent(Side::Buy, Exec::Limit(px("5"))))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::OrderRejected(_)), "{err:?}");
-        assert!(err.to_string().contains("absolute maximum"), "{err}");
-    }
-
-    /// A place's 429 naming its resource may follow a landed order:
-    /// unconfirmed, sent once, never `RateLimited`.
-    #[tokio::test]
-    async fn a_throttled_place_naming_its_resource_is_unconfirmed() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(429)
-                    .set_body_json(json!({"Error": "TooManyRequests"}))
+    async fn a_place_refused_inside_a_200_is_rejected_and_a_429_or_408_is_unconfirmed() {
+        let limit = || Exec::Limit(px("5"));
+        for (case, exec, answer, refusal) in [
+            (
+                "a refused member",
+                Exec::Market,
+                answer(
+                    200,
+                    json!({"Orders": [{"Error": "FAILED", "Message": "Order failed. Reason: No Day orders after 4:00PM Eastern", "OrderID": "100000045"}]}),
+                ),
+                Some("No Day orders after 4:00PM Eastern"),
+            ),
+            (
+                "a refusal in Errors[]",
+                limit(),
+                answer(
+                    200,
+                    json!({"Orders": [], "Errors": [{"Error": "FAILED", "Message": "Order failed. Reason: Type = LMT has invalid Price greater than absolute maximum", "OrderID": "1234567"}]}),
+                ),
+                Some("absolute maximum"),
+            ),
+            (
+                "a 429 naming its resource",
+                limit(),
+                answer(429, json!({"Error": "TooManyRequests"}))
                     .append_header("x-ratelimit-resource", "orderexecution")
                     .append_header("x-ratelimit-reset", "30"),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let err = broker_at(&server)
-            .place_order("token", &equity_intent(Side::Buy, Exec::Limit(px("5"))))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
-    }
-
-    /// A 408 is the venue, or a proxy before it, not answering in time: the
-    /// order may rest.
-    #[tokio::test]
-    async fn a_place_that_timed_out_at_the_venue_is_unconfirmed() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(408).set_body_json(json!({"Error": "RequestTimeout"})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let err = broker_at(&server)
-            .place_order("token", &equity_intent(Side::Buy, Exec::Limit(px("5"))))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
-    }
-
-    /// The measured partial refusal: SIM refused a bracket's target and rested
-    /// its entry and stop (`100000047`-`35`). The entry is cancelled and, once
-    /// it reads done unfilled, the stop; the place is unconfirmed.
-    #[tokio::test]
-    async fn a_group_with_a_refused_member_cancels_the_members_it_accepted() {
-        let server = MockServer::start().await;
-        mount_post(&server, "/v3/orderexecution/orders", json!({"Orders": [
-            {"Error": "FAILED", "Message": "Order failed. Reason: Order price is less than the minimum extra-marketable price", "OrderID": "100000047"},
-            {"Message": "Sent order: Sell 1 F @ 4.00 Stop Market", "OrderID": "100000048"},
-            {"Message": "Sent order: Buy 1 F @ 5.00 Limit", "OrderID": "100000049"}
-        ]})).await;
-        let [entry, _, stop] = bracket_rows("100000049", "100000047", "100000048");
-        mount_row_first(&server, entry.clone(), 1).await;
-        mount_row(&server, done(entry, "OUT", "Buy", "5")).await;
-        mount_row(&server, stop).await;
-        let refused = done(row("100000047", "Limit", &[]), "REJ", "Sell", "20");
-        mount_row(&server, refused).await;
-        mount_deletes(&server).await;
-        let err = broker_at(&server)
-            .place_order(
-                "token",
-                &intent(OrderKind::Order {
-                    instrument: Instrument::Equity { symbol: "F".into() },
-                    side: Side::Buy,
-                    qty: Decimal::ONE,
-                    entry: Some(Exec::Limit(px("5"))),
-                    exits: vec![Tranche {
-                        qty: Decimal::ONE,
-                        oca: Default::default(),
-                        ..pair()
-                    }],
-                    tif: Tif::Gtc,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
-        assert_eq!(deleted(&server).await, ["100000049", "100000048"]);
-    }
-
-    #[test]
-    fn an_extended_bracket_is_refused_before_the_wire() {
-        let bracket = OrderKind::Order {
-            instrument: Instrument::Equity { symbol: "F".into() },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px("5"))),
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                oca: Default::default(),
-                ..pair()
-            }],
-            tif: Tif::Day,
-            session: EquitySession::Extended,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        };
-        let oto = OrderKind::Order {
-            instrument: Instrument::Equity { symbol: "F".into() },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px("5"))),
-            exits: vec![Tranche {
-                qty: Decimal::ONE,
-                take: None,
-                stop: pair().stop,
-                oca: OcaMode::default(),
-            }],
-            tif: Tif::Day,
-            session: EquitySession::Extended,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        };
-        for (kind, word) in [(bracket, "extended bracket"), (oto, "extended oto")] {
-            match order_body(VENUE_ACCOUNT, &intent(kind), None, noon()) {
-                Err(BrokerageError::Unsupported(w)) => assert!(w.contains(word), "{w}"),
-                other => panic!("{word}: {other:?}"),
+                None,
+            ),
+            (
+                "a 408",
+                limit(),
+                answer(408, json!({"Error": "RequestTimeout"})),
+                None,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v3/orderexecution/orders"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+            let err = broker_at(&server)
+                .place_order("token", &equity_intent(Side::Buy, exec))
+                .await
+                .unwrap_err();
+            let posts = sent(&server, wiremock::http::Method::POST).await;
+            assert_eq!(posts.len(), 1, "{case}: sent once");
+            match refusal {
+                Some(words) => assert!(
+                    matches!(&err, BrokerageError::OrderRejected(why) if why.contains(words)),
+                    "{case}: {err:?}"
+                ),
+                None => assert!(
+                    matches!(err, BrokerageError::AckedUnconfirmed(_)),
+                    "{case}: {err:?}"
+                ),
             }
         }
     }
 
-    /// Walk 11: the entry (`100000058`) filled while its two DAY exits were
-    /// refused after 16:00, so its cancel answered `Not an open order.`
+    /// The venue lists a bracket's parent LAST, and the snapshot is the parent. A
+    /// pair answers with its lower id whatever order the venue acks it in: the row a
+    /// listing folds the pair into.
     #[tokio::test]
-    async fn an_accepted_member_that_will_not_cancel_is_not_a_rejection() {
-        let server = MockServer::start().await;
-        mount_post(&server, "/v3/orderexecution/orders", json!({"Orders": [
-            {"Error": "FAILED", "Message": "Order failed. Reason: No Day orders after 4:00PM Eastern", "OrderID": "100000056"},
-            {"Error": "FAILED", "Message": "Order failed. Reason: No Day orders after 4:00PM Eastern", "OrderID": "100000057"},
-            {"Message": "Sent order: Buy 5 KO @ Market", "OrderID": "100000058"}
-        ]})).await;
-        let entry = row("100000058", "Market", &[]);
-        mount_row_first(&server, entry.clone(), 1).await;
-        mount_row(&server, done(entry, "FLL", "Buy", "5")).await;
-        Mock::given(method("DELETE"))
-            .and(path("/v3/orderexecution/orders/100000058"))
-            .respond_with(
-                ResponseTemplate::new(400).set_body_json(json!({"Message": "Not an open order."})),
-            )
-            .mount(&server)
-            .await;
-        let err = broker_at(&server)
-            .place_order(
-                "token",
-                &intent(OrderKind::Order {
-                    instrument: Instrument::Equity { symbol: "F".into() },
-                    side: Side::Buy,
-                    qty: Decimal::ONE,
-                    entry: Some(Exec::Market),
-                    exits: vec![Tranche {
-                        qty: Decimal::ONE,
-                        oca: Default::default(),
-                        ..pair()
-                    }],
-                    tif: Tif::Day,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
-        let text = err.to_string();
-        for word in [
-            "100000058",
-            "executed 1 (Status FLL)",
-            "no exit working",
-            "reconcile will settle it",
+    async fn a_group_answers_with_its_parent_and_a_pair_with_its_lower_id() {
+        let oco = one_lot(f_shares(), Side::Sell, None, vec![pair()], Tif::Gtc, None);
+        for (intent, at, acked, id) in [
+            (
+                bracket(Exec::Limit(px("5")), vec![pair()]),
+                "/v3/orderexecution/orders",
+                json!([
+                    {"OrderID": "100000050"}, {"OrderID": "100000051"}, {"OrderID": "100000052"}
+                ]),
+                "100000052",
+            ),
+            (
+                intent(oco),
+                "/v3/orderexecution/ordergroups",
+                json!([{"OrderID": "100000054"}, {"OrderID": "100000053"}]),
+                "100000053",
+            ),
         ] {
-            assert!(text.contains(word), "{word}: {text}");
+            let server = MockServer::start().await;
+            mount_post(&server, at, json!({"Orders": acked})).await;
+            let snap = broker_at(&server)
+                .place_order("token", &intent)
+                .await
+                .expect(at);
+            assert_eq!(snap.order_id, id, "{at}");
+            assert!(
+                sent(&server, wiremock::http::Method::GET).await.is_empty(),
+                "{at}: no confirming GET"
+            );
         }
-    }
-
-    /// The venue lists a bracket's parent LAST; the snapshot is the parent.
-    #[tokio::test]
-    async fn a_bracket_answers_with_its_parent() {
-        let server = MockServer::start().await;
-        mount_post(
-            &server,
-            "/v3/orderexecution/orders",
-            json!({"Orders": [
-                {"OrderID": "100000050"}, {"OrderID": "100000051"}, {"OrderID": "100000052"}
-            ]}),
-        )
-        .await;
-        let snap = broker_at(&server)
-            .place_order(
-                "token",
-                &intent(OrderKind::Order {
-                    instrument: Instrument::Equity { symbol: "F".into() },
-                    side: Side::Buy,
-                    qty: Decimal::ONE,
-                    entry: Some(Exec::Limit(px("5"))),
-                    exits: vec![Tranche {
-                        qty: Decimal::ONE,
-                        oca: Default::default(),
-                        ..pair()
-                    }],
-                    tif: Tif::Gtc,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-            )
-            .await
-            .expect("the ack");
-        assert_eq!(snap.order_id, "100000052");
-        assert!(sent(&server, wiremock::http::Method::GET).await.is_empty());
-    }
-
-    /// A pair answers with its lower id whatever order the venue acks it in:
-    /// the row a listing folds the pair into.
-    #[tokio::test]
-    async fn a_pair_answers_with_its_lower_id() {
-        let server = MockServer::start().await;
-        mount_post(
-            &server,
-            "/v3/orderexecution/ordergroups",
-            json!({"Orders": [{"OrderID": "100000054"}, {"OrderID": "100000053"}]}),
-        )
-        .await;
-        let snap = broker_at(&server)
-            .place_order(
-                "token",
-                &intent(OrderKind::Order {
-                    instrument: Instrument::Equity { symbol: "F".into() },
-                    side: Side::Sell,
-                    qty: Decimal::ONE,
-                    entry: None,
-                    exits: vec![Tranche {
-                        qty: Decimal::ONE,
-                        oca: Default::default(),
-                        ..pair()
-                    }],
-                    tif: Tif::Gtc,
-                    session: EquitySession::Regular,
-                    notional: None,
-                    effect: None,
-                    constraints: None,
-                    chase: None,
-                }),
-            )
-            .await
-            .expect("the ack");
-        assert_eq!(snap.order_id, "100000053");
-        assert!(sent(&server, wiremock::http::Method::GET).await.is_empty());
     }
 
     /// `row` at `status`, having executed its one share at `px` as `side`.
@@ -3825,85 +3516,6 @@ mod tests {
                 "ExecutionPrice": px, "QuantityOrdered": "1", "Symbol": "F"}]);
         }
         order
-    }
-
-    /// A filled bracket whose target filled: the entry and the target's
-    /// execution on ONE snapshot, the parent's, and neither child listed.
-    #[tokio::test]
-    async fn a_bracket_lists_as_its_parent_carrying_its_childrens_fills() {
-        let server = MockServer::start().await;
-        let parent = done(
-            row(
-                "100000052",
-                "Limit",
-                &[("OSO", "100000051"), ("OSO", "100000050")],
-            ),
-            "FLL",
-            "Buy",
-            "5",
-        );
-        let target = done(
-            row(
-                "100000050",
-                "Limit",
-                &[("OSP", "100000052"), ("BRK", "100000051")],
-            ),
-            "FLL",
-            "Sell",
-            "20",
-        );
-        let stop = done(
-            row(
-                "100000051",
-                "StopMarket",
-                &[("OSP", "100000052"), ("BRK", "100000050")],
-            ),
-            "OUT",
-            "Sell",
-            "",
-        );
-        for list in ["orders", "historicalorders"] {
-            let orders = if list == "orders" {
-                json!([target, stop, parent])
-            } else {
-                json!([])
-            };
-            Mock::given(method("GET"))
-                .and(path(format!(
-                    "/v3/brokerage/accounts/{VENUE_ACCOUNT}/{list}"
-                )))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(json!({"Errors": [], "Orders": orders})),
-                )
-                .mount(&server)
-                .await;
-        }
-        let listed = broker_at(&server)
-            .orders_since("token", LABEL, "2026-09-23T00:00:00Z".parse().unwrap())
-            .await
-            .expect("the list");
-        let [snap] = listed.as_slice() else {
-            panic!("one snapshot, got {listed:?}")
-        };
-        assert_eq!(snap.order_id, "100000052");
-        assert!(!snap.cancelable, "no child rests");
-        let fills: Vec<(Side, Option<&str>)> = snap
-            .legs
-            .iter()
-            .flat_map(|l| {
-                l.executions
-                    .iter()
-                    .map(move |e| (l.side, e.execution_id.as_deref()))
-            })
-            .collect();
-        assert_eq!(
-            fills,
-            [
-                (Side::Buy, Some("100000052:0")),
-                (Side::Sell, Some("100000050:0"))
-            ]
-        );
     }
 
     /// The listing of `rows` as the working orders of the account.
@@ -3941,143 +3553,116 @@ mod tests {
         rows
     }
 
-    /// A listed group's members carry the price they rest at and their pair's
-    /// tranche; the entry, which is no pair's, is tranche 0.
+    /// A listed group is one snapshot, its head's: each member carries its part, its own
+    /// id (the head's own leg none), the price it rests at (a stop-limit's limit beside
+    /// it) and its pair's tranche. The entry, which is no pair's, is tranche 0.
     #[tokio::test]
-    async fn a_listed_bracket_states_each_members_price_and_tranche() {
-        let listed =
-            listed(working_bracket("100000052", ("100000050", "20"), ("100000051", "4")).to_vec())
-                .await;
-        let [snap] = listed.as_slice() else {
-            panic!("one snapshot, got {listed:?}")
-        };
-        let legs: Vec<_> = snap
-            .legs
-            .iter()
-            .map(|l| (l.role, l.order_id.as_deref(), l.price, l.tranche))
-            .collect();
-        let px = |s: &str| Some(s.parse::<Decimal>().unwrap());
-        assert_eq!(
-            legs,
-            [
-                (Some(LegRole::Entry), None, px("5"), Some(0)),
-                (Some(LegRole::Take), Some("100000050"), px("20"), Some(0)),
-                (Some(LegRole::Stop), Some("100000051"), px("4"), Some(0)),
-            ]
-        );
-    }
-
-    /// A listed stop-limit member carries its limit beside its stop `price`; a
-    /// plain stop and a limit member carry none.
-    #[tokio::test]
-    async fn a_listed_stop_limit_member_states_its_limit() {
-        let mut rows = working_bracket("100000052", ("100000050", "20"), ("100000051", "4"));
-        let plain = listed(rows.to_vec()).await;
-        assert!(plain[0].legs.iter().all(|l| l.limit.is_none()));
-
-        rows[2]["OrderType"] = json!("StopLimit");
-        rows[2]["LimitPrice"] = json!("3.5");
-        let listed = listed(rows.to_vec()).await;
-        let at: Vec<_> = listed[0].legs.iter().map(|l| (l.price, l.limit)).collect();
-        let px = |s: &str| Some(s.parse::<Decimal>().unwrap());
-        assert_eq!(
-            at,
-            [(px("5"), None), (px("20"), None), (px("4"), px("3.5"))]
-        );
-    }
-
-    /// An entry with two exit pairs numbers them by their lowest id, whatever
-    /// order the venue lists them in.
-    #[tokio::test]
-    async fn an_entry_with_two_pairs_numbers_them() {
-        let mut rows = vec![
-            row(
-                "100000060",
-                "Limit",
-                &[
-                    ("OSO", "100000061"),
-                    ("OSO", "100000062"),
-                    ("OSO", "100000063"),
-                    ("OSO", "100000064"),
-                ],
-            ),
-            row(
-                "100000061",
-                "Limit",
-                &[("OSP", "100000060"), ("BRK", "100000062")],
-            ),
-            row(
-                "100000062",
-                "StopMarket",
-                &[("OSP", "100000060"), ("BRK", "100000061")],
-            ),
-            row(
-                "100000063",
-                "Limit",
-                &[("OSP", "100000060"), ("BRK", "100000064")],
-            ),
-            row(
-                "100000064",
-                "StopMarket",
-                &[("OSP", "100000060"), ("BRK", "100000063")],
-            ),
-        ];
-        for (row, side) in rows.iter_mut().zip(["Buy", "Sell", "Sell", "Sell", "Sell"]) {
+    async fn a_listed_group_states_each_members_part_price_and_tranche() {
+        const ENTRY: Option<LegRole> = Some(LegRole::Entry);
+        const TAKE: Option<LegRole> = Some(LegRole::Take);
+        const STOP: Option<LegRole> = Some(LegRole::Stop);
+        let at_work = |mut row: Value, side: &str| {
             row["Status"] = json!("ACK");
             row["Legs"][0]["BuyOrSell"] = json!(side);
-        }
-        rows.reverse();
-        let listed = listed(rows).await;
-        let [snap] = listed.as_slice() else {
-            panic!("one snapshot, got {listed:?}")
+            row
         };
-        let mut legs: Vec<_> = snap
-            .legs
-            .iter()
-            .map(|l| (l.order_id.as_deref().unwrap_or("100000060"), l.tranche))
-            .collect();
-        legs.sort();
-        assert_eq!(
-            legs,
-            [
-                ("100000060", Some(0)),
-                ("100000061", Some(0)),
-                ("100000062", Some(0)),
-                ("100000063", Some(1)),
-                ("100000064", Some(1)),
-            ]
+        let bracket = || working_bracket("100000052", ("100000050", "20"), ("100000051", "4"));
+        let mut stop_limit = bracket();
+        stop_limit[2]["OrderType"] = json!("StopLimit");
+        stop_limit[2]["LimitPrice"] = json!("3.5");
+        let exit = |id: &str, order_type: &str, mate: &str| {
+            let links = [("OSP", "100000060"), ("BRK", mate)];
+            at_work(row(id, order_type, &links), "Sell")
+        };
+        let mut two_pairs = vec![
+            at_work(
+                row(
+                    "100000060",
+                    "Limit",
+                    &[
+                        ("OSO", "100000061"),
+                        ("OSO", "100000062"),
+                        ("OSO", "100000063"),
+                        ("OSO", "100000064"),
+                    ],
+                ),
+                "Buy",
+            ),
+            exit("100000061", "Limit", "100000062"),
+            exit("100000062", "StopMarket", "100000061"),
+            exit("100000063", "Limit", "100000064"),
+            exit("100000064", "StopMarket", "100000063"),
+        ];
+        two_pairs.reverse();
+        let mut take = at_work(row("100000071", "Limit", &[("OCO", "100000072")]), "Sell");
+        let mut stop = at_work(
+            row("100000072", "StopMarket", &[("OCO", "100000071")]),
+            "Sell",
         );
-    }
-
-    /// An OCO listed with no entry: its lower id is the head, a take and a
-    /// stop in one pair.
-    #[tokio::test]
-    async fn a_listed_oco_is_one_pair() {
-        let mut take = row("100000071", "Limit", &[("OCO", "100000072")]);
-        let mut stop = row("100000072", "StopMarket", &[("OCO", "100000071")]);
-        for row in [&mut take, &mut stop] {
-            row["Status"] = json!("ACK");
-            row["Legs"][0]["BuyOrSell"] = json!("Sell");
-        }
         take["LimitPrice"] = json!("20");
         stop.as_object_mut().unwrap().remove("LimitPrice");
         stop["StopPrice"] = json!("4");
-        let listed = listed(vec![stop, take]).await;
-        let [snap] = listed.as_slice() else {
-            panic!("one snapshot, got {listed:?}")
-        };
-        let legs: Vec<_> = snap
-            .legs
-            .iter()
-            .map(|l| (l.role, l.price.map(|p| p.to_string()), l.tranche))
-            .collect();
-        assert_eq!(
-            legs,
-            [
-                (Some(LegRole::Take), Some("20".into()), Some(0)),
-                (Some(LegRole::Stop), Some("4".into()), Some(0)),
-            ]
-        );
+        for (case, rows, head, members) in [
+            (
+                "a bracket",
+                bracket().to_vec(),
+                "100000052",
+                vec![
+                    (ENTRY, None, "5", None, 0),
+                    (TAKE, Some("100000050"), "20", None, 0),
+                    (STOP, Some("100000051"), "4", None, 0),
+                ],
+            ),
+            (
+                "a bracket on a stop-limit",
+                stop_limit.to_vec(),
+                "100000052",
+                vec![
+                    (ENTRY, None, "5", None, 0),
+                    (TAKE, Some("100000050"), "20", None, 0),
+                    (STOP, Some("100000051"), "4", Some("3.5"), 0),
+                ],
+            ),
+            (
+                "two pairs under one entry, numbered by lowest id however listed",
+                two_pairs,
+                "100000060",
+                vec![
+                    (ENTRY, None, "5", None, 0),
+                    (TAKE, Some("100000061"), "5", None, 0),
+                    (STOP, Some("100000062"), "5", None, 0),
+                    (TAKE, Some("100000063"), "5", None, 1),
+                    (STOP, Some("100000064"), "5", None, 1),
+                ],
+            ),
+            (
+                "an OCO with no entry, headed by its lower id",
+                vec![stop, take],
+                "100000071",
+                vec![
+                    (TAKE, None, "20", None, 0),
+                    (STOP, Some("100000072"), "4", None, 0),
+                ],
+            ),
+        ] {
+            let listed = listed(rows).await;
+            let [snap] = listed.as_slice() else {
+                panic!("{case}: one snapshot, got {listed:?}")
+            };
+            assert_eq!(snap.order_id, head, "{case}");
+            let legs: Vec<_> = snap
+                .legs
+                .iter()
+                .map(|l| (l.role, l.order_id.as_deref(), l.price, l.limit, l.tranche))
+                .collect();
+            let members: Vec<_> = members
+                .into_iter()
+                .map(|(role, id, at, limit, tranche)| {
+                    (role, id, Some(px(at)), limit.map(px), Some(tranche))
+                })
+                .collect();
+            assert_eq!(legs, members, "{case}");
+        }
     }
 
     fn spread_row(legs: &[(&str, &str, &str)], limit: &str) -> Value {
@@ -4093,10 +3678,11 @@ mod tests {
     }
 
     /// A working vertical states its legs and its signed net, so a reader does
-    /// not take it for its first leg: two combos of a credit.
+    /// not take it for its first leg: two combos of a credit. A debit's side is
+    /// Buy, and a 1:2 ratio is one combo of ratios 1 and 2.
     #[tokio::test]
     async fn a_listed_spread_states_its_legs_and_net() {
-        let listed = listed(vec![spread_row(
+        let credit = listed(vec![spread_row(
             &[
                 ("SPXW 261008P7705", "Sell", "2"),
                 ("SPXW 261008P7700", "Buy", "2"),
@@ -4104,13 +3690,13 @@ mod tests {
             "-1.5",
         )])
         .await;
-        let asked = listed[0].asked.clone().expect("the ask");
-        assert_eq!(asked.symbol, "SPX");
-        assert_eq!(asked.side, Side::Sell);
-        assert_eq!(asked.qty, Decimal::TWO);
-        assert_eq!((asked.limit, asked.stop), (None, None));
-        assert_eq!(asked.net, Some(NetPrice::Credit("1.5".parse().unwrap())));
-        let legs: Vec<_> = asked
+        let credit = credit[0].asked.clone().expect("the ask");
+        assert_eq!(credit.symbol, "SPX");
+        assert_eq!(credit.side, Side::Sell);
+        assert_eq!(credit.qty, Decimal::TWO);
+        assert_eq!((credit.limit, credit.stop), (None, None));
+        assert_eq!(credit.net, Some(NetPrice::Credit("1.5".parse().unwrap())));
+        let legs: Vec<_> = credit
             .legs
             .iter()
             .map(|l| (l.instrument.id(), l.side, l.ratio, l.effect))
@@ -4132,7 +3718,23 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!(asked.effect, None);
+        assert_eq!(credit.effect, None);
+
+        let debit = listed(vec![spread_row(
+            &[
+                ("SPXW 261008P7705", "Buy", "1"),
+                ("SPXW 261008P7700", "Sell", "2"),
+            ],
+            "0.5",
+        )])
+        .await;
+        let debit = debit[0].asked.clone().expect("the ask");
+        assert_eq!((debit.side, debit.qty), (Side::Buy, Decimal::ONE));
+        assert_eq!(debit.net, Some(NetPrice::Debit("0.5".parse().unwrap())));
+        assert_eq!(
+            debit.legs.iter().map(|l| l.ratio).collect::<Vec<_>>(),
+            [1, 2]
+        );
     }
 
     /// A one-leg option row's `OpenOrClose` is its asked effect; an equity row's
@@ -4160,26 +3762,6 @@ mod tests {
         );
         assert_eq!(effect("SPXW 261008P7705", "").await, None);
         assert_eq!(effect("SPY", "Open").await, None);
-    }
-
-    /// A debit's side is Buy, and a 1:2 ratio is one combo of ratios 1 and 2.
-    #[tokio::test]
-    async fn a_listed_debit_ratio_spread_is_one_combo() {
-        let listed = listed(vec![spread_row(
-            &[
-                ("SPXW 261008P7705", "Buy", "1"),
-                ("SPXW 261008P7700", "Sell", "2"),
-            ],
-            "0.5",
-        )])
-        .await;
-        let asked = listed[0].asked.clone().expect("the ask");
-        assert_eq!((asked.side, asked.qty), (Side::Buy, Decimal::ONE));
-        assert_eq!(asked.net, Some(NetPrice::Debit("0.5".parse().unwrap())));
-        assert_eq!(
-            asked.legs.iter().map(|l| l.ratio).collect::<Vec<_>>(),
-            [1, 2]
-        );
     }
 
     /// A multi-leg row the adapter cannot spell (a stop on it, or a leg that is
@@ -4244,17 +3826,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_listing_on_the_same_day_reads_orders_alone() {
-        let closed = done(row("900000001", "Limit", &[]), "FLL", "Buy", "5");
-        assert_eq!(listing_hits(json!([closed])).await, (2, 1));
-    }
-
-    #[tokio::test]
-    async fn a_working_historical_order_is_read_every_listing() {
+    async fn a_second_listing_rereads_the_history_only_while_an_order_in_it_works() {
         let closed = done(row("900000001", "Limit", &[]), "FLL", "Buy", "5");
         let mut working = row("900000002", "Limit", &[]);
         working["Status"] = json!("OPN");
-        assert_eq!(listing_hits(json!([closed, working])).await, (2, 2));
+        for (case, historical, hits) in [
+            ("every order closed", json!([closed]), (2, 1)),
+            ("one working", json!([closed, working]), (2, 2)),
+        ] {
+            assert_eq!(listing_hits(historical).await, hits, "{case}");
+        }
     }
 
     /// A row that leaves `/orders` now lives only in `/historicalorders` (the
@@ -4297,12 +3878,12 @@ mod tests {
         }
     }
 
-    /// Every member of a bracket is a named leg of its parent: the listing's
-    /// stop-filled group carries the entry, the canceled target and the filled
-    /// stop; a filled parent's status read names its working children.
+    /// Every member of a bracket is a named leg of its parent, on ONE snapshot with
+    /// neither child listed: a listed group carries the entry, the exit that filled and
+    /// the one the venue canceled; a filled parent's status read names its working
+    /// children.
     #[tokio::test]
-    async fn a_brackets_parent_names_its_entry_take_and_stop() {
-        let server = MockServer::start().await;
+    async fn a_brackets_parent_names_its_members_and_carries_their_fills() {
         let links = |parent: &str| {
             [
                 row(
@@ -4322,57 +3903,65 @@ mod tests {
                 ),
             ]
         };
-        let [parent, target, stop] = links("100000052");
-        let orders = json!([
-            done(target, "OUT", "Sell", ""),
-            done(stop, "FLL", "Sell", "4"),
-            done(parent, "FLL", "Buy", "5")
-        ]);
-        for (list, orders) in [("orders", orders), ("historicalorders", json!([]))] {
-            Mock::given(method("GET"))
-                .and(path(format!(
-                    "/v3/brokerage/accounts/{VENUE_ACCOUNT}/{list}"
-                )))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(json!({"Errors": [], "Orders": orders})),
-                )
-                .mount(&server)
-                .await;
-        }
-        let listed = broker_at(&server)
-            .orders_since("token", LABEL, "2026-09-23T00:00:00Z".parse().unwrap())
-            .await
-            .expect("the list");
-        let [snap] = listed.as_slice() else {
-            panic!("one snapshot, got {listed:?}")
-        };
-        let [entry, take, stop] = snap.legs.as_slice() else {
-            panic!("the entry and both children: {:?}", snap.legs)
-        };
-        assert_eq!(
+        for (case, take, stop, exit_fill) in [
             (
-                entry.role,
-                entry.order_id.as_deref(),
-                entry.state.as_deref()
+                "the target filled",
+                ("FLL", "20", "filled"),
+                ("OUT", "", "cancelled"),
+                (Some(LegRole::Take), Some("100000050:0"), px("20")),
             ),
-            (Some(LegRole::Entry), None, None)
-        );
-        assert_eq!(entry.executions.len(), 1);
-        assert_eq!(
-            (take.role, take.order_id.as_deref(), take.state.as_deref()),
-            (Some(LegRole::Take), Some("100000050"), Some("cancelled"))
-        );
-        assert!(take.executions.is_empty());
-        assert_eq!(
-            (stop.role, stop.order_id.as_deref(), stop.state.as_deref()),
-            (Some(LegRole::Stop), Some("100000051"), Some("filled"))
-        );
-        let [ex] = stop.executions.as_slice() else {
-            panic!("one execution: {:?}", stop.executions)
-        };
-        assert_eq!(ex.execution_id.as_deref(), Some("100000051:0"));
-        assert_eq!((ex.price, ex.quantity), (px("4"), Decimal::ONE));
+            (
+                "the stop filled",
+                ("OUT", "", "cancelled"),
+                ("FLL", "4", "filled"),
+                (Some(LegRole::Stop), Some("100000051:0"), px("4")),
+            ),
+        ] {
+            let [parent, target_row, stop_row] = links("100000052");
+            let listed = listed(vec![
+                done(target_row, take.0, "Sell", take.1),
+                done(stop_row, stop.0, "Sell", stop.1),
+                done(parent, "FLL", "Buy", "5"),
+            ])
+            .await;
+            let [snap] = listed.as_slice() else {
+                panic!("{case}: one snapshot, got {listed:?}")
+            };
+            assert_eq!(snap.order_id, "100000052", "{case}");
+            assert!(!snap.cancelable, "{case}: no child rests");
+            let members: Vec<_> = snap
+                .legs
+                .iter()
+                .map(|l| (l.role, l.order_id.as_deref(), l.state.as_deref()))
+                .collect();
+            assert_eq!(
+                members,
+                [
+                    (Some(LegRole::Entry), None, None),
+                    (Some(LegRole::Take), Some("100000050"), Some(take.2)),
+                    (Some(LegRole::Stop), Some("100000051"), Some(stop.2)),
+                ],
+                "{case}"
+            );
+            let fills: Vec<_> = snap
+                .legs
+                .iter()
+                .flat_map(|l| l.executions.iter().map(move |e| (l, e)))
+                .map(|(l, e)| {
+                    let id = e.execution_id.as_deref();
+                    (l.side, (l.role, id, e.price), e.quantity)
+                })
+                .collect();
+            let entry_fill = (Some(LegRole::Entry), Some("100000052:0"), px("5"));
+            assert_eq!(
+                fills,
+                [
+                    (Side::Buy, entry_fill, Decimal::ONE),
+                    (Side::Sell, exit_fill, Decimal::ONE),
+                ],
+                "{case}"
+            );
+        }
 
         let server = MockServer::start().await;
         let [parent, target, stop] = links("100000061");
@@ -4394,128 +3983,80 @@ mod tests {
         assert_eq!(orders::is_terminal_status("DON"), Some(false));
     }
 
-    /// A filled parent has nothing of its own to cancel: its resting `OSO`
-    /// children are, and a done one is left alone.
+    /// A filled parent has nothing of its own to cancel: its resting `OSO` children
+    /// are, and a done one is left alone. Cancelling one OCO member leaves the other
+    /// working at the venue, so the adapter cancels the sibling itself; a member already
+    /// done, by a cancel that failed halfway or one made in the vendor's own app, still
+    /// leaves the other to cancel.
     #[tokio::test]
-    async fn cancel_of_a_filled_parent_cancels_its_resting_children() {
-        let server = MockServer::start().await;
-        mount_row(
-            &server,
-            done(
-                row(
-                    "100000052",
-                    "Limit",
-                    &[("OSO", "100000051"), ("OSO", "100000050")],
-                ),
-                "FLL",
-                "Buy",
-                "5",
+    async fn a_cancel_takes_every_member_of_the_group_still_working() {
+        let head = |link: &str| row("100000053", "Limit", &[(link, "100000054")]);
+        let sibling = |link: &str| row("100000054", "StopMarket", &[(link, "100000053")]);
+        for (case, asked, rows, cancelled) in [
+            (
+                "a filled parent",
+                "100000052",
+                vec![
+                    done(
+                        row(
+                            "100000052",
+                            "Limit",
+                            &[("OSO", "100000051"), ("OSO", "100000050")],
+                        ),
+                        "FLL",
+                        "Buy",
+                        "5",
+                    ),
+                    done(
+                        row(
+                            "100000050",
+                            "Limit",
+                            &[("OSP", "100000052"), ("BRK", "100000051")],
+                        ),
+                        "FLL",
+                        "Sell",
+                        "20",
+                    ),
+                    row(
+                        "100000051",
+                        "StopMarket",
+                        &[("OSP", "100000052"), ("BRK", "100000050")],
+                    ),
+                ],
+                vec!["/v3/orderexecution/orders/100000051"],
             ),
-        )
-        .await;
-        mount_row(
-            &server,
-            done(
-                row(
-                    "100000050",
-                    "Limit",
-                    &[("OSP", "100000052"), ("BRK", "100000051")],
-                ),
-                "FLL",
-                "Sell",
-                "20",
+            (
+                "a working OCO member",
+                "100000053",
+                vec![head("OCO"), sibling("OCO")],
+                vec![
+                    "/v3/orderexecution/orders/100000053",
+                    "/v3/orderexecution/orders/100000054",
+                ],
             ),
-        )
-        .await;
-        mount_row(
-            &server,
-            row(
-                "100000051",
-                "StopMarket",
-                &[("OSP", "100000052"), ("BRK", "100000050")],
+            (
+                "a done OCO member",
+                "100000053",
+                vec![done(head("OCO"), "OUT", "Sell", "20"), sibling("OCO")],
+                vec!["/v3/orderexecution/orders/100000054"],
             ),
-        )
-        .await;
-        Mock::given(method("DELETE"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"Message": "Cancel request sent"})),
-            )
-            .mount(&server)
-            .await;
-        broker_at(&server)
-            .cancel_order("token", "100000052")
-            .await
-            .expect("the cancel");
-        let deleted: Vec<String> = sent(&server, wiremock::http::Method::DELETE)
-            .await
-            .into_iter()
-            .map(|(p, _)| p)
-            .collect();
-        assert_eq!(deleted, ["/v3/orderexecution/orders/100000051"]);
-    }
-
-    /// Cancelling one OCO member leaves the other working at the venue, so the
-    /// adapter cancels the sibling itself.
-    #[tokio::test]
-    async fn cancel_takes_a_working_oco_sibling_with_it() {
-        let server = MockServer::start().await;
-        mount_row(&server, row("100000053", "Limit", &[("OCO", "100000054")])).await;
-        mount_row(
-            &server,
-            row("100000054", "StopMarket", &[("OCO", "100000053")]),
-        )
-        .await;
-        Mock::given(method("DELETE"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"Message": "Cancel request sent"})),
-            )
-            .mount(&server)
-            .await;
-        broker_at(&server)
-            .cancel_order("token", "100000053")
-            .await
-            .expect("the cancel");
-        let deleted: Vec<String> = sent(&server, wiremock::http::Method::DELETE)
-            .await
-            .into_iter()
-            .map(|(p, _)| p)
-            .collect();
-        assert_eq!(
-            deleted,
-            [
-                "/v3/orderexecution/orders/100000053",
-                "/v3/orderexecution/orders/100000054"
-            ]
-        );
-    }
-
-    /// A pair's member already done, by a cancel that failed halfway or one made
-    /// in the vendor's own app, still leaves the other to cancel.
-    #[tokio::test]
-    async fn cancel_of_a_done_oco_member_takes_its_working_sibling() {
-        for link in ["OCO", "BRK"] {
+            (
+                "a done BRK member",
+                "100000053",
+                vec![done(head("BRK"), "OUT", "Sell", "20"), sibling("BRK")],
+                vec!["/v3/orderexecution/orders/100000054"],
+            ),
+        ] {
             let server = MockServer::start().await;
-            mount_row(
-                &server,
-                done(
-                    row("100000053", "Limit", &[(link, "100000054")]),
-                    "OUT",
-                    "Sell",
-                    "20",
-                ),
-            )
-            .await;
-            mount_row(
-                &server,
-                row("100000054", "StopMarket", &[(link, "100000053")]),
-            )
-            .await;
+            for order in rows {
+                mount_row(&server, order).await;
+            }
             mount_deletes(&server).await;
-            broker_at(&server)
-                .cancel_order("token", "100000053")
-                .await
-                .expect("the cancel");
-            assert_eq!(deleted(&server).await, ["100000054"], "{link}");
+            let answer = broker_at(&server).cancel_order("token", asked).await;
+            let deletes = sent(&server, wiremock::http::Method::DELETE).await;
+            let deleted: Vec<&str> = deletes.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(deleted, cancelled, "{case}");
+            answer.expect(case);
         }
     }
 
@@ -4647,69 +4188,6 @@ mod tests {
         ]
     }
 
-    /// A member refused after another rested rolls the rested one back; a
-    /// cancel the venue refuses is named, never reported as done.
-    #[tokio::test]
-    async fn a_rollback_names_the_member_it_could_not_cancel() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Orders": [
-                {"OrderID": "972300001"}, {"OrderID": "972300002"}, {"OrderID": "972300003"}
-            ]})))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(400).set_body_json(json!({"Message": "Insufficient funds"})),
-            )
-            .mount(&server)
-            .await;
-        let mut working = row("972300003", "Limit", &[]);
-        working["Status"] = json!("ACK");
-        mount_row(&server, working).await;
-        Mock::given(method("DELETE"))
-            .respond_with(ResponseTemplate::new(500).set_body_json(json!({"Message": "boom"})))
-            .mount(&server)
-            .await;
-        let tranche = |take: &str, stop: &str| Tranche {
-            qty: Decimal::ONE,
-            take: Some(px(take)),
-            stop: Stop {
-                price: px(stop),
-                limit: None,
-                adjust: None,
-            },
-            oca: OcaMode::default(),
-        };
-        let multibracket = intent(OrderKind::Order {
-            instrument: Instrument::Equity { symbol: "F".into() },
-            side: Side::Buy,
-            qty: Decimal::TWO,
-            entry: Some(Exec::Limit(px("5"))),
-            exits: vec![tranche("20", "4"), tranche("21", "3")],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        });
-        let err = broker_at(&server)
-            .place_order("token", &multibracket)
-            .await
-            .expect_err("the second member is refused");
-        let BrokerageError::AckedUnconfirmed(words) = err else {
-            panic!("a rollback answers unconfirmed: {err:?}");
-        };
-        assert!(
-            words.contains("entry 972300003 still working, not cancelled"),
-            "{words}"
-        );
-    }
-
     /// `mount_row` for the first `times` reads alone.
     async fn mount_row_first(server: &MockServer, order: Value, times: u64) {
         let id = order["OrderID"].as_str().expect("the row names an id");
@@ -4761,143 +4239,230 @@ mod tests {
         }
     }
 
-    /// The target of a filled entry was refused: its stop is all that protects
-    /// the shares, so it stays, and the error names it.
-    #[tokio::test]
-    async fn a_refused_target_leaves_the_stop_of_an_entry_that_executed() {
+    /// `intent` placed where each of `posts` answers one POST (the last every one after),
+    /// the row `first` one read before `rows` answer, and `cancel` every DELETE: the ids
+    /// its DELETEs named, and its [`unconfirmed`] error.
+    async fn undone(
+        intent: &OrderIntent,
+        posts: Vec<ResponseTemplate>,
+        first: Option<Value>,
+        rows: Vec<Value>,
+        cancel: ResponseTemplate,
+    ) -> (Vec<String>, String) {
         let server = MockServer::start().await;
-        mount_post(
-            &server,
-            "/v3/orderexecution/orders",
-            json!({"Orders": [
-                {"Error": "FAILED", "Message": "Order failed.", "OrderID": "972300001"},
-                {"OrderID": "972300002"},
-                {"OrderID": "972300003"}
-            ]}),
-        )
-        .await;
-        let [entry, _, stop] = bracket_rows("972300003", "972300001", "972300002");
-        mount_row(&server, done(entry, "FLL", "Buy", "5")).await;
-        mount_row(&server, stop).await;
-        mount_deletes(&server).await;
-        let words = unconfirmed(&server, &bracket(Exec::Market, vec![pair()])).await;
-        assert_eq!(deleted(&server).await, Vec::<String>::new());
-        assert!(
-            words.contains("entry 972300003 executed 1 (Status FLL)"),
-            "{words}"
-        );
-        assert!(words.contains("972300002 left in place"), "{words}");
-    }
-
-    /// The entry fills between its read and its cancel: the read after the
-    /// refused cancel decides, not the one before.
-    #[tokio::test]
-    async fn an_entry_that_fills_before_its_cancel_keeps_its_stop() {
-        let server = MockServer::start().await;
-        mount_post(
-            &server,
-            "/v3/orderexecution/orders",
-            json!({"Orders": [
-                {"Error": "FAILED", "Message": "Order failed.", "OrderID": "972300001"},
-                {"OrderID": "972300002"},
-                {"OrderID": "972300003"}
-            ]}),
-        )
-        .await;
-        let [entry, _, stop] = bracket_rows("972300003", "972300001", "972300002");
-        mount_row_first(&server, entry.clone(), 1).await;
-        mount_row(&server, done(entry, "FLL", "Buy", "5")).await;
-        mount_row(&server, stop).await;
+        let last = posts.len() - 1;
+        for (i, answer) in posts.into_iter().enumerate() {
+            let mock = Mock::given(method("POST"))
+                .and(path("/v3/orderexecution/orders"))
+                .respond_with(answer);
+            let mock = if i == last {
+                mock
+            } else {
+                mock.up_to_n_times(1)
+            };
+            mock.mount(&server).await;
+        }
+        if let Some(order) = first {
+            mount_row_first(&server, order, 1).await;
+        }
+        for order in rows {
+            mount_row(&server, order).await;
+        }
         Mock::given(method("DELETE"))
-            .respond_with(
-                ResponseTemplate::new(400).set_body_json(json!({"Message": "Not an open order."})),
-            )
+            .respond_with(cancel)
             .mount(&server)
             .await;
-        let words = unconfirmed(&server, &bracket(Exec::Limit(px("5")), vec![pair()])).await;
-        assert_eq!(deleted(&server).await, ["972300003"]);
-        assert!(words.contains("972300002 left in place"), "{words}");
+        let words = unconfirmed(&server, intent).await;
+        (deleted(&server).await, words)
     }
 
-    /// An entry the answer leaves out is the parent its accepted exits name.
+    /// The first tranche's bracket accepted whole, the second's refused.
+    fn second_refused() -> Vec<ResponseTemplate> {
+        vec![
+            answer(
+                200,
+                json!({"Orders": [
+                    {"OrderID": "972300001"}, {"OrderID": "972300002"}, {"OrderID": "972300003"}
+                ]}),
+            ),
+            answer(400, json!({"Message": "Insufficient funds"})),
+        ]
+    }
+
+    /// After a fill the exits accepted are all that protects the shares, so they stay
+    /// and the error names them. A row that deletes shows a DELETE would be recorded:
+    /// what sends none in the others is `undo` reading the entry executed.
     #[tokio::test]
-    async fn an_unnamed_entry_that_executed_keeps_its_exits() {
-        let server = MockServer::start().await;
-        mount_post(
-            &server,
-            "/v3/orderexecution/orders",
-            json!({"Orders": [{"OrderID": "972300001"}, {"OrderID": "972300002"}]}),
-        )
-        .await;
+    async fn an_undone_group_keeps_the_exits_of_an_entry_that_executed() {
         let [entry, take, stop] = bracket_rows("972300003", "972300001", "972300002");
-        mount_row(&server, done(entry, "FLL", "Buy", "5")).await;
-        mount_row(&server, take).await;
-        mount_row(&server, stop).await;
-        mount_deletes(&server).await;
-        let words = unconfirmed(&server, &bracket(Exec::Market, vec![pair()])).await;
-        assert_eq!(deleted(&server).await, Vec::<String>::new());
-        assert!(
-            words.contains("972300001, 972300002 left in place"),
-            "{words}"
-        );
+        let filled = done(entry.clone(), "FLL", "Buy", "5");
+        let target_refused = || {
+            vec![answer(
+                200,
+                json!({"Orders": [
+                    {"Error": "FAILED", "Message": "Order failed.", "OrderID": "972300001"},
+                    {"OrderID": "972300002"},
+                    {"OrderID": "972300003"}
+                ]}),
+            )]
+        };
+        let cancelled = || answer(200, json!({"Message": "Cancel request sent"}));
+        let not_open = || answer(400, json!({"Message": "Not an open order."}));
+        let mut by_day = bracket(Exec::Market, vec![pair()]);
+        if let OrderKind::Order { tif, .. } = &mut by_day.kind {
+            *tif = Tif::Day;
+        }
+        let ko = row("100000058", "Market", &[]);
+        for (case, intent, posts, first, rows, cancel, deleted, said) in [
+            (
+                "its target refused",
+                bracket(Exec::Market, vec![pair()]),
+                target_refused(),
+                None,
+                vec![filled.clone(), stop.clone()],
+                cancelled(),
+                vec![],
+                vec![
+                    "entry 972300003 executed 1 (Status FLL)",
+                    "972300002 left in place",
+                ],
+            ),
+            (
+                "filled between its read and its cancel: the read after the refused cancel decides",
+                bracket(Exec::Limit(px("5")), vec![pair()]),
+                target_refused(),
+                Some(entry),
+                vec![filled.clone(), stop.clone()],
+                not_open(),
+                vec!["972300003"],
+                vec!["972300002 left in place"],
+            ),
+            (
+                "unnamed by the answer: the parent its accepted exits name",
+                bracket(Exec::Market, vec![pair()]),
+                vec![answer(
+                    200,
+                    json!({"Orders": [{"OrderID": "972300001"}, {"OrderID": "972300002"}]}),
+                )],
+                None,
+                vec![filled.clone(), take.clone(), stop.clone()],
+                cancelled(),
+                vec![],
+                vec!["972300001, 972300002 left in place"],
+            ),
+            (
+                "another tranche refused after it filled",
+                bracket(Exec::Market, vec![pair(), pair()]),
+                second_refused(),
+                None,
+                vec![filled, take, stop],
+                cancelled(),
+                vec![],
+                vec!["972300001, 972300002 left in place"],
+            ),
+            // Walk 11: the entry filled while its two DAY exits were refused after 16:00.
+            (
+                "both exits refused, its cancel answered Not an open order.",
+                by_day,
+                vec![answer(
+                    200,
+                    json!({"Orders": [
+                        {"Error": "FAILED", "Message": "Order failed. Reason: No Day orders after 4:00PM Eastern", "OrderID": "100000056"},
+                        {"Error": "FAILED", "Message": "Order failed. Reason: No Day orders after 4:00PM Eastern", "OrderID": "100000057"},
+                        {"Message": "Sent order: Buy 5 KO @ Market", "OrderID": "100000058"}
+                    ]}),
+                )],
+                Some(ko.clone()),
+                vec![done(ko, "FLL", "Buy", "5")],
+                not_open(),
+                vec!["100000058"],
+                vec![
+                    "100000058",
+                    "executed 1 (Status FLL)",
+                    "no exit working",
+                    "reconcile will settle it",
+                ],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (sent, words) = undone(&intent, posts, first, rows, cancel).await;
+            assert_eq!(sent, deleted, "{case}");
+            for word in said {
+                assert!(words.contains(word), "{case}: {word}: {words}");
+            }
+        }
     }
 
-    /// A tranche refused after another's entry filled undoes nothing of the
-    /// filled one: its exits stay and are named.
+    /// An entry that did not execute is cancelled, and its exits only once it reads done.
+    /// A cancel the venue refuses is named, never reported as done, and an entry whose row
+    /// can't be read says nothing of its exits, so neither does the error.
     #[tokio::test]
-    async fn a_rollback_leaves_the_exits_of_a_member_that_executed() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Orders": [
-                {"OrderID": "972300001"}, {"OrderID": "972300002"}, {"OrderID": "972300003"}
-            ]})))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .respond_with(
-                ResponseTemplate::new(400).set_body_json(json!({"Message": "Insufficient funds"})),
-            )
-            .mount(&server)
-            .await;
-        let [entry, take, stop] = bracket_rows("972300003", "972300001", "972300002");
-        mount_row(&server, done(entry, "FLL", "Buy", "5")).await;
-        mount_row(&server, take).await;
-        mount_row(&server, stop).await;
-        mount_deletes(&server).await;
-        let words = unconfirmed(&server, &bracket(Exec::Market, vec![pair(), pair()])).await;
-        assert_eq!(deleted(&server).await, Vec::<String>::new());
-        assert!(
-            words.contains("972300001, 972300002 left in place"),
-            "{words}"
-        );
-    }
-
-    /// An entry whose row can't be read says nothing of its exits, so the error
-    /// claims nothing of them either.
-    #[tokio::test]
-    async fn a_rollback_whose_entry_is_unread_claims_nothing_of_its_exits() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Orders": [
-                {"OrderID": "972300001"}, {"OrderID": "972300002"}, {"OrderID": "972300003"}
-            ]})))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .respond_with(
-                ResponseTemplate::new(400).set_body_json(json!({"Message": "Insufficient funds"})),
-            )
-            .mount(&server)
-            .await;
-        mount_deletes(&server).await;
-        let intent = bracket(Exec::Limit(px("5")), vec![pair(), pair()]);
-        let words = unconfirmed(&server, &intent).await;
-        assert_eq!(deleted(&server).await, ["972300003"]);
-        assert!(words.contains("entry 972300003 unread"), "{words}");
-        assert!(words.contains("its exits unread"), "{words}");
-        assert!(!words.contains("no exit working"), "{words}");
+    async fn an_undone_group_cancels_an_unexecuted_entry_and_claims_only_what_it_read() {
+        // The measured partial refusal: SIM refused a bracket's target and rested its
+        // entry and stop (`100000047`-`35`).
+        let [measured, _, stop] = bracket_rows("100000049", "100000047", "100000048");
+        let refused = done(row("100000047", "Limit", &[]), "REJ", "Sell", "20");
+        let mut working = row("972300003", "Limit", &[]);
+        working["Status"] = json!("ACK");
+        let mut second = pair();
+        second.take = Some(px("21"));
+        second.stop.price = px("3");
+        let limit = || Exec::Limit(px("5"));
+        for (case, intent, posts, first, rows, cancel, deleted, said, unsaid) in [
+            (
+                "the entry reads done after its cancel, and the stop follows it",
+                bracket(limit(), vec![pair()]),
+                vec![answer(
+                    200,
+                    json!({"Orders": [
+                        {"Error": "FAILED", "Message": "Order failed. Reason: Order price is less than the minimum extra-marketable price", "OrderID": "100000047"},
+                        {"Message": "Sent order: Sell 1 F @ 4.00 Stop Market", "OrderID": "100000048"},
+                        {"Message": "Sent order: Buy 1 F @ 5.00 Limit", "OrderID": "100000049"}
+                    ]}),
+                )],
+                Some(measured.clone()),
+                vec![done(measured, "OUT", "Buy", "5"), stop, refused],
+                answer(200, json!({"Message": "Cancel request sent"})),
+                vec!["100000049", "100000048"],
+                vec![
+                    "entry 100000049 ended unfilled (Status OUT)",
+                    "accepted member 100000048 cancelled",
+                ],
+                None,
+            ),
+            (
+                "the venue refuses the cancel",
+                bracket(limit(), vec![pair(), second]),
+                second_refused(),
+                None,
+                vec![working],
+                answer(500, json!({"Message": "boom"})),
+                vec!["972300003"],
+                vec!["entry 972300003 still working, not cancelled"],
+                None,
+            ),
+            (
+                "the entry can't be read",
+                bracket(limit(), vec![pair(), pair()]),
+                second_refused(),
+                None,
+                vec![],
+                answer(200, json!({"Message": "Cancel request sent"})),
+                vec!["972300003"],
+                vec!["entry 972300003 unread", "its exits unread"],
+                Some("no exit working"),
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (sent, words) = undone(&intent, posts, first, rows, cancel).await;
+            assert_eq!(sent, deleted, "{case}");
+            for word in said {
+                assert!(words.contains(word), "{case}: {word}: {words}");
+            }
+            if let Some(word) = unsaid {
+                assert!(!words.contains(word), "{case}: {word}: {words}");
+            }
+        }
     }
 
     /// A MultiBracket posts one bracket per tranche and acks one parent; the
@@ -5110,41 +4675,46 @@ mod tests {
     /// while the call names Taji's label, and naming the VENUE's id in the call
     /// is refused like any other foreign name.
     #[tokio::test]
-    async fn the_url_carries_the_venue_id_while_the_call_names_the_label() {
+    async fn the_url_carries_the_venue_id_while_a_call_names_only_the_label() {
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/v3/brokerage/accounts/{VENUE_ACCOUNT}/positions"
-            )))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"Errors": [], "Positions": []})),
-            )
-            .mount(&server)
-            .await;
+        for list in ["positions", "orders", "historicalorders"] {
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/v3/brokerage/accounts/{VENUE_ACCOUNT}/{list}"
+                )))
+                .respond_with(answer(
+                    200,
+                    json!({"Errors": [], "Positions": [], "Orders": []}),
+                ))
+                .mount(&server)
+                .await;
+        }
         let b = broker_at(&server);
+        let since = jiff::Timestamp::UNIX_EPOCH;
         b.positions("token", LABEL)
             .await
             .expect("the label is the name this broker answers for");
-        assert!(
-            b.positions("token", VENUE_ACCOUNT).await.is_err(),
-            "the venue id is the routing word, not a name calls may address"
-        );
-    }
-
-    #[tokio::test]
-    async fn positions_and_orders_refuse_a_call_for_another_account() {
-        let b = broker();
-        assert!(b.positions("token", "SIM999999M").await.is_err());
-        assert!(
-            b.orders_since("token", "SIM999999M", jiff::Timestamp::UNIX_EPOCH)
-                .await
-                .is_err()
-        );
+        b.orders_since("token", LABEL, since)
+            .await
+            .expect("and lists for");
+        // The venue id is the routing word, not a name calls may address.
+        for foreign in [VENUE_ACCOUNT, "SIM999999M"] {
+            for refused in [
+                b.positions("token", foreign).await.map(drop),
+                b.orders_since("token", foreign, since).await.map(drop),
+            ] {
+                assert!(
+                    matches!(&refused, Err(BrokerageError::Provider(why)) if why.contains("is scoped to account")),
+                    "{foreign}: {refused:?}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn the_adapter_declares_what_it_sends() {
+    fn the_adapter_binds_under_the_venues_word_and_declares_what_it_sends() {
         let b = broker();
+        assert_eq!(b.broker_id(), crate::venue().broker_id());
         let caps = b.capabilities();
         assert!(caps.get(InstrumentClass::Equity).trade);
         assert!(caps.get(InstrumentClass::Option).trade);

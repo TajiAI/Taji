@@ -349,44 +349,48 @@ mod tests {
     }
 
     #[test]
-    fn the_stream_url_is_v3_and_carries_the_bar_shape() {
-        let u = stream_url(&it("future:NQU26"), BarUnit::one_minute(), 200, None).unwrap();
-        assert_eq!(
-            u,
-            "https://api.tradestation.com/v3/marketdata/stream/barcharts/NQU26?interval=1&unit=Minute&barsback=200"
-        );
-        assert_eq!(
-            stream_url(
-                &it("equity:AAPL"),
-                BarUnit::one_minute(),
+    fn a_stream_url_is_v3_in_the_vendors_spelling_with_its_barsback_in_range() {
+        use crate::bars::SessionTemplate::UseqPre;
+        for (item, barsback, session, path) in [
+            (
+                "future:NQU26",
+                200,
+                None,
+                "NQU26?interval=1&unit=Minute&barsback=200",
+            ),
+            (
+                "equity:AAPL",
                 1,
-                Some(crate::bars::SessionTemplate::UseqPre)
-            )
-            .unwrap(),
-            "https://api.tradestation.com/v3/marketdata/stream/barcharts/AAPL?interval=1&unit=Minute&barsback=1&sessiontemplate=USEQPre"
-        );
-        assert!(
-            u.starts_with("https://api.tradestation.com/v3/marketdata/stream/barcharts/NQU26?")
-        );
-        assert!(u.contains("interval=1"));
-        assert!(u.contains("unit=Minute"));
-        assert!(u.contains("barsback=200"));
-    }
-
-    #[test]
-    fn a_pair_and_an_index_stream_in_the_vendors_spelling() {
-        assert_eq!(
-            stream_url(&it("crypto:BTC/USD"), BarUnit::one_minute(), 1, None).unwrap(),
-            "https://api.tradestation.com/v3/marketdata/stream/barcharts/BTCUSD?interval=1&unit=Minute&barsback=1"
-        );
-        let index = stream_url(&it("index:$SPX"), BarUnit::one_minute(), 1, None).unwrap();
-        assert!(index.contains("/barcharts/$SPX.X?"), "{index}");
-    }
-
-    #[test]
-    fn an_out_of_range_barsback_is_refused_locally() {
-        assert!(stream_url(&it("future:NQU26"), BarUnit::one_minute(), 0, None).is_err());
-        assert!(stream_url(&it("future:NQU26"), BarUnit::one_minute(), 57_601, None).is_err());
+                Some(UseqPre),
+                "AAPL?interval=1&unit=Minute&barsback=1&sessiontemplate=USEQPre",
+            ),
+            (
+                "crypto:BTC/USD",
+                1,
+                None,
+                "BTCUSD?interval=1&unit=Minute&barsback=1",
+            ),
+            (
+                "index:$SPX",
+                1,
+                None,
+                "$SPX.X?interval=1&unit=Minute&barsback=1",
+            ),
+        ] {
+            assert_eq!(
+                stream_url(&it(item), BarUnit::one_minute(), barsback, session).expect(item),
+                format!("https://api.tradestation.com/v3/marketdata/stream/barcharts/{path}"),
+                "{item}"
+            );
+        }
+        for barsback in [0, 57_601] {
+            let Err(TsError::InvalidRequest(why)) =
+                stream_url(&it("future:NQU26"), BarUnit::one_minute(), barsback, None)
+            else {
+                panic!("barsback {barsback}: must be refused as an invalid request");
+            };
+            assert_eq!(why, format!("stream barsback {barsback} outside 1..=57600"));
+        }
     }
 
     #[test]
