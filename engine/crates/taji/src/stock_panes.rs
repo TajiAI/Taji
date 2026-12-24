@@ -400,7 +400,7 @@ pub struct ViewProps {
     pub root: ViewNode,
 }
 
-/// A named value: a word of a read spells it `$<name>`.
+/// A named value: a word of a read, or a `text`, spells it `$<name>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ViewParam {
@@ -429,6 +429,11 @@ pub enum ViewParam {
     Toggle {
         /// Its value now.
         default: bool,
+    },
+    /// A `symbol_input`'s: any one item.
+    Symbol {
+        /// Its value now, an item as `equity:SPY`.
+        default: String,
     },
 }
 
@@ -508,6 +513,24 @@ pub enum ViewNode {
         /// The control's words; the param's name when unset.
         #[serde(default)]
         label: Option<String>,
+    },
+    /// Sets a `symbol` param from Taji's symbol search.
+    SymbolInput {
+        /// The param's name.
+        param: String,
+        /// The control's words; the param's name when unset.
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// A paragraph with live figures in it.
+    Text {
+        /// At most 500 characters: `{<name>}` prints that figure, `$<param>` that param as its control shows it.
+        #[schemars(length(min = 1, max = 500))]
+        text: String,
+        /// At most 8, each by the name the text's braces hold.
+        #[serde(default)]
+        #[schemars(extend("maxProperties" = 8))]
+        figures: BTreeMap<String, ViewFigure>,
     },
     /// A labelled figure.
     Stat {
@@ -591,6 +614,15 @@ pub enum ViewNode {
         #[schemars(length(min = 1, max = 12))]
         levels: Vec<ViewLevel>,
     },
+    /// One symbol's bars as candles.
+    Candles {
+        /// `bars` of one symbol, `GET /get/bars` with these words.
+        source: ProductRead,
+        /// Prices drawn as lines across them, at most 4.
+        #[serde(default)]
+        #[schemars(length(max = 4))]
+        levels: Vec<ViewLevel>,
+    },
     /// `template` once a row of a product.
     Repeat {
         source: ProductRead,
@@ -622,7 +654,17 @@ pub struct ViewBinding {
     pub column: String,
 }
 
-/// One named price of a view's `levels`.
+/// One figure of a `text`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewFigure {
+    pub value: ViewBinding,
+    /// How it prints; as served when unset.
+    #[serde(default)]
+    pub format: Option<Format>,
+}
+
+/// One named price of a view's `levels` or `candles`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewLevel {
@@ -670,14 +712,14 @@ pub enum ViewAction {
 pub enum ParamValue {
     Toggle(bool),
     Number(f64),
-    Select(String),
+    Word(String),
 }
 
 /// The symbol an action names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ViewSymbol {
-    /// An item, `equity:SPY`, or `$<param>` of a `select` param.
+    /// An item, `equity:SPY`, or `$<param>` of a `symbol` or `select` param.
     Item(String),
     /// The item in a column of the enclosing `repeat`'s row.
     Row(RowColumn),
@@ -724,6 +766,8 @@ const DENIED_ROOTS: [&str; 17] = [
 const PAYOFF_READ: &str = "options/payoff";
 /// The `/read/` route a `smile` and a `surface` draw.
 const SURFACE_READ: &str = "options/surface";
+/// The product `candles` draw.
+const CANDLES_READ: &str = "bars";
 
 /// One read a view's node makes: a product, its words and the columns drawn.
 struct ViewRead<'a> {
@@ -814,10 +858,13 @@ impl ViewProps {
                     .map_err(|why| format!("words.{word}: {why}"))?;
             }
         }
-        let count = |what: &str, n: usize, most: usize| match n {
-            0 => Err(format!("{what} names none")),
+        let capped = |what: &str, n: usize, most: usize| match n {
             n if n > most => Err(format!("{what} takes at most {most}")),
             _ => Ok(()),
+        };
+        let count = |what: &str, n: usize, most: usize| match n {
+            0 => Err(format!("{what} names none")),
+            n => capped(what, n, most),
         };
         match node {
             ViewNode::Grid {
@@ -848,6 +895,25 @@ impl ViewProps {
                 ViewParam::Toggle { .. } => {}
                 _ => return Err(format!("{param} is no toggle param")),
             },
+            ViewNode::SymbolInput { param, .. } => match self.param(param)? {
+                ViewParam::Symbol { .. } => {}
+                _ => return Err(format!("{param} is no symbol param")),
+            },
+            ViewNode::Text { text, figures } => {
+                if text.trim().is_empty() {
+                    return Err("text has no words".into());
+                }
+                capped("text", text.chars().count(), 500)
+                    .map_err(|why| format!("{why} characters"))?;
+                capped("figures", figures.len(), 8)?;
+                self.sentence(text, figures)?;
+            }
+            ViewNode::Candles { source, levels } => {
+                if source.product != CANDLES_READ {
+                    return Err(format!("it draws {CANDLES_READ}, not {}", source.product));
+                }
+                capped("levels", levels.len(), 4)?;
+            }
             _ => {}
         }
         match node.action() {
@@ -856,6 +922,41 @@ impl ViewProps {
             }
             None => Ok(()),
         }
+    }
+
+    /// A `text`'s words: each brace holds the name of one of `figures`, each
+    /// `$<name>` is a param, and there is no markup.
+    fn sentence(&self, text: &str, figures: &BTreeMap<String, ViewFigure>) -> Result<(), String> {
+        let stray = || "a brace holds a figure's name alone, as {last}".to_owned();
+        let word = |name: &str| {
+            !name.is_empty() && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        };
+        let mut rest = text;
+        while let Some(at) = rest.find(['{', '}']) {
+            let (name, after) = (rest[at..].strip_prefix('{'))
+                .and_then(|held| held.split_once('}'))
+                .filter(|(name, _)| !name.contains('{'))
+                .ok_or_else(stray)?;
+            match figures.contains_key(name) {
+                true if rest[..at].ends_with('$') => {
+                    return Err(format!("write {{{name}}}: its format prints it"));
+                }
+                true => rest = after,
+                false if !word(name) => return Err(stray()),
+                false if self.params.contains_key(name) => {
+                    return Err(format!("no figure {name}: write ${name} for the param"));
+                }
+                false if figures.is_empty() => {
+                    return Err(format!("no figure {name}: it has none"));
+                }
+                false => {
+                    let has: Vec<&str> = figures.keys().map(String::as_str).collect();
+                    return Err(format!("no figure {name}: it has {}", has.join(", ")));
+                }
+            }
+        }
+        no_markup(text)?;
+        self.substituted(text).map(|_| ())
     }
 
     fn param(&self, name: &str) -> Result<&ViewParam, String> {
@@ -875,10 +976,11 @@ impl ViewProps {
             ViewSymbol::Row(_) => Err("symbol: a column is a repeat's row's".to_owned()),
             ViewSymbol::Item(item) => match item.strip_prefix('$') {
                 Some(name) => match self.param(name)? {
+                    ViewParam::Symbol { .. } => Ok(()),
                     ViewParam::Select { options, .. } => {
                         (options.iter()).try_for_each(|option| item_of(&option.value))
                     }
-                    _ => Err(format!("{name} is no select param")),
+                    _ => Err(format!("{name} is no symbol or select param")),
                 },
                 None => item_of(item),
             },
@@ -943,6 +1045,16 @@ impl ViewProps {
     fn never(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for placed in self.nodes() {
+            if let ViewNode::Candles { source, .. } = placed.node
+                && let Some(Ok(symbols)) =
+                    (source.words.get("symbols")).map(|symbols| self.substituted(symbols))
+                // A spread's legs are one item.
+                && symbols.contains(',')
+                && item_of(&symbols).is_err()
+            {
+                let why = format!("candles draw one symbol, not {symbols}");
+                out.push((placed.id.clone(), why));
+            }
             for read in placed.reads().unwrap_or_default() {
                 let words = (read.words.iter())
                     .map(|(word, value)| Ok((word.clone(), self.substituted(value)?)))
@@ -1002,9 +1114,10 @@ impl ViewParam {
                         return Err(format!("{} is an option twice", option.value));
                     }
                 }
-                self.takes(&ParamValue::Select(default.clone()))
+                self.takes(&ParamValue::Word(default.clone()))
             }
             Self::Toggle { .. } => Ok(()),
+            Self::Symbol { default } => item_of(default),
         }
     }
 
@@ -1018,13 +1131,14 @@ impl ViewParam {
                     Ok(())
                 }
             }
-            (Self::Select { options, .. }, ParamValue::Select(value)) => {
+            (Self::Select { options, .. }, ParamValue::Word(value)) => {
                 if options.iter().any(|option| option.value == *value) {
                     Ok(())
                 } else {
                     Err(format!("{value} is none of the options"))
                 }
             }
+            (Self::Symbol { .. }, ParamValue::Word(value)) => item_of(value),
             _ => Err("the value is not of the param's type".into()),
         }
     }
@@ -1033,7 +1147,7 @@ impl ViewParam {
     fn word(&self) -> String {
         match self {
             Self::Number { default, .. } => default.to_string(),
-            Self::Select { default, .. } => default.clone(),
+            Self::Select { default, .. } | Self::Symbol { default } => default.clone(),
             Self::Toggle { default } => default.to_string(),
         }
     }
@@ -1060,7 +1174,8 @@ impl ViewNode {
             Self::Slider { label, .. }
             | Self::NumberInput { label, .. }
             | Self::Segmented { label, .. }
-            | Self::Switch { label, .. } => label.as_deref().into_iter().collect(),
+            | Self::Switch { label, .. }
+            | Self::SymbolInput { label, .. } => label.as_deref().into_iter().collect(),
             Self::Stat { label, .. } => vec![label],
             Self::Table { columns, .. } | Self::Paths { columns, .. } => labels(columns).collect(),
             Self::Profile {
@@ -1074,7 +1189,7 @@ impl ViewNode {
                         .filter_map(|aside| aside.label.as_deref()),
                 )
                 .collect(),
-            Self::Levels { levels, .. } => {
+            Self::Levels { levels, .. } | Self::Candles { levels, .. } => {
                 levels.iter().map(|level| level.label.as_str()).collect()
             }
             _ => Vec::new(),
@@ -1119,7 +1234,11 @@ impl<'a> Placed<'a> {
             | ViewNode::Slider { .. }
             | ViewNode::NumberInput { .. }
             | ViewNode::Segmented { .. }
-            | ViewNode::Switch { .. } => Vec::new(),
+            | ViewNode::Switch { .. }
+            | ViewNode::SymbolInput { .. } => Vec::new(),
+            ViewNode::Text { figures, .. } => (figures.values())
+                .map(|figure| bound(&figure.value))
+                .collect::<Result<_, _>>()?,
             ViewNode::Stat { value, delta, .. } => (std::iter::once(value).chain(delta))
                 .map(bound)
                 .collect::<Result<_, _>>()?,
@@ -1167,6 +1286,9 @@ impl<'a> Placed<'a> {
             ViewNode::Levels { price, levels } => std::iter::once(price)
                 .chain(levels.iter().map(|level| &level.value))
                 .map(bound)
+                .collect::<Result<_, _>>()?,
+            ViewNode::Candles { source, levels } => std::iter::once(Ok(of(source, Vec::new())))
+                .chain(levels.iter().map(|level| bound(&level.value)))
                 .collect::<Result<_, _>>()?,
         };
         if let Some(
@@ -1239,19 +1361,24 @@ fn no_expression(text: &str) -> Result<(), String> {
 /// would not show; any other `$` is literal (`Revenue $bn`).
 fn plain(text: &str, params: &BTreeMap<String, ViewParam>) -> Result<(), String> {
     no_expression(text)?;
-    let tag = |at: usize| {
-        text[at + 1..]
-            .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
-    };
-    if text.match_indices('<').any(|(at, _)| tag(at)) {
-        return Err(format!("{text}: text holds no markup"));
-    }
+    no_markup(text)?;
     let mut rest = text;
     while let Some((_, name, after)) = reference(rest) {
         if params.contains_key(name) {
             return Err(format!("{text}: text takes no ${name}"));
         }
         rest = after;
+    }
+    Ok(())
+}
+
+fn no_markup(text: &str) -> Result<(), String> {
+    let tag = |at: usize| {
+        text[at + 1..]
+            .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+    };
+    if text.match_indices('<').any(|(at, _)| tag(at)) {
+        return Err(format!("{text}: text holds no markup"));
     }
     Ok(())
 }
@@ -2174,11 +2301,11 @@ mod tests {
             ),
             (
                 json!({"op": "remove", "path": "/params/a~1b"}),
-                "no a/b in /params: it has free, on, pick",
+                "no a/b in /params: it has free, on, pick, sym",
             ),
             (
                 json!({"op": "copy", "from": "/params/n", "path": "/params/m"}),
-                "no n in /params: it has free, on, pick",
+                "no n in /params: it has free, on, pick, sym",
             ),
         ] {
             let first = json!({"op": "remove", "path": "/params/n"});
@@ -2780,7 +2907,8 @@ mod tests {
                 "n": {"type": "number", "default": 5, "min": 0, "max": 10},
                 "free": {"type": "number", "default": 5},
                 "pick": {"type": "select", "default": "a", "options": [{"value": "a"}, {"value": "b"}]},
-                "on": {"type": "toggle", "default": true}},
+                "on": {"type": "toggle", "default": true},
+                "sym": {"type": "symbol", "default": "equity:NVDA"}},
             "root": root})
     }
 
@@ -2842,6 +2970,10 @@ mod tests {
                     json!({"type": "levels", "price": {"product": "quotes", "column": "last"},
                            "levels": [{"label": "x", "tone": "up", "value": {"product": product, "column": "c"}}]}),
                     json!({"type": "repeat", "source": source, "template": {"type": "stack", "children": []}}),
+                    json!({"type": "text", "text": "x", "figures": {"a": {"value": {"product": product, "column": "c"}}}}),
+                    json!({"type": "candles", "source": source}),
+                    json!({"type": "candles", "source": {"product": "bars"},
+                           "levels": [{"label": "x", "tone": "up", "value": {"product": product, "column": "c"}}]}),
                 ] {
                     let why = bad(VIEW, view(json!({"type": "stack", "children": [node]})));
                     assert_eq!(why, format!("root.children[0]: a view may not read {root}"));
@@ -2911,8 +3043,9 @@ mod tests {
             ("number_input", vec!["n", "free"]),
             ("segmented", vec!["pick"]),
             ("switch", vec!["on"]),
+            ("symbol_input", vec!["sym"]),
         ] {
-            for param in ["n", "free", "pick", "on", "gone"] {
+            for param in ["n", "free", "pick", "on", "sym", "gone"] {
                 assert_eq!(
                     check(VIEW, &control(kind, param)).is_ok(),
                     takes.contains(&param),
@@ -2950,6 +3083,15 @@ mod tests {
         ] {
             bad(VIEW, param(name, one));
         }
+        for item in ["NVDA", "equity:SPY,equity:QQQ"] {
+            assert_eq!(
+                bad(
+                    VIEW,
+                    param("sym", json!({"type": "symbol", "default": item}))
+                ),
+                format!("params.sym: {item} is no item, as equity:SPY")
+            );
+        }
     }
 
     #[test]
@@ -2959,9 +3101,12 @@ mod tests {
             json!({"type": "set_param", "param": "n", "value": 3}),
             json!({"type": "set_param", "param": "pick", "value": "b"}),
             json!({"type": "set_param", "param": "on", "value": false}),
+            json!({"type": "set_param", "param": "sym", "value": "index:$SPX"}),
             json!({"type": "set_symbol", "symbol": "equity:SPY"}),
+            json!({"type": "set_symbol", "symbol": "$sym"}),
             json!({"type": "ask_draft", "text": "Why under $5?"}),
             json!({"type": "stage_draft", "symbol": "equity:SPY", "side": "sell", "qty": "$n", "price": "12.50"}),
+            json!({"type": "stage_draft", "symbol": "$sym", "side": "buy"}),
         ] {
             assert_eq!(check(VIEW, &act(action.clone())), Ok(()), "{action}");
         }
@@ -2973,8 +3118,10 @@ mod tests {
             json!({"type": "set_param", "param": "n", "value": 11}),
             json!({"type": "set_param", "param": "n", "value": "$n + 1"}),
             json!({"type": "set_param", "param": "pick", "value": "c"}),
+            json!({"type": "set_param", "param": "sym", "value": "AMD"}),
             json!({"type": "set_symbol", "symbol": "SPY"}),
             json!({"type": "set_symbol", "symbol": "$pick"}),
+            json!({"type": "set_symbol", "symbol": "$n"}),
             json!({"type": "set_symbol", "symbol": {"column": "symbol"}}),
             json!({"type": "ask_draft", "text": " "}),
             json!({"type": "ask_draft", "text": "x", "send": true}),
@@ -3021,7 +3168,7 @@ mod tests {
         bad(VIEW, json!({}));
     }
 
-    /// `Revenue $bn` is money; `$n` is the view's own param, which only a word reads.
+    /// `Revenue $bn` is money; `$n` is the view's own param, which only a word and a `text` read.
     #[test]
     fn printed_text_holds_any_dollar_word_but_a_param_the_view_declares() {
         let quote = json!({"product": "quotes", "column": "last"});
@@ -3058,9 +3205,20 @@ mod tests {
                 assert!(why.ends_with(&format!("{text}: text takes no $n")), "{why}");
             }
         }
+        let last = json!({"value": quote, "format": "price"});
+        for text in [
+            "$sym is at {last}, $n days, $pick, $on",
+            "{last} is still {last}",
+            "No figure at all",
+            "$SPX under $50 or $5bn, P/E < 7",
+            &"é".repeat(500),
+        ] {
+            let node = json!({"type": "text", "text": text, "figures": {"last": last}});
+            assert_eq!(check(VIEW, &view(node)), Ok(()), "{text}");
+        }
     }
 
-    /// Props off the schema are refused at the innermost node that is, however deep.
+    /// Props off the schema, or a part no view holds, are refused at the innermost node that is, however deep.
     #[test]
     fn a_misfit_is_named_by_its_node() {
         let deep = |part: Value| {
@@ -3070,6 +3228,20 @@ mod tests {
                  "template": {"type": "card", "children": [part]}}]}))
         };
         let bars = |limit: Value| json!({"type": "table", "source": {"product": "bars", "words": {"limit": limit}}});
+        // Its figures read the repeat's row.
+        let text = |text: &str| {
+            json!({"type": "text", "text": text, "figures": {
+                "chg": {"value": {"column": "change_pct"}, "format": "percent"},
+                "last": {"value": {"column": "last"}}}})
+        };
+        let nine: Map<String, Value> = (0..9)
+            .map(|i| (format!("f{i}"), json!({"value": {"column": "last"}})))
+            .collect();
+        let candles = |product: &str, levels: usize| {
+            let level = json!({"label": "x", "tone": "up", "value": {"column": "last"}});
+            json!({"type": "candles", "source": {"product": product, "words": {"symbols": "$sym"}},
+                "levels": vec![level; levels]})
+        };
         for (part, why) in [
             (
                 bars(json!(20)),
@@ -3083,9 +3255,67 @@ mod tests {
                 json!({"type": "section", "children": []}),
                 "missing field `title`",
             ),
+            (text("At {hi}"), "no figure hi: it has chg, last"),
+            (
+                json!({"type": "text", "text": "At {hi}"}),
+                "no figure hi: it has none",
+            ),
+            (
+                text("{sym} rose"),
+                "no figure sym: write $sym for the param",
+            ),
+            (
+                text("${sym} rose"),
+                "no figure sym: write $sym for the param",
+            ),
+            (text("At ${last}"), "write {last}: its format prints it"),
+            (
+                text("At {last:.2f}"),
+                "a brace holds a figure's name alone, as {last}",
+            ),
+            (
+                text("At {{last}}"),
+                "a brace holds a figure's name alone, as {last}",
+            ),
+            (
+                text("At {last"),
+                "a brace holds a figure's name alone, as {last}",
+            ),
+            (
+                text("At last}"),
+                "a brace holds a figure's name alone, as {last}",
+            ),
+            (
+                text("At {}"),
+                "a brace holds a figure's name alone, as {last}",
+            ),
+            (
+                text("At ${last * 2}"),
+                "a brace holds a figure's name alone, as {last}",
+            ),
+            (text("$foo rose"), "no param foo"),
+            (
+                text("At <b>{last}</b>"),
+                "At <b>{last}</b>: text holds no markup",
+            ),
+            (text(" "), "text has no words"),
+            (text(&"é".repeat(501)), "text takes at most 500 characters"),
+            (
+                json!({"type": "text", "text": "x", "figures": nine}),
+                "figures takes at most 8",
+            ),
+            (
+                json!({"type": "symbol_input", "param": "pick"}),
+                "pick is no symbol param",
+            ),
+            (candles("quotes", 0), "it draws bars, not quotes"),
+            (candles("bars", 5), "levels takes at most 4"),
         ] {
             let at = "root.children[1].template.children[0]";
             assert_eq!(bad(VIEW, deep(part)), format!("{at}: {why}"));
+        }
+        for levels in [0, 4] {
+            assert_eq!(check(VIEW, &deep(candles("bars", levels))), Ok(()));
         }
         assert_eq!(bad(VIEW, json!({"title": "x"})), "missing field `root`");
     }
@@ -3208,15 +3438,23 @@ mod tests {
             json!({"type": "tick", "value": {"product": product,
                 "words": {"symbols": "$who", "calc": calc}, "column": "x"}})
         };
+        let quote =
+            json!({"value": {"product": "quotes", "words": {"symbols": "$sym"}, "column": "last"}});
         let props = json!({"params": {
                 "who": {"type": "select", "default": "equity:SPY", "options": [{"value": "equity:SPY"}]},
-                "risk": {"type": "number", "default": 1}},
+                "risk": {"type": "number", "default": 1},
+                "sym": {"type": "symbol", "default": "equity:SPY"}},
             "root": {"type": "stack", "children": [
                 sum("quotes", "x = last; near = chains.strike"),
                 sum("quotes", "x = quotes[symbols=$who&calc=y = last * $risk].y"),
                 {"type": "tick", "value": {"product": "calc", "words": {"calc": "x = usd(1000) * $risk%"}, "column": "x"}},
                 {"type": "tick", "value": {"product": "calc", "words": {"calc": "x = acme.flow[symbols=$who].net"}, "column": "x"}},
-                sum("taji.sessions", "x = gap_pct * 2")]}});
+                sum("taji.sessions", "x = gap_pct * 2"),
+                {"type": "text", "text": "$sym is at {last}", "figures": {"last": quote}},
+                {"type": "text", "text": "$sym is at {last}, high {high}", "figures": {"last": quote,
+                    "high": {"value": {"product": "details", "words": {"symbols": "$sym"}, "column": "high_52w"}}}},
+                {"type": "candles", "source": {"product": "bars", "words": {"symbols": "$sym"}},
+                 "levels": [{"label": "Last", "tone": "accent", "value": quote["value"]}]}]}});
         assert_eq!(check(VIEW, &props), Ok(()));
         let view = ViewProps::deserialize(&props).expect("a view");
         let nodes = view_readiness(&view, &world);
@@ -3233,7 +3471,11 @@ mod tests {
             "x is its sum's column: {}",
             said(5).1
         );
-        assert_eq!(short(&view, &world).len(), 3);
+        assert_eq!(said(6), (Ready, "Ready: quotes from ON"));
+        assert_eq!((said(7).0, &*products(7)), (MissingData, "details quotes"));
+        assert_eq!((said(8).0, &*products(8)), (MissingData, "bars quotes"));
+        assert_eq!(nodes[8].needs[0].class, Some("equity"));
+        assert_eq!(short(&view, &world).len(), 5);
     }
 
     /// A view takes a provider's pin for a read a provider answers, never for
@@ -3301,6 +3543,59 @@ mod tests {
             taken(figure("x = acme.flow[symbols=equity:SPY].net")),
             Ok(())
         );
+        for item in [
+            "equity:BRK.B",
+            "index:$SPX",
+            "crypto:BTC/USD",
+            "spread:buy:1:SPY270115C00560000,sell:1:SPY270115C00570000",
+        ] {
+            let mut props = figure("x = quotes[symbols=$sym].last");
+            props["params"]["sym"]["default"] = json!(item);
+            assert_eq!(taken(props), Ok(()), "{item}");
+        }
+        let sentence = |calc: &str| {
+            view(json!({"type": "text", "text": "{x}", "figures": {
+                "x": {"value": {"product": "calc", "words": {"calc": calc}, "column": "x"}}}}))
+        };
+        assert!(why(sentence("x = price(450) + 3%")).starts_with("root: calc: x: "));
+    }
+
+    /// A `select` the trader moves can make a list too: the part says so, and the pick stands.
+    #[test]
+    fn candles_over_a_list_are_refused_the_agent_alone() {
+        let candles = |symbols: &str, picked: &str| {
+            json!({"params": {
+                    "pick": {"type": "select", "default": picked, "options": [
+                        {"value": "equity:SPY"}, {"value": "equity:SPY,equity:QQQ"}]},
+                    "strike": {"type": "number", "default": 560}},
+                "root": {"type": "candles", "source": {"product": "bars",
+                    "words": {"symbols": symbols, "timeframe": "D", "limit": "20"}}}})
+        };
+        let list = "equity:SPY,equity:QQQ";
+        let held = candles("$pick", list);
+        for (props, not) in [
+            (candles(list, "equity:SPY"), list),
+            (candles("$pick,equity:QQQ", "equity:SPY"), list),
+            (
+                candles("$pick,equity:SPY", "equity:SPY"),
+                "equity:SPY,equity:SPY",
+            ),
+            (held.clone(), list),
+        ] {
+            assert_eq!(check(VIEW, &props), Ok(()), "{props}");
+            assert_eq!(
+                answerable(VIEW, &props, &Value::Null),
+                Err(Refused::Bad(format!(
+                    "root: candles draw one symbol, not {not}"
+                )))
+            );
+        }
+        let spread = "spread:buy:1:SPY270115C00$strike000,sell:1:SPY270115C00570000";
+        for symbols in ["$pick", spread] {
+            let props = candles(symbols, "equity:SPY");
+            assert_eq!(answerable(VIEW, &props, &Value::Null), Ok(()), "{symbols}");
+        }
+        assert_eq!(answerable(VIEW, &held, &held), Ok(()));
     }
 
     #[test]

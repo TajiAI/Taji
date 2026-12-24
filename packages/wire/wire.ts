@@ -15291,7 +15291,13 @@ export interface components {
             /** Its query words, `symbols` among them; `$<param>` in one is that param's value. */
             words: { [key: string]: string };
         };
-        /** One named price of a view's `levels`. */
+        /** One figure of a `text`. */
+        ViewFigure: {
+            /** How it prints; as served when unset. */
+            format: (components["schemas"]["Format"] | null);
+            value: components["schemas"]["ViewBinding"];
+        };
+        /** One named price of a view's `levels` or `candles`. */
         ViewLevel: {
             /** The price's name. */
             label: string;
@@ -15344,6 +15350,18 @@ export interface components {
             /** The param's name. */
             param: string;
             type: "switch";
+        } | {
+            /** The control's words; the param's name when unset. */
+            label: (string | null);
+            /** The param's name. */
+            param: string;
+            type: "symbol_input";
+        } | {
+            /** At most 8, each by the name the text's braces hold. */
+            figures: { [key: string]: components["schemas"]["ViewFigure"] };
+            /** At most 500 characters: `{<name>}` prints that figure, `$<param>` that param as its control shows it. */
+            text: string;
+            type: "text";
         } | {
             /** What a press does. */
             action: (components["schemas"]["ViewAction"] | null);
@@ -15404,6 +15422,12 @@ export interface components {
             price: components["schemas"]["ViewBinding"];
             type: "levels";
         } | {
+            /** Prices drawn as lines across them, at most 4. */
+            levels: components["schemas"]["ViewLevel"][];
+            /** `bars` of one symbol, `GET /get/bars` with these words. */
+            source: components["schemas"]["ProductRead"];
+            type: "candles";
+        } | {
             source: components["schemas"]["ProductRead"];
             /** Its bindings that name no product read the row. */
             template: components["schemas"]["ViewNode"];
@@ -15434,7 +15458,7 @@ export interface components {
             /** Its height against the others' (its stretch factor). */
             share: number;
         };
-        /** A named value: a word of a read spells it `$<name>`. */
+        /** A named value: a word of a read, or a `text`, spells it `$<name>`. */
         ViewParam: ({
             /** Its value now. */
             default: number;
@@ -15454,6 +15478,10 @@ export interface components {
             /** Its value now. */
             default: boolean;
             type: "toggle";
+        } | {
+            /** Its value now, an item as `equity:SPY`. */
+            default: string;
+            type: "symbol";
         });
         /** A pane's view picks, the `view` node's words: at least one. An absent one keeps its value. */
         ViewPicks: {
