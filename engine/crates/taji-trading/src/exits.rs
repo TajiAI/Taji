@@ -8699,50 +8699,63 @@ mod tests {
         .await;
     }
 
-    /// The sim, but a spread it reads back resting with no fill has one
-    /// combo of each of its legs filled, the rest still working.
-    struct PartFills(
+    type Relist = dyn Fn(&[intent::Leg], OrderSnapshot) -> OrderSnapshot + Send + Sync;
+
+    /// The sim, but each order it reads back is what the last field makes of
+    /// it and of the legs it was placed with.
+    struct Relisted(
         Arc<dyn ExecutionOps>,
         std::sync::Mutex<BTreeMap<String, Vec<intent::Leg>>>,
+        Box<Relist>,
     );
 
-    impl PartFills {
-        fn part(&self, mut snap: OrderSnapshot) -> OrderSnapshot {
+    impl Relisted {
+        fn over(
+            sim: Arc<dyn ExecutionOps>,
+            relist: impl Fn(&[intent::Leg], OrderSnapshot) -> OrderSnapshot + Send + Sync + 'static,
+        ) -> Arc<Self> {
+            Arc::new(Self(sim, std::sync::Mutex::default(), Box::new(relist)))
+        }
+
+        fn part(&self, snap: OrderSnapshot) -> OrderSnapshot {
             let legs = self.1.lock().unwrap().get(&snap.order_id).cloned();
-            if let Some(legs) = legs.filter(|_| snap.state == "confirmed") {
-                snap.legs = (legs.iter())
-                    .map(|leg| taji_brokerage::execution::LegState {
-                        instrument_id: leg.instrument.id(),
-                        side: leg.side,
-                        executions: vec![taji_brokerage::execution::Execution {
-                            price: Decimal::ONE,
-                            quantity: Decimal::from(leg.ratio),
-                            timestamp: taji_types::clock::now().to_string(),
-                            execution_id: Some(format!(
-                                "{}-{}-part",
-                                snap.order_id,
-                                leg.instrument.id()
-                            )),
-                            fee: None,
-                            fee_in_kind: None,
-                            corrects: None,
-                        }],
-                        role: None,
-                        order_id: None,
-                        state: None,
-                        tranche: None,
-                        price: None,
-                        filled: None,
-                        limit: None,
-                    })
-                    .collect();
-                snap.state = "partially_filled".into();
-            }
-            snap
+            (self.2)(&legs.unwrap_or_default(), snap)
         }
     }
 
-    impl ExecutionOps for PartFills {
+    /// A spread resting with no fill has one combo of each of its legs filled,
+    /// the rest still working.
+    fn part_filled(legs: &[intent::Leg], mut snap: OrderSnapshot) -> OrderSnapshot {
+        if legs.is_empty() || snap.state != "confirmed" {
+            return snap;
+        }
+        snap.legs = (legs.iter())
+            .map(|leg| taji_brokerage::execution::LegState {
+                instrument_id: leg.instrument.id(),
+                side: leg.side,
+                executions: vec![taji_brokerage::execution::Execution {
+                    price: Decimal::ONE,
+                    quantity: Decimal::from(leg.ratio),
+                    timestamp: taji_types::clock::now().to_string(),
+                    execution_id: Some(format!("{}-{}-part", snap.order_id, leg.instrument.id())),
+                    fee: None,
+                    fee_in_kind: None,
+                    corrects: None,
+                }],
+                role: None,
+                order_id: None,
+                state: None,
+                tranche: None,
+                price: None,
+                filled: None,
+                limit: None,
+            })
+            .collect();
+        snap.state = "partially_filled".into();
+        snap
+    }
+
+    impl ExecutionOps for Relisted {
         fn broker_id(&self) -> &'static str {
             self.0.broker_id()
         }
@@ -8833,7 +8846,7 @@ mod tests {
             dir.path(),
             &nets,
             &journal(),
-            Arc::new(PartFills(sim, std::sync::Mutex::default())),
+            Relisted::over(sim, part_filled),
             BTreeMap::new(),
             hub_over(FakeStream::new()),
             Clock::Wall,
@@ -11217,6 +11230,63 @@ mod tests {
                 "{said:?}"
             );
         }
+    }
+
+    /// The venue corrects the fill that is the whole position (IB: the same
+    /// execution under a new id, naming the one it corrects): the next print
+    /// finds the position held, so the stop stays and a later one trips it.
+    #[tokio::test(start_paused = true)]
+    async fn a_corrected_fill_keeps_the_stop_held_over_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, sim) =
+            crate::arms::sim_arm(None, Some(dir.path().join("sim.json"))).expect("the sim arm");
+        let corrected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let now_corrected = corrected.clone();
+        let ops = Relisted::over(sim, move |_, mut snap| {
+            let bought = (snap.legs.iter_mut()).filter(|leg| leg.side == Side::Buy);
+            for leg in bought.filter(|_| now_corrected.load(std::sync::atomic::Ordering::SeqCst)) {
+                leg.filled = Some(leg.executions.iter().map(|ex| ex.quantity).sum());
+                for ex in &mut leg.executions {
+                    ex.corrects = ex.execution_id.clone();
+                    ex.execution_id = ex.corrects.as_ref().map(|id| format!("{id}.2"));
+                }
+            }
+            snap
+        });
+        let root = TradingRoot::boot_clocked(
+            &config(dir.path(), &["SIM"], hub_over(FakeStream::new())),
+            BTreeMap::from([("SIM".to_string(), ops as Arc<dyn ExecutionOps>)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal(),
+            Clock::Wall,
+        )
+        .await
+        .expect("the sim boots");
+        hold_shares(&root, "SIM", 1).await;
+        passed(&root).await;
+        let exits = root.exits();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(exits, "AMD", MINUTE - 60);
+        let mut heard = exits.subscribe();
+
+        corrected.store(true, std::sync::atomic::Ordering::SeqCst);
+        root.sighted("SIM").await.expect("a pass");
+        drained(&root, "SIM").await;
+        print(exits, 96.0, MINUTE).await;
+        assert_eq!(failures(&mut heard), Vec::<String>::new());
+        assert_eq!(exits.held("SIM", "AMD").len(), 1, "still held");
+
+        root.sighted("SIM").await.expect("a pass");
+        print(exits, 94.0, MINUTE + 1).await;
+        assert_eq!(the_exit(&root, "SIM").await.ref_price, d(94.0));
     }
 
     /// The first regular-session open after now.

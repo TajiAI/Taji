@@ -6725,6 +6725,164 @@ async fn a_per_execution_venue_busts_the_execution_it_stops_listing() {
     );
 }
 
+/// One listing of an order for 10 whose `X.1` for 10 is booked: its executions
+/// `(id, corrects, quantity)`, the leg's `filled`, the position the venue holds.
+type Relisted<'a> = (&'a [(&'a str, Option<&'a str>, i64)], i64, i64);
+
+/// The rows v0.5.4 journals over its two passes that list `X.2` correcting
+/// `X.1` from 10 to `quantity`, under a `filled` of 10.
+fn corrected_by_v054(quantity: i64) -> [NewEvent; 3] {
+    let ts: jiff::Timestamp = "2026-11-25T14:37:01Z".parse().unwrap();
+    let intent_id: uuid::Uuid = "00000000-0000-4000-8000-000000000013".parse().unwrap();
+    let left = 10 - quantity;
+    let corrected = |id: String, quantity: i64| EventKind::FillCorrected {
+        intent_id,
+        broker: "alpaca".into(),
+        order_id: EXEC_ORDER.into(),
+        execution_id: id,
+        replaces: "X.1".into(),
+        price: Decimal::new(9995, 2),
+        quantity: Decimal::from(quantity),
+        fee: None,
+    };
+    [
+        corrected("X.2".into(), quantity),
+        corrected(format!("X.1@{left}~1"), left),
+        EventKind::LegFilled {
+            intent_id,
+            broker: "alpaca".into(),
+            order_id: EXEC_ORDER.into(),
+            instrument_id: "PFE".into(),
+            side: Side::Buy,
+            price: Decimal::new(9995, 2),
+            quantity: Decimal::from(quantity),
+            fee: None,
+            fee_in_kind: None,
+            execution_id: format!("X.2@{quantity}"),
+            fill_source: FillSource::ReconcilerDiscovery,
+            role: None,
+            tranche: None,
+        },
+    ]
+    .map(|kind| NewEvent::new(PAPER, ts, kind))
+}
+
+/// A per-execution venue's correction (IB: the same id, a higher suffix) is
+/// booked once on the pass that first lists it and on each after, whichever
+/// execution of its chain it names: the first, or, relaunched since, the one
+/// listed then. Each listing is read twice; the book reads what the venue holds.
+#[tokio::test]
+async fn a_corrected_execution_is_booked_once_on_every_pass() {
+    const TO_2: Relisted = (&[("X.2", Some("X.1"), 10)], 10, 10);
+    const TO_3: Relisted = (&[("X.3", Some("X.1"), 10)], 10, 10);
+    const ONLY_2: Relisted = (&[("X.2", None, 10)], 10, 10);
+    const TO_3_FROM_2: Relisted = (&[("X.3", Some("X.2"), 10)], 10, 10);
+    const TO_4_FROM_2: Relisted = (&[("X.4", Some("X.2"), 10)], 10, 10);
+    let cases: [(&str, Option<i64>, &[Relisted]); 13] = [
+        ("one", None, &[TO_2]),
+        ("two", None, &[TO_2, TO_3]),
+        ("relaunched before it", None, &[ONLY_2]),
+        ("relaunched between two", None, &[TO_2, ONLY_2, TO_3_FROM_2]),
+        (
+            "two since a relaunch, then one after another",
+            None,
+            &[
+                TO_2,
+                ONLY_2,
+                TO_3_FROM_2,
+                TO_4_FROM_2,
+                (&[("X.4", None, 10)], 10, 10),
+                (&[("X.5", Some("X.4"), 10)], 10, 10),
+            ],
+        ),
+        (
+            "to less, then to more",
+            None,
+            &[(&[("X.2", Some("X.1"), 6)], 6, 6), TO_3],
+        ),
+        ("to nothing", None, &[(&[("X.2", Some("X.1"), 0)], 0, 0)]),
+        (
+            "to less, then again beside a second fill",
+            None,
+            &[
+                (&[("X.2", Some("X.1"), 6)], 6, 6),
+                (&[("X.2", Some("X.1"), 6), ("Y.1", None, 4)], 10, 10),
+                (&[("X.3", Some("X.1"), 5), ("Y.1", None, 4)], 9, 9),
+            ],
+        ),
+        (
+            "no execution listed before it",
+            None,
+            &[(&[], 10, 10), TO_2],
+        ),
+        (
+            "taken out, put back, corrected",
+            None,
+            &[(&[], 0, 0), (&[("X.1", None, 10)], 10, 10), TO_2],
+        ),
+        ("one booked by v0.5.4", Some(10), &[TO_2, TO_3]),
+        (
+            "one booked by v0.5.4, relaunched",
+            Some(10),
+            &[ONLY_2, TO_3_FROM_2],
+        ),
+        (
+            "to less, booked by v0.5.4",
+            Some(6),
+            &[(&[("X.2", Some("X.1"), 6)], 6, 6)],
+        ),
+    ];
+    for (case, from_v054, listings) in cases {
+        let journal = Arc::new(MemJournal::new());
+        seed_recorded(
+            &journal,
+            r#"{"intent_id":"00000000-0000-4000-8000-000000000013","account":"alpaca_paper_test","source":"Human","ref_price":"100.00","ref_price_asof":"2026-11-25T14:36:00Z","kind":{"Order":{"instrument":{"Equity":{"symbol":"PFE"}},"side":"Buy","qty":"10","entry":{"Limit":"100.00"},"tif":"Day"}}}"#,
+            EXEC_ORDER,
+        )
+        .await;
+        let venue = Arc::new(LaggingVenue {
+            orders: Mutex::default(),
+            positions: Mutex::default(),
+        });
+        let booked: Relisted = (&[("X.1", None, 10)], 10, 10);
+        for (i, &(executions, filled, held)) in [&[booked], listings].concat().iter().enumerate() {
+            if let (1, Some(quantity)) = (i, from_v054) {
+                let rows = corrected_by_v054(quantity);
+                journal.append_money(&rows).await.unwrap();
+            }
+            let mut leg = leg_state_no_execs("PFE", Side::Buy);
+            leg.filled = Some(Decimal::from(filled));
+            leg.executions = (executions.iter())
+                .map(|(id, corrects, quantity)| Execution {
+                    corrects: corrects.map(str::to_string),
+                    price: Decimal::new(9995, 2),
+                    quantity: Decimal::from(*quantity),
+                    timestamp: "2026-11-25T14:37:00Z".into(),
+                    execution_id: Some((*id).into()),
+                    fee: None,
+                    fee_in_kind: None,
+                })
+                .collect();
+            let order = alpaca_order(EXEC_ORDER, "filled", vec![leg]);
+            let position = (held != 0).then(|| leg_pos("PFE", held));
+            for pass in 0..2 {
+                let events = compared_pass(
+                    &journal,
+                    &venue,
+                    &format!("2026-11-25T14:37:{:02}Z", 2 * i + pass),
+                    vec![order.clone()],
+                    position.clone().into_iter().collect(),
+                )
+                .await;
+                let at = format!("{case}: listing {i}, pass {pass}");
+                assert_eq!(net(&events, "PFE"), Decimal::from(held), "{at}");
+                assert_eq!(adjusted(&events), Vec::<&EventKind>::new(), "{at}");
+                assert!(open_breaks(&events).unwrap().is_empty(), "{at}");
+            }
+        }
+    }
+}
+
 /// An execution the venue no longer lists under a cumulative that still counts
 /// it (aged out of its executions window) is no bust and reserves nothing; nor
 /// does a cumulative its listed executions still match.

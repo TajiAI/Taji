@@ -1099,9 +1099,11 @@ pub fn filed_executions<'a>(
     out
 }
 
-/// The row an execution journals as: a `FillCorrected` when it corrects an
-/// execution `filed` names and is not itself filed, else a `LegFilled` (a
-/// correction of one never filed is the venue's fill as it stands now).
+/// The row an execution journals as: a `LegFilled`, but a `FillCorrected` when
+/// it corrects an execution `filed` names, is not itself filed, and its leg's
+/// `filled` does not cover what the leg lists. Where it does,
+/// [`crate::halt::unlisted_busts`] takes the corrected one out on this same
+/// pass, and a row for each would book the pair as nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn fill_row(
     intent_id: Uuid,
@@ -1113,17 +1115,21 @@ pub fn fill_row(
     fill_source: FillSource,
     filed: impl Fn(&str) -> bool,
 ) -> EventKind {
+    let covered = (leg.filled)
+        .is_some_and(|filled| filled >= leg.executions.iter().map(|ex| ex.quantity).sum());
     match &ex.corrects {
-        Some(replaces) if filed(replaces) && !filed(execution_id) => EventKind::FillCorrected {
-            intent_id,
-            broker: broker.to_string(),
-            order_id: order_id.to_string(),
-            execution_id: execution_id.to_string(),
-            replaces: replaces.clone(),
-            price: ex.price,
-            quantity: ex.quantity,
-            fee: ex.fee,
-        },
+        Some(replaces) if !covered && filed(replaces) && !filed(execution_id) => {
+            EventKind::FillCorrected {
+                intent_id,
+                broker: broker.to_string(),
+                order_id: order_id.to_string(),
+                execution_id: execution_id.to_string(),
+                replaces: replaces.clone(),
+                price: ex.price,
+                quantity: ex.quantity,
+                fee: ex.fee,
+            }
+        }
         _ => EventKind::LegFilled {
             intent_id,
             broker: broker.to_string(),
