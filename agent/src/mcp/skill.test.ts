@@ -121,7 +121,6 @@ test("the skill states one untrusted-data rule, the order rules and the Auto cla
   expect(skill).toMatch(/cancel[^\n]*final state[^\n]*filled/i);
   expect(skill).toMatch(/opens in Auto[^\n]*approvals/i);
   expect(skill).toMatch(/opens in Auto[^\n]*every link act/i);
-  expect(skill).toMatch(/name `order_type`/);
   expect(skill).toMatch(/AgentPaneKind/);
   expect(skill).toMatch(/source checkout[^\n]*cli\.ts/);
 });
@@ -143,16 +142,20 @@ test("the untrusted-data rule covers desk notes, DESK.md and plugin skill lines,
   expect(skill).not.toMatch(/follow its `DESK\.md`|standing instructions/);
 });
 
-test("the skill routes every agent order placement through draft/place with its rev", () => {
+test("the skill places an order by its own terms, says what is sent first, and stages only on the user's ask", () => {
   const skill = skillText();
-  expect(skill).toMatch(/`order` places through `draft\/place` with its `rev`/);
-  expect(skill).toContain("orders/<class>/place");
-  expect(skill).toContain("account/market");
+  const orders = skill.slice(skill.indexOf("\n## Orders\n"), skill.indexOf("\n## When something is wrong\n"));
+  const calls = [...orders.matchAll(/^(?:stage|order) \{route: "verb\/trading\/taji_sim\/([^"]+)"/gm)].map((one) => one[1]);
+  expect(calls, "the example places, then reprices").toEqual(["draft/place", "orders/<intent_id>/reprice"]);
+  expect(orders).toMatch(/tell the user what will be sent: every term, the account[^\n]*live or sim/);
+  expect(orders).toMatch(/`live: true`[^\n]*only on a live account after their yes/);
+  expect(orders).toMatch(/Only when the user asks for it in their ticket, `stage` it/);
+  expect(orders).toMatch(/A draft they staged is theirs to send/);
 });
 
 test("the sim bracket is placed with `held: true`, which the skill explains, and an unconfirmed symbol is read back", () => {
   const skill = skillText();
-  expect(skill).toMatch(/draft\/place", body: \{rev: [^}]*, held: true\}/);
+  expect(skill).toMatch(/draft\/place", body: \{draft: \{[^\n]*order_type: "limit"[^\n]*pairs: \[\{take: 195, stop: 186\}\]\}, held: true\}\}/);
   expect(skill).toMatch(/`held: true` accepts exits Taji holds[^\n]*only while Taji runs/);
   expect(skill).toMatch(/read the view only after a symbol you have not confirmed[^\n]*empty chart/);
 });

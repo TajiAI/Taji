@@ -49,7 +49,7 @@ A chart of `equity:SIMA` with an SMA over a table of two symbols, the table comp
 
 ## Comparing instruments for an idea
 
-`call {route: "verb/desk/<id>/instruments/compare", body: <ask>}` prices 1 to 8 candidates over a kept study's session paths (its first path row's lines; `split: {index, above}` keeps one split side's listed sessions). The answer is kept as `cmp-<n>` (the newest 16, lost on relaunch); stage the chosen row with `compare: "cmp-<n>"` on `draft/stage` and the ticket's `actor.instruments` serves it. The ask:
+`call {route: "verb/desk/<id>/instruments/compare", body: <ask>}` prices 1 to 8 candidates over a kept study's session paths (its first path row's lines; `split: {index, above}` keeps one split side's listed sessions). The answer is kept as `cmp-<n>` (the newest 16, lost on relaunch); asked for the chosen row in the user's ticket, `draft/stage` it with `compare: "cmp-<n>"` and the ticket's `actor.instruments` serves it. The ask:
 
 - `study` a kept study run's id on this desk; `side` `buy|sell`; `entry`, `stop`, `take` on the study's symbol (a buy's stop under `entry`, its take above; a sell's the reverse).
 - `candidates`: `{kind: "item", symbol: "future:NQZ26" | "equity:QQQ", qty, price}` (`price` the item's own price now; the stop and take move by the idea's percent from it); `{kind: "spread", symbol: <underlying>, price, qty, legs: [{instrument: "option:<OCC>", side, ratio}]}` (1 to 4 option legs, every short call covered); `{kind: "event", label}` (served unpriced).

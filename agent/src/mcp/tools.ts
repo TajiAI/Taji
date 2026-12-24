@@ -28,7 +28,7 @@ import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 
 /** The nodes an order verb's 202 names: a draft, an account, an order, a position. */
 const TRADE = /^trading\/([^/]+)\/(?:draft|account|orders\/[^/]+|positions\/[^/]+)$/;
-/** The one draft-placing route: its `rev` makes a retry idempotent. */
+/** The route an agent places by. */
 const DRAFT_PLACE = /^\/verb\/trading\/[^/]+\/draft\/place$/;
 /** The three order-opening doors: each takes a sender-minted UUIDv7 `intent_id` so retries place at most once. */
 const ORDER_DOOR = /^\/verb\/trading\/(?:orders\/[^/]+\/place|[^/]+\/draft\/place|[^/]+\/account\/market)$/;
@@ -486,7 +486,7 @@ export function tajiTools(opts: {
     const verb = route.split("/").at(-1)!;
     const orders = `trading/${acct}/orders`;
     const order = intent ? `${orders}/${intent}` : node;
-    // A place's draft changes at once, and `account` always does: only the order's own frames answer, and a
+    // The draft a `rev` places changes at once, and `account` always does: only the order's own frames answer, and a
     // refusal framed on the draft or the verb's node.
     const changes = [order];
     const refusals = [order, node];
@@ -641,9 +641,11 @@ export function tajiTools(opts: {
     const heard = calling.getStore();
     const taji = heard ? noting(authed, heard) : authed;
     if (scope === "agent" && DRAFT_PLACE.test(route)) {
-      const rev = (body as { rev?: unknown } | undefined)?.rev;
-      if (typeof rev !== "string" || rev.trim().length === 0) {
-        throw new Error(`${route} requires the staged draft's \`rev\``);
+      const { rev, draft } = (body ?? {}) as { rev?: unknown; draft?: unknown };
+      if (!rev && !draft) {
+        throw new Error(
+          `${route}: send \`draft\`, every term of the order; or, to place what you staged in the user's ticket, its \`rev\``,
+        );
       }
     }
     let sentBody = body;
