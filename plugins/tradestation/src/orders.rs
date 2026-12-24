@@ -537,7 +537,7 @@ pub fn net_limit_price(net: &NetPrice) -> String {
 /// not vary with the bytes, so there is no release-time failure mode for it to
 /// catch. It does execute under `cargo test`, which builds the test profile
 /// with assertions live. The invariant is ENFORCED by
-/// `tests::order_confirm_id_is_always_exactly_22_characters_for_any_16_bytes`,
+/// `tests::order_confirm_id_round_trips_byte_for_byte_through_an_independent_decoder`,
 /// not by the `debug_assert_eq!`.
 #[must_use]
 pub fn order_confirm_id(intent_id_bytes: [u8; 16]) -> String {
@@ -3300,134 +3300,82 @@ mod tests {
 
     // ------------------------------------------------- TsOrderRequest --
 
-    /// Golden test against the measured `orderconfirm` Market/IOC/BUY request
-    /// body, PLUS the `OrderConfirmID` field every placement carries; every
-    /// OTHER key matches the captured body exactly.
+    /// Golden test against the measured `orderconfirm` Market/IOC/BUY and Limit/DAY/BUY request
+    /// bodies, PLUS the `OrderConfirmID` field every placement carries; every OTHER key matches
+    /// the captured body exactly.
     #[test]
-    fn order_request_serializes_to_the_measured_market_ioc_shape() {
-        let req = TsOrderRequest {
-            account_id: "<ACCT>".to_string(),
-            symbol: "MNQU26".to_string(),
-            quantity: "1".to_string(),
-            order_type: "Market".to_string(),
-            trade_action: "BUY".to_string(),
-            time_in_force: serde_json::json!({"Duration": "IOC"}),
-            route: ROUTE.to_string(),
-            limit_price: None,
-            stop_price: None,
-            advanced_options: None,
-            order_confirm_id: "AAAAAAAAAAAAAAAAAAAAAA".to_string(),
-        };
-        let value = serde_json::to_value(&req).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "AccountID": "<ACCT>",
-                "OrderConfirmID": "AAAAAAAAAAAAAAAAAAAAAA",
-                "OrderType": "Market",
-                "Quantity": "1",
-                "Route": "Intelligent",
-                "Symbol": "MNQU26",
-                "TimeInForce": {"Duration": "IOC"},
-                "TradeAction": "BUY",
-            })
-        );
-    }
-
-    /// Golden test against the measured Limit/DAY/BUY request body, plus
-    /// `OrderConfirmID` -- see the sibling test's doc.
-    #[test]
-    fn order_request_serializes_to_the_measured_limit_day_shape() {
-        let req = TsOrderRequest {
-            account_id: "<ACCT>".to_string(),
-            symbol: "MNQU26".to_string(),
-            quantity: "1".to_string(),
-            order_type: "Limit".to_string(),
-            trade_action: "BUY".to_string(),
-            time_in_force: serde_json::json!({"Duration": "DAY"}),
-            route: ROUTE.to_string(),
-            limit_price: Some("20000".to_string()),
-            stop_price: None,
-            advanced_options: None,
-            order_confirm_id: "AAAAAAAAAAAAAAAAAAAAAA".to_string(),
-        };
-        let value = serde_json::to_value(&req).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "AccountID": "<ACCT>",
-                "LimitPrice": "20000",
-                "OrderConfirmID": "AAAAAAAAAAAAAAAAAAAAAA",
-                "OrderType": "Limit",
-                "Quantity": "1",
-                "Route": "Intelligent",
-                "Symbol": "MNQU26",
-                "TimeInForce": {"Duration": "DAY"},
-                "TradeAction": "BUY",
-            })
-        );
+    fn order_request_serializes_to_the_measured_shapes() {
+        for (order_type, duration, limit_price, expected) in [
+            (
+                "Market",
+                "IOC",
+                None,
+                serde_json::json!({
+                    "AccountID": "<ACCT>",
+                    "OrderConfirmID": "AAAAAAAAAAAAAAAAAAAAAA",
+                    "OrderType": "Market",
+                    "Quantity": "1",
+                    "Route": "Intelligent",
+                    "Symbol": "MNQU26",
+                    "TimeInForce": {"Duration": "IOC"},
+                    "TradeAction": "BUY",
+                }),
+            ),
+            (
+                "Limit",
+                "DAY",
+                Some("20000"),
+                serde_json::json!({
+                    "AccountID": "<ACCT>",
+                    "LimitPrice": "20000",
+                    "OrderConfirmID": "AAAAAAAAAAAAAAAAAAAAAA",
+                    "OrderType": "Limit",
+                    "Quantity": "1",
+                    "Route": "Intelligent",
+                    "Symbol": "MNQU26",
+                    "TimeInForce": {"Duration": "DAY"},
+                    "TradeAction": "BUY",
+                }),
+            ),
+        ] {
+            let req = TsOrderRequest {
+                account_id: "<ACCT>".to_string(),
+                symbol: "MNQU26".to_string(),
+                quantity: "1".to_string(),
+                order_type: order_type.to_string(),
+                trade_action: "BUY".to_string(),
+                time_in_force: serde_json::json!({"Duration": duration}),
+                route: ROUTE.to_string(),
+                limit_price: limit_price.map(str::to_string),
+                stop_price: None,
+                advanced_options: None,
+                order_confirm_id: "AAAAAAAAAAAAAAAAAAAAAA".to_string(),
+            };
+            assert_eq!(
+                serde_json::to_value(&req).unwrap(),
+                expected,
+                "{order_type}/{duration}"
+            );
+        }
     }
 
     // ------------------------------------------ OrderConfirmID / dedupe --
 
     #[test]
-    fn base64_url_unpadded_matches_known_rfc4648_vectors() {
-        // RFC 4648 §10 test vectors, unpadded. None of these bytes hit the
-        // '+'/'/' vs '-'/'_' alphabet boundary -- they pin the core
-        // algorithm; the next test pins the URL-safe alphabet specifically.
-        assert_eq!(base64_url_unpadded(b""), "");
-        assert_eq!(base64_url_unpadded(b"f"), "Zg");
-        assert_eq!(base64_url_unpadded(b"fo"), "Zm8");
-        assert_eq!(base64_url_unpadded(b"foo"), "Zm9v");
-        assert_eq!(base64_url_unpadded(b"foob"), "Zm9vYg");
-        assert_eq!(base64_url_unpadded(b"fooba"), "Zm9vYmE");
-        assert_eq!(base64_url_unpadded(b"foobar"), "Zm9vYmFy");
-    }
-
-    #[test]
-    fn base64_url_unpadded_uses_the_url_safe_alphabet_not_standard() {
-        // 0xFB 0xFF 0xBF forces two 6-bit groups to value 62 and two to 63 --
-        // standard base64 would emit '+'/'/' here; url-safe emits '-'/'_'.
-        let encoded = base64_url_unpadded(&[0xFB, 0xFF, 0xBF]);
-        assert_eq!(encoded, "-_-_");
-        assert!(
-            !encoded.contains('/') && !encoded.contains('+'),
-            "{encoded}"
-        );
-    }
-
-    /// The key is <=22 chars for every input --
-    /// realistic (UUIDv7-shaped) and adversarial (all-zero, all-max,
-    /// arbitrary pattern) alike. This encoding is stronger than "<=22": it is
-    /// ALWAYS exactly 22, the information-theoretic minimum for a lossless
-    /// 128-bit encoding (see `order_confirm_id`'s own doc).
-    #[test]
-    fn order_confirm_id_is_always_exactly_22_characters_for_any_16_bytes() {
-        let cases: [[u8; 16]; 4] = [
-            [0u8; 16],
-            [0xFFu8; 16],
-            // Shaped like a real UUIDv7: leading 48-bit ms timestamp, version
-            // nibble in the high bits of byte 6.
-            [
-                0x01, 0x99, 0x3a, 0x2f, 0x10, 0x00, 0x71, 0x8a, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45,
-                0x67, 0x89,
-            ],
-            {
-                let mut b = [0u8; 16];
-                for (i, v) in b.iter_mut().enumerate() {
-                    *v = (i * 17) as u8;
-                }
-                b
-            },
-        ];
-        for bytes in cases {
-            let id = order_confirm_id(bytes);
-            assert_eq!(id.len(), 22, "{bytes:?} -> {id:?}");
-            assert!(
-                id.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-                "{id} contains a character outside the url-safe base64 alphabet"
-            );
+    fn base64_url_unpadded_matches_the_rfc4648_vectors_in_the_url_safe_alphabet() {
+        for (bytes, encoded) in [
+            // RFC 4648 §10 test vectors, unpadded: none hits the '+'/'/' vs '-'/'_' boundary.
+            (b"".as_slice(), ""),
+            (b"f".as_slice(), "Zg"),
+            (b"fo".as_slice(), "Zm8"),
+            (b"foo".as_slice(), "Zm9v"),
+            (b"foob".as_slice(), "Zm9vYg"),
+            (b"fooba".as_slice(), "Zm9vYmE"),
+            (b"foobar".as_slice(), "Zm9vYmFy"),
+            // Two 6-bit groups of value 62 and two of 63: standard base64 emits '+' and '/'.
+            ([0xFB, 0xFF, 0xBF].as_slice(), "-_-_"),
+        ] {
+            assert_eq!(base64_url_unpadded(bytes), encoded, "{bytes:?}");
         }
     }
 
@@ -3533,6 +3481,10 @@ mod tests {
     /// alternation, single set bits at each end), and every one of the 256
     /// values of byte 15 -- the byte a truncating scheme drops and the only one
     /// whose bits reach the final, partly-unused character.
+    ///
+    /// The venue takes 22 characters at most. This encoding is ALWAYS exactly
+    /// 22, the information-theoretic minimum for a lossless 128-bit encoding
+    /// (see `order_confirm_id`'s own doc).
     #[test]
     fn order_confirm_id_round_trips_byte_for_byte_through_an_independent_decoder() {
         let mut cases: Vec<[u8; 16]> = vec![
@@ -3541,7 +3493,7 @@ mod tests {
             [0xAA; 16],
             [0x55; 16],
             // Shaped like a real UUIDv7 (leading 48-bit ms timestamp, version
-            // nibble in byte 6), matching the fixture used by the length test.
+            // nibble in byte 6).
             [
                 0x01, 0x99, 0x3a, 0x2f, 0x10, 0x00, 0x71, 0x8a, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45,
                 0x67, 0x89,
@@ -3560,6 +3512,10 @@ mod tests {
                 0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x7f, 0xbf, 0xdf, 0xef, 0xf7,
                 0xfb, 0xfd,
             ],
+            [
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff,
+            ],
         ];
         // Every value of the final byte: its high 6 bits are character 21 and
         // its low 2 bits are all that reaches character 22.
@@ -3571,6 +3527,12 @@ mod tests {
 
         for bytes in cases {
             let id = order_confirm_id(bytes);
+            assert_eq!(id.len(), 22, "{bytes:?} -> {id:?}");
+            assert!(
+                id.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "{id} contains a character outside the url-safe base64 alphabet"
+            );
             let decoded = decode_base64_url_22_to_16_bytes(&id);
             assert_eq!(
                 decoded, bytes,
@@ -3580,88 +3542,72 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_order_id_parses_the_exact_measured_shape() {
-        // Measured `RejectReason` on a duplicate-`OrderConfirmID` attempt.
-        assert_eq!(
-            duplicate_order_id("duplicate order [100000034]"),
-            Some("100000034")
-        );
-    }
-
-    #[test]
-    fn duplicate_order_id_is_none_for_anything_else() {
-        assert_eq!(duplicate_order_id("insufficient buying power"), None);
-        assert_eq!(
-            duplicate_order_id("duplicate order []"),
-            None,
-            "an empty id is not a real order id"
-        );
-        assert_eq!(
-            duplicate_order_id("duplicate order [abc]"),
-            None,
-            "a non-numeric id was never measured"
-        );
-        assert_eq!(
-            duplicate_order_id("duplicate order 100000034"),
-            None,
-            "missing brackets"
-        );
-        assert_eq!(
-            duplicate_order_id(
-                "Order failed. OrderConfirmID must be unique and no longer than 22 characters."
+    fn duplicate_order_id_parses_the_exact_measured_shape_and_nothing_else() {
+        for (case, reason, id) in [
+            (
+                "as measured",
+                "duplicate order [100000034]",
+                Some("100000034"),
             ),
-            None,
-            "the AMBIGUOUS immediate-POST message must never be mistaken for the status-row shape"
-        );
+            ("another refusal", "insufficient buying power", None),
+            ("an empty id", "duplicate order []", None),
+            (
+                "a non-numeric id, never measured",
+                "duplicate order [abc]",
+                None,
+            ),
+            ("missing brackets", "duplicate order 100000034", None),
+            (
+                "the AMBIGUOUS immediate-POST message, not the status-row shape",
+                "Order failed. OrderConfirmID must be unique and no longer than 22 characters.",
+                None,
+            ),
+        ] {
+            assert_eq!(duplicate_order_id(reason), id, "{case}");
+        }
     }
 
+    /// A half-bogus batch (HTTP 200, `Orders[]` AND `Errors[]` both populated, the exact measured
+    /// shape) must fail the WHOLE call, not return the row that did resolve.
     #[test]
-    fn parse_orders_by_id_decodes_a_clean_single_order_response() {
+    fn parse_orders_by_id_reads_a_clean_answer_and_refuses_errors_or_their_absence() {
         // A GetOrdersByOrderID row in the measured shape, trimmed to the fields
         // TsOrder reads; values generated.
-        let body = serde_json::json!({
-            "Errors": [],
-            "Orders": [{
+        let row = |legs: serde_json::Value| {
+            serde_json::json!({
                 "OrderID": "100000042",
                 "Status": "ACK",
                 "OpenedDateTime": "2026-06-12T15:20:05Z",
                 "LimitPrice": "-2.1",
-                "Legs": [{
-                    "Symbol": "SPXW 260612P5790", "BuyOrSell": "Sell",
-                    "ExecQuantity": "0", "QuantityOrdered": "1",
-                }],
-            }],
-        });
-        let orders = parse_orders_by_id(&body).unwrap();
+                "Legs": legs,
+            })
+        };
+        let legs = serde_json::json!([{
+            "Symbol": "SPXW 260612P5790", "BuyOrSell": "Sell",
+            "ExecQuantity": "0", "QuantityOrdered": "1",
+        }]);
+        let orders =
+            parse_orders_by_id(&serde_json::json!({"Errors": [], "Orders": [row(legs)]})).unwrap();
         assert_eq!(orders.len(), 1);
         assert_eq!(orders[0].order_id, "100000042");
-    }
 
-    /// A half-bogus batch (HTTP 200, `Orders[]` AND
-    /// `Errors[]` both populated) must fail the WHOLE call, not return the
-    /// row that did resolve.
-    #[test]
-    fn parse_orders_by_id_fails_closed_on_a_half_bogus_batch() {
-        // Exact measured shape.
-        let body = serde_json::json!({
-            "Errors": [{"Error": "NotFound", "Message": "Order ID not found.", "OrderID": "1"}],
-            "Orders": [{
-                "OrderID": "100000042",
-                "Status": "ACK",
-                "OpenedDateTime": "2026-06-12T15:20:05Z",
-                "LimitPrice": "-2.1",
-                "Legs": [],
-            }],
-        });
-        let err = parse_orders_by_id(&body).unwrap_err();
-        assert!(matches!(err, TsError::UnrecognizedValue(_)), "got {err:?}");
-        assert!(err.to_string().contains("Errors"), "{err}");
-    }
-
-    #[test]
-    fn parse_orders_by_id_requires_the_errors_array_to_be_present() {
-        let body = serde_json::json!({"Orders": []});
-        assert!(parse_orders_by_id(&body).is_err());
+        for (case, body) in [
+            (
+                "a half-bogus batch",
+                serde_json::json!({
+                    "Errors": [{"Error": "NotFound", "Message": "Order ID not found.", "OrderID": "1"}],
+                    "Orders": [row(serde_json::json!([]))],
+                }),
+            ),
+            ("no Errors array", serde_json::json!({"Orders": []})),
+        ] {
+            let err = parse_orders_by_id(&body).unwrap_err();
+            assert!(
+                matches!(err, TsError::UnrecognizedValue(_)),
+                "{case}: got {err:?}"
+            );
+            assert!(err.to_string().contains("Errors"), "{case}: {err}");
+        }
     }
 
     // ---------------------------------------------------------- TsOrder --
@@ -3700,89 +3646,95 @@ mod tests {
         })
     }
 
+    /// A vendor-additive key, on a leg or on a row (`Routing` on the DOCUMENTED equity fixture is
+    /// the real instance), must not halt the whole read.
     #[test]
-    fn orders_envelope_parses_the_measured_fixture() {
-        let env = parse_env(&measured_orders_json()).unwrap();
-        assert_eq!(env.orders.len(), 2);
-        assert_eq!(env.orders[0].order_id, "100000013");
-        assert_eq!(env.orders[0].status, "FLL");
-        assert_eq!(env.orders[0].legs[0].exec_quantity, "1");
-        assert_eq!(
-            env.orders[0].legs[0].execution_price.as_deref(),
-            Some("20000.75")
-        );
-        // The OUT/zero-fill leg has NO ExecutionPrice key at all -- not null.
-        assert_eq!(env.orders[1].legs[0].execution_price, None);
-        assert_eq!(env.orders[1].limit_price.as_deref(), Some("19990.75"));
-        assert_eq!(
-            env.orders[0].limit_price, None,
-            "the Market order has no LimitPrice"
-        );
-    }
-
-    /// A vendor-additive leg key must not halt the whole read.
-    #[test]
-    fn orders_envelope_tolerates_an_unknown_field_on_a_leg() {
-        let mut body = measured_orders_json();
-        body["Orders"][0]["Legs"][0]["VendorAdded"] = serde_json::json!("x");
-        let env = parse_env(&body).unwrap();
-        assert_eq!(
-            env.orders[0].legs[0].symbol, "NQM25",
-            "the row still decodes normally"
-        );
-    }
-
-    /// A vendor-additive top-level key -- `Routing` on the DOCUMENTED equity
-    /// fixture is the real instance -- must not halt the whole read.
-    #[test]
-    fn orders_envelope_tolerates_an_unknown_top_level_field() {
-        let mut body = measured_orders_json();
-        body["Orders"][0]["Routing"] = serde_json::json!("Intelligent");
-        let env = parse_env(&body).unwrap();
-        assert_eq!(env.orders[0].order_id, "100000013");
+    fn orders_envelope_parses_the_measured_fixture_whatever_key_the_vendor_adds() {
+        let mut leg_key = measured_orders_json();
+        leg_key["Orders"][0]["Legs"][0]["VendorAdded"] = serde_json::json!("x");
+        let mut row_key = measured_orders_json();
+        row_key["Orders"][0]["Routing"] = serde_json::json!("Intelligent");
+        for (case, body) in [
+            ("as measured", measured_orders_json()),
+            ("a key added to a leg", leg_key),
+            ("a key added to a row", row_key),
+        ] {
+            let env = parse_env(&body).unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(env.orders.len(), 2, "{case}");
+            assert_eq!(env.orders[0].order_id, "100000013", "{case}");
+            assert_eq!(env.orders[0].status, "FLL", "{case}");
+            assert_eq!(env.orders[0].legs[0].symbol, "NQM25", "{case}");
+            assert_eq!(env.orders[0].legs[0].exec_quantity, "1", "{case}");
+            assert_eq!(
+                env.orders[0].legs[0].execution_price.as_deref(),
+                Some("20000.75"),
+                "{case}"
+            );
+            // The OUT/zero-fill leg has NO ExecutionPrice key at all -- not null.
+            assert_eq!(env.orders[1].legs[0].execution_price, None, "{case}");
+            assert_eq!(
+                env.orders[1].limit_price.as_deref(),
+                Some("19990.75"),
+                "{case}"
+            );
+            assert_eq!(
+                env.orders[0].limit_price, None,
+                "{case}: the Market order has no LimitPrice"
+            );
+        }
     }
 
     /// A `NextToken` says the `Orders[]` array is not the complete answer, so
     /// it must reach the caller rather than being swallowed. The decoder does
     /// NOT refuse it -- refusing is the pager's job, and only past the page
     /// bound (see `collect_pages`).
+    ///
+    /// Present but JSON `null` is the plausible reading of the vendor's "no
+    /// more pages" trailing marker (UNMEASURED -- a captured last page shows
+    /// the key ABSENT, never null); following it would ask the vendor for a
+    /// page keyed by the literal string `null`.
     #[test]
-    fn orders_envelope_hands_the_next_token_back_to_the_caller() {
-        let mut body = measured_orders_json();
-        body["NextToken"] = serde_json::json!("opaque-page-cursor");
-        let (env, cursor) = TsOrdersEnvelope::parse_page(&body).unwrap();
-        assert_eq!(cursor.as_deref(), Some("opaque-page-cursor"));
-        assert_eq!(env.orders.len(), 2, "the page's own rows still decode");
-    }
-
-    /// A `NextToken` key present but JSON `null` is the plausible reading of
-    /// the vendor's "no more pages" trailing marker (UNMEASURED -- a captured
-    /// last page shows the key ABSENT, never null) and
-    /// must not be conflated with an actual cursor value; following it would
-    /// ask the vendor for a page keyed by the literal string `null`.
-    #[test]
-    fn orders_envelope_reads_a_null_next_token_as_no_more_pages() {
-        let mut body = measured_orders_json();
-        body["NextToken"] = serde_json::Value::Null;
-        assert_eq!(TsOrdersEnvelope::parse_page(&body).unwrap().1, None);
+    fn orders_envelope_hands_back_the_next_token_and_reads_null_as_no_more_pages() {
+        for (token, handed_back) in [
+            (
+                serde_json::json!("opaque-page-cursor"),
+                Some("opaque-page-cursor"),
+            ),
+            (serde_json::Value::Null, None),
+        ] {
+            let mut body = measured_orders_json();
+            body["NextToken"] = token.clone();
+            let (env, cursor) = TsOrdersEnvelope::parse_page(&body).unwrap();
+            assert_eq!(cursor.as_deref(), handed_back, "{token}");
+            assert_eq!(
+                env.orders.len(),
+                2,
+                "{token}: the page's own rows still decode"
+            );
+        }
     }
 
     /// A cursor that is present, non-null and NOT a usable string means
     /// the pagination contract changed. Reading it as "no more pages" would
     /// silently truncate; reading it as a cursor would send garbage.
     #[test]
-    fn orders_envelope_refuses_a_next_token_that_is_not_a_usable_cursor() {
-        for junk in [
-            serde_json::json!(17),
-            serde_json::json!(""),
-            serde_json::json!({"t": "x"}),
+    fn orders_envelope_refuses_an_unusable_next_token_and_a_populated_errors_array() {
+        for (field, value) in [
+            ("NextToken", serde_json::json!(17)),
+            ("NextToken", serde_json::json!("")),
+            ("NextToken", serde_json::json!({"t": "x"})),
+            ("Errors", serde_json::json!(["something went wrong"])),
         ] {
             let mut body = measured_orders_json();
-            body["NextToken"] = junk.clone();
+            body[field] = value.clone();
             let err = TsOrdersEnvelope::parse_page(&body).unwrap_err();
             assert!(
-                format!("{err}").contains("NextToken"),
-                "the error must name the field: {err} (for {junk})"
+                matches!(err, TsError::UnrecognizedValue(_)),
+                "{field} {value}: {err:?}"
+            );
+            assert!(
+                format!("{err}").contains(field),
+                "the error must name the field: {err} (for {value})"
             );
         }
     }
@@ -3826,68 +3778,67 @@ mod tests {
         body
     }
 
-    /// A multi-page list is followed to exhaustion and EVERY row comes back.
+    /// A multi-page list is followed to exhaustion and EVERY row comes back,
+    /// one GET per page and none after the token-less page.
     ///
-    /// Also asserts the URL the loop builds: `pageSize` must survive onto page
-    /// 2 (dropping it would put the vendor back on its unpaginated path
-    /// mid-walk) and the cursor must be carried as `nextToken`, the measured
-    /// shape.
+    /// Every parameter on the URL must survive onto page 2: dropping
+    /// `pageSize` would put the vendor back on its unpaginated path mid-walk,
+    /// dropping `since` would widen the historical window. The cursor is
+    /// carried as `nextToken`, the measured shape, and REPLACED, never
+    /// accumulated.
+    ///
+    /// The cursor memory is scoped to ONE read: the futures broker makes two
+    /// order reads per `orders_since`, and either may be handed a cursor value
+    /// the other followed. A process-global memory would false-fire on the
+    /// second.
     #[tokio::test]
-    async fn a_multi_page_order_list_is_followed_to_exhaustion() {
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let base = "https://sim-api.tradestation.com/v3/brokerage/accounts/X/orders?pageSize=600";
-        let rows = collect_pages(
-            base,
-            scripted_get(
+    async fn an_order_list_is_followed_to_exhaustion_with_every_query_parameter_kept() {
+        let orders = "https://sim-api.tradestation.com/v3/brokerage/accounts/X/orders?pageSize=600";
+        let historical = "https://sim-api.tradestation.com/v3/brokerage/accounts/X/historicalorders?since=2024-08-05&pageSize=600";
+        for (case, base, pages, ids, cursors) in [
+            (
+                "three pages",
+                orders,
                 vec![
                     page(&["1", "2"], Some("cur-A")),
                     page(&["3"], Some("cur-B")),
                     page(&["4"], None),
                 ],
-                std::rc::Rc::clone(&seen),
+                vec!["1", "2", "3", "4"],
+                vec!["cur-A", "cur-B"],
             ),
-        )
-        .await
-        .unwrap();
-
-        let ids: Vec<&str> = rows.iter().map(|o| o.order_id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["1", "2", "3", "4"],
-            "every row from every page, in page order"
-        );
-
-        let seen = seen.borrow();
-        assert_eq!(
-            seen.len(),
-            3,
-            "one GET per page, and no GET after the token-less page: {seen:?}"
-        );
-        assert_eq!(seen[0], base, "page 1 is the URL as given");
-        assert_eq!(seen[1], format!("{base}&nextToken=cur-A"));
-        assert_eq!(
-            seen[2],
-            format!("{base}&nextToken=cur-B"),
-            "the cursor is REPLACED, never accumulated"
-        );
-    }
-
-    /// The `since` parameter must survive paging too: a page-2 read that
-    /// dropped it would widen the historical window mid-walk.
-    #[tokio::test]
-    async fn paging_preserves_every_query_parameter_already_on_the_url() {
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let base = "https://sim-api.tradestation.com/v3/brokerage/accounts/X/historicalorders?since=2024-08-05&pageSize=600";
-        collect_pages(
-            base,
-            scripted_get(
+            (
+                "a since on the url",
+                historical,
                 vec![page(&["1"], Some("c")), page(&["2"], None)],
-                std::rc::Rc::clone(&seen),
+                vec!["1", "2"],
+                vec!["c"],
             ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(seen.borrow()[1], format!("{base}&nextToken=c"));
+            (
+                "the url and the cursor of an earlier read",
+                orders,
+                vec![page(&["1"], Some("cur-A")), page(&["2"], None)],
+                vec!["1", "2"],
+                vec!["cur-A"],
+            ),
+            (
+                "a single page",
+                "https://x.test/v3/orders?pageSize=600",
+                vec![page(&["1"], None)],
+                vec!["1"],
+                vec![],
+            ),
+        ] {
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let rows = collect_pages(base, scripted_get(pages, std::rc::Rc::clone(&seen)))
+                .await
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            let read: Vec<&str> = rows.iter().map(|o| o.order_id.as_str()).collect();
+            assert_eq!(read, ids, "{case}: every row, in page order");
+            let mut asked = vec![base.to_string()];
+            asked.extend(cursors.iter().map(|c| format!("{base}&nextToken={c}")));
+            assert_eq!(*seen.borrow(), asked, "{case}");
+        }
     }
 
     /// The token is opaque and documented as "encrypted", so it can carry `+`
@@ -3948,146 +3899,80 @@ mod tests {
     /// pins why: it would take 128 round trips (blowing `READ_OP_BUDGET`, whose
     /// expiry is RETRYABLE -- so a permanently stuck cursor would be retried
     /// forever rather than reported), and it would accumulate the same page's
-    /// rows 128 times. Here it costs exactly TWO requests, and the message names
-    /// the actual defect.
+    /// rows 128 times. Here it costs one request per page up to the repeat, and
+    /// the message names the actual defect.
+    ///
+    /// The guard remembers every cursor followed on the read, not just the
+    /// previous one: a `last_token != token` check would follow A-B-A-B forever.
     #[tokio::test]
     async fn a_cursor_that_repeats_refuses_immediately_instead_of_grinding_out_the_bound() {
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        // Page 1 hands back cur-A; page 2 hands back cur-A again.
-        let pages = vec![page(&["1"], Some("cur-A")), page(&["2"], Some("cur-A"))];
-        let err = collect_pages(
-            "https://x.test/v3/orders?pageSize=600",
-            scripted_get(pages, std::rc::Rc::clone(&seen)),
-        )
-        .await
-        .unwrap_err();
-
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("already followed"),
-            "the refusal must name the repeat: {msg}"
-        );
-        assert!(
-            msg.contains("not advancing"),
-            "and the contract it breaks: {msg}"
-        );
-        assert!(
-            !msg.contains(&format!("after {MAX_ORDER_PAGES} pages")),
-            "this is NOT the bound's refusal: {msg}"
-        );
-        assert_eq!(
-            seen.borrow().len(),
-            2,
-            "two requests, not {MAX_ORDER_PAGES}: the repeat is caught the first time it is seen, \
-             not ground out against the bound"
-        );
-    }
-
-    /// A longer cycle is the same defect and is caught the same way: the guard
-    /// remembers every cursor followed on the read, not just the previous one.
-    /// A `last_token != token` check would follow A-B-A-B forever.
-    #[tokio::test]
-    async fn a_cursor_that_cycles_rather_than_repeating_adjacently_is_caught_too() {
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let pages = vec![
-            page(&["1"], Some("cur-A")),
-            page(&["2"], Some("cur-B")),
-            page(&["3"], Some("cur-A")),
-        ];
-        let err = collect_pages(
-            "https://x.test/v3/orders?pageSize=600",
-            scripted_get(pages, std::rc::Rc::clone(&seen)),
-        )
-        .await
-        .unwrap_err();
-        assert!(format!("{err}").contains("already followed"), "{err}");
-        assert_eq!(
-            seen.borrow().len(),
-            3,
-            "caught on the page that closed the cycle, not later"
-        );
-    }
-
-    /// The guard is scoped to ONE read. Two separate `collect_pages` calls may
-    /// legitimately be handed the same cursor value -- the futures broker makes
-    /// exactly two order reads per `orders_since` -- and neither may poison the
-    /// other. A process-global token memory would false-fire on the second call.
-    #[tokio::test]
-    async fn the_cursor_memory_does_not_leak_between_two_separate_reads() {
-        for _ in 0..2 {
+        for (case, cursors) in [
+            ("the last cursor again", vec!["cur-A", "cur-A"]),
+            ("a longer cycle", vec!["cur-A", "cur-B", "cur-A"]),
+        ] {
             let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-            let rows = collect_pages(
+            let pages: Vec<serde_json::Value> = cursors
+                .iter()
+                .enumerate()
+                .map(|(i, cursor)| page(&[&(i + 1).to_string()], Some(*cursor)))
+                .collect();
+            let err = collect_pages(
                 "https://x.test/v3/orders?pageSize=600",
-                scripted_get(
-                    vec![page(&["1"], Some("cur-A")), page(&["2"], None)],
-                    std::rc::Rc::clone(&seen),
-                ),
+                scripted_get(pages, std::rc::Rc::clone(&seen)),
             )
             .await
-            .expect("the same cursor value on a fresh read is not a repeat");
-            assert_eq!(rows.len(), 2);
+            .unwrap_err();
+            let msg = format!("{err}");
+            assert!(
+                msg.contains("already followed"),
+                "{case}: the refusal must name the repeat: {msg}"
+            );
+            assert!(
+                msg.contains("not advancing"),
+                "{case}: and the contract it breaks: {msg}"
+            );
+            assert!(
+                !msg.contains(&format!("after {MAX_ORDER_PAGES} pages")),
+                "{case}: this is NOT the bound's refusal: {msg}"
+            );
+            assert_eq!(
+                seen.borrow().len(),
+                cursors.len(),
+                "{case}: caught on the page that repeats, not ground out against the bound"
+            );
         }
     }
 
-    /// The ordinary case must not pay the bound: a single token-less page is
-    /// one GET and no refusal.
+    /// A later page that does not land, or that carries `Errors[]` (every page
+    /// pays the same decode), fails the whole read, and the rows already
+    /// collected are discarded. Returning them would be indistinguishable from
+    /// a complete short list -- the exact silent truncation the cursor exists
+    /// to close.
     #[tokio::test]
-    async fn a_single_unpaginated_page_is_one_request_and_no_refusal() {
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let rows = collect_pages(
-            "https://x.test/v3/orders?pageSize=600",
-            scripted_get(vec![page(&["1"], None)], std::rc::Rc::clone(&seen)),
-        )
-        .await
-        .unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(seen.borrow().len(), 1);
-    }
-
-    /// A TRANSPORT failure mid-walk fails the whole read, and the rows already
-    /// collected are discarded rather than returned. Returning them would be
-    /// indistinguishable from a complete short list -- the exact silent
-    /// truncation the cursor exists to close.
-    #[tokio::test]
-    async fn a_failed_page_discards_the_rows_already_collected_rather_than_returning_them() {
-        let calls = std::cell::Cell::new(0usize);
-        let err = collect_pages("https://x.test/v3/orders?pageSize=600", |_url| {
-            let n = calls.get();
-            calls.set(n + 1);
-            async move {
-                if n == 0 {
-                    Ok(page(&["1"], Some("cur-A")))
-                } else {
-                    Err(TsError::InvalidRequest("the venue dropped page 2".into()))
-                }
-            }
-        })
-        .await
-        .expect_err("page 1's row must not come back as if it were the whole list");
-        assert!(
-            format!("{err}").contains("dropped page 2"),
-            "the underlying failure is surfaced, not swallowed: {err}"
-        );
-        assert_eq!(calls.get(), 2);
-    }
-
-    /// Every page pays the same decode, including its `Errors[]` fail-closed
-    /// check -- there is no looser decoder for pages 2..n.
-    #[tokio::test]
-    async fn a_later_page_gets_the_same_fail_closed_decode_as_the_first() {
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let mut bad = page(&["2"], None);
-        bad["Errors"] = serde_json::json!([{"Message": "boom"}]);
-        let err = collect_pages(
-            "https://x.test/v3/orders?pageSize=600",
-            scripted_get(
-                vec![page(&["1"], Some("c")), bad],
-                std::rc::Rc::clone(&seen),
+    async fn a_failed_later_page_discards_the_rows_already_collected_rather_than_returning_them() {
+        let mut errored = page(&["2"], None);
+        errored["Errors"] = serde_json::json!([{"Message": "boom"}]);
+        for (second, words) in [
+            (
+                Err(TsError::InvalidRequest("the venue dropped page 2".into())),
+                "dropped page 2",
             ),
-        )
-        .await
-        .unwrap_err();
-        assert!(format!("{err}").contains("Errors[]"), "{err}");
+            (Ok(errored), "Errors[]"),
+        ] {
+            let mut answers = [Ok(page(&["1"], Some("cur-A"))), second].into_iter();
+            let mut calls = 0;
+            let err = collect_pages("https://x.test/v3/orders?pageSize=600", |_url| {
+                calls += 1;
+                std::future::ready(answers.next().expect("a third page was asked for"))
+            })
+            .await
+            .expect_err("page 1's row must not come back as if it were the whole list");
+            assert!(
+                format!("{err}").contains(words),
+                "{words}: the underlying failure is surfaced, not swallowed: {err}"
+            );
+            assert_eq!(calls, 2, "{words}");
+        }
     }
 
     /// `orders_historical_futures.json` of the documented-schema probe, shaped
@@ -4196,7 +4081,7 @@ mod tests {
     }
 
     #[test]
-    fn documented_futures_orders_parse_through_the_envelope() {
+    fn documented_futures_and_equity_orders_parse_through_the_envelope() {
         let env = parse_env(&documented_orders_historical_futures_json()).unwrap();
         assert_eq!(env.orders.len(), 3);
         assert_eq!(env.orders[0].order_id, "1000000004");
@@ -4204,11 +4089,9 @@ mod tests {
             env.orders[1].legs[0].exec_quantity, "2",
             "a multi-contract leg, unlike this crate's own 1-or-0 measured evidence"
         );
-    }
 
-    #[test]
-    fn documented_equity_orders_parse_through_the_envelope_despite_routing_and_open_or_close() {
-        let env = parse_env(&documented_orders_historical_equity_json()).unwrap();
+        let env = parse_env(&documented_orders_historical_equity_json())
+            .expect("Routing and OpenOrClose are tolerated");
         assert_eq!(env.orders.len(), 4);
         assert_eq!(env.orders[1].order_id, "1000000007");
         assert_eq!(env.orders[1].status, "EXP");
@@ -4224,34 +4107,13 @@ mod tests {
         assert_eq!(env.orders[1].legs[0].execution_price, None);
     }
 
-    #[test]
-    fn orders_envelope_fails_closed_on_a_populated_errors_array() {
-        let mut body = measured_orders_json();
-        body["Errors"] = serde_json::json!(["something went wrong"]);
-        let err = parse_env(&body).unwrap_err();
-        assert!(matches!(err, TsError::UnrecognizedValue(_)));
-    }
-
     // ------------------------------------------------------- positions --
-
-    #[test]
-    fn parse_positions_returns_empty_on_the_measured_flat_shape() {
-        // The measured flat positions body.
-        let body = serde_json::json!({"Errors": [], "Positions": []});
-        assert_eq!(parse_positions(&body).unwrap(), Vec::new());
-    }
-
-    #[test]
-    fn parse_positions_fails_closed_on_a_populated_errors_array() {
-        let body = serde_json::json!({"Errors": ["boom"], "Positions": []});
-        assert!(parse_positions(&body).is_err());
-    }
 
     /// Shaped as the documented populated positions example
     /// (`positions_populated_equity.json`), its figures made up, trimmed to the
     /// keys that matter for this crate's decode (the full
     /// fixture also carries `Ask`, `Bid`, `MaintenanceMargin`, etc. -- proof
-    /// those are tolerated is a separate test below). All four rows are
+    /// those are tolerated is another row of the test below). All four rows are
     /// `LongShort: "Long"`.
     fn documented_populated_positions_json() -> serde_json::Value {
         serde_json::json!({
@@ -4263,40 +4125,6 @@ mod tests {
           ],
           "Errors": []
         })
-    }
-
-    #[test]
-    fn parse_positions_decodes_the_documented_populated_fixture_pinning_every_row() {
-        let positions = parse_positions(&documented_populated_positions_json()).unwrap();
-        assert_eq!(
-            positions,
-            vec![
-                InstrumentPosition {
-                    instrument_id: "AMDY".to_string(),
-                    side_quantity: Decimal::from(10),
-                    avg_entry_price: None,
-                    current_price: None,
-                },
-                InstrumentPosition {
-                    instrument_id: "NAT".to_string(),
-                    side_quantity: Decimal::from(20),
-                    avg_entry_price: None,
-                    current_price: None,
-                },
-                InstrumentPosition {
-                    instrument_id: "NEE".to_string(),
-                    side_quantity: Decimal::from(30),
-                    avg_entry_price: None,
-                    current_price: None,
-                },
-                InstrumentPosition {
-                    instrument_id: "PLTR".to_string(),
-                    side_quantity: Decimal::from(40),
-                    avg_entry_price: None,
-                    current_price: None,
-                },
-            ]
-        );
     }
 
     /// The MEASURED populated body's shape: all 8 rows and all 23 keys of a
@@ -4319,86 +4147,174 @@ mod tests {
         })
     }
 
-    /// The MEASURED populated-positions evidence: `Short` rows exist, and every
-    /// one of them carries a NEGATIVE `Quantity`, so the vendor's own `"NOTE:
-    /// This value is negative for short positions"` is confirmed on a wire
-    /// capture rather than trusted from a third party's doc comment.
-    #[test]
-    fn parse_positions_decodes_the_measured_populated_body_with_both_signs() {
-        let positions = parse_positions(&measured_populated_positions_json()).unwrap();
-        assert_eq!(
-            positions,
-            vec![
-                InstrumentPosition {
-                    instrument_id: "SPXW 260612C5880".to_string(),
-                    side_quantity: Decimal::from(-1),
-                    avg_entry_price: Some(Decimal::new(85, 2)),
-                    current_price: None,
-                },
-                InstrumentPosition {
-                    instrument_id: "SPXW 260612C5885".to_string(),
-                    side_quantity: Decimal::from(-1),
-                    avg_entry_price: Some(Decimal::new(7, 1)),
-                    current_price: None,
-                },
-                InstrumentPosition {
-                    instrument_id: "SPXW 260612C5940".to_string(),
-                    side_quantity: Decimal::from(1),
-                    avg_entry_price: Some(Decimal::new(25, 2)),
-                    current_price: None,
-                },
-                InstrumentPosition {
-                    instrument_id: "SPXW 260612C5945".to_string(),
-                    side_quantity: Decimal::from(1),
-                    avg_entry_price: Some(Decimal::new(2, 1)),
-                    current_price: None,
-                },
-                InstrumentPosition {
-                    instrument_id: "SPXW 260612P5720".to_string(),
-                    side_quantity: Decimal::from(1),
-                    avg_entry_price: Some(Decimal::new(9, 1)),
-                    current_price: None,
-                },
-                InstrumentPosition {
-                    instrument_id: "SPXW 260612P5725".to_string(),
-                    side_quantity: Decimal::from(1),
-                    avg_entry_price: Some(Decimal::new(95, 2)),
-                    current_price: None,
-                },
-                InstrumentPosition {
-                    instrument_id: "SPXW 260612P5780".to_string(),
-                    side_quantity: Decimal::from(-1),
-                    avg_entry_price: Some(Decimal::new(235, 2)),
-                    current_price: None,
-                },
-                InstrumentPosition {
-                    instrument_id: "SPXW 260612P5785".to_string(),
-                    side_quantity: Decimal::from(-1),
-                    avg_entry_price: Some(Decimal::new(25, 1)),
-                    current_price: None,
-                },
-            ],
-            "the two open spreads decode as 4 shorts and 4 longs, keyed by the vendor symbol"
-        );
-    }
-
+    /// `Short` rows exist, each measured one with a NEGATIVE `Quantity`, as the
+    /// vendor's own "NOTE: This value is negative for short positions" says; a
+    /// short row reads the same with either sign.
+    ///
     /// `AveragePrice` is per share on an option row (`TotalCost` 235 = 2.35 x 1 x 100),
     /// the unit Alpaca's `avg_entry_price` carries, so it is stored verbatim.
+    ///
+    /// The full row's `MaintenanceMargin` key -- present in the real body, absent from the
+    /// vendor's OWN typed reference client's `Position` struct -- is no decode failure.
     #[test]
-    fn a_position_carries_the_venue_average_price() {
-        let body = measured_populated_positions_json();
-        let positions = parse_positions(&body).unwrap();
-        assert_eq!(positions[0].avg_entry_price, Some(Decimal::new(85, 2)));
-        assert_eq!(positions[6].avg_entry_price, Some(Decimal::new(235, 2)));
+    fn parse_positions_decodes_every_row_signed_by_its_side_at_the_venue_average() {
+        let held = |id: &str, quantity: i64, average: Option<Decimal>| InstrumentPosition {
+            instrument_id: id.to_string(),
+            side_quantity: Decimal::from(quantity),
+            avg_entry_price: average,
+            current_price: None,
+        };
+        let at = |figure: i64, scale: u32| Some(Decimal::new(figure, scale));
+        let short = |quantity: &str| serde_json::json!({"Errors": [], "Positions": [{"Symbol": "MNQU26", "Quantity": quantity, "LongShort": "Short"}]});
+        let mut blank_average = measured_populated_positions_json()["Positions"][0].clone();
+        blank_average["AveragePrice"] = serde_json::json!("");
+        for (case, body, expected) in [
+            (
+                "the measured flat body",
+                serde_json::json!({"Errors": [], "Positions": []}),
+                vec![],
+            ),
+            (
+                "the documented populated body",
+                documented_populated_positions_json(),
+                vec![
+                    held("AMDY", 10, None),
+                    held("NAT", 20, None),
+                    held("NEE", 30, None),
+                    held("PLTR", 40, None),
+                ],
+            ),
+            (
+                "the measured populated body, two open spreads",
+                measured_populated_positions_json(),
+                vec![
+                    held("SPXW 260612C5880", -1, at(85, 2)),
+                    held("SPXW 260612C5885", -1, at(7, 1)),
+                    held("SPXW 260612C5940", 1, at(25, 2)),
+                    held("SPXW 260612C5945", 1, at(2, 1)),
+                    held("SPXW 260612P5720", 1, at(9, 1)),
+                    held("SPXW 260612P5725", 1, at(95, 2)),
+                    held("SPXW 260612P5780", -1, at(235, 2)),
+                    held("SPXW 260612P5785", -1, at(25, 1)),
+                ],
+            ),
+            (
+                "a blank average price",
+                serde_json::json!({"Errors": [], "Positions": [blank_average]}),
+                vec![held("SPXW 260612C5880", -1, None)],
+            ),
+            (
+                "a full row's undecoded siblings",
+                serde_json::json!({
+                  "Positions": [{
+                    "AccountID": "11111111", "AveragePrice": "10", "AssetType": "STOCK", "Last": "10.5",
+                    "Bid": "10.4", "Ask": "10.6", "ConversionRate": "1", "DayTradeRequirement": "0",
+                    "InitialRequirement": "0", "MaintenanceMargin": "0", "PositionID": "222222222",
+                    "LongShort": "Long", "Quantity": "10", "Symbol": "AMDY", "Timestamp": "2025-03-14T13:41:40Z",
+                    "TodaysProfitLoss": "-10.00", "TotalCost": "100.00", "MarketValue": "105.00",
+                    "MarkToMarketPrice": "10.5", "UnrealizedProfitLoss": "5",
+                    "UnrealizedProfitLossPercent": "5", "UnrealizedProfitLossQty": "0.5"
+                  }],
+                  "Errors": []
+                }),
+                vec![held("AMDY", 10, at(10, 0))],
+            ),
+            (
+                "a short stated positive",
+                short("3"),
+                vec![held("MNQU26", -3, None)],
+            ),
+            (
+                "a short stated negative",
+                short("-3"),
+                vec![held("MNQU26", -3, None)],
+            ),
+        ] {
+            assert_eq!(parse_positions(&body).unwrap(), expected, "{case}");
+        }
+    }
 
-        let mut row = body["Positions"][0].clone();
-        row["AveragePrice"] = serde_json::json!("");
-        assert_eq!(parse_position_row(&row).unwrap().avg_entry_price, None);
-        row["AveragePrice"] = serde_json::json!("n/a");
-        assert!(matches!(
-            parse_position_row(&row),
-            Err(TsError::UnrecognizedValue(_))
-        ));
+    /// Decoding goes by agreement: a `Long` row of negative `Quantity` says both
+    /// signs, so it is refused rather than a winner picked. A zero-quantity row
+    /// would make reconcile believe the account is flat while a row for it still
+    /// exists -- worse than refusing.
+    #[test]
+    fn parse_positions_refuses_an_errors_array_and_a_row_it_cannot_sign_size_or_price() {
+        let row = |quantity: &str, side: &str| serde_json::json!([{"Symbol": "MNQU26", "Quantity": quantity, "LongShort": side}]);
+        let mut average = measured_populated_positions_json()["Positions"][0].clone();
+        average["AveragePrice"] = serde_json::json!("n/a");
+        for (case, errors, positions, words) in [
+            (
+                "a populated Errors array",
+                serde_json::json!(["boom"]),
+                serde_json::json!([]),
+                vec!["Errors[]"],
+            ),
+            (
+                "a long of negative quantity",
+                serde_json::json!([]),
+                row("-3", "Long"),
+                vec!["Long", "-3"],
+            ),
+            (
+                "a zero long",
+                serde_json::json!([]),
+                row("0", "Long"),
+                vec!["parses to zero"],
+            ),
+            (
+                "a zero short",
+                serde_json::json!([]),
+                row("0", "Short"),
+                vec!["parses to zero"],
+            ),
+            (
+                "a side of neither name",
+                serde_json::json!([]),
+                row("3", "Sideways"),
+                vec!["Sideways"],
+            ),
+            (
+                "no symbol",
+                serde_json::json!([]),
+                serde_json::json!([{"Quantity": "3", "LongShort": "Long"}]),
+                vec!["missing a string Symbol"],
+            ),
+            (
+                "no quantity",
+                serde_json::json!([]),
+                serde_json::json!([{"Symbol": "MNQU26", "LongShort": "Long"}]),
+                vec!["missing a string Quantity"],
+            ),
+            (
+                "no side",
+                serde_json::json!([]),
+                serde_json::json!([{"Symbol": "MNQU26", "Quantity": "3"}]),
+                vec!["missing a string LongShort"],
+            ),
+            (
+                "a quantity that is no number",
+                serde_json::json!([]),
+                row("not-a-number", "Long"),
+                vec!["not-a-number"],
+            ),
+            (
+                "an average price that is no number",
+                serde_json::json!([]),
+                serde_json::json!([average]),
+                vec!["AveragePrice", "n/a"],
+            ),
+        ] {
+            let body = serde_json::json!({"Errors": errors, "Positions": positions});
+            let err = parse_positions(&body).expect_err(case);
+            assert!(
+                matches!(err, TsError::UnrecognizedValue(_)),
+                "{case}: {err:?}"
+            );
+            for word in words {
+                assert!(format!("{err}").contains(word), "{case}: {err}");
+            }
+        }
     }
 
     /// The sign-convention fact, asserted over the raw fixture rather than over
@@ -4438,164 +4354,29 @@ mod tests {
         assert_eq!((shorts, longs), (4, 4));
     }
 
-    /// The fixture's own `MaintenanceMargin` key -- present in the real body,
-    /// absent from the vendor's OWN typed reference client's `Position`
-    /// struct -- must not be treated as a decode failure. No
-    /// `deny_unknown_fields` gate exists on this manual decode to remove; this
-    /// test is the proof that omission was correct.
-    #[test]
-    fn parse_positions_tolerates_the_full_fixtures_unrecognized_siblings() {
-        let body = serde_json::json!({
-          "Positions": [{
-            "AccountID": "11111111", "AveragePrice": "10", "AssetType": "STOCK", "Last": "10.5",
-            "Bid": "10.4", "Ask": "10.6", "ConversionRate": "1", "DayTradeRequirement": "0",
-            "InitialRequirement": "0", "MaintenanceMargin": "0", "PositionID": "222222222",
-            "LongShort": "Long", "Quantity": "10", "Symbol": "AMDY", "Timestamp": "2025-03-14T13:41:40Z",
-            "TodaysProfitLoss": "-10.00", "TotalCost": "100.00", "MarketValue": "105.00",
-            "MarkToMarketPrice": "10.5", "UnrealizedProfitLoss": "5",
-            "UnrealizedProfitLossPercent": "5", "UnrealizedProfitLossQty": "0.5"
-          }],
-          "Errors": []
-        });
-        assert_eq!(
-            parse_positions(&body).unwrap(),
-            vec![InstrumentPosition {
-                instrument_id: "AMDY".to_string(),
-                side_quantity: Decimal::from(10),
-                avg_entry_price: Some(Decimal::new(10, 0)),
-                current_price: None,
-            }]
-        );
-    }
-
-    #[test]
-    fn parse_positions_decodes_a_short_row() {
-        let body = serde_json::json!({"Errors": [], "Positions": [{"Symbol": "MNQU26", "Quantity": "3", "LongShort": "Short"}]});
-        assert_eq!(
-            parse_positions(&body).unwrap(),
-            vec![InstrumentPosition {
-                instrument_id: "MNQU26".to_string(),
-                side_quantity: Decimal::from(-3),
-                avg_entry_price: None,
-                current_price: None,
-            }]
-        );
-    }
-
-    /// The vendor's own doc comment on `Quantity`: "NOTE: This value is
-    /// negative for short positions." A short row with an already-negative
-    /// `Quantity` is the convention actually documented, not a contradiction
-    /// -- `.abs()` makes the magnitude reading agree either way.
-    #[test]
-    fn parse_positions_decodes_a_short_row_whose_quantity_is_already_negative() {
-        let body = serde_json::json!({"Errors": [], "Positions": [{"Symbol": "MNQU26", "Quantity": "-3", "LongShort": "Short"}]});
-        assert_eq!(
-            parse_positions(&body).unwrap(),
-            vec![InstrumentPosition {
-                instrument_id: "MNQU26".to_string(),
-                side_quantity: Decimal::from(-3),
-                avg_entry_price: None,
-                current_price: None,
-            }]
-        );
-    }
-
-    /// The contradiction case, and the entire point of decoding by agreement
-    /// rather than trusting one field: `LongShort` says the sign is positive,
-    /// `Quantity`'s own sign says negative. Refuse rather than pick a winner.
-    #[test]
-    fn parse_positions_refuses_a_long_row_with_a_negative_quantity_as_a_contradiction() {
-        let body = serde_json::json!({"Errors": [], "Positions": [{"Symbol": "MNQU26", "Quantity": "-3", "LongShort": "Long"}]});
-        let err = parse_positions(&body).unwrap_err();
-        let msg = format!("{err}");
-        assert!(matches!(err, TsError::UnrecognizedValue(_)));
-        assert!(
-            msg.contains("Long") && msg.contains("-3"),
-            "the error must name both disagreeing values: {msg}"
-        );
-    }
-
-    /// A zero-quantity row would make reconcile believe the account is flat
-    /// while a row for it still exists -- worse than refusing.
-    #[test]
-    fn parse_positions_refuses_a_zero_quantity_row() {
-        for long_short in ["Long", "Short"] {
-            let body = serde_json::json!({"Errors": [], "Positions": [{"Symbol": "MNQU26", "Quantity": "0", "LongShort": long_short}]});
-            let err = parse_positions(&body).unwrap_err();
-            assert!(
-                matches!(err, TsError::UnrecognizedValue(_)),
-                "LongShort={long_short}"
-            );
-        }
-    }
-
-    #[test]
-    fn parse_positions_refuses_an_unrecognized_long_short_value() {
-        let body = serde_json::json!({"Errors": [], "Positions": [{"Symbol": "MNQU26", "Quantity": "3", "LongShort": "Sideways"}]});
-        let err = parse_positions(&body).unwrap_err();
-        assert!(matches!(err, TsError::UnrecognizedValue(_)));
-        assert!(format!("{err}").contains("Sideways"));
-    }
-
-    #[test]
-    fn parse_positions_refuses_a_row_missing_symbol() {
-        let body = serde_json::json!({"Errors": [], "Positions": [{"Quantity": "3", "LongShort": "Long"}]});
-        assert!(parse_positions(&body).is_err());
-    }
-
-    #[test]
-    fn parse_positions_refuses_a_row_missing_quantity() {
-        let body = serde_json::json!({"Errors": [], "Positions": [{"Symbol": "MNQU26", "LongShort": "Long"}]});
-        assert!(parse_positions(&body).is_err());
-    }
-
-    #[test]
-    fn parse_positions_refuses_a_row_missing_long_short() {
-        let body =
-            serde_json::json!({"Errors": [], "Positions": [{"Symbol": "MNQU26", "Quantity": "3"}]});
-        assert!(parse_positions(&body).is_err());
-    }
-
-    #[test]
-    fn parse_positions_refuses_an_unparseable_quantity() {
-        let body = serde_json::json!({"Errors": [], "Positions": [{"Symbol": "MNQU26", "Quantity": "not-a-number", "LongShort": "Long"}]});
-        assert!(parse_positions(&body).is_err());
-    }
-
     // ------------------------------------------- Short-branch observability --
 
     /// The acceptance bar: a `"Long"` row -- including the
     /// one WITH a negative `Quantity`, the contradiction case
     /// [`parse_position_row`] refuses before ever calling this -- must never
-    /// trigger the sign-observation warning. Direct proof against the pure
-    /// decision function, independent of logging.
+    /// trigger the sign-observation warning. A `"Short"` row following the vendor's
+    /// documented negative-`Quantity` convention and one that does not are
+    /// told apart by key.
     #[test]
-    fn short_sign_observation_key_is_none_for_a_long_row_regardless_of_sign() {
-        assert_eq!(short_sign_observation_key("Long", Decimal::from(3)), None);
-        assert_eq!(short_sign_observation_key("Long", Decimal::from(-3)), None);
-    }
-
-    #[test]
-    fn short_sign_observation_key_is_none_for_an_unrecognized_long_short_value() {
-        assert_eq!(
-            short_sign_observation_key("Sideways", Decimal::from(3)),
-            None
-        );
-    }
-
-    /// The two sign cases that were unobservable, both now
-    /// distinguishable by key: a `"Short"` row following the vendor's
-    /// documented negative-`Quantity` convention, and one that does not.
-    #[test]
-    fn short_sign_observation_key_distinguishes_negative_and_positive_short_quantities() {
-        assert_eq!(
-            short_sign_observation_key("Short", Decimal::from(-3)),
-            Some("negative")
-        );
-        assert_eq!(
-            short_sign_observation_key("Short", Decimal::from(3)),
-            Some("positive")
-        );
+    fn short_sign_observation_key_names_the_sign_of_a_short_row_alone() {
+        for (long_short, quantity, key) in [
+            ("Long", 3, None),
+            ("Long", -3, None),
+            ("Sideways", 3, None),
+            ("Short", -3, Some("negative")),
+            ("Short", 3, Some("positive")),
+        ] {
+            assert_eq!(
+                short_sign_observation_key(long_short, Decimal::from(quantity)),
+                key,
+                "{long_short} {quantity}"
+            );
+        }
     }
 
     /// The one test that touches the real process-global

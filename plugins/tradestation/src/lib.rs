@@ -364,18 +364,15 @@ mod tests {
     }
 
     #[test]
-    fn v3_url_builds_under_the_v3_prefix() {
+    fn v3_url_builds_under_the_v3_prefix_with_or_without_a_leading_slash() {
         assert_eq!(
             v3_url("marketdata/barcharts/NQU26"),
             "https://api.tradestation.com/v3/marketdata/barcharts/NQU26"
         );
-    }
-
-    #[test]
-    fn v3_url_tolerates_a_leading_slash_without_doubling_it() {
         assert_eq!(
             v3_url("/marketdata/quotes/MNQU26"),
-            v3_url("marketdata/quotes/MNQU26")
+            v3_url("marketdata/quotes/MNQU26"),
+            "a leading slash is not doubled"
         );
     }
 

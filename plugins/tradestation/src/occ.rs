@@ -229,42 +229,45 @@ mod tests {
 
     use super::*;
 
-    /// The padding trim is the only root transform, and it is unconditional: a
-    /// 6-char root keeps all six, a short one keeps exactly its content.
+    /// The root loses its padding and nothing else. The strike is in dollars, unpadded at both
+    /// ends, its fraction kept (`AAPL 211217C152.5`, the OpenAPI document's own example). Feb 31
+    /// passes: the date check is structural.
     #[test]
-    fn the_root_field_is_trimmed_of_padding_and_nothing_else() {
-        assert_eq!(
-            occ_to_tradestation("A     260731C07500000").as_deref(),
-            Ok("A 260731C7500")
-        );
-        assert_eq!(
-            occ_to_tradestation("ABCDEF260731C07500000").as_deref(),
-            Ok("ABCDEF 260731C7500")
-        );
-    }
-
-    /// Whole-dollar strikes lose their OCC zero-padding on both ends; a
-    /// four-figure strike is not zero-extended and a one-figure strike is not
-    /// zero-prefixed.
-    #[test]
-    fn the_strike_is_whole_dollars_with_no_padding() {
-        assert_eq!(
-            occ_to_tradestation("SPXW  260731C00001000").as_deref(),
-            Ok("SPXW 260731C1")
-        );
-        assert_eq!(
-            occ_to_tradestation("SPXW  260731C99999000").as_deref(),
-            Ok("SPXW 260731C99999")
-        );
-    }
-
-    /// The OpenAPI document's own example (`AAPL 211217C152.5`).
-    #[test]
-    fn a_fractional_strike_keeps_its_decimal() {
-        assert_eq!(
-            occ_to_tradestation("AAPL  211217C00152500").as_deref(),
-            Ok("AAPL 211217C152.5")
-        );
+    fn an_occ_symbol_is_respelled_with_a_bare_root_and_a_strike_in_dollars() {
+        for (case, occ, spelled) in [
+            (
+                "a one-letter root",
+                "A     260731C07500000",
+                "A 260731C7500",
+            ),
+            (
+                "a six-letter root",
+                "ABCDEF260731C07500000",
+                "ABCDEF 260731C7500",
+            ),
+            (
+                "a one-figure strike",
+                "SPXW  260731C00001000",
+                "SPXW 260731C1",
+            ),
+            (
+                "a five-figure strike",
+                "SPXW  260731C99999000",
+                "SPXW 260731C99999",
+            ),
+            (
+                "a fractional strike",
+                "AAPL  211217C00152500",
+                "AAPL 211217C152.5",
+            ),
+            (
+                "a day its month lacks",
+                "SPXW  260231C07500000",
+                "SPXW 260231C7500",
+            ),
+        ] {
+            assert_eq!(occ_to_tradestation(occ).as_deref(), Ok(spelled), "{case}");
+        }
     }
 
     #[test]
@@ -314,15 +317,5 @@ mod tests {
             occ_to_tradestation("SPXW  260731C00000000"),
             Err(OccError::ZeroStrike { .. })
         ));
-    }
-
-    /// Feb 31 passes, deliberately. Stated as a test so the boundary of this
-    /// function's promise is executable rather than only documented.
-    #[test]
-    fn the_date_check_is_structural_and_does_not_validate_the_calendar() {
-        assert_eq!(
-            occ_to_tradestation("SPXW  260231C07500000").as_deref(),
-            Ok("SPXW 260231C7500")
-        );
     }
 }
