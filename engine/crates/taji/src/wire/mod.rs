@@ -445,6 +445,7 @@ use crate::agent_dispatch::DispatchOutcome;
 use crate::badge::{Signal, Sourced, badge};
 use crate::desks_dir::{self, WriteError};
 use crate::entitlements::prefer::Over;
+use crate::expected::IndicatorAnswer;
 use crate::plugin::NodeRead;
 use crate::plugin::readiness::World;
 use crate::stock_panes::PropsWrite;
@@ -995,6 +996,7 @@ pub enum AppVerb {
         name: String,
         source: String,
         note: String,
+        expected: Option<Vec<IndicatorAnswer>>,
     },
     /// A Desk custom's version seated ([`crate::customs::seat`]).
     IndicatorSeat {
@@ -1006,6 +1008,8 @@ pub enum AppVerb {
     IndicatorCheck {
         desk: DeskId,
         source: String,
+        name: Option<String>,
+        expected: Option<Vec<IndicatorAnswer>>,
     },
     /// Two sets of values compared ([`crate::indicators::compare::answer`]).
     IndicatorCompare {
@@ -2662,6 +2666,10 @@ fn catalog_node(
                 let row = CatalogRow {
                     authored: Some(Authored {
                         source: version.source.to_string(),
+                        expected: dir.map_or_else(Vec::new, |dir| {
+                            let at = dir.join(desks_dir::INDICATORS).join(&version.name);
+                            desks_dir::expected(&at, version.n)
+                        }),
                     }),
                     ..custom_row(&version, MINE)?
                 };
@@ -4610,14 +4618,14 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
     {
         agent.forget_desk(desk);
     }
-    if let Some((target, by, asked, client, body)) = acting
-        && (200..300).contains(&reply.status)
-    {
+    if let Some((target, by, asked, client, body)) = acting {
         let answered = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
-        let call = by
-            .as_ref()
-            .and_then(|chat| agent.call_of(&chat.session, &target, &body));
-        events.acted(&target, &answered, by, call, asked, client);
+        if events::tells(&target, reply.status, &answered) {
+            let call = by
+                .as_ref()
+                .and_then(|chat| agent.call_of(&chat.session, &target, &body));
+            events.acted(&target, &answered, by, call, asked, client);
+        }
     }
     let reply = finish(reply, "");
     if let Some(route) = route {
@@ -7214,6 +7222,8 @@ pub struct DeskVersion {
     /// Whether it compiled: `false` for a custom's version held uncompiled,
     /// which no seat takes; a playbook's always `true`.
     pub runs: bool,
+    /// Kernel-written sentences naming each expected-answer case this version changed or dropped against the one before it; empty for the first version, when none did, and for a playbook's.
+    pub expected_changed: Vec<String>,
 }
 
 /// `plugins/<id>/{write,edit,check,seat,provisional}`, awaited on the runtime.
@@ -8446,6 +8456,9 @@ pub struct CustomIndicator {
     /// What this version changes, kept with it: 1 KiB at most.
     #[serde(default)]
     pub note: Option<String>,
+    /// The answers this version must give, each run on its own bars before it is stored: 16 cases and 256 KiB at most. Unset carries the newest version's over, a list replaces them, `[]` drops them.
+    #[serde(default)]
+    pub expected: Option<Vec<IndicatorAnswer>>,
 }
 
 /// A Rust indicator compiled and checked on the fixture without storing.
@@ -8454,6 +8467,12 @@ pub struct CustomIndicator {
 pub struct IndicatorCheck {
     /// A Rust indicator: one file, `use taji::*;`, compiled on this machine to wasm, 256 KiB at most.
     pub source: String,
+    /// The Desk's indicator whose newest version's `expected` it is held to where `expected` is unset.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The answers it is held to, as `write`'s.
+    #[serde(default)]
+    pub expected: Option<Vec<IndicatorAnswer>>,
 }
 
 fn check_script(text: &str, key: &'static str) -> Result<(), Reply> {
@@ -8461,6 +8480,13 @@ fn check_script(text: &str, key: &'static str) -> Result<(), Reply> {
         return Err(bad_ask(format!("{key} is past 256 KiB")));
     }
     Ok(())
+}
+
+fn check_expected(cases: Option<&Vec<IndicatorAnswer>>) -> Result<(), Reply> {
+    cases.map_or(Ok(()), |cases| {
+        crate::expected::validate_indicator(cases)
+            .map_err(|why| bad_ask(format!("expected: {why}")))
+    })
 }
 
 /// A `name` is [`crate::customs::named`]'s.
@@ -8472,14 +8498,21 @@ fn indicating(
 ) -> Result<AppVerb, Reply> {
     Ok(match verb {
         "write" => {
-            let CustomIndicator { name, source, note } = answers::ask(body)?;
+            let CustomIndicator {
+                name,
+                source,
+                note,
+                expected,
+            } = answers::ask(body)?;
             crate::customs::named(host, desk, &name).map_err(bad_ask)?;
             check_script(&source, "source")?;
+            check_expected(expected.as_ref())?;
             AppVerb::IndicatorWrite {
                 desk,
                 name,
                 source,
                 note: note.unwrap_or_default(),
+                expected,
             }
         }
         "compare" => AppVerb::IndicatorCompare {
@@ -8487,9 +8520,19 @@ fn indicating(
             ask: Box::new(answers::ask(body)?),
         },
         _ => {
-            let IndicatorCheck { source } = answers::ask(body)?;
+            let IndicatorCheck {
+                source,
+                name,
+                expected,
+            } = answers::ask(body)?;
             check_script(&source, "source")?;
-            AppVerb::IndicatorCheck { desk, source }
+            check_expected(expected.as_ref())?;
+            AppVerb::IndicatorCheck {
+                desk,
+                source,
+                name,
+                expected,
+            }
         }
     })
 }

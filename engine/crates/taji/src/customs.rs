@@ -14,10 +14,12 @@ use serde_json::{Value, json};
 use taji_indicators::manifest::Manifest;
 use taji_indicators_host::Found;
 use taji_indicators_host::customs::{Customs, Version};
-use taji_script::{DefId, Diagnostic, Lane, Report};
+use taji_script::{DefId, Diagnostic, Invariant, Lane, Report, fixture_feeds};
 use taji_types::DeskId;
 
 use crate::desks_dir::{self, LoadedDesk};
+use crate::expected::{IndicatorAnswer, compare_indicator, moved_indicator};
+use crate::indicators::{classified_on, history, syminfo};
 use crate::wire::Reply;
 
 /// A check's own definition on the shared lane, dropped with this unless
@@ -80,6 +82,89 @@ pub(crate) fn checked(source: &str) -> Result<(Scratch, Manifest, Report), Vec<D
         }]
     })?;
     Ok((scratch, compiled.manifest, report))
+}
+
+/// [`checked`], then held to `cases`, each an `expected` invariant; a fault at
+/// the defaults is the whole report.
+fn held_to(
+    source: &str,
+    cases: &[IndicatorAnswer],
+) -> Result<(Scratch, Manifest, Report), Vec<Diagnostic>> {
+    let (scratch, manifest, mut report) = checked(source)?;
+    if report.fault.is_none() {
+        report.invariants.extend(cases.iter().map(|case| {
+            let (detail, fix) = match answered(scratch.def(), &manifest, case) {
+                Ok(()) => (None, case.by.fix()),
+                Err((why, fix)) => (Some(why), fix),
+            };
+            Invariant {
+                name: "expected",
+                ok: detail.is_none(),
+                detail,
+                fix,
+            }
+        }));
+    }
+    Ok((scratch, manifest, report))
+}
+
+/// `case` against what `def`, whose manifest is `manifest`, draws on the
+/// case's own bars, computed as a chart computes them: the write check's run
+/// knows no symbol, and its fuel, counted by the bar, is too little for a few.
+///
+/// # Errors
+/// Where they differ or the case does not fit the indicator, and how to fix it.
+fn answered(
+    def: DefId,
+    manifest: &Manifest,
+    case: &IndicatorAnswer,
+) -> Result<(), (String, &'static str)> {
+    let misfit = |why: String| {
+        (
+            format!("{}: {why}", case.name),
+            "correct the case, or drop it",
+        )
+    };
+    let got = |fault: taji_script::Fault| {
+        (
+            format!(
+                "{}: got {fault} ({}: {})",
+                case.name,
+                case.by.label(),
+                case.said
+            ),
+            case.by.fix(),
+        )
+    };
+    let lane = Lane::shared();
+    let timeframe = crate::study::run::timeframe(&case.timeframe).map_err(misfit)?;
+    let params =
+        (manifest.params(&json!(case.params))).map_err(|why| misfit(format!("params: {why}")))?;
+    let manifest = lane.bound(def, &params).map_err(got)?;
+    let own = "a case covers its own bars only";
+    if let Some((data, _)) = manifest.data.first() {
+        return Err(misfit(format!("{own}: this indicator reads data {data}")));
+    }
+    let plots: Vec<String> = manifest.outputs().map(|(n, _)| n.into_owned()).collect();
+    let plot = match &case.plot {
+        Some(plot) => plots.iter().position(|p| p == plot),
+        None => (plots.len() == 1).then_some(0),
+    }
+    .ok_or_else(|| misfit(format!("plot is one of {}", plots.join(", "))))?;
+
+    let series = crate::data::SubscriptionKey::new(case.symbol.clone(), timeframe);
+    let given: Vec<_> = case.bars.iter().map(|bar| bar.to_ohlcv()).collect();
+    let (bars, _) = classified_on(&series, &given);
+    let feeds = fixture_feeds(&manifest, &params, &bars, bars.len())
+        .map_err(|why| misfit(format!("{own}: {why}")))?;
+    let info = syminfo(&series, bars.last().map(|bar| bar.close));
+    let id = lane.instance(def, &params).map_err(got)?;
+    let drawn = history(lane, id, &info, &bars, &feeds, false);
+    lane.drop_instance(id);
+    let opens: Vec<i64> = bars.iter().map(|bar| bar.time).collect();
+    let values = &drawn.map_err(got)?.values[plot];
+    compare_indicator(case, &opens, values, !timeframe.is_intraday())
+        .map_err(|why| (why, case.by.fix()))
 }
 
 /// Why `report` refuses a write, and how to fix it: its fault, else its first failed invariant.
@@ -149,18 +234,64 @@ pub struct IndicatorChecked {
 }
 
 /// A version of a Desk's indicator, stored or already held.
-#[derive(serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct IndicatorWritten {
     /// `<name>@<N>`.
     pub definition: String,
+    /// Kernel-written sentences naming each expected-answer case this write changed or dropped against the version before it; empty when none did, on a first version, or on an identical write.
+    pub expected_changed: Vec<String>,
     /// The check the source passed.
     pub report: Report,
 }
 
-/// `indicators/check`: what a write would answer, nothing stored.
+/// The expected answers a write is held to, and the head's as it began.
+#[derive(Debug, Default)]
+pub struct Cases {
+    held: Vec<IndicatorAnswer>,
+    head: Vec<IndicatorAnswer>,
+}
+
+impl Cases {
+    /// A write of `name` on the Desk at `dir`: `given`, else its head's
+    /// carried over.
+    #[must_use]
+    pub fn of(
+        customs: &Customs,
+        desk: DeskId,
+        dir: &Path,
+        name: &str,
+        given: Option<Vec<IndicatorAnswer>>,
+    ) -> Self {
+        let head = expected(customs, desk, dir, name);
+        Self {
+            held: given.unwrap_or_else(|| head.clone()),
+            head,
+        }
+    }
+}
+
+/// The expected answers the newest version of `name` on the Desk at `dir`
+/// holds; none for a name with no version.
 #[must_use]
-pub fn check(source: &str) -> IndicatorChecked {
-    match checked(source) {
+pub fn expected(customs: &Customs, desk: DeskId, dir: &Path, name: &str) -> Vec<IndicatorAnswer> {
+    (customs.latest(Some(desk), name)).map_or_else(Vec::new, |head| {
+        desks_dir::expected(&dir.join(desks_dir::INDICATORS).join(name), head.n)
+    })
+}
+
+/// A source that passed its check and its [`Cases`], for [`store`].
+#[derive(Debug)]
+pub struct Passed {
+    scratch: Scratch,
+    manifest: Manifest,
+    report: Report,
+    cases: Cases,
+}
+
+/// `indicators/check`: what a write held to `cases` would answer, nothing stored.
+#[must_use]
+pub fn check(source: &str, cases: &[IndicatorAnswer]) -> IndicatorChecked {
+    match held_to(source, cases) {
         Ok((_, _, report)) => IndicatorChecked {
             errors: Vec::new(),
             report: Some(report),
@@ -172,13 +303,12 @@ pub fn check(source: &str) -> IndicatorChecked {
     }
 }
 
-/// `indicators/write`'s compile and check, which store nothing: the
-/// definition, the manifest and the report the source passed.
+/// `indicators/write`'s compile and check, held to `cases`, which store nothing.
 ///
 /// # Errors
 /// 422 `compile` or `check`.
-pub fn passed(source: &str) -> Result<(Scratch, Manifest, Report), Reply> {
-    let (scratch, manifest, report) = checked(source).map_err(compile_refusal)?;
+pub fn passed(source: &str, cases: Cases) -> Result<Passed, Reply> {
+    let (scratch, manifest, report) = held_to(source, &cases.held).map_err(compile_refusal)?;
     if let Some((why, fix)) = failed(&report) {
         return Err(Reply::refusal_with(
             Code::Check,
@@ -186,10 +316,16 @@ pub fn passed(source: &str) -> Result<(Scratch, Manifest, Report), Reply> {
             json!({ "fix": fix, "report": report }),
         ));
     }
-    Ok((scratch, manifest, report))
+    Ok(Passed {
+        scratch,
+        manifest,
+        report,
+        cases,
+    })
 }
 
-/// `indicators/write` into the Desk at `dir`: [`passed`], then [`store`].
+/// `indicators/write` into the Desk at `dir`: [`passed`], held to `expected`
+/// or, unset, the head's cases, then [`store`].
 ///
 /// # Errors
 /// As [`passed`] and [`store`].
@@ -200,17 +336,21 @@ pub fn write(
     name: &str,
     source: &str,
     note: &str,
+    expected: Option<Vec<IndicatorAnswer>>,
 ) -> Result<(IndicatorWritten, bool), Reply> {
-    store(customs, desk, dir, name, source, note, passed(source)?)
+    let cases = Cases::of(customs, desk, dir, name, expected);
+    let passed = passed(source, cases)?;
+    store(customs, desk, dir, name, source, note, passed)
 }
 
-/// A source that [`passed`] stored into the Desk at `dir` with its `note`,
-/// unless it is the newest version's, and the newest seated: disk first, then
-/// `customs`, so memory is never ahead of disk, then its definition kept. The
-/// answer, and whether what the bare `name` resolves to changed.
+/// A source that [`passed`] stored into the Desk at `dir` with its `note` and
+/// its cases, unless both are the newest version's, and the newest seated: disk
+/// first, then `customs`, so memory is never ahead of disk, then its definition
+/// kept. The answer, and whether what the bare `name` resolves to changed.
 ///
 /// # Errors
-/// 400 `bad_ask` for a note past 1 KiB; 500 `io`.
+/// 400 `bad_ask` for a note past 1 KiB; 409 `busy` where the newest version's
+/// cases are no longer those the write began on; 500 `io`.
 pub fn store(
     customs: &Customs,
     desk: DeskId,
@@ -218,20 +358,34 @@ pub fn store(
     name: &str,
     source: &str,
     note: &str,
-    (scratch, manifest, report): (Scratch, Manifest, Report),
+    passed: Passed,
 ) -> Result<(IndicatorWritten, bool), Reply> {
+    let Passed {
+        scratch,
+        manifest,
+        report,
+        cases: Cases { held, head },
+    } = passed;
     if note.len() > crate::written::MAX_NOTE {
         return Err(Reply::refusal(Code::BadAsk, "note is past 1 KiB"));
+    }
+    if expected(customs, desk, dir, name) != head {
+        return Err(Reply::refusal(
+            Code::Busy,
+            format!(
+                "another write changed {name}'s expected answers while this one was checked: write it again"
+            ),
+        ));
     }
     let io = |e: std::io::Error| Reply::refusal(Code::Io, e);
     let at = dir.join(desks_dir::INDICATORS).join(name);
     let ran = customs.current(Some(desk), name).map(|v| v.n);
     let latest = customs.latest(Some(desk), name);
     let after = latest.as_ref().map_or(0, |v| v.n);
-    let version = match latest.filter(|v| &*v.source == source) {
-        Some(held) => held,
+    let version = match latest.filter(|v| &*v.source == source && held == head) {
+        Some(newest) => newest,
         None => {
-            let n = desks_dir::write_version(&at, "rs", after, source, note).map_err(io)?;
+            let n = desks_dir::write_indicator(&at, after, source, note, &held).map_err(io)?;
             customs.insert(
                 Some(desk),
                 Version {
@@ -250,6 +404,7 @@ pub fn store(
     Ok((
         IndicatorWritten {
             definition: version.definition(),
+            expected_changed: moved_indicator(&head, &held),
             report,
         },
         ran != Some(version.n),
@@ -303,7 +458,8 @@ pub fn seat(
 }
 
 /// `name`'s versions on the Desk at `dir` ([`desks_dir::versions`]), each
-/// `runs` where `customs` holds it compiled.
+/// `runs` where `customs` holds it compiled, and telling which expected answers
+/// it changed.
 #[must_use]
 pub fn versions(
     customs: &Customs,
@@ -311,11 +467,13 @@ pub fn versions(
     dir: &Path,
     name: &str,
 ) -> crate::wire::DeskVersions {
-    let mut held = desks_dir::versions(
-        &dir.join(desks_dir::INDICATORS).join(name),
-        desks_dir::INDICATOR_FILES,
-    );
+    let at = dir.join(desks_dir::INDICATORS).join(name);
+    let mut held = desks_dir::versions(&at, desks_dir::INDICATOR_FILES);
+    let mut before = Vec::new();
     for k in &mut held.versions {
+        let cases = desks_dir::expected(&at, k.version);
+        k.expected_changed = moved_indicator(&before, &cases);
+        before = cases;
         k.runs = (customs.resolve(Some(desk), &format!("{name}@{}", k.version)))
             .is_some_and(|v| v.manifest.is_some());
     }
@@ -441,7 +599,7 @@ pub(crate) mod tests {
     }
 
     /// What [`passed`] answers, no compile run: [`store`] keeps no definition.
-    fn passed_as() -> (Scratch, Manifest, Report) {
+    fn passed_as() -> Passed {
         let report = Report {
             bars: 0,
             ms: 0.0,
@@ -451,7 +609,12 @@ pub(crate) mod tests {
             fault: None,
             drawings: taji_script::Drawn::default(),
         };
-        (Scratch(None), manifest(), report)
+        Passed {
+            scratch: Scratch(None),
+            manifest: manifest(),
+            report,
+            cases: Cases::default(),
+        }
     }
 
     /// `source` stored as the next version of `pulse`: its definition, and
@@ -642,6 +805,262 @@ pub(crate) mod tests {
         };
         assert_eq!(refused.status, 400);
         assert_eq!(desks_dir::kept(&at, desks_dir::INDICATOR_FILES).len(), 1);
+    }
+
+    pub(crate) const MEAN: &str = include_str!("../../taji-script/examples/ma_src.rs");
+
+    /// Three 15-minute closes of 10, 12 and 14 on a made-up symbol, and their
+    /// two-bar means by hand.
+    pub(crate) fn two_bar_mean() -> Value {
+        json!({
+            "name": "two-bar-mean",
+            "params": {"length": 2},
+            "symbol": "equity:TOY",
+            "timeframe": "15m",
+            "bars": [
+                [1_767_623_400, 10, 10, 10, 10, 100],
+                [1_767_624_300, 12, 12, 12, 12, 100],
+                [1_767_625_200, 14, 14, 14, 14, 100]
+            ],
+            "by": "hand",
+            "said": "(10+12)/2, (12+14)/2",
+            "values": [
+                {"at": 1_767_623_400, "value": null},
+                {"at": 1_767_624_300, "value": 11},
+                {"at": 1_767_625_200, "value": 13}
+            ]
+        })
+    }
+
+    /// [`two_bar_mean`] with `with`'s members in place of its own.
+    fn case(with: Value) -> IndicatorAnswer {
+        let mut case = two_bar_mean();
+        let Value::Object(with) = with else {
+            panic!("an object of members");
+        };
+        case.as_object_mut().expect("an object").extend(with);
+        serde_json::from_value(case).expect("a case")
+    }
+
+    /// A Desk's directory and what it holds in memory.
+    struct Held(tempfile::TempDir, Customs, DeskId);
+
+    impl Held {
+        fn new() -> Self {
+            Self(
+                tempfile::tempdir().unwrap(),
+                Customs::default(),
+                DeskId::new(),
+            )
+        }
+
+        fn write(
+            &self,
+            source: &str,
+            expected: Option<Vec<IndicatorAnswer>>,
+        ) -> Result<IndicatorWritten, Reply> {
+            write(&self.1, self.2, self.0.path(), "mean", source, "", expected)
+                .map(|(written, _)| written)
+        }
+
+        fn wrote(
+            &self,
+            source: &str,
+            expected: Option<Vec<IndicatorAnswer>>,
+        ) -> (String, Vec<String>) {
+            let written = self
+                .write(source, expected)
+                .unwrap_or_else(|r| panic!("{}", String::from_utf8_lossy(&r.body)));
+            (written.definition, written.expected_changed)
+        }
+
+        /// The files of `mean`'s versions, sorted.
+        fn files(&self) -> Vec<String> {
+            let at = self.0.path().join(desks_dir::INDICATORS).join("mean");
+            let mut files: Vec<String> = std::fs::read_dir(at)
+                .into_iter()
+                .flatten()
+                .map(|file| file.unwrap().file_name().into_string().unwrap())
+                .collect();
+            files.sort();
+            files
+        }
+    }
+
+    /// Each write is refused with its sentence and its fix, over a version that
+    /// passed and as a first one, and leaves the versions and the one running.
+    #[test]
+    fn heavy_a_write_that_alters_an_expected_value_stores_nothing() {
+        const BY_HAND: &str = "work it again by hand, then correct the code or the answer";
+        const MISFIT: &str = "correct the case, or drop it";
+        let sma = "self.sma.next(ctx.source(self.src))";
+        let doubled = MEAN.replace(sma, &format!("2.0 * {sma}"));
+        let throws = MEAN.replace(
+            "out.set(",
+            "if _bar.close == 12.0 { panic!(\"twelve\"); }\n        out.set(",
+        );
+        let hourly = include_str!("../../taji-script/examples/rsi_htf.rs");
+        let held = Held::new();
+        assert_eq!(
+            held.wrote(MEAN, Some(vec![case(json!({}))])),
+            ("mean@1".into(), vec![])
+        );
+        let before = held.files();
+        assert_eq!(before, ["1.expected.json", "1.rs"]);
+        for (source, expected, why, fix) in [
+            (
+                doubled.as_str(),
+                None,
+                "at 2026-01-05T14:45:00Z expected 11, got 22; at 2026-01-05T15:00:00Z expected 13, got 26 (worked by hand: (10+12)/2, (12+14)/2)",
+                BY_HAND,
+            ),
+            (
+                &doubled,
+                Some(
+                    json!({"by": "trader", "said": "11 at 9:45", "values": [{"at": 1_767_624_300, "value": 11}]}),
+                ),
+                "at 2026-01-05T14:45:00Z expected 11, got 22 (the trader said so: 11 at 9:45)",
+                "correct the code; change this answer only on the trader's word",
+            ),
+            (
+                &throws,
+                None,
+                "got threw at 2026-01-05T14:45:00Z: twelve (line 26:33) (worked by hand: (10+12)/2, (12+14)/2)",
+                BY_HAND,
+            ),
+            (
+                MEAN,
+                Some(json!({"plot": "v"})),
+                "plot is one of ma",
+                MISFIT,
+            ),
+            (
+                MEAN,
+                Some(json!({"params": {"len": 2}})),
+                "params: unknown input len",
+                MISFIT,
+            ),
+            (
+                MEAN,
+                Some(json!({"params": {"length": 2, "src": {"binding": "b", "plot": "p"}}})),
+                "a case covers its own bars only: input src: the write check cannot read another indicator's plot",
+                MISFIT,
+            ),
+            (
+                hourly,
+                None,
+                "a case covers its own bars only: this indicator reads data h",
+                MISFIT,
+            ),
+        ] {
+            let why = format!("invariant expected: two-bar-mean: {why}");
+            let expected = expected.map(|with| vec![case(with)]);
+            let first = expected.clone().unwrap_or_else(|| vec![case(json!({}))]);
+            let new = Held::new();
+            for refused in [held.write(source, expected), new.write(source, Some(first))] {
+                let refused = refused.expect_err(&why);
+                let body: Value = serde_json::from_slice(&refused.body).unwrap();
+                assert_eq!(
+                    (
+                        refused.status,
+                        &body["error"],
+                        &body["reason"],
+                        &body["fix"]
+                    ),
+                    (422, &json!("check"), &json!(why), &json!(fix))
+                );
+            }
+            assert_eq!(held.files(), before, "{why}");
+            assert_eq!(new.files(), [""; 0], "{why}");
+            assert_eq!(
+                held.1.current(Some(held.2), "mean").map(|v| v.n),
+                Some(1),
+                "{why}"
+            );
+        }
+    }
+
+    /// The head's cases run on a write that names none, and stay with the
+    /// version it stores; `[]` drops them, which is told once.
+    #[test]
+    fn heavy_an_omitted_expected_carries_over() {
+        let held = Held::new();
+        let sources = [1, 2, 3, 4].map(|n| format!("{MEAN}// {n}\n"));
+        let cases = vec![case(json!({}))];
+        held.wrote(&sources[0], Some(cases.clone()));
+        assert_eq!(held.wrote(&sources[1], None), ("mean@2".into(), vec![]));
+        let of =
+            |n| desks_dir::expected(&held.0.path().join(desks_dir::INDICATORS).join("mean"), n);
+        assert_eq!(of(2), cases);
+        let dropped = "two-bar-mean (worked by hand): case was dropped".to_owned();
+        assert_eq!(
+            held.wrote(&sources[2], Some(vec![])),
+            ("mean@3".into(), vec![dropped.clone()])
+        );
+        assert_eq!(held.wrote(&sources[3], None), ("mean@4".into(), vec![]));
+        assert_eq!(
+            held.files(),
+            [
+                "1.expected.json",
+                "1.rs",
+                "2.expected.json",
+                "2.rs",
+                "3.rs",
+                "4.rs"
+            ]
+        );
+    }
+
+    /// The same source under another answer is a version of its own, told; the
+    /// same under the same is the head. One checked against a head whose
+    /// answers moved meanwhile is refused.
+    #[test]
+    fn heavy_a_changed_expected_is_a_new_version() {
+        let held = Held::new();
+        let cases = |with| Some(vec![case(with)]);
+        held.wrote(MEAN, cases(json!({})));
+        assert_eq!(
+            held.wrote(MEAN, cases(json!({}))),
+            ("mean@1".into(), vec![])
+        );
+        let began = Cases::of(&held.1, held.2, held.0.path(), "mean", None);
+        assert_eq!(
+            held.wrote(MEAN, cases(json!({"by": "last", "tol": "0.5"}))),
+            (
+                "mean@2".into(),
+                vec!["two-bar-mean (worked by hand): tolerance set to 0.5; basis is now only what the last version answered".into()]
+            )
+        );
+        let raced = passed(MEAN, began)
+            .and_then(|passed| store(&held.1, held.2, held.0.path(), "mean", MEAN, "", passed))
+            .expect_err("the head's answers moved");
+        assert_eq!(
+            (raced.status, raced.reason().as_str()),
+            (
+                409,
+                "another write changed mean's expected answers while this one was checked: write it again"
+            )
+        );
+        assert_eq!(held.files().len(), 4, "{:?}", held.files());
+    }
+
+    /// A case is computed as a chart computes it: its symbol's tick is there to
+    /// read, and what a script spends once is not held to three bars' fuel.
+    #[test]
+    fn heavy_an_expected_case_is_computed_as_a_chart_computes_it() {
+        let source = MEAN
+            .replace("(ctx.source(self.src))", "(self.once + ctx.syminfo().mintick)")
+            .replace("    src: Source,\n", "    src: Source,\n    once: f64,\n")
+            .replace("            src,\n", "            src,\n            once: 0.0,\n")
+            .replace(
+                "out.set(",
+                "if self.once == 0.0 {\n            let mut n = ctx.source(self.src);\n            for _ in 0..20_000 { n = n * 0.5 + 1.0; }\n            self.once = n;\n        }\n        out.set(",
+            );
+        let values = json!([{"at": 1_767_625_200, "value": "2.01"}]);
+        assert_eq!(
+            Held::new().wrote(&source, Some(vec![case(json!({"values": values}))])),
+            ("mean@1".into(), vec![])
+        );
     }
 
     #[test]

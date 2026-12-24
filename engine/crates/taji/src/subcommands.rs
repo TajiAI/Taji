@@ -1703,7 +1703,7 @@ mod tests {
         taji_host::register_products(&manifest).expect("registers");
         crate::plugin::set_product_words(&manifest.id, Some(&manifest));
         let script = std::fs::read_to_string(root.join("indicators/toy_one_ratio.rs")).unwrap();
-        let checked = crate::customs::check(&script);
+        let checked = crate::customs::check(&script, &[]);
         assert!(checked.errors.is_empty(), "{:?}", checked.errors);
         assert_eq!(
             checked.report.as_ref().and_then(crate::customs::failed),

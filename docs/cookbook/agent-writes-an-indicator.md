@@ -67,6 +67,7 @@ The answer to the write, the check report:
 ```json file="examples/agent-writes-an-indicator/write.json"
 {
   "definition": "stretch@1",
+  "expected_changed": [],
   "report": {
     "bars": 1024,
     "ms": 0.0,

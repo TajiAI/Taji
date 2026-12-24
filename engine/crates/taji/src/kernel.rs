@@ -12,11 +12,10 @@ use std::time::{Duration, Instant};
 
 use taji_brokerage::Subject;
 use taji_chart::{ChartEngine, ChartEngineGuard, ChartPane, Pane, PaneId};
-use taji_indicators::manifest::Manifest;
 use taji_pane_layout::{Desks, PaneLayout};
-use taji_script::Report;
 
-use crate::customs::Scratch;
+use crate::customs::{Cases, Passed};
+use crate::expected::IndicatorAnswer;
 use taji_types::DeskId;
 
 use taji_types::Timeframe;
@@ -7733,17 +7732,18 @@ impl App {
         name: String,
         source: String,
         note: String,
-        passed: impl FnOnce(&str) -> Result<(Scratch, Manifest, Report), crate::wire::Reply>
-        + Send
-        + 'static,
+        expected: Option<Vec<IndicatorAnswer>>,
+        passed: impl FnOnce(&str, Cases) -> Result<Passed, crate::wire::Reply> + Send + 'static,
     ) -> crate::wire::Reply {
-        if let Err(refused) = self.indicators_dir(desk) {
-            return refused;
-        }
+        let dir = match self.indicators_dir(desk) {
+            Ok(dir) => dir,
+            Err(refused) => return refused,
+        };
+        let cases = Cases::of(&self.indicator_host.customs, desk, &dir, &name, expected);
         let (answer, pending) = mpsc::sync_channel(1);
         let proxy = self.wake.clone();
         self.tokio_handle.spawn_blocking(move || {
-            let passed = passed(&source);
+            let passed = passed(&source, cases);
             let _ = proxy.send_event(UserEvent::IndicatorChecked {
                 desk,
                 name,
@@ -7766,7 +7766,7 @@ impl App {
         name: &str,
         source: &str,
         note: &str,
-        passed: Result<(Scratch, Manifest, Report), crate::wire::Reply>,
+        passed: Result<Passed, crate::wire::Reply>,
         answer: &mpsc::SyncSender<crate::wire::Reply>,
     ) {
         let stored = self.indicators_dir(desk).and_then(|path| {
@@ -9695,7 +9695,15 @@ impl App {
                 name,
                 source,
                 note,
-            } => Err(self.indicator_write_by(desk, name, source, note, crate::customs::passed)),
+                expected,
+            } => Err(self.indicator_write_by(
+                desk,
+                name,
+                source,
+                note,
+                expected,
+                crate::customs::passed,
+            )),
             AppVerb::IndicatorSeat {
                 desk,
                 name,
@@ -9712,11 +9720,22 @@ impl App {
                 }
                 Ok(crate::wire::to_wire(versions))
             }
-            AppVerb::IndicatorCheck { desk, source } => {
+            AppVerb::IndicatorCheck {
+                desk,
+                source,
+                name,
+                expected,
+            } => {
                 self.seated(desk)?;
+                let customs = &self.indicator_host.customs;
+                let head = || {
+                    let dir = self.native.desk_dir(desk)?;
+                    Some(crate::customs::expected(customs, desk, &dir, &name?))
+                };
+                let cases = expected.or_else(head).unwrap_or_default();
                 let (answer, pending) = mpsc::sync_channel(1);
                 self.tokio_handle.spawn_blocking(move || {
-                    let _ = answer.send(Reply::of(200, &crate::customs::check(&source)));
+                    let _ = answer.send(Reply::of(200, &crate::customs::check(&source, &cases)));
                 });
                 Err(Reply::later(pending))
             }
@@ -24230,7 +24249,7 @@ mod commit_bench {
 
 #[cfg(test)]
 mod indicator_write_tests {
-    use super::app_fixture::{self, HANG, ask};
+    use super::app_fixture::{self, HANG, ask, got};
     use super::vault_derive_tests::drive;
     use super::*;
     use serde_json::{Value, json};
@@ -24283,9 +24302,10 @@ mod indicator_write_tests {
             "gated".into(),
             source.clone(),
             String::new(),
-            move |source| {
+            None,
+            move |source, cases| {
                 gate.recv_timeout(HANG).expect("the gate opens");
-                crate::customs::passed(source)
+                crate::customs::passed(source, cases)
             },
         );
         noted(&mut rig, desk);
@@ -24302,6 +24322,159 @@ mod indicator_write_tests {
             taji_script::Lane::shared().holds(&source),
             "a bind compiles it again"
         );
+    }
+
+    /// `indicators/<verb>` of `body` on `desk`, answered.
+    fn posted(rig: &mut app_fixture::Rig, desk: DeskId, verb: &str, body: &Value) -> (u16, Value) {
+        let path = format!("/verb/desk/{desk}/indicators/{verb}");
+        let reply = rig.answer(&ask("POST", &path, body));
+        let reply = drive(rig, std::thread::spawn(move || reply.settled()));
+        (
+            reply.status,
+            serde_json::from_slice(&reply.body).expect("a JSON body"),
+        )
+    }
+
+    /// Over the wire: a write or a check that names no answers is held to the
+    /// newest version's, a changed answer is told by the write and its version's
+    /// row, and one version's read hands its answers back as a write takes them.
+    #[test]
+    fn heavy_expected_answers_are_carried_checked_told_and_read_back() {
+        use crate::customs::tests::{MEAN, two_bar_mean};
+        let sma = "self.sma.next(ctx.source(self.src))";
+        let doubled = MEAN.replace(sma, &format!("2.0 * {sma}"));
+        let mut twice = two_bar_mean();
+        twice["values"] =
+            json!([{"at": 1_767_624_300, "value": 22}, {"at": 1_767_625_200, "value": 26}]);
+        let (mut rig, desk, _root) = rig();
+        let write = |rig: &mut _, source: &str, expected: Option<Value>| {
+            let mut body = json!({ "name": "mean", "source": source });
+            if let Some(expected) = expected {
+                body["expected"] = expected;
+            }
+            posted(rig, desk, "write", &body)
+        };
+        let told = |(status, body): (u16, Value)| {
+            assert_eq!(status, 200, "{body}");
+            json!([body["definition"], body["expected_changed"]])
+        };
+        assert_eq!(
+            told(write(&mut rig, MEAN, Some(json!([two_bar_mean()])))),
+            json!(["mean@1", []])
+        );
+
+        let why = "two-bar-mean: at 2026-01-05T14:45:00Z expected 11, got 22; at 2026-01-05T15:00:00Z expected 13, got 26 (worked by hand: (10+12)/2, (12+14)/2)";
+        let (status, body) = write(&mut rig, &doubled, None);
+        assert_eq!(
+            (status, &body["error"], &body["reason"]),
+            (
+                422,
+                &json!("check"),
+                &json!(format!("invariant expected: {why}"))
+            )
+        );
+        for (body, held) in [
+            (json!({ "source": doubled, "name": "mean" }), json!([why])),
+            (json!({ "source": doubled }), json!([])),
+            (json!({ "source": doubled, "name": "other" }), json!([])),
+            (
+                json!({ "source": doubled, "name": "mean", "expected": [] }),
+                json!([]),
+            ),
+            (
+                json!({ "source": doubled, "expected": [two_bar_mean()] }),
+                json!([why]),
+            ),
+        ] {
+            let (status, checked) = posted(&mut rig, desk, "check", &body);
+            assert_eq!(status, 200, "{checked}");
+            let cases: Vec<&Value> = (checked["report"]["invariants"].as_array())
+                .expect("invariants")
+                .iter()
+                .filter(|i| i["name"] == "expected")
+                .map(|i| &i["detail"])
+                .collect();
+            assert_eq!(json!(cases), held, "{body}");
+        }
+
+        let moved = "two-bar-mean (worked by hand): at 2026-01-05T14:30:00Z was dropped; at 2026-01-05T14:45:00Z was 11, now 22; at 2026-01-05T15:00:00Z was 13, now 26";
+        assert_eq!(
+            told(write(&mut rig, &doubled, Some(json!([twice])))),
+            json!(["mean@2", [moved]])
+        );
+        let read = |rig: &mut app_fixture::Rig, node: &str| {
+            let (status, body) = got(rig, &format!("/read/desk/{desk}/{node}"));
+            assert_eq!(status, 200, "{body}");
+            body
+        };
+        let versions = read(&mut rig, "indicators/mean/versions");
+        let changed: Vec<&Value> = (versions["versions"].as_array().expect("versions").iter())
+            .map(|v| &v["expected_changed"])
+            .collect();
+        assert_eq!(json!(changed), json!([[], [moved]]));
+
+        let first = read(&mut rig, "catalog/indicator/mean@1");
+        assert_eq!(first["expected"][0]["values"][1]["value"], "11");
+        let (_, back) = write(&mut rig, MEAN, Some(first["expected"].clone()));
+        assert_eq!(back["definition"], "mean@3", "{back}");
+        assert_eq!(
+            read(&mut rig, "catalog/indicator/mean")["expected"],
+            first["expected"]
+        );
+
+        for (expected, why) in [
+            (json!([{}]), "missing field `name`"),
+            (
+                json!([two_bar_mean(), two_bar_mean()]),
+                "expected: two cases are named two-bar-mean",
+            ),
+        ] {
+            for verb in ["write", "check"] {
+                let mut body = json!({ "source": MEAN, "expected": expected });
+                if verb == "write" {
+                    body["name"] = json!("mean");
+                }
+                let (status, body) = posted(&mut rig, desk, verb, &body);
+                assert_eq!(
+                    (status, &body["error"], &body["reason"]),
+                    (400, &json!("bad_ask"), &json!(why)),
+                    "{verb}"
+                );
+            }
+        }
+    }
+
+    /// A write checked against answers another write changed meanwhile is told
+    /// to write again, and stores nothing.
+    #[test]
+    fn heavy_a_write_is_busy_where_another_changed_the_heads_expected_answers() {
+        use crate::customs::tests::{MEAN, two_bar_mean};
+        let (mut rig, desk, _root) = rig();
+        let (open, gate) = mpsc::channel::<()>();
+        let raced = rig.app.indicator_write_by(
+            desk,
+            "mean".into(),
+            format!("{MEAN}// raced\n"),
+            String::new(),
+            None,
+            move |source, cases| {
+                gate.recv_timeout(HANG).expect("the gate opens");
+                crate::customs::passed(source, cases)
+            },
+        );
+        let body = json!({ "name": "mean", "source": MEAN, "expected": [two_bar_mean()] });
+        let (status, first) = posted(&mut rig, desk, "write", &body);
+        assert_eq!((status, &first["definition"]), (200, &json!("mean@1")));
+        open.send(()).expect("the write waits on the gate");
+        let raced = drive(&mut rig, std::thread::spawn(move || raced.settled()));
+        let body: Value = serde_json::from_slice(&raced.body).expect("a JSON body");
+        assert_eq!(
+            (raced.status, &body["error"]),
+            (409, &json!("busy")),
+            "{body}"
+        );
+        let held = rig.app.indicator_host.customs.latest(Some(desk), "mean");
+        assert_eq!(held.map(|v| v.n), Some(1));
     }
 
     /// A passing `indicators/check` stores nothing, so its compile leaves the lane.

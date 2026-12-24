@@ -1,7 +1,7 @@
 {
   "date": "2026-12-04",
-  "commit": "301e02807cfd6c0cd9a138ccf7f53733818cf824",
-  "ran": "Darwin 27.2.0 arm64",
+  "commit": "686797df68f37d635b05461cadd040d4c5c9117c",
+  "ran": "Darwin 27.3.0 arm64",
   "sources": {
     "calls.json": "4e88e62e499c933afa76fe0cfef8d844378640a1b22a30f67c37ecc566834a11",
     "plugins": "726aea849ec6210658178a5141aaf32da2629677198e01d70ab8fc203b898365",
@@ -16,8 +16,8 @@
     "layouts.json": "0c0a51ba39ff57a4125dfc67ce91c9b2900ba482ac384c7a0ee00fdde81c7118",
     "memo.json": "ad7bd6b181e13bfbcc7b20136346b3e8579b98d7cd6d0673e827518363c46897",
     "pane.json": "929ec217e97225aec1df983ce23c18c384bbaef0360fdebb3f32156db698c023",
-    "pin.json": "c93a2db934c8ef256ded55359573533eaa55daccceb11e4eec2986a5483d83b3",
+    "pin.json": "b20c937e345c89a9269d8d4ba5f6288ef8daf90d97551aa6e7ab73b3cd1dd940",
     "shot.png": "7fb44a17beee13da8456c25e5337ac539ad91853ea72aadab03f89e7b0819471",
-    "write.json": "294061e4401932db12719c27244255284b7af338ea03e4df530dda56d406683a"
+    "write.json": "90c4c652b7d7be28a01d7889a8d15954808aa6572365689d272157eaf54e9071"
   }
 }

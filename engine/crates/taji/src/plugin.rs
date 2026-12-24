@@ -6630,7 +6630,7 @@ done
         assert!(!host.scripts().is_empty());
         for (version, owner) in host.scripts().iter() {
             let plugin = &owner.plugin;
-            let answer = crate::wire::to_wire(crate::customs::check(&version.source));
+            let answer = crate::wire::to_wire(crate::customs::check(&version.source, &[]));
             let what = format!("{plugin} {}: {answer}", version.name);
             assert_eq!(answer["errors"], json!([]), "{what}");
             let report = &answer["report"];

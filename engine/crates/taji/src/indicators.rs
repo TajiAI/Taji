@@ -2023,7 +2023,7 @@ fn instanced(
 }
 
 /// Instance `id`'s batch on `lane` over `bars`, `info` its `ctx.syminfo`.
-fn history(
+pub(crate) fn history(
     lane: &Lane,
     id: InstanceId,
     info: &Value,
@@ -2163,7 +2163,7 @@ pub(crate) fn lane_columns(entries: &[(String, &[(String, Served)])]) -> Value {
 /// `series`' `ctx.syminfo` off Taji's tables, null where they hold nothing
 /// (an equity's stock or fund, a futures symbol's zone): the
 /// `syminfo.*` names, `mintick` the ladder's rung at `close`.
-fn syminfo(series: &SubscriptionKey, close: Option<f64>) -> Value {
+pub(crate) fn syminfo(series: &SubscriptionKey, close: Option<f64>) -> Value {
     use rust_decimal::prelude::FromPrimitive;
     use taji_brokerage::InstrumentClass as C;
     let key = series.symbol.key();
@@ -13589,7 +13589,7 @@ value: NumberColumn = d.number(p, "value");"#,
     fn heavy_data_product_refuses_a_snapshot_an_undeclared_word_and_one_out_of_range() {
         toy_levels();
         let source = reach(r#"p: Product = d.product("p", "chains").done();"#, "");
-        let errors = crate::customs::check(&source).errors;
+        let errors = crate::customs::check(&source, &[]).errors;
         assert_eq!(
             errors.first().map(|e| e.message.as_str()),
             Some(
@@ -13778,7 +13778,7 @@ price: NumberColumn = d.number(s, "price");"#
                 ),
                 "out.set(a, ctx.number(self.price));",
             );
-            let errors = crate::customs::check(&source).errors;
+            let errors = crate::customs::check(&source, &[]).errors;
             assert!(
                 errors.is_empty(),
                 "{:?}",

@@ -43,6 +43,14 @@ test("a read answers its rows, and an answer whole as it is", async () => {
   expect(await p.handle(READ)).toEqual([{ id: 7, ok: { rows: [], knowable_utc: 1704067200 } }]);
 });
 
+test("a read carries optional bodies for the expected-answer check", async () => {
+  const p = plugin(join(dir(), "taji-plugin.toml"));
+  p.read("acme.levels", (ask) => [{ ts_utc: ask.from, body: ask.bodies?.["short_interest.csv"] ?? null }]);
+  const withBodies = JSON.stringify({ id: 9, read: { ...ASK, bodies: { "short_interest.csv": "a,b\n1,2\n" } } });
+  expect(await p.handle(withBodies)).toEqual([{ id: 9, ok: { rows: [{ ts_utc: 1704067200, body: "a,b\n1,2\n" }] } }]);
+  expect(readFileSync(join(import.meta.dir, "process.d.ts"), "utf8")).toContain("bodies?: Record<string, string>;");
+});
+
 test("a throw answers 500 typescript, a Refused its own refusal", async () => {
   const p = plugin(join(dir(), "taji-plugin.toml"));
   const logged = console.error;
