@@ -2724,6 +2724,19 @@ hosts = [{hosts}]
         );
     }
 
+    /// [`rules`], which a boot holds a stored version to.
+    #[test]
+    fn every_releases_manifest_is_admitted() {
+        for (release, dir) in crate::made::releases() {
+            for tool in ["pane", "python", "typescript"] {
+                let files = Files::read(&dir.join(tool)).unwrap();
+                let id = Manifest::try_parse(files.manifest()).map(|m| m.id);
+                let admitted = id.and_then(|id| rules(&id, &files));
+                assert_eq!(admitted.err(), None, "made/{release}/{tool}");
+            }
+        }
+    }
+
     #[test]
     fn a_record_without_written_reads_none() {
         let r: Record = serde_json::from_str(

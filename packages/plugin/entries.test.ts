@@ -2,7 +2,7 @@
 // window's realm may, `host.ts` the shell's; `kit/index.ts` is Taji's parts for a frame. No name is in two, and nothing
 // `index.ts` or `kit/index.ts` reaches pulls in a window module.
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { definePlugin, pages, register, type Commands, type FrameCommands, type FramePlugin, type Page, type Plugin, type Slots } from "./plugin";
 
@@ -121,6 +121,18 @@ test("kit/index.ts exports exactly the listed names, carries the sheet and reach
   expect(readFileSync(at("kit/index.ts"), "utf8")).toMatch(/^import "@taji\/kit\/chart\/sheet\.css";$/m);
   const reached = closure("kit/index.ts");
   expect(WINDOW_MODULES.filter((file) => reached.has(file))).toEqual([]);
+});
+
+// A name `made/next/pane` leaves out is one no later release is held to.
+test("the next pane imports every name a written pane may", () => {
+  const ui = at("../../engine/crates/taji/tests/fixtures/made/next/pane/ui");
+  const text = readdirSync(ui).map((file) => readFileSync(join(ui, file), "utf8")).join("\n");
+  for (const [name, entry] of [["plugin", "@taji/plugin"], ["kit", "@taji/plugin/kit"], ["chart", "@taji/plugin/chart"]]) {
+    const may = [...readFileSync(at(`pane/${name}.d.ts`), "utf8").matchAll(/^export (?:type|function|const|class) (\w+)/gm)].map((m) => m[1]!);
+    const imported = [...text.matchAll(/^import (?:type )?\{([^}]*)\} from "([^"]+)"/gm)].filter((m) => m[2] === entry).flatMap((m) => m[1]!.split(",").map((one) => one.trim()));
+    expect(may.length).toBeGreaterThan(0);
+    expect([entry, may.filter((one) => !imported.includes(one))]).toEqual([entry, []]);
+  }
 });
 
 test("index.ts, window.ts and kit/index.ts re-export by name alone: no `export *`, no declaration of their own", () => {
