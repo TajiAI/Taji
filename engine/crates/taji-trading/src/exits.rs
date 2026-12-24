@@ -9726,6 +9726,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = one_under_a_stop(dir.path(), OrderSource::Human).await;
             let exits = root.exits();
+            held_since(exits, "AMD", MINUTE - 60);
             let before = saved(dir.path());
 
             exits.quiesce();
@@ -10935,7 +10936,12 @@ mod tests {
             settle("the read back landed", || !exits.reading_back("SIM")).await;
 
             let mut heard = exits.subscribe();
-            print(exits, 94.0, MINUTE).await;
+            let live = live_second();
+            if released {
+                // Watched since before the print, so only the round trip keeps the stop from firing.
+                held_since(exits, "AMD", live - 60);
+            }
+            print(exits, 94.0, live).await;
             drained(&second, "SIM").await;
             assert!(exits_sent(&second, "SIM").is_empty(), "the old stop fired");
             let said = failures(&mut heard);
@@ -10967,8 +10973,8 @@ mod tests {
             (
                 "a round trip",
                 vec![(Side::Sell, 1), (Side::Buy, 2)],
-                vec![None],
-                None,
+                vec![Some(0)],
+                Some(60),
                 None,
             ),
             (
@@ -11705,6 +11711,7 @@ mod tests {
                 );
             }
 
+            held_since(exits, "AMD", MINUTE - 60);
             print(exits, 94.0, MINUTE).await;
             drained(&root, "SIM").await;
 

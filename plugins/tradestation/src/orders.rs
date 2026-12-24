@@ -5621,7 +5621,7 @@ mod tests {
             Decimal::from_str("20000.75").unwrap(),
             Decimal::ONE,
         );
-        assert_eq!(traded(&order), [first.clone()]);
+        assert_eq!(traded(&order), std::slice::from_ref(&first));
 
         let mut leg2 = order.legs[0].clone();
         leg2.symbol = "NQZ25".to_string();
