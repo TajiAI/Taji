@@ -14778,13 +14778,118 @@ fn set_width_takes_positive_px() {
     assert_eq!(post(addr, &desk, r#"{"width": 900, "spacing": 6}"#).0, 200);
 }
 
-/// A layout tool's valid body is no bad ask; with a member the tool lacks it is
-/// 400 `bad_ask`.
+/// A typed verb's valid body is no bad ask; with a member the verb lacks it is
+/// 400 `bad_ask`, naming it.
 #[test]
-fn a_layout_tool_refuses_an_unknown_member() {
+fn a_link_plugin_or_layout_verb_refuses_an_unknown_member() {
+    // The vault, account, data and preference verbs.
+    let (addr, _app) = app_wire(&Stamper::booted(), Some(desk_id()));
+    let alias = format!(r#"{{"id":"{PAPER_ROW}","alias":"day book"}}"#);
+    let approvals = format!("/verb/link/accounts/{PAPER_ROW}/approvals");
+    for (path, valid) in [
+        (
+            "/verb/link/vault/mint",
+            r#"{"password":"typed","device":false}"#,
+        ),
+        ("/verb/link/vault/unlock", r#"{"password":"PW-9f3a"}"#),
+        ("/verb/link/vault/lock", "{}"),
+        ("/verb/link/vault/forget", "{}"),
+        ("/verb/link/vault/unlock_device", "{}"),
+        ("/verb/link/vault/enroll_device", r#"{"password":"typed"}"#),
+        (
+            "/verb/link/vault/rekey",
+            r#"{"current":"OLD","password":"NEW"}"#,
+        ),
+        ("/verb/link/vault/prove", r#"{"password":"typed"}"#),
+        ("/verb/link/vault/ttl", r#"{"hours":null}"#),
+        ("/verb/link/data/budget", r#"{"data_budget":"5"}"#),
+        (
+            "/verb/link/data/link",
+            r#"{"provider":"massive","key":"k-9f3a"}"#,
+        ),
+        ("/verb/link/data/unlink", r#"{"provider":"massive"}"#),
+        ("/verb/link/data/reopen", r#"{"provider":"massive"}"#),
+        ("/verb/link/prefer", r#"{"kind":"routing","value":"auto"}"#),
+        ("/verb/link/account/alias", alias.as_str()),
+        (approvals.as_str(), r#"{"on":true}"#),
+    ] {
+        refuses_an_unknown_member(addr, path, valid);
+    }
+    // Routing to a row is approved on the by-hand token alone.
+    let path = format!("/verb/link/accounts/{PAPER_ROW}/approve");
+    for (body, status) in [
+        (r#"{"approved":true}"#, 200),
+        (r#"{"approved":true,"extra":1}"#, 400),
+    ] {
+        let (got, answer) = post_as(addr, HAND, &path, body);
+        assert_eq!(got, status, "{body}: {answer}");
+        super::answers::conforms("POST", &path, body, got, "application/json", &answer)
+            .unwrap_or_else(|fault| panic!("{fault}"));
+    }
+
+    let (addr, _app) = app_wire(&Stamper::booted(), Some(desk_id()));
+    for (route, valid) in [
+        (
+            "/verb/link/venue/link",
+            r#"{"venue":"alpaca","env":"paper","key":"k","secret":"s"}"#,
+        ),
+        (
+            "/verb/link/venue/link",
+            r#"{"venue":"tradovate","name":"u","password":"p","cid":"7","sec":"s"}"#,
+        ),
+        (
+            "/verb/link/venue/link",
+            r#"{"venue":"ibkr","env":"live","live":true}"#,
+        ),
+        (
+            "/verb/link/venue/oauth",
+            r#"{"venue":"schwab","key":"K","secret":"S","callback":"https://127.0.0.1:8182"}"#,
+        ),
+        (
+            "/verb/link/venue/redirect",
+            r#"{"url":"https://127.0.0.1:8182/?code=C-FAKE&state=S"}"#,
+        ),
+        ("/verb/link/venue/start", r#"{"venue":"robinhood-agentic"}"#),
+        (
+            "/verb/link/venue/unlink",
+            r#"{"venue":"alpaca","env":"paper"}"#,
+        ),
+        ("/verb/link/venue/cancel", "{}"),
+        ("/verb/link/venue/redetect", "{}"),
+        (
+            "/verb/plugins/install",
+            r#"{"id":"echo","version":"0.1.0","consent":"x"}"#,
+        ),
+        ("/verb/plugins/enable", r#"{"id":"echo"}"#),
+        ("/verb/plugins/disable", r#"{"id":"echo"}"#),
+        ("/verb/plugins/uninstall", r#"{"id":"echo"}"#),
+    ] {
+        refuses_an_unknown_member(addr, route, valid);
+    }
+    // A string member is a login venue's field by name, and no other venue's.
+    for body in [
+        r#"{"venue":"alpaca","key":"k","secret":"s","extra":"x"}"#,
+        r#"{"venue":"tradovate","name":"u","password":"p","cid":"7","sec":"s","extra":"x"}"#,
+    ] {
+        let (status, answered) = post(addr, "/verb/link/venue/link", body);
+        assert_eq!(status, 400, "{body}: {answered}");
+        assert!(reason_has(&answered, "unknown field `extra`"), "{answered}");
+    }
+    // No plugin here signs in by OAuth: the body parses, the plugin is refused.
+    let signed = r#"{"plugin":"nope","client_id":"c","client_secret":"s"}"#;
+    let (status, answered) = post(addr, "/verb/link/plugin/oauth", signed);
+    assert_eq!(status, 400, "{answered}");
+    assert!(names(&answered, "plugin"), "{answered}");
+    let (status, answered) = post(
+        addr,
+        "/verb/link/plugin/oauth",
+        r#"{"plugin":"nope","client_id":"c","client_secret":"s","extra":1}"#,
+    );
+    assert_eq!(status, 400, "{answered}");
+    assert!(reason_has(&answered, "`extra`"), "{answered}");
+
     let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _asked) = layout_wire(id, &changes);
+    let (addr, _asked) = layout_wire(id, &Stamper::booted());
     for (tool, body) in [
         ("set_layout", json!({ "preset": "two_col" })),
         (
@@ -14804,10 +14909,12 @@ fn a_layout_tool_refuses_an_unknown_member() {
     }
 }
 
-/// The price axis's picks: `scale` takes `indexed`, `invert` is a bool,
-/// `ratio` a number > 0 or `null`, `axis` `right` or `left`.
+/// The price axis's picks (`scale` takes `indexed`, `invert` is a bool,
+/// `ratio` a number > 0 or `null`, `axis` `right` or `left`) and `settings`, an
+/// object of the settings' own fields: each at its own words, anything else a
+/// 400 that says why.
 #[test]
-fn set_view_takes_the_axis_picks() {
+fn set_view_takes_the_axis_picks_and_settings_at_their_own_words() {
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
@@ -14832,6 +14939,31 @@ fn set_view_takes_the_axis_picks() {
         "ratio is a number > 0, or null",
         "{reply}"
     );
+    for (body, error) in [
+        (r#"{"settings": {"grid": true}}"#, "unknown field `grid`"),
+        (
+            r#"{"settings": {"body_up": "teal"}}"#,
+            "teal is not #rrggbb",
+        ),
+        (r#"{"settings": {"grid_v": "no"}}"#, "expected a boolean"),
+        (
+            r#"{"settings": {"crosshair_style": "wavy"}}"#,
+            "unknown variant `wavy`",
+        ),
+    ] {
+        let (status, reply) = post(addr, &verb, body);
+        let said = json(&reply)["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert_eq!(status, 400, "{body}");
+        assert!(
+            said.starts_with("settings") && said.contains(error),
+            "{body}: {said}"
+        );
+    }
+    assert_eq!(post(addr, &verb, r#"{"settings": true}"#).0, 400);
+
     let body = r#"{"scale": "indexed", "invert": true, "ratio": 0.25, "axis": "left"}"#;
     assert_eq!(post(addr, &verb, body).0, 200);
     assert_eq!(
@@ -14861,40 +14993,6 @@ fn set_view_takes_the_axis_picks() {
         panic!("set_view with ratio")
     };
     assert_eq!(ratio, Some(None), "null unlocks");
-}
-
-/// `settings` is an object of the settings' own fields at their own words;
-/// anything else is a 400 that says why.
-#[test]
-fn set_view_checks_the_settings() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(id));
-    let verb = format!("/verb/desk/{id}/chart/1/set_view");
-    for (body, error) in [
-        (r#"{"settings": {"grid": true}}"#, "unknown field `grid`"),
-        (
-            r#"{"settings": {"body_up": "teal"}}"#,
-            "teal is not #rrggbb",
-        ),
-        (r#"{"settings": {"grid_v": "no"}}"#, "expected a boolean"),
-        (
-            r#"{"settings": {"crosshair_style": "wavy"}}"#,
-            "unknown variant `wavy`",
-        ),
-    ] {
-        let (status, reply) = post(addr, &verb, body);
-        let said = json(&reply)["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        assert_eq!(status, 400, "{body}");
-        assert!(
-            said.starts_with("settings") && said.contains(error),
-            "{body}: {said}"
-        );
-    }
-    assert_eq!(post(addr, &verb, r#"{"settings": true}"#).0, 400);
     assert_eq!(
         post(
             addr,
@@ -14965,16 +15063,42 @@ fn a_report_is_written_through_the_app_and_its_ask_checked_first() {
     assert_eq!(status, 400, "{body}");
 }
 
-/// A Desk verb is not gated on the tree — the tree is the ACTIVE Desk only —
-/// so the wire hands every parsed id over and the app answers 404 for the ones
-/// it does not hold.
+/// A path that names no node is 404, never quietly answered: a word nothing
+/// routes, a retired noun, the deleted native window's page and its nonce's
+/// mint (the web UI is the one window, on this run's token). A Desk verb is not
+/// gated on the tree — the tree is the ACTIVE Desk only — so the wire hands
+/// every parsed id over and the app answers 404 for the ones it does not hold.
 #[test]
-fn a_verb_on_a_desk_the_app_does_not_hold_is_404() {
+fn a_path_to_no_node_or_to_a_desk_the_app_does_not_hold_is_404() {
+    /// A retired prefix. Nothing routes it.
+    const RETIRED: &str = "thread";
+
     let id = desk_id();
     let stranger = desk_id();
     let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
+    let (addr, app) = app_wire(&changes, Some(id));
 
+    for path in [
+        format!("/verb/link/{GONE}"),
+        "/verb/desk/not-a-uuid/switch".to_string(),
+        format!("/verb/desk/{id}/explode"),
+        format!("/verb/{RETIRED}/{id}/switch"),
+        format!("/verb/{RETIRED}s/new"),
+    ] {
+        let (status, body) = post(addr, &path, "");
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+    assert!(app.lock().expect("the app").linked.is_empty());
+    assert_eq!(post(addr, "/verb/ui/wallpaper", "{}").0, 404);
+    for path in [
+        format!("/{GONE}/x"),
+        format!("/read/{RETIRED}/{id}"),
+        format!("/read/{RETIRED}/{id}/meta"),
+        format!("/read/{RETIRED}s"),
+    ] {
+        let (status, body) = get(addr, &path);
+        assert_eq!(status, 404, "{path}: {body}");
+    }
     for path in [
         format!("/verb/desk/{stranger}/switch"),
         format!("/verb/desk/{stranger}/delete"),
@@ -14984,36 +15108,7 @@ fn a_verb_on_a_desk_the_app_does_not_hold_is_404() {
         assert_eq!(json(&body)["reason"], format!("no desk {stranger}"));
     }
 
-    assert_eq!(
-        post(addr, "/verb/desk/not-a-uuid/switch", "").0,
-        404,
-        "a desk path that is not a uuid names no node",
-    );
-    assert_eq!(post(addr, &format!("/verb/desk/{id}/explode"), "").0, 404);
-    assert_eq!(post(addr, "/verb/ui/wallpaper", "{}").0, 404);
-}
-
-/// A retired noun names no node — a client still writing the old prefix is
-/// told so, never quietly answered.
-#[test]
-fn a_thread_path_is_no_node() {
-    /// A retired prefix. Nothing routes it.
-    const RETIRED: &str = "thread";
-
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-
-    assert_eq!(get(addr, &format!("/read/{RETIRED}/{id}")).0, 404);
-    assert_eq!(get(addr, &format!("/read/{RETIRED}/{id}/meta")).0, 404);
-    assert_eq!(get(addr, &format!("/read/{RETIRED}s")).0, 404);
-    assert_eq!(
-        post(addr, &format!("/verb/{RETIRED}/{id}/switch"), "").0,
-        404
-    );
-    assert_eq!(post(addr, &format!("/verb/{RETIRED}s/new"), "").0, 404);
-
-    // The live noun answers the same shapes, so those 404s are the prefix.
+    // The live noun answers the retired one's shapes, so those 404s are the prefix.
     assert_eq!(get(addr, &format!("/read/desk/{id}/meta")).0, 200);
     assert_eq!(get(addr, "/read/desks").0, 200);
 }
@@ -15092,70 +15187,6 @@ fn reason_has(body: &str, said: &str) -> bool {
         .is_some_and(|reason| reason.contains(said))
 }
 
-#[test]
-fn the_venue_and_plugin_verbs_refuse_an_unknown_member() {
-    let (addr, _app) = app_wire(&Stamper::booted(), Some(desk_id()));
-    for (route, valid) in [
-        (
-            "/verb/link/venue/link",
-            r#"{"venue":"alpaca","env":"paper","key":"k","secret":"s"}"#,
-        ),
-        (
-            "/verb/link/venue/link",
-            r#"{"venue":"tradovate","name":"u","password":"p","cid":"7","sec":"s"}"#,
-        ),
-        (
-            "/verb/link/venue/link",
-            r#"{"venue":"ibkr","env":"live","live":true}"#,
-        ),
-        (
-            "/verb/link/venue/oauth",
-            r#"{"venue":"schwab","key":"K","secret":"S","callback":"https://127.0.0.1:8182"}"#,
-        ),
-        (
-            "/verb/link/venue/redirect",
-            r#"{"url":"https://127.0.0.1:8182/?code=C-FAKE&state=S"}"#,
-        ),
-        ("/verb/link/venue/start", r#"{"venue":"robinhood-agentic"}"#),
-        (
-            "/verb/link/venue/unlink",
-            r#"{"venue":"alpaca","env":"paper"}"#,
-        ),
-        ("/verb/link/venue/cancel", "{}"),
-        ("/verb/link/venue/redetect", "{}"),
-        (
-            "/verb/plugins/install",
-            r#"{"id":"echo","version":"0.1.0","consent":"x"}"#,
-        ),
-        ("/verb/plugins/enable", r#"{"id":"echo"}"#),
-        ("/verb/plugins/disable", r#"{"id":"echo"}"#),
-        ("/verb/plugins/uninstall", r#"{"id":"echo"}"#),
-    ] {
-        refuses_an_unknown_member(addr, route, valid);
-    }
-    // A string member is a login venue's field by name, and no other venue's.
-    for body in [
-        r#"{"venue":"alpaca","key":"k","secret":"s","extra":"x"}"#,
-        r#"{"venue":"tradovate","name":"u","password":"p","cid":"7","sec":"s","extra":"x"}"#,
-    ] {
-        let (status, answered) = post(addr, "/verb/link/venue/link", body);
-        assert_eq!(status, 400, "{body}: {answered}");
-        assert!(reason_has(&answered, "unknown field `extra`"), "{answered}");
-    }
-    // No plugin here signs in by OAuth: the body parses, the plugin is refused.
-    let signed = r#"{"plugin":"nope","client_id":"c","client_secret":"s"}"#;
-    let (status, answered) = post(addr, "/verb/link/plugin/oauth", signed);
-    assert_eq!(status, 400, "{answered}");
-    assert!(names(&answered, "plugin"), "{answered}");
-    let (status, answered) = post(
-        addr,
-        "/verb/link/plugin/oauth",
-        r#"{"plugin":"nope","client_id":"c","client_secret":"s","extra":1}"#,
-    );
-    assert_eq!(status, 400, "{answered}");
-    assert!(reason_has(&answered, "`extra`"), "{answered}");
-}
-
 /// The wire admits `link/plugin/oauth` only for a plugin whose manifest signs in
 /// by OAuth; the app, canned here, answers `PluginSignedIn`.
 #[test]
@@ -15221,15 +15252,16 @@ seal = [{ url = "https://auth.wire-signer.example/token", fields = ["/access_tok
     assert_eq!(app.lock().expect("the app").linked.len(), 1);
 }
 
-/// The link node's verbs: which word lands where, and what a body missing a
-/// word is told. The App answers them; the wire routes and parses.
+/// The link node's verbs: a missing or bad word is named and never reaches the
+/// app; each good body reaches it as its one verb, and its answer comes back
+/// verbatim. The App answers them; the wire routes and parses.
 #[test]
-fn the_link_verbs_route_and_parse() {
+fn the_link_verbs_reach_the_app_parsed_and_name_a_bad_word() {
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
+    let linked = || std::mem::take(&mut app.lock().expect("the app").linked);
 
-    // A missing or empty word is named, and nothing reaches the app.
     for (path, body, word) in [
         ("/verb/link/vault/unlock", "", "password"),
         (
@@ -15242,6 +15274,8 @@ fn the_link_verbs_route_and_parse() {
             r#"{"password":" "}"#,
             "password",
         ),
+        ("/verb/link/vault/rekey", "", "password"),
+        ("/verb/link/vault/rekey", r#"{"password":" "}"#, "password"),
         (
             "/verb/link/vault/rekey",
             r#"{"current":"\t","password":"new"}"#,
@@ -15258,6 +15292,18 @@ fn the_link_verbs_route_and_parse() {
         assert_eq!(status, 400, "{path}: {answered}");
         assert!(names_member(&answered, word), "{path}: {answered}");
     }
+    for (body, said) in [
+        ("", "missing field `venue`"),
+        (r#"{"venue":"robinhood"}"#, "venue is missing or malformed"),
+        (
+            r#"{"venue":"alpaca","env":"demo"}"#,
+            "unknown variant `demo`",
+        ),
+    ] {
+        let (status, answered) = post(addr, "/verb/link/venue/unlink", body);
+        assert_eq!(status, 400, "{body}: {answered}");
+        assert!(reason_has(&answered, said), "{body}: {answered}");
+    }
     // A mint's `device` is a boolean or absent; a verb that takes no body
     // refuses one that is no JSON object.
     for (path, body) in [
@@ -15272,46 +15318,26 @@ fn the_link_verbs_route_and_parse() {
             "{path} {body}"
         );
     }
-    assert!(app.lock().expect("the app").linked.is_empty());
+    assert!(linked().is_empty(), "a refused body reached the app");
 
-    // The vault's answer is the app's own, verbatim: mint carries the one
-    // password this wire ever speaks.
-    let (status, body) = post(
-        addr,
-        "/verb/link/vault/mint",
-        r#"{"password":"typed","device":true}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["password"], "mint-9f3a");
-
-    // The one that reaches a network answers the app's verdict, 200.
-    let (status, body) = post(
-        addr,
-        "/verb/link/venue/link",
-        r#"{"venue":"alpaca","key":"k","secret":"s"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["record"], "tradestation");
-
-    // `unlock_device` reads no body; `enroll_device` reads its password, and
-    // a missing one reaches the derive, which refuses it there.
-    for (path, body) in [
-        ("/verb/link/vault/enroll_device", r#"{"password":"typed"}"#),
-        ("/verb/link/vault/enroll_device", ""),
-        ("/verb/link/vault/unlock_device", ""),
-        ("/verb/link/vault/mint", r#"{"device":false}"#),
-    ] {
-        let (status, answered) = post(addr, path, body);
-        assert_eq!(status, 200, "{path}: {answered}");
-    }
-
-    assert_eq!(
-        app.lock().expect("the app").linked,
-        vec![
+    let typed = |word: &str| Some(word.to_string());
+    let unlocked = ("state", json!("unlocked"));
+    for (path, body, (key, value), verb) in [
+        // Mint carries the one password this wire ever speaks.
+        (
+            "/verb/link/vault/mint",
+            r#"{"password":"typed","device":true}"#,
+            ("password", json!("mint-9f3a")),
             LinkVerb::Mint {
-                password: Some("typed".to_string()),
+                password: typed("typed"),
                 device: true,
             },
+        ),
+        // The one that reaches a network answers the app's verdict, 200.
+        (
+            "/verb/link/venue/link",
+            r#"{"venue":"alpaca","key":"k","secret":"s"}"#,
+            ("record", json!("tradestation")),
             LinkVerb::Venue {
                 venue: taji_alpaca::venue(),
                 env: taji_trading::Env::Paper,
@@ -15320,17 +15346,99 @@ fn the_link_verbs_route_and_parse() {
                     ("secret", "s".to_string()),
                 ]),
             },
+        ),
+        (
+            "/verb/link/vault/enroll_device",
+            r#"{"password":"typed"}"#,
+            unlocked.clone(),
             LinkVerb::EnrollDevice {
-                password: Some("typed".to_string()),
+                password: typed("typed"),
             },
+        ),
+        // A missing password reaches the derive, which refuses it there.
+        (
+            "/verb/link/vault/enroll_device",
+            "",
+            unlocked.clone(),
             LinkVerb::EnrollDevice { password: None },
+        ),
+        (
+            "/verb/link/vault/unlock_device",
+            "",
+            unlocked.clone(),
             LinkVerb::UnlockDevice,
+        ),
+        (
+            "/verb/link/vault/mint",
+            r#"{"device":false}"#,
+            ("password", json!("mint-9f3a")),
             LinkVerb::Mint {
                 password: None,
                 device: false,
             },
-        ],
-    );
+        ),
+        (
+            "/verb/link/venue/unlink",
+            r#"{"venue":"robinhood-agentic"}"#,
+            ("venue", Value::Null),
+            LinkVerb::VenueUnlink {
+                venue: taji_robinhood::venue(),
+                env: None,
+            },
+        ),
+        (
+            "/verb/link/venue/redetect",
+            "",
+            ("record", json!("tradestation")),
+            LinkVerb::VenueRedetect,
+        ),
+        (
+            "/verb/link/venue/cancel",
+            "",
+            ("cancelled", json!("tradestation")),
+            LinkVerb::VenueCancel,
+        ),
+        (
+            "/verb/link/vault/rekey",
+            r#"{"current":"OLD-9f3a","password":"PW-9f3a"}"#,
+            unlocked.clone(),
+            LinkVerb::Rekey {
+                current: typed("OLD-9f3a"),
+                password: "PW-9f3a".to_string(),
+            },
+        ),
+        (
+            "/verb/link/vault/prove",
+            r#"{"password":"OLD-9f3a"}"#,
+            unlocked.clone(),
+            LinkVerb::Prove {
+                password: typed("OLD-9f3a"),
+            },
+        ),
+        (
+            "/verb/link/vault/prove",
+            "",
+            unlocked,
+            LinkVerb::Prove { password: None },
+        ),
+        (
+            "/verb/link/vault/ttl",
+            r#"{"hours":12}"#,
+            ("ttl_hours", json!(12)),
+            LinkVerb::Ttl { hours: Some(12) },
+        ),
+        (
+            "/verb/link/vault/lock",
+            "",
+            ("state", json!("locked")),
+            LinkVerb::Lock,
+        ),
+    ] {
+        let (status, answered) = post(addr, path, body);
+        assert_eq!(status, 200, "{path} {body}: {answered}");
+        assert_eq!(linked(), [verb], "{path} {body}");
+        assert_eq!(json(&answered)[key], value, "{path} {body}: {answered}");
+    }
 
     // Each half reads back alone; anything else under `link` is no node.
     let (status, body) = get(addr, "/read/link/vault");
@@ -15349,59 +15457,10 @@ fn the_link_verbs_route_and_parse() {
     }
     assert_eq!(get(addr, "/read/link/x").0, 404);
     assert_eq!(post(addr, "/verb/link/vault/melt", "").0, 404);
+    assert_eq!(post(addr, "/verb/link/venue/rekey", "").0, 404);
     let (status, venues) = get(addr, "/read/link/venues");
     assert_eq!(status, 200, "{venues}");
     assert_eq!(json(&venues)["alpaca"]["tier"], "atp", "{venues}");
-}
-
-/// The vault, account, data and preference verbs read typed bodies: each
-/// valid one is no bad ask, the same with an unknown member is.
-#[test]
-fn the_vault_account_data_and_preference_verbs_refuse_an_unknown_member() {
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(desk_id()));
-    let alias = format!(r#"{{"id":"{PAPER_ROW}","alias":"day book"}}"#);
-    let approvals = format!("/verb/link/accounts/{PAPER_ROW}/approvals");
-    for (path, valid) in [
-        (
-            "/verb/link/vault/mint",
-            r#"{"password":"typed","device":false}"#,
-        ),
-        ("/verb/link/vault/unlock", r#"{"password":"PW-9f3a"}"#),
-        ("/verb/link/vault/lock", "{}"),
-        ("/verb/link/vault/forget", "{}"),
-        ("/verb/link/vault/unlock_device", "{}"),
-        ("/verb/link/vault/enroll_device", r#"{"password":"typed"}"#),
-        (
-            "/verb/link/vault/rekey",
-            r#"{"current":"OLD","password":"NEW"}"#,
-        ),
-        ("/verb/link/vault/prove", r#"{"password":"typed"}"#),
-        ("/verb/link/vault/ttl", r#"{"hours":null}"#),
-        ("/verb/link/data/budget", r#"{"data_budget":"5"}"#),
-        (
-            "/verb/link/data/link",
-            r#"{"provider":"massive","key":"k-9f3a"}"#,
-        ),
-        ("/verb/link/data/unlink", r#"{"provider":"massive"}"#),
-        ("/verb/link/data/reopen", r#"{"provider":"massive"}"#),
-        ("/verb/link/prefer", r#"{"kind":"routing","value":"auto"}"#),
-        ("/verb/link/account/alias", alias.as_str()),
-        (approvals.as_str(), r#"{"on":true}"#),
-    ] {
-        refuses_an_unknown_member(addr, path, valid);
-    }
-    // Routing to a row is approved on the by-hand token alone.
-    let path = format!("/verb/link/accounts/{PAPER_ROW}/approve");
-    for (body, status) in [
-        (r#"{"approved":true}"#, 200),
-        (r#"{"approved":true,"extra":1}"#, 400),
-    ] {
-        let (got, answer) = post_as(addr, HAND, &path, body);
-        assert_eq!(got, status, "{body}: {answer}");
-        super::answers::conforms("POST", &path, body, got, "application/json", &answer)
-            .unwrap_or_else(|fault| panic!("{fault}"));
-    }
 }
 
 /// A venue's `tier` is its plan or, for a sign-in venue, its classes' access;
@@ -15467,97 +15526,6 @@ fn the_link_forms_read_is_the_forms_type() {
     let (addr, _app) = app_wire(&Stamper::booted(), None);
     let (status, body) = get(addr, "/read/link/forms");
     assert_eq!((status, json(&body)), (200, json!({ "forms": [] })));
-}
-
-/// The other half of a link's life: dropping the venue key, probing for it
-/// again, cancelling a link, and changing the password everything rests under.
-#[test]
-fn the_link_lifecycle_verbs_route_and_parse() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(id));
-
-    // A missing, empty or unknown word is named, and nothing reaches the app.
-    for (path, body, word) in [
-        ("/verb/link/vault/rekey", "", "password"),
-        ("/verb/link/vault/rekey", r#"{"password":" "}"#, "password"),
-    ] {
-        let (status, answered) = post(addr, path, body);
-        assert_eq!(status, 400, "{path}: {answered}");
-        assert!(names_member(&answered, word), "{path}: {answered}");
-    }
-    for (body, said) in [
-        ("", "missing field `venue`"),
-        (r#"{"venue":"robinhood"}"#, "venue is missing or malformed"),
-        (
-            r#"{"venue":"alpaca","env":"demo"}"#,
-            "unknown variant `demo`",
-        ),
-    ] {
-        let (status, answered) = post(addr, "/verb/link/venue/unlink", body);
-        assert_eq!(status, 400, "{body}: {answered}");
-        assert!(reason_has(&answered, said), "{body}: {answered}");
-    }
-    assert!(app.lock().expect("the app").linked.is_empty());
-
-    let (status, body) = post(
-        addr,
-        "/verb/link/venue/unlink",
-        r#"{"venue":"robinhood-agentic"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    assert!(json(&body)["venue"].is_null(), "{body}");
-
-    let (status, body) = post(addr, "/verb/link/venue/redetect", "");
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["record"], "tradestation");
-
-    let (status, body) = post(addr, "/verb/link/venue/cancel", "");
-    assert_eq!(status, 200, "{body}");
-
-    let (status, body) = post(
-        addr,
-        "/verb/link/vault/rekey",
-        r#"{"current":"OLD-9f3a","password":"PW-9f3a"}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["state"], "unlocked");
-    for body in [r#"{"password":"OLD-9f3a"}"#, ""] {
-        let (status, body) = post(addr, "/verb/link/vault/prove", body);
-        assert_eq!(status, 200, "{body}");
-        assert_eq!(json(&body)["state"], "unlocked");
-    }
-    let (status, body) = post(addr, "/verb/link/vault/ttl", r#"{"hours":12}"#);
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["ttl_hours"], 12);
-    let (status, body) = post(addr, "/verb/link/vault/lock", "");
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["state"], "locked");
-
-    assert_eq!(
-        app.lock().expect("the app").linked,
-        vec![
-            LinkVerb::VenueUnlink {
-                venue: taji_robinhood::venue(),
-                env: None,
-            },
-            LinkVerb::VenueRedetect,
-            LinkVerb::VenueCancel,
-            LinkVerb::Rekey {
-                current: Some("OLD-9f3a".to_string()),
-                password: "PW-9f3a".to_string(),
-            },
-            LinkVerb::Prove {
-                password: Some("OLD-9f3a".to_string()),
-            },
-            LinkVerb::Prove { password: None },
-            LinkVerb::Ttl { hours: Some(12) },
-            LinkVerb::Lock,
-        ],
-    );
-
-    // A fourth word under a half nobody owns is still no node.
-    assert_eq!(post(addr, "/verb/link/venue/rekey", "").0, 404);
 }
 
 /// `link/prefer`'s data half lists data providers: each linked and serving
@@ -15678,14 +15646,19 @@ fn an_account_is_renamed_and_only_by_a_name_no_other_row_holds() {
     assert!(names_member(&answered, "id"), "{answered}");
 }
 
-/// `venue/link` names the venue it links, and the word is this build's own:
-/// a body without one, or with one this build does not have, is refused before
-/// anything reaches the app.
+/// `venue/link` takes a venue of this build, its `env` and that venue's own
+/// fields: a pair, Tradovate's login, or nothing for IBKR, whose Gateway the
+/// ceremony finds. IBKR goes live only with the live-intent rule's `live`, and
+/// `paper` on a venue with no paper account is a refusal, not a downgrade.
+/// Anything else is refused before the app hears it, echoing no value.
 #[test]
-fn the_venue_link_names_the_venue_it_links() {
+fn the_venue_link_takes_a_venues_own_fields_and_env_and_refuses_the_rest() {
+    use taji_trading::Env;
+
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
+    let linked = || std::mem::take(&mut app.lock().expect("the app").linked);
 
     for (body, said) in [
         (r#"{"key":"k","secret":"s"}"#, "missing field `venue`"),
@@ -15693,33 +15666,6 @@ fn the_venue_link_names_the_venue_it_links() {
             r#"{"venue":"oanda","key":"k","secret":"s"}"#,
             "venue is not a venue Taji links",
         ),
-    ] {
-        let (status, answered) = post(addr, "/verb/link/venue/link", body);
-        assert_eq!(status, 400, "{body}: {answered}");
-        assert!(reason_has(&answered, said), "{body}: {answered}");
-    }
-    assert!(app.lock().expect("the app").linked.is_empty());
-
-    let (status, answered) = post(
-        addr,
-        "/verb/link/venue/link",
-        r#"{"venue":"alpaca","key":"k","secret":"s"}"#,
-    );
-    assert_eq!(status, 200, "{answered}");
-    assert_eq!(
-        app.lock().expect("the app").linked,
-        vec![LinkVerb::Venue {
-            venue: taji_alpaca::venue(),
-            env: taji_trading::Env::Paper,
-            typed: crate::wire::Typed(vec![("key", "k".to_string()), ("secret", "s".to_string()),]),
-        }],
-    );
-
-    // `env: live` seals the pair under the live record; any other word, or
-    // live on a venue that signs in rather than pasting a pair, is refused
-    // before the app hears it.
-    app.lock().expect("the app").linked.clear();
-    for (body, said) in [
         (
             r#"{"venue":"alpaca","env":"LIVE","key":"k","secret":"s"}"#,
             "unknown variant `LIVE`",
@@ -15732,108 +15678,32 @@ fn the_venue_link_names_the_venue_it_links() {
             r#"{"venue":"tradestation","env":"live","key":"k","secret":"s"}"#,
             "env is paper",
         ),
+        (
+            r#"{"venue":"robinhood-agentic","env":"paper","key":"refresh","secret":"client"}"#,
+            "env is live",
+        ),
     ] {
         let (status, answered) = post(addr, "/verb/link/venue/link", body);
         assert_eq!(status, 400, "{body}: {answered}");
+        assert!(linked().is_empty(), "{body}: reached the app");
         assert!(reason_has(&answered, said), "{body}: {answered}");
     }
-    let (status, answered) = post(
-        addr,
-        "/verb/link/venue/link",
-        r#"{"venue":"alpaca","env":"live","key":"k","secret":"s"}"#,
-    );
-    assert_eq!(status, 200, "{answered}");
-    assert_eq!(
-        app.lock().expect("the app").linked,
-        vec![LinkVerb::Venue {
-            venue: taji_alpaca::venue(),
-            env: taji_trading::Env::Live,
-            typed: crate::wire::Typed(vec![("key", "k".to_string()), ("secret", "s".to_string()),]),
-        }],
-    );
-
-    // The venue with no paper account is live whether the body says so or not —
-    // while the word `paper` on it is a refusal, not a downgrade.
-    let (status, answered) = post(
-        addr,
-        "/verb/link/venue/link",
-        r#"{"venue":"robinhood-agentic","env":"paper","key":"refresh","secret":"client"}"#,
-    );
-    assert_eq!(status, 400, "{answered}");
-    assert!(
-        json(&answered)["reason"]
-            .as_str()
-            .is_some_and(|r| r.contains("env is live")),
-        "{answered}"
-    );
-}
-
-/// A tradovate link is a login, not a pair; a missing field is 400 naming
-/// it, never echoing a value.
-#[test]
-fn a_tradovate_link_takes_a_login() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(id));
-    let login = |env| LinkVerb::Venue {
-        venue: taji_tradovate::venue(),
-        env,
-        typed: crate::wire::Typed(vec![
-            ("name", "u".to_string()),
-            ("password", "p".to_string()),
-            ("cid", "7".to_string()),
-            ("sec", "s".to_string()),
-        ]),
-    };
-
-    for (body, env) in [
-        (
-            r#"{"venue":"tradovate","name":"u","password":"p","cid":"7","sec":"s"}"#,
-            taji_trading::Env::Paper,
-        ),
-        (
-            r#"{"venue":"tradovate","env":"live","name":"u","password":"p","cid":"7","sec":"s"}"#,
-            taji_trading::Env::Live,
-        ),
-    ] {
-        app.lock().expect("the app").linked.clear();
-        let (status, answered) = post(addr, "/verb/link/venue/link", body);
-        assert_eq!(status, 200, "{body}: {answered}");
-        assert_eq!(app.lock().expect("the app").linked, vec![login(env)]);
-    }
-
-    app.lock().expect("the app").linked.clear();
-    for (body, field) in [
+    for (body, status, word) in [
         (
             r#"{"venue":"tradovate","name":"u","cid":"7","sec":"s"}"#,
+            400,
             "password",
         ),
         (
             r#"{"venue":"tradovate","name":"u","password":"p-9f3a","sec":"s"}"#,
+            400,
             "cid",
         ),
         (
             r#"{"venue":"tradovate","name":"u","password":"p-9f3a","cid":"7"}"#,
+            400,
             "sec",
         ),
-    ] {
-        let (status, answered) = post(addr, "/verb/link/venue/link", body);
-        assert_eq!(status, 400, "{body}: {answered}");
-        assert!(names(&answered, field), "{body}");
-        assert!(!answered.contains("p-9f3a"), "{answered}");
-    }
-    assert!(app.lock().expect("the app").linked.is_empty());
-}
-
-/// An ibkr link types nothing: no pair is the ceremony finding the Gateway,
-/// and the live-intent rule's `live` names the env before anything reaches the app.
-#[test]
-fn an_ibkr_link_takes_no_pair_and_live_only_with_intent() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(id));
-
-    for (body, status, word) in [
         (r#"{"venue":"ibkr","env":"live"}"#, 409, "live_intent"),
         (
             r#"{"venue":"ibkr","env":"live","key":"127.0.0.1:4002","secret":"7"}"#,
@@ -15845,35 +15715,67 @@ fn an_ibkr_link_takes_no_pair_and_live_only_with_intent() {
     ] {
         let (got, answered) = post(addr, "/verb/link/venue/link", body);
         assert_eq!(got, status, "{body}: {answered}");
-        assert!(names(&answered, word), "{body}");
+        assert!(linked().is_empty(), "{body}: reached the app");
+        assert!(!answered.contains("p-9f3a"), "{answered}");
+        assert!(names(&answered, word), "{body}: {answered}");
     }
-    assert!(app.lock().expect("the app").linked.is_empty());
 
-    for (body, env, pair) in [
-        (r#"{"venue":"ibkr"}"#, taji_trading::Env::Paper, None),
+    let nothing: &[(&str, &str)] = &[];
+    for (body, venue, env, typed) in [
+        (
+            r#"{"venue":"alpaca","key":"k","secret":"s"}"#,
+            taji_alpaca::venue(),
+            Env::Paper,
+            &[("key", "k"), ("secret", "s")][..],
+        ),
+        (
+            r#"{"venue":"alpaca","env":"live","key":"k","secret":"s"}"#,
+            taji_alpaca::venue(),
+            Env::Live,
+            &[("key", "k"), ("secret", "s")][..],
+        ),
+        (
+            r#"{"venue":"tradovate","name":"u","password":"p","cid":"7","sec":"s"}"#,
+            taji_tradovate::venue(),
+            Env::Paper,
+            &[("name", "u"), ("password", "p"), ("cid", "7"), ("sec", "s")][..],
+        ),
+        (
+            r#"{"venue":"tradovate","env":"live","name":"u","password":"p","cid":"7","sec":"s"}"#,
+            taji_tradovate::venue(),
+            Env::Live,
+            &[("name", "u"), ("password", "p"), ("cid", "7"), ("sec", "s")][..],
+        ),
+        (
+            r#"{"venue":"ibkr"}"#,
+            taji_ibkr::venue(),
+            Env::Paper,
+            nothing,
+        ),
         (
             r#"{"venue":"ibkr","env":"live","live":true}"#,
-            taji_trading::Env::Live,
-            None,
+            taji_ibkr::venue(),
+            Env::Live,
+            nothing,
         ),
         (
             r#"{"venue":"ibkr","key":"127.0.0.1:4002","secret":"7"}"#,
-            taji_trading::Env::Paper,
-            Some(("127.0.0.1:4002".to_string(), "7".to_string())),
+            taji_ibkr::venue(),
+            Env::Paper,
+            &[("key", "127.0.0.1:4002"), ("secret", "7")][..],
         ),
     ] {
-        app.lock().expect("the app").linked.clear();
         let (status, answered) = post(addr, "/verb/link/venue/link", body);
         assert_eq!(status, 200, "{body}: {answered}");
+        let typed = typed
+            .iter()
+            .map(|&(field, value)| (field, value.to_string()));
         assert_eq!(
-            app.lock().expect("the app").linked,
-            vec![LinkVerb::Venue {
-                venue: taji_ibkr::venue(),
+            linked(),
+            [LinkVerb::Venue {
+                venue,
                 env,
-                typed: crate::wire::Typed(
-                    pair.map(|(key, secret)| vec![("key", key), ("secret", secret)])
-                        .unwrap_or_default()
-                ),
+                typed: crate::wire::Typed(typed.collect()),
             }],
             "{body}"
         );
@@ -16161,19 +16063,6 @@ fn a_secret_never_leaves_the_link_verb() {
 /// The word the deleted native window's routes and header were spelled with,
 /// held apart so the liveness grep for them stays empty.
 const GONE: &str = "setup";
-
-/// The deleted native window's routes: the web UI is the one window, on this
-/// run's token, so neither its page nor its nonce's mint is a route.
-#[test]
-fn the_native_window_routes_are_gone() {
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(desk_id()));
-    let page = get(addr, &format!("/{GONE}/x"));
-    assert_eq!(page.0, 404, "{}", page.1);
-    let mint = post(addr, &format!("/verb/link/{GONE}"), "");
-    assert_eq!(mint.0, 404, "{}", mint.1);
-    assert!(app.lock().expect("the app").linked.is_empty());
-}
 
 /// The dispatchers' own source: every file that matches a request path.
 const DISPATCHERS: [&str; 13] = [
@@ -16615,97 +16504,6 @@ fn a_backwards_or_unparsable_range_on_a_tree_read_is_400() {
     );
 }
 
-/// The query is the whole of a `get/bars` ask, and every refusal is a 400 in
-/// words the agent can act on. No vendor, no corpus: parsing is pure.
-#[test]
-fn the_data_query_parses_and_refuses_in_words() {
-    use super::data;
-
-    const NOW: i64 = 1_800_000_000;
-    let store = Store::new(std::path::PathBuf::new());
-    let refusal = |query: &str| {
-        let (status, body) = data_route(
-            &format!("/get/bars?{query}"),
-            &store,
-            &Arc::new(taji_trading::hub::Local),
-            NOW,
-        );
-        (
-            status,
-            body["reason"].as_str().unwrap_or_default().to_string(),
-        )
-    };
-
-    assert_eq!(refusal("timeframe=D&from=1").0, 400, "a symbol is required");
-    assert_eq!(
-        refusal("symbols=equity:AAPL&from=1").0,
-        400,
-        "so is a timeframe"
-    );
-
-    let (status, words) = refusal("symbols=equity:AAPL&timeframe=30S&from=1");
-    assert_eq!(status, 400);
-    assert!(words.contains("30S") && words.contains("5s"), "{words}");
-
-    for word in ["7", "1D", "3H", "1d"] {
-        assert_eq!(
-            refusal(&format!(
-                "symbols=equity:AAPL&timeframe={word}&from=1&to=100"
-            ))
-            .0,
-            400,
-            "{word}"
-        );
-    }
-    assert_ne!(
-        refusal("symbols=equity:AAPL&timeframe=7m&from=1&to=100").0,
-        400,
-        "a multiple in Display's word is a read, folded from the store's 1m"
-    );
-    assert_eq!(
-        refusal("symbols=equity:AAPL&timeframe=D&from=10&to=10").0,
-        400
-    );
-    assert_eq!(
-        refusal("symbols=equity:AAPL&timeframe=D&from=20&to=10").0,
-        400
-    );
-    assert_eq!(
-        refusal("symbols=equity:AAPL&timeframe=D&from=1&limit=0").0,
-        400
-    );
-    assert_eq!(
-        refusal("symbols=equity:AAPL&timeframe=D&from=1&limit=10001").0,
-        400
-    );
-    assert_eq!(
-        refusal("symbols=equity:AAPL&timeframe=D&from=yesterday").0,
-        400
-    );
-
-    // The two defaults: the range runs through now, and the answer is 5,000 rows.
-    let bars = |query: &str| {
-        data::parse_list(taji_brokerage::DataProduct::Bars, query, NOW, no_state())
-            .expect("the ask parses")
-            .0
-    };
-    let ask = bars("symbols=equity:aapl&timeframe=D&from=1");
-    assert_eq!(
-        ask.symbols[0].to_string(),
-        "equity:AAPL",
-        "a symbol is uppercased"
-    );
-    assert_eq!(ask.timeframe, Some(taji_types::Timeframe::Daily));
-    assert_eq!(
-        (ask.from, ask.to, ask.limit),
-        (Some(1), taji_brokerage::read::open_end(NOW), Some(5_000))
-    );
-
-    let ask = bars("symbols=equity:AAPL&timeframe=4h&from=1&to=2&limit=10000");
-    assert_eq!(ask.timeframe, Some(taji_types::Timeframe::FourHour));
-    assert_eq!((ask.from, ask.to, ask.limit), (Some(1), 2, Some(10_000)));
-}
-
 /// A plane that counts every call, so a test can show none was made.
 #[derive(Default)]
 struct Untouched(std::sync::atomic::AtomicUsize);
@@ -16763,11 +16561,14 @@ impl HistoryPlane for Untouched {
     }
 }
 
-/// Each item is parsed once at the edge: one off the grammar, a kind its
-/// product does not take, or `class` beside `symbols` is 400 `bad_ask`,
-/// saying why, before any provider is asked.
+/// A `get`'s query is parsed once at the edge: a word off its grammar, an item
+/// its product does not take, or `class` beside `symbols` is 400 `bad_ask` in
+/// words the agent can act on, before any provider is asked. A good one is the
+/// whole of the ask, its range through now and its limit 5,000 rows by default.
 #[test]
-fn a_malformed_item_is_a_bad_ask_before_any_provider() {
+fn a_malformed_get_is_a_bad_ask_before_any_provider_and_a_good_one_takes_its_defaults() {
+    use super::data;
+
     let store = Store::new(std::path::PathBuf::new());
     let plane = Arc::new(Untouched::default());
     let bars = |items: &str| format!("/get/bars?symbols={items}&timeframe=1m&from=1&to=2");
@@ -16830,7 +16631,68 @@ fn a_malformed_item_is_a_bad_ask_before_any_provider() {
             }
         }
     }
+    let refusal = |query: &str| {
+        let (status, body) = data_route(&format!("/get/bars?{query}"), &store, &plane, FAKE_NOW);
+        assert_eq!((status, plane.asked()), (400, 0), "{query}: {body}");
+        body["reason"].as_str().unwrap_or_default().to_string()
+    };
+    for query in [
+        "timeframe=D&from=1",
+        "symbols=equity:AAPL&from=1",
+        "symbols=equity:AAPL&timeframe=7&from=1&to=100",
+        "symbols=equity:AAPL&timeframe=1D&from=1&to=100",
+        "symbols=equity:AAPL&timeframe=3H&from=1&to=100",
+        "symbols=equity:AAPL&timeframe=1d&from=1&to=100",
+        "symbols=equity:AAPL&timeframe=D&from=10&to=10",
+        "symbols=equity:AAPL&timeframe=D&from=20&to=10",
+        "symbols=equity:AAPL&timeframe=D&from=1&limit=0",
+        "symbols=equity:AAPL&timeframe=D&from=1&limit=10001",
+        "symbols=equity:AAPL&timeframe=D&from=yesterday",
+    ] {
+        refusal(query);
+    }
+    let words = refusal("symbols=equity:AAPL&timeframe=30S&from=1");
+    assert!(words.contains("30S") && words.contains("5s"), "{words}");
     assert_eq!(plane.asked(), 0, "no provider was asked");
+
+    let (status, body) = data_route(
+        "/get/bars?symbols=equity:AAPL&timeframe=7m&from=1&to=100",
+        &store,
+        &Arc::new(taji_trading::hub::Local),
+        FAKE_NOW,
+    );
+    assert_ne!(
+        status, 400,
+        "a multiple in Display's word is a read, folded from the store's 1m: {body}"
+    );
+    let bars = |query: &str| {
+        data::parse_list(
+            taji_brokerage::DataProduct::Bars,
+            query,
+            FAKE_NOW,
+            no_state(),
+        )
+        .expect("the ask parses")
+        .0
+    };
+    let ask = bars("symbols=equity:aapl&timeframe=D&from=1");
+    assert_eq!(
+        ask.symbols[0].to_string(),
+        "equity:AAPL",
+        "a symbol is uppercased"
+    );
+    assert_eq!(ask.timeframe, Some(taji_types::Timeframe::Daily));
+    assert_eq!(
+        (ask.from, ask.to, ask.limit),
+        (
+            Some(1),
+            taji_brokerage::read::open_end(FAKE_NOW),
+            Some(5_000)
+        )
+    );
+    let ask = bars("symbols=equity:AAPL&timeframe=4h&from=1&to=2&limit=10000");
+    assert_eq!(ask.timeframe, Some(taji_types::Timeframe::FourHour));
+    assert_eq!((ask.from, ask.to, ask.limit), (Some(1), 2, Some(10_000)));
 }
 
 /// An index is `$SPX` on the wire and in the hub; TradeStation's `$SPX.X`
@@ -17041,9 +16903,11 @@ async fn the_root_names_data() {
 
 /// Block 4c: `data/hub` is what is STREAMING — one row per open vendor
 /// upstream, with how many consumers hold it. A client reads it to see that two
-/// readers on one symbol share one socket.
+/// readers on one symbol share one socket. Liveness is a fold over those rows,
+/// not a second source: the worst state any upstream is in, and the newest
+/// instant any of them delivered.
 #[test]
-fn the_hub_node_lists_every_open_upstream() {
+fn the_hub_node_lists_every_open_upstream_and_liveness_folds_them() {
     let id = desk_id();
     let changes = Stamper::booted();
     let addr = trading_wire(Some((id, Tree::new(id))), None, &changes, unspawned());
@@ -17071,9 +16935,42 @@ fn the_hub_node_lists_every_open_upstream() {
         "alpaca equity:AAPL 1m · 2 consumer(s) · 3 bar(s), last 2026-09-15T13:32:00Z · live",
         "{body}",
     );
-
     // Nothing streaming is a fact, not an absence.
     assert_eq!(super::data::hub_line(&[]), "no upstream");
+
+    let (status, body) = get(addr, "/read/data/liveness");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["state"], "live", "{body}");
+    assert_eq!(json(&body)["last_tick_utc"], 1_789_479_180_i64, "{body}");
+    let (status, body) = get(addr, "/describe/data/liveness");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        json(&body)["line"],
+        "live · 1 upstream(s) · last tick 2026-09-15T13:33:00Z",
+        "{body}",
+    );
+
+    let empty = super::data::liveness(&[]);
+    assert_eq!(empty.state, FeedState::None, "{empty:?}");
+    assert_eq!(empty.last_tick_utc, None, "{empty:?}");
+    assert!(empty.upstreams.is_empty(), "{empty:?}");
+    let row = |symbol: &str, status, tick| Upstream {
+        symbol: symbol.into(),
+        status,
+        last_tick_utc: Some(tick),
+        ..hub_row()
+    };
+    let folded = super::data::liveness(&[
+        row("equity:AAPL", UpstreamStatus::Live, 1_789_479_200),
+        row("equity:MSFT", UpstreamStatus::Lapsed, 1_789_479_100),
+    ]);
+    assert_eq!(folded.state, FeedState::Lapsed, "{folded:?}");
+    assert_eq!(folded.last_tick_utc, Some(1_789_479_200), "{folded:?}");
+    assert_eq!(
+        folded.upstreams[0].state,
+        UpstreamStatus::Live,
+        "{folded:?}"
+    );
 }
 
 /// The node names what it can be asked for, so a client discovers every
@@ -17125,51 +17022,6 @@ fn the_data_node_names_its_reads() {
         "{node:?}",
     );
     assert_eq!(node.cache, "/cache", "{node:?}");
-}
-
-/// Liveness is a fold over the hub's rows, not a second source: the worst state
-/// any upstream is in, and the newest instant any of them delivered.
-#[test]
-fn the_liveness_node_folds_the_hub() {
-    let empty = super::data::liveness(&[]);
-    assert_eq!(empty.state, FeedState::None, "{empty:?}");
-    assert_eq!(empty.last_tick_utc, None, "{empty:?}");
-    assert!(empty.upstreams.is_empty(), "{empty:?}");
-
-    let row = |symbol: &str, status, tick| Upstream {
-        symbol: symbol.into(),
-        status,
-        last_tick_utc: Some(tick),
-        ..hub_row()
-    };
-    let rows = [
-        row("equity:AAPL", UpstreamStatus::Live, 1_789_479_200),
-        row("equity:MSFT", UpstreamStatus::Lapsed, 1_789_479_100),
-    ];
-    let folded = super::data::liveness(&rows);
-    assert_eq!(folded.state, FeedState::Lapsed, "{folded:?}");
-    assert_eq!(folded.last_tick_utc, Some(1_789_479_200), "{folded:?}");
-    assert_eq!(
-        folded.upstreams[0].state,
-        UpstreamStatus::Live,
-        "{folded:?}"
-    );
-
-    // And on the wire, off the same rows `data/hub` answers.
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let addr = trading_wire(Some((id, Tree::new(id))), None, &changes, unspawned());
-    let (status, body) = get(addr, "/read/data/liveness");
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["state"], "live", "{body}");
-    assert_eq!(json(&body)["last_tick_utc"], 1_789_479_180_i64, "{body}");
-    let (status, body) = get(addr, "/describe/data/liveness");
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        json(&body)["line"],
-        "live · 1 upstream(s) · last tick 2026-09-15T13:33:00Z",
-        "{body}",
-    );
 }
 
 /// Each coverage, freshness and panels read answers its type through the
@@ -17375,91 +17227,111 @@ impl HistoryPlane for FakeHub {
     }
 }
 
-/// A metered product buy is priced by the vendor's quote against what the
-/// device budget has left, the pull log counting as spent: over it is 402 and
-/// buys nothing; a dry run inside it answers the quote.
+/// A metered product's buy, a range or a point (Databento's option chain), is
+/// priced by the vendor's quote against what the device budget has left, the
+/// pull log counting as spent: over it is 402 and buys nothing; a dry run
+/// inside it answers the quote.
 #[test]
-fn a_product_buy_over_the_device_budget_is_refused() {
+fn a_metered_product_over_the_device_budget_is_refused_and_buys_nothing() {
     use super::data;
     use taji_trading::hub::store::Fetch;
 
     const NOW: i64 = 1_800_000_000;
-    let cache = tempfile::tempdir().expect("a temp cache");
-    let store = Store::new(cache.path().to_path_buf());
-    let desks = tempfile::tempdir().expect("a temp desks dir");
-    let desk = Desk::new(PaneLayout::create());
-    crate::data::budget::set_device_at(desks.path(), Decimal::new(1, 2)).expect("a ceiling");
-    desks_dir::create(desks.path(), &desk).expect("the desk");
-    let id = desk.id.to_string();
-    store
-        .seed_pull(
-            "trades:databento:equity:MSFT:regular",
-            &Fetch {
-                at_utc: NOW,
-                from: NOW - 120,
-                to: NOW - 60,
-                rows: 1,
-                cost_usd: Decimal::new(7, 3),
-            },
-        )
-        .expect("an earlier buy");
-    let fetch = |extra: &str, cost: Decimal| {
-        let body = format!(
-            r#"{{"desk_id":"{id}","product":"trades","symbols":"equity:AAPL","from":"{}","to":"{}"{extra}}}"#,
-            NOW - 60,
-            NOW
-        );
-        let reply = data::fetch_with(
-            body.as_bytes(),
-            &store,
-            Some(desks.path()),
-            desks.path(),
-            NOW,
-            &FakeHub::new(cost, Vec::new(), &store),
+    let trades = format!(
+        r#""product":"trades","symbols":"equity:AAPL","from":"{}","to":"{NOW}""#,
+        NOW - 60
+    );
+    for (budget, earlier, asks) in [
+        (
+            Decimal::new(1, 2),
+            Some(Decimal::new(7, 3)),
+            vec![
+                (
+                    trades.clone(),
+                    Decimal::new(5, 3),
+                    402,
+                    json!({
+                        "error": "budget",
+                        "quote_usd": "0.005",
+                        "spent_usd": "0.007",
+                        "budget_usd": "0.01",
+                        "provider": "databento",
+                        "reason": "the data budget refuses $0.005, $0.007 spent of $0.01; raise the data budget: \
+                                   ui_open {form: \"budget\"} opens Taji's window to set it",
+                    }),
+                ),
+                (
+                    format!(r#"{trades},"dry_run":true"#),
+                    Decimal::new(2, 3),
+                    200,
+                    json!({ "cost_usd": "0.002", "spent_usd": "0.007" }),
+                ),
+            ],
+        ),
+        (
+            Decimal::new(5, 3),
             None,
-        );
-        super::answers::held("POST", "/fetch", &body, &reply);
-        (
-            reply.status,
-            serde_json::from_slice::<Value>(&reply.body).expect("JSON"),
-        )
-    };
-
-    let (status, over) = fetch("", Decimal::new(5, 3));
-    assert_eq!(status, 402, "{over}");
-    assert!(
-        matches!(
-            serde_json::from_value(over.clone()),
-            Ok(taji_brokerage::ReadError::Budget { .. })
+            vec![(
+                r#""product":"chains","symbols":"equity:AAPL","expiry":"2026-10-16""#.to_string(),
+                Decimal::new(6, 3),
+                402,
+                json!({ "error": "budget", "quote_usd": "0.006", "budget_usd": "0.005" }),
+            )],
         ),
-        "a read's own budget refusal: {over}"
-    );
-    assert_eq!(
-        (
-            &over["error"],
-            &over["quote_usd"],
-            &over["spent_usd"],
-            &over["budget_usd"]
-        ),
-        (
-            &json!("budget"),
-            &json!("0.005"),
-            &json!("0.007"),
-            &json!("0.01")
-        ),
-        "{over}"
-    );
-    assert_eq!(over["provider"], "databento", "{over}");
-    assert_eq!(
-        over["reason"],
-        "the data budget refuses $0.005, $0.007 spent of $0.01; raise the data budget: \
-         ui_open {form: \"budget\"} opens Taji's window to set it",
-        "{over}"
-    );
-
-    let (status, dry) = fetch(r#","dry_run":true"#, Decimal::new(2, 3));
-    assert_eq!((status, &dry["cost_usd"]), (200, &json!("0.002")), "{dry}");
-    assert_eq!(dry["spent_usd"], json!("0.007"), "{dry}");
+    ] {
+        let cache = tempfile::tempdir().expect("a temp cache");
+        let store = Store::new(cache.path().to_path_buf());
+        let desks = tempfile::tempdir().expect("a temp desks dir");
+        let desk = Desk::new(PaneLayout::create());
+        crate::data::budget::set_device_at(desks.path(), budget).expect("a ceiling");
+        desks_dir::create(desks.path(), &desk).expect("the desk");
+        if let Some(cost_usd) = earlier {
+            store
+                .seed_pull(
+                    "trades:databento:equity:MSFT:regular",
+                    &Fetch {
+                        at_utc: NOW,
+                        from: NOW - 120,
+                        to: NOW - 60,
+                        rows: 1,
+                        cost_usd,
+                    },
+                )
+                .expect("an earlier buy");
+        }
+        for (ask, quote, status, want) in asks {
+            let body = format!(r#"{{"desk_id":"{}",{ask}}}"#, desk.id);
+            let reply = data::fetch_with(
+                body.as_bytes(),
+                &store,
+                Some(desks.path()),
+                desks.path(),
+                NOW,
+                &FakeHub::new(quote, Vec::new(), &store),
+                None,
+            );
+            super::answers::held("POST", "/fetch", &body, &reply);
+            let said: Value = serde_json::from_slice(&reply.body).expect("JSON");
+            assert_eq!(reply.status, status, "{ask}: {said}");
+            assert_eq!(
+                store.spend(),
+                earlier.unwrap_or_default(),
+                "{ask}: something was bought"
+            );
+            if status == 402 {
+                assert!(
+                    matches!(
+                        serde_json::from_value(said.clone()),
+                        Ok(taji_brokerage::ReadError::Budget { .. })
+                    ),
+                    "a read's own budget refusal: {said}"
+                );
+            }
+            for (key, value) in want.as_object().expect("the fields") {
+                assert_eq!(&said[key], value, "{ask}: {said}");
+            }
+        }
+    }
 }
 
 /// A `holdings` dry run answers the 13F sets a buy would download beside its price.
@@ -17544,42 +17416,6 @@ fn a_tick_buy_of_two_symbols_is_refused() {
         assert_eq!(reply.status, 400, "{product}: {said}");
         assert_eq!(said["reason"], "fetch takes one symbol", "{said}");
     }
-}
-
-/// A metered point (Databento's option chain) is priced against the device's
-/// budget as a range is: over it is 402 and buys nothing.
-#[test]
-fn a_point_buy_over_the_device_budget_is_refused() {
-    use super::data;
-
-    const NOW: i64 = 1_800_000_000;
-    let cache = tempfile::tempdir().expect("a temp cache");
-    let store = Store::new(cache.path().to_path_buf());
-    let desks = tempfile::tempdir().expect("a temp desks dir");
-    let desk = Desk::new(PaneLayout::create());
-    crate::data::budget::set_device_at(desks.path(), Decimal::new(5, 3)).expect("a ceiling");
-    desks_dir::create(desks.path(), &desk).expect("the desk");
-    let id = desk.id.to_string();
-    let body = format!(
-        r#"{{"desk_id":"{id}","product":"chains","symbols":"equity:AAPL","expiry":"2026-10-16"}}"#
-    );
-    let reply = data::fetch_with(
-        body.as_bytes(),
-        &store,
-        Some(desks.path()),
-        desks.path(),
-        NOW,
-        &FakeHub::new(Decimal::new(6, 3), Vec::new(), &store),
-        None,
-    );
-    let over: Value = serde_json::from_slice(&reply.body).expect("JSON");
-    assert_eq!(reply.status, 402, "{over}");
-    assert_eq!(
-        (&over["error"], &over["quote_usd"], &over["budget_usd"]),
-        (&json!("budget"), &json!("0.006"), &json!("0.005")),
-        "{over}"
-    );
-    assert_eq!(store.spend(), Decimal::ZERO, "nothing was bought");
 }
 
 /// A plan's price can be zero, and zero is a price: it passes a budget that
@@ -17914,103 +17750,113 @@ fn a_bars_fetch_takes_a_continuous_item() {
     );
 }
 
-/// A `1s` fetch no linked provider serves (Alpaca states no seconds) is 501
-/// `not_served`.
+/// A fetch goes to a linked provider that serves its class, bar and dates, and
+/// where none does it stops at the provider table, 501 saying why: Alpaca
+/// states no seconds and no index (the refusal names who does), and a daily ask
+/// before `EQUS.SUMMARY` starts is not Databento's, named or not.
 #[test]
-fn a_one_second_ask_no_linked_provider_serves_is_refused() {
+fn a_fetch_goes_to_a_linked_provider_that_serves_it_or_is_501_saying_why() {
+    let _vendors = crate::wire::fixture::composed();
     use super::data;
 
     const NOW: i64 = 1_800_000_000;
+    const JAN_2_2024: i64 = 1_704_153_600;
     const JAN_2_2024_1430: i64 = 1_704_205_800;
-    let cache = tempfile::tempdir().expect("a temp cache");
-    let store = Store::new(cache.path().to_path_buf());
-    let desks = tempfile::tempdir().expect("a temp desks dir");
-    let desk = Desk::new(PaneLayout::create());
-    desks_dir::create(desks.path(), &desk).expect("the desk");
-    let body = format!(
-        r#"{{"desk_id":"{}","symbols":"equity:AAPL","timeframe":"1s","from":{JAN_2_2024_1430},"to":{},"dry_run":true}}"#,
-        desk.id,
-        JAN_2_2024_1430 + 60
-    );
-    let fetched = data::fetch_with(
-        body.as_bytes(),
-        &store,
-        Some(desks.path()),
-        desks.path(),
-        NOW,
-        &FakeHub::new(Decimal::new(1, 2), Vec::new(), &store)
-            .linking(vec![taji_alpaca::provider()]),
-        None,
-    );
-    let said: Value = serde_json::from_slice(&fetched.body).expect("JSON");
-    assert_eq!(fetched.status, 501, "{said}");
-    assert_eq!(said["error"], "not_served", "{said}");
-}
-
-/// A daily ask before `EQUS.SUMMARY` starts is not Databento's: with Alpaca
-/// linked it is Alpaca's, and with Databento alone, named or not, it is
-/// refused with the day it starts rather than bought and refused by the vendor.
-#[test]
-fn a_daily_fetch_before_the_summary_start_skips_databento() {
-    use super::data;
-
-    const NOW: i64 = 1_800_000_000;
     const JUN_3_2024: i64 = 1_717_372_800;
-    let cache = tempfile::tempdir().expect("a temp cache");
-    let store = Store::new(cache.path().to_path_buf());
-    let desks = tempfile::tempdir().expect("a temp desks dir");
-    let desk = Desk::new(PaneLayout::create());
-    crate::data::budget::set_device_at(desks.path(), Decimal::ONE).expect("a ceiling");
-    desks_dir::create(desks.path(), &desk).expect("the desk");
-    let id = desk.id.to_string();
-    let hub = FakeHub::new(Decimal::new(1, 2), Vec::new(), &store);
-    let fetch = |extra: &str, linked: Vec<ProviderId>| {
-        let body = format!(
-            r#"{{"desk_id":"{id}","symbols":"equity:AAPL","timeframe":"D","from":{JUN_3_2024},"to":{},"adjustment":"raw","dry_run":true{extra}}}"#,
-            JUN_3_2024 + 86_400
-        );
-        *hub.linked.lock().expect("the linked") = linked;
+    const DAY: i64 = 86_400;
+    let (alpaca, databento) = (taji_alpaca::provider(), taji_databento::provider());
+    let (cent, no_index) = (
+        Decimal::new(1, 2),
+        [
+            "alpaca serves equity and option and crypto, not index",
+            "tradestation and databento and robinhood-agentic and massive and ibkr and schwab and yahoo serves index",
+        ],
+    );
+    let june = format!(
+        r#""symbols":"equity:AAPL","timeframe":"D","from":{JUN_3_2024},"to":{},"adjustment":"raw","dry_run":true"#,
+        JUN_3_2024 + DAY
+    );
+    let too_early = "databento has no daily bars before 2024-07-01";
+    let nothing: &[&str] = &[];
+    for (ask, linked, budget, cost, status, (at, value), says) in [
+        (
+            format!(
+                r#""symbols":"equity:AAPL","timeframe":"1s","from":{JAN_2_2024_1430},"to":{},"dry_run":true"#,
+                JAN_2_2024_1430 + 60
+            ),
+            vec![alpaca],
+            None,
+            cent,
+            501,
+            ("/error", "not_served"),
+            nothing,
+        ),
+        (
+            format!(
+                r#""symbols":"index:$SPX.X","timeframe":"D","from":{JAN_2_2024},"to":{}"#,
+                JAN_2_2024 + DAY
+            ),
+            vec![alpaca],
+            None,
+            Decimal::ZERO,
+            501,
+            ("/error", "not_served"),
+            &no_index[..],
+        ),
+        (
+            june.clone(),
+            vec![databento, alpaca],
+            Some(Decimal::ONE),
+            cent,
+            200,
+            ("/provider", "alpaca"),
+            nothing,
+        ),
+        (
+            june.clone(),
+            vec![databento],
+            Some(Decimal::ONE),
+            cent,
+            501,
+            ("/error", "not_served"),
+            &[too_early][..],
+        ),
+        (
+            format!(r#"{june},"provider":"databento""#),
+            vec![databento],
+            Some(Decimal::ONE),
+            cent,
+            501,
+            ("/skipped/0/reason", too_early),
+            nothing,
+        ),
+    ] {
+        let cache = tempfile::tempdir().expect("a temp cache");
+        let store = Store::new(cache.path().to_path_buf());
+        let desks = tempfile::tempdir().expect("a temp desks dir");
+        let desk = Desk::new(PaneLayout::create());
+        if let Some(budget) = budget {
+            crate::data::budget::set_device_at(desks.path(), budget).expect("a ceiling");
+        }
+        desks_dir::create(desks.path(), &desk).expect("the desk");
+        let body = format!(r#"{{"desk_id":"{}",{ask}}}"#, desk.id);
         let reply = data::fetch_with(
             body.as_bytes(),
             &store,
             Some(desks.path()),
             desks.path(),
             NOW,
-            &hub,
+            &FakeHub::new(cost, Vec::new(), &store).linking(linked),
             None,
         );
-        (
-            reply.status,
-            serde_json::from_slice::<Value>(&reply.body).expect("JSON"),
-        )
-    };
-
-    let (status, priced) = fetch(
-        "",
-        vec![taji_databento::provider(), taji_alpaca::provider()],
-    );
-    assert_eq!(
-        (status, &priced["provider"]),
-        (200, &json!("alpaca")),
-        "{priced}"
-    );
-    let (status, refused) = fetch("", vec![taji_databento::provider()]);
-    assert_eq!(status, 501, "{refused}");
-    assert!(
-        refused["reason"]
-            .as_str()
-            .is_some_and(|words| words.contains("databento has no daily bars before 2024-07-01")),
-        "{refused}"
-    );
-    let (status, refused) = fetch(
-        r#","provider":"databento""#,
-        vec![taji_databento::provider()],
-    );
-    assert_eq!(status, 501, "{refused}");
-    assert_eq!(
-        refused["skipped"][0]["reason"], "databento has no daily bars before 2024-07-01",
-        "{refused}"
-    );
+        let said: Value = serde_json::from_slice(&reply.body).expect("JSON");
+        assert_eq!(reply.status, status, "{ask}: {said}");
+        assert_eq!(said.pointer(at), Some(&json!(value)), "{ask}: {said}");
+        let reason = said["reason"].as_str().unwrap_or_default();
+        for words in says {
+            assert!(reason.contains(words), "{ask}: {reason}");
+        }
+    }
 }
 
 /// `data/coverage` answers both halves with nothing linked: every source row
@@ -18818,9 +18664,11 @@ fn cache_reads_the_held_series_and_sets_a_target() {
 
 /// `data/freshness` lists every linked live path and picks none: nothing
 /// linked is no rows, Alpaca on Basic is 15 minutes late with the reason,
-/// Databento off a `plan` key is absent, Robinhood a twice-a-second poll.
+/// Databento off a `plan` key is absent, Robinhood a twice-a-second poll, and
+/// keyless Yahoo is listed as the others are, its futures 600 s late with why,
+/// its equities as they happen.
 #[test]
-fn freshness_is_every_linked_live_path() {
+fn freshness_is_every_linked_live_path_its_lag_and_why() {
     let _vendors = crate::wire::fixture::composed();
     use super::coverage;
     use taji_brokerage::InstrumentClass;
@@ -18884,6 +18732,29 @@ fn freshness_is_every_linked_live_path() {
         &[],
     ));
     assert_eq!(crypto["rows"][0]["freshest"]["lag_s"], 0, "{crypto}");
+
+    let yahoo = [taji_yahoo::provider()];
+    let grants = Grants::default();
+    let lag = |class, product: &str| {
+        let node = super::to_wire(coverage::freshness(Some(class), &yahoo, &grants, &[]));
+        (node["rows"].as_array().into_iter().flatten())
+            .find(|row| row["product"] == product)
+            .map(|row| row["sources"][0].clone())
+            .unwrap_or_else(|| panic!("no {product} row: {node}"))
+    };
+    for product in ["quotes", "trades"] {
+        let future = lag(InstrumentClass::Future, product);
+        assert_eq!(
+            (&future["source"], &future["lag_s"]),
+            (&json!("yahoo"), &json!(600))
+        );
+        assert!(future["why"].is_string(), "{future}");
+    }
+    let equity = lag(InstrumentClass::Equity, "quotes");
+    assert_eq!(
+        (&equity["lag_s"], &equity["why"]),
+        (&json!(0), &Value::Null)
+    );
 }
 
 /// `delays` is each source's least lag per class at or past the minute: real
@@ -18929,39 +18800,6 @@ fn freshness_delays_are_each_sources_late_classes() {
     assert_eq!(
         super::to_wire(coverage::delays(&rows)),
         json!({"late": [{"class": "option", "lag_s": 900}]})
-    );
-}
-
-/// Keyless Yahoo is listed as the others are: its futures quotes and prints 600 s late with
-/// why, its equities' as they happen.
-#[test]
-fn freshness_lists_yahoo_with_its_delay() {
-    let _vendors = crate::wire::fixture::composed();
-    use super::coverage;
-    use taji_brokerage::InstrumentClass;
-    use taji_trading::hub::grants::Grants;
-
-    let yahoo = [taji_yahoo::provider()];
-    let grants = Grants::default();
-    let lag = |class, product: &str| {
-        let node = super::to_wire(coverage::freshness(Some(class), &yahoo, &grants, &[]));
-        (node["rows"].as_array().into_iter().flatten())
-            .find(|row| row["product"] == product)
-            .map(|row| row["sources"][0].clone())
-            .unwrap_or_else(|| panic!("no {product} row: {node}"))
-    };
-    for product in ["quotes", "trades"] {
-        let future = lag(InstrumentClass::Future, product);
-        assert_eq!(
-            (&future["source"], &future["lag_s"]),
-            (&json!("yahoo"), &json!(600))
-        );
-        assert!(future["why"].is_string(), "{future}");
-    }
-    let equity = lag(InstrumentClass::Equity, "quotes");
-    assert_eq!(
-        (&equity["lag_s"], &equity["why"]),
-        (&json!(0), &Value::Null)
     );
 }
 
@@ -19053,6 +18891,18 @@ fn coverage_reads_the_declaration() {
             assert_eq!(json!(can.short), at["short"], "{at}");
         }
     }
+    // Agentic cannot open a short; Alpaca's paper frame opened one.
+    for (venue, short) in [
+        (taji_robinhood::venue(), false),
+        (taji_alpaca::venue(), true),
+    ] {
+        assert_eq!(
+            coverage::capable(Some(venue), InstrumentClass::Equity).short,
+            Some(short),
+            "{}",
+            venue.wire()
+        );
+    }
     // Pinned where the declaration is the claim a user reads: Robinhood's
     // equity orders are sent and not yet placed live, its option spreads placed.
     let spreads = row(taji_robinhood::venue(), InstrumentClass::Option);
@@ -19084,23 +18934,6 @@ fn coverage_reads_the_declaration() {
         "{options}"
     );
     assert_eq!(options["multi_leg"], true, "{options}");
-}
-
-/// Agentic cannot open a short; Alpaca's paper frame opened one.
-#[test]
-fn the_route_reads_agentics_long_only() {
-    let _vendors = crate::wire::fixture::composed();
-    use super::coverage::capable;
-    use taji_brokerage::InstrumentClass;
-
-    assert_eq!(
-        capable(Some(taji_robinhood::venue()), InstrumentClass::Equity).short,
-        Some(false)
-    );
-    assert_eq!(
-        capable(Some(taji_alpaca::venue()), InstrumentClass::Equity).short,
-        Some(true)
-    );
 }
 
 /// The TradeStation arm constructs the futures broker, so a future routes to
@@ -19162,32 +18995,63 @@ fn the_route_takes_tradestation_for_a_future() {
     );
 }
 
-/// The door reads each row's buying power off its own book: a row short of
-/// what a limit buy states it spends is `skipped` as `buying_power`.
+/// The door reads each row's `money` off its own book: a row short of what a
+/// limit buy states it spends, one whose venue disabled shorting on a short
+/// and one under options level 3 on a spread are each `skipped` with the
+/// reason, and the order goes to the row beside it.
 #[test]
-fn a_route_skips_a_row_short_of_buying_power() {
+fn a_route_skips_a_row_its_account_money_refuses() {
     let row = |id: &str| json!({ "id": id, "brokerage": "sim", "live": false, "alias": id, "bound": true, "approved": true, "classes": classes("sim") });
     let link = json!({
         "prefer": { "routing": "auto" },
-        "accounts": [row("sim_poor"), row("sim_rich")],
+        "accounts": [row("sim_flagged"), row("sim_plain")],
     });
-    let book = |bp: &str| json!({ "account": { "money": { "buying_power": bp } } });
-    let trading =
-        TradingNode::pinned(json!({ "sim_poor": book("100"), "sim_rich": book("10000") }));
     let changes = Stamper::booted();
-    let addr = linked_wire(Some(link), None, Some(trading), &changes, unspawned());
-    let (status, body) = post(
-        addr,
-        "/verb/trading/orders/equity/preview",
-        r#"{"kind":{"Order":{"instrument":{"Equity":{"symbol":"RKLB"}},"side":"Buy","qty":"10","entry":{"Limit":"50"},"tif":"Day"}}}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    let routed = json(&body);
-    assert_eq!(routed["account"], "sim_rich", "{routed}");
-    assert_eq!(
-        skipped(&routed),
-        json!([{ "account": "sim_poor", "reason": "buying_power" }])
-    );
+    let leg = |strike: &str, side: &str| json!({"instrument": option_item(json!({"root": "XSP", "expiry": "2026-12-18", "strike": strike, "right": "Put"})), "side": side, "effect": "Open", "ratio": 1});
+    for (money, plain, door, kind, reason) in [
+        (
+            json!({ "buying_power": "100" }),
+            json!({ "buying_power": "10000" }),
+            "equity/preview",
+            equity_kind("Buy", "10", json!({ "Limit": "50" })),
+            "buying_power",
+        ),
+        (
+            json!({ "equity": "100000", "shorting_enabled": false }),
+            json!({ "equity": "1000" }),
+            "equity/route",
+            json!({"Order": {"instrument": {"Equity": {"symbol": "RKLB"}}, "side": "Sell", "qty": "1", "entry": "Market", "tif": "Day", "effect": "Open"}}),
+            "shorting disabled",
+        ),
+        (
+            json!({ "equity": "1000", "options_level": "2" }),
+            json!({ "equity": "1000" }),
+            "option/route",
+            json!({"Spread": {"legs": [leg("480", "Sell"), leg("479", "Buy")], "qty": "1", "net": {"Credit": "0.50"}, "tif": "Day"}}),
+            "options level under spreads",
+        ),
+    ] {
+        let trading = TradingNode::pinned(json!({
+            "sim_flagged": { "account": { "money": money } },
+            "sim_plain": { "account": { "money": plain } },
+        }));
+        let addr = linked_wire(
+            Some(link.clone()),
+            None,
+            Some(trading),
+            &changes,
+            unspawned(),
+        );
+        let door = format!("/verb/trading/orders/{door}");
+        let (status, body) = post(addr, &door, &json!({ "kind": kind }).to_string());
+        assert_eq!(status, 200, "{reason}: {body}");
+        let routed = json(&body);
+        assert_eq!(routed["account"], "sim_plain", "{reason}: {routed}");
+        assert_eq!(
+            skipped(&routed),
+            json!([{ "account": "sim_flagged", "reason": reason }])
+        );
+    }
 }
 
 /// A plane whose `instrument` answers Alpaca `row`, counting the reads;
@@ -19302,28 +19166,23 @@ fn preview_class(
     class: taji_brokerage::InstrumentClass,
     body: &str,
 ) -> Reply {
+    order_door(root, trading, class, "preview", body)
+}
+
+/// The `class` order door's `verb` on `body`.
+fn order_door(
+    root: &WireRoot,
+    trading: &TradingNode,
+    class: taji_brokerage::InstrumentClass,
+    verb: &str,
+    body: &str,
+) -> Reply {
     settled(|spawn| {
         super::order_verb(
             root,
             trading,
             class,
-            "preview",
-            body.as_bytes(),
-            &Actor::Human,
-            spawn,
-        )
-    })
-}
-
-/// The equity order door's route of `body`.
-fn route_of_door(root: &WireRoot, trading: &TradingNode, body: &str) -> Reply {
-    let equity = taji_brokerage::InstrumentClass::Equity;
-    settled(|spawn| {
-        super::order_verb(
-            root,
-            trading,
-            equity,
-            "route",
+            verb,
             body.as_bytes(),
             &Actor::Human,
             spawn,
@@ -19335,19 +19194,58 @@ fn preview(root: &WireRoot, trading: &TradingNode) -> Reply {
     preview_of(root, trading, NOTIONAL_BUY)
 }
 
-/// A row whose venue's `data/instrument` refuses the order is skipped: Alpaca
-/// answers `fractionable: false`, so a notional buy routes to the sim row.
+/// A row whose venue's `data/instrument` refuses the order is skipped, on a
+/// `preview` and a `route` alike, and it goes to the sim row: Alpaca answering
+/// `fractionable: false` on a notional or a fractional buy, or stating a
+/// `qty_step` or a tick the order is off.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_route_skips_a_row_its_instrument_refuses() {
-    let (_dir, root, trading) = instrumented(Instrumented::new()).await;
-    let reply = tokio::task::block_in_place(|| preview(&root, &trading));
-    assert_eq!(reply.status, 200);
-    let routed: Value = serde_json::from_slice(&reply.body).expect("json");
-    assert_eq!(routed["account"], ACCOUNT, "{routed}");
-    assert_eq!(
-        skipped(&routed),
-        json!([{ "account": "alpaca_paper_0000", "reason": "this name trades whole shares only" }])
-    );
+async fn a_route_skips_a_row_whose_instrument_refuses_the_order() {
+    let stepped = || {
+        Instrumented::answering(
+            json!({ "facts": { "qty_step": "1", "ticks": [{ "from": "0", "increment": "0.01" }] } }),
+        )
+    };
+    let kind =
+        |qty: &str, entry: Value| json!({ "kind": equity_kind("Buy", qty, entry) }).to_string();
+    for (plane, verb, body, reason) in [
+        (
+            Instrumented::new(),
+            "preview",
+            NOTIONAL_BUY.to_string(),
+            "this name trades whole shares only",
+        ),
+        (
+            Instrumented::new(),
+            "route",
+            kind("0.5", json!("Market")),
+            "this name trades whole shares only",
+        ),
+        (
+            stepped(),
+            "preview",
+            kind("1.5", json!({ "Limit": "100" })),
+            "qty 1.5 is off the step of 1",
+        ),
+        (
+            stepped(),
+            "preview",
+            kind("1", json!({ "Limit": "100.003" })),
+            "100.003 is off the tick of 0.01",
+        ),
+    ] {
+        let (_dir, root, trading) = instrumented(plane).await;
+        let equity = taji_brokerage::InstrumentClass::Equity;
+        let reply =
+            tokio::task::block_in_place(|| order_door(&root, &trading, equity, verb, &body));
+        assert_eq!(reply.status, 200, "{verb} {body}");
+        let routed: Value = serde_json::from_slice(&reply.body).expect("json");
+        assert_eq!(routed["account"], ACCOUNT, "{verb} {body}: {routed}");
+        assert_eq!(
+            skipped(&routed),
+            json!([{ "account": "alpaca_paper_0000", "reason": reason }]),
+            "{verb} {body}"
+        );
+    }
 }
 
 /// A plane whose store holds one 1m bar, or none.
@@ -19658,201 +19556,115 @@ async fn a_spread_with_exits_places_and_its_tranche_is_supervised() {
     assert_eq!(row["exits"][0]["stop"], "1.00", "{row}");
 }
 
-/// A net word the legs' quote contradicts is refused before anything is
-/// sent, on a preview and on a place, in a sentence.
+/// Refused at the door in a sentence, on a preview and on a place, before a
+/// 202 or anything is sent: a net word the legs' quote contradicts, a chase on
+/// a class the row declares it cannot replace, a chase whose cap is not past
+/// its start.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_net_on_the_wrong_side_of_its_legs_is_400() {
+async fn an_order_its_own_words_or_its_row_rule_out_is_400_and_never_placed() {
     use taji_brokerage::InstrumentClass;
-    let (_dir, model, root, trading) = previewing(Provided {
-        bars: Vec::new(),
-        net: Some(super::fixture::spy_put_vertical()),
-    })
-    .await;
-    for verb in ["preview", "place"] {
-        let reply = tokio::task::block_in_place(|| {
-            settled(|spawn| {
-                super::order_verb(
-                    &root,
-                    &trading,
-                    InstrumentClass::Option,
-                    verb,
-                    vertical(r#"{"Debit": "0.50"}"#).as_bytes(),
-                    &Actor::Human,
-                    spawn,
-                )
-            })
-        });
-        assert_eq!(reply.status, 400, "{verb}");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&reply.body).expect("json"),
-            json!({ "error": "bad_ask", "reason": "the legs quote a credit of 0.5; net says debit" }),
-            "{verb}"
-        );
+    for (net, class, body, reason) in [
+        (
+            Some(super::fixture::spy_put_vertical()),
+            InstrumentClass::Option,
+            vertical(r#"{"Debit": "0.50"}"#),
+            "the legs quote a credit of 0.5; net says debit".to_string(),
+        ),
+        (
+            None,
+            InstrumentClass::Crypto,
+            json!({"kind": {"Order": {"instrument": {"Crypto": {"pair": "BTC/USD"}}, "side": "Buy", "qty": "0.01", "entry": {"Limit": "50000"}, "tif": "Gtc", "chase": {"every_secs": 5, "step": "1", "cap": "50010"}}}, "account": ACCOUNT}).to_string(),
+            format!("{ACCOUNT} does not replace a crypto order"),
+        ),
+        (
+            None,
+            InstrumentClass::Equity,
+            json!({"kind": {"Order": {"instrument": {"Equity": {"symbol": "RKLB"}}, "side": "Buy", "qty": "1", "entry": {"Limit": "1.20"}, "tif": "Day", "chase": {"every_secs": 5, "step": "0.05", "cap": "1.10"}}}, "account": ACCOUNT}).to_string(),
+            "cap 1.10 is not past the start 1.20 (a buy's cap is higher)".to_string(),
+        ),
+    ] {
+        let (_dir, model, root, trading) = previewing(Provided {
+            bars: Vec::new(),
+            net,
+        })
+        .await;
+        for verb in ["preview", "place"] {
+            let reply =
+                tokio::task::block_in_place(|| order_door(&root, &trading, class, verb, &body));
+            assert_eq!(reply.status, 400, "{verb}: {reason}");
+            assert!(model.working().is_empty(), "{verb}: {reason}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&reply.body).expect("json"),
+                json!({ "error": "bad_ask", "reason": reason }),
+                "{verb}"
+            );
+        }
     }
-    assert!(model.working().is_empty());
 }
 
-/// A chase on a class the row declares it cannot replace is refused at the
-/// door, in a sentence, before a 202.
+/// A named row is weighed on its own venue's facts, once per order, and
+/// refused 409 `no_route` at every door in one sentence, never reaching a
+/// model: a notional order where Alpaca answers `fractionable: false`, a limit
+/// off its published ladder. A price on its 4-decimal rung under $1 passes.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_chase_the_venue_cannot_replace_is_400() {
-    use taji_brokerage::InstrumentClass;
-    let (_dir, model, root, trading) = previewing(Provided {
-        bars: Vec::new(),
-        net: None,
-    })
-    .await;
-    let body = json!({"kind": {"Order": {"instrument": {"Crypto": {"pair": "BTC/USD"}}, "side": "Buy", "qty": "0.01", "entry": {"Limit": "50000"}, "tif": "Gtc", "chase": {"every_secs": 5, "step": "1", "cap": "50010"}}}, "account": ACCOUNT}).to_string();
-    for verb in ["preview", "place"] {
-        let reply = tokio::task::block_in_place(|| {
-            settled(|spawn| {
-                super::order_verb(
-                    &root,
-                    &trading,
-                    InstrumentClass::Crypto,
-                    verb,
-                    body.as_bytes(),
-                    &Actor::Human,
-                    spawn,
-                )
-            })
-        });
-        assert_eq!(reply.status, 400, "{verb}");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&reply.body).expect("json"),
-            json!({ "error": "bad_ask", "reason": format!("{ACCOUNT} does not replace a crypto order") }),
-            "{verb}"
-        );
-    }
-    assert!(model.working().is_empty());
-}
-
-/// A chase the validator refuses is 409 in its sentence.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_chase_past_no_start_is_400_in_a_sentence() {
-    use taji_brokerage::InstrumentClass;
-    let (_dir, _model, root, trading) = previewing(Provided {
-        bars: Vec::new(),
-        net: None,
-    })
-    .await;
-    let body = json!({"kind": {"Order": {"instrument": {"Equity": {"symbol": "RKLB"}}, "side": "Buy", "qty": "1", "entry": {"Limit": "1.20"}, "tif": "Day", "chase": {"every_secs": 5, "step": "0.05", "cap": "1.10"}}}, "account": ACCOUNT}).to_string();
-    let reply = tokio::task::block_in_place(|| {
-        preview_class(&root, &trading, InstrumentClass::Equity, &body)
-    });
-    assert_eq!(reply.status, 400);
-    let refused: Value = serde_json::from_slice(&reply.body).expect("json");
-    assert!(
-        refused["reason"]
-            .as_str()
-            .is_some_and(|e| e.starts_with("cap 1.10 is not past the start 1.20")),
-        "{refused}"
-    );
-}
-
-/// `route` reads the same facts: a fractional buy skips Alpaca's row its
-/// instrument answers `fractionable: false` for.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_route_skips_a_row_its_instrument_refuses() {
-    let (_dir, root, trading) = instrumented(Instrumented::new()).await;
-    let body = json!({ "kind": equity_kind("Buy", "0.5", json!("Market")) }).to_string();
-    let reply = tokio::task::block_in_place(|| route_of_door(&root, &trading, &body));
-    assert_eq!(reply.status, 200);
-    let routed: Value = serde_json::from_slice(&reply.body).expect("json");
-    assert_eq!(routed["account"], ACCOUNT, "{routed}");
-    assert_eq!(
-        skipped(&routed),
-        json!([{ "account": "alpaca_paper_0000", "reason": "this name trades whole shares only" }])
-    );
-}
-
-/// A named row is weighed on its own venue's facts, once per order: Alpaca
-/// answers `fractionable: false`, so a notional order naming it is refused at
-/// every door, and never reaches a model.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_named_row_is_refused_what_its_instrument_refuses() {
-    let plane = Instrumented::new();
-    let reads = plane.reads.clone();
-    let (_dir, root, trading) = instrumented(plane).await;
-    let named = r#"{"account":"alpaca_paper_0000","kind":{"Order":{"instrument":{"Equity":{"symbol":"RKLB"}},"side":"Buy","qty":"0","entry":"Market","tif":"Day","notional":"100"}}}"#;
-    for verb in ["route", "preview", "place"] {
-        let reply = tokio::task::block_in_place(|| {
-            settled(|spawn| {
-                super::order_verb(
-                    &root,
-                    &trading,
-                    taji_brokerage::InstrumentClass::Equity,
-                    verb,
-                    named.as_bytes(),
-                    &Actor::Human,
-                    spawn,
-                )
-            })
-        });
-        assert_eq!(reply.status, 409, "{verb}");
-        let refused: Value = serde_json::from_slice(&reply.body).expect("json");
-        assert_eq!(refused["error"], "no_route", "{verb}: {refused}");
-        assert_eq!(
-            refused["reason"], "this name trades whole shares only",
-            "{verb}: {refused}"
-        );
-    }
-    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 3);
-}
-
-/// Alpaca's published equity rules, named: a limit off its ladder is 409
-/// `no_route` at a preview and at a place, in one sentence, and no order row
-/// is made; a price on its 4-decimal rung under $1 passes.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_named_row_off_alpacas_ladder_is_refused_before_any_order() {
-    let plane = Instrumented::answering(json!({
+async fn a_named_row_its_instrument_refuses_is_409_at_every_door_before_any_order() {
+    let equity = taji_brokerage::InstrumentClass::Equity;
+    let ladder = Instrumented::answering(json!({
         "fractionable": true,
         "facts": {
             "qty_step": "0.000000001", "min_qty": "0.000000001",
             "ticks": [{ "from": "0", "increment": "0.0001" }, { "from": "1", "increment": "0.01" }],
         },
     }));
-    let (_dir, root, trading) = instrumented(plane).await;
     let ask = |px: &str| {
         format!(
             r#"{{"account":"alpaca_paper_0000","kind":{{"Order":{{"instrument":{{"Equity":{{"symbol":"F"}}}},"side":"Buy","qty":"1","entry":{{"Limit":"{px}"}},"tif":"Day"}}}}}}"#
         )
     };
-    for verb in ["preview", "place"] {
-        let body = ask("10.005");
-        let reply = tokio::task::block_in_place(|| {
-            settled(|spawn| {
-                super::order_verb(
-                    &root,
-                    &trading,
-                    taji_brokerage::InstrumentClass::Equity,
-                    verb,
-                    body.as_bytes(),
-                    &Actor::Human,
-                    spawn,
-                )
-            })
-        });
-        assert_eq!(reply.status, 409, "{verb}");
-        let refused: Value = serde_json::from_slice(&reply.body).expect("json");
-        assert_eq!(refused["error"], "no_route", "{verb}: {refused}");
+    for (plane, refused, reason, passes) in [
+        (
+            Instrumented::new(),
+            r#"{"account":"alpaca_paper_0000","kind":{"Order":{"instrument":{"Equity":{"symbol":"RKLB"}},"side":"Buy","qty":"0","entry":"Market","tif":"Day","notional":"100"}}}"#.to_string(),
+            "this name trades whole shares only",
+            None,
+        ),
+        (
+            ladder,
+            ask("10.005"),
+            "10.005 is off the tick of 0.01",
+            Some(ask("0.5012")),
+        ),
+    ] {
+        let reads = plane.reads.clone();
+        let (_dir, root, trading) = instrumented(plane).await;
+        for verb in ["route", "preview", "place"] {
+            let reply =
+                tokio::task::block_in_place(|| order_door(&root, &trading, equity, verb, &refused));
+            assert_eq!(reply.status, 409, "{verb}: {reason}");
+            let orders = trading.read(&format!("trading/{ACCOUNT}/orders"));
+            assert!(
+                orders.is_none_or(|rows| rows.as_array().is_none_or(Vec::is_empty)),
+                "{verb}: {reason}: no order row"
+            );
+            let said: Value = serde_json::from_slice(&reply.body).expect("json");
+            assert_eq!(said["error"], "no_route", "{verb}: {said}");
+            assert_eq!(said["reason"], reason, "{verb}: {said}");
+        }
         assert_eq!(
-            refused["reason"], "10.005 is off the tick of 0.01",
-            "{verb}: {refused}"
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "{reason}: one read an order"
         );
+        if let Some(passes) = passes {
+            let reply = tokio::task::block_in_place(|| preview_of(&root, &trading, &passes));
+            assert_eq!(
+                reply.status,
+                200,
+                "{}",
+                String::from_utf8_lossy(&reply.body)
+            );
+        }
     }
-    let orders = trading.read(&format!("trading/{ACCOUNT}/orders"));
-    assert!(
-        orders.is_none_or(|rows| rows.as_array().is_none_or(Vec::is_empty)),
-        "no order row"
-    );
-    let reply = tokio::task::block_in_place(|| preview_of(&root, &trading, &ask("0.5012")));
-    assert_eq!(
-        reply.status,
-        200,
-        "{}",
-        String::from_utf8_lossy(&reply.body)
-    );
 }
 
 /// A provider behind no row that can take the order is never asked: a
@@ -19899,80 +19711,6 @@ async fn a_provider_trading_no_row_of_the_class_is_not_read() {
         String::from_utf8_lossy(&reply.body)
     );
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
-}
-
-/// Alpaca's stated facts skip its row: a quantity off its `qty_step`, then a
-/// price off its tick.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_route_skips_a_row_off_its_step_or_tick() {
-    let plane = Instrumented::answering(
-        json!({ "facts": { "qty_step": "1", "ticks": [{ "from": "0", "increment": "0.01" }] } }),
-    );
-    let (_dir, root, trading) = instrumented(plane).await;
-    for (qty, px, reason) in [
-        ("1.5", "100", "qty 1.5 is off the step of 1"),
-        ("1", "100.003", "100.003 is off the tick of 0.01"),
-    ] {
-        let body = format!(
-            r#"{{"kind":{{"Order":{{"instrument":{{"Equity":{{"symbol":"RKLB"}}}},"side":"Buy","qty":"{qty}","entry":{{"Limit":"{px}"}},"tif":"Day"}}}}}}"#
-        );
-        let reply = tokio::task::block_in_place(|| preview_of(&root, &trading, &body));
-        assert_eq!(reply.status, 200);
-        let routed: Value = serde_json::from_slice(&reply.body).expect("json");
-        assert_eq!(routed["account"], ACCOUNT, "{routed}");
-        assert_eq!(
-            skipped(&routed),
-            json!([{ "account": "alpaca_paper_0000", "reason": reason }])
-        );
-    }
-}
-
-/// Each row's own flags off its book's `money`: a short skips the row whose
-/// venue disabled shorting, and a spread the row under options level 3.
-#[test]
-fn a_route_skips_a_row_on_its_account_flags() {
-    let row = |id: &str| json!({ "id": id, "brokerage": "sim", "live": false, "alias": id, "bound": true, "approved": true, "classes": classes("sim") });
-    let link = json!({
-        "prefer": { "routing": "auto" },
-        "accounts": [row("sim_flagged"), row("sim_plain")],
-    });
-    let changes = Stamper::booted();
-    let leg = |strike: &str, side: &str| json!({"instrument": option_item(json!({"root": "XSP", "expiry": "2026-12-18", "strike": strike, "right": "Put"})), "side": side, "effect": "Open", "ratio": 1});
-    for (money, class, kind, reason) in [
-        (
-            json!({ "equity": "100000", "shorting_enabled": false }),
-            "equity",
-            json!({"Order": {"instrument": {"Equity": {"symbol": "RKLB"}}, "side": "Sell", "qty": "1", "entry": "Market", "tif": "Day", "effect": "Open"}}),
-            "shorting disabled",
-        ),
-        (
-            json!({ "equity": "1000", "options_level": "2" }),
-            "option",
-            json!({"Spread": {"legs": [leg("480", "Sell"), leg("479", "Buy")], "qty": "1", "net": {"Credit": "0.50"}, "tif": "Day"}}),
-            "options level under spreads",
-        ),
-    ] {
-        let trading = TradingNode::pinned(json!({
-            "sim_flagged": { "account": { "money": money } },
-            "sim_plain": { "account": { "money": { "equity": "1000" } } },
-        }));
-        let addr = linked_wire(
-            Some(link.clone()),
-            None,
-            Some(trading),
-            &changes,
-            unspawned(),
-        );
-        let door = format!("/verb/trading/orders/{class}/route");
-        let (status, body) = post(addr, &door, &json!({ "kind": kind }).to_string());
-        assert_eq!(status, 200, "{body}");
-        let routed = json(&body);
-        assert_eq!(routed["account"], "sim_plain", "{routed}");
-        assert_eq!(
-            skipped(&routed),
-            json!([{ "account": "sim_flagged", "reason": reason }])
-        );
-    }
 }
 
 /// A slow instrument read never holds the app's thread, and past its bound
@@ -20041,51 +19779,6 @@ fn buying_power_is_read_per_class() {
     assert_eq!(power("plain", Opt), Some(Decimal::new(400, 0)));
     assert_eq!(power("plain", Crypto), Some(Decimal::new(400, 0)));
     assert_eq!(power("absent", Opt), None);
-}
-
-/// An index ask stops at the provider table rather than reaching a venue that
-/// serves equities alone, and the refusal says who would serve the class.
-#[test]
-fn an_index_ask_names_who_serves_the_class() {
-    let _vendors = crate::wire::fixture::composed();
-    use super::data;
-
-    const NOW: i64 = 1_800_000_000;
-    const JAN_2_2024: i64 = 1_704_153_600;
-    const DAY: i64 = 86_400;
-    let cache = tempfile::tempdir().expect("a temp cache");
-    let store = Store::new(cache.path().to_path_buf());
-    let desks = tempfile::tempdir().expect("a temp desks dir");
-    let mut desk = Desk::new(PaneLayout::create());
-    desk.name = Some("index".into());
-    desks_dir::create(desks.path(), &desk).expect("the desk");
-    let body = format!(
-        r#"{{"desk_id":"{}","symbols":"index:$SPX.X","timeframe":"D","from":{JAN_2_2024},"to":{}}}"#,
-        desk.id,
-        JAN_2_2024 + DAY
-    );
-    let reply = data::fetch_with(
-        body.as_bytes(),
-        &store,
-        Some(desks.path()),
-        desks.path(),
-        NOW,
-        &FakeHub::new(Decimal::ZERO, Vec::new(), &store).linking(vec![taji_alpaca::provider()]),
-        None,
-    );
-    let refused: Value = serde_json::from_slice(&reply.body).expect("JSON");
-    let words = refused["reason"].as_str().expect("the words");
-    assert_eq!(reply.status, 501, "{refused}");
-    assert!(
-        words.contains("alpaca serves equity and option and crypto, not index"),
-        "{words}"
-    );
-    assert!(
-        words.contains(
-            "tradestation and databento and robinhood-agentic and massive and ibkr and schwab and yahoo serves index"
-        ),
-        "{words}"
-    );
 }
 
 /// A Robinhood Agentic row reads its bars off its own credential: the venue is
