@@ -535,6 +535,14 @@ export function passMs(times: BigUint64Array, k: number): number {
   return Number(times[4 * k + 1]! - from) / 1e6;
 }
 
+/** three's `initTimestampQuery`, an internal: each pass writes the pair of `set` that `next` answers, none for `null`. */
+export const stamper =
+  (set: GPUQuerySet, next: () => number | null) =>
+  (_context: unknown, descriptor: { timestampWrites?: GPURenderPassTimestampWrites }): void => {
+    const pair = next();
+    descriptor.timestampWrites = pair === null ? undefined : { querySet: set, beginningOfPassWriteIndex: 2 * pair, endOfPassWriteIndex: 2 * pair + 1 };
+  };
+
 type ErrorScopeDevice = { pushErrorScope(filter: "validation"): void; popErrorScope(): Promise<{ message: string } | null> };
 
 /** Runs one shader pass inside a validation error scope. */
@@ -607,7 +615,7 @@ export async function createRenderer(
   const rawBackend = renderer.backend as unknown as {
     isWebGPUBackend?: boolean;
     device?: ErrorScopeDevice & GPUDevice;
-    initTimestampQuery(type: string, uid: string, descriptor: { timestampWrites?: GPURenderPassTimestampWrites }): void;
+    initTimestampQuery: ReturnType<typeof stamper>;
   };
   const isWebGPU = Boolean(rawBackend.isWebGPUBackend);
   let shaderTime = opts.onShaderTime;
@@ -625,10 +633,11 @@ export async function createRenderer(
   let pair: number | null = null;
   let reading = false;
   if (stamps) {
-    rawBackend.initTimestampQuery = (_type, _uid, descriptor) => {
-      descriptor.timestampWrites = pair === null ? undefined : { querySet: stamps.set, beginningOfPassWriteIndex: 2 * pair, endOfPassWriteIndex: 2 * pair + 1 };
+    rawBackend.initTimestampQuery = stamper(stamps.set, () => {
+      const now = pair;
       if (pair !== null) pair = pair % 2 === 0 ? pair + 1 : null;
-    };
+      return now;
+    });
   }
   const output = drawingBuffer(renderer, canvas, opts.p3);
   const p3 = output.colorSpace === DisplayP3ColorSpace;
