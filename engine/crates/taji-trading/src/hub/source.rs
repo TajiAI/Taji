@@ -2925,196 +2925,137 @@ mod tests {
         assert!(order("future:ESZ26", Future, &holding("future:ESZ26")).contains(&capped));
     }
 
-    /// A tick stream ranks as bars do, not in linked order.
+    /// A stream ranks by stream rank, not in linked order: Robinhood's polled
+    /// book after every streamed one, Yahoo after every other provider, a
+    /// delayed Alpaca too.
     #[test]
-    fn a_tick_stream_ranks_by_stream_rank() {
+    fn a_stream_ranks_by_stream_rank_a_polled_book_and_yahoo_last() {
+        let (robinhood, tradestation) = (taji_robinhood::provider(), taji_tradestation::provider());
+        let (ibkr, yahoo) = (taji_ibkr::provider(), taji_yahoo::provider());
+        let basic = taji_alpaca::provider();
+        let none = Policy::default();
         let lagged = Policy {
             lagged: true,
             ..Policy::default()
         };
-        assert_eq!(
-            streamed(
-                &live(DataProduct::Quotes, "AAPL"),
-                Equity,
+        let behind = Held {
+            grants: alpaca(false),
+            ..held(&[yahoo, tradestation, basic])
+        };
+        for (case, product, policy, set, want) in [
+            (
+                "ticks",
+                DataProduct::Quotes,
                 &lagged,
-                &held(&[taji_alpaca::provider(), taji_tradestation::provider()])
+                held(&[basic, tradestation]),
+                vec![tradestation, basic],
             ),
-            Ok(vec![taji_tradestation::provider(), taji_alpaca::provider()])
-        );
-    }
-
-    /// Robinhood's polled book streams only where no streamed book serves.
-    #[test]
-    fn a_polled_book_streams_after_every_streamed_one() {
-        assert_eq!(
-            streamed(
-                &live(DataProduct::Depth, "AAPL"),
-                Equity,
-                &Policy::default(),
-                &held(&[taji_robinhood::provider(), taji_ibkr::provider()])
+            (
+                "a polled book",
+                DataProduct::Depth,
+                &none,
+                held(&[robinhood, ibkr]),
+                vec![ibkr, robinhood],
             ),
-            Ok(vec![taji_ibkr::provider(), taji_robinhood::provider()])
-        );
+            (
+                "Yahoo behind a delayed Alpaca",
+                DataProduct::Quotes,
+                &lagged,
+                behind,
+                vec![tradestation, basic, yahoo],
+            ),
+            (
+                "Yahoo alone",
+                DataProduct::Quotes,
+                &lagged,
+                held(&[yahoo]),
+                vec![yahoo],
+            ),
+        ] {
+            assert_eq!(
+                streamed(&live(product, "AAPL"), Equity, policy, &set),
+                Ok(want),
+                "{case}"
+            );
+        }
     }
 
-    /// Yahoo streams last, behind a delayed Alpaca too.
+    /// A delayed Massive socket streams quotes and trades without `lagged`,
+    /// after every known streamer, and no bars: a lagged bars stream opens on
+    /// the other provider, Alpaca's delayed feed too.
     #[test]
-    fn yahoo_streams_after_every_linked_provider() {
+    fn a_delayed_massive_streams_ticks_last_and_no_bars() {
+        let massive = taji_massive::provider();
+        let (alpaca_p, tradestation) = (taji_alpaca::provider(), taji_tradestation::provider());
         let lagged = Policy {
             lagged: true,
             ..Policy::default()
         };
-        let quotes = live(DataProduct::Quotes, "AAPL");
-        let mut set = held(&[
-            taji_yahoo::provider(),
-            taji_tradestation::provider(),
-            taji_alpaca::provider(),
-        ]);
-        set.grants = alpaca(false);
-        assert_eq!(
-            streamed(&quotes, Equity, &lagged, &set),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_alpaca::provider(),
-                taji_yahoo::provider()
-            ])
-        );
-        assert_eq!(
-            streamed(&quotes, Equity, &lagged, &held(&[taji_yahoo::provider()])),
-            Ok(vec![taji_yahoo::provider()])
-        );
-    }
-
-    /// A delayed Massive socket takes no bars, so a lagged bars stream opens
-    /// on Alpaca's delayed feed instead.
-    #[test]
-    fn a_lagged_bars_stream_passes_over_delayed_massive() {
-        let mut set = held(&[taji_massive::provider(), taji_alpaca::provider()]);
-        set.grants = seated(
-            alpaca(false),
-            taji_massive::provider(),
-            &[(Equity, delayed())],
-        );
-        let lagged = Policy {
-            lagged: true,
-            ..Policy::default()
-        };
-        let (order, skipped) = judge(
-            &live(DataProduct::Bars, "AAPL"),
-            Span::Live,
-            Equity,
-            &lagged,
-            &set,
-        )
-        .expect("an order");
-        assert_eq!(order, [taji_alpaca::provider()]);
-        assert_eq!(
-            skipped,
-            [(
-                taji_massive::provider(),
-                "your plan streams equity 15 min late, and no bars".to_string()
-            )]
-        );
-    }
-
-    /// Behaviour change: delayed Massive quotes and trades stream without
-    /// `lagged`, ranked after every known streamer; its bars still refuse.
-    #[test]
-    fn a_delayed_massive_tick_stream_is_admitted_last() {
-        let mut set = held(&[taji_massive::provider(), taji_tradestation::provider()]);
-        set.grants = granted(&[(Equity, delayed())]);
-        let lagged = Policy {
-            lagged: true,
-            ..Policy::default()
-        };
+        let mut known = held(&[massive, tradestation]);
+        known.grants = granted(&[(Equity, delayed())]);
         for product in [DataProduct::Trades, DataProduct::Quotes] {
-            let ticks = live(product, "AAPL");
             for policy in [&lagged, &Policy::default()] {
                 assert_eq!(
-                    streamed(&ticks, Equity, policy, &set),
-                    Ok(vec![
-                        taji_tradestation::provider(),
-                        taji_massive::provider()
-                    ]),
+                    streamed(&live(product, "AAPL"), Equity, policy, &known),
+                    Ok(vec![tradestation, massive]),
                     "{product:?}"
                 );
             }
         }
-        let bars = judge(
-            &live(DataProduct::Bars, "AAPL"),
-            Span::Live,
-            Equity,
-            &lagged,
-            &set,
-        );
-        assert_eq!(
-            bars.map(|(_, skipped)| skipped),
-            Ok(vec![(
-                taji_massive::provider(),
-                "your plan streams equity 15 min late, and no bars".to_string()
-            )]),
-        );
+        let mut late = held(&[massive, alpaca_p]);
+        late.grants = seated(alpaca(false), massive, &[(Equity, delayed())]);
+        for (set, other) in [(late, alpaca_p), (known, tradestation)] {
+            assert_eq!(
+                judge(
+                    &live(DataProduct::Bars, "AAPL"),
+                    Span::Live,
+                    Equity,
+                    &lagged,
+                    &set
+                ),
+                Ok((
+                    vec![other],
+                    vec![(
+                        massive,
+                        "your plan streams equity 15 min late, and no bars".to_string()
+                    )]
+                ))
+            );
+        }
     }
 
-    /// Behaviour change 3: a future's span bars rank among the providers
-    /// that offer them; no TradeStation-then-Databento overrule.
+    /// A future's bars, a span's and a stream's, rank among every provider
+    /// that reads them, the preferred one first, never TradeStation alone.
     #[test]
-    fn a_futures_span_ranks_among_its_providers() {
-        let mut set = held(&[
-            taji_alpaca::provider(),
-            taji_databento::provider(),
-            taji_tradestation::provider(),
-        ]);
+    fn a_futures_bars_rank_among_every_provider_that_reads_them() {
+        let (databento, tradestation) = (taji_databento::provider(), taji_tradestation::provider());
         let none = Policy::default();
+        let mut set = held(&[taji_alpaca::provider(), databento, tradestation]);
         assert_eq!(
             ordered(&span_bars("NQH25"), Future, &none, &set),
-            Ok(vec![
-                taji_tradestation::provider(),
-                taji_databento::provider()
-            ])
+            Ok(vec![tradestation, databento])
         );
-        set.preferred = vec![taji_databento::provider()];
+        set.preferred = vec![databento];
         assert_eq!(
             ordered(&span_bars("NQH25"), Future, &none, &set),
-            Ok(vec![
-                taji_databento::provider(),
-                taji_tradestation::provider()
-            ])
+            Ok(vec![databento, tradestation]),
+            "Databento preferred"
         );
-    }
 
-    /// A future's bars stream from every provider that reads them, in stream
-    /// rank, never TradeStation alone.
-    #[test]
-    fn a_futures_bars_stream_from_every_provider_that_reads_them() {
-        let mut set = held(&[
+        let (ibkr, massive, schwab) = (
             taji_ibkr::provider(),
             taji_massive::provider(),
             taji_schwab::provider(),
-            taji_tradestation::provider(),
-        ]);
-        let realtime = [(Future, access(Access::Realtime))];
-        for p in [
-            taji_ibkr::provider(),
-            taji_massive::provider(),
-            taji_schwab::provider(),
-            taji_tradestation::provider(),
-        ] {
-            set.grants = seated(set.grants, p, &realtime);
+        );
+        let linked = [ibkr, massive, schwab, tradestation];
+        let mut set = held(&linked);
+        for p in linked {
+            set.grants = seated(set.grants, p, &[(Future, access(Access::Realtime))]);
         }
         assert_eq!(
-            streamed(
-                &live(DataProduct::Bars, "NQH25"),
-                Future,
-                &Policy::default(),
-                &set
-            ),
-            Ok(vec![
-                taji_massive::provider(),
-                taji_tradestation::provider(),
-                taji_ibkr::provider(),
-                taji_schwab::provider()
-            ])
+            streamed(&live(DataProduct::Bars, "NQH25"), Future, &none, &set),
+            Ok(vec![massive, tradestation, ibkr, schwab]),
+            "a stream"
         );
     }
 
@@ -3295,123 +3236,90 @@ mod tests {
         );
     }
 
-    /// News without symbols is the market's feed: Alpaca then Massive, IBKR
-    /// passed over; corporate actions ask Massive, Alpaca, then IBKR.
+    /// Without symbols `news` is Alpaca's then Massive's, `earnings`
+    /// Robinhood's then Yahoo's and `corporate_actions` Yahoo's, any other
+    /// provider passed over with the product named; the class-less `ipos` are
+    /// Massive's then Yahoo's. A symbol's corporate actions ask Massive,
+    /// Alpaca, then IBKR. Whatever the linked order.
     #[test]
-    fn reference_reads_ask_in_the_designs_order() {
-        let mut feed = ask(DataProduct::News, Some(AT - 86_400), AT);
-        feed.symbols.clear();
-        let (served, skipped) = judge(
-            &feed,
-            Span::History,
-            Equity,
-            &Policy::default(),
-            &entitled_all(&[
-                taji_ibkr::provider(),
-                taji_massive::provider(),
-                taji_alpaca::provider(),
-            ]),
-        )
-        .unwrap();
-        assert_eq!(served, [taji_alpaca::provider(), taji_massive::provider()]);
-        assert_eq!(
-            skipped,
-            [(
-                taji_ibkr::provider(),
-                "reads no market-wide news".to_string()
-            )]
-        );
+    fn reference_and_market_wide_reads_ask_in_the_designs_order() {
+        let alpaca = taji_alpaca::provider();
+        let ibkr = taji_ibkr::provider();
+        let massive = taji_massive::provider();
+        let robinhood = taji_robinhood::provider();
+        let yahoo = taji_yahoo::provider();
+        let read = |g: &Get, linked: &[ProviderId]| {
+            judge(
+                g,
+                Span::History,
+                Equity,
+                &Policy::default(),
+                &entitled_all(linked),
+            )
+            .unwrap()
+        };
+        let market = |product| {
+            let mut g = ask(product, Some(AT - 86_400), AT);
+            g.symbols.clear();
+            g
+        };
+        for (product, linked, served, passed, why) in [
+            (
+                DataProduct::News,
+                &[ibkr, massive, alpaca][..],
+                &[alpaca, massive][..],
+                &[ibkr][..],
+                "reads no market-wide news",
+            ),
+            (
+                DataProduct::News,
+                &[alpaca, massive, robinhood],
+                &[alpaca, massive],
+                &[robinhood],
+                "reads no market-wide news",
+            ),
+            (
+                DataProduct::Earnings,
+                &[alpaca, massive, robinhood],
+                &[robinhood],
+                &[alpaca, massive],
+                "reads no market-wide earnings",
+            ),
+            // EDGAR and Yahoo link last (`entitlements/link.rs` `KEYLESS`).
+            (
+                DataProduct::Earnings,
+                &[massive, robinhood, yahoo],
+                &[robinhood, yahoo],
+                &[massive],
+                "reads no market-wide earnings",
+            ),
+            (
+                DataProduct::CorporateActions,
+                &[massive, robinhood, yahoo],
+                &[yahoo],
+                &[massive, robinhood],
+                "reads no market-wide corporate_actions",
+            ),
+        ] {
+            let passed: Vec<_> = passed.iter().map(|&p| (p, why.to_string())).collect();
+            assert_eq!(
+                read(&market(product), linked),
+                (served.to_vec(), passed),
+                "{product:?} of {linked:?}"
+            );
+        }
+        let ipos = market(DataProduct::Ipos);
+        assert_eq!(read(&ipos, &[yahoo, massive, alpaca]).0, [massive, yahoo]);
         let actions = ask(
             DataProduct::CorporateActions,
             Some(AT - 86_400),
             AT + 86_400,
         );
-        let set = entitled_all(&[
-            taji_ibkr::provider(),
-            taji_alpaca::provider(),
-            taji_massive::provider(),
-        ]);
-        let (served, _) = judge(&actions, Span::History, Equity, &Policy::default(), &set).unwrap();
         assert_eq!(
-            served,
-            [
-                taji_massive::provider(),
-                taji_alpaca::provider(),
-                taji_ibkr::provider()
-            ]
+            read(&actions, &[ibkr, alpaca, massive]).0,
+            [massive, alpaca, ibkr],
+            "a symbol's corporate actions"
         );
-    }
-
-    /// Without symbols, `news` is Alpaca's and Massive's and `earnings` is
-    /// Robinhood's: any other provider is passed over with the product named.
-    #[test]
-    fn market_wide_reads_route_by_source() {
-        let set = entitled_all(&[
-            taji_alpaca::provider(),
-            taji_massive::provider(),
-            taji_robinhood::provider(),
-        ]);
-        let market = |product| {
-            let mut g = ask(product, Some(AT - 86_400), AT);
-            g.symbols.clear();
-            judge(&g, Span::History, Equity, &Policy::default(), &set).unwrap()
-        };
-        let (served, skipped) = market(DataProduct::Earnings);
-        assert_eq!(served, [taji_robinhood::provider()]);
-        assert!(
-            skipped.contains(&(
-                taji_alpaca::provider(),
-                "reads no market-wide earnings".to_string()
-            )),
-            "{skipped:?}"
-        );
-        let (served, skipped) = market(DataProduct::News);
-        assert_eq!(served, [taji_alpaca::provider(), taji_massive::provider()]);
-        assert_eq!(
-            skipped,
-            [(
-                taji_robinhood::provider(),
-                "reads no market-wide news".to_string()
-            )]
-        );
-        // EDGAR and Yahoo link last (`entitlements/link.rs` `KEYLESS`).
-        let set = entitled_all(&[
-            taji_massive::provider(),
-            taji_robinhood::provider(),
-            taji_yahoo::provider(),
-        ]);
-        let market = |product| {
-            let mut g = ask(product, Some(AT - 86_400), AT);
-            g.symbols.clear();
-            judge(&g, Span::History, Equity, &Policy::default(), &set).unwrap()
-        };
-        assert_eq!(
-            market(DataProduct::Earnings).0,
-            [taji_robinhood::provider(), taji_yahoo::provider()]
-        );
-        let (served, skipped) = market(DataProduct::CorporateActions);
-        assert_eq!(served, [taji_yahoo::provider()]);
-        assert!(
-            skipped.contains(&(
-                taji_massive::provider(),
-                "reads no market-wide corporate_actions".to_string()
-            )),
-            "{skipped:?}"
-        );
-    }
-
-    /// `ipos` is class-less: Massive's then Yahoo's, whatever the linked order.
-    #[test]
-    fn ipos_route_massive_then_yahoo() {
-        let set = entitled_all(&[
-            taji_yahoo::provider(),
-            taji_massive::provider(),
-            taji_alpaca::provider(),
-        ]);
-        let mut g = ask(DataProduct::Ipos, Some(AT - 86_400), AT);
-        g.symbols.clear();
-        let (served, _) = judge(&g, Span::History, Equity, &Policy::default(), &set).unwrap();
-        assert_eq!(served, [taji_massive::provider(), taji_yahoo::provider()]);
     }
 
     /// Yahoo, linked first, answers after Massive on every product both
@@ -3476,58 +3384,64 @@ mod tests {
         }
     }
 
-    /// Robinhood's minute bars are real for 41 days: an older span skips it
-    /// whole, in the window's words, and the walk moves on.
+    /// A span from before a provider's bars begin skips it whole, in the
+    /// window's words, and the walk moves on: Robinhood's minutes are real for
+    /// 41 days, Alpaca's option dailies start 2024-01-01, and Databento's
+    /// `GLBX.MDP3` starts 2010-06-06, so an ES minute span in 2015 is its.
     #[test]
-    fn a_span_before_a_rolling_window_skips_the_provider() {
-        let set = held(&[taji_robinhood::provider(), taji_alpaca::provider()]);
-        let g = bars_from("AAPL", Timeframe::OneMinute, set.now - 60 * 86_400);
-        let none = Policy::default();
-        assert_eq!(
-            ordered(&g, Equity, &none, &set),
-            Ok(vec![taji_alpaca::provider()])
-        );
-        let alone = held(&[taji_robinhood::provider()]);
-        assert_eq!(
-            reasons(&ordered(&g, Equity, &none, &alone).unwrap_err()),
-            [(
-                taji_robinhood::provider(),
-                "robinhood-agentic serves 1-minute bars for the last 41 days".into()
-            )]
-        );
-        let inside = bars_from("AAPL", Timeframe::OneMinute, set.now - 30 * 86_400);
-        assert_eq!(
-            ordered(&inside, Equity, &none, &alone),
-            Ok(vec![taji_robinhood::provider()])
-        );
-    }
-
-    /// `GLBX.MDP3` starts 2010-06-06: an ES minute span in 2015 is Databento's.
-    #[test]
-    fn databento_serves_future_minutes_from_its_dataset_start() {
+    fn a_span_before_a_providers_first_bar_skips_the_provider() {
         const JUN_1_2015: i64 = 1_433_116_800;
-        let set = held(&[taji_databento::provider()]);
-        let g = bars_from("ESZ5", Timeframe::OneMinute, JUN_1_2015);
-        assert_eq!(
-            ordered(&g, Future, &Policy::default(), &set),
-            Ok(vec![taji_databento::provider()])
-        );
-    }
-
-    /// Alpaca's option daily bars start 2024-01-01.
-    #[test]
-    fn alpaca_option_daily_before_2024_skips_alpaca() {
         const JUN_1_2023: i64 = 1_685_577_600;
-        let set = held(&[taji_alpaca::provider()]);
-        let g = bars_from("SPY240119C00470000", Timeframe::Daily, JUN_1_2023);
-        let refused = ordered(&g, InstrumentClass::Option, &Policy::default(), &set).unwrap_err();
-        assert_eq!(
-            reasons(&refused),
-            [(
-                taji_alpaca::provider(),
-                "alpaca has no daily bars before 2024-01-01".into()
-            )]
-        );
+        let (alpaca, robinhood) = (taji_alpaca::provider(), taji_robinhood::provider());
+        let databento = taji_databento::provider();
+        let now = held(&[]).now;
+        let minutes = |days: i64| bars_from("AAPL", Timeframe::OneMinute, now - days * 86_400);
+        for (case, linked, class, g, want) in [
+            (
+                "past Robinhood's window",
+                &[robinhood, alpaca][..],
+                Equity,
+                minutes(60),
+                Ok(vec![alpaca]),
+            ),
+            (
+                "past it with Robinhood alone",
+                &[robinhood],
+                Equity,
+                minutes(60),
+                Err((
+                    robinhood,
+                    "robinhood-agentic serves 1-minute bars for the last 41 days",
+                )),
+            ),
+            (
+                "inside Robinhood's window",
+                &[robinhood],
+                Equity,
+                minutes(30),
+                Ok(vec![robinhood]),
+            ),
+            (
+                "past Databento's first day",
+                &[databento],
+                Future,
+                bars_from("ESZ5", Timeframe::OneMinute, JUN_1_2015),
+                Ok(vec![databento]),
+            ),
+            (
+                "before Alpaca's first option daily",
+                &[alpaca],
+                InstrumentClass::Option,
+                bars_from("SPY240119C00470000", Timeframe::Daily, JUN_1_2023),
+                Err((alpaca, "alpaca has no daily bars before 2024-01-01")),
+            ),
+        ] {
+            assert_eq!(
+                ordered(&g, class, &Policy::default(), &held(linked)).map_err(|e| reasons(&e)),
+                want.map_err(|(p, why)| vec![(p, why.to_string())]),
+                "{case}"
+            );
+        }
     }
 
     /// `linked`, Massive's plan serving equity history.
