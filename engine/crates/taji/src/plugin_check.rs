@@ -328,7 +328,7 @@ fn unproven(lines: &[Line]) -> Option<String> {
 }
 
 fn each_step(dir: &Path, with: &With, say: &mut dyn FnMut(String)) {
-    let m = match manifest(dir) {
+    let m = match manifest(dir, with.kind) {
         Ok(m) => m,
         Err(line) => {
             say(line);
@@ -375,7 +375,8 @@ fn each_step(dir: &Path, with: &With, say: &mut dyn FnMut(String)) {
     }
 }
 
-pub(crate) fn manifest(dir: &Path) -> Result<Manifest, String> {
+/// `dir`'s manifest, its `taji` range one this kernel is in; a written version's write asked that.
+pub(crate) fn manifest(dir: &Path, kind: Kind) -> Result<Manifest, String> {
     let path = dir.join("taji-plugin.toml");
     let text = std::fs::read_to_string(&path).map_err(|e| {
         fail(
@@ -393,13 +394,15 @@ pub(crate) fn manifest(dir: &Path) -> Result<Manifest, String> {
             "add [process] run = [\"<its binary>\"], or [[ui.panes]] for a window-only plugin",
         ));
     }
-    m.runs_on(taji_plugin::API).map_err(|why| {
-        fail(
-            "manifest",
-            &why,
-            "give taji-plugin.toml a `taji` range this kernel is in",
-        )
-    })?;
+    if !matches!(kind, Kind::Written { .. }) {
+        m.runs_on(taji_plugin::API).map_err(|why| {
+            fail(
+                "manifest",
+                &why,
+                "give taji-plugin.toml a `taji` range this kernel is in",
+            )
+        })?;
+    }
     layers_read_live_alone(&m)?;
     Ok(m)
 }
@@ -1652,14 +1655,14 @@ columns = [
             ("taji = \">=9.0\"\n", "asks for taji `>=9.0`"),
         ] {
             std::fs::write(&toml, TOY.replace("taji = \">=0.4, <0.5\"\n", range)).unwrap();
-            let why = manifest(tmp.path()).unwrap_err();
+            let why = manifest(tmp.path(), Kind::Dev).unwrap_err();
             assert!(
                 why.starts_with("FAIL manifest: ") && why.contains(said),
                 "{why}"
             );
         }
         std::fs::write(&toml, TOY).unwrap();
-        manifest(tmp.path()).expect("this kernel is in its range");
+        manifest(tmp.path(), Kind::Dev).expect("this kernel is in its range");
     }
 
     #[test]
