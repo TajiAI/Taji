@@ -426,13 +426,36 @@ fn flows() {
     );
 }
 
-/// Every compiled-in channel reads `unlinked`; so do this build's voice
-/// providers, each with its arm's voices; the remote-access arm reads `unset`
-/// until a link, with no phone, and a stop there changes nothing. Each verb
-/// refuses a channel, provider, phone or session it does not hold, and a send
-/// finds no channel linked.
+/// The remote-access arm reads `unset` until a link, with no phone, and a stop
+/// there changes nothing. Each verb refuses a phone or session it does not hold.
 #[test]
-fn channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold() {
+fn remote_access_reads_unset_and_refuses_a_phone_or_session_it_does_not_hold() {
+    let kernel = boot();
+    let node = get(&kernel, "/read/remote");
+    assert_eq!(
+        (&node["state"], &node["via"], &node["devices"]),
+        (&json!("unset"), &json!("Tailscale"), &json!([])),
+        "{node}"
+    );
+    let (code, stopped) = kernel.json("POST", "/verb/remote/stop", "{}");
+    assert_eq!((code, &stopped), (200, &node), "{stopped}");
+    for (path, body, error) in [
+        ("/verb/remote/forget", json!({"device": "nope"}), "device"),
+        (
+            "/verb/remote/sign_out",
+            json!({"session": "nope"}),
+            "unknown",
+        ),
+    ] {
+        refused(&kernel, path, body, (404, error));
+    }
+}
+
+/// Every compiled-in channel reads `unlinked`; so do this build's voice
+/// providers, each with its arm's voices. Each verb refuses a channel or
+/// provider it does not hold, and a send finds no channel linked.
+#[test]
+fn channels_and_voice_read_unlinked_and_refuse_what_they_do_not_hold() {
     let kernel = boot();
     let rows = get(&kernel, "/read/channels");
     let rows = rows.as_array().unwrap();
@@ -476,15 +499,6 @@ fn channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold() {
         ])
     );
 
-    let node = get(&kernel, "/read/remote");
-    assert_eq!(
-        (&node["state"], &node["via"], &node["devices"]),
-        (&json!("unset"), &json!("Tailscale"), &json!([])),
-        "{node}"
-    );
-    let (code, stopped) = kernel.json("POST", "/verb/remote/stop", "{}");
-    assert_eq!((code, &stopped), (200, &node), "{stopped}");
-
     for (path, body, error) in [
         (
             "/verb/channels/link",
@@ -502,12 +516,6 @@ fn channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold() {
             "/verb/voice/unlink",
             json!({"provider": "nope"}),
             "provider",
-        ),
-        ("/verb/remote/forget", json!({"device": "nope"}), "device"),
-        (
-            "/verb/remote/sign_out",
-            json!({"session": "nope"}),
-            "unknown",
         ),
     ] {
         refused(&kernel, path, body, (404, error));

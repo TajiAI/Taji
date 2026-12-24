@@ -5003,71 +5003,78 @@ mod tests {
         }
     }
 
-    /// `order_exec_qty` sums ACROSS legs, so `normalize_state` alone calls every
-    /// row here `"filled"`: a condor whose put spread alone filled would be
-    /// journaled as a complete iron condor when it is really a naked spread. The
-    /// placement/tracking path refuses, naming the shortfall, and so does
-    /// `build_legs`, which every production path calls. The reconcile path
-    /// describes the row instead: it is immutable history, and refusing it would
-    /// fail EVERY subsequent `orders_since` pass, forever.
-    ///
-    /// `FLP` is v3's `Partial Fill (UROut)`, so one whose legs all look complete
-    /// is either a truncated `Legs[]` (an UNMEASURED wire shape) or a code
-    /// contradicting its own row. One with a visible shortfall names that
-    /// instead, because it is the actionable one.
+    /// Partial fills `order_exec_qty` cannot see, since it sums ACROSS legs: each
+    /// one's status, its legs, what a refusal says of it and its state on the
+    /// reconcile path. `FLP` is v3's `Partial Fill (UROut)`, so one whose legs
+    /// all look complete is either a truncated `Legs[]` (an UNMEASURED wire
+    /// shape) or a code contradicting its own row. One with a visible shortfall
+    /// names that instead, because it is the actionable one.
+    type Partial = (
+        &'static str,
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static [&'static str],
+        &'static str,
+    );
+    const PARTIAL_FILLS: &[Partial] = &[
+        (
+            "a REJ with one leg of four filled",
+            "REJ",
+            &[("1", "1"), ("1", "0"), ("1", "0"), ("1", "0")],
+            &["legs executed NOTHING"],
+            TERMINAL_PARTIAL_STATE,
+        ),
+        (
+            "a condor with only the put spread filled",
+            "OUT",
+            &[("1", "1"), ("1", "1"), ("1", "0"), ("1", "0")],
+            &["2 of its 4 legs executed NOTHING", "SPXW 260612C5880"],
+            "cancelled",
+        ),
+        (
+            "an OUT partial within a leg",
+            "OUT",
+            &[("2", "1")],
+            &["aggregate ExecQuantity of 1 against a total QuantityOrdered of 2"],
+            "cancelled",
+        ),
+        (
+            "an FLP partial within a leg",
+            "FLP",
+            &[("2", "1")],
+            &["aggregate ExecQuantity of 1 against a total QuantityOrdered of 2"],
+            "cancelled",
+        ),
+        (
+            "an EXP partial within a leg",
+            "EXP",
+            &[("2", "1")],
+            &["aggregate ExecQuantity of 1 against a total QuantityOrdered of 2"],
+            "expired",
+        ),
+        (
+            "an FLP with a visible shortfall",
+            "FLP",
+            &[("1", "1"), ("1", "0")],
+            &["legs executed NOTHING"],
+            "cancelled",
+        ),
+        (
+            "an FLP whose legs all look complete",
+            "FLP",
+            &[("1", "1"), ("1", "1"), ("1", "1"), ("1", "1")],
+            &["FLP's own definition", "omits unfilled legs"],
+            "cancelled",
+        ),
+    ];
+
+    /// `normalize_state` alone calls every row `"filled"`: a condor whose put
+    /// spread alone filled would be journaled as a complete iron condor when it
+    /// is really a naked spread. The placement path refuses it, naming the
+    /// shortfall, and so does `build_legs`, which every production path calls.
     #[test]
-    fn a_partial_fill_is_refused_on_the_placement_path_and_described_on_the_reconcile_path() {
-        for (case, status, legs, says, reconciled) in [
-            (
-                "a REJ with one leg of four filled",
-                "REJ",
-                &[("1", "1"), ("1", "0"), ("1", "0"), ("1", "0")][..],
-                &["legs executed NOTHING"][..],
-                TERMINAL_PARTIAL_STATE,
-            ),
-            (
-                "a condor with only the put spread filled",
-                "OUT",
-                &[("1", "1"), ("1", "1"), ("1", "0"), ("1", "0")][..],
-                &["2 of its 4 legs executed NOTHING", "SPXW 260612C5880"][..],
-                "cancelled",
-            ),
-            (
-                "an OUT partial within a leg",
-                "OUT",
-                &[("2", "1")][..],
-                &["aggregate ExecQuantity of 1 against a total QuantityOrdered of 2"][..],
-                "cancelled",
-            ),
-            (
-                "an FLP partial within a leg",
-                "FLP",
-                &[("2", "1")][..],
-                &["aggregate ExecQuantity of 1 against a total QuantityOrdered of 2"][..],
-                "cancelled",
-            ),
-            (
-                "an EXP partial within a leg",
-                "EXP",
-                &[("2", "1")][..],
-                &["aggregate ExecQuantity of 1 against a total QuantityOrdered of 2"][..],
-                "expired",
-            ),
-            (
-                "an FLP with a visible shortfall",
-                "FLP",
-                &[("1", "1"), ("1", "0")][..],
-                &["legs executed NOTHING"][..],
-                "cancelled",
-            ),
-            (
-                "an FLP whose legs all look complete",
-                "FLP",
-                &[("1", "1"), ("1", "1"), ("1", "1"), ("1", "1")][..],
-                &["FLP's own definition", "omits unfilled legs"][..],
-                "cancelled",
-            ),
-        ] {
+    fn a_partial_fill_is_refused_on_the_placement_path() {
+        for &(case, status, legs, says, _) in PARTIAL_FILLS {
             let order = condor(status, legs);
             assert_eq!(
                 normalize_state(&order.status, order_exec_qty(&order).unwrap()).unwrap(),
@@ -5093,7 +5100,15 @@ mod tests {
                 build_legs(&order, ExecutionSynthesis::CompleteFill).is_err(),
                 "{case}: build_legs"
             );
+        }
+    }
 
+    /// The reconcile path describes the row instead: it is immutable history, and
+    /// refusing it would fail EVERY subsequent `orders_since` pass, forever.
+    #[test]
+    fn a_partial_fill_is_described_on_the_reconcile_path() {
+        for &(case, status, legs, _, reconciled) in PARTIAL_FILLS {
+            let order = condor(status, legs);
             assert_eq!(
                 normalize_state_for_reconcile(&order).unwrap(),
                 reconciled,

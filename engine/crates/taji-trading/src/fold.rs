@@ -1149,7 +1149,8 @@ mod tests {
     #[test]
     fn a_row_past_the_open_slice_or_on_another_step_closes_it() {
         let one = |ms, step, value| Row(ms, step, vec![(ONE, value, 1)]);
-        // Each frame's start (ms), step and value: those closed, in order, then the open one.
+        // A frame's start (ms), step and values: those closed, in order, then the open one.
+        let frame = |start: i64, step, value| (start, step, vec![value]);
         for (case, span, rows, with_ms, closed, open) in [
             (
                 "several slices in one batch",
@@ -1161,32 +1162,32 @@ mod tests {
                     one(4_900, ONE, 5.0),
                 ],
                 true,
-                vec![(1000, ONE, 1.0), (2000, ONE, 2.0)],
-                (4000, ONE, 5.0),
+                vec![frame(1000, ONE, 1.0), frame(2000, ONE, 2.0)],
+                frame(4000, ONE, 5.0),
             ),
             (
                 "a millisecond either side of the grid",
                 5000,
                 vec![one(4_999, ONE, 1.0), one(5_000, ONE, 2.0)],
                 true,
-                vec![(0, ONE, 1.0)],
-                (5000, ONE, 2.0),
+                vec![frame(0, ONE, 1.0)],
+                frame(5000, ONE, 2.0),
             ),
             (
                 "without ts_ms, a row sits at its second",
                 2000,
                 vec![one(3_000, ONE, 1.0), one(4_000, ONE, 2.0)],
                 false,
-                vec![(2000, ONE, 1.0)],
-                (4000, ONE, 2.0),
+                vec![frame(2000, ONE, 1.0)],
+                frame(4000, ONE, 2.0),
             ),
             (
                 "another step",
                 5000,
                 vec![one(1_000, ONE, 1.0), one(2_000, 2 * ONE, 9.0)],
                 true,
-                vec![(0, ONE, 1.0)],
-                (0, 2 * ONE, 9.0),
+                vec![frame(0, ONE, 1.0)],
+                frame(0, 2 * ONE, 9.0),
             ),
         ] {
             let mut rows = batch(&rows);
@@ -1199,7 +1200,7 @@ mod tests {
                     .map(|ms| ms.as_primitive::<Int64Type>().value(0));
                 assert_eq!(ts_ms, with_ms.then_some(start), "{case}");
                 let step = at::<Decimal128Type>(&frame, "step");
-                (start, step, cells(&frame, "value")[0])
+                (start, step, cells(&frame, "value"))
             };
             let mut slice = every(span, Fold::Cells);
             let frames = slice.take(&rows).unwrap().expect(case);

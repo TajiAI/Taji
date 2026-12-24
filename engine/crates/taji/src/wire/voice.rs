@@ -2434,29 +2434,44 @@ mod tests {
 
     #[test]
     fn what_a_reconnect_cut_or_its_back_after_back_after_is_told_before_a_tell_already_waiting() {
-        for (case, cut, took, told) in [
+        for (case, during, cut, took, told) in [
             (
                 "a tell cut",
+                false,
+                vec![Resume::Tell("again".into())],
+                Duration::ZERO,
+                vec!["again", "waiting"],
+            ),
+            (
+                "a tell cut, the other come during the reconnect",
+                true,
                 vec![Resume::Tell("again".into())],
                 Duration::ZERO,
                 vec!["again", "waiting"],
             ),
             (
                 "nothing cut, just short of it",
+                false,
                 Vec::new(),
                 BACK_AFTER - Duration::from_millis(1),
                 vec!["waiting"],
             ),
             (
                 "nothing cut, at it",
+                false,
                 Vec::new(),
                 BACK_AFTER,
                 vec!["back 5", "waiting"],
             ),
         ] {
             let (mut outbox, now) = (Outbox::default(), Instant::now());
-            outbox.push(line("waiting"), None);
+            if !during {
+                outbox.push(line("waiting"), None);
+            }
             outbox.reconnecting(now, cut);
+            if during {
+                outbox.push(line("waiting"), None);
+            }
             outbox.reconnected(now + took);
             let heard: Vec<_> = std::iter::from_fn(|| told_next(&mut outbox)).collect();
             assert_eq!(heard, told, "{case}");
@@ -3851,6 +3866,30 @@ mod tests {
         rig.changes.send(ModelEvent::Changed {
             path: "approvals".into(),
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_approval_waiting_at_the_bind_is_not_told() {
+        let Parking {
+            agent,
+            session,
+            arm,
+            rig,
+            mut socket,
+            ..
+        } = parking(
+            vec![
+                ("audio", vec![began(true), send("c1", "hold")]),
+                ("result", vec![Output::Done]),
+            ],
+            &["a0"],
+        );
+        utter(&mut socket);
+        assert_eq!(inputs(&arm, 2)[1], result("c1", SENT));
+        assert_eq!(prompts(&agent, &session), ["hold"]);
+        changed_approvals(&rig);
+        only(&mut socket, &rig.voices, &arm, 2);
     }
 
     #[cfg(unix)]

@@ -9104,6 +9104,7 @@ mod tests {
                 // As the save's prune aborts the stream's task.
                 judging.abort();
                 gate.add_permits(1);
+                settle("its latch cleared", || root.exits().fired().is_empty()).await;
             } else {
                 quote(root.exits(), &nets, &LONG, 40, 50).await;
                 drained(&root, "SIM").await;
@@ -9113,7 +9114,6 @@ mod tests {
                 gate.add_permits(1);
                 judging.await.unwrap();
             }
-            settle("its latch cleared", || root.exits().fired().is_empty()).await;
             let sent = row(&root, id);
             assert_eq!(sent.state, TrancheState::Sent, "{sent:?}");
             assert_eq!(sent.sent, Some(exits_sent(&root, "SIM")[0].intent_id));
@@ -10467,10 +10467,44 @@ mod tests {
     }
 
     /// An exit is in flight from its trip to its submit's answer, on its own
-    /// account and symbol alone, and holds nothing else up on its feed:
-    /// another account's stop there trips on the next print.
+    /// account and symbol alone.
     #[tokio::test]
-    async fn an_exit_in_flight_from_its_trip_to_its_answer_never_holds_up_its_feed() {
+    async fn an_exit_is_in_flight_from_its_trip_to_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let vendor = FakeStream::new();
+        let root = root(dir.path(), &["SIM", "SIM0000"], &vendor).await;
+        hold_shares(&root, "SIM", 1).await;
+        let exits = root.exits().clone();
+        exits
+            .hold(
+                "SIM",
+                "AMD",
+                vec![stop(95)],
+                Bind::Fresh(OrderSource::Human),
+            )
+            .expect("the feed opens");
+        held_since(&exits, "AMD", MINUTE - 60);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *exits.exit_gate.lock().unwrap() = Some(gate.clone());
+        assert!(!exits.in_flight("SIM", "AMD"));
+
+        let firing = tokio::spawn({
+            let exits = exits.clone();
+            async move { print(&exits, 94.0, MINUTE).await }
+        });
+        settle("tripped", || exits.in_flight("SIM", "AMD")).await;
+        assert!(!exits.in_flight("SIM0000", "AMD"));
+        assert!(!exits.in_flight("SIM", "MSFT"));
+        gate.add_permits(1);
+        firing.await.expect("the print is worked");
+        assert!(!exits.in_flight("SIM", "AMD"));
+        assert_eq!(exits_sent(&root, "SIM").len(), 1);
+    }
+
+    /// One account's close waiting on its answer holds nothing else up on
+    /// its feed: another account's stop there trips on the next print.
+    #[tokio::test]
+    async fn a_close_waiting_on_its_answer_never_holds_up_its_feed() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
         let root = root(dir.path(), &["SIM", "SIM0000"], &vendor).await;
@@ -10487,12 +10521,9 @@ mod tests {
         *exits.exit_gate.lock().unwrap() = Some(gate.clone());
         let tx = upstream(&slot).await;
         let alpaca = taji_alpaca::provider();
-        assert!(!exits.in_flight("SIM", "AMD"));
         tx.send(amd_tick(alpaca, 94.0, MINUTE, Some(false)))
             .unwrap();
         settle("the first tripped", || exits.in_flight("SIM", "AMD")).await;
-        assert!(!exits.in_flight("SIM0000", "AMD"));
-        assert!(!exits.in_flight("SIM", "MSFT"));
 
         tx.send(amd_tick(alpaca, 89.0, MINUTE + 1, Some(false)))
             .unwrap();
@@ -10500,7 +10531,6 @@ mod tests {
             exits.in_flight("SIM0000", "AMD")
         })
         .await;
-        assert!(exits.in_flight("SIM", "AMD"), "still unanswered");
         gate.add_permits(2);
         settle("both answered", || {
             !exits.in_flight("SIM", "AMD") && !exits.in_flight("SIM0000", "AMD")
@@ -10663,6 +10693,7 @@ mod tests {
         let root = root(dir.path(), &["SIM"], &vendor).await;
         // Past any delay a broadcast of them could have had.
         tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(exits_sent(&root, "SIM").is_empty(), "never re-sent");
         let mut late = root.exits().subscribe();
         assert!(failures(&mut late).is_empty(), "nothing is broadcast");
 
@@ -10685,7 +10716,6 @@ mod tests {
             node["notices"],
             "read twice, the same"
         );
-        assert!(exits_sent(&root, "SIM").is_empty(), "never re-sent");
         assert!(
             exits_file(dir.path()).get("fired").is_none(),
             "latch cleared once served"
@@ -11238,6 +11268,9 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = one_under_a_stop(dir.path(), OrderSource::Human).await;
             let exits = root.exits();
+            if during.is_none() {
+                held_since(exits, "AMD", MINUTE - 60);
+            }
             exits.lapsed(&amd_key(), "socket closed", "reopening");
             if let Some(level) = during {
                 let agent = OrderSource::Agent("claude".into());
