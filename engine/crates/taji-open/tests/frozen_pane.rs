@@ -40,85 +40,65 @@ fn daily_bars(start: i64, n: usize) -> Vec<OHLCV> {
     out
 }
 
+/// `Refused` callers never flip `Ready`, so a reveal at the wrong anchor is
+/// unrepresentable in the handler.
 #[test]
-fn frozen_apply_reveals_with_window_and_forward_pad_on_chart() {
-    let mut engine = ChartEngine::new(1000.0, 600.0);
-    // Window: Mon..Wed (2 days). Pad = 2 days → anchor end ≈ Fri.
-    let window = HistoricalWindow::new(MON, MON + 2 * DAY);
-    let pad = frozen_pad_secs(window, Timeframe::Daily);
-    assert_eq!(pad, 2 * DAY);
-
-    // Load covers [start − pad, end + pad] — 2 weeks of bars around it.
-    let bars = daily_bars(MON - 7 * DAY, 15);
-    let outcome = apply_frozen_load(&mut engine, window, Timeframe::Daily, bars);
-
-    match outcome {
-        FrozenApplyOutcome::Revealed {
-            anchor_start,
-            anchor_end,
-        } => {
-            assert_eq!(
-                anchor_start, window.start_utc,
-                "anchored AT the window start"
-            );
-            assert_eq!(
-                anchor_end,
-                window.end_utc + pad,
-                "the forward pad — the OUTCOME — is on-chart"
-            );
-        }
-        FrozenApplyOutcome::Refused(e) => panic!("expected reveal, got refusal: {e}"),
-    }
-    // The engine's viewport actually moved to the exhibit (the seam applied,
-    // not just validated): the visible bar range must cover the window's
-    // bars, NOT the data tail (zoom_to_latest_day's anchor). Data extends
-    // 5+ trading days past the anchor end, so a latest-day anchor would not
-    // include MON.
-    let (lo_idx, hi_idx) = {
-        let bars_ref = engine.bars();
-        let lo = bars_ref.partition_point(|b| b.time < window.start_utc) as u32;
-        let hi = (bars_ref.partition_point(|b| b.time <= window.end_utc + pad) - 1) as u32;
-        (lo, hi)
-    };
-    let [vis_start, vis_end] = engine.viewport_bar_range();
-    assert!(
-        vis_start <= lo_idx && vis_end >= hi_idx,
-        "visible bar range [{vis_start}, {vis_end}] must cover the exhibit's \
-         bar indices [{lo_idx}, {hi_idx}]"
-    );
-}
-
-#[test]
-fn frozen_apply_anchor_degrades_at_corpus_tail_never_past_data() {
-    let mut engine = ChartEngine::new(1000.0, 600.0);
-    // Window ends exactly at the last loaded bar — zero forward data (a
-    // corpus-tail analog). The anchor end clamps to the last bar instead of
-    // asking the seam for times past the data (which it would refuse).
-    let bars = daily_bars(MON, 5); // Mon..Fri
-    let last = bars.last().expect("non-empty").time;
-    let window = HistoricalWindow::new(MON, last);
-    let outcome = apply_frozen_load(&mut engine, window, Timeframe::Daily, bars);
-    match outcome {
-        FrozenApplyOutcome::Revealed { anchor_end, .. } => {
-            assert_eq!(anchor_end, last, "anchor end clamps to the loaded extent");
-        }
-        FrozenApplyOutcome::Refused(e) => panic!("expected degraded reveal, got: {e}"),
-    }
-}
-
-#[test]
-fn frozen_apply_refusal_means_no_reveal_ordering_holds() {
-    let mut engine = ChartEngine::new(1000.0, 600.0);
-    // A window whose anchor span holds NO bars: bars all live AFTER the
-    // window (loader bug shape / pathological gap). The seam must refuse —
-    // and the outcome split is what keeps the pane skeletoned: `Refused`
-    // callers never flip `Ready`, so a reveal at the wrong anchor is
-    // unrepresentable in the handler.
-    let bars = daily_bars(MON + 30 * DAY, 5);
-    let window = HistoricalWindow::new(MON, MON + DAY);
-    let outcome = apply_frozen_load(&mut engine, window, Timeframe::Daily, bars);
-    match outcome {
-        FrozenApplyOutcome::Refused(VisibleRangeError::OutOfExtent { .. }) => {}
-        other => panic!("expected OutOfExtent refusal, got {other:?}"),
+fn a_frozen_load_reveals_its_window_with_the_forward_pad_or_refuses() {
+    // Mon..Wed (2 days). Pad = 2 days → anchor end ≈ Fri.
+    let two_days = HistoricalWindow::new(MON, MON + 2 * DAY);
+    assert_eq!(frozen_pad_secs(two_days, Timeframe::Daily), 2 * DAY);
+    let tail = daily_bars(MON, 5); // Mon..Fri
+    let last = tail.last().expect("non-empty").time;
+    for (case, window, bars, anchor) in [
+        (
+            // [start − pad, end + pad] — 2 weeks of bars around it.
+            "bars past the forward pad",
+            two_days,
+            daily_bars(MON - 7 * DAY, 15),
+            Some((MON, MON + 2 * DAY + 2 * DAY)),
+        ),
+        (
+            // Zero forward data (a corpus-tail analog): the anchor end clamps
+            // to the last bar instead of asking the seam for times past the
+            // data (which it would refuse).
+            "a window ending at the last loaded bar",
+            HistoricalWindow::new(MON, last),
+            tail,
+            Some((MON, last)),
+        ),
+        (
+            // Loader bug shape / pathological gap: the seam must refuse.
+            "bars all after the window",
+            HistoricalWindow::new(MON, MON + DAY),
+            daily_bars(MON + 30 * DAY, 5),
+            None,
+        ),
+    ] {
+        let mut engine = ChartEngine::new(1000.0, 600.0);
+        let outcome = apply_frozen_load(&mut engine, window, Timeframe::Daily, bars);
+        let (start, end) = match (outcome, anchor) {
+            (
+                FrozenApplyOutcome::Revealed {
+                    anchor_start,
+                    anchor_end,
+                },
+                Some(anchor),
+            ) => {
+                assert_eq!((anchor_start, anchor_end), anchor, "{case}");
+                anchor
+            }
+            (FrozenApplyOutcome::Refused(VisibleRangeError::OutOfExtent { .. }), None) => continue,
+            (other, anchor) => panic!("{case}: expected {anchor:?}, got {other:?}"),
+        };
+        // The visible bar range covers the window's bars.
+        let bars = engine.bars();
+        let lo_idx = bars.partition_point(|b| b.time < start) as u32;
+        let hi_idx = (bars.partition_point(|b| b.time <= end) - 1) as u32;
+        let [vis_start, vis_end] = engine.viewport_bar_range();
+        assert!(
+            vis_start <= lo_idx && vis_end >= hi_idx,
+            "{case}: visible bar range [{vis_start}, {vis_end}] must cover the exhibit's \
+             bar indices [{lo_idx}, {hi_idx}]"
+        );
     }
 }

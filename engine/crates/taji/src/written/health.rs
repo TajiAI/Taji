@@ -802,72 +802,54 @@ p.run();
         );
     }
 
-    /// Children past 16 kept, none ended, leave their rows, the oldest
-    /// first, by number: `child:10` is newer than `child:9`. One that left
-    /// and tells again (still running, or its end told late) does not come
-    /// back.
+    /// Children past 16 kept leave their rows, the oldest first, by number
+    /// (`child:10` is newer than `child:9`), but one that ended before any
+    /// still running. One that left and tells again (still running, or its
+    /// end told late) does not come back; one still running gets its later
+    /// ceiling on its row.
     #[test]
-    fn the_newest_sixteen_childrens_rows_are_kept() {
+    fn sixteen_childrens_rows_are_kept_each_running_then_the_newest_ended() {
         use taji_host::Told;
-        let healths = super::Healths::default();
-        for k in (1..=17).chain([1]) {
-            let line = Told::Program {
-                name: format!("child:{k}"),
-                told: Box::new(Told::Line("hi".into())),
-            };
-            healths.told("kids", None, line, &std::sync::Weak::new());
-        }
-        let ended = Told::Program {
-            name: "child:1".into(),
-            told: Box::new(Told::Exited {
+        let line = |k: u64| (k, Told::Line("hi".into()));
+        for (case, tells, want, ceilings) in [
+            (
+                "17 children, none ended, the first telling again",
+                (1..=17).chain([1]).map(line).collect::<Vec<_>>(),
+                (2..=17).collect::<Vec<u64>>(),
+                None,
+            ),
+            (
+                "one still running under 17 newer that ended",
+                std::iter::once(line(1))
+                    .chain((2..=18).flat_map(|k| [line(k), (k, Told::Ended)]))
+                    .collect(),
+                std::iter::once(1).chain(4..=18).collect(),
+                Some(vec![super::FaultKind::Ceiling]),
+            ),
+        ] {
+            let healths = super::Healths::default();
+            let ceiling = Told::Exited {
                 status: "killed".into(),
                 breach: Some("ceiling: memory past 4 GiB".into()),
-            }),
-        };
-        healths.told("kids", None, ended, &std::sync::Weak::new());
-        let kept = crate::install::lock(&healths.0);
-        let mut kept: Vec<_> = (kept["kids"].beside.keys())
-            .filter_map(|name| super::child(name))
-            .collect();
-        kept.sort_unstable();
-        assert_eq!(kept, (2..=17).collect::<Vec<_>>());
-    }
-
-    /// A child still running keeps its row while newer children that ended
-    /// cycle through the other 15, so its later ceiling reaches its row.
-    #[test]
-    fn a_running_childs_row_outlasts_sixteen_newer_ended_ones() {
-        use taji_host::Told;
-        let healths = super::Healths::default();
-        let tell = |k: u64, told: Told| {
-            let told = Told::Program {
-                name: format!("child:{k}"),
-                told: Box::new(told),
             };
-            healths.told("kids", None, told, &std::sync::Weak::new());
-        };
-        tell(1, Told::Line("long".into()));
-        for k in 2..=18 {
-            tell(k, Told::Line("short".into()));
-            tell(k, Told::Ended);
+            for (k, told) in tells.into_iter().chain([(1, ceiling)]) {
+                let told = Told::Program {
+                    name: format!("child:{k}"),
+                    told: Box::new(told),
+                };
+                healths.told("kids", None, told, &std::sync::Weak::new());
+            }
+            let kept = crate::install::lock(&healths.0);
+            let beside = &kept["kids"].beside;
+            let mut kids: Vec<_> = (beside.keys())
+                .filter_map(|name| super::child(name))
+                .collect();
+            kids.sort_unstable();
+            assert_eq!(kids, want, "{case}");
+            let faults = (beside.get("child:1"))
+                .map(|first| first.faults.iter().map(|f| f.kind).collect::<Vec<_>>());
+            assert_eq!(faults, ceilings, "{case}: child:1's faults");
         }
-        tell(
-            1,
-            Told::Exited {
-                status: "killed".into(),
-                breach: Some("ceiling: memory past 4 GiB".into()),
-            },
-        );
-        let kept = crate::install::lock(&healths.0);
-        let mut kids: Vec<_> = (kept["kids"].beside.keys())
-            .filter_map(|name| super::child(name))
-            .collect();
-        kids.sort_unstable();
-        let want: Vec<u64> = std::iter::once(1).chain(4..=18).collect();
-        assert_eq!(kids, want);
-        let faults = &kept["kids"].beside["child:1"].faults;
-        assert_eq!(faults.len(), 1);
-        assert_eq!(faults[0].kind, super::FaultKind::Ceiling);
     }
 
     /// A child's end past a ceiling is a `ceiling` fault on its own row, and
@@ -1111,9 +1093,11 @@ p.run();
 
     /// M8 Wave R, D2: a throw is its read's fault: BOOM's throw faults a pane
     /// over BOOM, or over FAKE and BOOM, and leaves one over FAKE `live`. Its
-    /// row names the read, as `get/mine.level` asks it.
+    /// row names the read, as `get/mine.level` asks it. The next read of the
+    /// same product and words served clears it, framed; another read's does
+    /// not; a throw after it faults again.
     #[test]
-    fn heavy_a_throw_faults_the_panes_over_its_read_alone() {
+    fn heavy_a_throw_faults_the_panes_over_its_read_alone_until_that_read_is_served() {
         use crate::recipe::State;
         let rig = Rig::new();
         let n = stored(&rig, "mine", plugin("mine", ""));
@@ -1135,16 +1119,7 @@ p.run();
             json!({ "product": "mine.level", "words": { "symbols": "equity:BOOM" } }),
             "{read}"
         );
-    }
 
-    /// The next read of the same product and words served clears its fault,
-    /// framed; another read's does not; a throw after it faults again.
-    #[test]
-    fn heavy_a_served_read_clears_its_fault() {
-        use crate::recipe::State;
-        let rig = Rig::new();
-        let n = stored(&rig, "mine", plugin("mine", ""));
-        threw(&rig, n, "BOOM");
         served(&rig, n, "FAKE");
         assert_eq!(
             pane_on(&rig, BOOM).state,
@@ -1165,9 +1140,11 @@ p.run();
     }
 
     /// A disabled plugin's pane is never `fault`; enable is a seat for
-    /// health, so its throws before it are past.
+    /// health, so its throws before it are past. One refused at its start
+    /// seats nothing, so the seated version's throw stays past its seat: off
+    /// or unseated, no pane shows it, so the kept throws are read.
     #[test]
-    fn heavy_a_disabled_plugin_is_never_fault_and_enable_seats_its_health() {
+    fn heavy_a_disabled_plugin_is_never_fault_and_an_enable_that_starts_seats_its_health() {
         use crate::recipe::State;
         let rig = Rig::new();
         let n = stored(&rig, "mine", plugin("mine", ""));
@@ -1185,50 +1162,7 @@ p.run();
         );
         threw(&rig, n, "BOOM");
         assert_eq!(pane_on(&rig, BOOM).state, State::Fault);
-    }
 
-    /// A throw told as soon as a seat returns shows: the seat is marked
-    /// before its version starts.
-    #[test]
-    fn heavy_a_throw_right_after_a_seat_shows() {
-        use crate::recipe::State;
-        let rig = Rig::new();
-        stored(&rig, "mine", plugin("mine", ""));
-        let n = stored(&rig, "mine", plugin("mine", "about = \"two\"\n"));
-        threw(&rig, n, "BOOM");
-        assert_eq!(pane_on(&rig, BOOM).state, State::Fault);
-        seat(&rig, n - 1);
-        threw(&rig, n - 1, "BOOM");
-        assert_eq!(
-            pane_on(&rig, BOOM).state,
-            State::Fault,
-            "the version before throws too"
-        );
-    }
-
-    /// waveA:44 W1: a version that fails to start seats nothing, so the
-    /// seated version's fault stands.
-    #[test]
-    fn heavy_a_seat_refused_at_its_start_keeps_the_fault() {
-        use crate::recipe::State;
-        let rig = Rig::new();
-        let n = stored(&rig, "mine", plugin("mine", ""));
-        threw(&rig, n, "BOOM");
-        let two = exits(&rig);
-        let refused = rig
-            .rt
-            .block_on(rig.installed.seat_version("mine", two, true));
-        assert_eq!(refused.expect_err("its start fails").status, 502);
-        assert_eq!(pane_on(&rig, BOOM).state, State::Fault);
-    }
-
-    /// An enable refused at its start seats nothing: the seated version's
-    /// throw stays past its seat. Off or unseated, no pane shows it, so the
-    /// kept throws are read.
-    #[test]
-    fn heavy_an_enable_refused_at_its_start_keeps_the_fault() {
-        let rig = Rig::new();
-        stored(&rig, "mine", plugin("mine", ""));
         rig.rt.block_on(rig.installed.disable("mine")).unwrap();
         let two = exits(&rig);
         seat(&rig, two);
@@ -1236,7 +1170,7 @@ p.run();
         let refused = rig.rt.block_on(rig.installed.enable("mine", None, false));
         assert_eq!(refused.expect_err("its start fails").status, 502);
         let thrown = crate::install::lock(&rig.installed.health.0)["mine"].thrown(two);
-        assert_eq!(thrown.len(), 1);
+        assert_eq!(thrown.len(), 1, "a refused enable seats nothing");
     }
 
     /// `mine`'s next version, stored unseated, whose process throws before its hello.
@@ -1255,9 +1189,13 @@ p.run();
     }
 
     /// M8 Decision 2: a throw of the version seated, newer than its seat, is
-    /// its pane's `fault`, worded off the row, while health reads `live`.
+    /// its pane's `fault`, worded off the row, while health reads `live`. A
+    /// seat past the throw is `live`: the version before, and the one that
+    /// threw seated again, whose throw is older than its seat. waveA:44 W1: a
+    /// version that fails to start seats nothing, so the seated version's
+    /// fault stands.
     #[test]
-    fn heavy_a_throw_of_the_seated_version_is_a_fault_pane() {
+    fn heavy_a_pane_is_fault_for_a_throw_of_its_seated_version_since_that_was_seated() {
         use crate::recipe::{PaneState, State};
         let rig = Rig::new();
         stored(&rig, "mine", plugin("mine", ""));
@@ -1266,6 +1204,12 @@ p.run();
             file(MANIFEST, &manifest("mine", "")),
         ];
         assert_eq!(stored(&rig, "mine", throws), 2);
+        threw(&rig, 2, "BOOM");
+        assert_eq!(
+            pane_on(&rig, BOOM).state,
+            State::Fault,
+            "right after a seat"
+        );
         let live = PaneState {
             state: State::Live,
             sentence: None,
@@ -1282,24 +1226,16 @@ p.run();
                 would: Vec::new(),
             }
         );
-    }
 
-    /// A seat past the throw is `live`: the version before, and the one
-    /// that threw seated again, whose throw is older than its seat.
-    #[test]
-    fn heavy_a_seat_past_the_throw_is_live() {
-        use crate::recipe::State;
-        let rig = Rig::new();
-        stored(&rig, "mine", plugin("mine", ""));
-        let throws = vec![
-            file("main.ts", THROWS),
-            file(MANIFEST, &manifest("mine", "")),
-        ];
-        stored(&rig, "mine", throws);
-        read_once(&rig);
-        assert_eq!(pane(&rig).state, State::Fault);
         seat(&rig, 1);
         assert_eq!((pane(&rig).state, pane(&rig).sentence), (State::Live, None));
+        threw(&rig, 1, "BOOM");
+        assert_eq!(
+            pane_on(&rig, BOOM).state,
+            State::Fault,
+            "the version before throws too"
+        );
+
         seat(&rig, 2);
         assert_eq!(
             pane(&rig).state,
@@ -1308,6 +1244,13 @@ p.run();
         );
         read_once(&rig);
         assert_eq!(pane(&rig).state, State::Fault, "it throws again");
+
+        let three = exits(&rig);
+        let refused = rig
+            .rt
+            .block_on(rig.installed.seat_version("mine", three, true));
+        assert_eq!(refused.expect_err("its start fails").status, 502);
+        assert_eq!(pane(&rig).state, State::Fault, "a refused seat clears none");
     }
 
     /// `kids`, a `TAJI_PLUGINS` process plugin under `root`: its process
@@ -1425,13 +1368,31 @@ done
         (rig, plugins)
     }
 
+    /// Decision 14: a sidecar's or a child's log tail is served to `local`
+    /// and `sheet` alone, as is the `main` tail of any plugin the agent did
+    /// not write; a written plugin's `main` tail goes to every token, as
+    /// before (`heavy_a_throws_fault_carries_its_file_line_and_version`).
     /// Done-when: health lists `main`, each sidecar and each child, for a
     /// plugin no written record holds; a compiled-in plugin, which runs no
     /// process of its own, lists its sidecars alone. Each fault of a plugin
     /// with no written version reads `version: null`.
     #[test]
-    fn heavy_health_lists_main_each_sidecar_and_each_child() {
+    fn heavy_health_lists_each_program_and_serves_the_agent_and_page_no_log_tail() {
+        use taji_plugin::Scope;
         let (rig, _plugins) = booted();
+        for scope in [Scope::Local, Scope::Agent, Scope::Page, Scope::Sheet] {
+            let read = crate::wire::to_wire(rig.installed.health("kids", scope).unwrap());
+            let tails: Vec<bool> = (read["processes"].as_array().unwrap().iter())
+                .map(|row| row["log_tail"].is_array())
+                .collect();
+            let served = matches!(scope, Scope::Local | Scope::Sheet);
+            assert_eq!(tails, [served, served, served], "{scope}: {read}");
+        }
+        for scope in [Scope::Agent, Scope::Page] {
+            let read = crate::wire::to_wire(rig.installed.health("absent", scope).unwrap());
+            assert_eq!(read["processes"][0]["log_tail"], Value::Null, "{scope}");
+        }
+
         let read = health(&rig, "kids");
         let rows = read["processes"].as_array().unwrap();
         let names: Vec<_> = rows.iter().map(|row| row["name"].clone()).collect();
@@ -1492,27 +1453,5 @@ done
         let main = &health(&rig, "kids")["processes"][0];
         assert_eq!(main["name"], "main");
         assert!(main["faults"].as_array().unwrap().is_empty(), "{main}");
-    }
-
-    /// Decision 14: a sidecar's or a child's log tail is served to `local`
-    /// and `sheet` alone, as is the `main` tail of any plugin the agent did
-    /// not write; a written plugin's `main` tail goes to every token, as
-    /// before (`heavy_a_throws_fault_carries_its_file_line_and_version`).
-    #[test]
-    fn heavy_health_serves_no_sidecar_log_tail_to_the_agent_or_page() {
-        use taji_plugin::Scope;
-        let (rig, _plugins) = booted();
-        for scope in [Scope::Local, Scope::Agent, Scope::Page, Scope::Sheet] {
-            let read = crate::wire::to_wire(rig.installed.health("kids", scope).unwrap());
-            let tails: Vec<bool> = (read["processes"].as_array().unwrap().iter())
-                .map(|row| row["log_tail"].is_array())
-                .collect();
-            let served = matches!(scope, Scope::Local | Scope::Sheet);
-            assert_eq!(tails, [served, served, served], "{scope}: {read}");
-        }
-        for scope in [Scope::Agent, Scope::Page] {
-            let read = crate::wire::to_wire(rig.installed.health("absent", scope).unwrap());
-            assert_eq!(read["processes"][0]["log_tail"], Value::Null, "{scope}");
-        }
     }
 }
