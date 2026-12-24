@@ -75,6 +75,13 @@ taji-gemini = { workspace = true }
 taji-imessage = { workspace = true }
 
 [dev-dependencies]
+# `fake`, and no test's kernel in the person's `~/.taji`. The kernel's own tests that link it as a crate live here: a
+# dev-dependency of `taji` on itself holds its unit tests' build back until the whole crate is built once.
+taji = { path = "../taji", features = ["test-support"] }
+taji-chart = { path = "../taji-chart" }
+taji-chart-objects = { path = "../taji-chart-objects" }
+taji-pane-layout = { path = "../taji-pane-layout" }
+async-trait.workspace = true
 # `examples/hello.rs` composes it.
 hello = { path = "../../../plugins/hello" }
 arrow = { version = "60", default-features = false, features = ["ipc"] }

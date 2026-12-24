@@ -192,8 +192,6 @@ taji-types = { workspace = true, features = ["testing"] }
 # `oauth.rs`'s Schwab exchange golden runs over its `Upstream`.
 taji-brokerage = { workspace = true, features = ["egress-harness"] }
 tempfile = "3"
-# `fake` as a dependent's tests reach it, for `tests/fake.rs`.
-taji = { path = ".", features = ["test-support"] }
 # `subcommands.rs`'s tests read the toolchain file.
 toml.workspace = true
 chrono.workspace = true

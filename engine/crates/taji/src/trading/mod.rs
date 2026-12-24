@@ -2,9 +2,9 @@
 //!
 //! No money-shaped state lives here. The draft, the plan, the pending reprice
 //! and the venue's last word on every order are the model's, read off its tree;
-//! what is here is the geometry that draws the answer. `tests/trading_vs_code.rs`
-//! scans this directory to keep any edge to the assistant runtime from ever
-//! appearing.
+//! what is here is the geometry that draws the answer. `taji-open`'s
+//! `tests/trading_vs_code.rs` scans this directory to keep any edge to the
+//! assistant runtime from ever appearing.
 
 pub mod bridge;
 pub mod config;
