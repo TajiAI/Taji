@@ -1340,22 +1340,71 @@ mod tests {
         }
     }
 
-    /// While its order moves to the ticket an approval is neither approved, declined, edited again,
-    /// expired nor forgotten, and asked for again it answers as it stood. The seat refused, it
-    /// stands as it was; taken, one waiting is declined and a second edit names that draft. One
-    /// being sent, or sent, does not move.
+    /// `editable` is what an edit would answer: an order waiting, declined, expired or refused goes
+    /// to the ticket, and one sent, being sent, walking its price or no order at all does not.
+    /// While it moves its approval is neither approved, declined, edited again, expired nor
+    /// forgotten, and asked for again it answers as it stood. The seat refused, it stands as it was;
+    /// taken, one waiting is declined and a second edit names that draft.
     #[test]
     fn an_order_moving_to_the_ticket_is_nowhere_else() {
         const HOME: &str = "trading/taji_sim/draft/place";
         let t0 = 1_800_000_000;
         let late = t0 + 3 * APPROVAL_LIFE;
-        let rev = Uuid::from_u128(9);
+        let (rev, staged) = (Uuid::from_u128(9), Uuid::from_u128(7));
         let price = |cents| rust_decimal::Decimal::new(cents, 2);
         let item = "equity:RKLB".parse().expect("an item");
         let buy = taji_brokerage::intent::Side::Buy;
         let order = Draft::human(item, price(1250), price(1260), buy);
+        let mut walks = order.clone();
+        walks.chase = Some(taji_brokerage::intent::Chase {
+            every_secs: 5,
+            step: price(1),
+            cap: price(1250),
+            then: taji_brokerage::intent::ChaseEnd::Hold,
+        });
+        let card = |order: &Draft| Some(OrderAt::Card(Box::new(order.clone())));
+        let refused = |code: Code| Some(Reply::refusal(code, "nothing was sent"));
+        let sent = Reply::json(202, &json!({ "intent_id": Uuid::from_u128(1) }));
         let said = |reply: &Reply| (reply.status, body(reply));
-        for state in ["pending", "declined"] {
+        for (what, held, answered, at, state, editable) in [
+            ("waiting", card(&order), None, t0, "pending", true),
+            (
+                "staged",
+                Some(OrderAt::Ticket(staged)),
+                None,
+                t0,
+                "pending",
+                true,
+            ),
+            ("declined", card(&order), None, t0, "declined", true),
+            (
+                "expired",
+                card(&order),
+                None,
+                t0 + APPROVAL_LIFE,
+                "expired",
+                true,
+            ),
+            (
+                "refused",
+                card(&order),
+                refused(Code::StaleDraft),
+                t0,
+                "done",
+                true,
+            ),
+            (
+                "going out",
+                card(&order),
+                refused(Code::InFlight),
+                t0,
+                "done",
+                false,
+            ),
+            ("sent", card(&order), Some(sent), t0, "done", false),
+            ("walks its price", card(&walks), None, t0, "pending", false),
+            ("no order", None, None, t0, "pending", false),
+        ] {
             let approvals = Approvals::new(Stamper::booted());
             let asked = json!({ "draft": { "qty": "1" }, "intent_id": Uuid::from_u128(2) });
             let ask = Ask::of(&asked);
@@ -1363,21 +1412,44 @@ mod tests {
                 route: HOME.into(),
                 body: asked,
                 ask: ask.clone(),
-                held: Some(OrderAt::Card(Box::new(order.clone()))),
+                held,
                 ..parked()
             };
             let first = body(&approvals.park(parks, false, t0));
             let id = first["approval"].as_str().expect("an id");
-            if state == "declined" {
+            let stays = || {
+                let reply = approvals.edit(id, Scope::Page, at, |_, _, _| panic!("{what}: moved"));
+                (reply.status, body(&reply)["state"].clone())
+            };
+            if what == "declined" {
                 approvals.decline(id, Scope::Page, t0);
+            }
+            if let Some(answer) = answered {
+                approvals.approve(id, Scope::Page, t0, |_, _, _| {
+                    assert_eq!(stays(), (409, json!("approved")), "{what}: being sent");
+                    answer
+                });
             }
             let read = |now| said(&approvals.read(Some(id), now));
             let again = |now| {
                 let ask = ask.as_ref().expect("an ask");
                 approvals.again(HOME, ask, false, now).as_ref().map(said)
             };
-            let (stood, repeat) = (read(t0), again(t0));
-            assert_eq!(stood.1["state"], state);
+            let (stood, repeat) = (read(at), again(at));
+            assert_eq!(
+                (&stood.1["state"], &stood.1["editable"]),
+                (&json!(state), &json!(editable)),
+                "{what}"
+            );
+            if !editable {
+                let refusal = match state {
+                    "done" => (409, json!("done")),
+                    _ => (400, Value::Null),
+                };
+                assert_eq!(stays(), refusal, "{what}");
+                continue;
+            }
+
             let mut going = stood.clone();
             going.1["editable"] = json!(false);
             let moving = |route: &str, seating: &Value, by: Scope| {
@@ -1385,11 +1457,14 @@ mod tests {
                     (route, by),
                     ("trading/taji_sim/draft/seat_built", Scope::Page)
                 );
-                assert_eq!(seating["order"]["price"], "12.50", "{seating}");
-                let nothing = |_: &str, _: &Value, _: Scope| panic!("{state}: moved twice");
+                match what {
+                    "staged" => assert_eq!(seating, &json!({ "rev": staged })),
+                    _ => assert_eq!(seating["order"]["price"], "12.50", "{seating}"),
+                }
+                let nothing = |_: &str, _: &Value, _: Scope| panic!("{what}: moved twice");
                 let reason = format!("approval {id} is being moved to the ticket");
                 let refusal = json!({ "error": "state", "reason": reason, "state": state });
-                for (what, reply) in [
+                for (act, reply) in [
                     (
                         "approved",
                         approvals.approve(id, Scope::Page, late, nothing),
@@ -1397,14 +1472,14 @@ mod tests {
                     ("declined", approvals.decline(id, Scope::Page, late)),
                     ("edited", approvals.edit(id, Scope::Page, late, nothing)),
                 ] {
-                    assert_eq!(said(&reply), (409, refusal.clone()), "{state}: {what}");
+                    assert_eq!(said(&reply), (409, refusal.clone()), "{what}: {act}");
                 }
-                assert_eq!(read(late), going, "{state}: neither expired nor forgotten");
-                assert_eq!(again(late), repeat, "{state}: asked for again");
+                assert_eq!(read(late), going, "{what}: neither expired nor forgotten");
+                assert_eq!(again(late), repeat, "{what}: asked for again");
             };
             let full = Reply::refusal(Code::DraftOccupied, "full");
             for seats in [false, true] {
-                let answer = approvals.edit(id, Scope::Page, t0, |route, seating, by| {
+                let answer = approvals.edit(id, Scope::Page, at, |route, seating, by| {
                     moving(route, seating, by);
                     match seats {
                         true => Reply::json(200, &json!({ "node": "n", "rev": rev })),
@@ -1412,104 +1487,26 @@ mod tests {
                     }
                 });
                 if !seats {
-                    assert_eq!(said(&answer), said(&full), "{state}");
-                    assert_eq!(read(t0), stood, "{state}: a seat refused leaves it");
+                    assert_eq!(said(&answer), said(&full), "{what}");
+                    assert_eq!(read(at), stood, "{what}: a seat refused leaves it");
                     continue;
                 }
+                let left = match state {
+                    "pending" => "declined",
+                    ended => ended,
+                };
                 assert_eq!(
                     (answer.status, &body(&answer)["state"]),
-                    (200, &json!("declined"))
+                    (200, &json!(left)),
+                    "{what}"
                 );
-                assert_eq!(read(t0), said(&answer), "{state}");
+                assert_eq!(read(at), said(&answer), "{what}");
             }
-            approvals.edit(id, Scope::Page, t0, |_, seating, _| {
-                assert_eq!(seating, &json!({ "rev": rev }), "{state}: in the ticket");
+            let second = approvals.edit(id, Scope::Page, at, |_, seating, _| {
+                assert_eq!(seating, &json!({ "rev": rev }), "{what}: in the ticket");
                 full.clone()
             });
-        }
-
-        let approvals = Approvals::new(Stamper::booted());
-        let parks = Parked {
-            held: Some(OrderAt::Card(Box::new(order))),
-            ..parked()
-        };
-        let parked = body(&approvals.park(parks, false, t0));
-        let id = parked["approval"].as_str().expect("an id");
-        let stays = |state: &str| {
-            let reply = approvals.edit(id, Scope::Page, t0, |_, _, _| panic!("{state}: moved"));
-            let said = body(&reply);
-            assert_eq!(
-                (reply.status, &said["state"]),
-                (409, &json!(state)),
-                "{said}"
-            );
-        };
-        approvals.approve(id, Scope::Page, t0, |_, _, _| {
-            stays("approved");
-            Reply::json(202, &json!({ "intent_id": rev }))
-        });
-        stays("done");
-    }
-
-    /// `editable` is what an edit would answer: an order waiting, declined, expired or refused is
-    /// taken, and one sent, being sent, walking its price or no order at all is not.
-    #[test]
-    fn an_approval_is_editable_where_an_edit_would_be_taken() {
-        let t0 = 1_800_000_000;
-        let price = rust_decimal::Decimal::new(1250, 2);
-        let item = "equity:RKLB".parse().expect("an item");
-        let buy = taji_brokerage::intent::Side::Buy;
-        let order = Draft::human(item, price, price, buy);
-        let mut walks = order.clone();
-        walks.chase = Some(taji_brokerage::intent::Chase {
-            every_secs: 5,
-            step: rust_decimal::Decimal::new(1, 2),
-            cap: price,
-            then: taji_brokerage::intent::ChaseEnd::Hold,
-        });
-        let card = |order: &Draft| Some(OrderAt::Card(Box::new(order.clone())));
-        let refused = |code: Code| Some(Reply::refusal(code, "nothing was sent"));
-        let sent = Reply::json(202, &json!({ "intent_id": Uuid::from_u128(1) }));
-        for (what, held, answered, at, editable) in [
-            ("waiting", card(&order), None, t0, true),
-            (
-                "staged",
-                Some(OrderAt::Ticket(Uuid::from_u128(9))),
-                None,
-                t0,
-                true,
-            ),
-            ("expired", card(&order), None, t0 + APPROVAL_LIFE, true),
-            ("refused", card(&order), refused(Code::StaleDraft), t0, true),
-            (
-                "going out",
-                card(&order),
-                refused(Code::InFlight),
-                t0,
-                false,
-            ),
-            ("sent", card(&order), Some(sent), t0, false),
-            ("walks its price", card(&walks), None, t0, false),
-            ("no order", None, None, t0, false),
-        ] {
-            let approvals = Approvals::new(Stamper::booted());
-            let parks = Parked { held, ..parked() };
-            let id = body(&approvals.park(parks, false, t0))["approval"]
-                .as_str()
-                .expect("an id")
-                .to_string();
-            if let Some(answer) = answered {
-                approvals.approve(&id, Scope::Page, t0, |_, _, _| answer);
-            }
-            let read = body(&approvals.read(Some(&id), at));
-            let taken = approvals.edit(&id, Scope::Page, at, |_, _, _| {
-                Reply::json(200, &json!({ "rev": Uuid::from_u128(9) }))
-            });
-            assert_eq!(
-                (&read["editable"], taken.status == 200),
-                (&json!(editable), editable),
-                "{what}: {read}"
-            );
+            assert_eq!(said(&second), said(&full), "{what}: edited again");
         }
     }
 

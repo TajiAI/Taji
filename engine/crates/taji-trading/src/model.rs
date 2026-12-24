@@ -28854,25 +28854,6 @@ mod tests {
         model.launch(id, Box::pin(place)).await;
     }
 
-    /// A place that ends refused with its order in the journal is no refusal: the venue may hold it.
-    #[tokio::test]
-    async fn a_place_ended_with_its_order_journaled_is_answered_by_the_journal() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let (journaled, unsent) = (
-            taji_types::ids::mint("intent"),
-            taji_types::ids::mint("intent"),
-        );
-        launched_limit(&model, journaled).await;
-        model.settle().await;
-        let ended = |id| model.launch(id, Box::pin(async { "the venue did not accept the entry" }));
-        assert_eq!(ended(journaled).await, None);
-        assert_eq!(
-            ended(unsent).await,
-            Some("the venue did not accept the entry")
-        );
-    }
-
     /// drill-trade-7: a cancel-all sent once a place has answered, its POST still out, cancels
     /// that order; it answered `CANCELLED 0 of 0`.
     #[tokio::test]
@@ -29022,11 +29003,27 @@ mod tests {
     }
 
     /// `fitted` answers what staging the same draft seats, or its refusal, and
-    /// writes nothing while the ticket holds the trader's.
+    /// writes nothing while the ticket holds the trader's. A stage asks the venue a
+    /// contract's unknown point value and seats the ticket's draft again with it;
+    /// `fitted` asks nothing.
     #[tokio::test]
     async fn a_fitted_draft_is_the_one_a_stage_seats_and_nothing_is_written() {
         let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
+        let model = points_model(dir.path(), Some(d(2, 0))).await;
+        let future = item("future:XYZZ26");
+        let draft = Draft::human(future.clone(), d(21000, 0), d(21010, 0), Side::Buy);
+        let learnt = async || {
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            model.per_point(&future)
+        };
+        model.fitted(draft.clone()).expect("the future fits");
+        assert_eq!(learnt().await, None, "nothing was asked");
+        model.stage(draft).expect("the future seats");
+        assert_eq!(learnt().await, Some(d(2, 0)), "a stage's ask lands by then");
+
+        model.mark("AMD", SPOT, taji_types::clock::now());
         let on = |symbol: &str, price, exec, set: &dyn Fn(&mut Draft)| {
             let mut draft = Draft::human(item(symbol), price, SPOT, Side::Buy);
             draft.inferred.exec = exec;
@@ -29200,80 +29197,9 @@ mod tests {
         }
     }
 
-    /// A stage asks the venue a contract's unknown point value and seats the
-    /// ticket's draft again with it; `fitted` asks nothing.
-    #[tokio::test]
-    async fn a_fitted_future_asks_no_point_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = points_model(dir.path(), Some(d(2, 0))).await;
-        let future = item("future:XYZZ26");
-        let draft = Draft::human(future.clone(), d(21000, 0), d(21010, 0), Side::Buy);
-        let learnt = async || {
-            for _ in 0..100 {
-                tokio::task::yield_now().await;
-            }
-            model.per_point(&future)
-        };
-
-        model.fitted(draft.clone()).expect("the future fits");
-        assert_eq!(learnt().await, None, "nothing was asked");
-        model.stage(draft).expect("the future seats");
-        assert_eq!(learnt().await, Some(d(2, 0)), "a stage's ask lands by then");
-    }
-
-    /// A draft held as JSON and read back is the same order: every field,
-    /// `rev` included, and so the kind it sends.
-    #[test]
-    fn a_held_draft_reads_back_as_the_same_order() {
-        let mut bracket = traders();
-        bracket.inferred.exec = Exec::StpLmt;
-        bracket.limit = Some(d(20600, 2));
-        bracket.risk_budget = Some(d(100, 0));
-        bracket.notional = Some(d(5000, 0));
-        bracket.tif = Tif::Gtc;
-        bracket.session = Some(EquitySession::Regular);
-        bracket.resting = Some(EquitySession::Extended);
-        bracket.actor = Actor::Agent {
-            session_id: "s".into(),
-            rationale: "r".into(),
-        };
-        bracket.live = true;
-        bracket.object = Some("line-1".into());
-        bracket.replaces = Some(Uuid::from_u128(1));
-        bracket.track = Some(Track::Mid);
-        bracket.rev = Uuid::from_u128(2);
-        let mut trailing = draft();
-        trailing.inferred = Inferred {
-            side: Side::Sell,
-            exec: Exec::Trail(Trail::Percent(d(15, 1))),
-        };
-        trailing.chase = Some(intent::Chase {
-            every_secs: 15,
-            step: d(1, 2),
-            cap: d(20600, 2),
-            then: intent::ChaseEnd::default(),
-        });
-        let mut spread = vertical(
-            NetPrice::Credit(d(200, 2)),
-            d(2, 0),
-            vec![pair(d(100, 2), d(300, 2))],
-        );
-        spread.orders = OrderCoverage::default();
-
-        for (what, held) in [
-            ("a bracket", bracket),
-            ("a trailing stop", trailing),
-            ("a spread", spread),
-        ] {
-            let bytes = serde_json::to_vec(&held).expect("a draft serializes");
-            let read: Draft = serde_json::from_slice(&bytes).expect("and reads back");
-            assert_eq!(read, held, "{what}");
-            assert_eq!(read.kind(), held.kind(), "{what}'s order");
-        }
-    }
-
     /// A draft's kind is its order with every exit on it: a pair the size
-    /// gives no share is none.
+    /// gives no share is none. A draft held as JSON and read back is the same
+    /// order: every field, `rev` included, and so the kind it sends.
     #[test]
     fn a_drafts_kind_carries_every_exit() {
         let pairs = vec![pair(d(21000, 2), d(20000, 2)), stop_only(d(19900, 2))];
@@ -29322,6 +29248,52 @@ mod tests {
             }
             assert_eq!(kind, draft.order(ACCOUNT).kind, "{what}: the entry");
         }
+
+        let mut bracket = traders();
+        bracket.inferred.exec = Exec::StpLmt;
+        bracket.limit = Some(d(20600, 2));
+        bracket.risk_budget = Some(d(100, 0));
+        bracket.notional = Some(d(5000, 0));
+        bracket.tif = Tif::Gtc;
+        bracket.session = Some(EquitySession::Regular);
+        bracket.resting = Some(EquitySession::Extended);
+        bracket.actor = Actor::Agent {
+            session_id: "s".into(),
+            rationale: "r".into(),
+        };
+        bracket.live = true;
+        bracket.object = Some("line-1".into());
+        bracket.replaces = Some(Uuid::from_u128(1));
+        bracket.track = Some(Track::Mid);
+        bracket.rev = Uuid::from_u128(2);
+        let mut trailing = draft();
+        trailing.inferred = Inferred {
+            side: Side::Sell,
+            exec: Exec::Trail(Trail::Percent(d(15, 1))),
+        };
+        trailing.chase = Some(intent::Chase {
+            every_secs: 15,
+            step: d(1, 2),
+            cap: d(20600, 2),
+            then: intent::ChaseEnd::default(),
+        });
+        let mut spread = vertical(
+            NetPrice::Credit(d(200, 2)),
+            d(2, 0),
+            vec![pair(d(100, 2), d(300, 2))],
+        );
+        spread.orders = OrderCoverage::default();
+
+        for (what, held) in [
+            ("a bracket", bracket),
+            ("a trailing stop", trailing),
+            ("a spread", spread),
+        ] {
+            let bytes = serde_json::to_vec(&held).expect("a draft serializes");
+            let read: Draft = serde_json::from_slice(&bytes).expect("and reads back");
+            assert_eq!(read, held, "{what}");
+            assert_eq!(read.kind(), held.kind(), "{what}'s order");
+        }
     }
 
     /// A limit of 3 AMD, and with `pairs` its bracket, as a request builds one.
@@ -29344,7 +29316,8 @@ mod tests {
 
     /// An order that is not in the slot goes out, or is refused, at its own
     /// node: the ticket's draft, the place out on it, its seed and its file
-    /// stand as they were, and nothing is framed on `draft`.
+    /// stand as they were, and nothing is framed on `draft`. One that goes out is
+    /// the one its ticket would send, whatever its shape.
     #[tokio::test]
     async fn a_slotless_place_leaves_the_ticket_alone() {
         use crate::arms::Refuses;
@@ -29365,6 +29338,19 @@ mod tests {
             ];
             draft.net = Some(NetPrice::Debit(d(200, 2)));
         });
+        let stopped = with(built(vec![]), &|draft| {
+            draft.inferred.exec = Exec::Stp;
+            draft.price = d(22000, 2);
+        });
+        let stop_limit = with(built(vec![]), &|draft| {
+            draft.inferred.exec = Exec::StpLmt;
+            draft.price = d(22000, 2);
+            draft.limit = Some(d(22100, 2));
+        });
+        let trailing = with(built(vec![]), &|draft| {
+            draft.inferred.exec = Exec::Trail(Trail::Amount(d(1, 0)));
+        });
+        let tranches = built(vec![pairs()[0].clone(), stop_only(d(19900, 2))]);
         let stop = with(built(pairs()), &|draft| draft.inferred.exec = Exec::Stp);
         let minutes = with(built(pairs()), &|draft| draft.tif = Tif::Minutes);
         let sizeless = with(built(vec![]), &|draft| draft.qty = Decimal::ZERO);
@@ -29389,6 +29375,24 @@ mod tests {
             ),
             ("a market order", rests, staged, Some(market), false, None),
             ("a spread", rests, staged, Some(spread), false, None),
+            ("a stop", rests, staged, Some(stopped), false, None),
+            ("a stop limit", rests, staged, Some(stop_limit), false, None),
+            (
+                "a trailing stop",
+                rests,
+                staged,
+                Some(trailing),
+                false,
+                None,
+            ),
+            (
+                "a bracket of two tranches",
+                rests,
+                staged,
+                Some(tranches),
+                false,
+                None,
+            ),
             (
                 "a bracket on the ticket's symbol",
                 rests,
@@ -29488,17 +29492,16 @@ mod tests {
             let (before, plans) = (slot(&model), format!("{:?}", model.plans()));
             let mut heard = model.subscribe();
             let id = taji_types::ids::mint("intent");
+            let order = match (&asked, refused) {
+                (Some(asked), None) => model.fitted(asked.clone()).expect(what),
+                (Some(asked), Some(_)) => asked.clone(),
+                (None, _) => staged,
+            };
 
             let placed = model
-                .place_built(
-                    asked.unwrap_or(staged),
-                    live,
-                    Actor::Human,
-                    id,
-                    None,
-                    &Shown::default(),
-                )
+                .place_built(order, live, Actor::Human, id, None, &Shown::default())
                 .await;
+            let sent = sent_kinds(&model);
             model.settle().await;
 
             assert_eq!(slot(&model), before, "{what}: the slot moved");
@@ -29519,6 +29522,15 @@ mod tests {
                 assert_eq!(placed.ok(), Some(id), "{what}: it goes under its id");
                 assert!(journals_under(&model, id).await, "{what}: it was sent");
                 assert_eq!(failed, Vec::<String>::new(), "{what}: nothing failed");
+                assert_eq!(sent.len(), 1, "{what}: one order");
+                let Some(asked) = asked else {
+                    continue;
+                };
+                let dir = tempfile::tempdir().unwrap();
+                let ticket = bracketing(dir.path(), refuses).await;
+                ticket.stage_shaped(asked).expect(what);
+                ticket.place(false).await.expect(what);
+                assert_eq!(sent, sent_kinds(&ticket), "{what}: the ticket's differs");
                 continue;
             };
             let err = placed.expect_err(what);
@@ -29577,9 +29589,10 @@ mod tests {
     }
 
     /// An auction order its session's cutoff has passed is refused before it is
-    /// on file, so its place answers why and never that it was sent.
+    /// on file, so its place answers why and never that it was sent. A place that
+    /// ends refused with its order on file is no refusal: the venue may hold it.
     #[tokio::test]
-    async fn an_auction_order_past_its_cutoff_is_refused_not_sent() {
+    async fn a_place_is_refused_only_where_its_order_is_not_on_file() {
         // 15:49 and 15:51 in New York: the close's cutoff is 15:50.
         for (at, sent) in [
             ("2026-12-16T20:49:00Z", true),
@@ -29610,188 +29623,23 @@ mod tests {
                     );
                 }
             }
+            model.settle().await;
+            let ended = async { "the venue did not accept the entry" };
+            assert_eq!(
+                model.launch(id, Box::pin(ended)).await,
+                (!sent).then_some("the venue did not accept the entry"),
+                "{at}: a place of it that ends refused"
+            );
         }
     }
 
-    /// An order shown to reduce a position is refused once it would not, by what
-    /// is held and what every other order there still has to trade: working, the
-    /// venue's own, or cleared before it and not in the book yet. An exit goes
-    /// with the position, so it is not counted.
+    /// What an order does to the position counts what is held and what every other
+    /// entry on its side still has to trade, the venue's own among them, and no exit:
+    /// one goes with the position. An order shown to reduce it is refused once it would
+    /// not, in words that say what it would do, and counts one cleared before it and
+    /// not in the book yet. Over an open break it is not known.
     #[tokio::test]
     async fn an_order_that_no_longer_reduces_the_position_is_refused() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let model = model(dir.path()).await;
-        model.root.sighted(ACCOUNT).await.expect("a pass");
-        let sell = |qty| limit("AMD", Side::Sell, qty, d(90000, 2));
-        let clear = |kind: &OrderKind| {
-            let id = taji_types::ids::mint("intent");
-            model.new_order(id, kind).expect("no close is out")
-        };
-        let reducing = Shown {
-            reduces: vec!["AMD".into()],
-            limited: true,
-        };
-        let judged = |qty, cleared: &Clearance| match model.as_shown(
-            &sell(qty),
-            None,
-            &reducing,
-            cleared,
-            UNSENT,
-        ) {
-            Ok(()) => None,
-            Err(TradingError::Break {
-                word: Word::Moved,
-                detail,
-            }) => Some(detail),
-            Err(err) => panic!("{err:?}"),
-        };
-        let refused = |now: &str, does: &str| {
-            Some(format!(
-                "AMD on {ACCOUNT} is now {now}: this would {does}, not reduce your position; nothing was sent"
-            ))
-        };
-        assert_eq!(
-            judged(100, &clear(&sell(100))),
-            refused("0", "open a short of 100")
-        );
-        let reduces = |qty| (model.moves(&sell(qty), None)).is_some_and(|moves| moves[0].reduces());
-        let amd = item("equity:AMD");
-        // An OTO's stop for all of it rests at the venue.
-        (model.seed_filled_oto(&amd, d(100, 0), d(210, 0), d(200, 0))).await;
-        assert!(reduces(100), "its stop is not counted");
-        assert!(!reduces(101));
-        assert_eq!(judged(100, &clear(&sell(100))), None);
-        assert_eq!(
-            judged(140, &clear(&sell(140))),
-            refused("100", "sell 100 and open a short of 40")
-        );
-        assert_eq!(
-            model
-                .as_shown(
-                    &sell(140),
-                    None,
-                    &Shown::default(),
-                    &clear(&sell(140)),
-                    UNSENT
-                )
-                .map_err(|e| e.to_string()),
-            Ok(()),
-            "its card never said it reduces"
-        );
-
-        let (first, second) = (clear(&sell(60)), clear(&sell(60)));
-        assert_eq!(judged(60, &first), None, "the first of two at once");
-        assert_eq!(
-            judged(60, &second),
-            refused(
-                "100, and a sell of 60 is already working",
-                "sell 40 and open a short of 20"
-            ),
-            "the second counts the first"
-        );
-        drop(first);
-        assert_eq!(judged(60, &second), None, "the first ended");
-        drop(second);
-        let mut pair = sell(60);
-        if let OrderKind::Order { entry, .. } = &mut pair {
-            *entry = None;
-        }
-        let (_exits, _buy) = (clear(&pair), clear(&limit("AMD", Side::Buy, 60, d(100, 2))));
-        assert_eq!(
-            judged(100, &clear(&sell(100))),
-            None,
-            "an exit pair and a buy beside it"
-        );
-
-        let resting = taji_types::ids::mint("intent");
-        model.mark("AMD", d(210, 0), taji_types::clock::now());
-        (model
-            .place_order(sell(30), None, Actor::Human, false, None, resting)
-            .await)
-            .expect("a resting sell");
-        model.settle().await;
-        assert_eq!(
-            judged(100, &clear(&sell(100))),
-            refused(
-                "100, and a sell of 30 is already working",
-                "sell 70 and open a short of 30"
-            )
-        );
-        let mut foreign = foreign_order();
-        foreign.asked.as_mut().expect("its ask").side = Side::Sell;
-        foreign.legs[0].side = Side::Sell;
-        (model.root.sim(ACCOUNT).expect("a sim-armed account")).inject_foreign(foreign);
-        model.root.sighted(ACCOUNT).await.expect("a pass");
-        assert_eq!(
-            judged(100, &clear(&sell(100))),
-            refused(
-                "100, and sells of 35 are already working",
-                "sell 65 and open a short of 35"
-            ),
-            "beside one placed outside Taji"
-        );
-        // An order that takes its place does not count it, and is judged before it is
-        // moved or cancelled.
-        let mut instead = built(vec![]);
-        (instead.inferred.side, instead.price) = (Side::Sell, d(90000, 2));
-        instead.replaces = Some(resting);
-        let mut unseen = foreign_order();
-        unseen.order_id = "foreign-3".into();
-        unseen.asked.as_mut().expect("its ask").side = Side::Sell;
-        unseen.legs[0].side = Side::Sell;
-        let mut unseen = Some(unseen);
-        for (qty, refused, left) in [
-            (
-                140,
-                refused(
-                    "100, and a sell of 5 is already working",
-                    "sell 95 and open a short of 45",
-                ),
-                35,
-            ),
-            (95, None, 100),
-            // One placed outside Taji that the pass after the cancel is first to list.
-            (
-                94,
-                refused(
-                    "100, and sells of 10 are already working",
-                    "sell 90 and open a short of 4",
-                )
-                .map(|why| why.replace(UNSENT, REPLACED)),
-                10,
-            ),
-        ] {
-            instead.qty = d(qty, 0);
-            if qty == 94 {
-                (model.root.sim(ACCOUNT).expect("a sim-armed account"))
-                    .inject_foreign(unseen.take().expect("once"));
-            }
-            let id = taji_types::ids::mint("intent");
-            let placed =
-                (model.place_staged(instead.clone(), false, Actor::Human, id, &reducing)).await;
-            model.settle().await;
-            let working: Decimal = model.entries("AMD", Side::Sell, None).iter().sum();
-            assert_eq!(
-                (placed.err().map(|err| err.why()), working),
-                (refused, d(left, 0)),
-                "{qty} in its place"
-            );
-            if qty == 95 {
-                instead.replaces = Some(id);
-            }
-        }
-        model.seed_break("AMD", d(100, 0), d(90, 0)).await;
-        assert_eq!(
-            judged(10, &clear(&sell(10))),
-            Some(format!(
-                "what {ACCOUNT} holds of AMD is not known now, so this may not reduce your position; nothing was sent"
-            ))
-        );
-    }
-
-    /// Each way an order can stop reducing a position is said by what it would do.
-    #[test]
-    fn an_order_that_would_not_reduce_says_what_it_would_do() {
         for (side, held, qty, working, words) in [
             (
                 Side::Sell,
@@ -29855,88 +29703,267 @@ mod tests {
                 format!("AMD on a1 {words}, not reduce your position")
             );
         }
-    }
 
-    /// A built order is the one its ticket would send, whatever its shape.
-    #[tokio::test]
-    async fn a_slotless_order_is_the_one_its_ticket_sends() {
-        let shaped = |exec, set: &dyn Fn(&mut Draft)| {
-            let mut draft = built(vec![]);
-            draft.inferred.exec = exec;
-            set(&mut draft);
-            draft
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let model = model(dir.path()).await;
+        let order = |side, qty| limit("AMD", side, qty, d(90000, 2));
+        let sell = |qty| order(Side::Sell, qty);
+        let does = |side, qty, replaces| {
+            let moves = model
+                .moves(&order(side, qty), replaces)
+                .expect("a known holding");
+            let [moved] = moves.as_slice() else {
+                panic!("one instrument: {moves:?}");
+            };
+            (moved.after(), moved.working.clone(), moved.reduces())
         };
-        let pairs = vec![pair(d(21000, 2), d(20000, 2)), stop_only(d(19900, 2))];
-        for (what, asked) in [
-            ("a limit", shaped(Exec::Lmt, &|_| ())),
-            ("a market order", shaped(Exec::Mkt, &|_| ())),
-            (
-                "a stop",
-                shaped(Exec::Stp, &|draft| draft.price = d(22000, 2)),
+        let none = Vec::new;
+        let unread = model.moves(&sell(50), None);
+        assert_eq!(unread, None, "no pass has listed the venue");
+        model.root.sighted(ACCOUNT).await.expect("a pass");
+        assert_eq!(
+            does(Side::Sell, 50, None),
+            (d(-50, 0), none(), false),
+            "from flat"
+        );
+        let clear = |kind: &OrderKind| {
+            let id = taji_types::ids::mint("intent");
+            model.new_order(id, kind).expect("no close is out")
+        };
+        let reducing = Shown {
+            reduces: vec!["AMD".into()],
+            limited: true,
+        };
+        let judged = |qty, cleared: &Clearance| match model.as_shown(
+            &sell(qty),
+            None,
+            &reducing,
+            cleared,
+            UNSENT,
+        ) {
+            Ok(()) => None,
+            Err(TradingError::Break {
+                word: Word::Moved,
+                detail,
+            }) => Some(detail),
+            Err(err) => panic!("{err:?}"),
+        };
+        let refused = |now: &str, does: &str| {
+            Some(format!(
+                "AMD on {ACCOUNT} is now {now}: this would {does}, not reduce your position; nothing was sent"
+            ))
+        };
+        assert_eq!(
+            judged(100, &clear(&sell(100))),
+            refused("0", "open a short of 100")
+        );
+        let amd = item("equity:AMD");
+        // An OTO's stop for all of it rests at the venue.
+        (model.seed_filled_oto(&amd, d(100, 0), d(210, 0), d(200, 0))).await;
+        for (side, qty, after, reduces) in [
+            (Side::Sell, 60, 40, true),
+            (Side::Sell, 100, 0, true),
+            (Side::Sell, 101, -1, false),
+            (Side::Sell, 150, -50, false),
+            (Side::Buy, 10, 110, false),
+        ] {
+            assert_eq!(
+                does(side, qty, None),
+                (d(after, 0), none(), reduces),
+                "{side:?} {qty} over 100 whose stop rests at the venue"
+            );
+        }
+        assert_eq!(judged(100, &clear(&sell(100))), None);
+        assert_eq!(
+            judged(140, &clear(&sell(140))),
+            refused("100", "sell 100 and open a short of 40")
+        );
+        assert_eq!(
+            model
+                .as_shown(
+                    &sell(140),
+                    None,
+                    &Shown::default(),
+                    &clear(&sell(140)),
+                    UNSENT
+                )
+                .map_err(|e| e.to_string()),
+            Ok(()),
+            "its card never said it reduces"
+        );
+
+        let (first, second) = (clear(&sell(60)), clear(&sell(60)));
+        assert_eq!(judged(60, &first), None, "the first of two at once");
+        assert_eq!(
+            judged(60, &second),
+            refused(
+                "100, and a sell of 60 is already working",
+                "sell 40 and open a short of 20"
             ),
-            (
-                "a stop limit",
-                shaped(Exec::StpLmt, &|draft| {
-                    draft.price = d(22000, 2);
-                    draft.limit = Some(d(22100, 2));
-                }),
+            "the second counts the first"
+        );
+        drop(first);
+        assert_eq!(judged(60, &second), None, "the first ended");
+        drop(second);
+        let mut pair = sell(60);
+        if let OrderKind::Order { entry, .. } = &mut pair {
+            *entry = None;
+        }
+        let (_exits, _buy) = (clear(&pair), clear(&limit("AMD", Side::Buy, 60, d(100, 2))));
+        assert_eq!(
+            judged(100, &clear(&sell(100))),
+            None,
+            "an exit pair and a buy beside it"
+        );
+
+        let resting = taji_types::ids::mint("intent");
+        model.mark("AMD", d(210, 0), taji_types::clock::now());
+        (model
+            .place_order(sell(30), None, Actor::Human, false, None, resting)
+            .await)
+            .expect("a resting sell");
+        model.settle().await;
+        for (qty, after, reduces) in [(60, 10, true), (70, 0, true), (100, -30, false)] {
+            assert_eq!(
+                does(Side::Sell, qty, None),
+                (d(after, 0), vec![d(30, 0)], reduces),
+                "a sell of {qty} beside one of 30"
+            );
+        }
+        assert_eq!(
+            does(Side::Buy, 10, None),
+            (d(110, 0), none(), false),
+            "the other side"
+        );
+        assert_eq!(
+            does(Side::Sell, 100, Some(resting)),
+            (d(0, 0), none(), true),
+            "in its place"
+        );
+        assert_eq!(
+            judged(100, &clear(&sell(100))),
+            refused(
+                "100, and a sell of 30 is already working",
+                "sell 70 and open a short of 30"
+            )
+        );
+        let mut foreign = foreign_order();
+        foreign.asked.as_mut().expect("its ask").side = Side::Sell;
+        foreign.legs[0].side = Side::Sell;
+        (model.root.sim(ACCOUNT).expect("a sim-armed account")).inject_foreign(foreign);
+        model.root.sighted(ACCOUNT).await.expect("a pass");
+        assert_eq!(
+            does(Side::Sell, 70, None),
+            (d(-5, 0), vec![d(30, 0), d(5, 0)], false),
+            "beside one placed outside Taji"
+        );
+        assert_eq!(
+            judged(100, &clear(&sell(100))),
+            refused(
+                "100, and sells of 35 are already working",
+                "sell 65 and open a short of 35"
             ),
+            "beside one placed outside Taji"
+        );
+        // An order that takes its place does not count it, and is judged before it is
+        // moved or cancelled.
+        let mut instead = built(vec![]);
+        (instead.inferred.side, instead.price) = (Side::Sell, d(90000, 2));
+        instead.replaces = Some(resting);
+        let mut unseen = foreign_order();
+        unseen.order_id = "foreign-3".into();
+        unseen.asked.as_mut().expect("its ask").side = Side::Sell;
+        unseen.legs[0].side = Side::Sell;
+        let mut unseen = Some(unseen);
+        for (qty, refused, left) in [
             (
-                "a trailing stop",
-                shaped(Exec::Trail(Trail::Amount(d(1, 0))), &|_| ()),
+                140,
+                refused(
+                    "100, and a sell of 5 is already working",
+                    "sell 95 and open a short of 45",
+                ),
+                35,
             ),
+            (95, None, 100),
+            // One placed outside Taji that the pass after the cancel is first to list.
             (
-                "a bracket",
-                shaped(Exec::Lmt, &|draft| draft.pairs.clone_from(&pairs)),
-            ),
-            (
-                "a spread",
-                shaped(Exec::Lmt, &|draft| {
-                    draft.symbol = item("equity:SPY");
-                    draft.legs = vec![
-                        call_leg("SPY261016C00500000", Side::Buy),
-                        call_leg("SPY261016C00505000", Side::Sell),
-                    ];
-                    draft.net = Some(NetPrice::Debit(d(200, 2)));
-                }),
+                94,
+                refused(
+                    "100, and sells of 10 are already working",
+                    "sell 90 and open a short of 4",
+                )
+                .map(|why| why.replace(UNSENT, REPLACED)),
+                10,
             ),
         ] {
-            let dir = tempfile::tempdir().unwrap();
-            let ticket = bracketing(dir.path(), crate::arms::Refuses::Nothing).await;
-            ticket.stage_shaped(asked.clone()).expect(what);
-            ticket.place(false).await.expect(what);
-            let dir = tempfile::tempdir().unwrap();
-            let model = bracketing(dir.path(), crate::arms::Refuses::Nothing).await;
-            let order = model.fitted(asked).expect(what);
+            instead.qty = d(qty, 0);
+            if qty == 94 {
+                (model.root.sim(ACCOUNT).expect("a sim-armed account"))
+                    .inject_foreign(unseen.take().expect("once"));
+            }
             let id = taji_types::ids::mint("intent");
-            (model
-                .place_built(order, false, Actor::Human, id, None, &Shown::default())
-                .await)
-                .expect(what);
-
-            let sent = sent_kinds(&model);
-            assert_eq!(sent.len(), 1, "{what}: one order");
-            assert_eq!(sent, sent_kinds(&ticket), "{what}: the ticket's differs");
+            let placed =
+                (model.place_staged(instead.clone(), false, Actor::Human, id, &reducing)).await;
+            model.settle().await;
+            let working: Decimal = model.entries("AMD", Side::Sell, None).iter().sum();
+            assert_eq!(
+                (placed.err().map(|err| err.why()), working),
+                (refused, d(left, 0)),
+                "{qty} in its place"
+            );
+            if qty == 95 {
+                instead.replaces = Some(id);
+            }
         }
+        model.seed_break("AMD", d(100, 0), d(90, 0)).await;
+        assert_eq!(model.moves(&sell(60), None), None, "a break is open");
+        assert_eq!(
+            judged(10, &clear(&sell(10))),
+            Some(format!(
+                "what {ACCOUNT} holds of AMD is not known now, so this may not reduce your position; nothing was sent"
+            ))
+        );
     }
 
     /// A built bracket's plan has no draft under it, so it is claimed from the
     /// moment it opens: a seat made meanwhile, which drops a plan with nothing
-    /// under it, leaves it to arm.
+    /// under it, leaves it to arm. Of the brackets that reach one symbol's seat at
+    /// once, one seats its plan and every other is refused, however their looks for a
+    /// plan and their writes interleave.
     #[tokio::test]
-    async fn a_slotless_bracket_survives_another_seat() {
+    async fn a_slotless_brackets_plan_is_its_own_from_its_seat_to_its_arm() {
+        const AT_ONCE: usize = 4;
         let dir = tempfile::tempdir().unwrap();
         let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::HeldPlace);
         let mut model = launch(dir.path(), &ops).await;
         model.declared = Declared::of(crate::arms::declaration_only_alpaca().as_ref());
         let bracket = built(vec![pair(d(21000, 2), d(20000, 2))]);
+        let legs = drawn(&bracket.pairs);
+        for round in 0..20 {
+            let start = std::sync::Barrier::new(AT_ONCE);
+            let claim = || {
+                start.wait();
+                let from = Drafted::Built { asked: None };
+                model.open_claimed(&bracket.symbol, &legs, false, &bracket, from)
+            };
+            let seats: Vec<_> = std::thread::scope(|scope| {
+                let racing: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(claim)).collect();
+                (racing.into_iter())
+                    .map(|racer| racer.join().expect("a seat ends"))
+                    .collect()
+            });
+            let seated = seats.iter().filter(|seat| seat.is_ok()).count();
+            assert_eq!(seated, 1, "round {round}");
+            drop(seats);
+            model.discard_plan("AMD").expect("let go, it is discarded");
+        }
+
         let seat = |price| {
             let on = Draft::human(item("equity:MSFT"), d(price, 2), SPOT, Side::Buy);
             model.stage(on).expect("another seat");
         };
 
         let from = Drafted::Built { asked: None };
-        let legs = drawn(&bracket.pairs);
         let claim = model
             .open_claimed(&bracket.symbol, &legs, false, &bracket, from)
             .expect("the plan opens");
@@ -29964,35 +29991,6 @@ mod tests {
         let plan = model.plan("AMD").expect("dropped while its entry was out");
         assert_eq!((placed, plan.armed), (id, true));
         assert_eq!(model.orders_of("AMD"), [id], "the plan holds its entry");
-    }
-
-    /// Of the brackets that reach one symbol's seat at once, one seats its plan and every other is
-    /// refused, however their looks for a plan and their writes interleave.
-    #[tokio::test]
-    async fn brackets_seating_one_symbol_at_once_write_one_plan() {
-        const AT_ONCE: usize = 4;
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let bracket = built(vec![pair(d(21000, 2), d(20000, 2))]);
-        let legs = drawn(&bracket.pairs);
-        for round in 0..20 {
-            let start = std::sync::Barrier::new(AT_ONCE);
-            let seat = || {
-                start.wait();
-                let from = Drafted::Built { asked: None };
-                model.open_claimed(&bracket.symbol, &legs, false, &bracket, from)
-            };
-            let seats: Vec<_> = std::thread::scope(|scope| {
-                let racing: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(seat)).collect();
-                (racing.into_iter())
-                    .map(|racer| racer.join().expect("a seat ends"))
-                    .collect()
-            });
-            let seated = seats.iter().filter(|seat| seat.is_ok()).count();
-            assert_eq!(seated, 1, "round {round}");
-            drop(seats);
-            model.discard_plan("AMD").expect("let go, it is discarded");
-        }
     }
 
     /// A plane that never answers.
@@ -35571,106 +35569,6 @@ mod tests {
             }),
             why: None,
         }
-    }
-
-    /// What an order does to the position counts what every other entry on its
-    /// side still has to trade, the venue's own among them, and no exit: a
-    /// second sell of shares the first still has to sell opens a short. Over an
-    /// open break it is not known.
-    #[tokio::test]
-    async fn what_an_order_does_to_the_position_counts_the_other_entries() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let model = model(dir.path()).await;
-        let order = |side, qty| {
-            let mut kind =
-                market_kind(Instrument::of_symbol("AMD").unwrap(), side, d(qty, 0), None);
-            if let OrderKind::Order { entry, .. } = &mut kind {
-                *entry = Some(intent::Exec::Limit(d(900, 0)));
-            }
-            kind
-        };
-        let does = |side, qty, replaces| {
-            let moves = model
-                .moves(&order(side, qty), replaces)
-                .expect("a known holding");
-            let [moved] = moves.as_slice() else {
-                panic!("one instrument: {moves:?}");
-            };
-            (moved.after(), moved.working.clone(), moved.reduces())
-        };
-        let none = Vec::new;
-        let unread = model.moves(&order(Side::Sell, 50), None);
-        assert_eq!(unread, None, "no pass has listed the venue");
-        model.root.sighted(ACCOUNT).await.expect("a pass");
-        assert_eq!(
-            does(Side::Sell, 50, None),
-            (d(-50, 0), none(), false),
-            "from flat"
-        );
-
-        let amd = item("equity:AMD");
-        (model.seed_filled_oto(&amd, d(100, 0), d(210, 0), d(200, 0))).await;
-        for (side, qty, after, reduces) in [
-            (Side::Sell, 60, 40, true),
-            (Side::Sell, 100, 0, true),
-            (Side::Sell, 150, -50, false),
-            (Side::Buy, 10, 110, false),
-        ] {
-            assert_eq!(
-                does(side, qty, None),
-                (d(after, 0), none(), reduces),
-                "{side:?} {qty} over 100 whose stop rests at the venue"
-            );
-        }
-
-        let first = taji_types::ids::mint("intent");
-        model.mark("AMD", d(210, 0), taji_types::clock::now());
-        (model.place_order(
-            order(Side::Sell, 30),
-            None,
-            Actor::Human,
-            false,
-            None,
-            first,
-        ))
-        .await
-        .expect("a resting sell");
-        model.settle().await;
-        for (qty, after, reduces) in [(60, 10, true), (70, 0, true), (100, -30, false)] {
-            assert_eq!(
-                does(Side::Sell, qty, None),
-                (d(after, 0), vec![d(30, 0)], reduces),
-                "a sell of {qty} beside one of 30"
-            );
-        }
-        assert_eq!(
-            does(Side::Buy, 10, None),
-            (d(110, 0), none(), false),
-            "the other side"
-        );
-        assert_eq!(
-            does(Side::Sell, 100, Some(first)),
-            (d(0, 0), none(), true),
-            "in its place"
-        );
-
-        let mut foreign = foreign_order();
-        foreign.asked.as_mut().expect("its ask").side = Side::Sell;
-        foreign.legs[0].side = Side::Sell;
-        (model.root.sim(ACCOUNT).expect("a sim-armed account")).inject_foreign(foreign);
-        model.root.sighted(ACCOUNT).await.expect("a pass");
-        assert_eq!(
-            does(Side::Sell, 70, None),
-            (d(-5, 0), vec![d(30, 0), d(5, 0)], false),
-            "beside one placed outside Taji"
-        );
-
-        model.seed_break("AMD", d(100, 0), d(90, 0)).await;
-        assert_eq!(
-            model.moves(&order(Side::Sell, 60), None),
-            None,
-            "a break is open"
-        );
     }
 
     /// An exit waiting at the venue, a plan's over the position or a stop Taji
