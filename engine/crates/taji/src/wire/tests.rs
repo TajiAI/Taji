@@ -29243,22 +29243,24 @@ fn respelt() -> Vec<(Value, Vec<Value>, Vec<Value>)> {
             vec![json!({ "limit": "13.11" }), json!({ "price": "13.01" })],
         ),
         (
-            own_terms(json!({ "order_type": "trailing_stop", "trail": { "percent": "2" } })),
+            own_terms(
+                json!({ "order_type": "trailing_stop", "price": "12.60", "trail": { "percent": "2" } }),
+            ),
             vec![json!({ "trail": { "percent": 2.0, "amount": null } })],
             vec![
                 json!({ "trail": { "percent": "2.1" } }),
                 json!({ "trail": { "amount": "2" } }),
-                json!({ "spot": "12.61" }),
+                json!({ "price": "12.61", "spot": "12.61" }),
             ],
         ),
         (
             own_terms(
-                json!({ "order_type": "market", "stop": "12.00", "takes": ["13.00"],
+                json!({ "order_type": "market", "price": "12.60", "stop": "12.00", "takes": ["13.00"],
                 "runner": true }),
             ),
             vec![json!({ "stop": 12, "takes": ["13.0"] })],
             vec![
-                json!({ "spot": "12.61" }),
+                json!({ "price": "12.61", "spot": "12.61" }),
                 json!({ "stop": "12.01" }),
                 json!({ "takes": ["13.01"] }),
                 json!({ "takes": ["13.00", "14.00"] }),
