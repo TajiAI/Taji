@@ -64,12 +64,46 @@ fn buy() -> RouteIntent {
     }
 }
 
+/// [`paper`] with `set` done to it.
+fn paper_with(set: impl FnOnce(&mut RouteRow)) -> RouteRow {
+    let mut row = paper();
+    set(&mut row);
+    row
+}
+
+/// [`buy`] with `set` done to it.
+fn buy_with(set: impl FnOnce(&mut RouteIntent)) -> RouteIntent {
+    let mut intent = buy();
+    set(&mut intent);
+    intent
+}
+
 /// The skipped rows of an answer, `(account, reason)`.
-fn skipped(rows: &[Verdict]) -> Vec<(String, String)> {
+fn skipped(rows: &[Verdict]) -> Vec<(&str, &str)> {
     rows.iter()
         .filter(|row| row.verdict == Standing::Skipped)
-        .map(|row| (row.account.clone(), row.reason.clone().unwrap_or_default()))
+        .map(|row| {
+            (
+                row.account.as_str(),
+                row.reason.as_deref().unwrap_or_default(),
+            )
+        })
         .collect()
+}
+
+/// `row` alone is skipped for `want` and nothing else, or takes `intent`
+/// where `want` is `None`.
+#[track_caller]
+fn assert_alone(case: &str, row: &RouteRow, intent: &RouteIntent, want: Option<&str>) {
+    let routed = route(intent, std::slice::from_ref(row), None, false, venue_fee);
+    let got = match &routed {
+        Ok(routed) => Ok(routed.account.as_str()),
+        Err(Refusal::NoRoute { rows, .. }) => Err(skipped(rows)),
+        Err(other) => panic!("{case}: {other:?}"),
+    };
+    let account = row.account.as_str();
+    let want = want.map_or(Ok(account), |why| Err(vec![(account, why)]));
+    assert_eq!(got, want, "{case}");
 }
 
 fn reason(rows: &[RouteRow], intent: &RouteIntent) -> Vec<String> {
@@ -79,89 +113,8 @@ fn reason(rows: &[RouteRow], intent: &RouteIntent) -> Vec<String> {
     }
 }
 
-/// Every reason the filter drops a row for, each seen alone.
-#[test]
-fn each_skip_reason_is_its_own_word() {
-    let mut no_trade = paper();
-    no_trade.can.trade = Some(false);
-    assert_eq!(reason(&[no_trade], &buy()), ["does not trade equity"]);
-
-    let mut single_leg = paper();
-    single_leg.can.multi_leg = Some(false);
-    let mut spread = buy();
-    spread.legs = 4;
-    assert_eq!(reason(&[single_leg], &spread), ["no multi-leg orders"]);
-
-    let mut unpaired = paper();
-    unpaired.can.native_pair = Some(false);
-    let mut bracketed = buy();
-    bracketed.bracket = true;
-    assert_eq!(reason(&[unpaired], &bracketed), ["no native bracket"]);
-
-    let mut long_only = paper();
-    long_only.can.short = Some(false);
-    let mut sell_short = buy();
-    sell_short.short = true;
-    assert_eq!(reason(&[long_only], &sell_short), ["no short selling"]);
-
-    let mut no_stop = paper();
-    no_stop.can.order_kinds = Some(vec!["market".into(), "limit".into()]);
-    let mut stopped = buy();
-    stopped.order_type = "stop".to_string();
-    assert_eq!(reason(&[no_stop], &stopped), ["no stop order"]);
-
-    let mut day_only = paper();
-    day_only.can.tifs = Some(vec!["DAY".into()]);
-    let mut gtc = buy();
-    gtc.tif = "GTC".to_string();
-    assert_eq!(reason(&[day_only], &gtc), ["equity takes DAY, not GTC"]);
-
-    let mut rth = paper();
-    rth.can.sessions = Some(vec!["regular".into()]);
-    let mut h24 = buy();
-    h24.session = "24h".to_string();
-    assert_eq!(reason(&[rth], &h24), ["not in the 24h session"]);
-
-    // A capability nobody declared is `not measured`, and it passes.
-    assert_eq!(
-        route(&spread, &[paper()], None, false, venue_fee)
-            .expect("not measured passes")
-            .account,
-        PAPER
-    );
-    assert_eq!(
-        route(&sell_short, &[paper()], None, false, venue_fee)
-            .expect("an unmeasured short passes")
-            .account,
-        PAPER
-    );
-}
-
-/// A constrained order skips a row that does not declare its words, naming
-/// the ones missing; an undeclared row passes.
-#[test]
-fn route_skips_a_row_that_does_not_hold_constraints() {
-    let mut plain = paper();
-    plain.can.constraints = Some(vec!["all_or_none".to_string()]);
-    let mut held = buy();
-    held.constraints = vec!["all_or_none".to_string(), "book_only".to_string()];
-    assert_eq!(reason(&[plain.clone()], &held), ["does not hold book_only"]);
-    let mut aon = buy();
-    aon.constraints = vec!["all_or_none".to_string()];
-    assert!(route(&aon, &[plain.clone()], None, false, venue_fee).is_ok());
-    assert!(route(&buy(), &[plain], None, false, venue_fee).is_ok());
-    assert_eq!(
-        route(&held, &[sim()], None, false, venue_fee)
-            .expect("an undeclared row passes")
-            .account,
-        SIM
-    );
-}
-
-/// A calendar (option legs at two expiries) is the `cross_expiry` word: a
-/// row that declares its words without it refuses the spread by name.
-#[test]
-fn a_calendar_needs_cross_expiry() {
+/// A calendar, option legs at two expiries: the `cross_expiry` word.
+fn calendar() -> RouteIntent {
     let leg =
         |item: &str, side: &str| serde_json::json!({"instrument": item, "side": side, "ratio": 1});
     let kind: OrderKind = serde_json::from_value(serde_json::json!({"Spread": {
@@ -169,58 +122,276 @@ fn a_calendar_needs_cross_expiry() {
         "qty": "1", "net": {"Debit": "1.20"}, "tif": "Day"
     }}))
     .expect("a calendar");
-    let intent = RouteIntent::of(&kind, &[], false, None);
-    let mut options = paper();
-    options.can.constraints = Some(Vec::new());
-    assert_eq!(reason(&[options], &intent), ["does not hold cross_expiry"]);
+    RouteIntent::of(&kind, &[], false, None)
 }
 
-/// A dollar order and a fractional one skip the rows that declare they send
-/// neither, and land on a row that does.
+/// Every reason the filter drops a row for, each seen alone, beside what the
+/// same row takes. What nobody declared is not measured, and it passes.
 #[test]
-fn route_skips_notional_and_fractional_rows() {
-    let mut whole = paper();
-    whole.can.notional = Some(false);
-    whole.can.fractional = Some(false);
-    let mut dollars = buy();
-    dollars.notional = true;
-    assert_eq!(reason(&[whole.clone()], &dollars), ["no notional orders"]);
-    let mut half = buy();
-    half.fractional = true;
-    assert_eq!(reason(&[whole.clone()], &half), ["no fractional shares"]);
-
-    let mut sends_both = sim();
-    sends_both.can.notional = Some(true);
-    sends_both.can.fractional = Some(true);
-    for intent in [&dollars, &half] {
-        let routed = route(
-            intent,
-            &[whole.clone(), sends_both.clone()],
+fn a_row_is_skipped_for_what_it_cannot_take_and_passes_what_is_not_measured() {
+    let short = || buy_with(|o| o.short = true);
+    let option = |legs| {
+        buy_with(|o| {
+            o.class = InstrumentClass::Option;
+            o.legs = legs;
+        })
+    };
+    let constrained = |words: &[&str]| {
+        buy_with(|o| o.constraints = words.iter().map(|w| w.to_string()).collect())
+    };
+    let aon = || paper_with(|r| r.can.constraints = Some(vec!["all_or_none".to_string()]));
+    let whole = || {
+        paper_with(|r| {
+            r.can.notional = Some(false);
+            r.can.fractional = Some(false);
+        })
+    };
+    let unfractionable = || with_asset(None, None, Some(false));
+    let step = || paper_with(|r| r.asset.facts.qty_step = Some(Decimal::ONE));
+    let cents = || {
+        paper_with(|r| {
+            r.asset.facts.ticks = Some(taji_brokerage::facts::Ticks::one(Decimal::new(1, 2)));
+        })
+    };
+    let level = |level| paper_with(|r| r.options_level = Some(level));
+    for (case, row, intent, want) in [
+        (
+            "a class it does not trade",
+            paper_with(|r| r.can.trade = Some(false)),
+            buy(),
+            Some("does not trade equity"),
+        ),
+        (
+            "a spread",
+            paper_with(|r| r.can.multi_leg = Some(false)),
+            buy_with(|o| o.legs = 4),
+            Some("no multi-leg orders"),
+        ),
+        (
+            "a spread, not measured",
+            paper(),
+            buy_with(|o| o.legs = 4),
             None,
-            false,
-            venue_fee,
-        )
-        .expect("the row that sends it takes it");
-        assert_eq!(routed.account, SIM);
-        assert_eq!(skipped(&routed.rows).len(), 1, "{routed:?}");
+        ),
+        (
+            "a spread is the multi-leg cell's, whatever the kinds",
+            paper_with(|r| {
+                r.can.multi_leg = Some(true);
+                r.can.order_kinds = Some(Vec::new());
+            }),
+            option(4),
+            None,
+        ),
+        (
+            "a bracket",
+            paper_with(|r| r.can.native_pair = Some(false)),
+            buy_with(|o| o.bracket = true),
+            Some("no native bracket"),
+        ),
+        (
+            "a short",
+            paper_with(|r| r.can.short = Some(false)),
+            short(),
+            Some("no short selling"),
+        ),
+        ("a short, nothing measured", paper(), short(), None),
+        (
+            "a stop",
+            paper_with(|r| r.can.order_kinds = Some(vec!["market".into(), "limit".into()])),
+            buy_with(|o| o.order_type = "stop".to_string()),
+            Some("no stop order"),
+        ),
+        (
+            "a time in force",
+            paper_with(|r| r.can.tifs = Some(vec!["DAY".into()])),
+            buy_with(|o| o.tif = "GTC".to_string()),
+            Some("equity takes DAY, not GTC"),
+        ),
+        (
+            "a session",
+            paper_with(|r| r.can.sessions = Some(vec!["regular".into()])),
+            buy_with(|o| o.session = "24h".to_string()),
+            Some("not in the 24h session"),
+        ),
+        (
+            "two constraints, one of them held",
+            aon(),
+            constrained(&["all_or_none", "book_only"]),
+            Some("does not hold book_only"),
+        ),
+        (
+            "the constraint it holds",
+            aon(),
+            constrained(&["all_or_none"]),
+            None,
+        ),
+        ("no constraint", aon(), buy(), None),
+        (
+            "constraints, not measured",
+            sim(),
+            constrained(&["all_or_none", "book_only"]),
+            None,
+        ),
+        (
+            "a calendar",
+            paper_with(|r| r.can.constraints = Some(Vec::new())),
+            calendar(),
+            Some("does not hold cross_expiry"),
+        ),
+        (
+            "a dollar order",
+            whole(),
+            buy_with(|o| o.notional = true),
+            Some("no notional orders"),
+        ),
+        (
+            "a fraction",
+            whole(),
+            buy_with(|o| o.fractional = true),
+            Some("no fractional shares"),
+        ),
+        (
+            "exit pairs at a tif no bracket has",
+            sim(),
+            buy_with(|o| {
+                o.pairs = 2;
+                o.tif = "IOC".to_string();
+            }),
+            Some("a bracket is day or gtc"),
+        ),
+        (
+            "no exit pairs, on a row that sends none",
+            paper_with(|r| r.can.pair = Some(false)),
+            buy(),
+            None,
+        ),
+        (
+            "a short of a name not shortable",
+            with_asset(Some(false), Some(false), None),
+            short(),
+            Some("not shortable"),
+        ),
+        (
+            "a short of a name hard to borrow",
+            with_asset(Some(true), Some(false), None),
+            short(),
+            Some("not easy to borrow"),
+        ),
+        (
+            "a fraction of a whole-share name",
+            unfractionable(),
+            buy_with(|o| o.fractional = true),
+            Some("this name trades whole shares only"),
+        ),
+        (
+            "dollars of a whole-share name",
+            unfractionable(),
+            buy_with(|o| o.notional = true),
+            Some("this name trades whole shares only"),
+        ),
+        (
+            "whole shares of a whole-share name",
+            unfractionable(),
+            buy(),
+            None,
+        ),
+        (
+            "an untradable name",
+            paper_with(|r| r.asset.tradable = Some(false)),
+            buy(),
+            Some("not tradable"),
+        ),
+        (
+            "a halted name",
+            paper_with(|r| r.asset.halted = Some(true)),
+            buy(),
+            Some("halted"),
+        ),
+        (
+            "shares off the step",
+            step(),
+            buy_with(|o| o.qty = Decimal::new(15, 1)),
+            Some("qty 1.5 is off the step of 1"),
+        ),
+        (
+            "contracts off the step",
+            step(),
+            buy_with(|o| {
+                o.class = InstrumentClass::Future;
+                o.qty = Decimal::ZERO;
+                o.contracts = Decimal::new(5, 1);
+            }),
+            Some("qty 0.5 is off the step of 1"),
+        ),
+        (
+            "dollars, which no step weighs",
+            step(),
+            buy_with(|o| {
+                o.qty = Decimal::new(15, 1);
+                o.notional = true;
+            }),
+            None,
+        ),
+        (
+            "a size under the minimum",
+            paper_with(|r| r.asset.facts.min_qty = Decimal::from_str_exact("0.0001").ok()),
+            buy_with(|o| o.qty = Decimal::new(1, 5)),
+            Some("qty 0.00001 is under the minimum of 0.0001"),
+        ),
+        (
+            "the second price off the tick",
+            cents(),
+            buy_with(|o| o.prices = vec![Decimal::new(100, 0), Decimal::new(100_003, 3)]),
+            Some("100.003 is off the tick of 0.01"),
+        ),
+        (
+            "a price on the tick",
+            cents(),
+            buy_with(|o| o.prices = vec![Decimal::new(10_001, 2)]),
+            None,
+        ),
+        (
+            "a short on an account that shorts nothing",
+            paper_with(|r| r.shorting_enabled = Some(false)),
+            short(),
+            Some("shorting disabled"),
+        ),
+        (
+            "a buy on an account that shorts nothing",
+            paper_with(|r| r.shorting_enabled = Some(false)),
+            buy(),
+            None,
+        ),
+        (
+            "an option at level 0",
+            level(0),
+            option(1),
+            Some("no options level"),
+        ),
+        ("an option at level 2", level(2), option(1), None),
+        (
+            "a spread at level 2",
+            level(2),
+            option(2),
+            Some("options level under spreads"),
+        ),
+        ("a spread at level 3", level(3), option(2), None),
+        (
+            "a short option spread off any step or tick, nothing measured",
+            paper(),
+            buy_with(|o| {
+                o.class = InstrumentClass::Option;
+                o.legs = 4;
+                o.short = true;
+                o.prices = vec![Decimal::new(100_003, 3)];
+                o.qty = Decimal::new(15, 1);
+                o.contracts = Decimal::new(15, 1);
+            }),
+            None,
+        ),
+    ] {
+        assert_alone(case, &row, &intent, want);
     }
-}
-
-/// Rule 5's other half: the rows on the other side of the line say so, one
-/// entry per bound row.
-#[test]
-fn the_other_sides_rows_say_which_side_they_are_on() {
-    let mut live = buy();
-    live.live = true;
-    assert_eq!(
-        reason(&[sim(), paper()], &live),
-        ["paper row, order is live", "paper row, order is live"]
-    );
-    let venue_live = row(NO_PAPER, Some(paperless()), true);
-    assert_eq!(
-        reason(&[venue_live], &buy()),
-        ["live row, order is not live"]
-    );
 }
 
 /// Rule 2: what already exists goes back to whoever holds it, and two holders
@@ -278,103 +449,204 @@ fn an_order_that_exists_goes_to_the_row_that_owns_it() {
     );
 }
 
-/// Rule 3's named row: unknown is 404, unbound is 409, and the paper/live line
-/// still holds.
+/// Rule 3's named row: unknown is 404, unbound is 409, the paper/live line
+/// still holds, and a class it does not trade is never sent.
 #[test]
 fn a_named_row_is_the_whole_answer_or_the_whole_refusal() {
-    let mut named = buy();
-    named.account = Some("first_paper_none".to_string());
-    let refusal = route(&named, &[paper()], None, false, venue_fee).expect_err("no such row");
-    assert_eq!((refusal.status(), refusal.word()), (404, "account"));
+    let unbound = paper_with(|r| r.bound = false);
+    for (case, account, live, row, want) in [
+        (
+            "no such row",
+            "first_paper_none",
+            false,
+            paper(),
+            (404, "account"),
+        ),
+        ("not bound", PAPER, false, unbound, (409, "not_bound")),
+        (
+            "a live order on a paper row",
+            PAPER,
+            true,
+            paper(),
+            (409, "not_live"),
+        ),
+        (
+            "an unflagged order on a live row",
+            NO_PAPER,
+            false,
+            row(NO_PAPER, Some(paperless()), true),
+            (409, "live_intent"),
+        ),
+    ] {
+        let named = buy_with(|o| {
+            o.account = Some(account.to_string());
+            o.live = live;
+        });
+        let refusal = route(&named, &[row], None, false, venue_fee).expect_err(case);
+        assert_eq!((refusal.status(), refusal.word()), want, "{case}");
+    }
 
-    let mut unbound = paper();
-    unbound.bound = false;
-    let mut asked = buy();
-    asked.account = Some(PAPER.to_string());
-    let refusal = route(&asked, &[unbound], None, false, venue_fee).expect_err("not bound");
-    assert_eq!((refusal.status(), refusal.word()), (409, "not_bound"));
-
-    let mut live = asked.clone();
-    live.live = true;
-    let refusal = route(&live, &[paper()], None, false, venue_fee).expect_err("a paper row");
-    assert_eq!((refusal.status(), refusal.word()), (409, "not_live"));
-
-    let mut unflagged = buy();
-    unflagged.account = Some(NO_PAPER.to_string());
-    let refusal = route(
-        &unflagged,
-        &[row(NO_PAPER, Some(paperless()), true)],
-        None,
-        false,
-        venue_fee,
-    )
-    .expect_err("a live row");
-    assert_eq!((refusal.status(), refusal.word()), (409, "live_intent"));
+    let mut futures = row("second_paper_futx", Some(second()), false);
+    futures.can.trade = Some(false);
+    let named = buy_with(|o| o.account = Some(futures.account.clone()));
+    let refusal = route(&named, &[futures], None, false, venue_fee).expect_err("never sent");
+    assert_eq!((refusal.status(), refusal.word()), (409, "no_route"));
+    assert_eq!(
+        refusal.to_string(),
+        "second_paper_futx does not trade equity"
+    );
+    let Refusal::NoRoute { rows, .. } = refusal else {
+        unreachable!()
+    };
+    assert_eq!(
+        skipped(&rows),
+        [("second_paper_futx", "does not trade equity")]
+    );
 }
 
-/// Rule 4: lowest estimated fee, an unmeasured one after every measured one,
-/// and a tie in link order.
+/// Rule 4: the lowest estimated fee, a tie in link order, the sim row after
+/// every real one though it charges nothing. Every bound row has a verdict: the
+/// winner `chosen`, a row that qualified and lost `passed` with what it lost to.
 #[test]
-fn the_cheapest_measured_row_wins_and_unmeasured_ranks_last() {
-    // Both venues are $0 on equities, so link order decides.
-    let mut live = buy();
-    live.live = true;
-    let rows = [
-        row(LIVE, Some(first()), true),
-        row(NO_PAPER, Some(paperless()), true),
-    ];
-    let routed = route(&live, &rows, None, false, venue_fee).expect("a live row");
-    assert_eq!(routed.account, LIVE);
-    assert_eq!(routed.fee, Some(Decimal::ZERO));
-    assert!(
-        routed.why.starts_with("lowest fee: $0 on this order,"),
-        "{}",
-        routed.why
-    );
-
-    // The sim row has no venue and charges nothing: a measured $0, yet it ranks last.
-    let routed = route(&buy(), &[sim(), paper()], None, false, venue_fee).expect("a paper row");
-    assert_eq!(routed.account, PAPER);
-    assert_eq!(routed.fee, Some(Decimal::ZERO));
-    assert!(
-        routed.why.starts_with("lowest fee: $0 on this order,"),
-        "{}",
-        routed.why
-    );
-    let sim_row = routed.rows.iter().find(|r| r.account == SIM).expect("sim");
-    assert_eq!(sim_row.fee, Some(Decimal::ZERO));
-    assert_eq!(
-        sim_row.reason.as_deref(),
-        Some("the sim row only when nothing else is")
-    );
-    let mut live = buy();
-    live.live = true;
-    let rows = [row(LIVE, Some(first()), true), sim()];
-    let routed = route(&live, &rows, None, false, venue_fee).expect("a live row");
-    assert_eq!(routed.account, LIVE);
-    assert!(
-        routed.why.starts_with("lowest fee: $0 on this order,"),
-        "{}",
-        routed.why
-    );
-    let routed = route(&buy(), &[sim()], None, false, venue_fee).expect("the only row");
-    assert_eq!(
-        (routed.account.as_str(), routed.fee),
-        (SIM, Some(Decimal::ZERO))
-    );
-    assert_eq!(routed.why, "taji_sim: the sim charges no fee");
-
-    // Per contract: 2 option contracts at $0.50 each.
-    let mut option = buy();
-    option.class = InstrumentClass::Option;
-    option.qty = Decimal::ZERO;
-    option.contracts = Decimal::new(2, 0);
-    assert_eq!(
-        route(&option, &[paper()], None, false, venue_fee)
-            .expect("the paper row")
-            .fee,
-        Some(Decimal::ONE)
-    );
+fn the_cheapest_row_wins_a_tie_is_link_order_and_the_sim_is_the_last_choice() {
+    use Standing::{Chosen, Passed, Skipped};
+    const FREE: &str = "lowest fee: $0 on this order,";
+    const TIE: Option<&str> = Some("fee $0 tie: link order");
+    const LAST: Option<&str> = Some("the sim row only when nothing else is");
+    const ZERO: Option<Decimal> = Some(Decimal::ZERO);
+    let future_fee = Some(Decimal::new(175, 2));
+    let live = || buy_with(|o| o.live = true);
+    let contracts = |class, contracts| {
+        buy_with(|o| {
+            o.class = class;
+            o.qty = Decimal::ZERO;
+            o.contracts = contracts;
+        })
+    };
+    let future = || contracts(InstrumentClass::Future, Decimal::ONE);
+    let first_live = || row(LIVE, Some(first()), true);
+    let futures = || row(FUTURES, Some(second()), false);
+    for (case, intent, rows, prefer, won, why, verdicts) in [
+        (
+            "two free live rows",
+            live(),
+            vec![first_live(), row(NO_PAPER, Some(paperless()), true)],
+            None,
+            (LIVE, Rule::Auto, ZERO),
+            FREE,
+            vec![(LIVE, Chosen, None, ZERO), (NO_PAPER, Passed, TIE, ZERO)],
+        ),
+        (
+            "two free paper rows",
+            buy(),
+            vec![paper(), row("first_paper_lexx", Some(first()), false)],
+            None,
+            (PAPER, Rule::Auto, ZERO),
+            FREE,
+            vec![
+                (PAPER, Chosen, None, ZERO),
+                ("first_paper_lexx", Passed, TIE, ZERO),
+            ],
+        ),
+        (
+            "the sim linked before a free paper row",
+            buy(),
+            vec![sim(), paper()],
+            None,
+            (PAPER, Rule::Auto, ZERO),
+            FREE,
+            vec![(SIM, Passed, LAST, ZERO), (PAPER, Chosen, None, ZERO)],
+        ),
+        (
+            "the sim beside a live row",
+            live(),
+            vec![first_live(), sim()],
+            None,
+            (LIVE, Rule::Auto, ZERO),
+            FREE,
+            vec![
+                (LIVE, Chosen, None, ZERO),
+                (SIM, Skipped, Some("paper row, order is live"), None),
+            ],
+        ),
+        (
+            "the sim alone",
+            buy(),
+            vec![sim()],
+            None,
+            (SIM, Rule::Auto, ZERO),
+            "taji_sim: the sim charges no fee",
+            vec![(SIM, Chosen, None, ZERO)],
+        ),
+        (
+            "two option contracts at $0.50",
+            contracts(InstrumentClass::Option, Decimal::new(2, 0)),
+            vec![paper()],
+            None,
+            (PAPER, Rule::Auto, Some(Decimal::ONE)),
+            "lowest fee: $1",
+            vec![(PAPER, Chosen, None, Some(Decimal::ONE))],
+        ),
+        (
+            "a future, the sim linked first",
+            future(),
+            vec![sim(), futures()],
+            None,
+            (FUTURES, Rule::Auto, future_fee),
+            "lowest fee: $1.75",
+            vec![
+                (SIM, Passed, LAST, ZERO),
+                (FUTURES, Chosen, None, future_fee),
+            ],
+        ),
+        (
+            "a future, the sim alone",
+            future(),
+            vec![sim()],
+            None,
+            (SIM, Rule::Auto, ZERO),
+            "taji_sim: the sim charges no fee",
+            vec![(SIM, Chosen, None, ZERO)],
+        ),
+        (
+            "a future, the sim preferred",
+            future(),
+            vec![sim(), futures()],
+            Some(SIM),
+            (SIM, Rule::Prefer, ZERO),
+            "link.prefer names taji_sim",
+            vec![
+                (SIM, Chosen, None, ZERO),
+                (
+                    FUTURES,
+                    Passed,
+                    Some("link.prefer names taji_sim"),
+                    future_fee,
+                ),
+            ],
+        ),
+    ] {
+        let routed = route(&intent, &rows, prefer, false, venue_fee).expect(case);
+        assert_eq!(
+            (routed.account.as_str(), routed.rule, routed.fee),
+            won,
+            "{case}"
+        );
+        assert!(routed.why.starts_with(why), "{case}: {}", routed.why);
+        let got: Vec<_> = (routed.rows.iter())
+            .map(|row| {
+                (
+                    row.account.as_str(),
+                    row.verdict,
+                    row.reason.as_deref(),
+                    row.fee,
+                )
+            })
+            .collect();
+        assert_eq!(got, verdicts, "{case}");
+    }
+    let alone = route(&buy(), &[sim()], None, false, venue_fee).expect("the only row");
+    assert_eq!(alone.why, "taji_sim: the sim charges no fee");
 }
 
 /// `$1` an order on `cheap`, `$2` on any other venue.
@@ -389,10 +661,11 @@ fn flat(venue: Venue, cheap: Venue) -> Option<Fee> {
     })
 }
 
-/// Rule 4 between two venues is the fee table's: each table's cheaper venue
-/// wins whichever is linked first.
+/// Rule 4 between two venues is the fee table's alone: each table's cheaper
+/// venue wins whichever is linked first, and though its slippage makes its
+/// all-in the higher.
 #[test]
-fn a_pair_routes_by_fee_in_either_link_order() {
+fn the_fee_alone_ranks_two_venues() {
     let one = row("first_paper_xxxx", Some(first()), false);
     let two = row("second_paper_xxxx", Some(second()), false);
     let tables: [(FeeTable, &RouteRow); 2] = [
@@ -410,26 +683,20 @@ fn a_pair_routes_by_fee_in_either_link_order() {
             );
         }
     }
-}
 
-/// Rule 4: the sim row ranks after every real row, so a future on a paper
-/// venue beats it; alone, it is the route.
-#[test]
-fn the_sim_is_the_last_choice() {
-    let mut future = buy();
-    future.class = InstrumentClass::Future;
-    future.qty = Decimal::ZERO;
-    future.contracts = Decimal::ONE;
-    let rows = [sim(), row(FUTURES, Some(second()), false)];
-    let routed = route(&future, &rows, None, false, venue_fee).expect("the paper row");
+    let fees: FeeTable = |venue, _| flat(venue, first());
+    let rows = [sampled(one, "1", 40), two];
+    let routed = route(&nq_bracket("1"), &rows, None, false, fees).expect("a row");
+    assert_eq!(routed.account, "first_paper_xxxx", "the higher all-in");
+    let all_in: Vec<Option<Decimal>> = routed
+        .rows
+        .iter()
+        .map(|row| row.cost.as_ref().and_then(|c| c.all_in))
+        .collect();
     assert_eq!(
-        (routed.account.as_str(), routed.fee),
-        (FUTURES, Some(Decimal::new(175, 2)))
+        all_in,
+        [Some(Decimal::new(2200, 2)), Some(Decimal::new(400, 2))]
     );
-    let routed = route(&future, &[sim()], None, false, venue_fee).expect("the only row");
-    assert_eq!(routed.account, SIM);
-    let routed = route(&future, &rows, Some(SIM), false, venue_fee).expect("preferred");
-    assert_eq!((routed.account.as_str(), routed.rule), (SIM, Rule::Prefer));
 }
 
 /// A venue pricing a micro future apart from a regular one is paid its micro
@@ -520,59 +787,143 @@ fn a_preference_serves_or_says_why_it_did_not() {
     );
 }
 
-/// Rule 5: one entry per BOUND row, and an unbound one is never a candidate
-/// and never a skip line either — it is not this root's to refuse for.
+/// Rule 5: one entry per BOUND row, a row on the other side of the line saying
+/// so, and an unbound one is never a candidate and never a skip line either: it
+/// is not this root's to refuse for.
 #[test]
 fn no_route_names_every_bound_row_it_passed_over() {
+    let no_trade = paper_with(|r| r.can.trade = Some(false));
     let mut unbound = row("second_paper_xxxx", Some(second()), false);
     unbound.bound = false;
-    let mut no_trade = paper();
-    no_trade.can.trade = Some(false);
-    let refusal = route(&buy(), &[no_trade, unbound], None, false, venue_fee).expect_err("no row");
-    assert_eq!((refusal.status(), refusal.word()), (409, "no_route"));
-    let Refusal::NoRoute { rows, .. } = refusal else {
-        unreachable!()
-    };
-    assert_eq!(
-        skipped(&rows),
-        [(PAPER.to_string(), "does not trade equity".to_string())]
-    );
+    for (case, intent, rows, want) in [
+        (
+            "a live order, two paper rows",
+            buy_with(|o| o.live = true),
+            vec![sim(), paper()],
+            vec![
+                (SIM, "paper row, order is live"),
+                (PAPER, "paper row, order is live"),
+            ],
+        ),
+        (
+            "an unflagged order, a live row",
+            buy(),
+            vec![row(NO_PAPER, Some(paperless()), true)],
+            vec![(NO_PAPER, "live row, order is not live")],
+        ),
+        (
+            "an unbound row",
+            buy(),
+            vec![no_trade, unbound],
+            vec![(PAPER, "does not trade equity")],
+        ),
+    ] {
+        let refusal = route(&intent, &rows, None, false, venue_fee).expect_err(case);
+        assert_eq!(
+            (refusal.status(), refusal.word()),
+            (409, "no_route"),
+            "{case}"
+        );
+        let Refusal::NoRoute { rows, .. } = refusal else {
+            unreachable!()
+        };
+        assert_eq!(skipped(&rows), want, "{case}");
+    }
 }
 
-/// `rows` carries the rows the winner passed over; `why` names only the rule
-/// that decided.
+/// A row that cannot take the order loses it to one that can: `rows` carries it
+/// with its reason and no cost, and `why` names only the rule that decided.
 #[test]
 fn the_answer_carries_what_it_skipped() {
-    let mut unpaired = paper();
+    let whole = paper_with(|r| {
+        r.can.notional = Some(false);
+        r.can.fractional = Some(false);
+    });
+    let mut sends_both = sim();
+    sends_both.can.notional = Some(true);
+    sends_both.can.fractional = Some(true);
+    let mut unpaired = paper_with(|r| r.can.native_pair = Some(false));
     unpaired.account = "first_paper_other".to_string();
-    unpaired.can.native_pair = Some(false);
-    let mut bracketed = buy();
-    bracketed.bracket = true;
-    let routed =
-        route(&bracketed, &[unpaired, paper()], None, false, venue_fee).expect("the other row");
-    assert_eq!(routed.account, PAPER);
-    assert!(!routed.why.contains("skipped"), "{}", routed.why);
-    assert_eq!(
-        skipped(&routed.rows),
-        [(
-            "first_paper_other".to_string(),
-            "no native bracket".to_string()
-        )]
-    );
-}
-
-/// A spread is the `multi_leg` shape, which the `multi_leg` cell answers: a
-/// declaration naming no single-leg option kind still takes it.
-#[test]
-fn a_spread_routes_on_multi_leg_not_kinds() {
-    let mut options = paper();
-    options.can.multi_leg = Some(true);
-    options.can.order_kinds = Some(Vec::new());
-    let mut spread = buy();
-    spread.class = InstrumentClass::Option;
-    spread.legs = 4;
-    let routed = route(&spread, &[options], None, false, venue_fee).expect("the spread routes");
-    assert_eq!(routed.account, PAPER);
+    let mut paired = sim();
+    paired.can.pair = Some(true);
+    let curb_option: OrderKind = serde_json::from_value(serde_json::json!({"Order": {
+        "instrument": {"Option": {"root": "SPX", "expiry": "2026-10-16", "strike": "7500",
+            "right": "Call"}},
+        "side": "Buy", "qty": "1", "entry": {"Limit": "0.05"}, "tif": "Day",
+        "session": "extended", "effect": "Open"
+    }}))
+    .expect("an option kind");
+    let mut regular = row("second_live_xxxx", Some(second()), true);
+    regular.can.sessions = Some(vec!["regular".into()]);
+    let mut curb = row(NO_PAPER, Some(paperless()), true);
+    curb.can.sessions = Some(vec!["regular".into(), "extended".into(), "24h".into()]);
+    let mut no_trade = sampled(paper(), "0.01", 40);
+    no_trade.can.trade = Some(false);
+    for (case, intent, rows, won, passed_over) in [
+        (
+            "a bracket",
+            buy_with(|o| o.bracket = true),
+            [unpaired, paper()],
+            PAPER,
+            ("first_paper_other", "no native bracket"),
+        ),
+        (
+            "a dollar order",
+            buy_with(|o| o.notional = true),
+            [whole.clone(), sends_both.clone()],
+            SIM,
+            (PAPER, "no notional orders"),
+        ),
+        (
+            "a fraction",
+            buy_with(|o| o.fractional = true),
+            [whole, sends_both],
+            SIM,
+            (PAPER, "no fractional shares"),
+        ),
+        (
+            "two exit pairs",
+            buy_with(|o| o.pairs = 2),
+            [paper_with(|r| r.can.pair = Some(false)), paired],
+            SIM,
+            (PAPER, "first_paper_le01 does not send bracket"),
+        ),
+        (
+            "more than its buying power",
+            equity(aapl("Buy", "10", serde_json::json!({"Limit": "50"})), &[]),
+            [with_power(paper(), 100), with_power(sim(), 10_000)],
+            SIM,
+            (PAPER, "buying_power"),
+        ),
+        (
+            "an option in the curb session",
+            RouteIntent::of(&curb_option, &[], true, None),
+            [regular, curb],
+            NO_PAPER,
+            ("second_live_xxxx", "not in the extended session"),
+        ),
+        (
+            "a class a sampled row does not trade",
+            buy(),
+            [no_trade, sim()],
+            SIM,
+            (PAPER, "does not trade equity"),
+        ),
+    ] {
+        let routed = route(&intent, &rows, None, false, venue_fee).expect(case);
+        assert_eq!(routed.account, won, "{case}");
+        assert_eq!(skipped(&routed.rows), [passed_over], "{case}");
+        assert!(!routed.why.contains("skipped"), "{case}: {}", routed.why);
+        let skipped = (routed.rows.iter())
+            .find(|row| row.verdict == Standing::Skipped)
+            .expect(case);
+        assert_eq!(skipped.cost, None, "{case}");
+        assert_eq!(
+            serde_json::to_value(skipped).unwrap()["cost"],
+            serde_json::Value::Null,
+            "{case}"
+        );
+    }
 }
 
 /// Approval: an unnamed live order passes over a live row the user has not
@@ -696,50 +1047,6 @@ fn a_kind_is_its_route_intent() {
     );
 }
 
-/// A VOL order names a volatility, not a price: nothing is checked against a
-/// tick and nothing is spent off it.
-#[test]
-fn a_vol_option_states_no_price() {
-    let kind: OrderKind = serde_json::from_value(serde_json::json!({"Order": {
-        "instrument": {"Option": {"root": "SPY", "expiry": "2026-10-16", "strike": "600",
-            "right": "Call"}},
-        "side": "Buy", "qty": "1", "tif": "Day", "effect": "Open",
-        "entry": {"Vol": {"volatility": "0.25", "per": "annual"}}
-    }}))
-    .expect("a vol option");
-    let intent = RouteIntent::of(&kind, &[], false, None);
-    assert_eq!(intent.order_type, "vol");
-    assert!(intent.prices.is_empty(), "{:?}", intent.prices);
-    assert_eq!(intent.cost, None);
-}
-
-/// An option in the curb session skips a row whose venue trades options in
-/// regular hours alone, and routes to one that declares the session.
-#[test]
-fn a_curb_option_skips_a_regular_only_row() {
-    let kind: OrderKind = serde_json::from_value(serde_json::json!({"Order": {
-        "instrument": {"Option": {"root": "SPX", "expiry": "2026-10-16", "strike": "7500",
-            "right": "Call"}},
-        "side": "Buy", "qty": "1", "entry": {"Limit": "0.05"}, "tif": "Day",
-        "session": "extended", "effect": "Open"
-    }}))
-    .expect("an option kind");
-    let intent = RouteIntent::of(&kind, &[], true, None);
-    let mut regular = row("second_live_xxxx", Some(second()), true);
-    regular.can.sessions = Some(vec!["regular".into()]);
-    let mut curb = row(NO_PAPER, Some(paperless()), true);
-    curb.can.sessions = Some(vec!["regular".into(), "extended".into(), "24h".into()]);
-    let routed = route(&intent, &[regular, curb], None, false, venue_fee).expect("the curb row");
-    assert_eq!(routed.account, NO_PAPER);
-    assert_eq!(
-        skipped(&routed.rows),
-        [(
-            "second_live_xxxx".to_string(),
-            "not in the extended session".to_string()
-        )]
-    );
-}
-
 fn with_power(mut row: RouteRow, dollars: i64) -> RouteRow {
     row.buying_power = Some(Decimal::new(dollars, 0));
     row
@@ -750,175 +1057,167 @@ fn equity(json: serde_json::Value, holders: &[String]) -> RouteIntent {
     RouteIntent::of(&kind, holders, false, None)
 }
 
-/// Rule 4 weighs buying power against what the order states it spends: a row
-/// short of it is skipped as `buying_power`, an unknown one passes.
-#[test]
-fn a_row_short_of_buying_power_is_skipped() {
-    let limit_buy = equity(
-        serde_json::json!({"Order": {"instrument": {"Equity": {"symbol": "AAPL"}}, "side": "Buy", "qty": "10",
-            "entry": {"Limit": "50"}, "tif": "Day"}}),
-        &[],
-    );
-    assert_eq!(limit_buy.cost, Some(Decimal::new(500, 0)));
-
-    let poor = with_power(paper(), 100);
-    let rich = with_power(sim(), 10_000);
-    let routed = route(&limit_buy, &[poor.clone(), rich], None, false, venue_fee)
-        .expect("the row that can afford it");
-    assert_eq!(routed.account, SIM);
-    assert_eq!(
-        skipped(&routed.rows),
-        [(PAPER.to_string(), "buying_power".to_string())]
-    );
-
-    assert_eq!(
-        reason(std::slice::from_ref(&poor), &limit_buy),
-        ["buying_power"]
-    );
-
-    assert_eq!(
-        route(&limit_buy, &[paper()], None, false, venue_fee)
-            .expect("unknown buying power passes")
-            .account,
-        PAPER
-    );
+/// A day order for `qty` AAPL shares, as the wire states it.
+fn aapl(side: &str, qty: &str, entry: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"Order": {"instrument": {"Equity": {"symbol": "AAPL"}}, "side": side,
+        "qty": qty, "entry": entry, "tif": "Day"}})
 }
 
-/// What an order `validate` passes states it spends is a figure, never `None`,
-/// which would pass the buying-power screen: at the ceiling, qty × limit fits.
+/// `kind`, stated to close what is held.
+fn closing(mut kind: serde_json::Value) -> serde_json::Value {
+    kind["Order"]["effect"] = "Close".into();
+    kind
+}
+
+/// Rule 4 weighs buying power against what the order states it spends, a buy's
+/// or a short's qty × limit: never `None` for one `validate` passes, which would
+/// pass the screen. A closing sell spends nothing and a market buy states no
+/// price, so neither is weighed; a row whose buying power is unknown passes.
 #[test]
-fn the_cost_at_the_ceiling_is_weighed() {
+fn a_row_short_of_what_the_order_spends_is_skipped() {
     use taji_brokerage::intent::{MAX_PRICE, MAX_SIZE};
-    let kind: OrderKind = serde_json::from_value(serde_json::json!({"Order": {
+    let limit = || serde_json::json!({"Limit": "50"});
+    let ceiling = serde_json::json!({"Order": {
         "instrument": {"Crypto": {"pair": "BTC/USD"}}, "side": "Buy", "qty": MAX_SIZE,
-        "entry": {"Limit": MAX_PRICE}, "tif": "Gtc"}}))
-    .expect("a crypto kind");
+        "entry": {"Limit": MAX_PRICE}, "tif": "Gtc"}});
+    let kind: OrderKind = serde_json::from_value(ceiling.clone()).expect("a crypto kind");
     assert_eq!(kind.validate(), Ok(()));
-    let intent = RouteIntent::of(&kind, &[], false, None);
-    assert_eq!(intent.cost, Some(MAX_SIZE * MAX_PRICE));
-    assert_eq!(reason(&[with_power(paper(), 1)], &intent), ["buying_power"]);
+    let spends = Some(Decimal::new(500, 0));
+    let short_of_it = Some("buying_power");
+    for (case, kind, power, short, cost, want) in [
+        (
+            "a buy",
+            aapl("Buy", "10", limit()),
+            Some(100),
+            false,
+            spends,
+            short_of_it,
+        ),
+        (
+            "a buy, buying power unknown",
+            aapl("Buy", "10", limit()),
+            None,
+            false,
+            spends,
+            None,
+        ),
+        (
+            "a buy at the ceiling",
+            ceiling,
+            Some(1),
+            false,
+            Some(MAX_SIZE * MAX_PRICE),
+            short_of_it,
+        ),
+        (
+            "a market buy",
+            aapl("Buy", "10", "Market".into()),
+            Some(1),
+            false,
+            None,
+            None,
+        ),
+        (
+            "a closing sell",
+            closing(aapl("Sell", "10", limit())),
+            Some(1),
+            false,
+            None,
+            None,
+        ),
+        (
+            "a short",
+            aapl("Sell", "10", limit()),
+            Some(1),
+            true,
+            spends,
+            short_of_it,
+        ),
+    ] {
+        let intent = equity(kind, &[]);
+        assert_eq!((intent.short, intent.cost), (short, cost), "{case}");
+        let row = match power {
+            Some(dollars) => with_power(paper(), dollars),
+            None => paper(),
+        };
+        assert_alone(case, &row, &intent, want);
+    }
 }
 
 /// A touched order states its trigger and an auction its price; a trail-limit
-/// states none, its offset being a distance. A limit (a touched one's, an
-/// auction's) is what a buy spends.
+/// states none, its offset being a distance, and a VOL order none, its figure
+/// being a volatility. A limit (a touched one's, an auction's) is what a buy
+/// spends.
 #[test]
-fn the_touched_trail_limit_and_auction_shapes_state_their_prices() {
-    let buy = |exec: serde_json::Value| {
-        equity(
-            serde_json::json!({"Order": {"instrument": {"Equity": {"symbol": "AAPL"}}, "side": "Buy", "qty": "10",
-                "entry": exec, "tif": "Day"}}),
-            &[],
-        )
-    };
+fn each_shape_states_its_prices_and_what_a_buy_spends() {
     let d = |n| Decimal::new(n, 0);
-    for (exec, prices, cost) in [
-        (serde_json::json!({"Mit": "50"}), vec![d(50)], None),
+    let buy = |exec| aapl("Buy", "10", exec);
+    let vol = serde_json::json!({"Order": {
+        "instrument": {"Option": {"root": "SPY", "expiry": "2026-10-16", "strike": "600",
+            "right": "Call"}},
+        "side": "Buy", "qty": "1", "tif": "Day", "effect": "Open",
+        "entry": {"Vol": {"volatility": "0.25", "per": "annual"}}
+    }});
+    for (word, kind, prices, cost) in [
         (
-            serde_json::json!({"Lit": {"trigger": "50", "limit": "51"}}),
+            "mit",
+            buy(serde_json::json!({"Mit": "50"})),
+            vec![d(50)],
+            None,
+        ),
+        (
+            "lit",
+            buy(serde_json::json!({"Lit": {"trigger": "50", "limit": "51"}})),
             vec![d(50), d(51)],
             Some(d(510)),
         ),
         (
-            serde_json::json!({"Auction": "50"}),
+            "auction",
+            buy(serde_json::json!({"Auction": "50"})),
             vec![d(50)],
             Some(d(500)),
         ),
-        (serde_json::json!("Mtl"), vec![], None),
+        ("mtl", buy(serde_json::json!("Mtl")), vec![], None),
         (
-            serde_json::json!({"TrailingStopLimit": {"trail": {"Percent": "5"}, "limit_offset": "1"}}),
+            "trailing_stop_limit",
+            buy(
+                serde_json::json!({"TrailingStopLimit": {"trail": {"Percent": "5"}, "limit_offset": "1"}}),
+            ),
             vec![],
             None,
         ),
+        ("vol", vol, vec![], None),
     ] {
-        let intent = buy(exec.clone());
-        assert_eq!((intent.prices, intent.cost), (prices, cost), "{exec}");
+        let intent = equity(kind, &[]);
+        assert_eq!(intent.order_type, word);
+        assert_eq!((intent.prices, intent.cost), (prices, cost), "{word}");
     }
 }
 
-/// A market buy states no price, so there is nothing to weigh.
+/// Rule 3 is not second-guessed: a named row is taken whatever its buying
+/// power, and even where its flags say the venue will refuse: the venue's
+/// refusal is the answer.
 #[test]
-fn a_market_buy_with_no_price_passes() {
-    let market = equity(
-        serde_json::json!({"Order": {"instrument": {"Equity": {"symbol": "AAPL"}}, "side": "Buy", "qty": "10",
-            "entry": "Market", "tif": "Day"}}),
-        &[],
-    );
-    assert_eq!(market.cost, None);
-    let poor = with_power(paper(), 1);
-    assert_eq!(
-        route(&market, &[poor], None, false, venue_fee)
-            .expect("no price, no check")
-            .account,
-        PAPER
-    );
-}
-
-/// A sell closing what is held spends nothing; a short does.
-#[test]
-fn a_closing_sell_ignores_buying_power() {
-    let sell = serde_json::json!({"Order": {"instrument": {"Equity": {"symbol": "AAPL"}}, "side": "Sell", "qty": "10",
-        "entry": {"Limit": "50"}, "tif": "Day", "effect": "Close"}});
-    let closing = equity(sell, &[]);
-    assert!(!closing.short);
-    assert_eq!(closing.cost, None);
-    let poor = with_power(paper(), 1);
-    assert_eq!(
-        route(
-            &closing,
-            std::slice::from_ref(&poor),
-            None,
-            false,
-            venue_fee
-        )
-        .expect("a close is never checked")
-        .account,
-        PAPER
-    );
-
-    let short = equity(
-        serde_json::json!({"Order": {"instrument": {"Equity": {"symbol": "AAPL"}}, "side": "Sell", "qty": "10",
-            "entry": {"Limit": "50"}, "tif": "Day"}}),
-        &[],
-    );
-    assert!(short.short);
-    assert_eq!(reason(&[poor], &short), ["buying_power"]);
-}
-
-/// Rule 3 is not second-guessed: a named row is taken whatever its buying power.
-#[test]
-fn a_named_row_is_not_skipped_for_buying_power() {
-    let mut named = buy();
-    named.cost = Some(Decimal::new(500, 0));
-    named.account = Some(PAPER.to_string());
-    let routed =
-        route(&named, &[with_power(paper(), 1)], None, false, venue_fee).expect("the named row");
-    assert_eq!((routed.account.as_str(), routed.rule), (PAPER, Rule::Named));
-}
-
-/// Exit pairs skip a row that cannot send them, in the ticket's own words
-/// (`drops`), and land on one that can.
-#[test]
-fn pairs_skip_a_row_that_cannot_send_them() {
-    let mut unpaired = paper();
-    unpaired.can.pair = Some(false);
-    let mut paired = sim();
-    paired.can.pair = Some(true);
-    let mut two = buy();
-    two.pairs = 2;
-
-    let routed = route(&two, &[unpaired.clone(), paired], None, false, venue_fee)
-        .expect("the row that sends pairs");
-    assert_eq!(routed.account, SIM);
-    assert_eq!(
-        skipped(&routed.rows),
-        [(PAPER.to_string(), format!("{PAPER} does not send bracket"))]
-    );
-    assert!(route(&buy(), &[unpaired], None, false, venue_fee).is_ok());
-
-    let mut ioc = two.clone();
-    ioc.tif = "IOC".to_string();
-    assert_eq!(reason(&[sim()], &ioc), ["a bracket is day or gtc"]);
+fn a_named_row_is_not_skipped_for_its_buying_power_or_its_asset_flags() {
+    for (case, row, intent) in [
+        (
+            "buying power under the cost",
+            with_power(paper(), 1),
+            buy_with(|o| o.cost = Some(Decimal::new(500, 0))),
+        ),
+        (
+            "a name not shortable",
+            with_asset(Some(false), None, None),
+            buy_with(|o| o.short = true),
+        ),
+    ] {
+        let routed = route(&named(intent), &[row], None, false, venue_fee).expect(case);
+        assert_eq!(
+            (routed.account.as_str(), routed.rule),
+            (PAPER, Rule::Named),
+            "{case}"
+        );
+    }
 }
 
 /// Exits ride a market, limit, stop or stop-limit entry; a trailing stop or
@@ -950,223 +1249,6 @@ fn with_asset(
         ..AssetFacts::default()
     };
     row
-}
-
-/// The venue's asset flags skip a short or a fractional order it would refuse;
-/// an unknown flag passes.
-#[test]
-fn asset_flags_skip_what_the_venue_refuses() {
-    let mut short = buy();
-    short.short = true;
-    assert_eq!(
-        reason(&[with_asset(Some(false), Some(false), None)], &short),
-        ["not shortable"]
-    );
-    assert_eq!(
-        reason(&[with_asset(Some(true), Some(false), None)], &short),
-        ["not easy to borrow"]
-    );
-    let mut fractional = buy();
-    fractional.fractional = true;
-    let unfractionable = with_asset(None, None, Some(false));
-    assert_eq!(
-        reason(std::slice::from_ref(&unfractionable), &fractional),
-        ["this name trades whole shares only"]
-    );
-    let mut notional = buy();
-    notional.notional = true;
-    assert_eq!(
-        reason(std::slice::from_ref(&unfractionable), &notional),
-        ["this name trades whole shares only"]
-    );
-    assert!(route(&buy(), &[unfractionable], None, false, venue_fee).is_ok());
-    assert!(
-        route(
-            &short,
-            &[with_asset(None, None, None)],
-            None,
-            false,
-            venue_fee
-        )
-        .is_ok()
-    );
-}
-
-/// An untradable instrument skips the row whatever the side.
-#[test]
-fn an_untradable_instrument_skips_the_row() {
-    let mut untradable = paper();
-    untradable.asset.tradable = Some(false);
-    assert_eq!(reason(&[untradable], &buy()), ["not tradable"]);
-}
-
-/// Rule 3 is the whole override here too: a named row is taken even where its
-/// flags say the venue will refuse, and the venue's refusal is the answer.
-#[test]
-fn a_named_row_is_not_skipped_for_its_asset_flags() {
-    let mut short = buy();
-    short.short = true;
-    short.account = Some(PAPER.to_string());
-    let routed = route(
-        &short,
-        &[with_asset(Some(false), None, None)],
-        None,
-        false,
-        venue_fee,
-    )
-    .expect("the named row");
-    assert_eq!((routed.account.as_str(), routed.rule), (PAPER, Rule::Named));
-}
-
-/// A halted instrument skips the row.
-#[test]
-fn a_halted_instrument_skips_the_row() {
-    let mut halted = paper();
-    halted.asset.halted = Some(true);
-    assert_eq!(reason(&[halted], &buy()), ["halted"]);
-}
-
-/// A size off the venue's step skips the row, whole contracts included; a
-/// notional order is never weighed.
-#[test]
-fn a_qty_off_step_skips_the_row() {
-    let mut whole = paper();
-    whole.asset.facts.qty_step = Some(Decimal::ONE);
-    let mut half = buy();
-    half.qty = Decimal::new(15, 1);
-    assert_eq!(
-        reason(&[whole.clone()], &half),
-        ["qty 1.5 is off the step of 1"]
-    );
-    let mut contracts = buy();
-    contracts.class = InstrumentClass::Future;
-    contracts.qty = Decimal::ZERO;
-    contracts.contracts = Decimal::new(5, 1);
-    assert_eq!(
-        reason(&[whole.clone()], &contracts),
-        ["qty 0.5 is off the step of 1"]
-    );
-    half.notional = true;
-    assert!(route(&half, &[whole], None, false, venue_fee).is_ok());
-}
-
-/// A size under the venue's minimum skips the row.
-#[test]
-fn a_qty_under_min_skips_the_row() {
-    let mut floor = paper();
-    floor.asset.facts.min_qty = Decimal::from_str_exact("0.0001").ok();
-    let mut dust = buy();
-    dust.qty = Decimal::new(1, 5);
-    assert_eq!(
-        reason(&[floor], &dust),
-        ["qty 0.00001 is under the minimum of 0.0001"]
-    );
-}
-
-/// Any stated price off the venue's tick skips the row.
-#[test]
-fn a_price_off_tick_skips_the_row() {
-    let mut cents = paper();
-    cents.asset.facts.ticks = Some(taji_brokerage::facts::Ticks::one(Decimal::new(1, 2)));
-    let mut off = buy();
-    off.prices = vec![Decimal::new(100, 0), Decimal::new(100_003, 3)];
-    assert_eq!(
-        reason(&[cents.clone()], &off),
-        ["100.003 is off the tick of 0.01"]
-    );
-    off.prices = vec![Decimal::new(10_001, 2)];
-    assert!(route(&off, &[cents], None, false, venue_fee).is_ok());
-}
-
-/// A short skips an account the venue has not enabled for shorting.
-#[test]
-fn a_short_skips_an_account_with_shorting_disabled() {
-    let mut off = paper();
-    off.shorting_enabled = Some(false);
-    let mut short = buy();
-    short.short = true;
-    assert_eq!(reason(&[off.clone()], &short), ["shorting disabled"]);
-    assert!(route(&buy(), &[off], None, false, venue_fee).is_ok());
-}
-
-/// An option skips a level-0 account, and a spread one under level 3.
-#[test]
-fn an_option_skips_an_account_under_its_level() {
-    let mut option = buy();
-    option.class = InstrumentClass::Option;
-    let mut none = paper();
-    none.options_level = Some(0);
-    assert_eq!(reason(&[none], &option), ["no options level"]);
-    let mut two = paper();
-    two.options_level = Some(2);
-    assert!(route(&option, &[two.clone()], None, false, venue_fee).is_ok());
-    option.legs = 2;
-    assert_eq!(reason(&[two], &option), ["options level under spreads"]);
-    let mut three = paper();
-    three.options_level = Some(3);
-    assert!(route(&option, &[three], None, false, venue_fee).is_ok());
-}
-
-/// Every new fact unknown passes.
-#[test]
-fn unknown_facts_and_flags_pass() {
-    let mut option = buy();
-    option.class = InstrumentClass::Option;
-    option.legs = 4;
-    option.short = true;
-    option.prices = vec![Decimal::new(100_003, 3)];
-    option.qty = Decimal::new(15, 1);
-    option.contracts = Decimal::new(15, 1);
-    assert!(route(&option, &[paper()], None, false, venue_fee).is_ok());
-}
-
-/// Every bound row has a verdict: the winner `chosen`, a row that qualified
-/// and lost `passed` with what it lost to, a $0 tie to link order.
-#[test]
-fn a_tie_lists_the_loser_passed() {
-    let second = row("first_paper_lexx", Some(first()), false);
-    let routed = route(&buy(), &[paper(), second], None, false, venue_fee).expect("a row");
-    let verdicts: Vec<_> = routed
-        .rows
-        .iter()
-        .map(|row| (row.account.as_str(), row.verdict, row.reason.as_deref()))
-        .collect();
-    assert_eq!(
-        verdicts,
-        [
-            (PAPER, Standing::Chosen, None),
-            (
-                "first_paper_lexx",
-                Standing::Passed,
-                Some("fee $0 tie: link order")
-            ),
-        ]
-    );
-}
-
-/// Rule 3 never sends a class the named row does not trade.
-#[test]
-fn a_named_row_that_does_not_trade_the_class_is_refused() {
-    let mut futures = row("second_paper_futx", Some(second()), false);
-    futures.can.trade = Some(false);
-    let mut named = buy();
-    named.account = Some(futures.account.clone());
-    let refusal = route(&named, &[futures], None, false, venue_fee).expect_err("never sent");
-    assert_eq!((refusal.status(), refusal.word()), (409, "no_route"));
-    assert_eq!(
-        refusal.to_string(),
-        "second_paper_futx does not trade equity"
-    );
-    let Refusal::NoRoute { rows, .. } = refusal else {
-        unreachable!()
-    };
-    assert_eq!(
-        skipped(&rows),
-        [(
-            "second_paper_futx".to_string(),
-            "does not trade equity".to_string()
-        )]
-    );
 }
 
 /// A row's asset facts as Alpaca's published rules state them: the 2-decimal
@@ -1207,7 +1289,7 @@ fn a_named_row_refuses_what_the_venue_refuses() {
         venue_fee,
     ) {
         Err(Refusal::NoRoute { detail, rows }) => {
-            assert_eq!(skipped(&rows), [(PAPER.to_string(), detail.clone())]);
+            assert_eq!(skipped(&rows), [(PAPER, detail.as_str())]);
             detail
         }
         other => panic!("{other:?}"),
@@ -1350,210 +1432,150 @@ fn chosen_cost(intent: &RouteIntent, rows: &[RouteRow], fees: FeeTable) -> Route
         .expect("the chosen row's cost")
 }
 
-/// A bracket pays its fee both ways plus the row's measured exit slippage:
-/// 2 NQ at $1.75 each way, 0.2 pts × 20 × 2.
+/// A bracket pays its fee both ways plus the row's measured exit slippage: 2 NQ
+/// at $1.75 each way, 0.2 pts × 20 × 2. Under 20 stop fills the slippage is not
+/// stated and all-in is the fees; with no stop there is the fee once and no
+/// slippage, however full the sample. The sim's fee is a measured $0.
 #[test]
-fn a_bracket_costs_fees_both_ways_and_measured_slippage() {
+fn an_order_costs_its_fees_and_the_exit_slippage_its_row_measured() {
     let intent = nq_bracket("2");
     assert_eq!(intent.point_value, Some(Decimal::from(20)));
-    let rows = [sampled(row(FUTURES, Some(second()), false), "0.2", 40)];
-    let cost = chosen_cost(&intent, &rows, venue_fee);
-    assert_eq!(
-        serde_json::to_value(&cost).unwrap(),
-        serde_json::json!({"fees": "7.00", "slippage": {"points": "0.2000", "usd": "8.00"},
-            "fills": 40, "fill_rate": "0.64", "limits": 25, "all_in": "15.00", "paper": true,
-            "basis": "fees $7.00 both ways + exit slippage 0.2000 pts ($8.00), mean of the last 40 stop fills, paper"})
-    );
-}
-
-/// Under 20 stop fills the slippage is not stated and all-in is the fees.
-#[test]
-fn a_thin_sample_costs_the_fees_alone() {
-    let rows = [sampled(row(FUTURES, Some(second()), false), "0.2", 7)];
-    let cost = chosen_cost(&nq_bracket("2"), &rows, venue_fee);
-    assert_eq!(
-        (cost.slippage, cost.fills, cost.all_in, cost.basis.as_str()),
+    let futures = |fills| sampled(row(FUTURES, Some(second()), false), "0.2", fills);
+    for (case, intent, row, want) in [
         (
-            None,
-            7,
-            Some(Decimal::new(700, 2)),
-            "fees $7.00 both ways; exit slippage not measured: 7 stop fills of 20"
-        )
-    );
-
-    // No stop: the fee once and no slippage, however full the sample.
-    let rows = [sampled(paper(), "0.01", 40)];
-    let cost = chosen_cost(&buy(), &rows, venue_fee);
-    assert_eq!(
-        (cost.slippage, cost.all_in, cost.basis.as_str()),
+            "a bracket, 40 stop fills",
+            intent.clone(),
+            futures(40),
+            serde_json::json!({"fees": "7.00", "slippage": {"points": "0.2000", "usd": "8.00"},
+                "fills": 40, "fill_rate": "0.64", "limits": 25, "all_in": "15.00", "paper": true,
+                "basis": "fees $7.00 both ways + exit slippage 0.2000 pts ($8.00), mean of the last 40 stop fills, paper"}),
+        ),
         (
-            None,
-            Some(Decimal::new(0, 2)),
-            "fees $0.00; no stop, no exit slippage"
-        )
-    );
-
-    // The sim charges nothing: its fee and all-in are a measured $0.
-    let cost = chosen_cost(&buy(), &[sim()], venue_fee);
-    assert_eq!(
-        (cost.fees, cost.all_in, cost.basis.as_str()),
+            "a bracket, 7 stop fills",
+            intent,
+            futures(7),
+            serde_json::json!({"fees": "7.00", "slippage": null,
+                "fills": 7, "fill_rate": "0.64", "limits": 25, "all_in": "7.00", "paper": true,
+                "basis": "fees $7.00 both ways; exit slippage not measured: 7 stop fills of 20"}),
+        ),
         (
-            Some(Decimal::new(0, 2)),
-            Some(Decimal::new(0, 2)),
-            "fees $0.00; no stop, no exit slippage"
-        )
-    );
-}
-
-/// A skipped row carries no cost.
-#[test]
-fn a_skipped_row_has_no_cost() {
-    let mut no_trade = sampled(paper(), "0.01", 40);
-    no_trade.can.trade = Some(false);
-    let routed = route(&buy(), &[no_trade, sim()], None, false, venue_fee).expect("the sim");
-    let skipped = routed
-        .rows
-        .iter()
-        .find(|row| row.verdict == Standing::Skipped)
-        .expect("a skipped row");
-    assert_eq!(skipped.cost, None);
-    assert_eq!(
-        serde_json::to_value(skipped).unwrap()["cost"],
-        serde_json::Value::Null
-    );
-}
-
-/// Rule 4 still ranks by fee: the cheaper row wins though its slippage makes
-/// its all-in the higher.
-#[test]
-fn routing_ranks_by_fee_not_all_in() {
-    let cheap = sampled(row("first_paper_xxxx", Some(first()), false), "1", 40);
-    let dear = row("second_paper_xxxx", Some(second()), false);
-    let fees: FeeTable = |venue, _| flat(venue, first());
-    let routed = route(&nq_bracket("1"), &[cheap, dear], None, false, fees).expect("a row");
-    assert_eq!(routed.account, "first_paper_xxxx");
-    let all_in: Vec<Option<Decimal>> = routed
-        .rows
-        .iter()
-        .map(|row| row.cost.as_ref().and_then(|c| c.all_in))
-        .collect();
-    assert_eq!(
-        all_in,
-        [Some(Decimal::new(2200, 2)), Some(Decimal::new(400, 2))]
-    );
-}
-
-/// Per-venue commission aside, `fees` of `intent` on the paper row with a
-/// stand-in venue.
-fn cost_on_paper(json: serde_json::Value, holders: &[String]) -> RouteCost {
-    chosen_cost(&equity(json, holders), &[paper()], venue_fee)
+            "no stop",
+            buy(),
+            sampled(paper(), "0.01", 40),
+            serde_json::json!({"fees": "0.00", "slippage": null,
+                "fills": 40, "fill_rate": "0.64", "limits": 25, "all_in": "0.00", "paper": true,
+                "basis": "fees $0.00; no stop, no exit slippage"}),
+        ),
+        (
+            "the sim",
+            buy(),
+            sim(),
+            serde_json::json!({"fees": "0.00", "slippage": null,
+                "fills": 0, "fill_rate": null, "limits": 0, "all_in": "0.00", "paper": true,
+                "basis": "fees $0.00; no stop, no exit slippage"}),
+        ),
+    ] {
+        let cost = chosen_cost(&intent, &[row], venue_fee);
+        assert_eq!(serde_json::to_value(&cost).unwrap(), want, "{case}");
+    }
 }
 
 /// The SEC Section 31 fee falls on a sale: 100 sh at $50 is $5,000 of
-/// proceeds, × $20.60 per million = $0.103, rounded half away from zero to
-/// the cent: $0.10. A buy and a futures sale carry none.
+/// proceeds, × $20.60 per million = $0.103, rounded half away from zero to the
+/// cent: $0.10. A buy and a futures sale carry none. It is not measured where a
+/// market sale states no proceeds or the venue declares no levy, and stated
+/// beside a commission that is unknown. A short names the borrow it does not
+/// measure.
 #[test]
-fn a_sale_adds_the_sec_fee_and_a_buy_or_a_future_adds_none() {
-    let sell = |symbol: &str, side: &str| {
-        serde_json::json!({"Order": {"instrument": {"Equity": {"symbol": symbol}}, "side": side,
-            "qty": "100", "entry": {"Limit": "50"}, "tif": "Day", "effect": "Close"}})
-    };
-    let held = ["first_paper_le01".to_string()];
-    let sale = cost_on_paper(sell("AAPL", "Sell"), &held);
-    assert_eq!(sale.fees, Some(Decimal::new(10, 2)));
-    assert_eq!(sale.all_in, Some(Decimal::new(10, 2)));
-    assert_eq!(
-        sale.basis,
-        "fees $0.10 (SEC fee $0.10); no stop, no exit slippage"
-    );
+fn a_sale_adds_its_sec_fee_or_says_it_is_not_measured() {
+    let known: FeeTable = venue_fee;
+    let unknown: FeeTable = |_, _| None;
+    let limit = || serde_json::json!({"Limit": "50"});
+    let sale = || closing(aapl("Sell", "100", limit()));
+    let futures = || row(FUTURES, Some(second()), false);
+    let nq = serde_json::json!({"Order": {
+        "instrument": (taji_brokerage::Instrument::of_symbol("NQZ6").unwrap()),
+        "side": "Sell", "qty": "2", "entry": {"Limit": "21470"}, "tif": "Day"}});
+    let cents = |n| Some(Decimal::new(n, 2));
+    for (case, kind, holder, row, table, fees, basis) in [
+        (
+            "a sale",
+            sale(),
+            Some(PAPER),
+            paper(),
+            known,
+            cents(10),
+            "fees $0.10 (SEC fee $0.10); no stop, no exit slippage",
+        ),
+        (
+            "a buy",
+            closing(aapl("Buy", "100", limit())),
+            None,
+            paper(),
+            known,
+            cents(0),
+            "fees $0.00; no stop, no exit slippage",
+        ),
+        (
+            "a future's sale",
+            nq,
+            None,
+            futures(),
+            known,
+            cents(350),
+            "fees $3.50; no stop, no exit slippage",
+        ),
+        (
+            "a short",
+            aapl("Sell", "100", limit()),
+            None,
+            paper(),
+            known,
+            cents(10),
+            "fees $0.10 (SEC fee $0.10); no stop, no exit slippage; borrow not measured",
+        ),
+        (
+            "a market sale",
+            closing(aapl("Sell", "100", "Market".into())),
+            Some(PAPER),
+            paper(),
+            known,
+            cents(0),
+            "fees $0.00; no stop, no exit slippage; SEC fee not measured: no price",
+        ),
+        (
+            "a venue that declares no levy",
+            sale(),
+            Some(FUTURES),
+            futures(),
+            known,
+            cents(0),
+            "fees $0.00; no stop, no exit slippage; SEC fee not measured",
+        ),
+        (
+            "an unknown commission",
+            sale(),
+            Some(PAPER),
+            paper(),
+            unknown,
+            None,
+            "commission not measured; SEC fee $0.10",
+        ),
+    ] {
+        let holders: Vec<String> = holder.into_iter().map(String::from).collect();
+        let cost = chosen_cost(&equity(kind, &holders), &[row], table);
+        assert_eq!(
+            (cost.fees, cost.all_in, cost.basis.as_str()),
+            (fees, fees, basis),
+            "{case}"
+        );
+    }
 
-    let buy = cost_on_paper(sell("AAPL", "Buy"), &[]);
-    assert_eq!(
-        (buy.fees, buy.basis.as_str()),
-        (Some(Decimal::ZERO), "fees $0.00; no stop, no exit slippage")
-    );
-
-    let nq = RouteIntent::of(
-        &serde_json::from_value(serde_json::json!({"Order": {
-            "instrument": (taji_brokerage::Instrument::of_symbol("NQZ6").unwrap()),
-            "side": "Sell", "qty": "2", "entry": {"Limit": "21470"}, "tif": "Day"}}))
-        .unwrap(),
-        &[],
-        false,
-        None,
-    );
-    let rows = [row(FUTURES, Some(second()), false)];
-    assert_eq!(
-        chosen_cost(&nq, &rows, venue_fee).fees,
-        Some(Decimal::new(350, 2))
-    );
-}
-
-/// An option sale counts its multiplier: 10 contracts at $2.50 is $2,500,
-/// $0.0515, so $0.05. A short names the borrow it does not measure; a market
-/// sale states no proceeds, so the fee is not measured.
-#[test]
-fn an_option_sale_counts_the_multiplier_and_a_short_names_its_borrow() {
+    // An option's proceeds count its multiplier: 10 contracts at $2.50.
     let option = equity(
         serde_json::json!({"Order": {"instrument": (taji_brokerage::Instrument::of_symbol("AAPL  271217C00200000").unwrap()),
             "side": "Sell", "qty": "10", "entry": {"Limit": "2.50"}, "tif": "Day"}}),
         &[],
     );
     assert_eq!(option.sale, Some(Decimal::new(2500, 0)));
-
-    let short = cost_on_paper(
-        serde_json::json!({"Order": {"instrument": {"Equity": {"symbol": "AAPL"}}, "side": "Sell",
-            "qty": "100", "entry": {"Limit": "50"}, "tif": "Day"}}),
-        &[],
-    );
-    assert!(
-        short.basis.ends_with("; borrow not measured"),
-        "{}",
-        short.basis
-    );
-
-    let market = cost_on_paper(
-        serde_json::json!({"Order": {"instrument": {"Equity": {"symbol": "AAPL"}}, "side": "Sell",
-            "qty": "100", "entry": "Market", "tif": "Day", "effect": "Close"}}),
-        &["first_paper_le01".to_string()],
-    );
-    assert_eq!(
-        market.basis,
-        "fees $0.00; no stop, no exit slippage; SEC fee not measured: no price"
-    );
-}
-
-/// A closing sale of 100 AAPL at $50: $5,000 of proceeds.
-fn sale_of_aapl() -> serde_json::Value {
-    serde_json::json!({"Order": {"instrument": {"Equity": {"symbol": "AAPL"}}, "side": "Sell",
-        "qty": "100", "entry": {"Limit": "50"}, "tif": "Day", "effect": "Close"}})
-}
-
-/// A venue that declares no levy counts none and names it not measured.
-#[test]
-fn a_sale_where_the_venue_declares_no_levy_reads_the_sec_fee_not_measured() {
-    let rows = [row(FUTURES, Some(second()), false)];
-    let cost = chosen_cost(
-        &equity(sale_of_aapl(), &[FUTURES.to_string()]),
-        &rows,
-        venue_fee,
-    );
-    assert_eq!(cost.fees, Some(Decimal::new(0, 2)));
-    assert_eq!(
-        cost.basis,
-        "fees $0.00; no stop, no exit slippage; SEC fee not measured"
-    );
-}
-
-/// An unknown commission leaves the total unknown and the SEC fee stated.
-#[test]
-fn a_sale_with_no_commission_keeps_its_sec_fee() {
-    let unknown: FeeTable = |_, _| None;
-    let cost = chosen_cost(
-        &equity(sale_of_aapl(), &[PAPER.to_string()]),
-        &[paper()],
-        unknown,
-    );
-    assert_eq!((cost.fees, cost.all_in), (None, None));
-    assert_eq!(cost.basis, "commission not measured; SEC fee $0.10");
 }

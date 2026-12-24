@@ -8,11 +8,10 @@
 //! **What the `sim` arm serves, said once rather than implied per test.**
 //! `SimBroker` rests a standalone `Exec::Stop` and holds a pair over a
 //! held position but declares no resting protection, so most tests below
-//! declare SUPERVISED-ONLY, the one these rules compose over. The two that reach the venue-resident
-//! branch declare RESTING-ONLY to get there: one asserts the stop the sim now
-//! rests, the other the gate's refusal — the composition and the journaling
-//! are proven, the venue's protective linkage is the paper arm's and is
-//! user-run.
+//! declare SUPERVISED-ONLY, the one these rules compose over. The one that reaches the venue-resident
+//! branch declares RESTING-ONLY to get there and asserts the stop the sim
+//! rests — the composition and the journaling are proven, the venue's
+//! protective linkage is the paper arm's and is user-run.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -271,24 +270,50 @@ fn human_order() -> OrderIntent {
 
 // ── the breakeven rule ──────────────────────────────────────────────────────
 
+/// One decision row citing `definition@digest`, and no order: the fill
+/// delivered again fires nothing, and a driver that lost its memory (a crash, a
+/// relaunch) takes the decision again under the journal's own
+/// `(source, decision:{stream}:{id})` key, which keeps one row.
 #[tokio::test]
-async fn a_breakeven_fire_writes_its_own_event_citing_definition_at_digest() {
+async fn a_breakeven_fire_is_one_decision_row_and_no_order_however_often_it_is_taken() {
     let dir = tempfile::tempdir().unwrap();
     let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-    let mut driver = driver(&root, supervised_only());
-    let want_id = format!(
-        "rule:breakeven:{}",
-        target_intent(driver.plan().unwrap(), "tp1")
-    );
+    let state = plan_state();
+    let want_id = format!("rule:breakeven:{}", target_intent(&state, "tp1"));
+    let mut driver = RulesDriver::new(
+        &root,
+        ACCOUNT,
+        SYMBOL,
+        supervised_only(),
+        Tri::Unverified,
+        ctx(),
+    )
+    .expect("the booted account has a handle");
+    driver.arm_plan(state.clone(), vec![breakeven(), trail()]);
 
     let fired = driver
         .on_target_fill("tp1", now())
         .await
         .expect("the fill was applied");
     assert_eq!(fired.len(), 1, "TP1's fill fires the breakeven: {fired:?}");
+    let fire = &fired[0];
+    assert!(
+        fire.submitted.is_none() && fire.cancelled.is_none(),
+        "no venue holds these legs, so no order and no cancel: {fire:?}"
+    );
+    assert!(fire.detail.replaced.is_empty());
+    assert!(fire.pairs_unmoved.is_empty());
+    assert_eq!(
+        fire.supervised, 3,
+        "TP2's two legs and the runner's stop, off the moved plan: {fire:?}"
+    );
 
-    let rows = events(&root).await;
-    let rows = decisions(&rows);
+    let all = events(&root).await;
+    assert!(
+        intents(&all).is_empty(),
+        "a supervised stop move reaches no wire at all"
+    );
+    let rows = decisions(&all);
     assert_eq!(rows.len(), 1, "exactly one decision row: {rows:?}");
     let (source, decision_id, decision, detail) = &rows[0];
     assert_eq!(*source, OrderSource::Exit(Box::new(OrderSource::Human)));
@@ -312,6 +337,36 @@ async fn a_breakeven_fire_writes_its_own_event_citing_definition_at_digest() {
         "a sha256 renders as 64 hex characters: {}",
         detail.definition
     );
+
+    let again = driver.on_target_fill("tp1", now()).await.expect("applied");
+    assert!(
+        again.is_empty(),
+        "a fired breakeven is Done and emits nothing: {again:?}"
+    );
+    assert_eq!(
+        decisions(&events(&root).await).len(),
+        1,
+        "one decision, one row"
+    );
+
+    let mut relaunched = RulesDriver::new(
+        &root,
+        ACCOUNT,
+        SYMBOL,
+        supervised_only(),
+        Tri::Unverified,
+        ctx(),
+    )
+    .expect("handle");
+    relaunched.arm_plan(state, vec![breakeven(), trail()]);
+    relaunched
+        .on_target_fill("tp1", now())
+        .await
+        .expect("applied");
+    let rows = events(&root).await;
+    let rows = decisions(&rows);
+    assert_eq!(rows.len(), 1, "the deterministic id deduped: {rows:?}");
+    assert_eq!(rows[0].1, want_id);
 }
 
 #[tokio::test]
@@ -341,56 +396,6 @@ async fn the_decision_row_and_the_books_rows_are_one_stream() {
                 .any(|e| matches!(e.kind, EventKind::OrderAcked { .. })),
         "and so is the book's, in the same substrate: {rows:#?}"
     );
-}
-
-#[tokio::test]
-async fn re_delivering_the_same_fill_appends_no_second_decision_row() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-    let mut driver = driver(&root, supervised_only());
-
-    let first = driver.on_target_fill("tp1", now()).await.expect("applied");
-    assert_eq!(first.len(), 1);
-    let again = driver.on_target_fill("tp1", now()).await.expect("applied");
-    assert!(
-        again.is_empty(),
-        "a fired breakeven is Done and emits nothing: {again:?}"
-    );
-    assert_eq!(
-        decisions(&events(&root).await).len(),
-        1,
-        "one decision, one row"
-    );
-}
-
-/// The structural half of the same property, reached past the book: a driver
-/// that lost its memory (a crash, a relaunch) re-takes the decision, and the
-/// journal's own `(source, decision:{stream}:{id})` key keeps one row.
-#[tokio::test]
-async fn a_refire_after_a_relaunch_dedupes_on_the_deterministic_key() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-
-    let state = plan_state();
-    let want_id = format!("rule:breakeven:{}", target_intent(&state, "tp1"));
-    for _ in 0..2 {
-        let mut driver = RulesDriver::new(
-            &root,
-            ACCOUNT,
-            SYMBOL,
-            supervised_only(),
-            Tri::Unverified,
-            ctx(),
-        )
-        .expect("handle");
-        driver.arm_plan(state.clone(), vec![breakeven(), trail()]);
-        driver.on_target_fill("tp1", now()).await.expect("applied");
-    }
-
-    let rows = events(&root).await;
-    let rows = decisions(&rows);
-    assert_eq!(rows.len(), 1, "the deterministic id deduped: {rows:?}");
-    assert_eq!(rows[0].1, want_id);
 }
 
 // ── the trail rule ──────────────────────────────────────────────────────────
@@ -463,30 +468,6 @@ async fn the_trail_writes_one_row_per_ratchet_step_and_none_for_a_retreat() {
     );
 }
 
-#[tokio::test]
-async fn a_supervised_stop_move_places_no_venue_order_and_rebuilds_the_level_set() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-    let mut driver = driver(&root, supervised_only());
-
-    let fired = driver.on_target_fill("tp1", now()).await.expect("applied");
-    let fire = &fired[0];
-    assert!(
-        fire.submitted.is_none() && fire.cancelled.is_none(),
-        "no venue holds these legs, so no order and no cancel: {fire:?}"
-    );
-    assert!(fire.detail.replaced.is_empty());
-    assert!(fire.pairs_unmoved.is_empty());
-    assert_eq!(
-        fire.supervised, 3,
-        "TP2's two legs and the runner's stop, off the moved plan: {fire:?}"
-    );
-    assert!(
-        intents(&events(&root).await).is_empty(),
-        "a supervised stop move reaches no wire at all"
-    );
-}
-
 // ── the venue-resident branch ───────────────────────────────────────────────
 
 #[tokio::test]
@@ -506,6 +487,11 @@ async fn a_venue_resident_stop_is_replaced_through_the_existing_submit_path() {
     assert!(
         !replaced.is_empty() && replaced.iter().all(|r| r.leg == Leg::Stop),
         "the resident stop moved, over the covered tranches: {replaced:?}"
+    );
+    assert!(fire.resident_replace.is_none(), "nothing was re-priced");
+    assert!(
+        fire.detail.native_moves.is_empty(),
+        "a retract-and-re-place is a Replacement row, not a native move: {fire:?}"
     );
     let new_intent = replaced[0].new_intent;
     assert!(replaced.iter().all(|r| r.old_intent.is_none()));
@@ -655,155 +641,113 @@ fn replace_requests(events: &[Event]) -> Vec<(String, Option<Leg>, Option<Decima
         .collect()
 }
 
-/// A venue that declares the verb, a pair seat whose stop moved, and an armed
-/// entry to address: the driver issues ONE stop-only replace through the group's
-/// entry intent, and the ask it journals is the price the model moved to.
+/// A venue that declares the verb, pair seats whose stop moved, and an armed
+/// entry to address: the driver issues one stop-only replace per moved seat
+/// through the group's entry intent (one on a Position plan, one per moved
+/// tranche on an Order-anchored multibracket), and leaves every non-`Replaced`
+/// seat in `pairs_unmoved`.
 #[tokio::test]
-async fn a_native_pair_route_issues_one_stop_only_replace_through_the_armed_entry() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-    let entry = working_entry(&root).await;
-    let mut driver = driver_with(&root, native_pair(), Tri::Yes, one_group(entry));
-
-    let fired = driver.on_target_fill("tp1", now()).await.expect("applied");
-    let fire = &fired[0];
-    assert_eq!(
-        fire.pair_replaces.len(),
-        1,
-        "the adjudicated route was Native and one seat moved: {fire:?}"
-    );
-    assert_eq!(fire.pair_replaces[0].0, "tp2");
-    assert!(
-        fire.cancelled.is_none() && fire.submitted.is_none(),
-        "a native move re-prices; it does not retract and re-place: {fire:?}"
-    );
-
-    let rows = events(&root).await;
-    let asks = replace_requests(&rows);
-    assert_eq!(asks.len(), 1, "one seat moved, one ask: {asks:?}");
-    assert_eq!(
-        (asks[0].1, asks[0].2),
-        (Some(Leg::Stop), Some(d(100))),
-        "prices only, the stop axis, at the price the model moved to"
-    );
-
-    // `SimBroker` declares `No` and the trait default refuses, so the ask cannot
-    // come back `Replaced` here -- and the residual is loud about exactly that
-    // rather than reporting a move that did not happen.
-    assert_eq!(
-        fire.pairs_unmoved,
-        vec!["tp2".to_string()],
-        "a non-Replaced outcome leaves the seat unmoved at the venue: {fire:?}"
-    );
-}
-
-/// The venue says nothing about replacing. `Unverified` routes like `No` -- one
-/// leg of a venue-minted group cannot be retracted without invoking the group's
-/// own semantics -- so the seat is `Unmovable`, no wire is touched, and the
-/// residual carries it.
-#[tokio::test]
-async fn an_unmovable_pair_seat_touches_no_wire_and_lands_in_the_residual() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-    let entry = working_entry(&root).await;
-    let mut driver = driver_with(&root, native_pair(), Tri::Unverified, one_group(entry));
-
-    let fired = driver.on_target_fill("tp1", now()).await.expect("applied");
-    let fire = &fired[0];
-    assert!(fire.pair_replaces.is_empty(), "nothing was asked: {fire:?}");
-    assert!(fire.cancelled.is_none() && fire.submitted.is_none());
-    assert_eq!(fire.pairs_unmoved, vec!["tp2".to_string()]);
-    assert!(
-        replace_requests(&events(&root).await).is_empty(),
-        "an Unmovable seat reaches no wire at all"
-    );
-}
-
-/// The verb is declared but the binding names no group for the seat that moved.
-/// Honestly unroutable rather than guessed at: no ask, and the residual says so.
-#[tokio::test]
-async fn a_native_route_with_no_bound_entry_asks_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-    let mut driver = driver_with(&root, native_pair(), Tri::Yes, None);
-
-    let fired = driver.on_target_fill("tp1", now()).await.expect("applied");
-    let fire = &fired[0];
-    assert!(fire.pair_replaces.is_empty());
-    assert_eq!(fire.pairs_unmoved, vec!["tp2".to_string()]);
-    assert!(replace_requests(&events(&root).await).is_empty());
-}
-
-/// THE COMPOSITE, the shape the plan tests consume: the plan is drawn over an
-/// ORDER, so every target tranche sits in its own member of one multibracket
-/// and the depth-1 declaration no longer caps the seating. TP1's fill moves
-/// TP2's stop and the runner's: one PATCH per tranche, each naming its member.
-#[tokio::test]
-async fn a_multibracket_plan_patches_one_member_per_moved_tranche() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-    let entry = working_entry(&root).await;
-    let plan = order_plan();
-    let tranches: Vec<String> = plan.tranches.iter().map(|t| t.id.clone()).collect();
-    let at = |id: &str| tranches.iter().position(|t| t == id).map(|i| i as u32);
-    let (tp2, run) = (at("tp2"), at("run"));
-    let mut driver = RulesDriver::new(&root, ACCOUNT, SYMBOL, native_pair(), Tri::Yes, ctx())
-        .expect("the booted account has a handle");
-    driver.arm_plan(
-        PlanState::attach(
-            plan.clone(),
-            PlanBinding::mint(&plan, Some((entry, tranches.clone()))),
+async fn a_native_pair_route_issues_stop_only_replaces_for_each_moved_seat() {
+    for (case, plan, want_seats) in [
+        ("position plan (single seat)", long_plan(), &["tp2"][..]),
+        (
+            "order plan (multibracket)",
+            order_plan(),
+            &["tp2", "run"][..],
         ),
-        vec![breakeven(), trail()],
-    );
-
-    let fired = driver.on_target_fill("tp1", now()).await.expect("applied");
-    let fire = &fired[0];
-    assert_eq!(
-        fire.pair_replaces
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
+        let entry = working_entry(&root).await;
+        let tranches: Vec<String> = plan.tranches.iter().map(|t| t.id.clone()).collect();
+        let want_tranches: Vec<Option<u32>> = want_seats
             .iter()
-            .map(|(t, _)| t.as_str())
-            .collect::<Vec<_>>(),
-        vec!["tp2", "run"],
-        "one row per seat that moved: {fire:?}"
-    );
+            .map(|id| tranches.iter().position(|t| t == id).map(|i| i as u32))
+            .collect();
+        let mut driver = RulesDriver::new(&root, ACCOUNT, SYMBOL, native_pair(), Tri::Yes, ctx())
+            .expect("the booted account has a handle");
+        driver.arm_plan(
+            PlanState::attach(
+                plan.clone(),
+                PlanBinding::mint(&plan, Some((entry, tranches))),
+            ),
+            vec![breakeven(), trail()],
+        );
 
-    let asks = replace_requests(&events(&root).await);
-    assert_eq!(asks.len(), 2, "two seats, two asks: {asks:?}");
-    for ask in &asks {
-        assert_eq!((ask.1, ask.2), (Some(Leg::Stop), Some(d(100))));
+        let fired = driver.on_target_fill("tp1", now()).await.expect("applied");
+        let fire = &fired[0];
+        assert_eq!(
+            fire.pair_replaces
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>(),
+            want_seats,
+            "{case}: one row per seat that moved: {fire:?}"
+        );
+        assert!(
+            fire.cancelled.is_none() && fire.submitted.is_none(),
+            "{case}: a native move re-prices; it does not retract and re-place: {fire:?}"
+        );
+
+        let asks = replace_requests(&events(&root).await);
+        assert_eq!(asks.len(), want_seats.len(), "{case}: {asks:?}");
+        for ask in &asks {
+            assert_eq!(
+                (ask.1, ask.2),
+                (Some(Leg::Stop), Some(d(100))),
+                "{case}: prices only, the stop axis, at the price the model moved to"
+            );
+        }
+        assert_eq!(
+            asks.iter().map(|a| a.3).collect::<Vec<_>>(),
+            want_tranches,
+            "{case}: each ask names its tranche's member"
+        );
+        // `SimBroker` declares `No` and the trait default refuses, so the ask cannot
+        // come back `Replaced` here -- and the residual is per tranche rather than
+        // all-or-nothing.
+        assert_eq!(
+            fire.pairs_unmoved,
+            want_seats
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+            "{case}: a non-Replaced outcome leaves the seat unmoved at the venue: {fire:?}"
+        );
     }
-    assert_eq!(
-        asks.iter().map(|a| a.3).collect::<Vec<_>>(),
-        [tp2, run],
-        "each ask names its tranche's member"
-    );
-    // `SimBroker` refuses the verb, so the ask cannot come back `Replaced` --
-    // and the residual is per tranche rather than all-or-nothing.
-    assert_eq!(
-        fire.pairs_unmoved,
-        vec!["tp2".to_string(), "run".to_string()]
-    );
 }
 
-/// The degraded route: a resting-only venue that
-/// declares nothing about replacing still retracts and re-places, mints a new
-/// intent, and re-points the binding -- and records no native move.
+/// An unmovable pair seat (`Unverified` replace support) or a native route with
+/// no bound entry touches no wire and lands in `pairs_unmoved`.
 #[tokio::test]
-async fn a_degraded_resident_move_still_cancels_and_re_places() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-    let mut driver = driver_with(&root, resting_only(), Tri::Unverified, None);
+async fn an_unroutable_pair_seat_touches_no_wire_and_lands_in_the_residual() {
+    for (case, replace_support, bind_entry) in [
+        ("unverified replace support", Tri::Unverified, true),
+        ("no bound entry", Tri::Yes, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
+        let entry = if bind_entry {
+            one_group(working_entry(&root).await)
+        } else {
+            None
+        };
+        let mut driver = driver_with(&root, native_pair(), replace_support, entry);
 
-    let fired = driver.on_target_fill("tp1", now()).await.expect("applied");
-    let fire = &fired[0];
-    assert!(
-        fire.submitted.is_some(),
-        "the degraded route places a fresh protective: {fire:?}"
-    );
-    assert!(fire.resident_replace.is_none(), "nothing was re-priced");
-    assert!(
-        !fire.detail.replaced.is_empty() && fire.detail.native_moves.is_empty(),
-        "a retract-and-re-place is a Replacement row, not a native move: {fire:?}"
-    );
+        let fired = driver.on_target_fill("tp1", now()).await.expect("applied");
+        let fire = &fired[0];
+        assert!(
+            fire.pair_replaces.is_empty(),
+            "{case}: nothing was asked: {fire:?}"
+        );
+        assert!(
+            fire.cancelled.is_none() && fire.submitted.is_none(),
+            "{case}: {fire:?}"
+        );
+        assert_eq!(fire.pairs_unmoved, vec!["tp2".to_string()], "{case}");
+        assert!(
+            replace_requests(&events(&root).await).is_empty(),
+            "{case}: reaches no wire at all"
+        );
+    }
 }

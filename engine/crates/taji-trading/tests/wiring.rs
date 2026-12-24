@@ -79,6 +79,7 @@ async fn a_human_intent_reaches_the_sim_wire_and_the_query_interface_answers() {
         .await
         .expect("the root boots an account without panicking");
 
+    let mut appends = root.subscribe();
     let intent = human_equity_intent();
     let intent_id = intent.intent_id;
     let outcome = root
@@ -92,6 +93,13 @@ async fn a_human_intent_reaches_the_sim_wire_and_the_query_interface_answers() {
         outcome,
         SubmitOutcome::Accepted { intent_id },
         "a Human intent must reach place_order on the sim arm"
+    );
+
+    let append = appends.recv().await.expect("an append was broadcast");
+    assert_eq!(
+        append.accounts,
+        vec![ACCOUNT.to_string()],
+        "the append names the account it committed on"
     );
 
     let order = await_order(&root, intent_id)
@@ -150,22 +158,4 @@ async fn an_agent_sourced_intent_reaches_the_sim_wire_as_agent() {
         OrderSource::Agent(AGENT_SOURCE.to_string()),
         "the journal must be able to tell this from an order the human placed"
     );
-}
-
-/// The append notification is the read model's wake-up and the root's third
-/// upward surface. It fires on the intent-before-wire commit.
-#[tokio::test]
-async fn the_append_notification_names_the_account_it_committed_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
-    let mut appends = root.subscribe();
-
-    root.handle(ACCOUNT)
-        .unwrap()
-        .submit(human_equity_intent())
-        .await
-        .expect("the actor answered");
-
-    let append = appends.recv().await.expect("an append was broadcast");
-    assert_eq!(append.accounts, vec![ACCOUNT.to_string()]);
 }
