@@ -160,7 +160,8 @@ impl Kernel {
 /// edited, each edit naming the rev the last answer gave, its quantity and then
 /// its price and side, each read back off the ticket. It is cleared and staged
 /// again; the kernel stopped, the next launch judges and prices it again with
-/// nothing edited on it, and it is sent under the rev it was staged with.
+/// nothing edited on it, under a rev of its own: the one it was staged with
+/// sends nothing.
 #[test]
 fn a_draft_is_staged_edited_cleared_kept_through_a_relaunch_and_placed() {
     let mut kernel = boot();
@@ -208,12 +209,13 @@ fn a_draft_is_staged_edited_cleared_kept_through_a_relaunch_and_placed() {
     drop(kernel);
     let kernel = boot_in(root);
     let face = kernel.until(TICKET, clear);
-    assert_eq!(face["rev"], staged["rev"], "{face}");
+    assert_eq!(face["header"], "FAKE · BUY · LIMIT 50.00", "{face}");
 
-    let (code, placed) = kernel.post(
-        "/verb/trading/taji_sim/draft/place",
-        &json!({"rev": staged["rev"]}),
-    );
+    let place =
+        |rev: &Value| kernel.post("/verb/trading/taji_sim/draft/place", &json!({ "rev": rev }));
+    let (code, said) = place(&staged["rev"]);
+    assert_eq!(code, 409, "{said}");
+    let (code, placed) = place(&face["rev"]);
     assert_eq!(code, 202, "{placed}");
     let id = placed["intent_id"].as_str().expect("an intent id");
     let row = kernel.order(id, true, |row| row["line_state"] == "WORKING");

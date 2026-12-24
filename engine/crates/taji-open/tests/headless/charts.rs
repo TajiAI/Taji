@@ -386,16 +386,12 @@ fn a_loaded_pane_computes_its_drawings_and_takes_view_and_provider_verbs() {
 /// A registered series: `register` answers its dataset id, the datasets list
 /// holds it and `get/series` reads its two rows back. Drawn on the loaded pane,
 /// the answer counts the pane's bars the table has a value at, the Desk's
-/// `series` lists the row, and removing it empties the list. `dump` empties the
-/// datasets list and leaves the table unregistered.
+/// `series` lists the row, and removing it empties the list. `dump` takes it off
+/// the datasets list and leaves the table unregistered.
 #[test]
 fn a_registered_series_is_listed_read_drawn_and_dumped() {
     let kernel = boot();
     let chart = Chart::new(&kernel);
-    chart.on_fake();
-    let _socket = chart.load();
-    assert_eq!(chart.get("series"), json!([]));
-
     let file = kernel.root.path().join("pair.csv");
     std::fs::write(&file, "time,x\n1000,1.5\n2000,2.5\n").unwrap();
     let (code, said) = kernel.json(
@@ -425,6 +421,9 @@ fn a_registered_series_is_listed_read_drawn_and_dumped() {
     assert_eq!(series.dec("value", 0), "1.5");
     assert_eq!(series.dec("value", 1), "2.5");
 
+    chart.on_fake();
+    let _socket = chart.load();
+    assert_eq!(chart.get("series"), json!([]));
     let (code, said) = chart.post(
         "series/add",
         &json!({"pane_id": chart.pane, "dataset": "series:pair", "column": "y"}),
@@ -448,7 +447,12 @@ fn a_registered_series_is_listed_read_drawn_and_dumped() {
     let (code, said) = kernel.json("POST", "/verb/data/dump", r#"{"dataset":"series:pair@1"}"#);
     assert_eq!(code, 200, "{said}");
     assert_eq!(said["dumped"], true);
-    assert_eq!(kernel.read("/read/data/datasets"), json!({"datasets": []}));
+    let left = kernel.read("/read/data/datasets");
+    let custom = |row: &Value| row["origin"] == "custom";
+    assert!(
+        !left["datasets"].as_array().unwrap().iter().any(custom),
+        "{left}"
+    );
     let (code, said) = kernel.json("GET", "/get/series?symbols=series:pair", "");
     assert_eq!(code, 400, "{said}");
 }

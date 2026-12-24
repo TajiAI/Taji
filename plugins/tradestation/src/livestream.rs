@@ -921,8 +921,8 @@ mod tests {
                 &it(item),
             )
         };
-        let bar = read("equity:AAPL", "100").expect("a whole share count");
-        assert_eq!(bar.close.to_string(), "1234.56789012345678");
+        let whole = read("equity:AAPL", "100").expect("a whole share count");
+        assert_eq!(whole.close.to_string(), "1234.56789012345678");
         assert_eq!(
             read("equity:AAPL", "10.5").unwrap().volume,
             Decimal::from(10)
@@ -932,7 +932,8 @@ mod tests {
             Decimal::new(25, 2)
         );
 
-        let bar = Bar::from_json(&crate::bars::tests::wire_bar(), BarUnit::one_minute()).unwrap();
+        let minute =
+            Bar::from_json(&crate::bars::tests::wire_bar(), BarUnit::one_minute()).unwrap();
         for item in [
             "equity:AAPL",
             "future:MNQZ26",
@@ -942,7 +943,7 @@ mod tests {
             "future_option:NQZ26 C30750",
         ] {
             let item = it(item);
-            let row = to_ohlcv(&bar, &item).expect("a bar");
+            let row = to_ohlcv(&minute, &item).expect("a bar");
             let class = item.class().expect("a class");
             crate::source::tests::holds(class, DataProduct::Bars, &[row]);
         }
