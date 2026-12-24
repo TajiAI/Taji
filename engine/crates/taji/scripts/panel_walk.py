@@ -559,8 +559,10 @@ for step in steps:
         held = open(target).read()
         unchanged = held == marker + "\n"
         # Codex's review of a call frames `decisionSource` and `review` on its own `think` call, before the call runs.
-        reviewed = next((at for at, (e, d) in enumerate(frames) if e == "update" and (d["update"].get("rawOutput") or {}).get("decisionSource") == "agent"
-                         and ((d["update"].get("rawOutput") or {}).get("review") or {}).get("status") == "approved" and target in json.dumps(d["update"]["rawOutput"])), None)
+        # A tool's `rawOutput` is any JSON value (ACP), a shell call's text among them.
+        outputs = [(at, d["update"].get("rawOutput")) for at, (e, d) in enumerate(frames) if e == "update"]
+        reviewed = next((at for at, raw in outputs if isinstance(raw, dict) and raw.get("decisionSource") == "agent"
+                         and (raw.get("review") or {}).get("status") == "approved" and target in json.dumps(raw)), None)
         writes = {c["toolCallId"] for c in calls_not_tajis(frames) if target in json.dumps(c.get("rawInput"))}
         wrote = next((at for at, (e, d) in enumerate(frames) if e == "update" and d["update"].get("toolCallId") in writes and d["update"].get("status") == "completed"), None)
         after_review = wrote is not None and reviewed is not None and reviewed < wrote
