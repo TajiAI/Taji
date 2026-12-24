@@ -1781,17 +1781,19 @@ mod tests {
         );
     }
 
-    /// A missing `MarketFlags` refuses the whole batch rather than reading as
-    /// not delayed, and the loud failure is general, not special-cased to it.
+    /// A missing required field refuses the whole batch by its name: a missing
+    /// `MarketFlags` never reads as not delayed. One the vendor adds is passed
+    /// over: `deny_unknown_fields` is not applied anywhere in this module.
     #[test]
-    fn a_quote_missing_a_required_field_fails_the_whole_decode() {
+    fn a_quote_decodes_with_an_added_vendor_field_and_never_without_a_required_one() {
+        let quote = json!({
+            "Symbol": "MNQU26", "Bid": "1", "BidSize": "1", "Ask": "1", "AskSize": "1",
+            "Last": "1", "LastSize": "1", "Volume": "1", "DailyOpenInterest": "1",
+            "TradeTime": "2026-07-30T17:22:53Z",
+            "MarketFlags": {"IsBats": false, "IsDelayed": false, "IsHalted": false, "IsHardToBorrow": false}
+        });
         for field in ["MarketFlags", "Bid"] {
-            let mut quote = json!({
-                "Symbol": "MNQU26", "Bid": "1", "BidSize": "1", "Ask": "1", "AskSize": "1",
-                "Last": "1", "LastSize": "1", "Volume": "1", "DailyOpenInterest": "1",
-                "TradeTime": "2026-07-30T17:22:53Z",
-                "MarketFlags": {"IsBats": false, "IsDelayed": false, "IsHalted": false, "IsHardToBorrow": false}
-            });
+            let mut quote = quote.clone();
             quote.as_object_mut().unwrap().remove(field);
             let err = decode_quotes_response(&json!({ "Quotes": [quote] })).unwrap_err();
             assert!(matches!(err, TsError::Json(_)), "{field}: {err:?}");
@@ -1800,23 +1802,11 @@ mod tests {
                 "the refusal must name the missing field: {err}"
             );
         }
-    }
 
-    /// `deny_unknown_fields` is not applied anywhere
-    /// in this module -- an additive vendor field must not fail a decode.
-    #[test]
-    fn an_additive_vendor_field_is_tolerated() {
-        let body = json!({
-            "Quotes": [{
-                "Symbol": "MNQU26", "Bid": "1", "BidSize": "1", "Ask": "1", "AskSize": "1",
-                "Last": "1", "LastSize": "1", "Volume": "1", "DailyOpenInterest": "1",
-                "TradeTime": "2026-07-30T17:22:53Z",
-                "MarketFlags": {"IsBats": false, "IsDelayed": false, "IsHalted": false, "IsHardToBorrow": false},
-                "SomeFieldTradeStationAddedLater": 42,
-                "High52Week": "0"
-            }]
-        });
-        let batch = decode_quotes_response(&body).unwrap();
+        let mut added = quote;
+        added["SomeFieldTradeStationAddedLater"] = json!(42);
+        added["High52Week"] = json!("0");
+        let batch = decode_quotes_response(&json!({ "Quotes": [added] })).unwrap();
         assert_eq!(
             batch.resolved.len(),
             1,
