@@ -68,10 +68,15 @@ for part in macos-tests macos-package rest; do
 print(next((r["id"] for r in json.load(sys.stdin)["workflow_runs"] if r["display_title"] in sys.argv[1:]), ""))' "platforms (all)" "platforms ($part)" <<< "$runs")"
   [ -n "$run" ] \
     || refuse "platforms.yml's $part has not passed on $sha: gh workflow run platforms.yml --ref main -f part=$part, then tag once it is green"
-  # What release.yml signs, kept 7 days.
+  # What release.yml signs, kept 7 days: GitHub marks an expired one, then drops it, and a rerun's stands beside it.
+  case "$part" in
+    macos-tests) continue ;;
+    macos-package) signs="Taji-mac-unsigned.tar" ;;
+    rest) signs="Taji-linux-x64.deb.unattested Taji-windows-unsigned.tar" ;;
+  esac
   kept="$(curl -fsS "https://api.github.com/repos/TajiAI/Taji/actions/runs/$run/artifacts?per_page=100")" || refuse "could not read run $run's artifacts"
   python3 -I -c 'import json, sys
-sys.exit(any(a["expired"] and a["name"].startswith("Taji-") for a in json.load(sys.stdin)["artifacts"]))' <<< "$kept" \
+sys.exit(not {a["name"] for a in json.load(sys.stdin)["artifacts"] if not a["expired"]}.issuperset(sys.argv[1].split()))' "$signs" <<< "$kept" \
     || refuse "the packages of platforms.yml's run $run have expired: gh run rerun $run, then tag once it is green"
 done
 
@@ -104,10 +109,12 @@ Then [your first session](https://docs.taji.is/guide/first-session/).
 
 ## Verify
 
-- Each installer's build provenance: \`gh attestation verify <file> -R TajiAI/Taji --signer-workflow TajiAI/Taji/.github/workflows/release.yml --source-ref refs/tags/$tag\`
-- The checksums: \`ssh-keygen -Y verify -f .github/allowed_signers -I taji-release -n file -s SHA256SUMS.sig < SHA256SUMS\`, then \`shasum -a 256 -c SHA256SUMS\`
-- The tag, in a clone of github.com/TajiAI/Taji: \`git -c gpg.minTrustLevel=fully -c gpg.ssh.allowedSignersFile=.github/allowed_signers tag -v $tag\`
-- The tarball: \`ssh-keygen -Y verify -f .github/allowed_signers -I taji-release -n file -s $tarball.sig < $tarball\`; its sha256 is \`$(shasum -a 256 "$out/$tarball" | cut -d' ' -f1)\`, from tag $tag at commit \`$(git rev-parse "$tag^{commit}")\`.
+[Verify the download](https://docs.taji.is/guide/app/#verify-the-download) walks these, Windows included.
+
+- Each installer's build provenance, with \`gh\` signed in (\`gh auth login\`): \`gh attestation verify <file> -R TajiAI/Taji --signer-workflow TajiAI/Taji/.github/workflows/release.yml --source-ref refs/tags/$tag\`
+- The checksums, in a clone of github.com/TajiAI/Taji that holds the downloads: \`ssh-keygen -Y verify -f .github/allowed_signers -I taji-release -n file -s SHA256SUMS.sig < SHA256SUMS\`, then \`shasum -a 256 --ignore-missing -c SHA256SUMS\`
+- The tag, in that clone: \`git -c gpg.minTrustLevel=fully -c gpg.ssh.allowedSignersFile=.github/allowed_signers tag -v $tag\`
+- The tarball, in that clone: \`ssh-keygen -Y verify -f .github/allowed_signers -I taji-release -n file -s $tarball.sig < $tarball\`; its sha256 is \`$(shasum -a 256 "$out/$tarball" | cut -d' ' -f1)\`, from tag $tag at commit \`$(git rev-parse "$tag^{commit}")\`.
 
 Taji is published only at github.com/TajiAI/Taji.
 EOF

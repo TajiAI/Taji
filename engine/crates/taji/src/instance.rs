@@ -40,6 +40,12 @@ pub fn acquire(dir: &Path) -> std::io::Result<Option<File>> {
     }
 }
 
+/// Whether a Taji holds `<dir>/taji.lock` now.
+pub fn held(dir: &Path) -> bool {
+    File::open(dir.join("taji.lock"))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,10 +55,13 @@ mod tests {
         // The lock belongs to the open file, so two opens in one process
         // contend exactly as two processes do.
         let dir = tempfile::tempdir().unwrap();
+        assert!(!held(dir.path()), "no lock file yet");
         let first = acquire(dir.path()).unwrap();
         assert!(first.is_some());
         assert!(acquire(dir.path()).unwrap().is_none());
+        assert!(held(dir.path()));
         drop(first);
+        assert!(!held(dir.path()));
         assert!(acquire(dir.path()).unwrap().is_some());
     }
 

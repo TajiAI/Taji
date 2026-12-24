@@ -16,7 +16,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::contract::{expiry_text, multiplier_text};
+use crate::contract::{Magnifier, as_quoted, expiry_text, multiplier_text};
 use crate::data::{ChainAsk, Names};
 use crate::ibapi::contracts::tick_types::TickType;
 use crate::ibapi::contracts::{
@@ -2167,6 +2167,7 @@ fn chain_answer(pages: &[Bytes], ask: &Unit, at_utc: i64) -> Result<Value, Strin
         return Ok(fop_chain_body(&data::FopChain {
             underlying: future.key(),
             conid: frame.future.contract_id,
+            price_magnifier: frame.price_magnifier,
             rows: data::fop_rows(&frame.classes),
         }));
     }
@@ -2285,9 +2286,11 @@ fn refusals(codes: &[i32]) -> Vec<String> {
     vec![format!("ibkr refused snapshots with {}", codes.join(", "))]
 }
 
-/// A dated future's chain: each listed (trading class, exchange, expiry) and
-/// its strikes; no contract is snapshotted.
+/// A dated future's chain: each listed (trading class, exchange, expiry), its
+/// multiplier per 1.0 of the quoted price and its strikes; no contract is
+/// snapshotted.
 fn fop_chain_body(chain: &data::FopChain) -> Value {
+    let magnifier = chain.price_magnifier.map(Magnifier::new);
     let rows: Vec<Value> = chain
         .rows
         .iter()
@@ -2296,7 +2299,7 @@ fn fop_chain_body(chain: &data::FopChain) -> Value {
                 "trading_class": r.trading_class,
                 "exchange": r.exchange,
                 "expiry": r.expiry.to_string(),
-                "multiplier": r.multiplier,
+                "multiplier": magnifier.and_then(|m| m.multiplier(&r.multiplier)),
                 "strikes": r.strikes,
             })
         })
@@ -2374,8 +2377,8 @@ pub async fn live(dial: &Dial, ask: &TickAsk, cx: &Cx, tx: &TickTx) -> TickEvent
 /// that ended them.
 pub async fn one_live(tws: &dyn Tws, ask: &TickAsk, tx: &TickTx) -> TickEvent {
     let (product, class, symbol) = (ask.product, ask.class, &ask.asked.key());
-    let contract = match crate::contract::listing(tws, &ask.asked).await {
-        Ok(details) => details.contract,
+    let contract = match crate::contract::listed_contract(tws, &ask.asked).await {
+        Ok(contract) => contract,
         Err(e) => return ending(e),
     };
     let ended = match product {
@@ -2408,8 +2411,8 @@ pub async fn one_live(tws: &dyn Tws, ask: &TickAsk, tx: &TickTx) -> TickEvent {
 /// Halt status off the default ticks' 49/90, and the event that ended it.
 async fn status_live(tws: &std::sync::Arc<dyn Tws>, item: &Subject, tx: &TickTx) -> TickEvent {
     let symbol = &item.key();
-    let ended = match crate::contract::listing(tws.as_ref(), item).await {
-        Ok(details) => match tws.market_data_stream(details.contract, &[]).await {
+    let ended = match crate::contract::listed_contract(tws.as_ref(), item).await {
+        Ok(contract) => match tws.market_data_stream(contract, &[]).await {
             Ok(frames) => {
                 let of = (symbol.as_str(), DataProduct::Status);
                 generic_rows(frames, tx, &[49, 90], status_row, of).await
@@ -2696,14 +2699,14 @@ async fn live_contracts(
     chain_ask: &ChainAsk,
 ) -> Result<(Vec<(ChainRow, Contract)>, Vec<String>), IbkrError> {
     if ask.class == InstrumentClass::FutureOption {
-        let listed = data::future_option_contracts(tws, &ask.asked, chain_ask).await?;
+        let (listed, magnifier) = data::future_option_contracts(tws, &ask.asked, chain_ask).await?;
         let rows = listed
             .into_iter()
             .filter_map(|c| {
                 let strike = px::from_f64(c.strike)?;
                 let class = c.contract.trading_class.clone();
                 let mut row = ChainRow::new(c.occ, underlying, class, c.expiry, strike, c.right);
-                row.facts.multiplier = multiplier_text(&c.contract).parse().ok();
+                row.facts.multiplier = magnifier.multiplier(&multiplier_text(&c.contract));
                 Some((row, c.contract))
             })
             .collect();
@@ -2962,7 +2965,7 @@ fn future_rows(listed: &[ContractDetails], limit: usize) -> Vec<Value> {
                 "expiry": data::future_expiry(d).map(|e| e.to_string()),
                 "contract_month": expiry_text(d.contract_month.as_ref()),
                 "exchange": c.exchange.as_str(),
-                "multiplier": multiplier_text(c),
+                "multiplier": Magnifier::of(d).multiplier(&multiplier_text(c)),
                 "trading_class": c.trading_class,
                 "name": d.long_name,
             })
@@ -3006,10 +3009,10 @@ fn found_rows(found: &[ContractDescription], limit: usize, class: InstrumentClas
         .collect()
 }
 
-/// The listing in the instrument keys, its `facts` the contract's
-/// `multiplier`, its market rule's ladder (else `minTick` alone) and its size
-/// grid; shortability off tick 46 (IB: above 2.5 easy to borrow, 1.5–2.5
-/// shortable with a locate, below 1.5 not; S,
+/// The listing in the instrument keys, its prices as quoted ([`Magnifier`]): its
+/// `facts` the contract's `multiplier`, its market rule's ladder (else `minTick`
+/// alone) and its size grid; shortability off tick 46 (IB: above 2.5 easy to
+/// borrow, 1.5–2.5 shortable with a locate, below 1.5 not; S,
 /// ibkrcampus.com/campus/ibkr-api-page/twsapi-doc/#available-tick-types).
 fn instrument(
     symbol: &str,
@@ -3018,10 +3021,11 @@ fn instrument(
     ticks: &Generic,
     now: i64,
 ) -> Value {
-    let c = &details.contract;
+    let c = &as_quoted(details);
+    let magnifier = Magnifier::of(details);
     let shortable = level(ticks, 46);
-    let at = |x: f64| px::from_json(&Value::from(x)).map(|d| d.normalize());
-    let figure = |x: f64| at(x).filter(|d| !d.is_zero());
+    let tick = |x: f64| magnifier.price(x).filter(|d| !d.is_zero());
+    let size = |x: f64| px::from_f64(x).filter(|d| !d.is_zero());
     let ladder = rule
         .map(|rule| {
             facts::Ticks(
@@ -3029,8 +3033,8 @@ fn instrument(
                     .iter()
                     .filter_map(|band| {
                         Some(facts::Rung {
-                            from: at(band.low_edge)?,
-                            increment: figure(band.increment)?,
+                            from: magnifier.price(band.low_edge)?,
+                            increment: tick(band.increment)?,
                         })
                     })
                     .collect(),
@@ -3038,20 +3042,21 @@ fn instrument(
         })
         .filter(|ladder| ladder.0.first().is_some_and(|rung| rung.from.is_zero()));
     let stated = facts::Facts {
-        multiplier: px::from_json(&Value::from(multiplier_text(c))),
-        ticks: ladder.or_else(|| figure(details.min_tick).map(facts::Ticks::one)),
-        qty_step: details.size_increment.and_then(figure),
+        multiplier: magnifier.multiplier(&multiplier_text(c)),
+        ticks: ladder.or_else(|| tick(details.min_tick).map(facts::Ticks::one)),
+        qty_step: details.size_increment.and_then(size),
         // An index trades nowhere.
         min_qty: details
             .min_size
             .filter(|_| c.security_type != Some(SecurityType::Index))
-            .and_then(figure),
+            .and_then(size),
         ..facts::Facts::default()
     };
     let mut row = json!({
         "ts_utc": now,
         "symbol": symbol,
         "facts": stated,
+        "tick_size": tick(details.min_tick),
         "expiry": (c.security_type != Some(SecurityType::Stock))
             .then(|| data::future_expiry(details).map(|e| e.to_string()))
             .flatten(),
@@ -3199,7 +3204,7 @@ fn ns_of(secs: i64) -> Option<i64> {
 }
 
 /// The body of an `instrument` read as rows. `tick_schedule` is empty where
-/// one increment holds at every price; `tick_size` is IB's `minTick`.
+/// one increment holds at every price; `tick_size` is IB's `minTick` as quoted.
 pub(crate) fn instrument_rows(raw: &Value, first_seen: i64) -> Vec<reference::instrument::Row> {
     rows_of(raw)
         .filter_map(|row| {
@@ -3214,8 +3219,7 @@ pub(crate) fn instrument_rows(raw: &Value, first_seen: i64) -> Vec<reference::in
                     })
                 })
                 .collect();
-            let tick_size = px::from_json(&row["raw"]["min_tick"])
-                .filter(|tick| !tick.is_zero())
+            let tick_size = px::from_json(&row["tick_size"])
                 .or_else(|| ladder.first().map(|rung| rung.increment));
             let (class, kind) = class_kind(&row["raw"]);
             Some(reference::instrument::Row {
@@ -3664,6 +3668,34 @@ pub mod fake {
             long_name: "Micro E-Mini Nasdaq-100 Index".into(),
             ..ContractDetails::default()
         }
+    }
+
+    /// CBOT's March corn as IB's details state it: quotes in cents (a
+    /// `priceMagnifier` of 100), its multiplier and tick in dollars.
+    pub fn corn() -> ContractDetails {
+        let mut details = mnq("ZCH27", "20270312", 100_006);
+        details.contract.exchange = "CBOT".into();
+        details.contract.currency = "USD".into();
+        details.contract.multiplier = Some(5000.0);
+        details.contract.trading_class = "ZC".into();
+        details.price_magnifier = 100;
+        details.min_tick = 0.0025;
+        details
+    }
+
+    /// The 450-cent call on [`corn`], its details' strike in dollars.
+    pub fn corn_call() -> ContractDetails {
+        let mut details = corn();
+        details.contract.contract_id = 100_007;
+        details.contract.security_type = Some(crate::ibapi::contracts::SecurityType::FuturesOption);
+        details.contract.local_symbol = "OZCH7 C450".into();
+        details.contract.trading_class = "OZC".into();
+        details.contract.last_trade_date_or_contract_month =
+            crate::contract::expiry_field("20270219");
+        details.contract.strike = Some(4.5);
+        details.contract.right = Some(crate::ibapi::contracts::OptionRight::Call);
+        details.min_tick = 0.00125;
+        details
     }
 
     /// SPX's SMART classes SPX and SPXW, each listing one call on 2026-12-18
@@ -4958,6 +4990,125 @@ mod tests {
         );
     }
 
+    /// Corn's details are in dollars and its quote in cents: its multiplier, tick
+    /// and rule's bands serve in cents, a contract quoted in dollars as IB states it.
+    #[test]
+    fn a_cent_quoted_futures_facts_are_in_cents() {
+        let read = |details: &ContractDetails, rule: Option<&MarketRule>| {
+            let row = instrument("X", details, rule, &Generic::default(), OPEN);
+            instrument_rows(&json!({ "rows": [row] }), OPEN).remove(0)
+        };
+        let figure = |text: &str| Some(text.parse::<Decimal>().unwrap());
+        let rule = |bands: &[(f64, f64)]| MarketRule {
+            market_rule_id: 151,
+            price_increments: (bands.iter())
+                .map(
+                    |&(low_edge, increment)| crate::ibapi::contracts::PriceIncrement {
+                        low_edge,
+                        increment,
+                    },
+                )
+                .collect(),
+        };
+        let mut es = mnq("ESH27", "20270319", 100_008);
+        es.contract.multiplier = Some(50.0);
+        es.price_magnifier = 1;
+        es.min_tick = 0.25;
+        for (details, multiplier, tick) in [(corn(), "50", "0.25"), (es, "50", "0.25")] {
+            for rule in [None, Some(rule(&[(0.0, details.min_tick)]))] {
+                let row = read(&details, rule.as_ref());
+                assert_eq!(
+                    (row.multiplier, row.tick_size),
+                    (figure(multiplier), figure(tick)),
+                    "{}",
+                    details.contract.local_symbol
+                );
+            }
+        }
+        let banded = read(&corn(), Some(&rule(&[(0.0, 0.0025), (10.0, 0.005)])));
+        let rungs: Vec<_> = (banded.tick_schedule.iter())
+            .map(|rung| (rung.from.to_string(), rung.increment.to_string()))
+            .collect();
+        assert_eq!(
+            rungs,
+            [("0", "0.25"), ("1000", "0.5")].map(|(a, b)| (a.to_string(), b.to_string()))
+        );
+        assert_eq!(future_rows(&[corn()], 1)[0]["multiplier"], json!("50"));
+    }
+
+    /// A corn option's strike is the 450 its chain lists, live and kept, never its
+    /// details' 4.5, and its chain's multiplier the future's 50.
+    #[tokio::test]
+    async fn a_corn_option_reads_as_its_chain_lists_it() {
+        let fake = crate::fake::FakeTws::default();
+        fake.details(vec![corn()]);
+        *fake.chains.lock().unwrap() = vec![crate::fake::ChainRow {
+            trading_class: "OZC".into(),
+            multiplier: "5000".into(),
+            exchange: "CBOT".into(),
+            expirations: vec!["20270219".into()],
+            strikes: vec![450.0],
+        }];
+        let future: Subject = "future:ZCH27".parse().unwrap();
+        let ask = TickAsk {
+            class: InstrumentClass::FutureOption,
+            product: DataProduct::Chains,
+            asked: future.clone(),
+            from: None,
+            expiry: Some(jiff::civil::date(2027, 2, 19)),
+            right: Some(OptionRight::Call),
+            strike_min: None,
+            strike_max: None,
+            words: Default::default(),
+            session: EquitySession::Regular,
+        };
+        let filter = ChainAsk {
+            expiry: ask.expiry,
+            right: ask.right,
+            strike_min: Some(Decimal::from(400)),
+            ..ChainAsk::default()
+        };
+        let (live, _) = live_contracts(&fake, &ask, "ZCH27", &filter).await.unwrap();
+        let [(row, _)] = live.as_slice() else {
+            panic!("{live:?}")
+        };
+        assert_eq!(row.contract, "ZCH27 C450 OZC");
+        assert_eq!(row.strike, Decimal::from(450));
+        assert_eq!(row.facts.multiplier, Some(Decimal::from(50)));
+
+        let item = Subject::of_row(InstrumentClass::FutureOption, &row.contract).unwrap();
+        let asked = crate::contract::contract_of(&item, EquitySession::Regular).unwrap();
+        *fake.option_details.lock().unwrap() =
+            vec![(crate::fake::option_key(&asked), vec![corn_call()])];
+        let (details, rule, ticks) = data::instrument(&fake, &item).await.unwrap();
+        let read = instrument(&row.contract, &details, rule.as_ref(), &ticks, OPEN);
+        let read = instrument_rows(&json!({ "rows": [read] }), OPEN).remove(0);
+        assert_eq!(read.strike, Some(row.strike));
+        assert_eq!(read.multiplier, row.facts.multiplier);
+        assert_eq!(read.tick_size, Some("0.125".parse().unwrap()));
+
+        let unit = Unit {
+            product: DataProduct::Chains,
+            class: InstrumentClass::FutureOption,
+            asked: Some(future.clone()),
+            from: None,
+            to: None,
+            limit: None,
+            words: BTreeMap::new(),
+            refresh: false,
+        };
+        let kept = raw::fop_chain_raw(&fake, &future).await.unwrap();
+        let history = parse(raw::CHAINS_FORMAT, &kept.pages, &unit, OPEN).unwrap();
+        assert_eq!(history["rows"][0]["multiplier"], json!("50"));
+        assert_eq!(history["rows"][0]["strikes"], json!([450.0]));
+        // A frame kept before it held the magnifier does not say which unit.
+        let mut before: Value = serde_json::from_slice(&kept.pages[0]).unwrap();
+        before.as_object_mut().unwrap().remove("price_magnifier");
+        let before = Bytes::from(before.to_string());
+        let history = parse(raw::CHAINS_FORMAT, &[before], &unit, OPEN).unwrap();
+        assert_eq!(history["rows"][0]["multiplier"], Value::Null);
+    }
+
     /// A continuous future trades as the contract IB answers its CONTFUT
     /// with, through that contract's expiry; a dated one states nothing.
     #[test]
@@ -4999,6 +5150,7 @@ mod tests {
         let chain = crate::data::FopChain {
             underlying: "NQZ26".into(),
             conid: 100_004,
+            price_magnifier: Some(1),
             rows: vec![crate::data::FopRow {
                 trading_class: "NQ".into(),
                 exchange: "CME".into(),

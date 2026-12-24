@@ -367,8 +367,11 @@ const NEVER_ARGS: [&str; 5] = [
     "--disable-approval",
 ];
 
-/// How long an adapter's install, its `initialize` and a session's opening wait.
+/// How long an adapter's `initialize` and a session's opening wait.
 const START_WAIT: Duration = Duration::from_secs(300);
+/// How long an adapter's install waits: a download of up to 174 MB, begun again
+/// from nothing when it is cut.
+const INSTALL_WAIT: Duration = Duration::from_secs(30 * 60);
 /// All the adapter's environment, and its install's, holds of the kernel's
 /// beside the Agent's `PATH`: the OS's own names.
 #[cfg(not(windows))]
@@ -1190,6 +1193,8 @@ pub struct Agent {
     /// The process group of a start still waiting on the agent or its
     /// adapter's install, which `stop` kills; `None` once `stop` has taken it.
     opening: Mutex<Option<u32>>,
+    /// [`INSTALL_WAIT`], but in a test.
+    install_wait: Duration,
     /// Held across `connect`, so a start that comes while a warm spawns waits
     /// for that adapter instead of spawning a second.
     connecting: Mutex<()>,
@@ -1861,6 +1866,7 @@ impl Agent {
             book: Arc::new(Mutex::new(book)),
             starting: AtomicBool::new(false),
             opening: Mutex::new(None),
+            install_wait: INSTALL_WAIT,
             connecting: Mutex::new(()),
             asks: AtomicU64::new(0),
             ids: Arc::default(),
@@ -2597,7 +2603,7 @@ impl Agent {
     /// install script run, npm's hoisted layout, and a cache and config dir of
     /// its own in a `.bun` sibling it removes. Bun leads its own process
     /// group, which `stop` kills as it does the adapter's, and has
-    /// [`START_WAIT`]. Laid in a `.part` sibling renamed into place, so an
+    /// [`INSTALL_WAIT`]. Laid in a `.part` sibling renamed into place, so an
     /// install that exists is whole.
     fn install(&self, agent: &Adapter, package: &Package) -> Result<(), Reply> {
         let home = package.home(&self.state);
@@ -2648,7 +2654,7 @@ impl Agent {
         *self.opening.lock().expect("opening lock") = Some(group.pid);
         let (sent, out) = mpsc::channel();
         std::thread::spawn(move || sent.send(child.wait_with_output()));
-        let out = out.recv_timeout(START_WAIT);
+        let out = out.recv_timeout(self.install_wait);
         drop(group);
         let _ = std::fs::remove_dir_all(&scratch);
         self.started()?;
@@ -2656,7 +2662,11 @@ impl Agent {
             .map_err(|_| {
                 Reply::refusal(
                     Code::StartTimeout,
-                    format!("{}'s adapter did not install in five minutes.", agent.name),
+                    format!(
+                        "{}'s adapter did not install in {} minutes.",
+                        agent.name,
+                        self.install_wait.as_secs() / 60
+                    ),
                 )
             })?
             .map_err(failed)?;
@@ -13898,6 +13908,35 @@ esac; done"#,
                 .success()
         );
         assert_eq!(host.spawned(), 0);
+        assert!(agent.opening.lock().unwrap().is_none());
+    }
+
+    /// An install has a limit of its own, past a start's: a slow line needs
+    /// longer for the download, and Try again begins it from nothing.
+    #[cfg(unix)]
+    #[test]
+    fn an_install_past_its_own_limit_is_refused_naming_it() {
+        let host = Host::new(true, true, &serving());
+        std::fs::write(host.dir.path().join("bun"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+        let state = tempfile::tempdir().unwrap().keep();
+        let agent = host.agent(state.clone());
+        assert!(agent.install_wait > START_WAIT);
+        let agent = Agent {
+            install_wait: Duration::ZERO,
+            ..agent
+        };
+        let refused = agent.connect(&ADAPTERS[0]).err().expect("refused");
+        assert_eq!(
+            (refused.status, body(&refused)),
+            (
+                504,
+                json!({
+                    "error": "start_timeout",
+                    "reason": "Claude Code's adapter did not install in 0 minutes.",
+                })
+            )
+        );
+        assert!(!state.join("adapters/claude-agent-acp@0.99.0").exists());
         assert!(agent.opening.lock().unwrap().is_none());
     }
 

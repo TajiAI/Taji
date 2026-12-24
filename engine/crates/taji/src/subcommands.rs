@@ -56,9 +56,12 @@ const POLL: Duration = Duration::from_millis(250);
 /// How long `taji quit` waits, once `ui/quit` answered, for the kernel's
 /// listener to close: the quit flush runs before the process exits.
 pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(15);
-/// How long `taji ui` waits for a kernel to answer, longer while one it
-/// started lives, and for the window's page to load.
+/// How long `taji ui` waits for a kernel to answer, and for the window's page
+/// to load.
 pub(crate) const UI_WAIT: Duration = Duration::from_secs(60);
+/// The same for a kernel it started, while that lives: a Mac reads a newly
+/// downloaded app slowly, and a first start took two minutes there.
+const START_WAIT: Duration = Duration::from_secs(300);
 
 const USAGE: &str = "usage: taji [<command>]; alone, taji ui
 
@@ -464,31 +467,38 @@ fn up(state: &Path) -> Result<u16, String> {
         let child = crate::home::no_window(&mut kernel).spawn();
         started = Some(child.map_err(|e| format!("cannot start Taji: {e}"))?);
     }
-    let alive = || (started.as_mut()).is_some_and(|kernel| matches!(kernel.try_wait(), Ok(None)));
     let ask = |wait| {
         let port = wire_port(wire.as_deref(), state).ok()?;
         let (status, _) = call(port, state, "GET /read/ui/clients", "", wait).ok()?;
         (status == 200).then_some(port)
     };
-    answered(UI_WAIT, alive, ask).ok_or_else(|| unanswered(state))
+    answered(|| limit(started.as_mut(), state), ask).ok_or_else(|| unanswered(state))
 }
 
-/// What `ask` finds, polled for `wait`, and past it for as long as the kernel
-/// is `alive`: a Mac reads a newly downloaded app slowly, and a first start
-/// took two minutes there. `ask` is given how long it may take.
+/// How long `taji ui` waits in all, `started` the kernel it started: with no
+/// end where that one left the state to another still starting (exit 0), for as
+/// long as the state is held.
+fn limit(started: Option<&mut std::process::Child>, state: &Path) -> Duration {
+    match started.map(std::process::Child::try_wait) {
+        Some(Ok(None)) => START_WAIT,
+        Some(Ok(Some(left))) if left.success() && crate::instance::held(state) => Duration::MAX,
+        _ => UI_WAIT,
+    }
+}
+
+/// What `ask` finds, polled until `limit`, read again at each poll, has
+/// passed. `ask` is given how long it may take.
 fn answered(
-    wait: Duration,
-    mut alive: impl FnMut() -> bool,
+    mut limit: impl FnMut() -> Duration,
     mut ask: impl FnMut(Duration) -> Option<u16>,
 ) -> Option<u16> {
-    let deadline = Instant::now() + wait;
+    let since = Instant::now();
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let starting = alive();
-        if let Some(port) = ask(if starting { wait } else { left }) {
+        let left = limit().saturating_sub(since.elapsed());
+        if let Some(port) = ask(left.min(UI_WAIT)) {
             return Some(port);
         }
-        if !starting && Instant::now() > deadline {
+        if left.is_zero() {
             return None;
         }
         std::thread::sleep(POLL);
@@ -509,14 +519,13 @@ fn boot_stderr(state: &Path) -> std::process::Stdio {
     std::fs::File::create(boot_err(state)).map_or_else(|_| std::process::Stdio::null(), Into::into)
 }
 
-/// `taji ui`'s failure when no kernel answered in [`UI_WAIT`]: the last line
-/// the kernel wrote to [`boot_err`], where it wrote one.
+/// `taji ui`'s failure when no kernel answered in time: the last line the
+/// kernel wrote to [`boot_err`], where it wrote one.
 fn unanswered(state: &Path) -> String {
     let why = std::fs::read_to_string(boot_err(state)).unwrap_or_default();
-    let said = format!("Taji did not answer within {UI_WAIT:?}");
     match why.lines().rev().find(|line| !line.trim().is_empty()) {
-        Some(line) => format!("{said}: {}", line.trim()),
-        None => said,
+        Some(line) => format!("Taji did not answer: {}", line.trim()),
+        None => "Taji did not answer".into(),
     }
 }
 
@@ -1258,22 +1267,45 @@ mod tests {
         assert!(refused.contains("no answer within"), "{refused}");
     }
 
-    /// A kernel still starting past the wait is waited for: the window said
-    /// "Taji did not open" over one that answered a minute later.
+    /// A kernel is asked until it answers, or until the limit as it is by then.
     #[test]
-    fn a_kernel_still_starting_past_the_wait_is_waited_for() {
+    fn a_kernel_is_waited_for_until_it_answers_or_the_limit() {
         let mut asked = 0;
         let ask = |_| {
             asked += 1;
             (asked == 3).then_some(7780)
         };
-        assert_eq!(answered(Duration::ZERO, || true, ask), Some(7780));
+        assert_eq!(answered(|| Duration::MAX, ask), Some(7780));
+        let mut limits = [Duration::MAX, Duration::ZERO].into_iter();
+        let left = || limits.next().expect("the wait ended");
+        assert_eq!(answered(left, |_| None), None);
     }
 
-    /// One that left is not, past the wait.
+    /// The window said "Taji did not open" over a kernel that answered a
+    /// minute later, one `taji ui` had started, or one whose state that one
+    /// left to it (exit 0). One that failed, or left a state no kernel holds,
+    /// is waited for no longer.
     #[test]
-    fn a_kernel_that_left_ends_the_wait() {
-        assert_eq!(answered(Duration::ZERO, || false, |_| None), None);
+    fn a_kernel_still_starting_is_waited_for_past_the_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        // This test program, which leaves with 0 on `--help` and not on an unknown flag.
+        let start = |flag: &str| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg(flag)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let (mut left, mut failed) = (start("--help"), start("--no-such-flag"));
+        assert!(left.wait().unwrap().success());
+        assert!(!failed.wait().unwrap().success());
+        let another = crate::instance::acquire(dir.path()).unwrap();
+        assert!(another.is_some());
+        assert_eq!(limit(Some(&mut left), dir.path()), Duration::MAX);
+        assert_eq!(limit(Some(&mut failed), dir.path()), UI_WAIT);
+        drop(another);
+        assert_eq!(limit(Some(&mut left), dir.path()), UI_WAIT);
     }
 
     /// The wait's failure says why the kernel it started left, in the last

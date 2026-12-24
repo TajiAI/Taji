@@ -36,5 +36,10 @@ wiremock.workspace = true
 # `Grant`'s values in the tests, which admit a fake key.
 zeroize = "1.9"
 
+# Its tests need the vendor, so a build of every test leaves it out; `--test <name>` runs it.
+[[test]]
+name = "live"
+test = false
+
 [lints]
 workspace = true

@@ -1,4 +1,4 @@
-# Changes here need a maintainer's review; everything else merges on ci-pass.
+# Changes here need a maintainer's review; a maintainer merges the rest once ci-pass is green.
 /.github/ @TajiAI/maintainers
 /.cargo/ @TajiAI/maintainers
 /supply-chain/ @TajiAI/maintainers

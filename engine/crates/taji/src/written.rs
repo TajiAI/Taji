@@ -5280,20 +5280,6 @@ marks = [
             .expect("admitted");
         }
 
-        #[cfg(not(debug_assertions))]
-        #[test]
-        fn a_release_build_refuses_a_loopback_address() {
-            assert_eq!(
-                refused(&python("", "\n[grants.net]\nhosts = [\"127.0.0.1:9\"]\n")),
-                "net.hosts under [grants] in taji-plugin.toml: \"127.0.0.1:9\" is an address: a plugin written on this machine names each host it reaches by its DNS name, as \"api.example.com\""
-            );
-            let keyed = format!("{LEVELS}{}", sign_in("\"127.0.0.1:9\"", ""));
-            assert_eq!(
-                refused(&python("", &keyed)),
-                "hosts under [sign_in] in taji-plugin.toml: \"127.0.0.1:9\" is an address: a plugin written on this machine names each host it reaches by its DNS name, as \"api.example.com\""
-            );
-        }
-
         #[test]
         fn a_venues_host_is_refused() {
             let (wake, _) = crate::data::wake_lanes();

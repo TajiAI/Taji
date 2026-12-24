@@ -21,7 +21,7 @@ The desk opens on a daily chart of `equity:SPY` from Yahoo Finance. The picture 
 
 ![A daily candlestick chart of a made-up SPY series with volume, labelled CSV source](examples/first-chart/shot.png)
 
-The chart draws bars the kernel serves, here its newest five from `GET /get/bars?symbols=equity:SPY&timeframe=D&limit=5`.
+The chart draws bars the kernel serves, here its newest five from `GET /get/bars?symbols=equity:SPY&timeframe=D&limit=5`, which answers [Arrow](../reference/wire.md#arrow-answers), decoded below.
 
 <details>
 <summary>What the kernel answered</summary>

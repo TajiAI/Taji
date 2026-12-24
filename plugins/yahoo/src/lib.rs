@@ -52,8 +52,11 @@ pub fn provider() -> ProviderId {
 
 const YAHOO: &str = include_str!("yahoo.py");
 
-/// One request's bound; the first carries `import yfinance`.
+/// One request's bound.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// `init`'s, the worker's own: it starts Python and imports yfinance, off a
+/// cold disk the first time.
+const INIT: Duration = Duration::from_secs(600);
 /// Default hold after a Yahoo 429 (`YFRateLimitError`).
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 const RATE_LIMITED_PREFIX: &str = "rate_limited:";
@@ -673,7 +676,7 @@ impl Client {
         let cache = cache.to_string_lossy();
         (self
             .worker
-            .call::<Value>(&self.yahoo, "init", json!([cache]), TIMEOUT)
+            .call::<Value>(&self.yahoo, "init", json!([cache]), INIT)
             .await)
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -1294,6 +1297,49 @@ class yfinance:
             .expect("no day asked");
         assert!(pages.is_empty());
         assert!(data.path().join("cache").is_dir());
+    }
+
+    /// A worker which answers its call named `slow` after twice [`TIMEOUT`],
+    /// any other at once.
+    struct Slow {
+        slow: &'static str,
+        data: std::path::PathBuf,
+    }
+
+    impl taji_python::Run for Slow {
+        fn send(
+            &self,
+            _: &'static str,
+            body: Value,
+        ) -> taji_python::BoxFuture<'_, Result<Value, (u16, String, String)>> {
+            Box::pin(async move {
+                if body["name"] == self.slow {
+                    tokio::time::sleep(TIMEOUT * 2).await;
+                }
+                Ok(Value::Null)
+            })
+        }
+
+        fn data(&self) -> std::path::PathBuf {
+            self.data.clone()
+        }
+    }
+
+    /// The first call waits out a slow `import yfinance`, which is `init`'s;
+    /// a request keeps its own bound.
+    #[tokio::test(start_paused = true)]
+    async fn init_outlasts_a_requests_bound() {
+        let dir = tempfile::tempdir().expect("a data dir");
+        let late = "taji_yahoo.page did not answer in 30 s".to_string();
+        for (slow, want) in [("init", Ok(Value::Null)), ("page", Err(late))] {
+            let data = dir.path().to_path_buf();
+            let client = Client::new(Worker::over(std::sync::Arc::new(Slow { slow, data })));
+            assert_eq!(
+                client.call::<Value>("page", json!([])).await,
+                want,
+                "{slow}"
+            );
+        }
     }
 
     /// Each interval is asked in Yahoo's word and to its own reach: 1m in

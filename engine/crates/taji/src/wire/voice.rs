@@ -429,7 +429,7 @@ const TABLE: &str = "[table in the conversation]";
 const NOT_SPOKEN: &str = "Only the user's own speech can do that.";
 /// A call's time: past the agent's own wait on a running adapter (`ASK_WAIT`), so
 /// a steer is answered by the agent. A slower call (`open_desk` waits on an
-/// adapter's start, up to `START_WAIT`) is answered unfinished, and what it did,
+/// adapter's install and start) is answered unfinished, and what it did,
 /// which still applies, is told when it lands.
 const CALL_TIME: Duration = crate::agent::ASK_WAIT.saturating_add(Duration::from_secs(5));
 /// An idle turn's time: a realtime provider streams within seconds, so half a

@@ -1,7 +1,7 @@
 name: advisories
 
 # Advisories and yanked crates change without a commit, so they gate no merge (ci.yml's ci-pass): a pull request that
-# touches a manifest or lockfile shows them, and the daily run opens or updates an issue when one turns red.
+# touches a manifest, a lockfile or a workflow shows them, and the daily run opens or updates an issue when one turns red.
 on:
   schedule:
     - cron: "17 6 * * *"
@@ -15,9 +15,11 @@ on:
       - "**/package.json"
       - "**/pnpm-lock.yaml"
       - "**/requirements.lock"
+      - "**/checkers.lock"
+      - "**/bun.lock"
       - "**/go.mod"
       - "**/go.sum"
-      - .github/workflows/advisories.yml
+      - ".github/workflows/**"
 
 permissions:
   contents: read
@@ -47,7 +49,14 @@ jobs:
             --lockfile=docs-site/pnpm-lock.yaml
             --lockfile=requirements.txt:substrate/taji-python/requirements.lock
             --lockfile=requirements.txt:plugins/pyvendor/requirements.lock
+            --lockfile=requirements.txt:substrate/taji-python/checkers.lock
+            --lockfile=engine/crates/taji-host/checkers/bun.lock
             --lockfile=go.mod:plugins/tailscale/sidecar/go.mod
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1"
+          collect: workflows
+          advanced-security: false
       - run: rustup toolchain install
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:

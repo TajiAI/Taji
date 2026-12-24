@@ -128,6 +128,8 @@ jobs:
           shared-key: platforms-macos
           add-job-id-key: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # rust-cache keeps `target/tmp` as folders without their files, and a test takes a folder there as laid.
+      - run: rm -rf target/tmp
       - &nextest
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
@@ -199,8 +201,8 @@ jobs:
       - *sccache-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # ci.yml's test-linux entry, which its first shard saves.
-          shared-key: test-linux
+          # ci.yml's test-linux entry of the crates holding the kernel's binary, which their first slice saves.
+          shared-key: test-linux-app
           add-job-id-key: false
           save-if: false
       # A workspace build fills a small runner's disk: there, drop the preinstalled SDKs it never uses.
@@ -646,6 +648,8 @@ jobs:
       - *nextest
       - *test-clock
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The vendors' live suites, `test = false` in their manifests.
+      - run: cargo clippy --locked --workspace --test '*live' -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
         working-directory: substrate
       - run: cargo nextest run --locked --profile ci --workspace && cargo test --locked --doc --workspace

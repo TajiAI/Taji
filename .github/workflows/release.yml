@@ -3,7 +3,7 @@
 # notarizes for real but drafts and attests nothing.
 # A `check` job first requires the commit on main and, for a tag, its signature against main's .github/allowed_signers
 # and the tag's version in taji-open's Cargo.toml, package.json and CHANGELOG.md, and, of main's runs on the commit, a passed
-# ci.yml and each part of platforms.yml passed, whose packages the sign jobs download by their run's id (kept 7 days).
+# ci.yml and each part of platforms.yml passed, whose packages the sign jobs download by id and digest (kept 7 days).
 # Each signed installer is installed and its kernel booted headless and quit, and the Windows one's refuses a written
 # plugin with its sandbox gate's sentence; the draft waits for all.
 # Nothing here builds: platforms.yml's package jobs run the toolchains, and with them every dependency's build scripts,
@@ -107,9 +107,11 @@ jobs:
               ".jobs[] | select(.name == \"$job\" and .conclusion == \"success\") | \"\(.run_attempt) \(.id)\"" | sort -rn | cut -d' ' -f2)"
             digest="" package=""
             for id in $jobs; do
-              digest="$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[] | select(.title == "package") | .message')"
+              digest="$(gh api --paginate "repos/$REPO/check-runs/$id/annotations?per_page=100" --jq '.[] | select(.title == "package") | .message')"
               [ -z "$digest" ] || break
             done
+            # The notice is a build job's to write: anything but one digest would write its own outputs here.
+            [[ -z "$digest" || "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::$job of run $run noticed no one digest"; exit 1; }
             [ -z "$digest" ] || package="$(gh api "repos/$REPO/actions/runs/$run/artifacts?name=$file&per_page=100" --jq \
               "[.artifacts[] | select(.digest == \"sha256:$digest\" and (.expired | not)) | .id][0] // empty")"
             [ -n "$package" ] || { echo "::error::run $run holds no $file that a passed $job built (${digest:-no digest})"; exit 1; }
@@ -402,13 +404,7 @@ jobs:
           cmp "$RUNNER_TEMP/control/postinst" window/linux/postinst
           cmp "$RUNNER_TEMP/control/prerm" window/linux/prerm
           [ "$(find "$RUNNER_TEMP/control" -mindepth 1 -printf '%P\n' | sort | paste -sd ' ')" = "conffiles control postinst prerm" ]
-          # Nothing setuid, and nothing outside the places package.sh writes: a cron job or a service would run as root.
-          dpkg-deb --fsys-tarfile "$deb" | tar -tv > "$RUNNER_TEMP/files"
-          if grep -E '^[^ ]*[sS]' "$RUNNER_TEMP/files"; then echo "::error::a setuid or setgid file"; exit 1; fi
-          if grep -v '^d' "$RUNNER_TEMP/files" | grep -vE ' \./(opt/Taji/.*|usr/bin/taji -> /opt/Taji/resources/bin/taji|usr/share/applications/taji\.desktop|usr/share/icons/hicolor/512x512/apps/taji\.png|etc/apparmor\.d/taji-window)$'; then
-            echo "::error::a file package.sh does not write"; exit 1
-          fi
-          dpkg-deb --fsys-tarfile "$deb" | tar -xO ./etc/apparmor.d/taji-window | cmp - window/linux/apparmor
+          dpkg-deb --fsys-tarfile "$deb" | python3 -I engine/crates/taji/scripts/deb_files.py window/linux/apparmor
           mv "$deb" target/Taji-linux-x64.deb
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: github.event_name == 'push'
@@ -460,8 +456,8 @@ jobs:
           . engine/crates/taji/scripts/boot.sh
           STATE=$HOME/.local/share/taji
           # A screen of its own: the first process hands off to the kernel's window and leaves, and xvfb-run's leaves with it.
-          Xvfb :77 -screen 0 1600x1000x24 > /dev/null 2>&1 &
-          until [ -S /tmp/.X11-unix/X77 ]; do sleep 0.1; done
+          Xvfb :77 -screen 0 1600x1000x24 > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+          until_ 60 test -S /tmp/.X11-unix/X77 || { cat "$RUNNER_TEMP/xvfb.log"; exit 1; }
           DISPLAY=:77 /opt/Taji/Taji > "$RUNNER_TEMP/window.log" 2>&1 &
           window_shows "$STATE" "$RUNNER_TEMP/window-linux.png" || { cat "$RUNNER_TEMP/window.log"; exit 1; }
           # The wire port's listener: the sandbox gate's canary runs the kernel's binary too. The kernel is non-dumpable
