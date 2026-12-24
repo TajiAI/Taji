@@ -916,6 +916,18 @@ impl Draft {
         kind
     }
 
+    /// Whether `by` may write over, drop or send this draft: the ticket is the
+    /// user's, so an agent may only what an agent staged.
+    ///
+    /// # Errors
+    /// [`Refusal::Occupied`].
+    pub fn yields_to(&self, by: &Actor) -> Result<(), Refusal> {
+        match (by, &self.actor) {
+            (Actor::Agent { .. }, Actor::Human | Actor::Pane(_)) => Err(Refusal::Occupied),
+            _ => Ok(()),
+        }
+    }
+
     /// Write `patch` over this draft. Prices land on the instrument's grid
     /// ([`crate::instrument::snap`]); a cleared size falls back to zero, which is what
     /// [`TradingModel::stage`] re-derives from the clip. A moved entry carries
@@ -3528,6 +3540,12 @@ pub enum Refusal {
     /// `stale_draft`, as a place naming it.
     #[error("the draft changed since it was read")]
     Stale,
+    /// An agent's act on a draft the user or their pane staged
+    /// ([`Draft::yields_to`]): the wire's 409 `draft_occupied`.
+    #[error(
+        "the ticket holds the user's own draft; to place an order, give its terms as draft on draft/place"
+    )]
+    Occupied,
     /// A shape the draft's own fields refuse: a pair past the entry, a second
     /// runner, a trailing stop on the wrong TIF.
     #[error("{0}")]
@@ -3739,6 +3757,9 @@ enum Seat {
     Named,
     /// The shape is the draft's own; a changed field mints a rev.
     Stated,
+    /// An edit ([`TradingModel::edit_draft`]): as `Stated`, over the draft it
+    /// read alone.
+    Edited,
     /// A tracked re-price ([`TradingModel::retrack`]): the shape is the
     /// draft's own and the rev is kept.
     Tracked,
@@ -4564,8 +4585,7 @@ impl TradingModel {
     /// whether the rev is minted ([`Seat`]).
     fn seat(&self, draft: Draft, how: Seat) -> Result<Uuid, Refusal> {
         let draft = self.fit(draft, how, |unpriced| self.price_draft(unpriced.clone()))?;
-        self.seated(draft, how == Seat::Tracked)
-            .ok_or(Refusal::Stale)
+        self.seated(draft, how)
     }
 
     /// `draft` as [`Self::stage_shaped`] would seat it, checked, snapped and
@@ -4718,17 +4738,24 @@ impl TradingModel {
 
     /// Seats `draft` under the seated draft's rev where it equals it in every
     /// other field (a re-seat that changed nothing), else under a new one.
-    /// `tracked` (a re-price, [`Self::retrack`]) seats only over `draft.rev`
-    /// unclaimed, keeps that rev and leaves the file at the last stated terms:
-    /// `None` where another seat or a place got there first.
-    fn seated(&self, mut draft: Draft, tracked: bool) -> Option<Uuid> {
+    /// [`Seat::Edited`] seats only over `draft.rev`; [`Seat::Tracked`] over it
+    /// unclaimed, keeping that rev and leaving the file at the last stated terms.
+    ///
+    /// # Errors
+    /// [`Refusal::Stale`] where another seat or a place got there first, and
+    /// [`Draft::yields_to`]'s.
+    fn seated(&self, mut draft: Draft, how: Seat) -> Result<Uuid, Refusal> {
+        let tracked = how == Seat::Tracked;
         let rev = {
             let mut state = self.write();
-            if tracked
-                && (state.draft.as_ref().is_none_or(|d| d.rev != draft.rev)
-                    || state.placing == Some(draft.rev))
+            if (tracked || how == Seat::Edited)
+                && state.draft.as_ref().is_none_or(|d| d.rev != draft.rev)
+                || tracked && state.placing == Some(draft.rev)
             {
-                return None;
+                return Err(Refusal::Stale);
+            }
+            if let Some(seated) = &state.draft {
+                seated.yields_to(&draft.actor)?;
             }
             draft.rev = match &state.draft {
                 Some(seated)
@@ -4773,7 +4800,7 @@ impl TradingModel {
         }
         self.changed("draft");
         self.drop_orphaned_plans();
-        Some(rev)
+        Ok(rev)
     }
 
     /// Ask a contract's point value off the seat, which cannot wait for it, and
@@ -4814,7 +4841,7 @@ impl TradingModel {
             return Err(Refusal::Stale);
         }
         draft.apply(patch, &self.funds(&draft.symbol))?;
-        self.seat(draft, Seat::Stated)
+        self.seat(draft, Seat::Edited)
     }
 
     /// Re-price the draft staged under `rev` (the one `quote` was read for) at the side of `quote` it
@@ -4891,9 +4918,15 @@ impl TradingModel {
 
     /// Drop the draft AND the bracket it was carrying — the ticket's `Discard`
     /// and `Esc`. A plan must never open over a trade the trader backed out of.
-    pub fn clear_draft(&self) {
+    ///
+    /// # Errors
+    /// [`Draft::yields_to`]'s, the draft kept.
+    pub fn clear_draft(&self, by: &Actor) -> Result<(), Refusal> {
         let dropped = {
             let mut state = self.write();
+            if let Some(draft) = &state.draft {
+                draft.yields_to(by)?;
+            }
             let dropped = state.draft.take();
             if let Some(draft) = &dropped {
                 state.seeds.remove(&draft.symbol.key());
@@ -4905,6 +4938,7 @@ impl TradingModel {
             self.changed("draft");
             self.drop_orphaned_plans();
         }
+        Ok(())
     }
 
     /// An unarmed plan is written over what [`Self::plan_anchor`] answered: the
@@ -19238,7 +19272,7 @@ mod tests {
         assert_eq!(seated.qty, clip(&item("equity:AMD")), "the clip");
         assert_eq!(seated.inferred.exec, Exec::Lmt, "a long below spot rests");
 
-        model.clear_draft();
+        model.clear_draft(&Actor::Human).expect("cleared");
         assert!(model.draft().is_none());
         assert_eq!(
             model.read(&format!("trading/{ACCOUNT}/draft")),
@@ -19349,7 +19383,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_edit_with_no_draft_is_refused() {
+    async fn an_edit_that_cannot_seat_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let model = model(dir.path()).await;
         assert_eq!(
@@ -19386,6 +19420,16 @@ mod tests {
             model.draft().expect("the draft").pairs,
             Vec::new(),
             "a refused edit was applied anyway",
+        );
+
+        let read = model.draft().expect("the draft an edit read");
+        let since = Draft::human(item("equity:AMD"), d(18000, 2), SPOT, Side::Sell);
+        model.stage(since).expect("another draft since");
+        let staged = model.draft();
+        assert_eq!(
+            (model.seat(read, Seat::Edited), model.draft()),
+            (Err(Refusal::Stale), staged),
+            "an edit wrote over a draft staged since it read its own",
         );
     }
 
@@ -26969,7 +27013,7 @@ mod tests {
         ];
 
         for (what, asked, expected) in rows {
-            model.clear_draft();
+            model.clear_draft(&Actor::Human).expect("cleared");
             model.stage_shaped(traders()).expect("the trader's bracket");
             let before = slot(&model);
             let mut heard = model.subscribe();
@@ -27761,7 +27805,7 @@ mod tests {
         assert_ne!(edited, staged);
         assert_eq!(model.draft().map(|d| d.rev), Some(edited));
 
-        model.clear_draft();
+        model.clear_draft(&Actor::Human).expect("cleared");
         let again = model.stage(draft()).expect("the same draft again");
         assert!(
             ![staged, edited].contains(&again),
@@ -32510,7 +32554,7 @@ mod tests {
             "the bracket the entry would become came back with it",
         );
 
-        second.clear_draft();
+        second.clear_draft(&Actor::Human).expect("cleared");
         drop(second);
         let third = launch(dir.path(), &ops).await;
         assert_eq!(third.read(&node), Some(Value::Null), "declined is gone");
@@ -35581,7 +35625,7 @@ mod tests {
         model
             .draft_plan(&item("equity:AMD"), true, false)
             .expect("a plan over it");
-        model.clear_draft();
+        model.clear_draft(&Actor::Human).expect("cleared");
         assert!(
             model.plan("AMD").is_none(),
             "a cleared draft takes its plan"

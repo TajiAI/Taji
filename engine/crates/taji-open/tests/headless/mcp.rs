@@ -361,10 +361,50 @@ fn cold_boot() {
     assert!(stops(port), "the booted kernel still answers after ui/quit");
 }
 
-/// With the sim row's approvals on, the bridge's place of a staged draft is
-/// held for the user and no order is sent; the bridge's `call`, `commit` and
-/// `order` are each refused the approve of that hold and the row's approvals
-/// verb, the user's alone.
+/// The bridge places an order by its own terms, its exits Taji's, and moves it
+/// by the `intent_id` the place answered, while the user's ticket stands.
+#[test]
+fn the_bridge_places_by_terms_and_reprices_beside_the_users_ticket() {
+    const DRAFT: &str = "/read/trading/taji_sim/draft";
+    let kernel = boot();
+    let (code, staged) = kernel.post(
+        "/verb/trading/taji_sim/draft/stage",
+        &json!({"symbol": "equity:FAKE", "side": "sell", "qty": "2",
+            "order_type": "limit", "price": "150", "spot": "101.15"}),
+    );
+    assert_eq!(code, 200, "{staged}");
+    let ticket = kernel.read(DRAFT);
+    let mut bridge = Bridge::spawn(
+        kernel.root.path(),
+        kernel.port,
+        &kernel.root.path().join("no-taji"),
+    );
+    let mut order = |route: &str, body: Value| {
+        let (said, error) = bridge.call(
+            "order",
+            json!({"route": format!("verb/trading/taji_sim/{route}"), "body": body}),
+        );
+        assert!(!error, "{route}: {said}");
+        serde_json::from_str::<Value>(&said).unwrap_or_else(|_| panic!("{route}: {said}"))
+    };
+    let placed = order(
+        "draft/place",
+        json!({"draft": {"symbol": "equity:FAKE", "side": "buy", "qty": 10, "order_type": "limit",
+            "price": 90, "spot": 101.15, "pairs": [{"take": 95, "stop": 86}]}, "held": true}),
+    );
+    let id = placed["intent_id"].as_str().expect("an intent_id");
+    assert_eq!(placed["node"], format!("trading/taji_sim/orders/{id}"));
+    assert_eq!(placed["outcome"]["intent_id"], id, "{placed}");
+    assert_eq!(placed["outcome"]["state"], "Acked", "{placed}");
+    let moved = order(&format!("orders/{id}/reprice"), json!({"price": 89.5}));
+    assert_eq!(moved["outcome"]["price_now"], "89.5", "{moved}");
+    assert_eq!(kernel.read(DRAFT), ticket, "the user's ticket stands");
+}
+
+/// With the sim row's approvals on, the bridge's place, of a staged draft or
+/// by an order's terms, is held for the user and no order is sent; the
+/// bridge's `call`, `commit` and `order` are each refused the approve of that
+/// hold and the row's approvals verb, the user's alone.
 #[test]
 fn approvals_hold_the_bridges_place_and_the_bridge_cannot_answer_them() {
     let kernel = boot();
@@ -388,17 +428,25 @@ fn approvals_hold_the_bridges_place_and_the_bridge_cannot_answer_them() {
     );
     assert!(!error, "{staged}");
     let rev = serde_json::from_str::<Value>(&staged).unwrap()["rev"].clone();
-    let (held, error) = bridge.call(
-        "order",
-        json!({"route": "/verb/trading/taji_sim/draft/place", "body": {"rev": rev}}),
-    );
-    assert!(!error, "{held}");
-    assert!(held.contains("held for the user's approval"), "{held}");
-    let first = held.lines().next().unwrap();
-    let id = serde_json::from_str::<Value>(first).unwrap()["approval"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no approval in {held}"))
-        .to_string();
+    let terms = json!({"symbol": "equity:FAKE", "side": "buy", "qty": 1,
+        "order_type": "limit", "price": 100, "spot": 100});
+    let mut id = String::new();
+    for body in [json!({"rev": rev}), json!({"draft": terms})] {
+        let (held, error) = bridge.call(
+            "order",
+            json!({"route": "/verb/trading/taji_sim/draft/place", "body": body}),
+        );
+        assert!(!error, "{body}: {held}");
+        assert!(
+            held.contains("held for the user's approval"),
+            "{body}: {held}"
+        );
+        let first = held.lines().next().unwrap();
+        id = serde_json::from_str::<Value>(first).unwrap()["approval"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{body}: no approval in {held}"))
+            .to_string();
+    }
     let (code, orders) = kernel.json("GET", "/read/trading/taji_sim/orders", "");
     assert_eq!(code, 200, "{orders}");
     assert_eq!(orders["rows"], json!([]), "a held place sent nothing");

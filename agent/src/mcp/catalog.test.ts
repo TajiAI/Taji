@@ -736,37 +736,79 @@ describe("call, commit, stage and order", () => {
 });
 
 describe("an order verb's 202 waits on the order's own outcome", () => {
-  const place = (acct: string, intent: string, frames: (string | { failed: string; err: string })[], row?: unknown) => {
-    const path = `/verb/trading/${acct}/draft/place`;
-    ANSWERS[path] = { status: 202, body: { node: `trading/${acct}/draft`, intent_id: intent } };
-    FRAMES[path] = frames;
-    if (row) ORDERS[`${acct}/${intent}`] = row;
-    return through("order", { route: `verb/trading/${acct}/draft/place`, body: { rev: "r1" } });
-  };
+  type Frames = (string | { failed: string; err: string })[];
+  /** The two bodies an agent places by, and the node each one's 202 names. */
+  const FORMS = [
+    { by: "rev", body: { rev: "r1" }, node: (acct: string, _intent: string) => `trading/${acct}/draft` },
+    {
+      by: "draft",
+      body: { draft: { symbol: "equity:AAPL", side: "buy", qty: 1, order_type: "limit", price: 41, spot: 41.2 } },
+      node: (acct: string, intent: string) => `trading/${acct}/orders/${intent}`,
+    },
+  ];
+  for (const { by, body, node } of FORMS) {
+    const place = (acct: string, intent: string, frames: Frames, row?: unknown) => {
+      const path = `/verb/trading/${acct}/draft/place`;
+      ANSWERS[path] = { status: 202, body: { node: node(acct, intent), intent_id: intent } };
+      FRAMES[path] = frames;
+      if (row) ORDERS[`${acct}/${intent}`] = row;
+      return through("order", { route: `verb/trading/${acct}/draft/place`, body });
+    };
 
-  test("a place the venue took answers its row, though the draft it consumed changed first", async () => {
-    await live();
-    const row = { intent_id: "i1", state: "Acked", answer: "PLACED BUY LMT 41.00" };
-    const { text, isError } = await place("okay", "i1", ["trading/okay/draft", "trading/okay/orders/i1"], row);
-    expect(isError).toBe(false);
-    expect(JSON.parse(text)).toMatchObject({ intent_id: "i1", outcome: row });
-  });
+    test(`by ${by}: a place the venue took answers its row, though the ticket changed first`, async () => {
+      await live();
+      for (const row of [
+        { intent_id: "i1", state: "Acked", answer: "PLACED BUY LMT 41.00" },
+        { intent_id: "i1", state: "Filled", answer: "FILLED BUY LMT 41.00" },
+      ]) {
+        const { text, isError } = await place("okay", "i1", ["trading/okay/draft", "trading/okay/orders/i1"], row);
+        expect(isError, text).toBe(false);
+        expect(JSON.parse(text)).toMatchObject({ intent_id: "i1", outcome: row });
+      }
+    });
 
-  test("a place the venue refuses after the 202 is an error in the venue's words, with its intent id", async () => {
-    await live();
-    const row = { intent_id: "r1", state: "Rejected", why: "REFUSED · 429 rate limited, retry after 36 s" };
-    const { text, isError } = await place("refused", "r1", ["trading/refused/draft", "trading/refused/orders/r1"], row);
-    expect(isError).toBe(true);
-    expect(text).toBe("place refused: REFUSED · 429 rate limited, retry after 36 s (intent_id r1)");
-  });
+    test(`by ${by}: a place refused after the 202 is an error in the kernel's words, with its intent id`, async () => {
+      await live();
+      const why = "REFUSED · 429 rate limited, retry after 36 s";
+      const said = { text: `place refused: ${why} (intent_id r1)`, isError: true };
+      const row = { intent_id: "r1", state: "Rejected", why };
+      expect(await place("refused", "r1", ["trading/refused/draft", "trading/refused/orders/r1"], row)).toMatchObject(said);
+      expect(await place("framed", "r1", [{ failed: node("framed", "r1"), err: why }]), "framed on the 202's node").toMatchObject(said);
+    });
 
-  test("a place the venue has not answered within the bound is sent, never placed", async () => {
+    test(`by ${by}: a place the venue has not answered within the bound, or whose answer it lost, is sent, never placed or refused`, async () => {
+      await live();
+      const lost = { intent_id: "s1", state: "PendingIntent", answer: "UNCONFIRMED · network: operation timed out" };
+      for (const [acct, row] of [["silent", undefined], ["lost", lost]] as const) {
+        const { text, isError } = await place(acct, "s1", [`trading/${acct}/draft`, ...(row ? [`trading/${acct}/orders/s1`] : [])], row);
+        expect(isError, text).toBe(false);
+        const [json, note] = text.split("\n");
+        expect(JSON.parse(String(json))).toMatchObject({ intent_id: "s1", outcome: "pending" });
+        expect(note).toBe(`sent; no answer from ${acct} yet (intent_id s1); \`read\` trading/${acct}/orders/s1 for its state`);
+      }
+    });
+
+    test(`by ${by}: a place held for approval says so and where its result is read`, async () => {
+      await live();
+      const path = "/verb/trading/asks/draft/place";
+      ANSWERS[path] = { status: 202, body: { approval: "ap2", expires_at: "2026-11-16T15:00:00Z", window: "taji" } };
+      const { text, isError } = await through("order", { route: path.slice(1), body });
+      expect(isError, text).toBe(false);
+      const [json, note] = text.split("\n");
+      expect(JSON.parse(String(json))).toEqual(ANSWERS[path]!.body);
+      expect(note).toMatch(/^held for the user's approval.*`read\/approvals\/<id>`/);
+    });
+  }
+
+  test("the user's ticket refused meanwhile is no answer to an order placed by its terms", async () => {
     await live();
-    const { text, isError } = await place("silent", "s1", ["trading/silent/draft"]);
-    expect(isError).toBe(false);
-    const [json, note] = text.split("\n");
-    expect(JSON.parse(String(json))).toMatchObject({ intent_id: "s1", outcome: "pending" });
-    expect(note).toContain("sent; no answer from silent yet (intent_id s1)");
+    const path = "/verb/trading/both/draft/place";
+    ANSWERS[path] = { status: 202, body: { node: "trading/both/orders/b1", intent_id: "b1" } };
+    FRAMES[path] = [{ failed: "trading/both/draft", err: "the user's own refusal" }, "trading/both/orders/b1"];
+    ORDERS["both/b1"] = { intent_id: "b1", state: "Acked", answer: "PLACED BUY LMT 41.00" };
+    const { text, isError } = await through("order", { route: path.slice(1), body: FORMS[1]!.body });
+    expect(isError, text).toBe(false);
+    expect(JSON.parse(text)).toMatchObject({ outcome: ORDERS["both/b1"] });
   });
 
   test("a call the host cancelled before its post is not sent", async () => {

@@ -121,19 +121,24 @@ read {route: "read/desk/<id>/watches"}
 
 ## Orders
 
-`stage` stages, edits and clears the draft, drafts a plan, routes and previews: no venue hears it. `order` places through `draft/place` with its `rev` (Taji refuses `orders/<class>/place` and `account/market`), reprices, cancels, arms/disarms plans, closes and groups positions (`references/groups.md`); `describe {under: "verb/trading"}` lists them. Every order names its account handle and `live: true` only on live after the user's yes. While that row's `approvals` on `link.accounts` is true (default on live) a place waits in Taji's window, and so does a cancel, `cancel_all` or disarm stripping an exit over held shares; read that row before saying one waits. Always name `order_type`, or Taji infers one. `spot` is the last price read (`get/quotes`), used only without a mark. `track: "mid"` (bid, ask) keeps a limit or spread on that quote until placed; a stated price ends it. Staging a drawing (`position` from `read/desk/<id>/chart/<pane>/objects/<id>`): `object` is its id, `price` its entry, and each exit is a pair `{take, stop}`; leave none out; without one, a pair may be `{stop}`. The place's `held: true` accepts exits Taji holds, which trip only while Taji runs. A sim order from a drawing, repriced:
+Place an order by its own terms: the user's ticket is neither read nor written. First tell the user what will be sent: every term, the account its route names, and live or sim. `live: true`, beside `draft`, only on a live account after their yes. A sim limit with a stop and a target, repriced:
 
 ```
-describe {route: "verb/trading/taji_sim/draft/stage"}
-stage {route: "verb/trading/taji_sim/draft/stage", body: {symbol: "equity:AAPL", side: "buy", qty: 10, price: 190, spot: 190.4, order_type: "limit", object: "<the drawing's id>", pairs: [{take: 195, stop: 186}]}}
-read {route: "read/trading/taji_sim/ticket"}
-order {route: "verb/trading/taji_sim/draft/place", body: {rev: "<the stage's rev>", held: true}}
+describe {route: "verb/trading/taji_sim/draft/place"}
+order {route: "verb/trading/taji_sim/draft/place", body: {draft: {symbol: "equity:AAPL", side: "buy", qty: 10, order_type: "limit", price: 190, spot: 190.4, pairs: [{take: 195, stop: 186}]}, held: true}}
 order {route: "verb/trading/taji_sim/orders/<intent_id>/reprice", body: {price: 189.5}}
 ```
 
-Before the place, tell the user the ticket's `send` line and `can_send`. The place's answer carries its `intent_id`, the `<id>` of `orders/<id>/{reprice,cancel}` (also on `read/trading/<acct>/orders`); `cancel_all` cancels all. On a lost answer, retry with its `intent_id`: Taji places once. An answer `pending` or `sent; no answer` is not a fill: never say it went through or place again; `read` the order's row and say its state. A cancel's answer is the order's final state: on `Filled`, tell the user it filled first.
+`spot` is the last price read (`get/quotes`). `held: true` accepts exits Taji holds, which trip only while Taji runs: say so. The answer's `intent_id` is the `<id>` of `orders/<id>/{reprice,cancel}` (also on `read/trading/<acct>/orders`); `cancel_all` cancels all. `describe {under: "verb/trading"}` lists the rest (groups: `references/groups.md`).
 
-Compare a study's idea at `desk/<id>/instruments/compare` before staging; stage with its `compare`.
+- While the account's `approvals` on `link.accounts` is true (default on live) a place waits in Taji's window, and so does a cancel, `cancel_all` or disarm stripping an exit over held shares; read that row before saying one waits.
+- On a lost answer, send the same body with the `intent_id` the error names: Taji places once. An answer `pending` or `sent; no answer` is not a fill: never say it went through or place again; `read` the order's row and say its state. A cancel's answer is the order's final state: on `Filled`, tell the user it filled first.
+
+Suggest an order in words or a view's `stage_draft` button. Only when the user asks for it in their ticket, `stage` it (`verb/trading/<acct>/draft/stage`); tell them `read/trading/<acct>/ticket`'s `send` line and `can_send`, and on their word `draft/place` with its `rev`. A draft they staged is theirs to send: say so, or on their yes place its terms as `draft`. Only a staged draft takes:
+
+- A drawing (`position` from `read/desk/<id>/chart/<pane>/objects/<id>`): `object` is its id, `price` its entry, and each exit is a pair `{take, stop}`; leave none out; without one, a pair may be `{stop}`.
+- `track: "mid"` (bid, ask), which keeps a limit or spread on that quote until placed; a stated price ends it.
+- `compare`, a study's idea compared at `desk/<id>/instruments/compare`.
 
 A hotkey, only when the user asks: `references/keymap.md`.
 

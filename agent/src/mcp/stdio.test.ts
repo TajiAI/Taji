@@ -128,7 +128,7 @@ let spentRevs: Set<string> | null = null;
 let rawPlaceSeq = 0;
 /** The kernel's refusal of the agent's raw place. */
 const RAW_REFUSED =
-  "`trading/orders/{class}/place` answers local or page, not agent: stage through `verb/trading/<acct>/draft/stage` and place through `verb/trading/<acct>/draft/place` with its `rev`";
+  "`trading/orders/{class}/place` answers local or page, not agent: place through `verb/trading/<acct>/draft/place` with the order's terms as `draft`";
 
 /** A tool's text answer. */
 const text = (answer: { content: unknown }) => String((answer.content as { text?: string }[])[0]?.text);
@@ -1891,6 +1891,12 @@ async function booting(on: { port?: () => number; boot?: () => Promise<void> } =
 describe("a write whose answer was lost is never sent again", () => {
   const WRITES = [
     { tool: "order", route: `verb/trading/${ACCOUNT}/draft/place`, body: { rev: "r1" } },
+    {
+      tool: "order",
+      by: "-by-terms",
+      route: `verb/trading/${ACCOUNT}/draft/place`,
+      body: { draft: { symbol: "equity:AAPL", side: "buy", qty: 1, order_type: "limit", price: 41, spot: 41.2 } },
+    },
     { tool: "commit", route: `verb/desk/${DESK}/hello/wave` },
     { tool: "call", route: `verb/desk/${DESK}/watches/add`, body: { symbol: "AAPL" } },
   ];
@@ -1954,8 +1960,8 @@ describe("a write whose answer was lost is never sent again", () => {
     return { port: (server.address() as { port: number }).port, read, bodies, stop: () => server.close() };
   }
 
-  for (const { tool, route, body } of WRITES) {
-    test(`${tool}: a kernel that read the POST and dropped the connection hears it once, boots nothing, and the outcome is unknown`, async () => {
+  for (const { tool, by = "", route, body } of WRITES) {
+    test(`${tool}${by}: a kernel that read the POST and dropped the connection hears it once, boots nothing, and the outcome is unknown`, async () => {
       const kernel = await dropping();
       let boots = 0;
       const [near, far] = InMemoryTransport.createLinkedPair();
@@ -1982,7 +1988,7 @@ describe("a write whose answer was lost is never sent again", () => {
       }
     });
 
-    test(`${tool}: a POST refused at connect boots Taji, is sent once after the boot, and answers its outcome`, async () => {
+    test(`${tool}${by}: a POST refused at connect boots Taji, is sent once after the boot, and answers its outcome`, async () => {
       const dead = deadPort();
       let live = true;
       let boots = 0;
@@ -2013,11 +2019,11 @@ describe("a write whose answer was lost is never sent again", () => {
       }
     });
 
-    test(`${tool}: a 401 is sent again on the re-read token, since the refusal ran no handler`, async () => {
+    test(`${tool}${by}: a 401 is sent again on the re-read token, since the refusal ran no handler`, async () => {
       const { agent } = await booting();
       try {
         // Taji relaunched: a new token on disk, the bridge's own refused.
-        token = `run-${tool}`;
+        token = `run-${tool}${by}`;
         writeFileSync(join(STATE, "agent-token"), token);
         const before = sentTo(route).length;
         const answer = await agent.callTool({ name: tool, arguments: { route, ...(body ? { body } : {}) } });
@@ -2030,8 +2036,8 @@ describe("a write whose answer was lost is never sent again", () => {
   }
 
   // `order` and `commit` answer 202 and read their outcome back: Taji going away after the 202 refuses that read.
-  for (const { tool, route, body } of WRITES.filter((one) => one.tool !== "call")) {
-    test(`${tool}: Taji gone after its 202 boots nothing and is not sent again, and the outcome is unknown`, async () => {
+  for (const { tool, by = "", route, body } of WRITES.filter((one) => one.tool !== "call")) {
+    test(`${tool}${by}: Taji gone after its 202 boots nothing and is not sent again, and the outcome is unknown`, async () => {
       const dead = deadPort();
       const before = sentTo(route).length;
       let boots = 0;
@@ -2199,7 +2205,7 @@ test("a place's 202 hands over the kernel's answer, its intent id and the order'
   });
 });
 
-test("the agent's raw place reaches the kernel, whose 403 names the draft's stage and place", async () => {
+test("the agent's raw place reaches the kernel, whose 403 names draft/place and its terms", async () => {
   const before = posts.length;
   const raw = await client.callTool({
     name: "order",
@@ -2213,16 +2219,17 @@ test("the agent's raw place reaches the kernel, whose 403 names the draft's stag
   expect(posts.slice(before).map((one) => one.path)).toEqual(["/verb/trading/orders/equity/place"]);
 });
 
-test("draft/place requires a rev before posting, and a retry with the same rev is refused stale_draft", async () => {
+test("draft/place asks for a draft or a rev before posting, and a retry with the same rev is refused stale_draft", async () => {
   const before = posts.length;
-  for (const args of [
-    { route: "verb/trading/taji_sim/draft/place" },
-    { route: "verb/trading/taji_sim/draft/place", body: {} },
-    { route: "verb/trading/taji_sim/draft/place", body: { rev: "  " } },
-  ]) {
-    const refused = await client.callTool({ name: "order", arguments: args });
-    expect(refused.isError).toBe(true);
-    expect(text(refused)).toContain("rev");
+  for (const body of [undefined, {}, { rev: "" }, { held: true }]) {
+    const refused = await client.callTool({
+      name: "order",
+      arguments: { route: "verb/trading/taji_sim/draft/place", ...(body ? { body } : {}) },
+    });
+    expect(refused.isError, JSON.stringify(body)).toBe(true);
+    expect(text(refused), JSON.stringify(body)).toContain(
+      "send `draft`, every term of the order; or, to place what you staged in the user's ticket, its `rev`",
+    );
   }
   expect(posts.slice(before)).toEqual([]);
 

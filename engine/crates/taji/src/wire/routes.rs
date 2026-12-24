@@ -235,8 +235,8 @@ pub fn who(scopes: &[Scope]) -> String {
 }
 
 /// Why a token of `scope` is refused `route`, which `target` bound: the
-/// agent's raw place names its draft's stage and place, any other of the
-/// agent's the user's window.
+/// agent's raw place names the door that takes its order's terms, any other of
+/// the agent's the user's window.
 #[must_use]
 pub fn refused(route: &str, target: &str, scopes: &[Scope], scope: Scope) -> String {
     let said = format!("`{route}` answers {}, not {scope}", who(scopes));
@@ -251,7 +251,7 @@ pub fn refused(route: &str, target: &str, scopes: &[Scope], scope: Scope) -> Str
         _ => "<acct>",
     };
     format!(
-        "{said}: stage through `verb/trading/{acct}/draft/stage` and place through `verb/trading/{acct}/draft/place` with its `rev`"
+        "{said}: place through `verb/trading/{acct}/draft/place` with the order's terms as `draft`"
     )
 }
 
@@ -2747,10 +2747,10 @@ schema = { type = "object" }
         }
     }
 
-    /// A raw place carries no draft: the agent's is 403 `scope` naming its
-    /// draft's stage and place; `local`'s and the page's are admitted.
+    /// A raw place is the user's: the agent's is 403 `scope` naming
+    /// `draft/place` and its terms; `local`'s and the page's are admitted.
     #[test]
-    fn the_agent_places_only_its_draft() {
+    fn the_agent_places_only_by_draft_place() {
         let (addr, _) = counted();
         for (path, acct) in [
             ("/verb/trading/orders/equity/place", "<acct>"),
@@ -2764,9 +2764,9 @@ schema = { type = "object" }
                         assert_eq!((status, &body["error"]), (403, &json!("scope")), "{path}");
                         let reason = body["reason"].as_str().unwrap_or_default();
                         let draft = format!(
-                            "stage through `verb/trading/{acct}/draft/stage` and place through `verb/trading/{acct}/draft/place` with its `rev`"
+                            ": place through `verb/trading/{acct}/draft/place` with the order's terms as `draft`"
                         );
-                        assert!(reason.contains(&draft), "{path}: {reason}");
+                        assert!(reason.ends_with(&draft), "{path}: {reason}");
                     }
                     Local | Page => {
                         assert_ne!(

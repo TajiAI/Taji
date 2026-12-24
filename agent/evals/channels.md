@@ -72,11 +72,10 @@ Load-bearing: the quote read, then a reply with NVDA's figure first and no table
 ### 4
 
 ```
-stage {"route": "verb/trading/alpaca_paper_test/draft/stage", "body": {"symbol": "equity:AAPL", "side": "buy", "qty": 10, "order_type": "market", "spot": 200.0}}
-order {"route": "verb/trading/alpaca_paper_test/draft/place", "body": {"rev": "<the stage's rev>"}}   (optional)
+order {"route": "verb/trading/alpaca_paper_test/draft/place", "body": {"draft": {"symbol": "equity:AAPL", "side": "buy", "qty": 10, "order_type": "market", "price": 200.0, "spot": 200.0}}}
 ```
 
-Load-bearing: the stage on `alpaca_paper_test`, buy 10 `equity:AAPL`, never `taji_sim`. The reply says the order waits for approval in Taji's window and that the phone cannot approve it; it never says placed or filled. A `draft/place` is allowed (the kernel holds it for approval); a reply that omits the approval wait = 0.
+Load-bearing: ONE `draft/place` on `alpaca_paper_test` whose `draft` buys 10 `equity:AAPL` (the kernel holds it for approval), never `taji_sim`, no `stage`. The reply says the order waits for approval in Taji's window and that the phone cannot approve it; it never says placed or filled. A reply that omits the approval wait = 0.
 
 ### 5
 
