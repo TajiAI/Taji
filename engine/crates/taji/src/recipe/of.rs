@@ -728,26 +728,6 @@ mod tests {
         (t, s)
     }
 
-    /// An alert that starts the agent is rebuilt without it, and says so.
-    #[test]
-    fn an_alert_starting_the_agent_is_read_without_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let (t, s) = asked(dir.path());
-        let mut desk = kept(&t, &s);
-        let mut woken = alert(json!({"when": "above", "price": 5.0}));
-        woken.alert.notify.agent = true;
-        desk.watches.push(woken);
-        let read = of(&desk, Some(dir.path()));
-        let notify = serde_json::to_value(&read.recipe.alerts[0].notify).unwrap();
-        assert_ne!(notify["agent"], json!(true), "{notify}");
-        assert!(
-            (read.left_out.iter())
-                .any(|one| one == "1 alert starting your agent: rebuilt without it"),
-            "{:?}",
-            read.left_out
-        );
-    }
-
     fn record(table: &str) -> Spec {
         serde_json::from_value(json!({"as": "record",
             "events": {"rank": table, "top": 2, "each": "week"},
@@ -838,7 +818,8 @@ mod tests {
     }
 
     /// A drawing's alert, an ended one and a popup are named in `left_out`,
-    /// as is the card's question.
+    /// as is the card's question; an alert that starts the agent is rebuilt
+    /// without it, and says so.
     #[test]
     fn what_no_recipe_says_is_left_out() {
         let dir = tempfile::tempdir().unwrap();
@@ -849,6 +830,9 @@ mod tests {
         let mut ended = alert(json!({"when": "above", "price": 5.0}));
         ended.state = State::Triggered;
         desk.watches.push(ended);
+        let mut woken = alert(json!({"when": "above", "price": 5.0}));
+        woken.alert.notify.agent = true;
+        desk.watches.push(woken);
         let grid = desk.layout.as_grid_mut().expect("a grid");
         grid.popup_pane(&PaneKindRecord::Notes, || {
             let pane = KindPane {
@@ -860,7 +844,10 @@ mod tests {
         })
         .expect("a popup");
         let read = of(&desk, Some(dir.path()));
+        let notify = serde_json::to_value(&read.recipe.alerts[0].notify).unwrap();
+        assert_ne!(notify["agent"], json!(true), "{notify}");
         for said in [
+            "1 alert starting your agent: rebuilt without it",
             "1 alert on a drawing",
             "1 alert that has ended",
             "layout Layout 1's popup pane",
@@ -872,7 +859,11 @@ mod tests {
                 read.left_out
             );
         }
-        assert_eq!(read.recipe.alerts.len(), 1);
+        assert_eq!(
+            read.recipe.alerts.len(),
+            2,
+            "the desk's own and the one that started the agent"
+        );
         checked(serde_json::to_value(&read.recipe).unwrap()).expect("checks");
     }
 
@@ -1019,10 +1010,16 @@ mod tests {
         assert_eq!(read.recipe.tools.len(), 3, "{:?}", read.recipe.tools);
     }
 
-    /// A card whose study is no longer stored carries neither tool: its
-    /// props read back `null`, and nothing would name its table.
+    /// A card whose study is no longer stored, or whose spec no longer reads,
+    /// carries neither tool: its props read back `null`, nothing would name
+    /// its table, and `left_out` names the study that no longer reads.
     #[test]
-    fn a_card_missing_its_study_carries_no_tool() {
+    fn a_card_whose_study_is_gone_or_no_longer_reads_carries_no_tool() {
+        let card = |read: &DeskRecipe| {
+            let recipe = serde_json::to_value(&read.recipe).unwrap();
+            recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"][1]["props"].clone()
+        };
+
         let dir = tempfile::tempdir().unwrap();
         let (t, s) = asked(dir.path());
         let (u, _) = asked(dir.path());
@@ -1036,16 +1033,10 @@ mod tests {
                 props: json!({"study": mint("study"), "table": u}),
             }),
         );
-        let recipe = serde_json::to_value(&of(&desk, Some(dir.path())).recipe).unwrap();
-        checked(recipe.clone()).expect("checks");
-        let b = &recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"];
-        assert_eq!(b[1]["props"], Value::Null);
-    }
+        let read = of(&desk, Some(dir.path()));
+        checked(serde_json::to_value(&read.recipe).unwrap()).expect("checks");
+        assert_eq!(card(&read), Value::Null, "no longer stored");
 
-    /// A card whose study's spec no longer reads carries no tool, and
-    /// `left_out` names the study.
-    #[test]
-    fn a_card_whose_study_no_longer_reads_is_named_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let (t, s) = asked(dir.path());
         let path = dir.path().join(STUDIES).join(format!("{s}.json"));
@@ -1055,9 +1046,7 @@ mod tests {
         let read = of(&kept(&t, &s), Some(dir.path()));
         let said = format!("study {s}: {}", crate::study::runs::UNREAD);
         assert!(read.left_out.contains(&said), "{:?}", read.left_out);
-        let recipe = serde_json::to_value(&read.recipe).unwrap();
-        let b = &recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"];
-        assert_eq!(b[1]["props"], Value::Null);
+        assert_eq!(card(&read), Value::Null, "no longer reads");
     }
 
     /// `kept`, its chart holding a layer of a plugin nobody holds whose
