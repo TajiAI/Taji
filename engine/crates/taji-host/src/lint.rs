@@ -596,11 +596,12 @@ struct Said {
 }
 
 impl Said {
-    /// Its stdout when it exited 0 (nothing found) or 1 (findings).
-    fn findings(&self) -> Result<&str, String> {
-        match self.exit.as_str() {
-            "exit code 0" | "exit code 1" => Ok(&self.out),
-            _ => Err(self.failed()),
+    /// Its stdout when it exited 0 (nothing found) or as `found` (findings).
+    fn findings(&self, found: &[&str]) -> Result<&str, String> {
+        if self.exit == "exit code 0" || found.contains(&self.exit.as_str()) {
+            Ok(&self.out)
+        } else {
+            Err(self.failed())
         }
     }
 
@@ -660,7 +661,7 @@ fn checked(
 
 /// ruff's `--output-format json`: `[{code, location: {row, column}, message, filename}]`.
 fn ruff_said(said: &Said, dir: &Path) -> Result<Vec<Diagnostic>, String> {
-    let rows: Vec<Value> = serde_json::from_str(said.findings()?)
+    let rows: Vec<Value> = serde_json::from_str(said.findings(&["exit code 1"])?)
         .map_err(|e| format!("{}: its JSON: {e}", said.failed()))?;
     let found = (rows.iter())
         .map(|row| {
@@ -682,7 +683,7 @@ fn ruff_said(said: &Said, dir: &Path) -> Result<Vec<Diagnostic>, String> {
 /// ty's `--output-format concise`: `<file>:<line>:<column>: error[<rule>] <message>`, a
 /// line each. Its warnings fail no check, so they are not findings.
 fn ty_said(said: &Said, dir: &Path) -> Result<Vec<Diagnostic>, String> {
-    let found = (said.findings()?.lines())
+    let found = (said.findings(&["exit code 1"])?.lines())
         .filter_map(|line| {
             let (place, rest) = line.split_once(": error[")?;
             let (rule, message) = rest.split_once("] ")?;
@@ -708,7 +709,8 @@ fn ty_said(said: &Said, dir: &Path) -> Result<Vec<Diagnostic>, String> {
 /// One placed outside `dir`, in a package's own `.ts` source, is not the author's.
 fn tsc_said(said: &Said, dir: &Path) -> Result<Vec<Diagnostic>, String> {
     let (mut found, mut placed) = (Vec::new(), false);
-    for line in said.findings()?.lines() {
+    // Its errors end it 1 or 2: with its output skipped, or not.
+    for line in said.findings(&["exit code 1", "exit code 2"])?.lines() {
         if line.starts_with("error TS") {
             return Err(format!("{}: {}", said.name, clip(line)));
         }
@@ -745,7 +747,7 @@ fn tsc_said(said: &Said, dir: &Path) -> Result<Vec<Diagnostic>, String> {
 
 /// Biome's `--reporter=json`: `{diagnostics: [{category, message, location: {path, start: {line, column}}}]}`.
 fn biome_said(said: &Said, dir: &Path) -> Result<Vec<Diagnostic>, String> {
-    let reported: Value = serde_json::from_str(said.findings()?)
+    let reported: Value = serde_json::from_str(said.findings(&["exit code 1"])?)
         .map_err(|e| format!("{}: its JSON: {e}", said.failed()))?;
     let rows = (reported["diagnostics"].as_array())
         .ok_or_else(|| format!("{}: no diagnostics", said.failed()))?;
@@ -767,7 +769,7 @@ fn biome_said(said: &Said, dir: &Path) -> Result<Vec<Diagnostic>, String> {
     held(said, found)
 }
 
-/// `found`, unless the checker exited 1 and nothing was read from it.
+/// `found`, unless the checker exited other than 0 and nothing was read from it.
 fn held(said: &Said, found: Vec<Diagnostic>) -> Result<Vec<Diagnostic>, String> {
     if found.is_empty() && said.exit != "exit code 0" {
         return Err(said.failed());
