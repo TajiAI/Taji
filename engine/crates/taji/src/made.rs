@@ -1,12 +1,16 @@
 //! The tools each release left, in `tests/fixtures/made`: a folder a version,
-//! frozen, and `next/`, the only one edited, which the next version freezes.
-//! Every later build opens them all, each kind through the check Taji holds it
-//! to.
+//! frozen, and `next/`, the only one edited, which the next version's
+//! [`write_this_releases_tools`] freezes. Every later build opens them all,
+//! each kind through the check Taji holds it to.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+
+const SUMS: &str = "SHA256SUMS";
+/// A frozen pane as its own release bundled it, which no later one does again.
+const BUNDLE: &str = "pane/.pane/plugin.js";
 
 fn made() -> PathBuf {
     Path::new(crate::CRATE_DIR).join("tests/fixtures/made")
@@ -84,4 +88,92 @@ fn tag(schema: &Value) -> String {
     let kind = &schema["properties"]["type"]["const"];
     kind.as_str()
         .map_or_else(String::new, |of| format!(" {of}"))
+}
+
+/// Each file under `dir` by its path there, and its text.
+fn files(dir: &Path) -> BTreeMap<String, String> {
+    fn walk(dir: &Path, above: &str, into: &mut BTreeMap<String, String>) {
+        for entry in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap()) {
+            let name = format!("{above}{}", entry.file_name().to_str().unwrap());
+            if entry.file_type().unwrap().is_dir() {
+                walk(&entry.path(), &format!("{name}/"), into);
+            } else {
+                into.insert(name, std::fs::read_to_string(entry.path()).unwrap());
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(dir, "", &mut found);
+    found
+}
+
+/// `files` as `shasum -c` reads them.
+fn sums(files: &BTreeMap<String, String>) -> String {
+    (files.iter())
+        .map(|(file, text)| format!("{}  {file}\n", crate::install::sha256(text.as_bytes())))
+        .collect()
+}
+
+#[test]
+fn this_version_left_its_tools() {
+    let version = env!("CARGO_PKG_VERSION");
+    // 0.6.0 is the first to leave any.
+    if version.starts_with("0.5.") {
+        return;
+    }
+    assert!(
+        made().join(version).is_dir(),
+        "{version} left no tools for later releases to open: run `cargo test -p taji --lib made::write_this_releases_tools -- --ignored` and commit made/{version}"
+    );
+}
+
+#[test]
+fn no_released_tool_was_edited() {
+    for (release, dir) in releases() {
+        if release == "next" {
+            continue;
+        }
+        let mut found = files(&dir);
+        let held = (found.remove(SUMS)).unwrap_or_else(|| panic!("made/{release} has no {SUMS}"));
+        let found = sums(&found);
+        let (held, found): (BTreeSet<&str>, BTreeSet<&str>) =
+            (held.lines().collect(), found.lines().collect());
+        let moved: BTreeSet<&str> = (held.symmetric_difference(&found))
+            .filter_map(|line| Some(line.split_once("  ")?.1))
+            .collect();
+        assert!(
+            moved.is_empty(),
+            "made/{release}: {moved:?} is not as {release} left it: put it back; the kernel must open it as it was"
+        );
+    }
+}
+
+/// ```text
+/// cargo test -p taji --lib made::write_this_releases_tools -- --ignored
+/// ```
+#[test]
+#[ignore = "dev tool: writes tests/fixtures/made/<version>/"]
+fn write_this_releases_tools() {
+    let to = made().join(env!("CARGO_PKG_VERSION"));
+    assert!(!to.exists(), "{} is frozen", to.display());
+    let mut tools = files(&made().join("next"));
+    let sources: Vec<(String, String)> = (tools.iter())
+        .filter_map(|(file, text)| Some((file.strip_prefix("pane/")?, text)))
+        .filter(|(file, _)| file.starts_with("ui/"))
+        .map(|(file, text)| (file.to_owned(), text.clone()))
+        .collect();
+    let scratch = tempfile::tempdir().unwrap();
+    let log = taji_host::supervise::Log::new(scratch.path().join("log"));
+    let runs = taji_host::registry::Runs::new(log.into(), scratch.path().join("run"));
+    let gate = taji_host::sandbox::probe(false);
+    let done = taji_host::pane::transform(&sources, None, &gate, &runs).unwrap();
+    let bundle = (done.bundle).unwrap_or_else(|| panic!("made/next/pane: {:?}", done.errors));
+    tools.insert(BUNDLE.to_owned(), bundle.code);
+    tools.insert(SUMS.to_owned(), sums(&tools));
+    for (file, text) in tools {
+        let at = to.join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    println!("wrote {}", to.display());
 }
