@@ -1026,82 +1026,63 @@ mod tests {
 
     // ── AnnotationAnchors (the SetAnchors payload) ──────────────────────
 
+    /// A trendline's extend flags are no part of its anchors.
     #[test]
-    fn annotation_anchors_of_extracts_verbatim() {
-        let h = AnnotationPrimitive::Horizontal(HorizontalV1 {
-            anchor: Anchor::PriceOnly { price: 42.0 },
-        });
-        assert_eq!(
-            AnnotationAnchors::of(&h),
-            AnnotationAnchors::Horizontal {
-                anchor: Anchor::PriceOnly { price: 42.0 }
-            }
-        );
-
-        // `of` reads the anchors regardless of the trendline's extend flags —
-        // those are not part of the anchor set.
-        let t = AnnotationPrimitive::Trendline(TrendlineV1 {
-            a: tp(1.0, 2.0),
-            b: tp(3.0, 4.0),
-            extend_left: true,
-            extend_right: true,
-        });
-        assert_eq!(
-            AnnotationAnchors::of(&t),
+    fn anchors_are_read_off_a_drawing_verbatim_and_match_its_shape_alone() {
+        let horizontal = |price| AnnotationAnchors::Horizontal {
+            anchor: Anchor::PriceOnly { price },
+        };
+        let drawings = [
+            (
+                AnnotationPrimitive::Horizontal(HorizontalV1 {
+                    anchor: Anchor::PriceOnly { price: 42.0 },
+                }),
+                horizontal(42.0),
+            ),
+            (
+                AnnotationPrimitive::Trendline(TrendlineV1 {
+                    a: tp(1.0, 2.0),
+                    b: tp(3.0, 4.0),
+                    extend_left: true,
+                    extend_right: true,
+                }),
+                AnnotationAnchors::Trendline {
+                    a: tp(1.0, 2.0),
+                    b: tp(3.0, 4.0),
+                },
+            ),
+            (
+                AnnotationPrimitive::Rectangle(RectangleV1 {
+                    a: tp(5.0, 6.0),
+                    b: tp(7.0, 8.0),
+                }),
+                AnnotationAnchors::Rectangle {
+                    a: tp(5.0, 6.0),
+                    b: tp(7.0, 8.0),
+                },
+            ),
+        ];
+        // Coordinates of their own: what matches is the shape.
+        let elsewhere = [
+            horizontal(2.0),
             AnnotationAnchors::Trendline {
-                a: tp(1.0, 2.0),
-                b: tp(3.0, 4.0)
-            }
-        );
-
-        let r = AnnotationPrimitive::Rectangle(RectangleV1 {
-            a: tp(5.0, 6.0),
-            b: tp(7.0, 8.0),
-        });
-        assert_eq!(
-            AnnotationAnchors::of(&r),
+                a: tp(2.0, 2.0),
+                b: tp(3.0, 3.0),
+            },
             AnnotationAnchors::Rectangle {
-                a: tp(5.0, 6.0),
-                b: tp(7.0, 8.0)
+                a: tp(2.0, 2.0),
+                b: tp(3.0, 3.0),
+            },
+        ];
+        for (i, (primitive, anchors)) in drawings.iter().enumerate() {
+            assert_eq!(&AnnotationAnchors::of(primitive), anchors);
+            for (j, moved) in elsewhere.iter().enumerate() {
+                assert_eq!(
+                    moved.matches_primitive(primitive),
+                    i == j,
+                    "{moved:?} on {primitive:?}"
+                );
             }
-        );
-    }
-
-    #[test]
-    fn annotation_anchors_matches_primitive_is_shape_exact() {
-        let horiz = AnnotationPrimitive::Horizontal(HorizontalV1 {
-            anchor: Anchor::PriceOnly { price: 1.0 },
-        });
-        let trend = AnnotationPrimitive::Trendline(TrendlineV1 {
-            a: tp(0.0, 0.0),
-            b: tp(1.0, 1.0),
-            extend_left: false,
-            extend_right: false,
-        });
-        let rect = AnnotationPrimitive::Rectangle(RectangleV1 {
-            a: tp(0.0, 0.0),
-            b: tp(1.0, 1.0),
-        });
-
-        let h_anchors = AnnotationAnchors::Horizontal {
-            anchor: Anchor::PriceOnly { price: 2.0 },
-        };
-        let t_anchors = AnnotationAnchors::Trendline {
-            a: tp(2.0, 2.0),
-            b: tp(3.0, 3.0),
-        };
-        let r_anchors = AnnotationAnchors::Rectangle {
-            a: tp(2.0, 2.0),
-            b: tp(3.0, 3.0),
-        };
-
-        assert!(h_anchors.matches_primitive(&horiz));
-        assert!(t_anchors.matches_primitive(&trend));
-        assert!(r_anchors.matches_primitive(&rect));
-
-        // Cross-shape pairings are all rejected.
-        assert!(!h_anchors.matches_primitive(&trend));
-        assert!(!t_anchors.matches_primitive(&rect));
-        assert!(!r_anchors.matches_primitive(&horiz));
+        }
     }
 }

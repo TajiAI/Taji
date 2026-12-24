@@ -38,8 +38,11 @@ fn mk_snapshot(id: ObjectId, z_index: i16) -> ChartObjectSnapshot {
     }
 }
 
+/// No object is in `state`, so each inverse errors; the cursor moves all the
+/// same, or redo would lose its place. The two peeks are what Cmd+Z arbitrates
+/// between stacks on.
 #[test]
-fn record_undo_and_redo_move_the_cursor_and_keep_the_entry() {
+fn the_cursor_walks_the_kept_entries_and_a_record_drops_those_past_it() {
     for (case, cmd) in [
         (
             "show",
@@ -73,8 +76,6 @@ fn record_undo_and_redo_move_the_cursor_and_keep_the_entry() {
         assert_eq!(stack.len(), 1, "{case}");
         assert_eq!(stack.cursor(), 1, "{case}");
 
-        // The object is not in `state`, so the apply errors; the cursor must
-        // still move to keep redo accounting consistent.
         let _ = stack.undo(&mut state, None);
         assert_eq!(stack.cursor(), 0, "{case}");
         assert_eq!(
@@ -85,6 +86,37 @@ fn record_undo_and_redo_move_the_cursor_and_keep_the_entry() {
         let _ = stack.redo(&mut state, None);
         assert_eq!(stack.cursor(), 1, "{case}");
     }
+
+    let mut stack = UndoStack::new();
+    let mut state = ChartObjectState::new();
+    assert_eq!(stack.peek_undo_seq(), None);
+    assert_eq!(stack.peek_redo_seq(), None);
+    let hide = || ChartCommand::SetVisible {
+        id: ObjectId::new(),
+        visible: false,
+    };
+    stack.record(hide(), mk_source());
+    stack.record(hide(), mk_source());
+    let seqs: Vec<_> = stack.entries().map(|e| e.seq).collect();
+    assert_eq!(stack.peek_undo_seq(), Some(seqs[1]));
+    assert_eq!(stack.peek_redo_seq(), None);
+
+    let _ = stack.undo(&mut state, None);
+    assert_eq!(stack.peek_undo_seq(), Some(seqs[0]));
+    assert_eq!(stack.peek_redo_seq(), Some(seqs[1]));
+
+    let _ = stack.undo(&mut state, None);
+    assert_eq!(stack.peek_undo_seq(), None);
+    assert_eq!(stack.peek_redo_seq(), Some(seqs[0]));
+
+    let _ = stack.redo(&mut state, None); // one entry undone, one redo pending
+    stack.record(hide(), mk_source());
+    assert_eq!(
+        stack.len(),
+        2,
+        "new record after undo should truncate the redo tail"
+    );
+    assert_eq!(stack.cursor(), 2);
 }
 
 #[test]
@@ -107,23 +139,24 @@ fn undo_bounded_at_capacity() {
     assert_eq!(kept, recorded[50..], "the oldest 50 went");
 }
 
+/// Each stack has an HLC clock of its own; every stack in the process mints its
+/// edit seqs from one counter, so they alone order records across stacks.
 #[test]
-fn each_record_is_stamped_with_a_later_hlc_and_edit_seq_than_the_one_before() {
+fn each_record_is_stamped_later_than_the_one_before_it_on_its_stack_and_across_stacks() {
+    let cmd = || ChartCommand::SetVisible {
+        id: ObjectId::new(),
+        visible: true,
+    };
     let mut stack = UndoStack::new();
     let mut prev_hlc = None;
     for _ in 0..50 {
-        let cmd = ChartCommand::SetVisible {
-            id: ObjectId::new(),
-            visible: true,
-        };
-        let hlc = stack.record(cmd, mk_source());
+        let hlc = stack.record(cmd(), mk_source());
         if let Some(prev) = prev_hlc {
             assert!(hlc > prev, "HLC must be strictly monotonic across record()");
         }
         prev_hlc = Some(hlc);
     }
-    // Increasing, not contiguous: every stack in the process mints from one
-    // counter.
+    // Increasing, not contiguous: another stack may mint between two.
     let seqs: Vec<_> = stack.entries().map(|e| e.seq).collect();
     assert_eq!(seqs.len(), 50);
     for w in seqs.windows(2) {
@@ -132,24 +165,13 @@ fn each_record_is_stamped_with_a_later_hlc_and_edit_seq_than_the_one_before() {
             "EditSeq must strictly increase in record order"
         );
     }
-}
 
-#[test]
-fn edit_seq_total_order_across_stacks() {
-    // Per-stack HLC clocks are uncoordinated, so the
-    // EditSeq is THE cross-stack total order: interleaved records on two
-    // independent stacks observe globally increasing stamps in record order.
     let mut a = UndoStack::new();
     let mut b = UndoStack::new();
-    let cmd = || ChartCommand::SetVisible {
-        id: ObjectId::new(),
-        visible: true,
-    };
     a.record(cmd(), mk_source());
     b.record(cmd(), mk_source());
     a.record(cmd(), mk_source());
     b.record(cmd(), mk_source());
-
     let a_seqs: Vec<_> = a.entries().map(|e| e.seq).collect();
     let b_seqs: Vec<_> = b.entries().map(|e| e.seq).collect();
     assert!(a_seqs[0] < b_seqs[0], "cross-stack order: a0 < b0");
@@ -196,44 +218,6 @@ fn undo_reads_the_recorded_snapshot_and_steps_back_even_when_its_inverse_fails()
             "{case}: undo decrements cursor even when apply errors"
         );
     }
-}
-
-#[test]
-fn undo_record_truncates_pending_redo() {
-    // After undo(), recording a new op should truncate the redo tail.
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let id_a = ObjectId::new();
-    let id_b = ObjectId::new();
-
-    stack.record(
-        ChartCommand::SetVisible {
-            id: id_a,
-            visible: false,
-        },
-        mk_source(),
-    );
-    stack.record(
-        ChartCommand::SetVisible {
-            id: id_b,
-            visible: false,
-        },
-        mk_source(),
-    );
-    let _ = stack.undo(&mut state, None); // cursor: 2 → 1; one redo pending
-    stack.record(
-        ChartCommand::SetVisible {
-            id: ObjectId::new(),
-            visible: false,
-        },
-        mk_source(),
-    );
-    assert_eq!(
-        stack.len(),
-        2,
-        "new record after undo should truncate the redo tail"
-    );
-    assert_eq!(stack.cursor(), 2);
 }
 
 // ====================== annotation undo / redo ========================
@@ -310,11 +294,15 @@ fn obj_json(state: &ChartObjectState, id: ObjectId) -> serde_json::Value {
 }
 
 #[test]
-fn undo_of_an_added_drawing_removes_it_and_redo_restores_it_byte_identically() {
+fn undo_of_an_add_removes_the_drawing_and_undo_of_its_delete_revives_it_byte_identically() {
+    let mut labelled = mk_annotation(50.0);
+    labelled.label = Some("revive-me".to_string());
+    labelled.z_index = 6;
     for (case, ann) in [
         ("a price line", mk_annotation(50.0)),
         ("a position", mk_position()),
         ("a fib", mk_fib()),
+        ("a labelled price line", labelled),
     ] {
         let mut stack = UndoStack::new();
         let mut state = ChartObjectState::new();
@@ -340,6 +328,31 @@ fn undo_of_an_added_drawing_removes_it_and_redo_restores_it_byte_identically() {
             obj_json(&state, id),
             added,
             "{case}: redo restores it byte-identically"
+        );
+
+        // Snapshot BEFORE the delete (the caller contract).
+        let snapshot = state.objects[&id].snapshot();
+        ChartCommand::Delete { id }
+            .apply(&mut state, None)
+            .expect("delete applied");
+        stack.record_with_snapshot(ChartCommand::Delete { id }, mk_source(), Some(snapshot));
+        assert!(!state.objects.contains_key(&id), "{case}: deleted");
+
+        // No registry: contrast the indicator-payload Delete, which needs one.
+        stack
+            .undo(&mut state, None)
+            .expect("annotation Delete undo needs no registry");
+        assert!(state.objects.contains_key(&id), "{case}: revived");
+        assert_eq!(
+            obj_json(&state, id),
+            added,
+            "{case}: the revived drawing is byte-identical to the original"
+        );
+
+        stack.redo(&mut state, None).expect("redo re-deletes");
+        assert!(
+            !state.objects.contains_key(&id),
+            "{case}: redo Delete removes again"
         );
     }
 }
@@ -373,45 +386,6 @@ fn mk_position() -> Annotation {
         AnnotationScope::Desk,
         mk_source(),
     )
-}
-
-#[test]
-fn undo_of_a_deleted_drawing_revives_all_of_it_and_redo_deletes_it_again() {
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let mut ann = mk_annotation(50.0);
-    ann.label = Some("revive-me".to_string());
-    ann.z_index = 6;
-    let id = ann.id;
-    state.add(Box::new(ann.clone())).expect("seed");
-    let before = obj_json(&state, id);
-
-    // Capture snapshot BEFORE delete (the caller contract), apply, record.
-    let snapshot = state.objects[&id].snapshot();
-    ChartCommand::Delete { id }
-        .apply(&mut state, None)
-        .expect("delete applied");
-    stack.record_with_snapshot(ChartCommand::Delete { id }, mk_source(), Some(snapshot));
-    assert!(!state.objects.contains_key(&id), "deleted");
-
-    // No registry: contrast the indicator-payload Delete, which needs one.
-    stack
-        .undo(&mut state, None)
-        .expect("annotation Delete undo needs no registry");
-    assert!(state.objects.contains_key(&id), "revived");
-    let revived = obj_json(&state, id);
-    assert_eq!(
-        revived,
-        serde_json::to_value(&ann).unwrap(),
-        "revived annotation is byte-identical to the original"
-    );
-    assert_eq!(revived, before, "revive is byte-identical");
-
-    stack.redo(&mut state, None).expect("redo re-deletes");
-    assert!(
-        !state.objects.contains_key(&id),
-        "redo Delete removes again"
-    );
 }
 
 #[test]
@@ -650,35 +624,6 @@ fn undo_without_a_fitting_snapshot_applies_nothing_and_still_steps_back() {
             "{case}: an inverse that is applied shows"
         );
     }
-}
-
-#[test]
-fn peek_seqs_track_cursor_through_undo_redo() {
-    // The Cmd+Z arbitration inputs: peek_undo_seq = entry at
-    // cursor−1, peek_redo_seq = entry at cursor.
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    assert_eq!(stack.peek_undo_seq(), None);
-    assert_eq!(stack.peek_redo_seq(), None);
-
-    let cmd = || ChartCommand::SetVisible {
-        id: ObjectId::new(),
-        visible: true,
-    };
-    stack.record(cmd(), mk_source());
-    stack.record(cmd(), mk_source());
-    let seqs: Vec<_> = stack.entries().map(|e| e.seq).collect();
-
-    assert_eq!(stack.peek_undo_seq(), Some(seqs[1]));
-    assert_eq!(stack.peek_redo_seq(), None);
-
-    let _ = stack.undo(&mut state, None);
-    assert_eq!(stack.peek_undo_seq(), Some(seqs[0]));
-    assert_eq!(stack.peek_redo_seq(), Some(seqs[1]));
-
-    let _ = stack.undo(&mut state, None);
-    assert_eq!(stack.peek_undo_seq(), None);
-    assert_eq!(stack.peek_redo_seq(), Some(seqs[0]));
 }
 
 /// Each entry kind names its change in the words the undo note shows, and

@@ -392,10 +392,11 @@ pub(super) fn hash_anchor(a: &Anchor, h: &mut impl core::hash::Hasher) {
 mod tests {
     use super::*;
 
-    /// Internally tagged: `Pane` is an object under its `kind`, where a newtype
-    /// `Pane(u32)` would be a bare number that cannot read back.
+    /// An anchor and a scope are internally tagged: `Pane` is an object under
+    /// its `kind`, where a newtype `Pane(u32)` would be a bare number that
+    /// cannot read back.
     #[test]
-    fn an_anchor_and_a_scope_round_trip_under_an_internal_kind_tag() {
+    fn an_anchor_a_scope_and_a_style_round_trip_in_snake_case() {
         for (kind, a) in [
             ("price_only", Anchor::PriceOnly { price: 1.0 }),
             (
@@ -429,10 +430,7 @@ mod tests {
         }
         let pane = serde_json::to_string(&AnnotationScope::Pane { pane_id: 7 }).unwrap();
         assert!(pane.contains("\"pane_id\":7"), "json: {pane}");
-    }
 
-    #[test]
-    fn annotation_style_serde_roundtrip() {
         let style = AnnotationStyle {
             color: 0xFF_E0_8A_3C,
             width: 1.5,
@@ -442,7 +440,6 @@ mod tests {
         };
         let j = serde_json::to_string(&style).unwrap();
         assert_eq!(serde_json::from_str::<AnnotationStyle>(&j).unwrap(), style);
-        // LineStyle serializes snake_case (the crate-wide convention).
         assert!(j.contains("\"line_style\":\"dashed\""), "json: {j}");
     }
 }

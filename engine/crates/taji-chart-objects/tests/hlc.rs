@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use taji_chart_objects::hlc::{HlcClock, HybridLogicalClock, NodeId};
 
 #[test]
-fn now_always_advances_on_a_running_a_frozen_and_a_backward_wall_clock() {
+fn a_clock_always_advances_whatever_the_wall_clock_does_and_past_a_remote_stamp() {
     let clock = HlcClock::new();
     let mut prev = clock.now();
     for _ in 0..1000 {
@@ -64,10 +64,7 @@ fn now_always_advances_on_a_running_a_frozen_and_a_backward_wall_clock() {
         after.wall_ms >= before.wall_ms,
         "wall_ms must be monotonic via max(wall, last)"
     );
-}
 
-#[test]
-fn hlc_observe_advances_past_remote() {
     let clock = HlcClock::new();
     let local_first = clock.now();
     let remote = HybridLogicalClock {

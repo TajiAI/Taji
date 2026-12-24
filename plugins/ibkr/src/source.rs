@@ -4621,10 +4621,11 @@ mod tests {
         assert_eq!(*fake.smart_asked.lock().unwrap(), ["hub-test-refused"]);
     }
 
-    /// `params` is IB's scanner XML as one row; a scan is IB's rows ranked,
-    /// both parsed off the frame a pull keeps.
+    /// `params` is IB's scanner XML as one row, a scan IB's rows ranked, both
+    /// parsed off the frame a pull keeps. Only a rank is a screener row, and it
+    /// names its list and no figure.
     #[tokio::test]
-    async fn params_is_one_xml_row_and_a_scan_its_rows() {
+    async fn params_is_one_xml_row_and_a_scan_its_ranks_in_its_list() {
         let fake = Arc::new(crate::fake::FakeTws::default());
         let gateway = crate::Gateway {
             host: "127.0.0.1".into(),
@@ -4647,7 +4648,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let body = parse(
+        let params = parse(
             kept.format,
             &kept.pages,
             &ask(InstrumentClass::Equity),
@@ -4655,7 +4656,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            body,
+            params,
             json!({"rows": [{"ts_utc": OPEN, "xml": "<ScanParameterResponse/>"}]})
         );
         let mut contract = Contract::stock("AAPL").build();
@@ -4670,9 +4671,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let body = parse(kept.format, &kept.pages, &ask(InstrumentClass::Index), OPEN).unwrap();
+        let ranked = parse(kept.format, &kept.pages, &ask(InstrumentClass::Index), OPEN).unwrap();
         assert_eq!(
-            body["rows"][0],
+            ranked["rows"][0],
             json!({"ts_utc": OPEN, "rank": 0, "symbol": "AAPL", "conid": 100_001,
                    "exchange": "NASDAQ", "class": "index",
                    "security_type": "STK", "list": null})
@@ -4683,6 +4684,42 @@ mod tests {
                 .unwrap(),
             Err(VendorError::NoSource(_))
         ));
+
+        let mut contract = Contract::stock("AAPL").build();
+        contract.contract_id = 100_001;
+        contract.primary_exchange = "NASDAQ".into();
+        let scanned = ScannerData {
+            rank: 3,
+            contract,
+            ..ScannerData::default()
+        };
+        let rows = vec![
+            scan_row(
+                &scanned,
+                InstrumentClass::Equity,
+                Some("percent_change_gainers"),
+                OPEN,
+            ),
+            json!({"ts_utc": OPEN, "xml": "<params/>"}),
+        ];
+        let rows = screener_rows(&body(rows), SEEN);
+        assert_eq!(rows.len(), 1, "the params row names no symbol");
+        let row = &rows[0];
+        assert_eq!((row.rank, row.symbol.as_str()), (3, "AAPL"));
+        assert_eq!(row.knowable_utc, SEEN);
+        assert_eq!(row.name, None);
+        assert_eq!(row.list.as_deref(), Some("percent_change_gainers"));
+        assert_eq!(
+            (
+                row.last,
+                row.change,
+                row.change_pct,
+                row.volume,
+                row.trade_count
+            ),
+            (None, None, None, None, None)
+        );
+        reference::screener::to_batch(&rows).unwrap();
     }
 
     /// `scan` maps Taji's words to IB's codes and passes IB's own; `filter`
@@ -4717,9 +4754,11 @@ mod tests {
         assert!(matches!(scan_filter("=10"), Err(VendorError::Ask(_))));
     }
 
-    /// Insert shifts the rows below down, update replaces, delete shifts up.
+    /// Insert shifts the rows below down, update replaces, delete shifts up. A
+    /// level is a price, its size the sum: IB's L2 rows are one per maker or
+    /// exchange, so two can sit at one price, and a size-0 level takes no rank.
     #[test]
-    fn the_book_takes_inserts_updates_and_deletes_by_row() {
+    fn the_book_takes_ibs_edits_by_row_and_answers_a_row_per_level() {
         let mut book = Book::default();
         book.apply(&depth(0, 0, 1, 10.0, 1.0));
         book.apply(&depth(0, 0, 1, 10.1, 2.0));
@@ -4737,6 +4776,48 @@ mod tests {
             json!({"ts_utc": OPEN, "bids": [{"price": 9.9, "size": 5.0, "mm": "NSDQ"}],
                    "asks": [{"price": 10.2, "size": 3.0, "mm": "NSDQ"}]})
         );
+
+        let mut book = Book::default();
+        book.apply(&depth(0, 0, 1, 10.0, 1.0));
+        book.apply(&depth(1, 0, 1, 9.9, 5.0));
+        book.apply(&depth(0, 0, 0, 10.2, 3.0));
+        let mut live = book.row(OPEN);
+        assert!(depth_rows(&live, SEEN).is_empty(), "no symbol stamped");
+        live["symbol"] = json!("AAPL");
+        let makers = json!({"ts_utc": OPEN, "symbol": "AAPL",
+            "bids": [{"price": 10.0, "size": 1.0, "mm": "NSDQ"},
+                     {"price": 10.0, "size": 4.0, "mm": "ARCA"},
+                     {"price": 9.95, "size": 0.0, "mm": "EDGX"},
+                     {"price": 9.9, "size": 5.0, "mm": ""}],
+            "asks": [{"price": 10.1, "size": 0.0, "mm": "EDGX"},
+                     {"price": 10.2, "size": 3.0, "mm": "NSDQ"}]});
+        for (case, live, touch) in [
+            ("a maker a price", live, dec("1")),
+            ("two makers at one price", makers, dec("5")),
+        ] {
+            let rows = depth_rows(&live, SEEN);
+            let got: Vec<_> = rows
+                .iter()
+                .map(|r| (r.side.as_deref().unwrap(), r.level, r.price, r.size))
+                .collect();
+            assert_eq!(
+                got,
+                [
+                    ("bid", 0, dec("10"), touch),
+                    ("bid", 1, dec("9.9"), dec("5")),
+                    ("ask", 0, dec("10.2"), dec("3")),
+                ],
+                "{case}"
+            );
+            assert!(
+                rows.iter().all(|r| r.symbol == "AAPL"
+                    && r.ts_event == OPEN * 1_000_000_000
+                    && r.ts_init == SEEN * 1_000_000_000
+                    && r.count.is_none()),
+                "{case}"
+            );
+            reference::depth::to_batch(&rows).unwrap();
+        }
     }
 
     /// 317 empties the book, the updates after it rebuild it, and a
@@ -5195,9 +5276,9 @@ mod tests {
     }
 
     /// Each tick in its field; one never sent is `null`, never 0; the string
-    /// ticks are kept whole under `raw`.
+    /// ticks are kept whole under `raw`. RTVolume is IB's six fields, or nothing.
     #[test]
-    fn a_stats_row_is_each_tick_in_its_field() {
+    fn a_stats_row_is_each_tick_in_its_field_and_rt_volume_ibs_six_or_nothing() {
         let ticks = generic(
             vec![
                 (TickType::Low13Week, 190.1),
@@ -5239,26 +5320,7 @@ mod tests {
             stats_row("AAPL", &Generic::default(), OPEN)["raw"],
             Value::Null
         );
-    }
 
-    /// A `stats` read asks STK's generic ticks alone: IB refuses the whole
-    /// request (321) on one it does not list for STK, as 104, 162 and 595.
-    #[test]
-    fn a_stats_read_asks_only_stks_legal_generic_ticks() {
-        // IB's own list in its 321 answer, paper 2026-09-30.
-        let legal = "100,101,105,106,165,221,220,225,232,233,236,258,47,292,293,294,295,\
-                     318,375,411,456,59,460,499,577";
-        let legal: Vec<&str> = legal.split(',').collect();
-        for tick in STATS {
-            assert!(legal.contains(tick), "generic tick {tick} is not STK's");
-        }
-        for illegal in ["104", "162", "595"] {
-            assert!(!STATS.contains(&illegal), "{illegal} sent on STK");
-        }
-    }
-
-    #[test]
-    fn rt_volume_reads_ibs_six_fields_or_nothing() {
         let table = [
             (
                 "100.30;1;1790688600456;1000;100.41234567;true",
@@ -5276,6 +5338,22 @@ mod tests {
         ];
         for (text, want) in table {
             assert_eq!(rt_volume(text).unwrap_or(Value::Null), want, "{text}");
+        }
+    }
+
+    /// A `stats` read asks STK's generic ticks alone: IB refuses the whole
+    /// request (321) on one it does not list for STK, as 104, 162 and 595.
+    #[test]
+    fn a_stats_read_asks_only_stks_legal_generic_ticks() {
+        // IB's own list in its 321 answer, paper 2026-09-30.
+        let legal = "100,101,105,106,165,221,220,225,232,233,236,258,47,292,293,294,295,\
+                     318,375,411,456,59,460,499,577";
+        let legal: Vec<&str> = legal.split(',').collect();
+        for tick in STATS {
+            assert!(legal.contains(tick), "generic tick {tick} is not STK's");
+        }
+        for illegal in ["104", "162", "595"] {
+            assert!(!STATS.contains(&illegal), "{illegal} sent on STK");
         }
     }
 
@@ -5316,37 +5394,11 @@ mod tests {
         }
     }
 
-    /// Live status is the default ticks' 49/90: a row per halt-code change.
-    #[tokio::test]
-    async fn status_streams_the_halt_code_on_the_default_ticks() {
-        let (frames_tx, frames) = tokio::sync::mpsc::unbounded_channel();
-        let (tx, mut rx) = taji_plugin::vendor::tick_channel(16);
-        let halted = |value| {
-            Ok(SubscriptionItem::Data(TickTypes::Generic(
-                crate::ibapi::market_data::realtime::TickGeneric {
-                    tick_type: TickType::DelayedHalted,
-                    value,
-                },
-            )))
-        };
-        for frame in [halted(0.0), halted(0.0), halted(2.0)] {
-            frames_tx.send(frame).unwrap();
-        }
-        drop(frames_tx);
-        let of = ("AAPL", DataProduct::Status);
-        assert_eq!(
-            generic_rows(frames, &tx, &[49, 90], status_row, of).await,
-            None
-        );
-        let rows = super::tests::frames(&mut rx);
-        let said: Vec<_> = rows.iter().map(|r| text_at(r, "action", 0)).collect();
-        assert_eq!(said, [Some("trading".into()), Some("halted".into())]);
-    }
-
     /// A headline in Alpaca's keys: a text body is the `content`, a binary
-    /// one or one past the budget is `null`.
+    /// one or one past the budget is `null`. Its row is knowable at the
+    /// headline's own time, and one without a time is none.
     #[test]
-    fn a_headline_is_alpacas_news_keys() {
+    fn a_headline_is_alpacas_news_keys_and_a_row_knowable_at_its_own_time() {
         let article = NewsHeadline {
             time: Some(time::OffsetDateTime::from_unix_timestamp(OPEN).unwrap()),
             provider_code: "BRFG".into(),
@@ -5354,12 +5406,12 @@ mod tests {
             headline: "AAPL beats".into(),
             extra_data: Some("A:900001:L:en:K:n/a:C:0.99".into()),
         };
-        let body = |kind, text: &str| NewsArticleBody {
+        let article_body = |kind, text: &str| NewsArticleBody {
             article_type: kind,
             article_text: text.into(),
         };
-        let text = body(ArticleType::Text, "<p>AAPL</p>");
-        let binary = body(ArticleType::Binary, "JVBERi0");
+        let text = article_body(ArticleType::Text, "<p>AAPL</p>");
+        let binary = article_body(ArticleType::Binary, "JVBERi0");
         for (body, content, kind) in [
             (Some(&text), json!("<p>AAPL</p>"), json!("text")),
             (Some(&binary), Value::Null, json!("binary")),
@@ -5379,6 +5431,38 @@ mod tests {
             assert_eq!(row["raw"]["extra_data"], "A:900001:L:en:K:n/a:C:0.99");
             assert_eq!(row["summary"], Value::Null);
         }
+
+        let article = NewsHeadline {
+            time: Some(time::OffsetDateTime::from_unix_timestamp(OPEN).unwrap()),
+            provider_code: "BRFG".into(),
+            article_id: "BRFG$0a3e".into(),
+            headline: "AAPL beats".into(),
+            extra_data: Some("A:900001".into()),
+        };
+        let text = NewsArticleBody {
+            article_type: ArticleType::Text,
+            article_text: "<p>AT&amp;T</p><p>b</p><script>x</script>".into(),
+        };
+        let row = news_row("AAPL", &article, Some(&text));
+        let rows = news_rows(&body(vec![row]), SEEN);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.id, "BRFG:BRFG$0a3e");
+        assert_eq!(row.symbols, ["AAPL"]);
+        assert_eq!(row.published_utc, OPEN);
+        assert_eq!(
+            row.knowable_utc, OPEN,
+            "the headline's time, not the read's"
+        );
+        assert_eq!(row.updated_utc, None);
+        assert_eq!(row.headline, "AAPL beats");
+        assert_eq!(row.body.as_deref(), Some("AT&T\n\nb"), "HTML as paragraphs");
+        assert_eq!(row.source.as_deref(), Some("BRFG"));
+        assert_eq!((row.summary.as_deref(), row.url.as_deref()), (None, None));
+        reference::news::to_batch(&rows).unwrap();
+
+        let no_time = json!({"id": "BRFG:x", "headline": "h", "ts_utc": 0});
+        assert!(news_rows(&body(vec![no_time]), SEEN).is_empty());
     }
 
     /// 2026-09-29 13:30 UTC plus the seconds a read took.
@@ -5680,41 +5764,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn news_rows_are_knowable_at_their_headline() {
-        let article = NewsHeadline {
-            time: Some(time::OffsetDateTime::from_unix_timestamp(OPEN).unwrap()),
-            provider_code: "BRFG".into(),
-            article_id: "BRFG$0a3e".into(),
-            headline: "AAPL beats".into(),
-            extra_data: Some("A:900001".into()),
-        };
-        let text = NewsArticleBody {
-            article_type: ArticleType::Text,
-            article_text: "<p>AT&amp;T</p><p>b</p><script>x</script>".into(),
-        };
-        let row = news_row("AAPL", &article, Some(&text));
-        let rows = news_rows(&body(vec![row]), SEEN);
-        assert_eq!(rows.len(), 1);
-        let row = &rows[0];
-        assert_eq!(row.id, "BRFG:BRFG$0a3e");
-        assert_eq!(row.symbols, ["AAPL"]);
-        assert_eq!(row.published_utc, OPEN);
-        assert_eq!(
-            row.knowable_utc, OPEN,
-            "the headline's time, not the read's"
-        );
-        assert_eq!(row.updated_utc, None);
-        assert_eq!(row.headline, "AAPL beats");
-        assert_eq!(row.body.as_deref(), Some("AT&T\n\nb"), "HTML as paragraphs");
-        assert_eq!(row.source.as_deref(), Some("BRFG"));
-        assert_eq!((row.summary.as_deref(), row.url.as_deref()), (None, None));
-        reference::news::to_batch(&rows).unwrap();
-
-        let no_time = json!({"id": "BRFG:x", "headline": "h", "ts_utc": 0});
-        assert!(news_rows(&body(vec![no_time]), SEEN).is_empty());
-    }
-
     /// Tick 456 is the next dividend in Alpaca's keys, stamped at its ex-date's
     /// New York midnight (2026-11-09, EST); no next date, or a text that does
     /// not parse, is no row.
@@ -5769,45 +5818,6 @@ mod tests {
             )
             .is_empty()
         );
-    }
-
-    #[test]
-    fn screener_rows_are_ranks_and_lists_only() {
-        let mut contract = Contract::stock("AAPL").build();
-        contract.contract_id = 100_001;
-        contract.primary_exchange = "NASDAQ".into();
-        let scanned = ScannerData {
-            rank: 3,
-            contract,
-            ..ScannerData::default()
-        };
-        let rows = vec![
-            scan_row(
-                &scanned,
-                InstrumentClass::Equity,
-                Some("percent_change_gainers"),
-                OPEN,
-            ),
-            json!({"ts_utc": OPEN, "xml": "<params/>"}),
-        ];
-        let rows = screener_rows(&body(rows), SEEN);
-        assert_eq!(rows.len(), 1, "the params row names no symbol");
-        let row = &rows[0];
-        assert_eq!((row.rank, row.symbol.as_str()), (3, "AAPL"));
-        assert_eq!(row.knowable_utc, SEEN);
-        assert_eq!(row.name, None);
-        assert_eq!(row.list.as_deref(), Some("percent_change_gainers"));
-        assert_eq!(
-            (
-                row.last,
-                row.change,
-                row.change_pct,
-                row.volume,
-                row.trade_count
-            ),
-            (None, None, None, None, None)
-        );
-        reference::screener::to_batch(&rows).unwrap();
     }
 
     #[test]
@@ -5923,8 +5933,10 @@ mod tests {
         reference::imbalance::to_batch(&rows).unwrap();
     }
 
-    #[test]
-    fn a_status_row_is_ibs_halt_code() {
+    /// Status is IB's 49/90, live and delayed: a code it never sent says
+    /// nothing, and a stream answers one row per change.
+    #[tokio::test]
+    async fn a_status_is_ibs_halt_code_and_streams_a_row_per_change() {
         for (tick, value, status, code) in [
             (TickType::Halted, -1.0, Value::Null, Value::Null),
             (TickType::Halted, 0.0, json!("trading"), json!(0)),
@@ -5967,54 +5979,29 @@ mod tests {
             status_rows(&unknown, SEEN).is_empty(),
             "no code says nothing"
         );
-    }
 
-    /// A book update is one row per level: a level is a price, its size the
-    /// sum. IB's L2 rows are one per maker or exchange, so two can sit at one
-    /// price, and a size-0 level takes no rank.
-    #[test]
-    fn a_book_update_is_one_row_per_level() {
-        let mut book = Book::default();
-        book.apply(&depth(0, 0, 1, 10.0, 1.0));
-        book.apply(&depth(1, 0, 1, 9.9, 5.0));
-        book.apply(&depth(0, 0, 0, 10.2, 3.0));
-        let mut live = book.row(OPEN);
-        assert!(depth_rows(&live, SEEN).is_empty(), "no symbol stamped");
-        live["symbol"] = json!("AAPL");
-        let makers = json!({"ts_utc": OPEN, "symbol": "AAPL",
-            "bids": [{"price": 10.0, "size": 1.0, "mm": "NSDQ"},
-                     {"price": 10.0, "size": 4.0, "mm": "ARCA"},
-                     {"price": 9.95, "size": 0.0, "mm": "EDGX"},
-                     {"price": 9.9, "size": 5.0, "mm": ""}],
-            "asks": [{"price": 10.1, "size": 0.0, "mm": "EDGX"},
-                     {"price": 10.2, "size": 3.0, "mm": "NSDQ"}]});
-        for (case, live, touch) in [
-            ("a maker a price", live, dec("1")),
-            ("two makers at one price", makers, dec("5")),
-        ] {
-            let rows = depth_rows(&live, SEEN);
-            let got: Vec<_> = rows
-                .iter()
-                .map(|r| (r.side.as_deref().unwrap(), r.level, r.price, r.size))
-                .collect();
-            assert_eq!(
-                got,
-                [
-                    ("bid", 0, dec("10"), touch),
-                    ("bid", 1, dec("9.9"), dec("5")),
-                    ("ask", 0, dec("10.2"), dec("3")),
-                ],
-                "{case}"
-            );
-            assert!(
-                rows.iter().all(|r| r.symbol == "AAPL"
-                    && r.ts_event == OPEN * 1_000_000_000
-                    && r.ts_init == SEEN * 1_000_000_000
-                    && r.count.is_none()),
-                "{case}"
-            );
-            reference::depth::to_batch(&rows).unwrap();
+        let (frames_tx, frames) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = taji_plugin::vendor::tick_channel(16);
+        let halted = |value| {
+            Ok(SubscriptionItem::Data(TickTypes::Generic(
+                crate::ibapi::market_data::realtime::TickGeneric {
+                    tick_type: TickType::DelayedHalted,
+                    value,
+                },
+            )))
+        };
+        for frame in [halted(0.0), halted(0.0), halted(2.0)] {
+            frames_tx.send(frame).unwrap();
         }
+        drop(frames_tx);
+        let of = ("AAPL", DataProduct::Status);
+        assert_eq!(
+            generic_rows(frames, &tx, &[49, 90], status_row, of).await,
+            None
+        );
+        let rows = super::tests::frames(&mut rx);
+        let said: Vec<_> = rows.iter().map(|r| text_at(r, "action", 0)).collect();
+        assert_eq!(said, [Some("trading".into()), Some("halted".into())]);
     }
 
     /// `rows`, what a fixture decodes of `class` and `product`, fill what [`FACTS`] declares.

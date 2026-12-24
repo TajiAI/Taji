@@ -77,10 +77,8 @@ fn mk_rectangle() -> Annotation {
 }
 
 /// Minimal `ChartObject` whose AABB is ANCHOR-DERIVED so a `translate`
-/// provably shifts the spatial-index footprint. The existing
-/// `MutObj` / `MockObject` doubles carry a fixed AABB unrelated to any anchor,
-/// so they can't prove "Clone's offset shifts the box" — this double exists for
-/// the apply tests (point AABB = the single anchor).
+/// provably shifts the spatial-index footprint (point AABB = the single
+/// anchor).
 #[derive(Debug)]
 struct AnchorObj {
     id: ObjectId,
@@ -194,50 +192,20 @@ fn set_locked_and_set_z_order_write_their_field_and_a_locked_object_unlocks() {
     assert_eq!(state.objects[&id].z_index(), 7, "SetZOrder sets z_index()");
 }
 
-/// The lock guards a drag or a reshape, never a delete.
 #[test]
-fn a_delete_empties_both_maps_locked_or_not() {
-    for locked in [false, true] {
-        let (mut state, id) = state_with_anchor(100.0, 50.0);
-        state
-            .mutate(id, |o| o.set_locked(locked))
-            .expect("lock the object");
-        assert!(state.objects.contains_key(&id));
-        assert_eq!(
-            state.spatial_index.objects_near([100.0, 50.0], 0.1),
-            vec![id]
-        );
-
-        ChartCommand::Delete { id }
-            .apply(&mut state, None)
-            .expect("delete apply");
-
-        assert!(
-            !state.objects.contains_key(&id),
-            "locked {locked}: removed from objects"
-        );
-        assert!(
-            state
-                .spatial_index
-                .objects_near([100.0, 50.0], 0.1)
-                .is_empty(),
-            "locked {locked}: removed from spatial index"
-        );
-    }
-}
-
-#[test]
-fn a_command_on_an_unknown_id_is_refused() {
+fn a_command_on_an_unknown_id_or_without_the_registry_it_needs_is_refused() {
     let phantom = ObjectId::new();
-    for (case, cmd) in [
+    let unknown = || ChartCommandError::UnknownObject { id: phantom };
+    for (case, cmd, refusal) in [
         (
             "set_visible",
             ChartCommand::SetVisible {
                 id: phantom,
                 visible: false,
             },
+            unknown(),
         ),
-        ("delete", ChartCommand::Delete { id: phantom }),
+        ("delete", ChartCommand::Delete { id: phantom }, unknown()),
         (
             "clone",
             ChartCommand::Clone {
@@ -248,11 +216,13 @@ fn a_command_on_an_unknown_id_is_refused() {
                 },
                 new_id: ObjectId::new(),
             },
+            unknown(),
         ),
         (
             // The one indicator command that needs no registry.
             "remove_indicator",
             ChartCommand::RemoveIndicator { id: phantom },
+            unknown(),
         ),
         (
             "update_annotation",
@@ -263,6 +233,7 @@ fn a_command_on_an_unknown_id_is_refused() {
                     ..Default::default()
                 },
             },
+            unknown(),
         ),
         (
             "set_anchors",
@@ -272,13 +243,31 @@ fn a_command_on_an_unknown_id_is_refused() {
                     anchor: Anchor::PriceOnly { price: 1.0 },
                 },
             },
+            unknown(),
+        ),
+        (
+            "add_indicator",
+            ChartCommand::AddIndicator {
+                id: ObjectId::new(),
+                definition: "macd@1".to_string(),
+                params: serde_json::json!({ "period": 14 }),
+                source: mk_source(),
+            },
+            ChartCommandError::RegistryRequired,
+        ),
+        (
+            "update_indicator",
+            ChartCommand::UpdateIndicator {
+                id: ObjectId::new(),
+                new_params: Some(serde_json::json!({ "period": 21 })),
+            },
+            ChartCommandError::RegistryRequired,
         ),
     ] {
-        let result = cmd.apply(&mut ChartObjectState::new(), None);
-        assert!(
-            matches!(result, Err(ChartCommandError::UnknownObject { id }) if id == phantom),
-            "{case}: {result:?}"
-        );
+        let error = cmd
+            .apply(&mut ChartObjectState::new(), None)
+            .expect_err(case);
+        assert_eq!(format!("{error:?}"), format!("{refusal:?}"), "{case}");
     }
 }
 
@@ -319,34 +308,6 @@ fn apply_clone_inserts_second_object_at_anchor_plus_offset() {
         state.spatial_index.objects_near([130.0, 49.0], 0.1),
         vec![new_id]
     );
-}
-
-#[test]
-fn a_command_that_builds_an_indicator_requires_the_registry() {
-    for (case, cmd) in [
-        (
-            "add_indicator",
-            ChartCommand::AddIndicator {
-                id: ObjectId::new(),
-                definition: "macd@1".to_string(),
-                params: serde_json::json!({ "period": 14 }),
-                source: mk_source(),
-            },
-        ),
-        (
-            "update_indicator",
-            ChartCommand::UpdateIndicator {
-                id: ObjectId::new(),
-                new_params: Some(serde_json::json!({ "period": 21 })),
-            },
-        ),
-    ] {
-        let result = cmd.apply(&mut ChartObjectState::new(), None);
-        assert!(
-            matches!(result, Err(ChartCommandError::RegistryRequired)),
-            "{case}: {result:?}"
-        );
-    }
 }
 
 /// The names appear in dump replay payloads.
@@ -434,33 +395,56 @@ fn a_command_round_trips_under_its_snake_case_kind() {
 // ====================== annotation command apply =====================
 
 /// The same command value throughout: a redo after an undo applies it again.
+/// The lock guards a drag or a reshape, never a delete.
 #[test]
-fn an_annotation_is_added_once_and_again_after_its_delete() {
-    let mut state = ChartObjectState::new();
-    let ann = mk_annotation(50.0);
-    let id = ann.id;
-    let cmd = ChartCommand::AddAnnotation { annotation: ann };
-    cmd.apply(&mut state, None).expect("first add succeeds");
-    assert!(state.objects.contains_key(&id), "annotation in objects map");
-    // A horizontal's aabb is infinite in time at price 50.
-    assert_eq!(
-        state.spatial_index.objects_near([0.0, 50.0], 0.1),
-        vec![id],
-        "annotation in spatial index"
-    );
+fn an_annotation_is_added_once_deleted_locked_or_not_and_added_again() {
+    for locked in [false, true] {
+        let mut state = ChartObjectState::new();
+        let ann = mk_annotation(50.0);
+        let id = ann.id;
+        let cmd = ChartCommand::AddAnnotation { annotation: ann };
+        cmd.apply(&mut state, None).expect("first add succeeds");
+        assert!(state.objects.contains_key(&id), "annotation in objects map");
+        // A horizontal's aabb is infinite in time at price 50.
+        assert_eq!(
+            state.spatial_index.objects_near([0.0, 50.0], 0.1),
+            vec![id],
+            "annotation in spatial index"
+        );
 
-    let result = cmd.apply(&mut state, None);
-    assert!(
-        matches!(result, Err(ChartCommandError::DuplicateObject { id: e }) if e == id),
-        "second blind apply must error DuplicateObject, got {result:?}"
-    );
+        let result = cmd.apply(&mut state, None);
+        assert!(
+            matches!(result, Err(ChartCommandError::DuplicateObject { id: e }) if e == id),
+            "second blind apply must error DuplicateObject, got {result:?}"
+        );
 
-    ChartCommand::Delete { id }
-        .apply(&mut state, None)
-        .expect("delete frees the id");
-    cmd.apply(&mut state, None)
-        .expect("re-apply after delete succeeds (redo path)");
-    assert!(state.objects.contains_key(&id), "added again");
+        state
+            .mutate(id, |o| o.set_locked(locked))
+            .expect("lock the object");
+        assert!(state.objects.contains_key(&id));
+        assert_eq!(
+            state.spatial_index.objects_near([100.0, 50.0], 0.1),
+            vec![id]
+        );
+        ChartCommand::Delete { id }
+            .apply(&mut state, None)
+            .expect("delete frees the id");
+        assert!(
+            !state.objects.contains_key(&id),
+            "locked {locked}: removed from objects"
+        );
+        assert!(
+            state
+                .spatial_index
+                .objects_near([100.0, 50.0], 0.1)
+                .is_empty(),
+            "locked {locked}: removed from spatial index"
+        );
+
+        cmd.apply(&mut state, None)
+            .expect("re-apply after delete succeeds (redo path)");
+        assert!(state.objects.contains_key(&id), "added again");
+    }
 }
 
 fn annotation(state: &ChartObjectState, id: ObjectId) -> &Annotation {

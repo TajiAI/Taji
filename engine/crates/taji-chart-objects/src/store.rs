@@ -217,8 +217,8 @@ mod tests {
     }
 
     #[test]
-    fn new_holds_its_item_and_starts_empty() {
-        let set = AnnotationSet::new("equity:aapl".parse().unwrap());
+    fn a_set_starts_empty_then_lists_a_record_of_each_drawing_and_gets_it_whole() {
+        let mut set = AnnotationSet::new("equity:aapl".parse().unwrap());
         assert_eq!(set.symbol.to_string(), "equity:AAPL");
         assert!(set.state.objects.is_empty());
         assert!(
@@ -226,11 +226,7 @@ mod tests {
                 .list(&AnnotationFilter::default())
                 .is_empty()
         );
-    }
 
-    #[test]
-    fn list_returns_record_with_all_fields() {
-        let mut set = AnnotationSet::new("equity:aapl".parse().unwrap());
         let mut ann = Annotation::horizontal(
             100.0,
             mk_style(),
@@ -239,9 +235,7 @@ mod tests {
         );
         ann.label = Some("support".to_string());
         let id = seed(&mut set, ann);
-
-        let store = AnnotationStore::new(&set);
-        let records = store.list(&AnnotationFilter::default());
+        let records = AnnotationStore::new(&set).list(&AnnotationFilter::default());
         assert_eq!(records.len(), 1);
         let r = &records[0];
         assert_eq!(r.id, id);
@@ -251,6 +245,49 @@ mod tests {
         assert_eq!(r.source, ObjectOwner::Agent);
         assert!(r.visible);
         assert!(!r.locked);
+
+        let mut ann = Annotation::horizontal(
+            123.5,
+            mk_style(),
+            AnnotationScope::Desk,
+            mk_source(ObjectOwner::User),
+        );
+        ann.label = Some("level".to_string());
+        let id = seed(&mut set, ann);
+        let store = AnnotationStore::new(&set);
+        let got = store.get(id).expect("seeded annotation is retrievable");
+        assert_eq!(got.id, id);
+        assert_eq!(got.label.as_deref(), Some("level"));
+        match &got.primitive {
+            AnnotationPrimitive::Horizontal(h) => {
+                assert_eq!(h.anchor, Anchor::PriceOnly { price: 123.5 });
+            }
+            other => panic!("expected horizontal primitive, got {other:?}"),
+        }
+        assert!(store.get(ObjectId::new()).is_none());
+
+        let at = |time, price| Anchor::TimePrice { time, price };
+        let (scope, src) = (AnnotationScope::Desk, mk_source(ObjectOwner::User));
+        let (a, b) = (at(0.0, 1.0), at(10.0, 2.0));
+        for (kind, ann) in [
+            (
+                "horizontal",
+                Annotation::horizontal(1.0, mk_style(), scope, src.clone()),
+            ),
+            (
+                "trendline",
+                Annotation::trendline(a, b, false, false, mk_style(), scope, src.clone()),
+            ),
+            (
+                "rectangle",
+                Annotation::rectangle(a, b, mk_style(), scope, src),
+            ),
+        ] {
+            assert_eq!(ann.kind(), kind);
+            let id = seed(&mut set, ann);
+            let records = AnnotationStore::new(&set).list(&AnnotationFilter::default());
+            assert!(records.iter().any(|r| r.id == id && r.kind == kind));
+        }
     }
 
     #[test]
@@ -291,71 +328,5 @@ mod tests {
             assert_eq!(records[0].scope, seeds[matching].1, "{case}");
             assert_eq!(records[0].source, seeds[matching].2, "{case}");
         }
-    }
-
-    #[test]
-    fn get_returns_full_annotation_and_none_for_unknown() {
-        let mut set = AnnotationSet::new("equity:aapl".parse().unwrap());
-        let mut ann = Annotation::horizontal(
-            123.5,
-            mk_style(),
-            AnnotationScope::Desk,
-            mk_source(ObjectOwner::User),
-        );
-        ann.label = Some("level".to_string());
-        let id = seed(&mut set, ann);
-
-        let store = AnnotationStore::new(&set);
-        let got = store.get(id).expect("seeded annotation is retrievable");
-        assert_eq!(got.id, id);
-        assert_eq!(got.label.as_deref(), Some("level"));
-        match &got.primitive {
-            AnnotationPrimitive::Horizontal(h) => {
-                assert_eq!(h.anchor, Anchor::PriceOnly { price: 123.5 });
-            }
-            other => panic!("expected horizontal primitive, got {other:?}"),
-        }
-
-        assert!(store.get(ObjectId::new()).is_none());
-    }
-
-    #[test]
-    fn kind_matches_primitive() {
-        let src = mk_source(ObjectOwner::User);
-        let horizontal =
-            Annotation::horizontal(1.0, mk_style(), AnnotationScope::Desk, src.clone());
-        assert_eq!(horizontal.kind(), "horizontal");
-
-        let trendline = Annotation::trendline(
-            Anchor::TimePrice {
-                time: 0.0,
-                price: 1.0,
-            },
-            Anchor::TimePrice {
-                time: 10.0,
-                price: 2.0,
-            },
-            false,
-            false,
-            mk_style(),
-            AnnotationScope::Desk,
-            src.clone(),
-        );
-        assert_eq!(trendline.kind(), "trendline");
-
-        let rectangle = Annotation::rectangle(
-            Anchor::TimePrice {
-                time: 0.0,
-                price: 1.0,
-            },
-            Anchor::TimePrice {
-                time: 10.0,
-                price: 2.0,
-            },
-            mk_style(),
-            AnnotationScope::Desk,
-            src,
-        );
-        assert_eq!(rectangle.kind(), "rectangle");
     }
 }
