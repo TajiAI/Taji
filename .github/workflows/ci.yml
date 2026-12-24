@@ -1,8 +1,9 @@
 name: ci
 
-# A pull request runs what its changed files can break (.github/scripts/changes.py, after Zed's run_tests.yml); a push to
-# main runs everything, platforms.yml's Windows clippy and TypeScript legs included, and saves the caches every other run
-# reads. Its pass is the one a release needs. macOS and Windows: platforms.yml, nightly and by dispatch. `ci-pass` is the required check.
+# A pull request runs what its changed files can break (.github/scripts/changes.py, after Zed's run_tests.yml), platforms.yml's
+# Windows clippy with any Rust; a push to main runs everything, that and the Windows TypeScript leg included, and saves the caches
+# every other run reads. Its pass is the one a release needs. macOS and Windows tests: platforms.yml, nightly and by dispatch.
+# `ci-pass` is the required check.
 on:
   push:
     branches: [main]
@@ -544,9 +545,11 @@ jobs:
       # rhysd/actionlint 1.7.12.
       - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
 
-  # platforms.yml's Windows clippy and TypeScript suite: a break of either on main shows with its commit, not that night.
+  # platforms.yml's Windows clippy, and on main its TypeScript suite. Of 25 merges with Rust, 21 touched a file with Windows- or
+  # Unix-only code, so any Rust runs it: a helper left with no caller on Windows breaks from a file that holds none.
   windows:
-    if: github.event_name == 'push'
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     permissions:
       contents: read
     # actionlint 1.7.12 rejects the `$/` form zizmor asks for (rhysd/actionlint#711).
