@@ -38,7 +38,8 @@ fn engine() -> &'static Engine {
             .wasm_multi_memory(false)
             .wasm_features(wasmtime::WasmFeatures::FUNCTION_REFERENCES, false)
             .wasm_gc(false)
-            .wasm_tail_call(false);
+            .wasm_tail_call(false)
+            .wasm_wide_arithmetic(false);
         let engine = Engine::new(&config).expect("the strategy engine");
         let ticked = engine.clone();
         std::thread::Builder::new()

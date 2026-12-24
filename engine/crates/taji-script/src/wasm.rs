@@ -2428,7 +2428,8 @@ taji::export!(Forming);
     #[test]
     fn a_module_of_relaxed_simd_of_wide_arithmetic_or_of_two_memories_is_refused() {
         use wasm_encoder::{InstructionSink, MemorySection, MemoryType};
-        let asked: [(&str, fn(&mut InstructionSink)); 2] = [
+        type Body = fn(&mut InstructionSink);
+        let asked: [(&str, Body); 2] = [
             ("relaxed SIMD", |f| {
                 f.v128_const(0)
                     .v128_const(0)

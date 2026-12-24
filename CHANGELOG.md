@@ -57,6 +57,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Wire 0.13.0, additive: a chat's `/ws/agent` replay ends with a `replayed` frame, and `GET /read/options/payoff` answers `underlying`, the item the legs are on (`index:$SPX`).
 - A study over several symbols compares each case with its own names: where NVDA and AMD fired together, the usual rate is how often the two, averaged, did it on any bar they both have, the card draws no outline of one symbol's moves behind them, and it says "the same names on any five days". Each symbol's bars were counted one at a time, so a basket's "moves over 2%" often read as different from usual when it was not. One symbol's figures and words stay as they were, and a stored card keeps its old rate until it runs again.
 - The Agent panel's Claude Code is 2.1.355: what you send into a running turn is read once the command it runs has ended, where it sent that command to the background and cut the answer short.
+- Plugin SDK, unversioned while 0.x: `taji-sdk` and a feature plugin built on it need Rust 1.101, where 1.100 was enough.
 - Plugins run on CPython 3.15.3 and Bun 1.5.0. The packaged Python's `pyarrow` reads local files and data in memory: its S3 and Flight parts, which nothing in Taji used, are left out.
 - The Agent panel's Codex is 0.180.0, whose **Speed** is a menu (off, fast, ultrafast, as its model offers) where fast mode was a switch; the speed you last picked carries over.
 

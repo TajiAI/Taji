@@ -344,6 +344,946 @@ pub(crate) fn declaration_only_alpaca() -> Arc<dyn ExecutionOps> {
     Arc::new(AlpacaEquityBroker::new(http, "PA-TEST".to_string()))
 }
 
+/// Which one call the double refuses. `Replace` and `NotInPlace` are
+/// `ReplaceOutcome::NotReplaceable`, the refusal the drag's cancel + place
+/// fallback may follow; `ReplaceRefused` is the venue refusing the new terms;
+/// `Place` is the venue refusing the POST itself, which is what an Alpaca 403
+/// on an entry slice is.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refuses {
+    /// Nothing refused: a [`Refusing::gated`] double's gate alone.
+    Nothing,
+    Place,
+    /// The POST of a protective group alone: a venue that holds none.
+    Group,
+    /// The PATCH refused for the order's state, as Alpaca refuses one
+    /// `accepted` outside regular hours.
+    Replace,
+    /// The PATCH refused for its new terms, in these words.
+    ReplaceRefused(&'static str),
+    /// The PATCH, unsent: a venue that cannot move this shape.
+    UnsentReplace,
+    /// [`Self::UnsentReplace`] for the PATCH naming this price alone.
+    UnsentReplaceAt(rust_decimal::Decimal),
+    /// Every PATCH answered `NotInPlace`: a venue that cannot move the order
+    /// or its leg in place, before or after the fill.
+    NotInPlace,
+    /// [`Self::NotInPlace`], and an OCO's POST naming this price refused.
+    NotInPlaceAndPairAt(rust_decimal::Decimal),
+    /// Nothing refused; the venue's order words lack `oco` in every class.
+    NoOco,
+    /// The venue declares an option market order, which the sim under it still
+    /// refuses.
+    OptionMarket,
+    /// The PATCH lost on the network: the venue's outcome is unknown
+    /// (`Unresolved`).
+    LostReplace,
+    /// The PATCH naming this price alone; every other moves.
+    ReplaceAt(rust_decimal::Decimal),
+    /// The PATCH, and any POST naming this price: Alpaca refusing a stop
+    /// above the market by its price, both ways.
+    ReplaceAndPlaceAt(rust_decimal::Decimal),
+    /// A plain market order: a close the venue answers 403.
+    Market,
+    /// A plain market sell: a long's close the venue answers 403, while a
+    /// market buy fills.
+    MarketSell,
+    /// A plain market order whose connection failed before it was written.
+    UnsentMarket,
+    /// A plain market order whose POST is ambiguous: the venue took it, but
+    /// the adapter cannot say so (`AckedUnconfirmed`). No read confirms it;
+    /// the refresh pass finds it.
+    UnconfirmedMarket,
+    /// A plain market order answered `AckedUnconfirmed` that the venue never
+    /// took: reconcile finds no row to adopt.
+    LostMarket,
+    /// [`Self::LostMarket`] for a plain market sell alone: a market buy fills.
+    LostMarketSell,
+    /// A plain market order whose POST answers `Auth`, which the stadium
+    /// passes on as a brokerage error: the venue may hold it.
+    AuthMarket,
+    /// [`Self::AuthMarket`] for a plain market sell alone: a market buy fills.
+    AuthMarketSell,
+    /// A plain market sell the venue takes, then rejects on its first read;
+    /// a market buy fills.
+    RejectedMarketSell,
+    /// [`Self::MarketSell`], and every protective group POST after the first
+    /// refused: a venue that took a pair once and will not again. Needs
+    /// [`Refusing::gated`], whose record counts the POSTs.
+    MarketSellReseat,
+    /// Nothing refused; every POST the sim takes at once, its answer held at
+    /// the gate until the test opens it.
+    SlowPlace,
+    /// The PATCH refused as `Replace`, and every cancel fills the order before
+    /// it answers: the venue's cancel-vs-fill race, so the outcome is `FilledInstead`.
+    FillOnCancel,
+    /// The PATCH refused as `Replace`, and a group's cancel lands just after
+    /// its entry fills, taking the exits the fill minted (Tradovate's
+    /// `interrupt`): `FilledInstead`, the legs cancelled.
+    FillOnCancelTakingExits,
+    /// Every PATCH answered `NotInPlace`, and a group's cancel lands just after
+    /// its take fills.
+    NotInPlaceTakeFillsOnCancel,
+    /// The PATCH refused as `Replace`, and every cancel POST fails on the
+    /// network: the outcome is `Unresolved`.
+    CancelUnresolved,
+    /// Nothing refused; every cancel POST is held at the gate until the test
+    /// opens it.
+    HeldCancel,
+    /// The PATCH refused as `Replace`, and every POST held at the gate until
+    /// the test opens it.
+    HeldPlace,
+    /// [`Self::HeldPlace`], and a POST naming this price refused once through.
+    HeldPlaceAt(rust_decimal::Decimal),
+    /// [`Self::HeldPlace`], and a POST naming this price taken by the venue
+    /// but answered ambiguously (`AckedUnconfirmed`).
+    UnconfirmedPlaceAt(rust_decimal::Decimal),
+    /// The PATCH refused as `Replace`, and a POST naming this price taken by
+    /// the venue, then lost on the network (`Network`), never held.
+    LostPlaceAt(rust_decimal::Decimal),
+    /// The PATCH refused as `Replace`, a POST naming the first price refused,
+    /// and a POST naming the second after it taken, then lost on the network.
+    /// Needs [`Refusing::gated`], whose record orders the POSTs.
+    RefusedThenLostAt(rust_decimal::Decimal, rust_decimal::Decimal),
+    /// Every protective group's POST taken by the venue but answered
+    /// ambiguously (`AckedUnconfirmed`), and every group's cancel POST failing
+    /// on the network (`Unresolved`).
+    UnconfirmedGroup,
+    /// Nothing refused; every cancel POST fails on the network: the outcome
+    /// is `Unresolved`.
+    LostCancel,
+    /// Nothing refused; a cancel POST is taken and the venue lists the order
+    /// `pending_cancel`, as Alpaca does, until the gate's `cancels_land` is
+    /// set: the next listing then lists it cancelled.
+    PendingCancel,
+    /// Nothing refused; an order cancelled had this much filled on its own
+    /// leg (an OCO's take) as the cancel landed, which its cancelled status
+    /// reports.
+    PartialCancel(rust_decimal::Decimal),
+    /// Nothing refused; a cumulative venue (one execution under the order id,
+    /// its quantity the order's filled so far) lists each order working with
+    /// the first quantity filled and, once cancelled, the second.
+    CumulativeCancel(rust_decimal::Decimal, rust_decimal::Decimal),
+    /// Nothing refused; the venue declares no native pair (Robinhood's
+    /// declaration), so every leg over held shares is Taji's to hold.
+    NoPairs,
+    /// Nothing refused; the venue declares this protection in every class,
+    /// and, given them, fills as [`Self::CumulativeCancel`] would.
+    Declares(
+        taji_brokerage::capabilities::ProtectionCapability,
+        Option<(rust_decimal::Decimal, rust_decimal::Decimal)>,
+    ),
+    /// Nothing refused; a PATCH modifies in place under the same id, as
+    /// Tradovate and IBKR do.
+    InPlace,
+    /// [`Self::InPlace`], and a cancel the venue carries out answers
+    /// `TooLate` (Tradovate demo, 2026-10-06).
+    InPlaceTooLate,
+    /// Every order Taji sends for a held level (`OrderSource::Exit`), 403.
+    Exit,
+    /// Every order Taji sends for a held level answered `AckedUnconfirmed`,
+    /// never taken.
+    LostExit,
+    /// The sim's matrix at an equity `bracket_depth` of `depth`, and a group
+    /// POST naming `refuse_at` refused; nothing else.
+    Pairs {
+        depth: u8,
+        refuse_at: Option<rust_decimal::Decimal>,
+    },
+}
+
+#[cfg(test)]
+impl Refuses {
+    /// How the venue fills: [`Self::Declares`]'s fills as their own variant.
+    fn fills(self) -> Self {
+        match self {
+            Self::Declares(_, Some((working, ended))) => Self::CumulativeCancel(working, ended),
+            other => other,
+        }
+    }
+}
+
+/// [`Refuses::PartialCancel`]'s or [`Refuses::CumulativeCancel`]'s fill, on
+/// the own leg of an order the venue reports cancelled (or, cumulative,
+/// working): the instrument and the signed quantity it moved. A cumulative
+/// venue's order filled whole reports its fill under the order id too.
+#[cfg(test)]
+fn filled_at_cancel(
+    refuses: Refuses,
+    snap: &mut taji_brokerage::execution::OrderSnapshot,
+) -> Option<(String, rust_decimal::Decimal)> {
+    let refuses = refuses.fills();
+    if matches!(refuses, Refuses::CumulativeCancel(..)) && snap.state == "filled" {
+        for leg in snap.legs.iter_mut().filter(|leg| leg.order_id.is_none()) {
+            let quantity = leg.executions.iter().map(|e| e.quantity).sum();
+            if let Some(mut whole) = leg.executions.pop() {
+                whole.quantity = quantity;
+                whole.execution_id = Some(snap.order_id.clone());
+                leg.executions = vec![whole];
+            }
+        }
+        return None;
+    }
+    let cancelled = snap.state == "canceled";
+    let (qty, execution_id) = match refuses {
+        Refuses::PartialCancel(qty) if cancelled => (qty, format!("{}-partial", snap.order_id)),
+        Refuses::CumulativeCancel(working, ended) if cancelled || snap.cancelable => (
+            if cancelled { ended } else { working },
+            snap.order_id.clone(),
+        ),
+        _ => return None,
+    };
+    let price = snap.asked.as_ref().and_then(|a| a.limit);
+    let mut own = snap.legs.iter_mut().filter(|leg| leg.order_id.is_none());
+    let (Some(leg), None) = (own.next(), own.next()) else {
+        return None;
+    };
+    if !leg.executions.is_empty() {
+        return None;
+    }
+    leg.executions.push(taji_brokerage::execution::Execution {
+        price: leg.price.or(price).unwrap_or_default(),
+        quantity: qty,
+        timestamp: "2026-07-06T14:31:00Z".into(),
+        execution_id: Some(execution_id),
+        fee: None,
+        fee_in_kind: None,
+        corrects: None,
+    });
+    let signed = match leg.side {
+        taji_brokerage::intent::Side::Buy => qty,
+        taji_brokerage::intent::Side::Sell => -qty,
+    };
+    Some((leg.instrument_id.clone(), signed))
+}
+
+/// Every stop and limit price `kind` names, a group's legs included.
+#[cfg(test)]
+fn prices_of(kind: &taji_brokerage::intent::OrderKind) -> Vec<rust_decimal::Decimal> {
+    use taji_brokerage::intent;
+    let exec = |e: &intent::Exec| match *e {
+        intent::Exec::Limit(p) | intent::Exec::Stop(p) => vec![p],
+        intent::Exec::StopLimit { stop, limit } => vec![stop, limit],
+        _ => Vec::new(),
+    };
+    kind.entry()
+        .map(exec)
+        .unwrap_or_default()
+        .into_iter()
+        .chain(
+            kind.tranches()
+                .iter()
+                .flat_map(|t| [t.take, Some(t.stop.price), t.stop.limit])
+                .flatten(),
+        )
+        .collect()
+}
+
+/// The sim arm with exactly one call refused.
+///
+/// A double rather than a knob because `SimBroker` exposes none: its
+/// `replace_order` answers `Unsupported`/`OrderRejected` and `stadium`'s actor
+/// mints `NotReplaceable` only from `BrokerageError::NotInPlace`, and its
+/// `place_order` accepts every plain equity limit. Everything else forwards, so
+/// the path under test is exercised over the same broker every other test uses.
+#[cfg(test)]
+pub(crate) struct Refusing(Arc<SimBroker>, Refuses, Option<Arc<Gate>>);
+
+/// A PATCH held at the double until the test opens it, each one recorded as
+/// it arrives.
+#[cfg(test)]
+pub(crate) struct Gate {
+    pub(crate) open: tokio::sync::Semaphore,
+    pub(crate) patches: std::sync::Mutex<Vec<(String, taji_brokerage::amend::ReplaceRequest)>>,
+    /// Every POST's kind as it reaches the double, refused or not.
+    pub(crate) sent: std::sync::Mutex<Vec<taji_brokerage::intent::OrderKind>>,
+    /// Held for write, every listing waits: no refresh pass seats until the
+    /// test lets go.
+    pub(crate) passes: tokio::sync::RwLock<()>,
+    /// Set, every listing fails: no pass reads the venue.
+    pub(crate) reads_fail: std::sync::atomic::AtomicBool,
+    /// Set, every cancel is answered 429: the venue takes none.
+    pub(crate) cancels_limited: std::sync::atomic::AtomicBool,
+    /// [`Refuses::PendingCancel`]'s orders the venue is cancelling.
+    pub(crate) pending_cancels: std::sync::Mutex<Vec<String>>,
+    /// Set, [`Refuses::PendingCancel`]'s pending cancels land.
+    pub(crate) cancels_land: std::sync::atomic::AtomicBool,
+    /// Set, the next place is answered this error, the venue taking it when `true`.
+    pub(crate) next_place: std::sync::Mutex<Option<(bool, taji_brokerage::error::BrokerageError)>>,
+    /// Set, a place panics, which ends the account's order task.
+    pub(crate) dies: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl Refusing {
+    /// [`Self::arm`] with every PATCH held at the gate.
+    pub(crate) fn gated(refuses: Refuses) -> (Arc<Gate>, Arc<dyn ExecutionOps>) {
+        let (_, gate, ops) = Self::gated_over(refuses);
+        (gate, ops)
+    }
+
+    /// [`Self::gated`] and the sim under it, which lists past the gate.
+    pub(crate) fn gated_over(
+        refuses: Refuses,
+    ) -> (Arc<SimBroker>, Arc<Gate>, Arc<dyn ExecutionOps>) {
+        let sim = Arc::new(SimBroker::with_clock(stadium::clock::Clock::Wall));
+        let (gate, ops) = Self::gated_on(sim.clone(), refuses);
+        (sim, gate, ops)
+    }
+
+    /// [`Self::gated`] over `sim`.
+    pub(crate) fn gated_on(
+        sim: Arc<SimBroker>,
+        refuses: Refuses,
+    ) -> (Arc<Gate>, Arc<dyn ExecutionOps>) {
+        let gate = Arc::new(Gate {
+            open: tokio::sync::Semaphore::new(0),
+            patches: std::sync::Mutex::default(),
+            sent: std::sync::Mutex::default(),
+            passes: tokio::sync::RwLock::default(),
+            reads_fail: std::sync::atomic::AtomicBool::default(),
+            cancels_limited: std::sync::atomic::AtomicBool::default(),
+            pending_cancels: std::sync::Mutex::default(),
+            cancels_land: std::sync::atomic::AtomicBool::default(),
+            next_place: std::sync::Mutex::default(),
+            dies: std::sync::atomic::AtomicBool::default(),
+        });
+        (gate.clone(), Arc::new(Self(sim, refuses, Some(gate))))
+    }
+
+    /// The `(concrete, coerced)` pair `sim_arm` returns, with the refusal in
+    /// place. The two are deliberately DIFFERENT allocations here — nothing
+    /// reseeds this broker, so the pointer equality `fold_and_reconcile` checks
+    /// is not in play.
+    pub(crate) fn arm(refuses: Refuses) -> (Arc<SimBroker>, Arc<dyn ExecutionOps>) {
+        // The clock is what lets the sim rest a stop or a group at all.
+        let sim = Arc::new(SimBroker::with_clock(stadium::clock::Clock::Wall));
+        (sim.clone(), Arc::new(Self(sim, refuses, None)))
+    }
+
+    fn reads_fail(&self) -> bool {
+        self.2
+            .as_ref()
+            .is_some_and(|gate| gate.reads_fail.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn cancels_limited(&self) -> bool {
+        (self.2.as_ref()).is_some_and(|gate| {
+            gate.cancels_limited
+                .load(std::sync::atomic::Ordering::SeqCst)
+        })
+    }
+}
+
+#[cfg(test)]
+impl ExecutionOps for Refusing {
+    fn broker_id(&self) -> &'static str {
+        self.0.broker_id()
+    }
+
+    fn capabilities(&self) -> taji_brokerage::capabilities::CapabilityMatrix {
+        let mut matrix = self.0.capabilities();
+        if self.1 == Refuses::NoOco {
+            for cell in [
+                &mut matrix.equity,
+                &mut matrix.option,
+                &mut matrix.future,
+                &mut matrix.crypto,
+                &mut matrix.future_option,
+            ] {
+                cell.orders
+                    .kinds
+                    .retain(|kind| *kind != taji_brokerage::intent::OrderWord::Oco);
+            }
+        }
+        if self.1 == Refuses::OptionMarket {
+            (matrix.option.orders.kinds).push(taji_brokerage::intent::OrderWord::Market);
+        }
+        matrix
+    }
+
+    fn protection(&self) -> taji_brokerage::capabilities::ProtectionMatrix {
+        if let Refuses::Declares(cap, _) = self.1 {
+            return taji_brokerage::capabilities::ProtectionMatrix {
+                equity: cap,
+                option: cap,
+                future: cap,
+                crypto: cap,
+                future_option: cap,
+            };
+        }
+        if let Refuses::Pairs { depth, .. } = self.1 {
+            let mut matrix = self.0.protection();
+            matrix.equity.bracket_depth = Some(depth);
+            return matrix;
+        }
+        if self.1 != Refuses::NoPairs {
+            return self.0.protection();
+        }
+        let none = taji_brokerage::capabilities::ProtectionCapability {
+            native_bracket: taji_brokerage::capabilities::NativeBracket::None,
+            bracket_depth: None,
+            oco: false,
+            ..Default::default()
+        };
+        taji_brokerage::capabilities::ProtectionMatrix {
+            equity: none,
+            option: none,
+            future: none,
+            crypto: none,
+            future_option: none,
+        }
+    }
+
+    fn expected_ref(&self, intent: &taji_brokerage::intent::OrderIntent) -> Option<String> {
+        self.0.expected_ref(intent)
+    }
+
+    fn lists_every_placed_ref(&self) -> bool {
+        self.0.lists_every_placed_ref()
+    }
+
+    fn place_order<'a>(
+        &'a self,
+        token: &str,
+        intent: &taji_brokerage::intent::OrderIntent,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        taji_brokerage::execution::OrderSnapshot,
+                        taji_brokerage::error::BrokerageError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        if let Some(gate) = &self.2 {
+            gate.sent.lock().unwrap().push(intent.kind.clone());
+            assert!(
+                !gate.dies.load(std::sync::atomic::Ordering::SeqCst),
+                "the venue call dies"
+            );
+            if let Some((taken, err)) = gate.next_place.lock().unwrap().take() {
+                let placed = taken.then(|| self.0.place_order(token, intent));
+                return Box::pin(async move {
+                    if let Some(placed) = placed {
+                        placed.await?;
+                    }
+                    Err(err)
+                });
+            }
+        }
+        let group = !intent.kind.tranches().is_empty();
+        let priced = match self.1 {
+            Refuses::ReplaceAndPlaceAt(px)
+            | Refuses::HeldPlaceAt(px)
+            | Refuses::UnconfirmedPlaceAt(px)
+            | Refuses::RefusedThenLostAt(px, _) => prices_of(&intent.kind).contains(&px),
+            Refuses::Pairs {
+                refuse_at: Some(px),
+                ..
+            } => group && prices_of(&intent.kind).contains(&px),
+            Refuses::NotInPlaceAndPairAt(px) => {
+                group && intent.kind.entry().is_none() && prices_of(&intent.kind).contains(&px)
+            }
+            _ => false,
+        };
+        let lost = match self.1 {
+            Refuses::LostPlaceAt(px) => prices_of(&intent.kind).contains(&px),
+            Refuses::RefusedThenLostAt(refused, px) => {
+                prices_of(&intent.kind).contains(&px)
+                    && self.2.as_ref().is_some_and(|gate| {
+                        (gate.sent.lock().unwrap().iter())
+                            .any(|kind| prices_of(kind).contains(&refused))
+                    })
+            }
+            _ => false,
+        };
+        if lost {
+            let placed = self.0.place_order(token, intent);
+            return Box::pin(async move {
+                let acked = placed.await?;
+                Err(taji_brokerage::error::BrokerageError::Network(format!(
+                    "OrderID {} lost after the request left",
+                    acked.order_id
+                )))
+            });
+        }
+        let market = intent.kind.tranches().is_empty()
+            && intent.kind.entry() == Some(&taji_brokerage::intent::Exec::Market);
+        if self.1 == Refuses::SlowPlace
+            && let Some(gate) = self.2.clone()
+        {
+            let placed = self.0.place_order(token, intent);
+            return Box::pin(async move {
+                let acked = placed.await;
+                gate.open
+                    .acquire()
+                    .await
+                    .expect("the gate stays open")
+                    .forget();
+                acked
+            });
+        }
+        if matches!(
+            self.1,
+            Refuses::HeldPlace | Refuses::HeldPlaceAt(_) | Refuses::UnconfirmedPlaceAt(_)
+        ) && let Some(gate) = self.2.clone()
+        {
+            let unconfirmed = priced && matches!(self.1, Refuses::UnconfirmedPlaceAt(_));
+            let placed = (!priced || unconfirmed).then(|| self.0.place_order(token, intent));
+            return Box::pin(async move {
+                gate.open
+                    .acquire()
+                    .await
+                    .expect("the gate stays open")
+                    .forget();
+                let Some(placed) = placed else {
+                    return Err(taji_brokerage::error::BrokerageError::OrderRejected(
+                        "the double refuses the POST and creates nothing".into(),
+                    ));
+                };
+                let acked = placed.await?;
+                if unconfirmed {
+                    return Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
+                        format!("the venue took OrderID {} unconfirmed", acked.order_id),
+                    ));
+                }
+                Ok(acked)
+            });
+        }
+        if (self.1 == Refuses::UnconfirmedMarket && market)
+            || (self.1 == Refuses::UnconfirmedGroup && group)
+        {
+            let placed = self.0.place_order(token, intent);
+            return Box::pin(async move {
+                let acked = placed.await?;
+                Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
+                    format!(
+                        "the venue took OrderID {} but its answer was ambiguous",
+                        acked.order_id
+                    ),
+                ))
+            });
+        }
+        if self.1 == Refuses::LostMarket && market {
+            return Box::pin(async {
+                Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
+                    "timed out after the request left".into(),
+                ))
+            });
+        }
+        if self.1 == Refuses::UnsentMarket && market {
+            return Box::pin(async {
+                Err(taji_brokerage::error::BrokerageError::NotSent(
+                    "connection refused".into(),
+                ))
+            });
+        }
+        let exit = matches!(intent.source, taji_brokerage::intent::OrderSource::Exit(_));
+        if self.1 == Refuses::LostExit && exit {
+            return Box::pin(async {
+                Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
+                    "timed out after the request left".into(),
+                ))
+            });
+        }
+        let sell = matches!(
+            intent.kind,
+            taji_brokerage::intent::OrderKind::Order {
+                side: taji_brokerage::intent::Side::Sell,
+                ..
+            }
+        );
+        if self.1 == Refuses::LostMarketSell && market && sell {
+            return Box::pin(async {
+                Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
+                    "timed out after the request left".into(),
+                ))
+            });
+        }
+        if (self.1 == Refuses::AuthMarket && market)
+            || (self.1 == Refuses::AuthMarketSell && market && sell)
+        {
+            return Box::pin(async {
+                Err(taji_brokerage::error::BrokerageError::Auth(
+                    "token revoked".into(),
+                ))
+            });
+        }
+        if self.1 == Refuses::RejectedMarketSell
+            && market
+            && sell
+            && let Some(ref_id) = self.0.expected_ref(intent)
+        {
+            self.0
+                .script(&ref_id, stadium::sim::Script::RejectDelayed(1));
+        }
+        if (self.1 == Refuses::Market && market)
+            || (matches!(self.1, Refuses::MarketSell | Refuses::MarketSellReseat) && market && sell)
+            || (self.1 == Refuses::Exit && exit)
+        {
+            return Box::pin(async {
+                Err(taji_brokerage::error::BrokerageError::Refused {
+                    status: 403,
+                    body: "the double refuses the POST and creates nothing".into(),
+                })
+            });
+        }
+        let reseat = self.1 == Refuses::MarketSellReseat
+            && group
+            && self.2.as_ref().is_some_and(|gate| {
+                let sent = gate.sent.lock().unwrap();
+                sent.iter()
+                    .filter(|kind| !kind.tranches().is_empty())
+                    .count()
+                    > 1
+            });
+        if priced || reseat || self.1 == Refuses::Place || (self.1 == Refuses::Group && group) {
+            return Box::pin(async {
+                Err(taji_brokerage::error::BrokerageError::OrderRejected(
+                    "the double refuses the POST and creates nothing".into(),
+                ))
+            });
+        }
+        self.0.place_order(token, intent)
+    }
+
+    fn order_status<'a>(
+        &'a self,
+        token: &str,
+        order_id: &str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        taji_brokerage::execution::OrderSnapshot,
+                        taji_brokerage::error::BrokerageError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        let status = self.0.order_status(token, order_id);
+        let refuses = self.1;
+        Box::pin(async move {
+            let mut snap = status.await?;
+            let _ = filled_at_cancel(refuses, &mut snap);
+            Ok(snap)
+        })
+    }
+
+    fn orders_since<'a>(
+        &'a self,
+        token: &str,
+        account: &str,
+        since: jiff::Timestamp,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Vec<taji_brokerage::execution::OrderSnapshot>,
+                        taji_brokerage::error::BrokerageError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        let (token, account) = (token.to_string(), account.to_string());
+        let gate = self.2.clone();
+        Box::pin(async move {
+            let _pass = match &gate {
+                Some(gate) => Some(gate.passes.read().await),
+                None => None,
+            };
+            if self.reads_fail() {
+                return Err(taji_brokerage::error::BrokerageError::Network(
+                    "the double's listing failed".into(),
+                ));
+            }
+            let mut pending = Vec::new();
+            if let Some(gate) = gate.as_ref().filter(|_| self.1 == Refuses::PendingCancel) {
+                pending = std::mem::take(&mut *gate.pending_cancels.lock().unwrap());
+                if gate.cancels_land.load(std::sync::atomic::Ordering::SeqCst) {
+                    for order_id in std::mem::take(&mut pending) {
+                        self.0.cancel_order(&token, &order_id).await?;
+                    }
+                }
+                gate.pending_cancels.lock().unwrap().clone_from(&pending);
+            }
+            let mut listed = self.0.orders_since(&token, &account, since).await?;
+            for snap in &mut listed {
+                let _ = filled_at_cancel(self.1, snap);
+                if pending.contains(&snap.order_id) {
+                    snap.state = "pending_cancel".into();
+                }
+            }
+            Ok(listed)
+        })
+    }
+
+    fn positions<'a>(
+        &'a self,
+        token: &str,
+        account: &str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Vec<taji_brokerage::execution::InstrumentPosition>,
+                        taji_brokerage::error::BrokerageError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        if self.reads_fail() {
+            return Box::pin(async {
+                Err(taji_brokerage::error::BrokerageError::Network(
+                    "the double's listing failed".into(),
+                ))
+            });
+        }
+        let held = self.0.positions(token, account);
+        if !matches!(
+            self.1.fills(),
+            Refuses::PartialCancel(_) | Refuses::CumulativeCancel(..)
+        ) {
+            return held;
+        }
+        // The venue's book moves by the fill it reports at a cancel.
+        let listed = self
+            .0
+            .orders_since(token, account, jiff::Timestamp::UNIX_EPOCH);
+        Box::pin(async move {
+            let mut held = held.await?;
+            for mut snap in listed.await? {
+                let Some((instrument, signed)) = filled_at_cancel(self.1, &mut snap) else {
+                    continue;
+                };
+                match held.iter_mut().find(|p| p.instrument_id == instrument) {
+                    Some(row) => row.side_quantity += signed,
+                    None => held.push(taji_brokerage::execution::InstrumentPosition {
+                        instrument_id: instrument,
+                        side_quantity: signed,
+                        avg_entry_price: None,
+                        current_price: None,
+                    }),
+                }
+            }
+            held.retain(|p| !p.side_quantity.is_zero());
+            Ok(held)
+        })
+    }
+
+    fn cancel_order<'a>(
+        &'a self,
+        token: &str,
+        order_id: &str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), taji_brokerage::error::BrokerageError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        if self.cancels_limited() {
+            return Box::pin(async {
+                Err(taji_brokerage::error::BrokerageError::RateLimited {
+                    retry_after_ms: 30_000,
+                })
+            });
+        }
+        match self.1 {
+            Refuses::FillOnCancel => {
+                let (token, order_id) = (token.to_string(), order_id.to_string());
+                Box::pin(async move {
+                    let snap = self.0.order_status(&token, &order_id).await?;
+                    if let Some(ref_id) = snap.ref_id {
+                        self.0
+                            .script(&ref_id, stadium::sim::Script::FillAfterPolls(0));
+                    }
+                    Ok(())
+                })
+            }
+            Refuses::FillOnCancelTakingExits | Refuses::NotInPlaceTakeFillsOnCancel => {
+                let (token, order_id) = (token.to_string(), order_id.to_string());
+                Box::pin(async move {
+                    let member = match self.1 {
+                        Refuses::FillOnCancelTakingExits => Some(order_id.clone()),
+                        _ => (self
+                            .0
+                            .order_status(&token, &order_id)
+                            .await?
+                            .legs
+                            .into_iter())
+                        .find(|leg| leg.role == Some(taji_brokerage::execution::LegRole::Take))
+                        .and_then(|leg| leg.order_id),
+                    };
+                    if let Some(member) = member {
+                        let snap = self.0.order_status(&token, &member).await?;
+                        if let Some(ref_id) = snap.ref_id {
+                            self.0
+                                .script(&ref_id, stadium::sim::Script::FillAfterPolls(0));
+                        }
+                        // Read once, the fill is served: a cancel no longer beats it.
+                        self.0.order_status(&token, &member).await?;
+                    }
+                    self.0.cancel_order(&token, &order_id).await
+                })
+            }
+            Refuses::UnconfirmedGroup => {
+                let (token, order_id) = (token.to_string(), order_id.to_string());
+                Box::pin(async move {
+                    let snap = self.0.order_status(&token, &order_id).await?;
+                    if snap.legs.iter().any(|leg| leg.role.is_some()) {
+                        return Err(taji_brokerage::error::BrokerageError::Network(
+                            "the double's cancel POST failed".into(),
+                        ));
+                    }
+                    self.0.cancel_order(&token, &order_id).await
+                })
+            }
+            Refuses::CancelUnresolved | Refuses::LostCancel => Box::pin(async {
+                Err(taji_brokerage::error::BrokerageError::Network(
+                    "the double's cancel POST failed".into(),
+                ))
+            }),
+            Refuses::PendingCancel => {
+                if let Some(gate) = &self.2 {
+                    gate.pending_cancels
+                        .lock()
+                        .unwrap()
+                        .push(order_id.to_string());
+                }
+                Box::pin(async { Ok(()) })
+            }
+            Refuses::HeldCancel => {
+                let (cancelled, gate) = (self.0.cancel_order(token, order_id), self.2.clone());
+                Box::pin(async move {
+                    if let Some(gate) = gate {
+                        gate.open
+                            .acquire()
+                            .await
+                            .expect("the gate stays open")
+                            .forget();
+                    }
+                    cancelled.await
+                })
+            }
+            Refuses::InPlaceTooLate => {
+                let cancelled = self.0.cancel_order(token, order_id);
+                Box::pin(async move {
+                    cancelled.await?;
+                    Err(taji_brokerage::error::BrokerageError::OrderRejected(
+                        "TooLate".into(),
+                    ))
+                })
+            }
+            _ => self.0.cancel_order(token, order_id),
+        }
+    }
+
+    fn supports_replace(
+        &self,
+        class: taji_brokerage::InstrumentClass,
+    ) -> taji_brokerage::capabilities::Tri {
+        self.0.supports_replace(class)
+    }
+
+    fn replace_order<'a>(
+        &'a self,
+        token: &str,
+        order_id: &str,
+        req: &taji_brokerage::amend::ReplaceRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        taji_brokerage::amend::ReplaceAck,
+                        taji_brokerage::error::BrokerageError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        let (token, order_id, req) = (token.to_string(), order_id.to_string(), req.clone());
+        Box::pin(async move {
+            if let Some(gate) = &self.2 {
+                gate.patches
+                    .lock()
+                    .unwrap()
+                    .push((order_id.clone(), req.clone()));
+                gate.open
+                    .acquire()
+                    .await
+                    .expect("the gate stays open")
+                    .forget();
+            }
+            let priced = |px| [req.limit_price, req.stop_price].contains(&Some(px));
+            if matches!(
+                self.1,
+                Refuses::Replace
+                    | Refuses::HeldPlace
+                    | Refuses::HeldPlaceAt(_)
+                    | Refuses::UnconfirmedPlaceAt(_)
+                    | Refuses::LostPlaceAt(_)
+                    | Refuses::RefusedThenLostAt(..)
+                    | Refuses::ReplaceAndPlaceAt(_)
+                    | Refuses::FillOnCancel
+                    | Refuses::FillOnCancelTakingExits
+                    | Refuses::CancelUnresolved
+            ) || matches!(self.1, Refuses::ReplaceAt(px) if priced(px))
+            {
+                return Err(taji_brokerage::error::BrokerageError::NotInPlace(
+                    "the double cannot replace the order in its state".into(),
+                ));
+            }
+            if let Refuses::ReplaceRefused(body) = self.1 {
+                return Err(taji_brokerage::error::BrokerageError::Refused {
+                    status: 422,
+                    body: body.into(),
+                });
+            }
+            if self.1 == Refuses::LostReplace {
+                return Err(taji_brokerage::error::BrokerageError::Network(
+                    "the double's PATCH failed".into(),
+                ));
+            }
+            if matches!(
+                self.1,
+                Refuses::NotInPlace
+                    | Refuses::NotInPlaceAndPairAt(_)
+                    | Refuses::NotInPlaceTakeFillsOnCancel
+            ) {
+                return Err(taji_brokerage::error::BrokerageError::NotInPlace(
+                    "the double cannot move this in place".into(),
+                ));
+            }
+            if self.1 == Refuses::UnsentReplace
+                || matches!(self.1, Refuses::UnsentReplaceAt(px) if priced(px))
+            {
+                return Err(taji_brokerage::error::BrokerageError::unsent(
+                    "the double",
+                    "this leg",
+                ));
+            }
+            if matches!(self.1, Refuses::InPlace | Refuses::InPlaceTooLate) {
+                let now = self.0.order_status(&token, &order_id).await?;
+                return Ok(taji_brokerage::amend::ReplaceAck {
+                    replaced_order_id: order_id.clone(),
+                    new_order_id: order_id,
+                    new_ref: now.ref_id,
+                    state: "working".into(),
+                });
+            }
+            self.0.replace_order(&token, &order_id, &req).await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use taji_brokerage::egress::Login;
@@ -1520,945 +2460,5 @@ mod tests {
             Arc::as_ptr(&ops) as *const u8,
             "the reseed handle and the traded handle must be one allocation"
         );
-    }
-}
-
-/// Which one call the double refuses. `Replace` and `NotInPlace` are
-/// `ReplaceOutcome::NotReplaceable`, the refusal the drag's cancel + place
-/// fallback may follow; `ReplaceRefused` is the venue refusing the new terms;
-/// `Place` is the venue refusing the POST itself, which is what an Alpaca 403
-/// on an entry slice is.
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refuses {
-    /// Nothing refused: a [`Refusing::gated`] double's gate alone.
-    Nothing,
-    Place,
-    /// The POST of a protective group alone: a venue that holds none.
-    Group,
-    /// The PATCH refused for the order's state, as Alpaca refuses one
-    /// `accepted` outside regular hours.
-    Replace,
-    /// The PATCH refused for its new terms, in these words.
-    ReplaceRefused(&'static str),
-    /// The PATCH, unsent: a venue that cannot move this shape.
-    UnsentReplace,
-    /// [`Self::UnsentReplace`] for the PATCH naming this price alone.
-    UnsentReplaceAt(rust_decimal::Decimal),
-    /// Every PATCH answered `NotInPlace`: a venue that cannot move the order
-    /// or its leg in place, before or after the fill.
-    NotInPlace,
-    /// [`Self::NotInPlace`], and an OCO's POST naming this price refused.
-    NotInPlaceAndPairAt(rust_decimal::Decimal),
-    /// Nothing refused; the venue's order words lack `oco` in every class.
-    NoOco,
-    /// The venue declares an option market order, which the sim under it still
-    /// refuses.
-    OptionMarket,
-    /// The PATCH lost on the network: the venue's outcome is unknown
-    /// (`Unresolved`).
-    LostReplace,
-    /// The PATCH naming this price alone; every other moves.
-    ReplaceAt(rust_decimal::Decimal),
-    /// The PATCH, and any POST naming this price: Alpaca refusing a stop
-    /// above the market by its price, both ways.
-    ReplaceAndPlaceAt(rust_decimal::Decimal),
-    /// A plain market order: a close the venue answers 403.
-    Market,
-    /// A plain market sell: a long's close the venue answers 403, while a
-    /// market buy fills.
-    MarketSell,
-    /// A plain market order whose connection failed before it was written.
-    UnsentMarket,
-    /// A plain market order whose POST is ambiguous: the venue took it, but
-    /// the adapter cannot say so (`AckedUnconfirmed`). No read confirms it;
-    /// the refresh pass finds it.
-    UnconfirmedMarket,
-    /// A plain market order answered `AckedUnconfirmed` that the venue never
-    /// took: reconcile finds no row to adopt.
-    LostMarket,
-    /// [`Self::LostMarket`] for a plain market sell alone: a market buy fills.
-    LostMarketSell,
-    /// A plain market order whose POST answers `Auth`, which the stadium
-    /// passes on as a brokerage error: the venue may hold it.
-    AuthMarket,
-    /// [`Self::AuthMarket`] for a plain market sell alone: a market buy fills.
-    AuthMarketSell,
-    /// A plain market sell the venue takes, then rejects on its first read;
-    /// a market buy fills.
-    RejectedMarketSell,
-    /// [`Self::MarketSell`], and every protective group POST after the first
-    /// refused: a venue that took a pair once and will not again. Needs
-    /// [`Refusing::gated`], whose record counts the POSTs.
-    MarketSellReseat,
-    /// Nothing refused; every POST the sim takes at once, its answer held at
-    /// the gate until the test opens it.
-    SlowPlace,
-    /// The PATCH refused as `Replace`, and every cancel fills the order before
-    /// it answers: the venue's cancel-vs-fill race, so the outcome is `FilledInstead`.
-    FillOnCancel,
-    /// The PATCH refused as `Replace`, and a group's cancel lands just after
-    /// its entry fills, taking the exits the fill minted (Tradovate's
-    /// `interrupt`): `FilledInstead`, the legs cancelled.
-    FillOnCancelTakingExits,
-    /// Every PATCH answered `NotInPlace`, and a group's cancel lands just after
-    /// its take fills.
-    NotInPlaceTakeFillsOnCancel,
-    /// The PATCH refused as `Replace`, and every cancel POST fails on the
-    /// network: the outcome is `Unresolved`.
-    CancelUnresolved,
-    /// Nothing refused; every cancel POST is held at the gate until the test
-    /// opens it.
-    HeldCancel,
-    /// The PATCH refused as `Replace`, and every POST held at the gate until
-    /// the test opens it.
-    HeldPlace,
-    /// [`Self::HeldPlace`], and a POST naming this price refused once through.
-    HeldPlaceAt(rust_decimal::Decimal),
-    /// [`Self::HeldPlace`], and a POST naming this price taken by the venue
-    /// but answered ambiguously (`AckedUnconfirmed`).
-    UnconfirmedPlaceAt(rust_decimal::Decimal),
-    /// The PATCH refused as `Replace`, and a POST naming this price taken by
-    /// the venue, then lost on the network (`Network`), never held.
-    LostPlaceAt(rust_decimal::Decimal),
-    /// The PATCH refused as `Replace`, a POST naming the first price refused,
-    /// and a POST naming the second after it taken, then lost on the network.
-    /// Needs [`Refusing::gated`], whose record orders the POSTs.
-    RefusedThenLostAt(rust_decimal::Decimal, rust_decimal::Decimal),
-    /// Every protective group's POST taken by the venue but answered
-    /// ambiguously (`AckedUnconfirmed`), and every group's cancel POST failing
-    /// on the network (`Unresolved`).
-    UnconfirmedGroup,
-    /// Nothing refused; every cancel POST fails on the network: the outcome
-    /// is `Unresolved`.
-    LostCancel,
-    /// Nothing refused; a cancel POST is taken and the venue lists the order
-    /// `pending_cancel`, as Alpaca does, until the gate's `cancels_land` is
-    /// set: the next listing then lists it cancelled.
-    PendingCancel,
-    /// Nothing refused; an order cancelled had this much filled on its own
-    /// leg (an OCO's take) as the cancel landed, which its cancelled status
-    /// reports.
-    PartialCancel(rust_decimal::Decimal),
-    /// Nothing refused; a cumulative venue (one execution under the order id,
-    /// its quantity the order's filled so far) lists each order working with
-    /// the first quantity filled and, once cancelled, the second.
-    CumulativeCancel(rust_decimal::Decimal, rust_decimal::Decimal),
-    /// Nothing refused; the venue declares no native pair (Robinhood's
-    /// declaration), so every leg over held shares is Taji's to hold.
-    NoPairs,
-    /// Nothing refused; the venue declares this protection in every class,
-    /// and, given them, fills as [`Self::CumulativeCancel`] would.
-    Declares(
-        taji_brokerage::capabilities::ProtectionCapability,
-        Option<(rust_decimal::Decimal, rust_decimal::Decimal)>,
-    ),
-    /// Nothing refused; a PATCH modifies in place under the same id, as
-    /// Tradovate and IBKR do.
-    InPlace,
-    /// [`Self::InPlace`], and a cancel the venue carries out answers
-    /// `TooLate` (Tradovate demo, 2026-10-06).
-    InPlaceTooLate,
-    /// Every order Taji sends for a held level (`OrderSource::Exit`), 403.
-    Exit,
-    /// Every order Taji sends for a held level answered `AckedUnconfirmed`,
-    /// never taken.
-    LostExit,
-    /// The sim's matrix at an equity `bracket_depth` of `depth`, and a group
-    /// POST naming `refuse_at` refused; nothing else.
-    Pairs {
-        depth: u8,
-        refuse_at: Option<rust_decimal::Decimal>,
-    },
-}
-
-#[cfg(test)]
-impl Refuses {
-    /// How the venue fills: [`Self::Declares`]'s fills as their own variant.
-    fn fills(self) -> Self {
-        match self {
-            Self::Declares(_, Some((working, ended))) => Self::CumulativeCancel(working, ended),
-            other => other,
-        }
-    }
-}
-
-/// [`Refuses::PartialCancel`]'s or [`Refuses::CumulativeCancel`]'s fill, on
-/// the own leg of an order the venue reports cancelled (or, cumulative,
-/// working): the instrument and the signed quantity it moved. A cumulative
-/// venue's order filled whole reports its fill under the order id too.
-#[cfg(test)]
-fn filled_at_cancel(
-    refuses: Refuses,
-    snap: &mut taji_brokerage::execution::OrderSnapshot,
-) -> Option<(String, rust_decimal::Decimal)> {
-    let refuses = refuses.fills();
-    if matches!(refuses, Refuses::CumulativeCancel(..)) && snap.state == "filled" {
-        for leg in snap.legs.iter_mut().filter(|leg| leg.order_id.is_none()) {
-            let quantity = leg.executions.iter().map(|e| e.quantity).sum();
-            if let Some(mut whole) = leg.executions.pop() {
-                whole.quantity = quantity;
-                whole.execution_id = Some(snap.order_id.clone());
-                leg.executions = vec![whole];
-            }
-        }
-        return None;
-    }
-    let cancelled = snap.state == "canceled";
-    let (qty, execution_id) = match refuses {
-        Refuses::PartialCancel(qty) if cancelled => (qty, format!("{}-partial", snap.order_id)),
-        Refuses::CumulativeCancel(working, ended) if cancelled || snap.cancelable => (
-            if cancelled { ended } else { working },
-            snap.order_id.clone(),
-        ),
-        _ => return None,
-    };
-    let price = snap.asked.as_ref().and_then(|a| a.limit);
-    let mut own = snap.legs.iter_mut().filter(|leg| leg.order_id.is_none());
-    let (Some(leg), None) = (own.next(), own.next()) else {
-        return None;
-    };
-    if !leg.executions.is_empty() {
-        return None;
-    }
-    leg.executions.push(taji_brokerage::execution::Execution {
-        price: leg.price.or(price).unwrap_or_default(),
-        quantity: qty,
-        timestamp: "2026-07-06T14:31:00Z".into(),
-        execution_id: Some(execution_id),
-        fee: None,
-        fee_in_kind: None,
-        corrects: None,
-    });
-    let signed = match leg.side {
-        taji_brokerage::intent::Side::Buy => qty,
-        taji_brokerage::intent::Side::Sell => -qty,
-    };
-    Some((leg.instrument_id.clone(), signed))
-}
-
-/// Every stop and limit price `kind` names, a group's legs included.
-#[cfg(test)]
-fn prices_of(kind: &taji_brokerage::intent::OrderKind) -> Vec<rust_decimal::Decimal> {
-    use taji_brokerage::intent;
-    let exec = |e: &intent::Exec| match *e {
-        intent::Exec::Limit(p) | intent::Exec::Stop(p) => vec![p],
-        intent::Exec::StopLimit { stop, limit } => vec![stop, limit],
-        _ => Vec::new(),
-    };
-    kind.entry()
-        .map(exec)
-        .unwrap_or_default()
-        .into_iter()
-        .chain(
-            kind.tranches()
-                .iter()
-                .flat_map(|t| [t.take, Some(t.stop.price), t.stop.limit])
-                .flatten(),
-        )
-        .collect()
-}
-
-/// The sim arm with exactly one call refused.
-///
-/// A double rather than a knob because `SimBroker` exposes none: its
-/// `replace_order` answers `Unsupported`/`OrderRejected` and `stadium`'s actor
-/// mints `NotReplaceable` only from `BrokerageError::NotInPlace`, and its
-/// `place_order` accepts every plain equity limit. Everything else forwards, so
-/// the path under test is exercised over the same broker every other test uses.
-#[cfg(test)]
-pub(crate) struct Refusing(Arc<SimBroker>, Refuses, Option<Arc<Gate>>);
-
-/// A PATCH held at the double until the test opens it, each one recorded as
-/// it arrives.
-#[cfg(test)]
-pub(crate) struct Gate {
-    pub(crate) open: tokio::sync::Semaphore,
-    pub(crate) patches: std::sync::Mutex<Vec<(String, taji_brokerage::amend::ReplaceRequest)>>,
-    /// Every POST's kind as it reaches the double, refused or not.
-    pub(crate) sent: std::sync::Mutex<Vec<taji_brokerage::intent::OrderKind>>,
-    /// Held for write, every listing waits: no refresh pass seats until the
-    /// test lets go.
-    pub(crate) passes: tokio::sync::RwLock<()>,
-    /// Set, every listing fails: no pass reads the venue.
-    pub(crate) reads_fail: std::sync::atomic::AtomicBool,
-    /// Set, every cancel is answered 429: the venue takes none.
-    pub(crate) cancels_limited: std::sync::atomic::AtomicBool,
-    /// [`Refuses::PendingCancel`]'s orders the venue is cancelling.
-    pub(crate) pending_cancels: std::sync::Mutex<Vec<String>>,
-    /// Set, [`Refuses::PendingCancel`]'s pending cancels land.
-    pub(crate) cancels_land: std::sync::atomic::AtomicBool,
-    /// Set, the next place is answered this error, the venue taking it when `true`.
-    pub(crate) next_place: std::sync::Mutex<Option<(bool, taji_brokerage::error::BrokerageError)>>,
-    /// Set, a place panics, which ends the account's order task.
-    pub(crate) dies: std::sync::atomic::AtomicBool,
-}
-
-#[cfg(test)]
-impl Refusing {
-    /// [`Self::arm`] with every PATCH held at the gate.
-    pub(crate) fn gated(refuses: Refuses) -> (Arc<Gate>, Arc<dyn ExecutionOps>) {
-        let (_, gate, ops) = Self::gated_over(refuses);
-        (gate, ops)
-    }
-
-    /// [`Self::gated`] and the sim under it, which lists past the gate.
-    pub(crate) fn gated_over(
-        refuses: Refuses,
-    ) -> (Arc<SimBroker>, Arc<Gate>, Arc<dyn ExecutionOps>) {
-        let sim = Arc::new(SimBroker::with_clock(stadium::clock::Clock::Wall));
-        let (gate, ops) = Self::gated_on(sim.clone(), refuses);
-        (sim, gate, ops)
-    }
-
-    /// [`Self::gated`] over `sim`.
-    pub(crate) fn gated_on(
-        sim: Arc<SimBroker>,
-        refuses: Refuses,
-    ) -> (Arc<Gate>, Arc<dyn ExecutionOps>) {
-        let gate = Arc::new(Gate {
-            open: tokio::sync::Semaphore::new(0),
-            patches: std::sync::Mutex::default(),
-            sent: std::sync::Mutex::default(),
-            passes: tokio::sync::RwLock::default(),
-            reads_fail: std::sync::atomic::AtomicBool::default(),
-            cancels_limited: std::sync::atomic::AtomicBool::default(),
-            pending_cancels: std::sync::Mutex::default(),
-            cancels_land: std::sync::atomic::AtomicBool::default(),
-            next_place: std::sync::Mutex::default(),
-            dies: std::sync::atomic::AtomicBool::default(),
-        });
-        (gate.clone(), Arc::new(Self(sim, refuses, Some(gate))))
-    }
-
-    /// The `(concrete, coerced)` pair `sim_arm` returns, with the refusal in
-    /// place. The two are deliberately DIFFERENT allocations here — nothing
-    /// reseeds this broker, so the pointer equality `fold_and_reconcile` checks
-    /// is not in play.
-    pub(crate) fn arm(refuses: Refuses) -> (Arc<SimBroker>, Arc<dyn ExecutionOps>) {
-        // The clock is what lets the sim rest a stop or a group at all.
-        let sim = Arc::new(SimBroker::with_clock(stadium::clock::Clock::Wall));
-        (sim.clone(), Arc::new(Self(sim, refuses, None)))
-    }
-
-    fn reads_fail(&self) -> bool {
-        self.2
-            .as_ref()
-            .is_some_and(|gate| gate.reads_fail.load(std::sync::atomic::Ordering::SeqCst))
-    }
-
-    fn cancels_limited(&self) -> bool {
-        (self.2.as_ref()).is_some_and(|gate| {
-            gate.cancels_limited
-                .load(std::sync::atomic::Ordering::SeqCst)
-        })
-    }
-}
-
-#[cfg(test)]
-impl ExecutionOps for Refusing {
-    fn broker_id(&self) -> &'static str {
-        self.0.broker_id()
-    }
-
-    fn capabilities(&self) -> taji_brokerage::capabilities::CapabilityMatrix {
-        let mut matrix = self.0.capabilities();
-        if self.1 == Refuses::NoOco {
-            for cell in [
-                &mut matrix.equity,
-                &mut matrix.option,
-                &mut matrix.future,
-                &mut matrix.crypto,
-                &mut matrix.future_option,
-            ] {
-                cell.orders
-                    .kinds
-                    .retain(|kind| *kind != taji_brokerage::intent::OrderWord::Oco);
-            }
-        }
-        if self.1 == Refuses::OptionMarket {
-            (matrix.option.orders.kinds).push(taji_brokerage::intent::OrderWord::Market);
-        }
-        matrix
-    }
-
-    fn protection(&self) -> taji_brokerage::capabilities::ProtectionMatrix {
-        if let Refuses::Declares(cap, _) = self.1 {
-            return taji_brokerage::capabilities::ProtectionMatrix {
-                equity: cap,
-                option: cap,
-                future: cap,
-                crypto: cap,
-                future_option: cap,
-            };
-        }
-        if let Refuses::Pairs { depth, .. } = self.1 {
-            let mut matrix = self.0.protection();
-            matrix.equity.bracket_depth = Some(depth);
-            return matrix;
-        }
-        if self.1 != Refuses::NoPairs {
-            return self.0.protection();
-        }
-        let none = taji_brokerage::capabilities::ProtectionCapability {
-            native_bracket: taji_brokerage::capabilities::NativeBracket::None,
-            bracket_depth: None,
-            oco: false,
-            ..Default::default()
-        };
-        taji_brokerage::capabilities::ProtectionMatrix {
-            equity: none,
-            option: none,
-            future: none,
-            crypto: none,
-            future_option: none,
-        }
-    }
-
-    fn expected_ref(&self, intent: &taji_brokerage::intent::OrderIntent) -> Option<String> {
-        self.0.expected_ref(intent)
-    }
-
-    fn lists_every_placed_ref(&self) -> bool {
-        self.0.lists_every_placed_ref()
-    }
-
-    fn place_order<'a>(
-        &'a self,
-        token: &str,
-        intent: &taji_brokerage::intent::OrderIntent,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = Result<
-                        taji_brokerage::execution::OrderSnapshot,
-                        taji_brokerage::error::BrokerageError,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > {
-        if let Some(gate) = &self.2 {
-            gate.sent.lock().unwrap().push(intent.kind.clone());
-            assert!(
-                !gate.dies.load(std::sync::atomic::Ordering::SeqCst),
-                "the venue call dies"
-            );
-            if let Some((taken, err)) = gate.next_place.lock().unwrap().take() {
-                let placed = taken.then(|| self.0.place_order(token, intent));
-                return Box::pin(async move {
-                    if let Some(placed) = placed {
-                        placed.await?;
-                    }
-                    Err(err)
-                });
-            }
-        }
-        let group = !intent.kind.tranches().is_empty();
-        let priced = match self.1 {
-            Refuses::ReplaceAndPlaceAt(px)
-            | Refuses::HeldPlaceAt(px)
-            | Refuses::UnconfirmedPlaceAt(px)
-            | Refuses::RefusedThenLostAt(px, _) => prices_of(&intent.kind).contains(&px),
-            Refuses::Pairs {
-                refuse_at: Some(px),
-                ..
-            } => group && prices_of(&intent.kind).contains(&px),
-            Refuses::NotInPlaceAndPairAt(px) => {
-                group && intent.kind.entry().is_none() && prices_of(&intent.kind).contains(&px)
-            }
-            _ => false,
-        };
-        let lost = match self.1 {
-            Refuses::LostPlaceAt(px) => prices_of(&intent.kind).contains(&px),
-            Refuses::RefusedThenLostAt(refused, px) => {
-                prices_of(&intent.kind).contains(&px)
-                    && self.2.as_ref().is_some_and(|gate| {
-                        (gate.sent.lock().unwrap().iter())
-                            .any(|kind| prices_of(kind).contains(&refused))
-                    })
-            }
-            _ => false,
-        };
-        if lost {
-            let placed = self.0.place_order(token, intent);
-            return Box::pin(async move {
-                let acked = placed.await?;
-                Err(taji_brokerage::error::BrokerageError::Network(format!(
-                    "OrderID {} lost after the request left",
-                    acked.order_id
-                )))
-            });
-        }
-        let market = intent.kind.tranches().is_empty()
-            && intent.kind.entry() == Some(&taji_brokerage::intent::Exec::Market);
-        if self.1 == Refuses::SlowPlace
-            && let Some(gate) = self.2.clone()
-        {
-            let placed = self.0.place_order(token, intent);
-            return Box::pin(async move {
-                let acked = placed.await;
-                gate.open
-                    .acquire()
-                    .await
-                    .expect("the gate stays open")
-                    .forget();
-                acked
-            });
-        }
-        if matches!(
-            self.1,
-            Refuses::HeldPlace | Refuses::HeldPlaceAt(_) | Refuses::UnconfirmedPlaceAt(_)
-        ) && let Some(gate) = self.2.clone()
-        {
-            let unconfirmed = priced && matches!(self.1, Refuses::UnconfirmedPlaceAt(_));
-            let placed = (!priced || unconfirmed).then(|| self.0.place_order(token, intent));
-            return Box::pin(async move {
-                gate.open
-                    .acquire()
-                    .await
-                    .expect("the gate stays open")
-                    .forget();
-                let Some(placed) = placed else {
-                    return Err(taji_brokerage::error::BrokerageError::OrderRejected(
-                        "the double refuses the POST and creates nothing".into(),
-                    ));
-                };
-                let acked = placed.await?;
-                if unconfirmed {
-                    return Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
-                        format!("the venue took OrderID {} unconfirmed", acked.order_id),
-                    ));
-                }
-                Ok(acked)
-            });
-        }
-        if (self.1 == Refuses::UnconfirmedMarket && market)
-            || (self.1 == Refuses::UnconfirmedGroup && group)
-        {
-            let placed = self.0.place_order(token, intent);
-            return Box::pin(async move {
-                let acked = placed.await?;
-                Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
-                    format!(
-                        "the venue took OrderID {} but its answer was ambiguous",
-                        acked.order_id
-                    ),
-                ))
-            });
-        }
-        if self.1 == Refuses::LostMarket && market {
-            return Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
-                    "timed out after the request left".into(),
-                ))
-            });
-        }
-        if self.1 == Refuses::UnsentMarket && market {
-            return Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::NotSent(
-                    "connection refused".into(),
-                ))
-            });
-        }
-        let exit = matches!(intent.source, taji_brokerage::intent::OrderSource::Exit(_));
-        if self.1 == Refuses::LostExit && exit {
-            return Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
-                    "timed out after the request left".into(),
-                ))
-            });
-        }
-        let sell = matches!(
-            intent.kind,
-            taji_brokerage::intent::OrderKind::Order {
-                side: taji_brokerage::intent::Side::Sell,
-                ..
-            }
-        );
-        if self.1 == Refuses::LostMarketSell && market && sell {
-            return Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
-                    "timed out after the request left".into(),
-                ))
-            });
-        }
-        if (self.1 == Refuses::AuthMarket && market)
-            || (self.1 == Refuses::AuthMarketSell && market && sell)
-        {
-            return Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::Auth(
-                    "token revoked".into(),
-                ))
-            });
-        }
-        if self.1 == Refuses::RejectedMarketSell
-            && market
-            && sell
-            && let Some(ref_id) = self.0.expected_ref(intent)
-        {
-            self.0
-                .script(&ref_id, stadium::sim::Script::RejectDelayed(1));
-        }
-        if (self.1 == Refuses::Market && market)
-            || (matches!(self.1, Refuses::MarketSell | Refuses::MarketSellReseat) && market && sell)
-            || (self.1 == Refuses::Exit && exit)
-        {
-            return Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::Refused {
-                    status: 403,
-                    body: "the double refuses the POST and creates nothing".into(),
-                })
-            });
-        }
-        let reseat = self.1 == Refuses::MarketSellReseat
-            && group
-            && self.2.as_ref().is_some_and(|gate| {
-                let sent = gate.sent.lock().unwrap();
-                sent.iter()
-                    .filter(|kind| !kind.tranches().is_empty())
-                    .count()
-                    > 1
-            });
-        if priced || reseat || self.1 == Refuses::Place || (self.1 == Refuses::Group && group) {
-            return Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::OrderRejected(
-                    "the double refuses the POST and creates nothing".into(),
-                ))
-            });
-        }
-        self.0.place_order(token, intent)
-    }
-
-    fn order_status<'a>(
-        &'a self,
-        token: &str,
-        order_id: &str,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = Result<
-                        taji_brokerage::execution::OrderSnapshot,
-                        taji_brokerage::error::BrokerageError,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > {
-        let status = self.0.order_status(token, order_id);
-        let refuses = self.1;
-        Box::pin(async move {
-            let mut snap = status.await?;
-            let _ = filled_at_cancel(refuses, &mut snap);
-            Ok(snap)
-        })
-    }
-
-    fn orders_since<'a>(
-        &'a self,
-        token: &str,
-        account: &str,
-        since: jiff::Timestamp,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = Result<
-                        Vec<taji_brokerage::execution::OrderSnapshot>,
-                        taji_brokerage::error::BrokerageError,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > {
-        let (token, account) = (token.to_string(), account.to_string());
-        let gate = self.2.clone();
-        Box::pin(async move {
-            let _pass = match &gate {
-                Some(gate) => Some(gate.passes.read().await),
-                None => None,
-            };
-            if self.reads_fail() {
-                return Err(taji_brokerage::error::BrokerageError::Network(
-                    "the double's listing failed".into(),
-                ));
-            }
-            let mut pending = Vec::new();
-            if let Some(gate) = gate.as_ref().filter(|_| self.1 == Refuses::PendingCancel) {
-                pending = std::mem::take(&mut *gate.pending_cancels.lock().unwrap());
-                if gate.cancels_land.load(std::sync::atomic::Ordering::SeqCst) {
-                    for order_id in std::mem::take(&mut pending) {
-                        self.0.cancel_order(&token, &order_id).await?;
-                    }
-                }
-                gate.pending_cancels.lock().unwrap().clone_from(&pending);
-            }
-            let mut listed = self.0.orders_since(&token, &account, since).await?;
-            for snap in &mut listed {
-                let _ = filled_at_cancel(self.1, snap);
-                if pending.contains(&snap.order_id) {
-                    snap.state = "pending_cancel".into();
-                }
-            }
-            Ok(listed)
-        })
-    }
-
-    fn positions<'a>(
-        &'a self,
-        token: &str,
-        account: &str,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = Result<
-                        Vec<taji_brokerage::execution::InstrumentPosition>,
-                        taji_brokerage::error::BrokerageError,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > {
-        if self.reads_fail() {
-            return Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::Network(
-                    "the double's listing failed".into(),
-                ))
-            });
-        }
-        let held = self.0.positions(token, account);
-        if !matches!(
-            self.1.fills(),
-            Refuses::PartialCancel(_) | Refuses::CumulativeCancel(..)
-        ) {
-            return held;
-        }
-        // The venue's book moves by the fill it reports at a cancel.
-        let listed = self
-            .0
-            .orders_since(token, account, jiff::Timestamp::UNIX_EPOCH);
-        Box::pin(async move {
-            let mut held = held.await?;
-            for mut snap in listed.await? {
-                let Some((instrument, signed)) = filled_at_cancel(self.1, &mut snap) else {
-                    continue;
-                };
-                match held.iter_mut().find(|p| p.instrument_id == instrument) {
-                    Some(row) => row.side_quantity += signed,
-                    None => held.push(taji_brokerage::execution::InstrumentPosition {
-                        instrument_id: instrument,
-                        side_quantity: signed,
-                        avg_entry_price: None,
-                        current_price: None,
-                    }),
-                }
-            }
-            held.retain(|p| !p.side_quantity.is_zero());
-            Ok(held)
-        })
-    }
-
-    fn cancel_order<'a>(
-        &'a self,
-        token: &str,
-        order_id: &str,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<(), taji_brokerage::error::BrokerageError>>
-                + Send
-                + 'a,
-        >,
-    > {
-        if self.cancels_limited() {
-            return Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::RateLimited {
-                    retry_after_ms: 30_000,
-                })
-            });
-        }
-        match self.1 {
-            Refuses::FillOnCancel => {
-                let (token, order_id) = (token.to_string(), order_id.to_string());
-                Box::pin(async move {
-                    let snap = self.0.order_status(&token, &order_id).await?;
-                    if let Some(ref_id) = snap.ref_id {
-                        self.0
-                            .script(&ref_id, stadium::sim::Script::FillAfterPolls(0));
-                    }
-                    Ok(())
-                })
-            }
-            Refuses::FillOnCancelTakingExits | Refuses::NotInPlaceTakeFillsOnCancel => {
-                let (token, order_id) = (token.to_string(), order_id.to_string());
-                Box::pin(async move {
-                    let member = match self.1 {
-                        Refuses::FillOnCancelTakingExits => Some(order_id.clone()),
-                        _ => (self
-                            .0
-                            .order_status(&token, &order_id)
-                            .await?
-                            .legs
-                            .into_iter())
-                        .find(|leg| leg.role == Some(taji_brokerage::execution::LegRole::Take))
-                        .and_then(|leg| leg.order_id),
-                    };
-                    if let Some(member) = member {
-                        let snap = self.0.order_status(&token, &member).await?;
-                        if let Some(ref_id) = snap.ref_id {
-                            self.0
-                                .script(&ref_id, stadium::sim::Script::FillAfterPolls(0));
-                        }
-                        // Read once, the fill is served: a cancel no longer beats it.
-                        self.0.order_status(&token, &member).await?;
-                    }
-                    self.0.cancel_order(&token, &order_id).await
-                })
-            }
-            Refuses::UnconfirmedGroup => {
-                let (token, order_id) = (token.to_string(), order_id.to_string());
-                Box::pin(async move {
-                    let snap = self.0.order_status(&token, &order_id).await?;
-                    if snap.legs.iter().any(|leg| leg.role.is_some()) {
-                        return Err(taji_brokerage::error::BrokerageError::Network(
-                            "the double's cancel POST failed".into(),
-                        ));
-                    }
-                    self.0.cancel_order(&token, &order_id).await
-                })
-            }
-            Refuses::CancelUnresolved | Refuses::LostCancel => Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::Network(
-                    "the double's cancel POST failed".into(),
-                ))
-            }),
-            Refuses::PendingCancel => {
-                if let Some(gate) = &self.2 {
-                    gate.pending_cancels
-                        .lock()
-                        .unwrap()
-                        .push(order_id.to_string());
-                }
-                Box::pin(async { Ok(()) })
-            }
-            Refuses::HeldCancel => {
-                let (cancelled, gate) = (self.0.cancel_order(token, order_id), self.2.clone());
-                Box::pin(async move {
-                    if let Some(gate) = gate {
-                        gate.open
-                            .acquire()
-                            .await
-                            .expect("the gate stays open")
-                            .forget();
-                    }
-                    cancelled.await
-                })
-            }
-            Refuses::InPlaceTooLate => {
-                let cancelled = self.0.cancel_order(token, order_id);
-                Box::pin(async move {
-                    cancelled.await?;
-                    Err(taji_brokerage::error::BrokerageError::OrderRejected(
-                        "TooLate".into(),
-                    ))
-                })
-            }
-            _ => self.0.cancel_order(token, order_id),
-        }
-    }
-
-    fn supports_replace(
-        &self,
-        class: taji_brokerage::InstrumentClass,
-    ) -> taji_brokerage::capabilities::Tri {
-        self.0.supports_replace(class)
-    }
-
-    fn replace_order<'a>(
-        &'a self,
-        token: &str,
-        order_id: &str,
-        req: &taji_brokerage::amend::ReplaceRequest,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = Result<
-                        taji_brokerage::amend::ReplaceAck,
-                        taji_brokerage::error::BrokerageError,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > {
-        let (token, order_id, req) = (token.to_string(), order_id.to_string(), req.clone());
-        Box::pin(async move {
-            if let Some(gate) = &self.2 {
-                gate.patches
-                    .lock()
-                    .unwrap()
-                    .push((order_id.clone(), req.clone()));
-                gate.open
-                    .acquire()
-                    .await
-                    .expect("the gate stays open")
-                    .forget();
-            }
-            let priced = |px| [req.limit_price, req.stop_price].contains(&Some(px));
-            if matches!(
-                self.1,
-                Refuses::Replace
-                    | Refuses::HeldPlace
-                    | Refuses::HeldPlaceAt(_)
-                    | Refuses::UnconfirmedPlaceAt(_)
-                    | Refuses::LostPlaceAt(_)
-                    | Refuses::RefusedThenLostAt(..)
-                    | Refuses::ReplaceAndPlaceAt(_)
-                    | Refuses::FillOnCancel
-                    | Refuses::FillOnCancelTakingExits
-                    | Refuses::CancelUnresolved
-            ) || matches!(self.1, Refuses::ReplaceAt(px) if priced(px))
-            {
-                return Err(taji_brokerage::error::BrokerageError::NotInPlace(
-                    "the double cannot replace the order in its state".into(),
-                ));
-            }
-            if let Refuses::ReplaceRefused(body) = self.1 {
-                return Err(taji_brokerage::error::BrokerageError::Refused {
-                    status: 422,
-                    body: body.into(),
-                });
-            }
-            if self.1 == Refuses::LostReplace {
-                return Err(taji_brokerage::error::BrokerageError::Network(
-                    "the double's PATCH failed".into(),
-                ));
-            }
-            if matches!(
-                self.1,
-                Refuses::NotInPlace
-                    | Refuses::NotInPlaceAndPairAt(_)
-                    | Refuses::NotInPlaceTakeFillsOnCancel
-            ) {
-                return Err(taji_brokerage::error::BrokerageError::NotInPlace(
-                    "the double cannot move this in place".into(),
-                ));
-            }
-            if self.1 == Refuses::UnsentReplace
-                || matches!(self.1, Refuses::UnsentReplaceAt(px) if priced(px))
-            {
-                return Err(taji_brokerage::error::BrokerageError::unsent(
-                    "the double",
-                    "this leg",
-                ));
-            }
-            if matches!(self.1, Refuses::InPlace | Refuses::InPlaceTooLate) {
-                let now = self.0.order_status(&token, &order_id).await?;
-                return Ok(taji_brokerage::amend::ReplaceAck {
-                    replaced_order_id: order_id.clone(),
-                    new_order_id: order_id,
-                    new_ref: now.ref_id,
-                    state: "working".into(),
-                });
-            }
-            self.0.replace_order(&token, &order_id, &req).await
-        })
     }
 }

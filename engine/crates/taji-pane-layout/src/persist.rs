@@ -1242,7 +1242,7 @@ fn settle_chart(shelf: &mut ShelvedLayout) {
         shelf.chart_pane_id = focused;
         return;
     }
-    if shelf.chart_pane_id.is_some_and(&chart) {
+    if shelf.chart_pane_id.is_some_and(chart) {
         return;
     }
     shelf.chart_pane_id = shelf.pane_ids().into_iter().find(|&id| chart(id));

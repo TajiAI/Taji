@@ -56,7 +56,7 @@ resolver = "3"
 # Lift in a dedicated commit after re-running `cargo clippy -D warnings`.
 [workspace.package]
 version = "0.5.4"
-rust-version = "1.100"
+rust-version = "1.101"
 
 # Lint policy: each crate inherits it via `[lints] workspace = true`. No
 # workspace-wide `#[allow]`; an opt-out goes at the call site with a justification

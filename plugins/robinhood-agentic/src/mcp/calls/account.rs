@@ -218,6 +218,74 @@ impl RealizedPnl {
     }
 }
 
+/// `get_banking_transactions`' and `get_credit_transactions`' shared filter; the
+/// bank read alone adds an `account_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transactions {
+    /// `YYYY-MM-DD`, US Pacific; January 1 of this year by default.
+    start_date: Option<String>,
+    /// `YYYY-MM-DD`, inclusive; today by default.
+    end_date: Option<String>,
+    /// Fuzzy match on the description or merchant.
+    description: Option<String>,
+    /// 1-250 a page; 100 by default.
+    limit: Option<u32>,
+    /// Signed USD bounds on each transaction's amount.
+    min_amount: Option<Decimal>,
+    max_amount: Option<Decimal>,
+    cursor: Option<String>,
+}
+
+impl Transactions {
+    /// # Errors
+    ///
+    /// A `limit` outside 1..=250 ("Transactions per page, 1-250").
+    pub fn new(
+        start_date: Option<String>,
+        end_date: Option<String>,
+        description: Option<String>,
+        limit: Option<u32>,
+        min_amount: Option<Decimal>,
+        max_amount: Option<Decimal>,
+        cursor: Option<String>,
+    ) -> Result<Self, String> {
+        if let Some(n) = limit
+            && !(1..=250).contains(&n)
+        {
+            return Err(format!("limit {n}: transactions per page, 1-250"));
+        }
+        Ok(Self {
+            start_date,
+            end_date,
+            description,
+            limit,
+            min_amount,
+            max_amount,
+            cursor,
+        })
+    }
+
+    pub(super) fn arguments(&self) -> Value {
+        let number = |d: Decimal| {
+            Value::Number(
+                d.normalize()
+                    .to_string()
+                    .parse()
+                    .expect("a decimal's text is a JSON number"),
+            )
+        };
+        let mut args = json!({});
+        put(&mut args, "start_date", self.start_date.as_deref());
+        put(&mut args, "end_date", self.end_date.as_deref());
+        put(&mut args, "description", self.description.as_deref());
+        put_json(&mut args, "limit", self.limit.map(|v| json!(v)));
+        put_json(&mut args, "min_amount", self.min_amount.map(number));
+        put_json(&mut args, "max_amount", self.max_amount.map(number));
+        put(&mut args, "cursor", self.cursor.as_deref());
+        args
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,73 +359,5 @@ mod tests {
         let args = spanned.arguments();
         assert_eq!(args["span"], "month");
         assert!(args.get("start_date").is_none(), "{args}");
-    }
-}
-
-/// `get_banking_transactions`' and `get_credit_transactions`' shared filter; the
-/// bank read alone adds an `account_id`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Transactions {
-    /// `YYYY-MM-DD`, US Pacific; January 1 of this year by default.
-    start_date: Option<String>,
-    /// `YYYY-MM-DD`, inclusive; today by default.
-    end_date: Option<String>,
-    /// Fuzzy match on the description or merchant.
-    description: Option<String>,
-    /// 1-250 a page; 100 by default.
-    limit: Option<u32>,
-    /// Signed USD bounds on each transaction's amount.
-    min_amount: Option<Decimal>,
-    max_amount: Option<Decimal>,
-    cursor: Option<String>,
-}
-
-impl Transactions {
-    /// # Errors
-    ///
-    /// A `limit` outside 1..=250 ("Transactions per page, 1-250").
-    pub fn new(
-        start_date: Option<String>,
-        end_date: Option<String>,
-        description: Option<String>,
-        limit: Option<u32>,
-        min_amount: Option<Decimal>,
-        max_amount: Option<Decimal>,
-        cursor: Option<String>,
-    ) -> Result<Self, String> {
-        if let Some(n) = limit
-            && !(1..=250).contains(&n)
-        {
-            return Err(format!("limit {n}: transactions per page, 1-250"));
-        }
-        Ok(Self {
-            start_date,
-            end_date,
-            description,
-            limit,
-            min_amount,
-            max_amount,
-            cursor,
-        })
-    }
-
-    pub(super) fn arguments(&self) -> Value {
-        let number = |d: Decimal| {
-            Value::Number(
-                d.normalize()
-                    .to_string()
-                    .parse()
-                    .expect("a decimal's text is a JSON number"),
-            )
-        };
-        let mut args = json!({});
-        put(&mut args, "start_date", self.start_date.as_deref());
-        put(&mut args, "end_date", self.end_date.as_deref());
-        put(&mut args, "description", self.description.as_deref());
-        put_json(&mut args, "limit", self.limit.map(|v| json!(v)));
-        put_json(&mut args, "min_amount", self.min_amount.map(number));
-        put_json(&mut args, "max_amount", self.max_amount.map(number));
-        put(&mut args, "cursor", self.cursor.as_deref());
-        args
     }
 }
