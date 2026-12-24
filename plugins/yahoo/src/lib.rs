@@ -1401,11 +1401,14 @@ class yfinance:
     }
 
     /// A span is read a day at a time, each day whole: three days of 900
-    /// rows are 2,700, past what one span's pages held.
+    /// rows are 2,700, past what one span's pages held. Timing is Yahoo's
+    /// `Timing`: BMO and AMC, anything else none. A day still full after
+    /// [`PAGES`] is refused by name, never cut.
     #[tokio::test]
     #[ignore = "runs Python: python_gate.sh"]
-    async fn a_span_is_read_one_whole_day_at_a_time() {
-        let got = calendar::<Earning>(&faked().client, "earnings", "2026-10-26", "2026-10-29")
+    async fn earnings_are_read_a_whole_day_at_a_time_or_refused_by_its_name() {
+        let client = faked();
+        let got = calendar::<Earning>(&client, "earnings", "2026-10-26", "2026-10-29")
             .await
             .expect("the days");
         assert_eq!(got.len(), 2_700);
@@ -1413,28 +1416,13 @@ class yfinance:
             got.iter().filter(|(_, e)| e.day == "2026-10-28").count(),
             900
         );
-    }
-
-    /// A day still full after [`PAGES`] is refused by name, never cut.
-    #[tokio::test]
-    #[ignore = "runs Python: python_gate.sh"]
-    async fn a_day_past_the_pages_is_refused_by_name() {
-        let refused = calendar::<Earning>(&faked().client, "earnings", "2026-11-02", "2026-11-03")
-            .await
-            .expect_err("a cut day");
-        assert!(refused.contains("2026-11-02"), "{refused}");
-    }
-
-    /// Timing is Yahoo's `Timing`: BMO and AMC, anything else none.
-    #[tokio::test]
-    #[ignore = "runs Python: python_gate.sh"]
-    async fn timing_is_yahoos_word() {
-        let got = calendar::<Earning>(&faked().client, "earnings", "2026-10-26", "2026-10-27")
-            .await
-            .expect("a day");
         let timings: Vec<Option<&str>> =
             got[..3].iter().map(|(_, e)| e.timing.as_deref()).collect();
         assert_eq!(timings, [Some("bmo"), Some("amc"), None]);
+        let refused = calendar::<Earning>(&client, "earnings", "2026-11-02", "2026-11-03")
+            .await
+            .expect_err("a cut day");
+        assert!(refused.contains("2026-11-02"), "{refused}");
     }
 
     /// A split is Yahoo's two share counts, unchanged.
@@ -1460,9 +1448,11 @@ class yfinance:
     const DAY: i64 = 86_400;
 
     /// A replay hands several answers back to back in one body; each is cut at
-    /// its own decimals and a minute held twice is one.
+    /// its own decimals and a minute held twice is one. A pair's bar is Yahoo's
+    /// `EURUSD=X` row at its four `priceHint` decimals, volume 0 as Yahoo states
+    /// it (probed 2026-10-31).
     #[test]
-    fn a_joined_body_is_read_document_by_document() {
+    fn a_body_is_read_document_by_document_each_at_its_own_decimals() {
         let doc = |hint: i64, times: &[i64], close: f64| {
             let bars: Vec<_> = times
                 .iter()
@@ -1510,6 +1500,20 @@ class yfinance:
         ] {
             source::tests::holds(class, DataProduct::Bars, &bars);
         }
+        let page = Bytes::from(
+            serde_json::json!({
+                "request": [],
+                "bars": [{"time": 1_793_030_400, "open": 1.1625, "high": 1.1631, "low": 1.1618,
+                    "close": 1.162_800_000_1, "volume": 0.0}],
+                "price_hint": 4, "session_end": null, "session_day": null
+            })
+            .to_string(),
+        );
+        let bars = parse_bars(BARS_FORMAT, &[page], Timeframe::OneMinute, (0, i64::MAX), 0)
+            .expect("parsed");
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].close, "1.1628".parse::<Decimal>().unwrap());
+        assert_eq!(bars[0].volume, Decimal::ZERO);
         let none = Timeframe::Daily;
         assert!(parse_bars("yahoo.bars.v0", &[], none, (0, 1), 0).is_err());
         let torn = [Bytes::from_static(b"{nope")];
@@ -1553,26 +1557,6 @@ class yfinance:
         assert_eq!(all[0].close, "100.5".parse::<Decimal>().unwrap());
         // A minute bar is never a day's forming one.
         assert_eq!(days(Timeframe::OneMinute, span, close - 1).len(), 2);
-    }
-
-    /// A pair's bar is Yahoo's `EURUSD=X` row at its four `priceHint` decimals,
-    /// volume 0 as Yahoo states it (probed 2026-10-31).
-    #[test]
-    fn a_forex_bar_keeps_four_decimals_and_zero_volume() {
-        let page = Bytes::from(
-            serde_json::json!({
-                "request": [],
-                "bars": [{"time": 1_793_030_400, "open": 1.1625, "high": 1.1631, "low": 1.1618,
-                    "close": 1.162_800_000_1, "volume": 0.0}],
-                "price_hint": 4, "session_end": null, "session_day": null
-            })
-            .to_string(),
-        );
-        let bars = parse_bars(BARS_FORMAT, &[page], Timeframe::OneMinute, (0, i64::MAX), 0)
-            .expect("parsed");
-        assert_eq!(bars.len(), 1);
-        assert_eq!(bars[0].close, "1.1628".parse::<Decimal>().unwrap());
-        assert_eq!(bars[0].volume, Decimal::ZERO);
     }
 
     #[test]
