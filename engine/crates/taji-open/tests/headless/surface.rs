@@ -34,50 +34,17 @@ pub const COVERS: &[(&str, fn())] = &[
     ("/describe/plugins", plugins),
     ("/read/agent/adapters", plugins),
     ("/read/agent/search", plugins),
-    (
-        "/read/channels",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
-    (
-        "channels/link",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
-    (
-        "channels/unlink",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
-    (
-        "channels/send",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
-    (
-        "/read/voice",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
-    (
-        "voice/link",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
-    (
-        "voice/unlink",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
-    (
-        "/read/remote",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
-    (
-        "remote/stop",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
-    (
-        "remote/forget",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
-    (
-        "remote/sign_out",
-        channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold,
-    ),
+    ("/read/channels", unlinked_channels_and_voice),
+    ("channels/link", unlinked_channels_and_voice),
+    ("channels/unlink", unlinked_channels_and_voice),
+    ("channels/send", unlinked_channels_and_voice),
+    ("/read/voice", unlinked_channels_and_voice),
+    ("voice/link", unlinked_channels_and_voice),
+    ("voice/unlink", unlinked_channels_and_voice),
+    ("/read/remote", unset_remote),
+    ("remote/stop", unset_remote),
+    ("remote/forget", unset_remote),
+    ("remote/sign_out", unset_remote),
     ("/read/flows", flows),
     ("flow/open", flows),
     ("flow/mark", flows),
@@ -429,7 +396,7 @@ fn flows() {
 /// The remote-access arm reads `unset` until a link, with no phone, and a stop
 /// there changes nothing. Each verb refuses a phone or session it does not hold.
 #[test]
-fn remote_access_reads_unset_and_refuses_a_phone_or_session_it_does_not_hold() {
+fn unset_remote() {
     let kernel = boot();
     let node = get(&kernel, "/read/remote");
     assert_eq!(
@@ -455,7 +422,7 @@ fn remote_access_reads_unset_and_refuses_a_phone_or_session_it_does_not_hold() {
 /// providers, each with its arm's voices. Each verb refuses a channel or
 /// provider it does not hold, and a send finds no channel linked.
 #[test]
-fn channels_and_voice_read_unlinked_and_refuse_what_they_do_not_hold() {
+fn unlinked_channels_and_voice() {
     let kernel = boot();
     let rows = get(&kernel, "/read/channels");
     let rows = rows.as_array().unwrap();
