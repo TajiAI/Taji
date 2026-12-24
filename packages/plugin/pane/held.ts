@@ -18,6 +18,12 @@ type Named = [None<Exclude<keyof typeof D, keyof typeof R>>, None<Exclude<keyof 
 // Every value `@taji/plugin/kit` exports is declared, so `Values` holds each new one with no line here.
 type Whole = None<Exclude<keyof typeof RK, keyof typeof DK>>;
 
+/** A real prop the declaration leaves out: `Assignable` passes it, and a pane that takes it from the guide does not compile. */
+type PropsOf<F> = F extends (p: infer P) => unknown ? P : never;
+type Undeclared<K extends keyof typeof RK & keyof typeof DK> = Exclude<keyof PropsOf<(typeof RK)[K]>, keyof PropsOf<(typeof DK)[K]>>;
+// `deltaTip` is a sum's formula, which `Figure` alone fills.
+type Parts = None<Undeclared<"Stack" | "Grid" | "Card" | "Section" | "Slider" | "NumberInput" | "Tick" | "TakeawayRow"> | Exclude<Undeclared<"Stat">, "deltaTip">>;
+
 // Held by name alone: the declared signature differs from the real one on purpose.
 type ByName = [typeof R.definePlugin, typeof R.useProduct, typeof R.useRows, typeof R.useNode, typeof R.read];
 type ByNameKeys = { definePlugin: 0; useProduct: 0; useRows: 0; useNode: 0; read: 0 };
@@ -204,4 +210,4 @@ type KitEntry = [
   Is<typeof RK.X, typeof DK.X>,
 ];
 
-export type Held = [Named, Whole, ByName, Values, Plugin, Kit, Chart, KitEntry];
+export type Held = [Named, Whole, Parts, ByName, Values, Plugin, Kit, Chart, KitEntry];

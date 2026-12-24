@@ -71,7 +71,7 @@ const BROKERAGES: [string, string][] = [
   ["schwab", "Schwab · live — your own Trader API app; sign in with a browser, again every 7 days · real money"],
   ["databento", "Databento API key: a paid bars provider, priced per request against the data budget"],
   ["massive", "Massive API key: 1m bars on the asset classes your Massive plan serves; live streams where the plan is real-time"],
-  ["fmp", "Financial Modeling Prep API key: company financials, calendars and daily prices, on any plan; the free one has news and the economic calendar left out"],
+  ["fmp", "Financial Modeling Prep API key: company financials, earnings dates and daily prices on any plan; minute and live prices, news and the economic calendar on a paid one"],
   ["fred", "FRED API key: free; the economic calendar's headline US figures"],
   ["unusual_whales", "Unusual Whales API token: option flow and option chains, on a paid API plan"],
   ["none", "Nothing yet — show me around"],

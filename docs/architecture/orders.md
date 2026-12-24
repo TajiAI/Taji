@@ -21,7 +21,7 @@ sequenceDiagram
     P-->>W: that order, approved in the window
   end
   W->>R: place as Human or Agent
-  R->>R: judge its own terms again
+  R->>R: judge its prices against the market
   X->>R: place as Exit, a held level reached
   R->>G: submit
   G->>G: halt check, replay guard, risk gate
@@ -35,7 +35,7 @@ sequenceDiagram
   R->>J: fills booked
 ```
 
-Read it from the top. A client sends a place over the wire. A `draft/place` names your ticket's draft by its `rev`, or states an order of its own as `draft`; either way the kernel builds the order once. If the account's approvals are on and the call was not made by hand in Taji's window, that order parks until you approve it. The trading root judges the order once more against the position and the market, then hands the intent to the account's stadium actor, which checks it, writes it to the journal, checks for a halt once more, and only then calls the venue. Fills are not read from that answer: a later refresh pass lists the venue's orders and positions and books what it finds. A level Taji holds itself enters at the trading root, as an exit, and from there takes the same path.
+Read it from the top. A client sends a place over the wire. A `draft/place` names your ticket's draft by its `rev`, or states an order of its own as `draft`; either way the kernel builds the order once. If the account's approvals are on and the call was not made by hand in Taji's window, that order parks until you approve it. The trading root judges the order's prices once more against the market, then hands the intent to the account's stadium actor, which checks it, writes it to the journal, checks for a halt once more, and only then calls the venue. Fills are not read from that answer: a later refresh pass lists the venue's orders and positions and books what it finds. A level Taji holds itself enters at the trading root, as an exit, and from there takes the same path.
 
 ## Who can send an order, and as whom?
 

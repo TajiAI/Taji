@@ -8207,7 +8207,7 @@
           },
           "intent_id": {
             "default": null,
-            "description": "A UUIDv7 the sender mints (RFC 9562 §5.7): the order goes out under it, unless its draft is a working order's reprice, and a repeat places nothing. Omitted, the kernel mints one.",
+            "description": "A UUIDv7 the sender mints (RFC 9562 §5.7): the order goes out under it, unless its draft is a working order's reprice, and a repeat places nothing. Omitted beside `rev`, the kernel mints one; `draft` needs it.",
             "format": "uuid",
             "type": [
               "string",
@@ -19331,7 +19331,7 @@
       "summary": "`OptionPick`"
     },
     {
-      "doc": "`CardAnswer` — a card's pick, `option` an `optionId` the card offered, an `allow_always` the agent's own to keep (Claude Code's rule in its project-local settings file in the desk cwd, Codex's under its `CODEX_HOME`); 200 `ChatAnswered`, a `CardPicked` for a card; 404 `session` or `request`, 400 `option`. An order's card ends as an approval does (its `acts.ends`, `{at, missed}`): an allow from `at` on sends nothing, 409 `state` `missed` (`Regular hours ended before this was allowed; nothing was sent`), the agent told no. So does an allow of a `draft/place` whose card said it reduces a position (`acts.reduces`, the symbols) and no longer does, or one selling a call its card showed no unlimited loss on (`acts.limited`) that nothing covers now, and of a close or a reverse of another net than its card showed (`acts.closes`): the order is read again as the card was, and `reason` says what is held now (`AAPL on alpaca_paper is now 40, not 100 as shown; nothing was sent`), or that it could not be read. A `question`'s answer takes `action` and `content` instead of `option`: it reaches the agent as `{action, content?}` and 200 answers a `QuestionAnswered`; 400 `action` or `content`; 410 `agent_quit` once the agent has quit, 400 `images` as `prompt`",
+      "doc": "`CardAnswer` — a card's pick, `option` an `optionId` the card offered, an `allow_always` the agent's own to keep (Claude Code's rule in its project-local settings file in the desk cwd, Codex's under its `CODEX_HOME`); 200 `ChatAnswered`, a `CardPicked` for a card; 404 `session` or `request`, 400 `option`. An order's card ends as an approval does (its `acts.ends`, `{at, missed}`): an allow from `at` on sends nothing, 409 `state` `missed` (`Regular hours ended before this was allowed; nothing was sent`), the agent told no. So does an allow of a close or a reverse of another net than its card showed (`acts.closes`): the net is read again, and `reason` says what is held now (`AAPL on alpaca_paper is now 40, not 100 as shown; nothing was sent`), or that it could not be read. A close goes all the same where less is left, or where the net cannot be read in time: it closes what is there. A `question`'s answer takes `action` and `content` instead of `option`: it reaches the agent as `{action, content?}` and 200 answers a `QuestionAnswered`; 400 `action` or `content`; 410 `agent_quit` once the agent has quit, 400 `images` as `prompt`",
       "effect": "write",
       "method": "POST",
       "refusals": [

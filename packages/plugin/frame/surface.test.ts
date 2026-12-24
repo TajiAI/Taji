@@ -49,7 +49,8 @@ const PROMISED = [
   "--ground", "--surface-1", "--surface-2", "--surface-3", "--line", "--line-strong", "--ink", "--ink-2", "--ink-3", "--accent", "--on-accent",
   "--up", "--down", "--well", "--focus", "--sans", "--mono", "--fs-micro", "--fs-dense", "--fs-body", "--fs-ui", "--fs-title", "--fs-table",
   "--fs-table-2", "--fs-table-3", "--sp-2", "--sp-4", "--sp-8", "--sp-12", "--sp-16", "--sp-24", "--r-control", "--r-card", "--dur-1", "--dur-2",
-  "--ease-out",
+  "--ease-out", "--surface-card", "--hair-glass", "--up-list", "--series-1", "--series-2", "--series-3", "--series-4", "--series-5", "--series-6",
+  "--fs-figure", "--sp-32", "--sp-48",
 ];
 
 const ROOT = join(import.meta.dir, "../../..");
@@ -158,10 +159,13 @@ test("every message on a frame's port, the asks its SDK sends on /ws/market and 
   expect(wrong.filter((one) => one !== null)).toEqual([]);
 });
 
-test("every promised token is declared in the kit's tokens and listed in docs/plugins/window.md", () => {
+test("every promised token is declared in the kit's tokens and listed in docs/plugins/window.md, the agent's guide naming no other", () => {
   const tokens = readFileSync(join(ROOT, "packages/kit/tokens.css"), "utf8");
   expect(PROMISED.filter((name) => !new RegExp(`(^|[\\s;{])${name}:`, "m").test(tokens))).toEqual([]);
   const doc = readFileSync(join(ROOT, "docs/plugins/window.md"), "utf8");
   const line = doc.split("The promised tokens:")[1]?.split("\n")[0] ?? "";
   expect([...line.matchAll(/`(--[a-z0-9-]+)`/g)].map((m) => m[1])).toEqual(PROMISED);
+  // A pane the agent writes outlives the release, so what its guide names is promised.
+  const guide = readFileSync(join(ROOT, "agent/skills/taji/references/view-kit.md"), "utf8");
+  expect([...guide.matchAll(/`(--[a-z0-9-]+)`/g)].map((m) => m[1]!).filter((name) => !PROMISED.includes(name))).toEqual([]);
 });

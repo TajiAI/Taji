@@ -30,8 +30,8 @@ export type CardProps = Omit<HTMLAttributes<HTMLElement>, "title"> & { title?: R
 export function Card(p: CardProps): ReactElement;
 export type SectionProps = Omit<HTMLAttributes<HTMLElement>, "title"> & { title?: ReactNode; aside?: ReactNode };
 export function Section(p: SectionProps): ReactElement;
-/** `delta` is a served, signed change: `-` or `−` is down, zero neutral, anything else up. */
-export type StatProps = { label?: ReactNode; value?: ReactNode; unit?: ReactNode; delta?: number | string | null; source?: ReactNode; asOf?: ReactNode; className?: string };
+/** `delta` is a served, signed change: `-` or `−` is down, zero neutral, anything else up. `extended`, where `value` is a session's close, is the session trading now. */
+export type StatProps = { label?: ReactNode; value?: ReactNode; unit?: ReactNode; delta?: number | string | null; extended?: { session: string; price: ReactNode; move: string | null } | null; source?: ReactNode; asOf?: ReactNode; className?: string };
 export function Stat(p: StatProps): ReactElement;
 /** `onCommit` hears the value let go at (pointer or key up, Enter), never one passed on the way. */
 export type SliderProps = {
@@ -97,7 +97,7 @@ export function Show(p: { symbol: string; onShow?(symbol: string): unknown }): R
 export function AskAgent(p: { text: string; row?: Row }): ReactElement;
 /** Fills the ticket, at the last price without a `price`; needs `[ui] trades` and places nothing. */
 export function DraftOrder(p: { symbol: string; side: "buy" | "sell"; qty?: string; price?: string }): ReactElement;
-/** A served value's words, null where nothing was served; `fraction` prints 0.05 as 5% under `percent`, a `price` at the decimals of its `item` (`future:6EZ26`), else a stock's. With no format it takes its column's entry of the answer's `fields`: its unit, else separators. */
+/** A served value's words, null where nothing was served; `percent` prints 5 as +5.00% and `fraction` 0.05 as +5.00%, a `price` at the decimals of its `item` (`future:6EZ26`), else a stock's. With no format it takes its column's entry of the answer's `fields`: its unit, else separators. */
 export function printed(value: unknown, format: Format | null | undefined, zone: string, of?: { item?: string; unit?: string; decimal?: boolean }): string | null;
 /** Round values, about `count` of them, across `[lo, hi]`. */
 export function axisTicks(lo: number, hi: number, count: number): number[];

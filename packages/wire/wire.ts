@@ -4601,7 +4601,7 @@ export interface components {
             expires_ms: (number | null);
             /** The opt-in to the legs Taji holds itself (`trading/exits`): the draft's `exits`, or pairs its row would not seat on the entry; absent `false`, 409 `held_exits` naming them, as `plans/arm`'s. */
             held: (boolean | null);
-            /** A UUIDv7 the sender mints (RFC 9562 §5.7): the order goes out under it, unless its draft is a working order's reprice, and a repeat places nothing. Omitted, the kernel mints one. */
+            /** A UUIDv7 the sender mints (RFC 9562 §5.7): the order goes out under it, unless its draft is a working order's reprice, and a repeat places nothing. Omitted beside `rev`, the kernel mints one; `draft` needs it. */
             intent_id: (string | null);
             /** The live-intent rule, per order: `true` acts on a live account, 409 `not_live` on a paper or sim one; absent or `null` is `false`, 409 `live_intent` on a live one. */
             live: (boolean | null);
