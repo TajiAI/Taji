@@ -820,26 +820,6 @@ mod tests {
     use crate::fake::FakeTws;
     use crate::quarterly::quarterly;
 
-    #[test]
-    fn a_contract_asks_off_its_fields() {
-        let weekly =
-            instrument_contract(&Instrument::of_symbol("SPXW261120P05650000").unwrap()).unwrap();
-        assert_eq!(weekly.symbol.as_str(), "SPX");
-        assert_eq!(weekly.trading_class, "SPXW");
-        assert_eq!(
-            crate::contract::expiry_text(weekly.last_trade_date_or_contract_month.as_ref()),
-            "20261120"
-        );
-        assert_eq!(weekly.strike, Some(5650.0));
-        let q = quarterly(0);
-        let future = instrument_contract(&Instrument::of_symbol(&q.local("ES")).unwrap()).unwrap();
-        assert_eq!(future.security_type, Some(SecurityType::Future));
-        assert_eq!(
-            crate::contract::expiry_text(future.last_trade_date_or_contract_month.as_ref()),
-            q.ym()
-        );
-    }
-
     /// A stock is STK on its session's venue; a pair CRYPTO on PAXOS or CASH on
     /// IDEALPRO in any session; an index IND on CBOE; a dated future FUT for its
     /// month and a front one CONTFUT, each on no exchange; every option spelling one
@@ -912,6 +892,17 @@ mod tests {
             let contract = contract_of(&item, session).unwrap();
             assert_eq!(fields(&contract), want, "{item} {session:?}");
         }
+        // An option or a future asks alike off its fields alone.
+        for (symbol, want) in [
+            (
+                "SPXW261120P05650000".to_string(),
+                "SPX|OPT|SPXW|20261120|5650|P|SMART|USD".to_string(),
+            ),
+            (q.local("ES"), format!("ES|FUT||{ym}||||USD")),
+        ] {
+            let contract = instrument_contract(&Instrument::of_symbol(&symbol).unwrap()).unwrap();
+            assert_eq!(fields(&contract), want, "{symbol}");
+        }
         for (item, session) in [
             (it("crypto:BTC/EUR"), Regular),
             (it("continuous:ES2!"), Regular),
@@ -927,7 +918,8 @@ mod tests {
     /// Taji's spelling of what IB answered: the canonical two-digit year off
     /// the local symbol, else off the date; `@<root>` for the front; a future
     /// option its future's month and a class off its root's own; a pair, an index
-    /// or a stock off its fields, whatever the session.
+    /// or a stock off its fields, whatever the session; an option as OCC, IB's own
+    /// local symbol with its padding dropped, else built from the fields.
     #[test]
     fn a_contract_spells_back_canonically() {
         let q = quarterly(0);
@@ -994,41 +986,19 @@ mod tests {
                 assert_eq!(taji_symbol(&c), symbol, "{session:?}");
             }
         }
-    }
 
-    /// Several USD listings of one future are named by exchange, multiplier
-    /// and class; the resolved one keeps its listing's exchange.
-    #[tokio::test]
-    async fn a_future_resolves_on_its_listings_exchange() {
-        let row = |exchange: &str, class: &str, conid: i32| {
-            let mut contract = contract_of(&it("future:MNQZ26"), EquitySession::Regular).unwrap();
-            contract.exchange = exchange.into();
-            contract.multiplier = Some(2.0);
-            contract.trading_class = class.into();
-            contract.contract_id = conid;
-            ContractDetails {
-                contract,
-                ..ContractDetails::default()
-            }
-        };
-        let fake = Arc::new(FakeTws::default());
-        fake.details(vec![row("CME", "MNQ", 1)]);
-        let resolved = Resolver::new(fake.clone())
-            .resolve_in(&it("future:MNQZ26"), EquitySession::Extended)
-            .await
-            .unwrap();
+        let mut option =
+            contract_of(&it("option:SPXW 261218P5000"), EquitySession::Regular).unwrap();
+        assert_eq!(occ_of(&option).as_deref(), Some("SPXW261218P05000000"));
+        option.local_symbol = "SPXW  261218P05000000".into();
+        option.trading_class = String::new();
+        assert_eq!(occ_of(&option).as_deref(), Some("SPXW261218P05000000"));
+        let stock = contract_of(&it("equity:AAPL"), EquitySession::Regular).unwrap();
+        assert_eq!(occ_of(&stock), None);
+        let expiry = jiff::civil::date(2026, 12, 18);
         assert_eq!(
-            (resolved.contract_id, resolved.exchange.as_str()),
-            (1, "CME")
-        );
-        assert_eq!(fake.details_asked.lock().unwrap()[0].exchange.as_str(), "");
-        fake.details(vec![row("CME", "MNQ", 1), row("QBALGO", "MNQ", 2)]);
-        let err = super::listing(fake.as_ref(), &it("future:MNQZ26"))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, IbkrError::Ambiguous { names, .. } if names[0] == "CME (2, MNQ)"),
-            "{err}"
+            occ_symbol("AAPL", expiry, Decimal::new(3305, 1), OptionRight::Call),
+            "AAPL261218C00330500"
         );
     }
 
@@ -1292,24 +1262,6 @@ mod tests {
         }
     }
 
-    /// A held contract reads as OCC: IB's own local symbol with its padding
-    /// dropped, else built from the fields; nothing off a stock.
-    #[test]
-    fn a_held_option_reads_as_occ() {
-        let mut held = contract_of(&it("option:SPXW 261218P5000"), EquitySession::Regular).unwrap();
-        assert_eq!(occ_of(&held).as_deref(), Some("SPXW261218P05000000"));
-        held.local_symbol = "SPXW  261218P05000000".into();
-        held.trading_class = String::new();
-        assert_eq!(occ_of(&held).as_deref(), Some("SPXW261218P05000000"));
-        let stock = contract_of(&it("equity:AAPL"), EquitySession::Regular).unwrap();
-        assert_eq!(occ_of(&stock), None);
-        let expiry = jiff::civil::date(2026, 12, 18);
-        assert_eq!(
-            occ_symbol("AAPL", expiry, Decimal::new(3305, 1), OptionRight::Call),
-            "AAPL261218C00330500"
-        );
-    }
-
     /// A stock underlying through its listing; an index root through CBOE's
     /// index for its conid alone.
     #[tokio::test]
@@ -1351,6 +1303,9 @@ mod tests {
         }
     }
 
+    /// One USD listing resolves, and is held: asked once. A future's keeps its
+    /// listing's exchange. Several are ambiguous, a stock's named by their exchanges,
+    /// a future's by exchange, multiplier and class.
     #[tokio::test]
     async fn one_usd_listing_resolves_once_and_several_are_ambiguous() {
         let fake = Arc::new(FakeTws::default());
@@ -1382,6 +1337,37 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&err, IbkrError::Ambiguous { names, .. } if names.len() == 2),
+            "{err}"
+        );
+
+        let row = |exchange: &str, class: &str, conid: i32| {
+            let mut contract = contract_of(&it("future:MNQZ26"), EquitySession::Regular).unwrap();
+            contract.exchange = exchange.into();
+            contract.multiplier = Some(2.0);
+            contract.trading_class = class.into();
+            contract.contract_id = conid;
+            ContractDetails {
+                contract,
+                ..ContractDetails::default()
+            }
+        };
+        let fake = Arc::new(FakeTws::default());
+        fake.details(vec![row("CME", "MNQ", 1)]);
+        let resolved = Resolver::new(fake.clone())
+            .resolve_in(&it("future:MNQZ26"), EquitySession::Extended)
+            .await
+            .unwrap();
+        assert_eq!(
+            (resolved.contract_id, resolved.exchange.as_str()),
+            (1, "CME")
+        );
+        assert_eq!(fake.details_asked.lock().unwrap()[0].exchange.as_str(), "");
+        fake.details(vec![row("CME", "MNQ", 1), row("QBALGO", "MNQ", 2)]);
+        let err = super::listing(fake.as_ref(), &it("future:MNQZ26"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, IbkrError::Ambiguous { names, .. } if names[0] == "CME (2, MNQ)"),
             "{err}"
         );
     }
