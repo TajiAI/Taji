@@ -478,7 +478,8 @@ export function output(tool: Tool): Output {
       else texts.push(fenced ? fenced[3]! : item.content.text);
     }
   }
-  if (tool.output) out.console = tool.output;
+  // Codex ends a command whose chunks missed part of its output with the whole of it as text.
+  if (tool.output) out.console = texts.splice(0).join("\n") || tool.output;
   // Grok's shell (`rawOutput.type` `Bash`) returns its output as plain text content.
   if ((tool.rawOutput as { type?: unknown } | null | undefined)?.type === "Bash") out.console = texts.splice(0).join("\n");
   const command = (tool.rawInput as { command?: unknown } | null | undefined)?.command;
@@ -492,10 +493,10 @@ export function output(tool: Tool): Output {
   return out;
 }
 
-/** A tool's words: Claude Code's `mcp__taji__read`, Codex's `mcp.taji.read`, Antigravity's `Run mcp_taji_read`
+/** A tool's words: Claude Code's `mcp__taji__read`, Codex's `taji: read`, Antigravity's `Run mcp_taji_read`
  *  and Grok's `taji__read` as `read`. */
 export function toolName(title: string): string {
-  return title.replace(/^mcp__taji__|^mcp\.taji\.|^Run mcp_taji_|^taji__/, "");
+  return title.replace(/^mcp__taji__|^taji: |^Run mcp_taji_|^taji__/, "");
 }
 
 /** What names a call: Claude Code's tool name, the tool Grok's `use_tool` calls (`rawInput.tool_name`), else its title. */
@@ -600,10 +601,10 @@ function changed(at: Transcript, id: string, change: (agent: Subagent) => Subage
   };
 }
 
-/** What a subagent's row says: its title beside its type where its agent gives one, else what it was sent beside its name.
+/** What a subagent's row says: its title, or what it was sent, beside its type where its agent gives one, else what it was sent beside its name.
  *  `claude`, Claude Code's catch-all type, names nothing and is not shown. */
 export const subagentLabels = ({ title, role, task }: Pick<Subagent, "title" | "role" | "task">) => ({
-  label: (role ? title : (task ?? title)) ?? "Subagent",
+  label: (role ? (title ?? task) : (task ?? title)) ?? "Subagent",
   meta: role === "claude" ? undefined : (role ?? (task ? title : undefined)),
 });
 

@@ -109,7 +109,7 @@ Steps (all but those "only when named" by default, in this order), each saving i
           met), and passes when its turn ends
           without an error
   config  (only when named) starts a new chat with a model and effort other than the agent's own (Claude `claude-opus-5`
-          and `effort` `high`, Codex `gpt-5.6-terra` and `reasoning_effort` `high`), then sets fast mode on where the chat
+          and `effort` `high`, Codex `gpt-5.6-luna` and `reasoning_effort` `high`), then sets fast mode on where the chat
           offers it (else the effort to `xhigh`); passes when the start answers each value and a `config` frame confirms the
           set; no prompt; the walk goes on in it
 "Taji's" counts the session's Skill call and its Reads under the skill dir: the repo's `agent/skills/taji` (a debug
@@ -159,8 +159,8 @@ LACKS = {
         "grant": "agy 1.5.12's cards offer allow and deny alone, no `allow_always`",
         "plan": "agy 1.5.12's plan mode writes an implementation_plan.md artifact and asks in its reply, no `switch_mode` card",
     },
-    # codex 0.165.0 under codex-acp 2.5.0, 2026-11-19: its tool list holds goals, no `update_plan`.
-    "codex": {"todo": "codex 0.165.0 offers no todo or plan tool (`update_plan`), so codex-acp sends no `plan` update"},
+    # codex 0.180.0 under codex-acp 2.18.0, 2026-12-24: `update_plan` is off unless `tools.update_plan` turns it on.
+    "codex": {"todo": "codex 0.180.0 offers no todo or plan tool (`update_plan`) by default, so codex-acp sends no `plan` update"},
     # cursor-agent 2026.11.19: its tool list holds the user's own MCP servers' tools beside Taji's.
     "cursor": {
         "foreign": "cursor-agent 2026.11.19 loads every server of the user's ~/.cursor/mcp.json beside the session's, and its"
@@ -865,14 +865,14 @@ for step in steps:
         ok = status == 200 and bool(plan.strip()) and kept and not any("bypass" in i for i in ids) and after is not None
         detail = f"set {planning} plan {status}, card {(card or {}).get('toolCall', {}).get('title')!r} options {ids}, plan {plan[:120]!r}, options after {after}, turn {end}"
     elif step == "config":
-        wanted = {"model": "claude-opus-5", "effort": "high"} if agent == "claude" else {"model": "gpt-5.6-terra", "reasoning_effort": "high"}
+        wanted = {"model": "claude-opus-5", "effort": "high"} if agent == "claude" else {"model": "gpt-5.6-luna", "reasoning_effort": "high"}
         status, fresh = start(desk=desk, new=True, config=wanted)
         session = fresh["session"]
         stream = Stream(session)
         served = {one["id"]: one for one in fresh.get("config") or []}
         fast = next((one for one in served.values() if one["id"] in ("fast", "fast-mode")), None)
         effort = "effort" if agent == "claude" else "reasoning_effort"
-        set_id, set_value = (fast["id"], True if fast.get("type") == "boolean" else "on") if fast else (effort, "xhigh")
+        set_id, set_value = (fast["id"], True if fast.get("type") == "boolean" else "fast") if fast else (effort, "xhigh")
         at = len(stream.frames)
         set_status, set_body = call("POST", "/verb/agent/config", {"session": session, "id": set_id, "value": set_value})
         try:

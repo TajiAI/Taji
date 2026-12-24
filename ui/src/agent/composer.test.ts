@@ -64,6 +64,9 @@ test("`/fast` flips the fast switch and `/plan` takes Plan mode's sets", () => {
   expect(ownSets("plan", claude)).toEqual([["mode", "plan"]]);
   expect(ownSets("fast", [{ id: "fast-mode", name: "Fast", category: "model_config", type: "select", currentValue: "off", options: [{ value: "off", name: "Off" }, { value: "on", name: "On" }] }])).toEqual([["fast-mode", "on"]]);
   expect(ownSets("fast", [])).toBeNull();
+  // Codex's Speed: Standard, Fast and, on some models, Ultrafast.
+  const speed = (currentValue: string): Config => [{ id: "fast-mode", name: "Speed", category: "speed", type: "select", currentValue, options: ["off", "fast", "ultrafast"].map((value) => ({ value, name: value })) }];
+  expect(["off", "fast", "ultrafast"].map((at) => ownSets("fast", speed(at)))).toEqual([[["fast-mode", "fast"]], [["fast-mode", "off"]], [["fast-mode", "off"]]]);
 });
 
 test("the composer says why it cannot send images over the kernel's caps; an image goes alone", () => {

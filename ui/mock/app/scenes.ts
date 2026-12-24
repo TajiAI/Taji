@@ -10745,8 +10745,32 @@ const CLAUDE_CONFIG = [
     ],
   },
 ];
-/** Codex's as codex-acp 2.5.0 serves them, less full access. */
+/** Codex's as codex-acp 2.18.0 serves them, less full access. */
 const CODEX_CONFIG = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "gpt-6-luna",
+    options: [
+      { value: "gpt-6-luna", name: "6 Luna", description: "Fast and affordable model for easier tasks." },
+      { value: "gpt-5.6-terra", name: "5.6 Terra", description: "Older balanced model for straightforward work." },
+    ],
+  },
+  { id: "reasoning_effort", name: "Reasoning effort", category: "thought_level", type: "select", currentValue: "medium", options: ["Low", "Medium", "High", "Xhigh", "Max"].map((name) => ({ value: name.toLowerCase(), name })) },
+  {
+    id: "fast-mode",
+    name: "Speed",
+    description: "Response speed and usage",
+    category: "speed",
+    type: "select",
+    currentValue: "off",
+    options: [
+      { value: "off", name: "Standard", description: "Default speed, normal usage" },
+      { value: "fast", name: "Fast", description: "1.5x speed, increased usage" },
+    ],
+  },
   {
     id: "mode",
     name: "Mode",
@@ -10760,18 +10784,6 @@ const CODEX_CONFIG = [
     ],
   },
   { id: "collaboration_mode", name: "Collaboration mode", category: "collaboration_mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan", description: "Plan before making changes" }] },
-  {
-    id: "model",
-    name: "Model",
-    category: "model",
-    type: "select",
-    currentValue: "gpt-6-luna",
-    options: [
-      { value: "gpt-6-luna", name: "6 Luna", description: "Fast and affordable model for easier tasks." },
-      { value: "gpt-5.6-terra", name: "5.6 Terra", description: "Older balanced model for straightforward work." },
-    ],
-  },
-  { id: "reasoning_effort", name: "Reasoning effort", category: "thought_level", type: "select", currentValue: "medium", options: ["Low", "Medium", "High", "Xhigh", "Max"].map((name) => ({ value: name.toLowerCase(), name })) },
 ];
 /** Antigravity's as `agy acp` 1.4.11 serves them: no modes. */
 const ANTIGRAVITY_CONFIG = [
@@ -10994,9 +11006,9 @@ SCENES.push(
     press: ["Not now", "Positions", "AAPL actions", "Reverse position"],
   },
 );
-/** A Codex turn's tools as codex-acp v2.5.0 frames them to Taji: a shell run's output in `_meta.terminal_output_delta`
- *  (`AcpToolCallRenderer.ts:119-121`), a patch a diff per hunk (`FileChangeReporter.ts:103-142`), a Taji tool's result in
- *  `rawOutput` (`McpToolReporter.ts:46-48`). */
+/** A Codex turn's tools as codex-acp v2.18.0 frames them to Taji: a shell run's output in `_meta.terminal_output_delta`
+ *  (`AcpToolCallRenderer.ts:96-101`), a patch a diff per hunk (`FileChangeReporter.ts:103-155`), a Taji tool's result in
+ *  `rawOutput` (`McpToolReporter.ts:35`). */
 const CODEX_TOOLS: [string, unknown][] = [
   acp({ sessionUpdate: "tool_call", toolCallId: "c1", kind: "execute", title: "ls -la", status: "in_progress", content: [{ type: "terminal", terminalId: "c1" }], _meta: { terminal_info: { cwd: "/desk", terminal_id: "c1" } } }),
   acp({
@@ -11017,7 +11029,7 @@ const CODEX_TOOLS: [string, unknown][] = [
     ],
   }),
   acp({ sessionUpdate: "tool_call_update", toolCallId: "p1", status: "completed" }),
-  acp({ sessionUpdate: "tool_call", toolCallId: "m1", kind: "execute", title: "mcp.taji.read", status: "in_progress", rawInput: { server: "taji", tool: "read", arguments: { route: "read/desk/d1/chart/1/view" } }, _meta: { is_mcp_tool_call: true } }),
+  acp({ sessionUpdate: "tool_call", toolCallId: "m1", kind: "execute", title: "taji: read", status: "in_progress", rawInput: { server: "taji", tool: "read", arguments: { route: "read/desk/d1/chart/1/view" } }, _meta: { is_mcp_tool_call: true } }),
   acp({ sessionUpdate: "tool_call_update", toolCallId: "m1", status: "completed", rawOutput: { result: { content: [{ type: "text", text: '{"symbol":"SPY","timeframe":"1D","last":776.50}' }] }, error: null } }),
 ];
 /** Claude Code's built-ins as claude-agent-acp 0.119.2 frames them with no terminal capability: a Bash run's output a

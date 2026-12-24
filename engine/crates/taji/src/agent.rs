@@ -190,12 +190,37 @@ struct Modes {
     /// edits inside the chat's own folder go through without a card, the rest
     /// asks. Read in the adapter's source.
     clamped: Option<&'static str>,
-    /// Bypass and full access: never set, served, or run.
+    /// Bypass and full access: never set, served, or run ([`never_runs`]). One
+    /// ending in `:` names every mode under it.
     never: &'static [&'static str],
     /// The mode the launch names (Claude Code's settings, Codex's environment), else the agent's default. No proof of
     /// what a session opens in: Claude Code's adapter opens one in the user's own `defaultMode`, else `auto`, so
     /// [`Conn::set_config`] sets a chat's before it runs.
     start: &'static str,
+}
+
+/// The refusal of a question that is one of `agent`'s [`Adapter::never_commands`], as the
+/// adapters read one: the text's first word, a BOM a space in JavaScript.
+fn never_command(agent: &Adapter, text: &str) -> Option<Reply> {
+    let space = |c: char| c.is_whitespace() || c == '\u{feff}';
+    let typed = text.trim_start_matches(space).strip_prefix('/')?;
+    let word = typed.split(space).next()?;
+    agent.never_commands.contains(&word).then(|| {
+        Reply::refusal(
+            Code::BadAsk,
+            format!(
+                "/{word} is off in Taji: {} could then act without asking you.",
+                agent.name
+            ),
+        )
+    })
+}
+
+/// Whether `never` ([`Modes::never`]) names `mode`.
+fn never_runs(never: &[&str], mode: &str) -> bool {
+    never
+        .iter()
+        .any(|one| mode == *one || (one.ends_with(':') && mode.starts_with(one)))
 }
 
 // `acceptEdits` is the adapter's `AUTO_MODE_FALLBACK` (`session-mode.js`).
@@ -205,11 +230,16 @@ const CLAUDE_MODES: Modes = Modes {
     never: &["bypassPermissions"],
     start: "default",
 };
-// `agent` is "Auto review": Codex's `auto_review` decides each call, in its workspace-write sandbox.
+// `agent` is "Auto review": Codex's `auto_review` decides each call, in its workspace-write sandbox. `external-sandbox`
+// runs Codex in no sandbox of its own, and a `permission-profile:<id>` allows what a Codex config says (`AgentMode.ts`).
 const CODEX_MODES: Modes = Modes {
     auto: "agent",
     clamped: None,
-    never: &["agent-full-access"],
+    never: &[
+        "agent-full-access",
+        "external-sandbox",
+        "permission-profile:",
+    ],
     start: "read-only",
 };
 // `agent`, its default, asks for any tool or command its allowlist does not hold; plan and ask are read-only (cursor-agent 2026.11.19, 2026-11-19).
@@ -230,7 +260,7 @@ const MUSE_MODES: Modes = Modes {
 const CODEX: Package = Package {
     dir: "codex-acp",
     name: "@agentclientprotocol/codex-acp",
-    version: "2.5.0",
+    version: "2.18.0",
     bin: "dist/index.js",
     manifest: include_str!("adapters/codex-acp/package.json"),
     lock: include_str!("adapters/codex-acp/package-lock.json"),
@@ -293,14 +323,15 @@ pub const ADAPTERS: [Adapter; 6] = [
         package: Some(CODEX),
         cli: "codex",
         login: Login::Native(codex_native, &["login"]),
-        // codex 0.165.0's `login` prints its page on stderr, opens it itself, reads no stdin and exits 0 signed in
-        // (codex-rs `cli/src/login.rs` `print_login_server_start`, `login/src/server.rs` `run_login_server`, 2026-12-19).
+        // codex 0.180.0's `login` prints its page on stderr, opens it itself, reads no stdin and exits 0 signed in
+        // (codex-rs `cli/src/login.rs` `print_login_server_start` and `finish_login`, `login/src/server.rs`
+        // `run_login_server`, 2026-12-24).
         browser_login: true,
         modes: Some(CODEX_MODES),
         never_commands: &[],
         steer_by_prompt: false,
-        // Codex in its default settings, shell included. codex 0.165.0 offers no todo tool (`update_plan`), so no `plan`
-        // update (2026-11-19).
+        // Codex in its default settings, shell included: codex 0.180.0 then offers no todo tool (`update_plan`, on by
+        // `tools.update_plan` alone), so no `plan` update (2026-12-24).
         launch: codex_launch,
     },
     Adapter {
@@ -391,7 +422,10 @@ const ENV: &[&str] = crate::subcommands::WINDOWS_ENV;
 /// included, but `mcp_2026_07_28` on (the bridge's
 /// revision Codex is tested on; see [`mcp_server`]), no bundled skill and none of the user's
 /// own under `<home>/.agents/skills`, which Codex reads whatever `CODEX_HOME`
-/// is.
+/// is. Its sandbox opens no network (a command the folder's own
+/// `.codex/rules` allow runs outside it) and writes in the desk's folder and the
+/// temporary ones alone: unset, codex-acp takes each of these from a
+/// `.codex/config.toml` in that folder (2.18.0, run 2026-12-24).
 fn codex_config(home: &Path) -> Value {
     let mut skills: Vec<PathBuf> = std::fs::read_dir(home.join(".agents").join("skills"))
         .into_iter()
@@ -407,6 +441,8 @@ fn codex_config(home: &Path) -> Value {
     json!({
         "features": { "mcp_2026_07_28": true },
         "skills": { "bundled": { "enabled": false }, "config": off },
+        "sandbox_workspace_write": { "network_access": false, "writable_roots": [],
+            "exclude_slash_tmp": false, "exclude_tmpdir_env_var": false },
     })
 }
 
@@ -443,8 +479,8 @@ fn codex_launch(state: &Path) -> std::io::Result<Launch> {
 /// `link` to the user's `auth.json`, `theirs`, never a copy: the agent's file
 /// store reads through it, a dangling one reads as signed out, and Codex's and
 /// Grok's write (a temp file renamed over it) follows the link to theirs
-/// (codex-rs `login/src/auth/storage_file.rs` `resolve_auth_file`, grok-build
-/// `xai-grok-login/src/storage.rs` `write_auth_json_atomic`, read 2026-11-24).
+/// (codex-rs `login/src/auth/storage_file.rs` `resolve_auth_file`, read
+/// 2026-12-24; grok-build `xai-grok-login/src/storage.rs` `write_auth_json_atomic`, read 2026-11-24).
 /// Whether it was made.
 #[cfg(unix)]
 fn link_auth(theirs: &Path, link: &Path) -> std::io::Result<bool> {
@@ -2226,7 +2262,7 @@ impl Agent {
             && agent
                 .modes
                 .as_ref()
-                .is_some_and(|modes| modes.never.contains(&mode))
+                .is_some_and(|modes| never_runs(modes.never, mode))
         {
             return Err(Reply::refusal(
                 Code::BadConfig,
@@ -2837,18 +2873,8 @@ impl Agent {
                 format!("{} takes no images.", conn.agent.name),
             );
         }
-        // As the adapters read one: the text's first word, a BOM a space in JavaScript.
-        let space = |c: char| c.is_whitespace() || c == '\u{feff}';
-        let typed = (question.text.trim_start_matches(space).strip_prefix('/'))
-            .and_then(|rest| rest.split(space).next());
-        if let Some(never) = typed.filter(|word| conn.agent.never_commands.contains(word)) {
-            return Reply::refusal(
-                Code::BadAsk,
-                format!(
-                    "/{never} is off in Taji: {} could then act without asking you.",
-                    conn.agent.name
-                ),
-            );
+        if let Some(reply) = never_command(conn.agent, &question.text) {
+            return reply;
         }
         let mut queue = chat.held.queue.lock().expect("queue lock");
         if chat.held.editing.load(Ordering::SeqCst) {
@@ -2984,6 +3010,9 @@ impl Agent {
         }
         if let Some(why) = conn.edit_refused() {
             return Reply::refusal(Code::Agent, why);
+        }
+        if let Some(reply) = never_command(conn.agent, &text) {
+            return reply;
         }
         // Claimed until the fork is open, so no prompt lands on the original mid-fork.
         {
@@ -4409,8 +4438,9 @@ fn skill_dir() -> Option<PathBuf> {
 /// `_meta.is_mcp_tool_call`, `rawInput` `{server, tool, arguments}` (the
 /// arguments alone are the model's). Its
 /// `session/request_permission` names only `toolCallId`, `kind` and
-/// `status` (the call's last update names the tool), `read-only` asks for
-/// every MCP call, and in `agent` Codex's own reviewer decides with none.
+/// `status` (the call's last update names the tool). `read-only` asks for
+/// every MCP call but one of a tool marked `readOnlyHint`, and in `agent`
+/// Codex's own reviewer decides with none.
 fn codex_mcp(call: &Value) -> bool {
     call["_meta"]["is_mcp_tool_call"] == true
 }
@@ -6183,6 +6213,8 @@ impl Chat {
                 return;
             }
             *chat.drawing.lock().expect("drawing lock") = Drawing::default();
+            // Codex's `request_user_input_async`: an answer after the turn would start one no prompt owns.
+            chat.settle_where(|asked| asked.card["_meta"]["codex"]["delivery"] == "async");
             let idle = || held.busy.store(false, Ordering::SeqCst);
             match ended {
                 Ok(done) => {
@@ -6340,7 +6372,7 @@ impl Chat {
                         one["id"] != "mode"
                             || !value["value"]
                                 .as_str()
-                                .is_some_and(|id| self.never.contains(&id))
+                                .is_some_and(|id| never_runs(self.never, id))
                     })
                     .cloned()
                     .collect();
@@ -6364,7 +6396,7 @@ impl Chat {
     /// The never-mode the agent says the chat is in, if any.
     fn never_current(&self) -> Option<String> {
         let mode = self.current().get("mode")?.as_str()?.to_string();
-        self.never.contains(&mode.as_str()).then_some(mode)
+        never_runs(self.never, &mode).then_some(mode)
     }
 
     /// `change` run on the kept options, framed `config` when the served ones move.
@@ -6994,7 +7026,7 @@ fn now_secs() -> u64 {
         .map_or(0, |at| at.as_secs())
 }
 
-/// ACP's `sessionUpdate` kinds (`@agentclientprotocol/sdk` 2.15.0's v1 schema):
+/// ACP's `sessionUpdate` kinds (`@agentclientprotocol/sdk` 2.16.1's v1 schema):
 /// any other is the agent's own (Grok's `turn_completed`, `response_completed`,
 /// `tool_call_delta_chunk`, `retry_state`), which the window does not read.
 const ACP_UPDATES: [&str; 19] = [
@@ -7339,7 +7371,9 @@ fn chats_changed(changes: &Stamper, desk: &str) {
 /// directory `skill`, its plugin (two up: it holds `skills/taji`) and the
 /// skill alone. With `chrome`, Claude in Chrome (`claude --chrome`; through
 /// the pinned adapter the chat calls its Chrome tools). Claude's session alone
-/// is asked for its raw stream, which [`Chat::raw`] reads.
+/// is asked for its raw stream, which [`Chat::raw`] reads, and Codex's alone to
+/// open once its MCP servers have started, or for 10 s (a `session/load` does not wait): a mode set while
+/// the bridge starts restarts it, which codex-acp frames as a failed call.
 fn isolation(agent: &str, skill: Option<&Path>, chrome: bool) -> Value {
     let mut options = json!({
         "settingSources": ["local"],
@@ -7359,6 +7393,9 @@ fn isolation(agent: &str, skill: Option<&Path>, chrome: bool) -> Value {
     let mut meta = json!({ "claudeCode": { "options": options } });
     if agent == "claude" {
         meta["claudeCode"]["emitRawSDKMessages"] = json!([{ "type": "stream_event" }]);
+    }
+    if agent == "codex" {
+        meta["mcpStartupAwaitTimeoutMs"] = json!(10_000);
     }
     meta
 }
@@ -7755,7 +7792,12 @@ impl Conn {
                 .position(|(wanted, _)| one["id"] == wanted.as_str())
         }) {
             let (id, value) = rest.remove(at);
-            match self.set_config(&chat, id, value) {
+            // Codex's `fast-mode` was a switch before codex-acp 2.16.0: a chat of then left true or false.
+            let value = match value.as_bool() {
+                Some(on) if id == "fast-mode" => json!(if on { "fast" } else { "off" }),
+                _ => value.clone(),
+            };
+            match self.set_config(&chat, id, &value) {
                 Ok(()) => {}
                 Err(reply) if code(&reply).as_deref() == Some("mode") => return refuse(reply),
                 Err(reply) => self.note_unset(&chat, id, &reply),
@@ -7897,7 +7939,7 @@ impl Conn {
 
 /// What Taji's window can present, as `initialize` advertises it: notices, so
 /// an adapter sends a `notice` update rather than a bold line in the reply,
-/// boolean options, so fast mode is a switch rather than an on/off select,
+/// boolean options, so Claude Code's fast mode is a switch rather than an on/off select,
 /// form elicitation, so it asks the user's questions, and subagents, so each
 /// comes as a session of its own (`subagent_update`), not inside a tool call.
 fn client_capabilities() -> Value {
@@ -8161,6 +8203,12 @@ pub(crate) mod tests {
                 meta["claudeCode"].as_object().unwrap().len(),
                 1,
                 "the options alone"
+            );
+            assert_eq!(
+                meta.get("mcpStartupAwaitTimeoutMs"),
+                (agent.id == "codex").then(|| json!(10_000)).as_ref(),
+                "{}",
+                agent.id
             );
         }
     }
@@ -9556,7 +9604,11 @@ cat >> '{log}'"#,
                     "codex",
                     "agent",
                     None,
-                    &["agent-full-access"][..],
+                    &[
+                        "agent-full-access",
+                        "external-sandbox",
+                        "permission-profile:"
+                    ][..],
                     "read-only"
                 ),
                 ("cursor", "agent", None, &[][..], "agent"),
@@ -9690,11 +9742,29 @@ cat >> '{log}'"#,
             Arc::default(),
             None,
         );
-        codex.keep_configs(
-            &json!([{ "id": "mode", "type": "select", "currentValue": "agent", "options": [
-            { "value": "read-only" }, { "value": "agent" }, { "value": "agent-full-access" } ] }]),
+        // As codex-acp 2.18.0 groups them where a Codex config holds a permission profile.
+        let modes = |current: &str| {
+            json!([{ "id": "mode", "type": "select", "currentValue": current, "options": [
+                { "group": "sandbox-modes", "name": "Sandbox Modes", "options": [
+                    { "value": "read-only" }, { "value": "workspace-write" }, { "value": "agent" },
+                    { "value": "agent-full-access" }, { "value": "external-sandbox" } ] },
+                { "group": "permission-profiles", "name": "Permission Profiles", "options": [
+                    { "value": "permission-profile:open" } ] } ] }])
+        };
+        codex.keep_configs(&modes("agent"));
+        assert_eq!(
+            values(&codex.config()[0]),
+            ["read-only", "workspace-write", "agent"]
         );
-        assert_eq!(values(&codex.config()[0]), ["read-only", "agent"]);
+        assert_eq!(codex.never_current(), None);
+        for never in [
+            "agent-full-access",
+            "external-sandbox",
+            "permission-profile:open",
+        ] {
+            codex.keep_configs(&modes(never));
+            assert_eq!(codex.never_current().as_deref(), Some(never));
+        }
     }
 
     #[test]
@@ -9705,12 +9775,7 @@ cat >> '{log}'"#,
         let (mut stub, _) = grok_call("read", json!({}));
         stub["rawInput"]["tool_name"] = json!("stub__read");
         for (case, agent, call, tool) in [
-            (
-                "a title",
-                "codex",
-                json!({ "title": "mcp.taji.read" }),
-                None,
-            ),
+            ("a title", "codex", json!({ "title": "taji: read" }), None),
             (
                 "the model's input is not the adapter's word",
                 "codex",
@@ -9766,7 +9831,7 @@ cat >> '{log}'"#,
         );
     }
 
-    /// Codex's options as codex-acp 2.5.0 sent them for an MCP call (probed 2026-10-29).
+    /// Codex's options as codex-acp 2.18.0 sent them for an MCP call (probed 2026-12-24).
     fn codex_options() -> Vec<Value> {
         serde_json::from_value(json!([
             { "optionId": "allow_once", "name": "Allow", "kind": "allow_once" },
@@ -9835,11 +9900,15 @@ cat >> '{log}'"#,
             assert_eq!(env["INITIAL_AGENT_MODE"], "read-only");
             assert_eq!(
                 env.get("CODEX_PATH").map(PathBuf::from),
-                codex_native(&state.path().join("adapters/codex-acp@2.5.0"))
+                codex_native(&state.path().join("adapters/codex-acp@2.18.0"))
             );
             let config: Value =
                 serde_json::from_str(env["CODEX_CONFIG"].to_str().unwrap()).unwrap();
             assert_eq!(config["skills"]["bundled"]["enabled"], false);
+            assert_eq!(
+                config["sandbox_workspace_write"],
+                json!({ "network_access": false, "writable_roots": [], "exclude_slash_tmp": false, "exclude_tmpdir_env_var": false })
+            );
 
             for kept in [home.join(".grok"), codex] {
                 let link = kept.join("auth.json");
@@ -9896,7 +9965,7 @@ cat >> '{log}'"#,
     fn codexs_cursors_and_groks_always_is_kept_off_a_taji_tool_that_reaches_a_venue_alone() {
         // Codex's request names only the call's id; its `tool_call` update named the tool.
         let codex_call = |server: &str, tool: &str, arguments: Value| {
-            let seen = json!({ "toolCallId": "call_6", "kind": "execute", "title": format!("mcp.{server}.{tool}"), "status": "in_progress",
+            let seen = json!({ "toolCallId": "call_6", "kind": "execute", "title": format!("{server}: {tool}"), "status": "in_progress",
                 "rawInput": { "server": server, "tool": tool, "arguments": arguments }, "_meta": { "is_mcp_tool_call": true } });
             let asked = json!({ "toolCallId": "call_6", "kind": "execute", "status": "pending" });
             merged(&seen, &asked)
@@ -10697,6 +10766,32 @@ read l"#,
             notes[1].contains("offers no thinking option in this chat."),
             "{notes:?}"
         );
+        for (kept, sent) in [(true, "fast"), (false, "off")] {
+            let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
+            let log = agent.state.join("heard");
+            let options = |now: &str| {
+                format!(
+                    r#""configOptions":[{{"id":"mode","currentValue":"agent","options":[{{"value":"agent"}}]}},{{"id":"fast-mode","name":"Speed","currentValue":"{now}","options":[{{"value":"off"}},{{"value":"fast"}},{{"value":"ultrafast"}}]}}]"#
+                )
+            };
+            let (child, group) = fake(&format!(
+                r#"read l; echo '{{"jsonrpc":"2.0","id":0,"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true}}}}}}'
+read l; echo '{{"jsonrpc":"2.0","id":1,"result":{{"sessionId":"x1",{}}}}}'
+read l; printf '%s\n' "$l" >> '{}'; echo '{{"jsonrpc":"2.0","id":2,"result":{{{}}}}}'
+cat > /dev/null"#,
+                options("ultrafast"),
+                log.display(),
+                options(sent)
+            ));
+            let codex = ADAPTERS.iter().find(|one| one.id == "codex").unwrap();
+            let conn = Conn::open(codex, child, group, Stamper::booted(), untitled())
+                .expect("initialized");
+            *agent.conn.lock().unwrap() = Some(Arc::new(conn));
+            let ask = json!({ "agent": "codex", "desk": "d1", "config": { "fast-mode": kept } });
+            let session = started(&agent, &ask);
+            assert_eq!(sets(&log), [format!("fast-mode={sent}")]);
+            assert!(kept_of(&agent, &session, "note").is_empty());
+        }
         let refused = started(
             &agent,
             &json!({ "agent": "claude", "desk": "d2", "config": { "model": "broken" } }),
@@ -10847,7 +10942,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             .collect()
     }
 
-    /// codex 0.165.0's `login` output on stderr, as `print_login_server_start` writes it, then its success line.
+    /// codex 0.180.0's `login` output on stderr, as `print_login_server_start` writes it, then its success line.
     #[cfg(unix)]
     const CODEX_LOGIN: &str = "printf 'Starting local login server on http://localhost:1455.\\nIf your browser did not open, navigate to this URL to authenticate:\\n\\nhttps://auth.openai.com/oauth/authorize?response_type=code&state=s\\n\\nOn a remote or headless machine? Use `codex login --device-auth` instead.\\n' >&2; echo 'Successfully logged in' >&2";
 
@@ -10967,7 +11062,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             login_line(&ADAPTERS[0], state, &json!([]), path).unwrap(),
             cli
         );
-        let codex = codex_native(&state.join("adapters").join("codex-acp@2.5.0")).unwrap();
+        let codex = codex_native(&state.join("adapters").join("codex-acp@2.18.0")).unwrap();
         assert_eq!(
             login_line(
                 &ADAPTERS[1],
@@ -13158,12 +13253,10 @@ esac; done"#,
                 .status,
             200
         );
-        assert_eq!(
-            agent
-                .edit(asked!({ "session": s1, "at": 1, "text": "x" }))
-                .status,
-            400
-        );
+        for (at, text) in [(1, "x"), (0, "/plugin list")] {
+            let refused = agent.edit(asked!({ "session": s1, "at": at, "text": text }));
+            assert_eq!(refused.status, 400, "{text}");
+        }
         hold(&agent, &s1, "hang");
         let busy = agent.edit(asked!({ "session": s1, "at": 0, "text": "x" }));
         assert_eq!(busy.status, 409);
@@ -15650,6 +15743,10 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"s1","c
                 r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"The model is overloaded."}}"#,
             ),
             "read l".into(),
+            // Codex's `request_user_input_async`, which no turn waits on (codex-acp 2.18.0, probed 2026-12-24).
+            echo(
+                r#"{"jsonrpc":"2.0","id":"e2","method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Which side?","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex":{"delivery":"async"}}}}"#,
+            ),
             echo(r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}"#),
         ]
         .join("\n");

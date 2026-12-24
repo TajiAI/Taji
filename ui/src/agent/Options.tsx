@@ -29,9 +29,10 @@ export type Config = ConfigOption[];
 export type Sets = [string, Value][];
 
 const configKey = (agent: string) => `taji.agent.config.${agent}`;
-/** The categories of a model's options beside its effort: ACP's `speed` is a fast mode (Claude Code's), in an adapter's older words a `model_config` too. */
-export const MODEL_OPTIONS = ["model_config", "speed"];
-const KEPT = ["model", "thought_level", ...MODEL_OPTIONS];
+const SWITCHES = ["model_config", "speed"];
+/** The model's options beside its effort: a `model_config`, or a `speed`, ACP's word for a fast mode. */
+export const switches = (config: Config) => config.filter((one) => SWITCHES.includes(one.category ?? ""));
+const KEPT = ["model", "thought_level", ...SWITCHES];
 
 /** The picks a new chat of `agent` starts with: `agent/start`'s `config`. */
 export const keptConfig = (agent: string) => setting<Record<string, Value>>(configKey(agent), {});
@@ -113,8 +114,8 @@ export function ModelPicker({ config, onSet }: { config: Config; onSet: (sets: S
   const model = config.find((one) => one.category === "model");
   if (!model?.options?.length) return null;
   const effort = config.find((one) => one.category === "thought_level");
-  const configs = config.filter((one) => MODEL_OPTIONS.includes(one.category ?? ""));
-  const fast = configs.some((one) => one.id.startsWith("fast") && (one.currentValue === true || one.currentValue === "on"));
+  const configs = switches(config);
+  const fast = configs.some((one) => one.id.startsWith("fast") && one.currentValue !== false && one.currentValue !== "off");
   return (
     <Popover.Root>
       <PopoverTrigger ref={(trigger: HTMLElement | null) => setPanel(trigger?.closest(".agent") ?? null)} className="select cp-model" data-eid="agent.model" aria-labelledby={`${named}-word ${named}-shown`}>

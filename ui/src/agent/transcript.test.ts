@@ -40,7 +40,7 @@ test("chunks of one kind join; a tool row takes its updates by id", () => {
 });
 
 test("an agent's two messages in a row stay two: Codex's commentary, then its answer", () => {
-  // codex-acp 2.5.0 stamps each chunk with its item's `messageId` ("…what it prints.Output:" run on).
+  // codex-acp stamps each chunk with its item's `messageId` (2.18.0, ContentChunks.ts:31-37) ("…what it prints.Output:" run on).
   const chunk = (messageId: string, text: string): [string, unknown] => ["update", update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } })];
   const at = run([chunk("m1", "I'll run it"), chunk("m1", "."), chunk("m2", "Output:"), chunk("m2", " ok")]);
   expect(at.items.slice(1)).toEqual([
@@ -79,7 +79,7 @@ const options = [
   { optionId: "reject", name: "Reject", kind: "reject_once" },
 ];
 const call = update({ sessionUpdate: "tool_call", toolCallId: "t2", title: "mcp__taji__call", status: "pending" });
-const card = { request: "1", toolCall: { toolCallId: "t2", title: "mcp.taji.call", rawInput: { price: 200 } }, options };
+const card = { request: "1", toolCall: { toolCallId: "t2", title: "taji: call", rawInput: { price: 200 } }, options };
 const tool = (at: Transcript) => at.items.find((item): item is Tool => item.kind === "tool")!;
 
 test("a card folds into its tool call and takes the kernel's answer", () => {
@@ -96,7 +96,7 @@ test("a card folds into its tool call and takes the kernel's answer", () => {
 
 test("a stop while an allowed order call has not finished says it may have reached the venue", () => {
   const order = update({ sessionUpdate: "tool_call", toolCallId: "t3", title: "mcp__taji__order", status: "in_progress" });
-  const asking = { ...card, request: "3", toolCall: { toolCallId: "t3", title: "mcp.taji.order" } };
+  const asking = { ...card, request: "3", toolCall: { toolCallId: "t3", title: "taji: order" } };
   const stopped = (...frames: [string, unknown][]) => run([["update", order], ["permission", asking], ...frames, ["done", { stopReason: "cancelled" }]]).items.at(-1);
   const MAY = /may have reached the venue/;
   expect((stopped(["answered", { request: "3", option: "allow" }]) as { text: string }).text).toMatch(MAY);
@@ -487,13 +487,13 @@ test("a refused agent verb says the kernel's reason, else its code, and never wo
 });
 
 // Frames as the pinned adapters send them to a client like Taji's (no AIR, no terminal, no `_meta.terminal_output`):
-// Claude `@agentclientprotocol/claude-agent-acp@0.119.2` dist/, Codex `codex-acp` v2.5.0 src/.
+// Claude `@agentclientprotocol/claude-agent-acp@0.119.2` dist/, Codex `codex-acp` v2.18.0 src/.
 const toolOf = (frames: [string, unknown][]) => tool(run(frames));
 const part = (at: Transcript) => messages(at, "claude").at(-1)!.content as unknown as Record<string, unknown>[];
 
 test("a Codex shell command's streamed output and exit code are its console", () => {
-  // CommandReporter.ts:202-209 the start; AcpToolCallRenderer.ts:119-121 and ClientCapabilities.ts:134-138 each chunk as
-  // `_meta.terminal_output_delta`; AcpToolCallRenderer.ts:142-147 and :155-157 the end's `terminal_exit`.
+  // CommandReporter.ts:143-154 the start; AcpToolCallRenderer.ts:96-101 and ClientCapabilities.ts:107-110 each chunk as
+  // `_meta.terminal_output_delta`; AcpToolCallRenderer.ts:43 the end's `terminal_exit`.
   const shell = toolOf([
     ["update", update({ sessionUpdate: "tool_call", toolCallId: "c1", kind: "execute", title: "ls -1", status: "in_progress", rawInput: { command: "/bin/zsh -lc 'ls -1'", cwd: "/w" }, content: [{ type: "terminal", terminalId: "c1" }], _meta: { terminal_info: { cwd: "/w", terminal_id: "c1" } } })],
     ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "c1", _meta: { terminal_output_delta: { data: "a.txt\n", terminal_id: "c1" } } })],
@@ -503,6 +503,13 @@ test("a Codex shell command's streamed output and exit code are its console", ()
   expect(shell).toMatchObject({ title: "ls -1", toolKind: "execute", status: "completed", output: "a.txt\nb.txt\n", exit: 0 });
   // The `terminal` content names a terminal Taji never created: nothing of it is drawn.
   expect(output(shell)).toEqual({ console: "a.txt\nb.txt\n", exit: 0, command: "/bin/zsh -lc 'ls -1'" });
+  // AcpToolCallRenderer.ts:35-41: where the chunks missed part of it, the end carries the whole output as text.
+  const whole = toolOf([
+    ["update", update({ sessionUpdate: "tool_call", toolCallId: "c2", kind: "execute", title: "make", status: "in_progress", content: [{ type: "terminal", terminalId: "c2" }] })],
+    ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "c2", _meta: { terminal_output_delta: { data: "two\n", terminal_id: "c2" } } })],
+    ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed", content: [{ type: "content", content: { type: "text", text: "one\ntwo\n" } }], _meta: { terminal_exit: { exit_code: 0, signal: null, terminal_id: "c2" } } })],
+  ]);
+  expect(output(whole)).toEqual({ console: "one\ntwo\n", exit: 0 });
 });
 
 test("Claude's command output without the terminal capability is a console fence, under its command", () => {
@@ -521,7 +528,7 @@ test("Claude's command output without the terminal capability is a console fence
 });
 
 test("a patch is a diff per hunk, a new file all added, drawn from its card on and its input's JSON not drawn", () => {
-  // FileChangeReporter.ts:139-142 an update's hunk, :103-109 an added file (`oldText: null`); codex-acp's card names no input.
+  // FileChangeReporter.ts:152-155 an update's hunk, :116-122 an added file (`oldText: null`); codex-acp's card names no input (:63-71).
   const named = run([
     [
       "update",
@@ -578,9 +585,9 @@ test("a tool's diffs are computed once, however many chunks re-fold the transcri
 });
 
 test("a Taji tool's text result is its text, Codex's in rawOutput and Claude's in its content", () => {
-  // Codex McpToolReporter.ts:9 and :46-48 (`rawOutput = {result, error}`, no content), AcpToolCallRenderer.ts:29.
+  // Codex McpToolReporter.ts:9 and :35 (`rawOutput = {result, error}`, no content), AcpToolCallRenderer.ts:24.
   const codex = toolOf([
-    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m1", kind: "execute", title: "mcp.taji.read", status: "in_progress", rawInput: { server: "taji", tool: "read", arguments: { path: "desk" } }, _meta: { is_mcp_tool_call: true } })],
+    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m1", kind: "execute", title: "taji: read", status: "in_progress", rawInput: { server: "taji", tool: "read", arguments: { path: "desk" } }, _meta: { is_mcp_tool_call: true } })],
     ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "m1", status: "completed", rawOutput: { result: { content: [{ type: "text", text: '{"symbol":"SPY"}' }] }, error: null } })],
   ]);
   expect(codex.title).toBe("read");
@@ -593,7 +600,7 @@ test("a Taji tool's text result is its text, Codex's in rawOutput and Claude's i
   expect(claude.locations).toEqual([{ path: "/w" }]);
   expect(output(claude)).toEqual({ text: "SPY" });
   const failed = run([
-    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m3", title: "mcp.taji.read", status: "in_progress" })],
+    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m3", title: "taji: read", status: "in_progress" })],
     ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "m3", status: "failed", rawOutput: { result: null, error: { message: "No such node." } } })],
   ]);
   expect(part(failed)).toMatchObject([{ result: { text: "No such node." }, isError: true }]);
@@ -641,7 +648,7 @@ test("a refusal, a cut-off answer and a step limit end the turn incomplete, in t
 });
 
 test("a reopened chat's replayed tool calls fold as the live ones did", () => {
-  // CommandReporter.ts:153-167: history sends the start then the end, its whole output in one chunk.
+  // CommandReporter.ts:129-134: history sends the start then the end, its whole output in one chunk (AcpToolCallRenderer.ts:37-38).
   const frames: [string, unknown][] = [
     ["update", update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "List" } })],
     ["update", update({ sessionUpdate: "tool_call", toolCallId: "c1", kind: "execute", title: "ls", status: "completed", content: [{ type: "terminal", terminalId: "c1" }] })],
@@ -679,7 +686,7 @@ test("a later turn's plan is its own; Codex's update_plan folds the same", () =>
     ["update", plan("completed")],
     ["done", { stopReason: "end_turn" }],
     ["prompt", { text: "Next?" }],
-    // codex-acp 2.5.0 sends `turn/plan/updated` as the same ACP `plan` update (dist/index.js:37857).
+    // codex-acp sends `turn/plan/updated` as the same ACP `plan` update (CodexPlanStream.ts:22).
     ["update", plan("pending", "pending")],
   ]);
   expect(at.items.map((item) => item.kind)).toEqual(["user", "plan", "user", "plan"]);
@@ -750,6 +757,7 @@ test("Claude's subagents fold into the turn's one list: title, type, task, state
   // `claude` is its catch-all type; Codex types a child only by the role it assigned, so without one what it was sent leads.
   expect(subagentLabels({ title: "Reply ALPHA", role: "claude", task: "Reply." })).toEqual({ label: "Reply ALPHA", meta: undefined });
   expect(subagentLabels({ title: "Alpha", task: "Reply ALPHA" })).toEqual({ label: "Reply ALPHA", meta: "Alpha" });
+  expect(subagentLabels({ role: "explorer", task: "Find the bug" })).toEqual({ label: "Find the bug", meta: "explorer" });
   expect(subagentLabels({ title: "Alpha" })).toEqual({ label: "Alpha", meta: undefined });
   expect(messages(at, "claude").at(-1)?.content).toEqual([{ type: "data-subagents", data: { agents: (at.items[1] as { agents: unknown }).agents } }, { type: "text", text: "ALPHA and" }]);
 });
@@ -816,7 +824,7 @@ test("a card's agent always reads Always allow and carries what it grants; sever
 });
 
 test("a Taji tool reads as its own name from each agent", () => {
-  expect(["mcp__taji__read", "mcp.taji.read", "Run mcp_taji_read", "taji__read", "read"].map(toolName)).toEqual(Array(5).fill("read"));
+  expect(["mcp__taji__read", "taji: read", "Run mcp_taji_read", "taji__read", "read"].map(toolName)).toEqual(Array(5).fill("read"));
 });
 
 test("Grok's use_tool reads as the Taji tool it calls, from its first update and on its card", () => {
