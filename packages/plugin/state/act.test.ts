@@ -2,9 +2,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, test } from "
 import { QueryObserver } from "@tanstack/react-query";
 import { act, type Patch } from "./act";
 import { heard, lastSeq, queryClient, whenSeen } from "./store";
+import { holdTimers } from "@taji/kit/test/clock";
 import { quiet, until } from "@taji/kit/test/until";
 import { read } from "./wire";
 
+// A held patch's bound: only the test that names it lets it pass.
+holdTimers();
 // A kernel behind `fetch`: each post waits for the test to answer it; `/read/link` answers `served` and is counted.
 type Post = { path: string; body: unknown; answer: (status: number, body?: object) => void };
 let posts: Post[] = [];
@@ -116,8 +119,12 @@ test("a refusal leaves a field a later act wrote since, even when it holds the v
 });
 
 test("a post that never answers resolves as no answer, its field restored, and frees the key's next post", async () => {
+  jest.useFakeTimers();
   const first = act("ui/settings/set", { key: "data.yahoo", value: false }, [enabled("yahoo", false)], 20);
   const second = act("ui/settings/set", { key: "data.yahoo", value: true }, [enabled("yahoo", true)]);
+  while (posts.length < 1) await new Promise((turn) => setImmediate(turn));
+  jest.advanceTimersByTime(20);
+  jest.useRealTimers();
   expect((await first).status).toBe(0);
   expect(link().data.yahoo?.enabled).toBe(true);
   await until(() => posts.length === 2);

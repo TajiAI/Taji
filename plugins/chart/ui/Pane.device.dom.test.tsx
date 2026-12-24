@@ -1,6 +1,6 @@
 // The canvas's device-pixel box is the renderer's alone: a new one (the plot resized as its first bars land) renders no pane.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { registerDom, until } from "@taji/kit/test/dom";
+import { quiet, registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
 type Box = { inlineSize: number; blockSize: number };
@@ -32,13 +32,10 @@ const { install, sent } = await import("@taji/plugin/test");
 const { default: Pane } = await import("./Pane");
 
 const real = globalThis.fetch;
-const posted: string[] = [];
 beforeAll(() => {
   install();
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    posted.push(String(input));
-    return String(input) === "/read/desk/d/chart/1/view" ? Response.json({ symbol: "SPY", timeframe: "5m" }) : new Response("{}", { status: 404 });
-  }) as typeof fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input) === "/read/desk/d/chart/1/view" ? Response.json({ symbol: "SPY", timeframe: "5m" }) : new Response("{}", { status: 404 })) as typeof fetch;
 });
 afterAll(() => {
   globalThis.fetch = real;
@@ -47,11 +44,11 @@ afterAll(() => {
 test("a new device-pixel box of the canvas renders no pane", async () => {
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () => root.render(h(QueryClientProvider, { client: new QueryClient() }, h(Pane, { deskId: "d", paneId: 1, active: true, watched: true }))));
-  // The view is read and drawn once the pane asks for its bars; its own timer then tells the kernel the plot's width, the last thing it does unasked.
-  await until(() => sent.some((ask) => ask.product === "bars" && ask.timeframe === "5m") && posted.includes("/verb/desk/d/chart/1/set_width"));
-  await until(() => true);
-  expect(devices.length).toBeGreaterThan(0);
   const renders = () => Number(document.querySelector<HTMLElement>(".chart")!.dataset.renders);
+  // The view is read and drawn once the pane asks for its bars.
+  await until(() => sent.some((ask) => ask.product === "bars" && ask.timeframe === "5m"));
+  await quiet(() => String(renders()));
+  expect(devices.length).toBeGreaterThan(0);
   const before = renders();
   for (const [w, h] of [
     [1600, 1000],

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { until } from "@taji/kit/test/until";
 import { heard } from "@taji/plugin/test";
 import { answerCaptures, captured, entering, MAX_EDGE, paneBox, ready, serial, told } from "./capture";
@@ -79,7 +79,10 @@ test("the window refusing the shot, or no window, is no_window", async () => {
 Object.assign(globalThis, { window: globalThis });
 const posts: { url: string; body: unknown }[] = [];
 const realFetch = globalThis.fetch;
-afterEach(() => void (globalThis.fetch = realFetch));
+afterEach(() => {
+  jest.useRealTimers();
+  globalThis.fetch = realFetch;
+});
 
 test("outside Taji's window the frame is answered with a ui/captured no_window post", async () => {
   posts.length = 0;
@@ -148,14 +151,27 @@ test("in Taji's window a framed pane's text is its frame's answer; a pane not dr
 });
 
 test("a frame that never answers rendered fails its ask, naming the pane, after the wait; the error is posted and the next ask still taken", async () => {
-  const never = () => new Promise<never>(() => undefined);
-  await expect(told({ id: "x", of: "pane", pane: "1", as: "text" }, true, paneOf, focused, never, 20)).rejects.toThrow("pane 1");
+  jest.useFakeTimers();
+  let asked = 0;
+  const never = () => (asked++, new Promise<never>(() => undefined));
+  const turn = () => new Promise((settled) => setImmediate(settled));
+  const taken = async (count: number) => {
+    while (asked < count) await turn();
+  };
+  const failed = told({ id: "x", of: "pane", pane: "1", as: "text" }, true, paneOf, focused, never, 20).catch(String);
+  await taken(1);
+  jest.advanceTimersByTime(20);
+  expect(await failed).toContain("pane 1");
   const sent: unknown[] = [];
   const take = serial((ask: { id: string; of: "pane"; pane: string; as: "text" }) => told(ask, true, paneOf, focused, never, 20), (body) => sent.push(body));
-  const at = performance.now();
   take({ id: "y", of: "pane", pane: "1", as: "text" });
   take({ id: "z", of: "pane", pane: "9", as: "text" });
+  await taken(2);
+  jest.advanceTimersByTime(19);
+  await turn();
+  expect(sent).toEqual([]);
+  jest.advanceTimersByTime(1);
+  jest.useRealTimers();
   await until(() => sent.length === 2);
-  expect(performance.now() - at).toBeGreaterThanOrEqual(19);
   expect(sent).toEqual([{ id: "y", error: "no_window" }, { id: "z", error: "no_pane" }]);
 });
