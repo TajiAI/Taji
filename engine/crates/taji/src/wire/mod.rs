@@ -4616,14 +4616,14 @@ fn connection(stream: &TcpStream, wire: &Arc<Wire>, door: &Door) {
     {
         agent.forget_desk(desk);
     }
-    if let Some((target, by, asked, client, body)) = acting
-        && (200..300).contains(&reply.status)
-    {
+    if let Some((target, by, asked, client, body)) = acting {
         let answered = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
-        let call = by
-            .as_ref()
-            .and_then(|chat| agent.call_of(&chat.session, &target, &body));
-        events.acted(&target, &answered, by, call, asked, client);
+        if events::tells(&target, reply.status, &answered) {
+            let call = by
+                .as_ref()
+                .and_then(|chat| agent.call_of(&chat.session, &target, &body));
+            events.acted(&target, &answered, by, call, asked, client);
+        }
     }
     let reply = finish(reply, "");
     if let Some(route) = route {

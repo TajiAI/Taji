@@ -1990,6 +1990,35 @@ impl Installed {
         let (n, report) = self
             .stored_checked(id, head, &files, &m, note, from)
             .await?;
+        let expected_changed = head.map_or_else(Vec::new, |prev| {
+            crate::expected::moved_plugin(&self.expected(id, prev), &self.expected(id, n))
+        });
+        let (serves, added) = self.followed(id, n, m, &expected_changed).await?;
+        self.retire(floating, id, serves);
+        Ok(PluginWritten {
+            name: format!("{id}@{n}"),
+            version: n,
+            seated: serves.then_some(n),
+            hosts,
+            added,
+            expected_changed,
+            report,
+        })
+    }
+
+    /// `id`'s head `n`, stored, [`Self::place`]d where the record follows its
+    /// head; answers as [`Self::place`] does.
+    ///
+    /// # Errors
+    /// [`Self::place`]'s, carrying `expected_changed` where the version, which
+    /// stays stored, changed any.
+    async fn followed(
+        &self,
+        id: &str,
+        n: u32,
+        m: Manifest,
+        expected_changed: &[String],
+    ) -> Result<(bool, Vec<String>), Reply> {
         let follow = self.written(id).is_some_and(|w| w.follow);
         let placed = if follow {
             self.place(id, n, true, m).await
@@ -2000,22 +2029,14 @@ impl Installed {
             // Its row names the head, stored whether or not a seat followed.
             self.registry.moved();
         }
-        let (serves, added) = placed?;
-        self.retire(floating, id, serves);
-        let expected_changed = match (report.as_ref(), head) {
-            (Some(_), Some(prev)) => {
-                crate::expected::moved_plugin(&self.expected(id, prev), &self.expected(id, n))
+        placed.map_err(|mut refused| {
+            if !expected_changed.is_empty()
+                && let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(&refused.body)
+            {
+                body["expected_changed"] = json!(expected_changed);
+                refused.body = body.to_string().into_bytes();
             }
-            _ => Vec::new(),
-        };
-        Ok(PluginWritten {
-            name: format!("{id}@{n}"),
-            version: n,
-            seated: serves.then_some(n),
-            hosts,
-            added,
-            expected_changed,
-            report,
+            refused
         })
     }
 
@@ -4816,12 +4837,32 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 "v3",
                 Some((3000, "settlement_date,short_interest\n2026-01-30,3000\n")),
             );
-            let v4 = with_expected("v4", None);
+            let mut v4 = with_expected("v4", None);
+            v4[0] = file("main.ts", "throw new Error(\"no start\");\n");
 
             stored(&rig, "mine", v1);
             stored(&rig, "mine", v2);
-            stored(&rig, "mine", v3);
-            stored(&rig, "mine", v4.clone());
+            stored(&rig, "mine", v3.clone());
+
+            // Identical files on head store nothing and answer empty expected_changed on PluginWritten.
+            let again = write(&rig, "mine", Some(3), v3).unwrap();
+            assert_eq!(again["expected_changed"], json!([]));
+
+            let dropped = "two-prints (the trader said so): case was dropped".to_owned();
+            assert_eq!(kept(&rig, "mine", v4.clone()), 4);
+            let m = Files::parse(v4).unwrap();
+            let m = Manifest::try_parse(m.manifest()).unwrap();
+            for changed in [vec![dropped.clone()], vec![]] {
+                let seat = (rig.installed).followed("mine", 4, m.clone(), &changed);
+                let (status, error, body) =
+                    refused(rig.rt.block_on(seat).map(crate::wire::to_wire));
+                assert_eq!((status, error.as_str()), (502, "start"));
+                assert_eq!(
+                    body.get("expected_changed"),
+                    (!changed.is_empty()).then_some(&json!(changed)),
+                    "a seat refused after the store tells what the version changed"
+                );
+            }
 
             let read = versions(&rig, "mine");
             let list = read["versions"].as_array().unwrap();
@@ -4834,14 +4875,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                     "two-prints (the trader said so): `short_interest` at 2026-01-30 was 1500, now 3000; inputs changed"
                 ])
             );
-            assert_eq!(
-                list[3]["expected_changed"],
-                json!(["two-prints (the trader said so): case was dropped"])
-            );
-
-            // Identical files on head store nothing and answer empty expected_changed on PluginWritten.
-            let again = write(&rig, "mine", Some(4), v4).unwrap();
-            assert_eq!(again["expected_changed"], json!([]));
+            assert_eq!(list[3]["expected_changed"], json!([dropped]));
 
             // plugins.json must gain no member on Version so older kernels can still read it.
             let record_json = std::fs::read_to_string(rig.state().join("plugins.json")).unwrap();

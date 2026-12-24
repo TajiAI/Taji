@@ -40,7 +40,8 @@ pub struct EventLog {
 }
 
 /// One thing that happened: an order's outcome, an approval parked, an approved act refused, a venue's relink due, an
-/// agent's desk write, a phone signed in, a strategy held, or a plugin's row. A member a kind does not carry is `null`.
+/// agent's desk write or its plugin write that changed an expected answer, a phone signed in, a strategy held, or a
+/// plugin's row. A member a kind does not carry is `null`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Event {
     /// Counts up from the boot's Unix microsecond.
@@ -129,7 +130,7 @@ pub struct Deed {
     pub kind: EventKind,
     /// The event in words.
     pub title: Option<String>,
-    /// A refusal's or rejection's reason, a halt's reason, a `plugin` row's detail.
+    /// A refusal's or rejection's reason, a halt's reason, a `plugin` row's detail, an `acted` row's `expected_changed`, one sentence to a line.
     pub words: Option<String>,
     /// The order's id.
     pub order: Option<String>,
@@ -709,8 +710,8 @@ impl Events {
         self.append(state, batch);
     }
 
-    /// An agent's desk write that answered 2xx ([`acts`]): an `acted` row titled
-    /// by [`act_title`], `agent` the chat [`crate::agent::Agent::tagged`] named,
+    /// An agent's act that is a row ([`tells`]): an `acted` one titled
+    /// by [`act_title`], its `words` [`expected_changed`]'s, `agent` the chat [`crate::agent::Agent::tagged`] named,
     /// `call` its tool call [`crate::agent::Agent::call_of`] named, `request` the chat's ([`super::Asked`]), `client` the outside client, `node` the answer's, `undo` `{desk, seq}` when
     /// the answer's `seq` is a `desk/<desk>/undo` frame's: an act that moved no
     /// undo answer offers none. A client's act on a desk frames `agent/clients/<desk>`.
@@ -725,6 +726,7 @@ impl Events {
     ) {
         let mut ev = row((self.now)(), EventKind::Acted);
         ev.deed.title = Some(act_title(target));
+        ev.deed.words = expected_changed(target, answer);
         ev.deed.who = Some("agent".into());
         ev.agent = agent;
         ev.call = call;
@@ -850,10 +852,34 @@ fn row(at_utc: i64, kind: EventKind) -> Event {
     }
 }
 
-/// Whether a verb `target` is a desk write an agent's 2xx makes an `acted` row
-/// of: its first segment `desk` or `desks`.
+/// Whether an agent's answered verb `target` may be an `acted` row ([`tells`]):
+/// a desk write, its first segment `desk` or `desks`, or a plugin's write or edit.
 pub(super) fn acts(target: &str) -> bool {
-    matches!(target.split('/').next(), Some("desk" | "desks"))
+    matches!(
+        target.split('/').collect::<Vec<_>>()[..],
+        ["desk" | "desks", ..] | ["plugins", _, "write" | "edit"]
+    )
+}
+
+/// Whether `target`, which [`acts`], answered `status` with `answer` is an
+/// `acted` row: a desk write's 2xx, or a write that changed an expected answer,
+/// stored though its seat was then refused.
+pub(super) fn tells(target: &str, status: u16, answer: &Value) -> bool {
+    (200..300).contains(&status) && !target.starts_with("plugins/")
+        || expected_changed(target, answer).is_some()
+}
+
+/// The sentences of `answer`'s `expected_changed`, one to a line, off the
+/// writes whose answers the kernel puts them in; `None` with none.
+fn expected_changed(target: &str, answer: &Value) -> Option<String> {
+    let (["plugins", _, "write" | "edit"] | ["desk", _, "indicators", "write"]) =
+        target.split('/').collect::<Vec<_>>()[..]
+    else {
+        return None;
+    };
+    let sentences = answer["expected_changed"].as_array()?;
+    let sentences: Vec<&str> = sentences.iter().filter_map(Value::as_str).collect();
+    (!sentences.is_empty()).then(|| sentences.join("\n"))
 }
 
 /// An act's title in words: a chart tool's name with spaces, an add's object,
@@ -1888,6 +1914,7 @@ mod tests {
             ("desk/d1/layout/add_pane", "layout add pane"),
             ("desk/d1/switch", "desk switch"),
             ("desks/new", "new desk"),
+            ("plugins/mine/write", "mine write"),
         ] {
             assert_eq!(act_title(target), title, "{target}");
         }
@@ -1896,6 +1923,11 @@ mod tests {
             ("desks/new", true),
             ("trading/taji_sim/draft/stage", false),
             ("link/prefer", false),
+            ("plugins/mine/write", true),
+            ("plugins/mine/edit", true),
+            ("plugins/mine/check", false),
+            ("plugins/mine/seat", false),
+            ("plugins/install", false),
         ] {
             assert_eq!(acts(target), acts_on, "{target}");
         }
@@ -1953,6 +1985,99 @@ mod tests {
                 &json!("desk/d1/watches")
             )
         );
+    }
+
+    /// Over the wire: the agent's plugin write is a row only where it changed an expected answer,
+    /// its seat refused or not, and its indicator's row carries the same sentences; no other verb's
+    /// answer puts words on one.
+    #[test]
+    fn a_plugin_write_makes_a_row_only_when_an_expected_answer_changed() {
+        use super::super::tests::{AGENT, TOKEN, http, wire};
+        let [one, two] = [
+            "two-prints (the trader said so): `short_interest` at 2026-01-30 was 1500, now 3000",
+            "flat (worked by hand): case was dropped",
+        ];
+        let both = format!("{one}\n{two}");
+        let addr = wire(
+            |req: Request| {
+                let body: Value = serde_json::from_slice(&req.body).expect("json");
+                Reply::json(body["status"].as_u64().unwrap() as u16, &body["answer"])
+            },
+            Stamper::booted(),
+        );
+        let rows = || {
+            let (status, body) = http(
+                addr,
+                &format!(
+                    "GET /read/events HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"
+                ),
+            );
+            assert_eq!(status, 200);
+            let body: Value = serde_json::from_str(&body).unwrap();
+            body["rows"].as_array().unwrap().clone()
+        };
+        let changed = |sentences: &[&str]| json!({ "expected_changed": sentences });
+        let start = json!({ "error": "start", "reason": "no start", "expected_changed": [one] });
+        let check = json!({ "error": "check", "reason": "expected: two-prints" });
+        let mut held = 0;
+        for (target, token, status, answer, row) in [
+            ("plugins/mine/write", AGENT, 200, changed(&[]), None),
+            (
+                "plugins/mine/write",
+                AGENT,
+                200,
+                changed(&[one, two]),
+                Some(("mine write", json!(both))),
+            ),
+            (
+                "plugins/mine/edit",
+                AGENT,
+                200,
+                changed(&[one]),
+                Some(("mine edit", json!(one))),
+            ),
+            (
+                "plugins/mine/write",
+                AGENT,
+                502,
+                start,
+                Some(("mine write", json!(one))),
+            ),
+            ("plugins/mine/write", AGENT, 422, check, None),
+            ("plugins/mine/write", TOKEN, 200, changed(&[one]), None),
+            (
+                "desk/d1/indicators/write",
+                AGENT,
+                200,
+                changed(&[one]),
+                Some(("indicators write", json!(one))),
+            ),
+            (
+                "desk/d1/indicators/write",
+                AGENT,
+                200,
+                changed(&[]),
+                Some(("indicators write", Value::Null)),
+            ),
+            (
+                "desk/d1/watches/add",
+                AGENT,
+                200,
+                changed(&[one]),
+                Some(("add alert", Value::Null)),
+            ),
+        ] {
+            let body = json!({ "status": status, "answer": answer }).to_string();
+            let sent = format!(
+                "POST /verb/{target} HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {token}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            assert_eq!(http(addr, &sent).0, status);
+            let all = rows();
+            let new = (all.get(held)).map(|r| (r["title"].as_str().unwrap(), r["words"].clone()));
+            assert_eq!(new, row, "{target} {status} {answer}");
+            held = all.len();
+        }
     }
 
     /// Over the wire: a chat's act is the request the chat was answering as the act arrived, on
