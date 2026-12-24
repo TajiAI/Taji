@@ -8548,41 +8548,9 @@ cat >> '{log}'"#,
         }
     }
 
-    /// An order Taji holds until its rule passes, on the symbol closed, counts
-    /// in what the close withdraws; a held spread over it does not.
-    #[test]
-    fn a_close_counts_the_orders_taji_holds_on_its_symbol() {
-        let held = |kind: Value| {
-            let row = json!({ "intent_id": taji_types::ids::mint("intent"),
-                "account": "taji_sim", "symbol": "SPY", "kind": kind, "state": "held",
-                "held_by": "taji", "note": null, "why": null, "suspended": null });
-            taji_trading::Order::Held(serde_json::from_value(row).expect("a held row"))
-        };
-        let put = |strike: &str, side: &str| {
-            json!({ "instrument": format!("option:SPY261016P00{strike}000"),
-                "side": side, "ratio": 1 })
-        };
-        let rows = [
-            held(
-                json!({ "Order": { "instrument": { "Equity": { "symbol": "SPY" } },
-                "side": "Sell", "qty": "30", "entry": "Market", "tif": "Day" } }),
-            ),
-            held(
-                json!({ "Spread": { "legs": [put("500", "Sell"), put("495", "Buy")],
-                "qty": "1", "net": { "Credit": "1.20" }, "tif": "Day" } }),
-            ),
-        ];
-        let book = json!({ "positions": [position("SPY", 30)] });
-        let kernel = kernel_with(
-            &book_of("taji_sim", &rows, &[]),
-            vec![("GET", "/read/trading/taji_sim/account", 200, book)],
-        );
-        let path = "verb/trading/taji_sim/positions/SPY/close";
-        assert_eq!(card_order(path, json!({}), &kernel)["withdraws"], 1);
-    }
-
     /// A close's card names, beside its market order, every working order and
-    /// exit on the symbol the close first withdraws.
+    /// exit on the symbol the close first withdraws: an order Taji holds until
+    /// its rule passes counts, a held spread over the symbol does not.
     #[test]
     fn a_close_names_the_positions_net_at_market_what_it_withdraws_first_and_a_flat_one_says_so() {
         let (spy, msft) = (
@@ -8596,39 +8564,67 @@ cat >> '{log}'"#,
             Some(taji_trading::LineState::Working),
             None,
         );
-        let paths = book_of("taji_sim", &[short_cover, working(msft)], &[]);
-        let book = json!({ "positions": [position("SPY", -30), position("QQQ", 0)] });
-        let kernel = kernel_with(
-            &paths,
-            vec![("GET", "/read/trading/taji_sim/account", 200, book.clone())],
+        let held = |kind: Value| {
+            let row = json!({ "intent_id": taji_types::ids::mint("intent"),
+                "account": "taji_sim", "symbol": "SPY", "kind": kind, "state": "held",
+                "held_by": "taji", "note": null, "why": null, "suspended": null });
+            taji_trading::Order::Held(serde_json::from_value(row).expect("a held row"))
+        };
+        let put = |strike: &str, side: &str| {
+            json!({ "instrument": format!("option:SPY261016P00{strike}000"),
+                "side": side, "ratio": 1 })
+        };
+        let waiting = held(
+            json!({ "Order": { "instrument": { "Equity": { "symbol": "SPY" } },
+            "side": "Sell", "qty": "30", "entry": "Market", "tif": "Day" } }),
         );
-        let close = card_order(
-            "verb/trading/taji_sim/positions/equity%3ASPY/close",
-            json!({}),
-            &kernel,
+        let spread = held(
+            json!({ "Spread": { "legs": [put("500", "Sell"), put("495", "Buy")],
+            "qty": "1", "net": { "Credit": "1.20" }, "tif": "Day" } }),
         );
-        assert_eq!(
-            close,
-            card(
-                json!({ "act": "close", "account": "taji_sim", "live": false,
-                "legs": [leg("buy", "30", "SPY", json!("market"), Value::Null, Value::Null)],
-                "withdraws": 1 })
-            )
-        );
-        assert_eq!(
-            card_order(
-                "verb/trading/taji_sim/positions/QQQ/close",
-                json!({}),
-                &kernel
-            )["said"],
-            "nothing is held on QQQ"
-        );
+        let read = |net: i64| {
+            let book = json!({ "positions": [position("SPY", net), position("QQQ", 0)] });
+            ("GET", "/read/trading/taji_sim/account", 200, book)
+        };
+        for (case, spelled, net, side, rows) in [
+            (
+                "a working order, not MSFT's",
+                "equity%3ASPY",
+                -30,
+                "buy",
+                [short_cover, working(msft)],
+            ),
+            (
+                "an order Taji holds, not a spread",
+                "SPY",
+                30,
+                "sell",
+                [waiting, spread],
+            ),
+        ] {
+            let kernel = kernel_with(&book_of("taji_sim", &rows, &[]), vec![read(net)]);
+            let path = format!("verb/trading/taji_sim/positions/{spelled}/close");
+            assert_eq!(
+                card_order(&path, json!({}), &kernel),
+                card(
+                    json!({ "act": "close", "account": "taji_sim", "live": false,
+                    "legs": [leg(side, "30", "SPY", json!("market"), Value::Null, Value::Null)],
+                    "withdraws": 1 })
+                ),
+                "{case}"
+            );
+            let flat = "verb/trading/taji_sim/positions/QQQ/close";
+            assert_eq!(
+                card_order(flat, json!({}), &kernel)["said"],
+                "nothing is held on QQQ",
+                "{case}"
+            );
+        }
         // The book's orders unread: the count is unknown, never zero.
-        let unread = kernel_of(vec![("GET", "/read/trading/taji_sim/account", 200, book)]);
         let close = card_order(
             "verb/trading/taji_sim/positions/SPY/close",
             json!({}),
-            &unread,
+            &kernel_of(vec![read(-30)]),
         );
         assert_eq!(
             (close["withdraws"].clone(), close["legs"][0]["qty"].clone()),
@@ -9211,7 +9207,7 @@ cat >> '{log}'"#,
     }
 
     #[test]
-    fn groks_home_is_tajis_holding_links_to_the_users_login_and_tajis_skill() {
+    fn groks_and_codexs_homes_are_tajis_holding_links_to_the_users_login_and_tajis_skill() {
         let grok = &ADAPTERS[3];
         assert_eq!(grok.command, ["grok", "agent", "stdio"]);
         assert!(grok.package.is_none() && pinned(grok).is_none() && grok.modes.is_none());
@@ -9227,25 +9223,46 @@ cat >> '{log}'"#,
                 ]
             );
             assert!(launch.args.is_empty());
-            let link = home.join(".grok/auth.json");
-            assert!(
-                std::fs::symlink_metadata(&link)
-                    .unwrap()
-                    .file_type()
-                    .is_symlink(),
-                "a link, never a copy"
-            );
-            assert!(std::fs::read_link(&link).unwrap().ends_with("auth.json"));
-            assert_eq!(
-                std::fs::read_link(home.join(".grok/skills/taji")).ok(),
-                skill_dir()
-            );
             assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, ".grok alone");
+
+            let env: HashMap<_, _> = codex_launch(state.path())
+                .unwrap()
+                .env
+                .into_iter()
+                .collect();
+            let codex = state.path().join("codex");
+            assert_eq!(env["CODEX_HOME"], codex.as_os_str());
+            assert_eq!(env["INITIAL_AGENT_MODE"], "read-only");
             assert_eq!(
-                std::fs::read_dir(home.join(".grok")).unwrap().count(),
-                2,
-                "the login's link and skills/"
+                env.get("CODEX_PATH").map(PathBuf::from),
+                codex_native(&state.path().join("adapters/codex-acp@2.5.0"))
             );
+            let config: Value =
+                serde_json::from_str(env["CODEX_CONFIG"].to_str().unwrap()).unwrap();
+            assert_eq!(config["skills"]["bundled"]["enabled"], false);
+
+            for kept in [home.join(".grok"), codex] {
+                let link = kept.join("auth.json");
+                assert!(
+                    std::fs::symlink_metadata(&link)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink(),
+                    "a link, never a copy: {}",
+                    link.display()
+                );
+                assert!(std::fs::read_link(&link).unwrap().ends_with("auth.json"));
+                assert_eq!(
+                    std::fs::read_link(kept.join("skills/taji")).ok(),
+                    skill_dir()
+                );
+                assert_eq!(
+                    std::fs::read_dir(&kept).unwrap().count(),
+                    2,
+                    "the login's link and skills/ alone: {}",
+                    kept.display()
+                );
+            }
         }
     }
 
@@ -9823,45 +9840,6 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","name":"Mo
         assert!(package["version"].is_string(), "{}", entry.display());
     }
 
-    #[test]
-    fn codexs_home_is_tajis_holding_links_to_the_users_login_and_tajis_skill() {
-        let state = tempfile::tempdir().unwrap();
-        for _ in 0..2 {
-            let env: HashMap<_, _> = codex_launch(state.path())
-                .unwrap()
-                .env
-                .into_iter()
-                .collect();
-            let home = state.path().join("codex");
-            assert_eq!(env["CODEX_HOME"], home.as_os_str());
-            assert_eq!(env["INITIAL_AGENT_MODE"], "read-only");
-            assert_eq!(
-                env.get("CODEX_PATH").map(PathBuf::from),
-                codex_native(&state.path().join("adapters/codex-acp@2.5.0"))
-            );
-            let config: Value =
-                serde_json::from_str(env["CODEX_CONFIG"].to_str().unwrap()).unwrap();
-            assert_eq!(config["skills"]["bundled"]["enabled"], false);
-            let link = home.join("auth.json");
-            assert!(
-                std::fs::symlink_metadata(&link)
-                    .unwrap()
-                    .file_type()
-                    .is_symlink()
-            );
-            assert!(std::fs::read_link(&link).unwrap().ends_with("auth.json"));
-            assert_eq!(
-                std::fs::read_link(home.join("skills/taji")).ok(),
-                skill_dir()
-            );
-            assert_eq!(
-                std::fs::read_dir(&home).unwrap().count(),
-                2,
-                "the two links alone"
-            );
-        }
-    }
-
     /// `reply`'s `config`, each option's current value by id.
     #[cfg(unix)]
     fn current(reply: &Reply) -> serde_json::Map<String, Value> {
@@ -10238,43 +10216,6 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             kept.iter()
                 .any(|frame| frame.starts_with("event: error") && frame.contains("never runs")),
             "{kept:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_edit_carries_the_chats_options_to_its_new_chat() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &s1, "one");
-        assert_eq!(
-            agent
-                .config(asked!({ "session": s1, "id": "model", "value": "sonnet" }))
-                .status,
-            200
-        );
-        let edited = verb(
-            "edit",
-            json!({ "session": s1, "at": 0, "text": "ONE" }),
-            |body| agent.edit(body),
-        );
-        assert_eq!(
-            edited.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&edited.body)
-        );
-        let (_, fork) = agent
-            .open(
-                serde_json::from_slice::<Value>(&edited.body).unwrap()["session"]
-                    .as_str()
-                    .unwrap(),
-            )
-            .unwrap();
-        assert_eq!(fork.current()["model"], "sonnet");
-        assert_eq!(
-            sets(&log),
-            ["mode=auto", "model=sonnet", "mode=auto", "model=sonnet"]
         );
     }
 
@@ -12159,27 +12100,45 @@ esac; done"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_chat_loaded_twice_is_one_replay_in_its_text() {
-        let state = tempfile::tempdir().unwrap().keep();
-        std::fs::write(state.join("agent-panel.json"), r#"{"desks":{"d1":"old"}}"#).unwrap();
-        let replay = r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"old","cwd":"x"}]}}'
+    fn a_loaded_chat_keeps_its_own_replay_and_loaded_twice_is_one_replay_in_its_text() {
+        let replay = r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"old","cwd":"x","title":"hi"}]}}'
 read l; case "$l" in *session/load*old*) ;; *) exit 1;; esac
 echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"old","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}'
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"not this chat"}}}}'
 echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"old","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"stale"}}}}'
 echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
 read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#;
-        for _ in 0..2 {
-            let agent = Agent::new(state.clone(), 0);
-            adapter(&agent, replay);
-            assert_eq!(
-                started(&agent, &json!({ "agent": "claude", "desk": "d1" })),
-                "old"
-            );
-            agent.stop();
-            assert_eq!(
-                std::fs::read_to_string(text_path(&state, "old").unwrap()).unwrap(),
-                "hi\n\nstale"
-            );
+        for (case, book, start) in [
+            (
+                "by its id, on an empty book",
+                None,
+                json!({ "agent": "claude", "desk": "d1", "session": "old" }),
+            ),
+            (
+                "as its desk's last chat",
+                Some(r#"{"desks":{"d1":"old"}}"#),
+                json!({ "agent": "claude", "desk": "d1" }),
+            ),
+        ] {
+            let state = tempfile::tempdir().unwrap().keep();
+            if let Some(book) = book {
+                std::fs::write(state.join("agent-panel.json"), book).unwrap();
+            }
+            for load in 1..=2 {
+                eprintln!("case: {case}, load {load}");
+                let agent = Agent::new(state.clone(), 0);
+                adapter(&agent, replay);
+                assert_eq!(started(&agent, &start), "old");
+                let (kept, _) = agent.frames("old").unwrap();
+                assert_eq!(kept.len(), 3, "two chunks and the turn: {kept:?}");
+                assert!(kept[0].contains("user_message_chunk"), "{kept:?}");
+                assert!(kept[1].contains("stale"), "{kept:?}");
+                agent.stop();
+                assert_eq!(
+                    std::fs::read_to_string(text_path(&state, "old").unwrap()).unwrap(),
+                    "hi\n\nstale"
+                );
+            }
         }
     }
 
@@ -12314,27 +12273,6 @@ exit 0"#,
         until("the adapter ended and was killed", || {
             !conn.alive() && gone(conn.group.pid)
         });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_reopened_chat_is_loaded_and_its_replay_kept() {
-        let agent = on(
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"old","cwd":"x","title":"hi"}]}}'
-read l; case "$l" in *session/load*old*) ;; *) exit 1;; esac
-echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"old","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}'
-echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"not this chat"}}}}'
-echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#,
-        );
-        let session = started(
-            &agent,
-            &json!({ "agent": "claude", "desk": "d1", "session": "old" }),
-        );
-        assert_eq!(session, "old");
-        let (kept, _) = agent.frames("old").unwrap();
-        assert_eq!(kept.len(), 2, "{kept:?}");
-        assert!(kept[0].contains("user_message_chunk"), "{kept:?}");
     }
 
     /// A Agent on a fake adapter that answers by method, logging each line
@@ -12657,10 +12595,16 @@ esac; done"#,
 
     #[cfg(unix)]
     #[test]
-    fn editing_the_first_question_starts_a_new_chat_and_no_other_edit_runs_mid_turn() {
+    fn editing_the_first_question_starts_a_new_chat_on_the_same_options_and_none_runs_mid_turn() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         turn(&agent, &s1, "one");
+        assert_eq!(
+            agent
+                .config(asked!({ "session": s1, "id": "model", "value": "sonnet" }))
+                .status,
+            200
+        );
         assert_eq!(
             agent
                 .edit(asked!({ "session": s1, "at": 1, "text": "x" }))
@@ -12674,7 +12618,11 @@ esac; done"#,
             .held
             .busy
             .store(false, Ordering::SeqCst);
-        let edited = agent.edit(asked!({ "session": s1, "at": 0, "text": "ONE" }));
+        let edited = verb(
+            "edit",
+            json!({ "session": s1, "at": 0, "text": "ONE" }),
+            |body| agent.edit(body),
+        );
         assert_eq!(
             edited.status,
             200,
@@ -12683,6 +12631,14 @@ esac; done"#,
         );
         assert_eq!(heard(&log).matches("session/new").count(), 2);
         assert!(!heard(&log).contains("session/fork"));
+        let (_, fork) = agent
+            .open(body(&edited)["session"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(fork.current()["model"], "sonnet");
+        assert_eq!(
+            sets(&log),
+            ["mode=auto", "model=sonnet", "mode=auto", "model=sonnet"]
+        );
     }
 
     #[cfg(unix)]
@@ -13686,21 +13642,31 @@ exec sleep 30"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_warm_starts_the_adapter_and_a_start_after_it_and_a_second_warm_spawn_nothing_more() {
-        let host = Host::new(true, true, &serving());
-        let agent = warmed(&host);
-        agent.warm();
-        until("the adapter runs", || running(&agent));
-        assert_eq!(host.spawned(), 1);
-        assert!(agent.book.lock().unwrap().desks.is_empty());
-        assert!(!agent.state.join("agent-panel.json").exists());
+    fn a_start_after_a_warm_or_during_it_and_a_second_warm_spawn_nothing_more() {
+        for (case, slow) in [("a start after it", ""), ("a start during it", "sleep 1\n")] {
+            eprintln!("case: {case}");
+            let host = Host::new(true, true, &format!("{slow}{}", serving()));
+            let agent = warmed(&host);
+            agent.warm();
+            until("the adapter launches", || host.spawned() == 1);
+            if slow.is_empty() {
+                until("the adapter runs", || running(&agent));
+            } else {
+                assert!(!running(&agent), "still initializing");
+            }
+            assert_eq!(host.spawned(), 1, "{case}");
+            assert!(agent.book.lock().unwrap().desks.is_empty(), "{case}");
+            assert!(!agent.state.join("agent-panel.json").exists(), "{case}");
 
-        assert_eq!(
-            started(&agent, &json!({ "agent": "claude", "desk": "d1" })),
-            "s1"
-        );
-        agent.warming().join().unwrap();
-        assert_eq!(host.spawned(), 1);
+            assert_eq!(
+                started(&agent, &json!({ "agent": "claude", "desk": "d1" })),
+                "s1",
+                "{case}"
+            );
+            assert_eq!(host.spawned(), 1, "{case}");
+            agent.warming().join().unwrap();
+            assert_eq!(host.spawned(), 1, "{case}: a second warm");
+        }
     }
 
     #[cfg(unix)]
@@ -13729,22 +13695,6 @@ exec sleep 30"#,
         let conn = held.as_ref().expect("still connected");
         assert_eq!(conn.agent.id, "codex");
         assert!(conn.alive());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_click_during_the_warm_waits_for_it_and_reuses_its_adapter() {
-        let slow = format!("sleep 1\n{}", serving());
-        let host = Host::new(true, true, &slow);
-        let agent = warmed(&host);
-        agent.warm();
-        until("the adapter launches", || host.spawned() == 1);
-        assert!(!running(&agent), "still initializing");
-        assert_eq!(
-            started(&agent, &json!({ "agent": "claude", "desk": "d1" })),
-            "s1"
-        );
-        assert_eq!(host.spawned(), 1);
     }
 
     #[cfg(unix)]
@@ -14018,34 +13968,6 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
     }
 
     #[test]
-    fn a_relay_says_its_own_turns_stop_and_question_and_no_others() {
-        let mut relay = relay_in_turn("claude");
-        let done = sse("done", &json!({ "stopReason": "cancelled" }));
-        assert!(matches!(relay.step(&done, "s1", 7), Some(Said::Stopped)));
-        assert!(!relay.pending(), "a stop ends the turn");
-        assert!(
-            relay.step(&done, "s1", 7).is_none(),
-            "a window's turn that was cancelled says nothing"
-        );
-
-        let mut relay = relay_in_turn("claude");
-        let asked = sse(
-            "question",
-            &json!({ "request": "3", "message": "Which account?", "requestedSchema": {} }),
-        );
-        match relay.step(&asked, "s1", 7) {
-            Some(Said::Question(text)) => assert_eq!(text, "Which account?"),
-            _ => panic!("a question of our turn is said"),
-        }
-        assert!(relay.pending(), "a question does not end the turn");
-        let mut other = Relay::new("claude");
-        assert!(
-            other.step(&asked, "s1", 7).is_none(),
-            "a question of no turn of ours"
-        );
-    }
-
-    #[test]
     fn a_relay_is_doing_the_newest_plan_step_or_tool_kind_and_never_a_title() {
         let mut relay = relay_in_turn("claude");
         assert_eq!(relay.doing(), None);
@@ -14110,10 +14032,13 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
                 &json!({ "sessionId": "s1", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } }),
             )
         };
+        let asked = sse(
+            "question",
+            &json!({ "request": "3", "message": "Which account?", "requestedSchema": {} }),
+        );
         let done = |reason: &str| sse("done", &json!({ "stopReason": reason }));
         let voice = json!({ "channel": "voice", "name": "Voice", "ask": 7 });
-        let mut relay = Relay::new("claude");
-        let mut said = |frames: &[String]| -> Vec<String> {
+        let said = |relay: &mut Relay, frames: &[String]| -> Vec<String> {
             frames
                 .iter()
                 .filter_map(|frame| relay.step(frame, "s1", 7))
@@ -14126,22 +14051,51 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
                 })
                 .collect()
         };
-        assert!(said(&[prompt(Value::Null), chunk("typed"), done("end_turn")]).is_empty());
+        let mut relay = Relay::new("claude");
+        assert!(
+            said(&mut relay, std::slice::from_ref(&asked)).is_empty(),
+            "a question of no turn of ours"
+        );
+        assert!(
+            said(
+                &mut relay,
+                &[prompt(Value::Null), chunk("typed"), done("end_turn")]
+            )
+            .is_empty()
+        );
         let steered = json!({ "text": "and", "origin": voice, "steer": true });
         assert_eq!(
-            said(&[
-                prompt(Value::Null),
-                sse("prompt", &steered),
-                chunk("both"),
-                done("end_turn"),
-            ]),
+            said(
+                &mut relay,
+                &[
+                    prompt(Value::Null),
+                    sse("prompt", &steered),
+                    chunk("both"),
+                    done("end_turn"),
+                ]
+            ),
             ["answer both"]
         );
         assert_eq!(
-            said(&[prompt(voice.clone()), chunk("half"), done("cancelled")]),
+            said(
+                &mut relay,
+                &[prompt(voice.clone()), chunk("half"), done("cancelled")]
+            ),
             ["stopped"]
         );
-        assert!(said(&[prompt(Value::Null), done("end_turn")]).is_empty());
+        assert!(!relay.pending(), "a stop ends the turn");
+        assert!(
+            said(&mut relay, &[done("cancelled")]).is_empty(),
+            "a window's turn that was cancelled says nothing"
+        );
+        assert!(said(&mut relay, &[prompt(Value::Null), done("end_turn")]).is_empty());
+        assert!(!relay.pending());
+        assert_eq!(
+            said(&mut relay, &[prompt(voice.clone()), asked]),
+            ["question Which account?"]
+        );
+        assert!(relay.pending(), "a question does not end the turn");
+        assert_eq!(said(&mut relay, &[done("cancelled")]), ["stopped"]);
         assert!(!relay.pending());
         let queued = sse(
             "queue",
@@ -14156,7 +14110,7 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
 
     #[cfg(unix)]
     #[test]
-    fn a_hand_off_mid_turn_steers_it_framed_as_voices() {
+    fn a_hand_off_mid_turn_steers_it_framed_as_voices_and_one_with_queue_waits_for_its_end() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         hold(&agent, &s1, "hold");
@@ -14196,6 +14150,21 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
                 Some(format!("{VOICE_INSTRUCTIONS}\n\n[0:03] user: buy one apple").as_str())
             )
         );
+
+        let queued = body(&agent.hand_off(&s1, tag, "after", "", false, true));
+        assert_eq!(queued["queued"], true, "{queued}");
+        assert_eq!(
+            prompted(&log, "_session/steering"),
+            ["Buy 1 AAPL"],
+            "queued, not steered"
+        );
+        turn(&agent, &s1, "end");
+        assert_eq!(prompted(&log, "session/prompt"), ["hold", "after"]);
+        let last = kept_of(&agent, &s1, "prompt").pop().unwrap();
+        assert_eq!(
+            (&last["text"], &last["origin"]["channel"]),
+            (&json!("after"), &json!("voice"))
+        );
     }
 
     /// A hand-off steer its adapter answers `injected` after the turn's `done`
@@ -14220,24 +14189,6 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
             relay.step(&frame, &s1, tag);
         }
         assert!(!relay.pending());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_hand_off_with_queue_waits_for_the_turns_end() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        hold(&agent, &s1, "hold");
-        let (_, tag, _, _frames) = agent.listen("d1").unwrap_or_else(|_| panic!("listen"));
-        let queued = body(&agent.hand_off(&s1, tag, "after", "", false, true));
-        assert_eq!(queued["queued"], true, "{queued}");
-        assert!(prompted(&log, "_session/steering").is_empty());
-        turn(&agent, &s1, "end");
-        assert_eq!(prompted(&log, "session/prompt"), ["hold", "after"]);
-        assert_eq!(
-            kept_of(&agent, &s1, "prompt").last().unwrap()["origin"]["channel"],
-            "voice"
-        );
     }
 
     #[test]
@@ -15123,35 +15074,7 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"s1","c
     }
 
     #[test]
-    fn a_finished_call_and_two_open_calls_of_one_input_tag_no_act() {
-        let body = json!({ "price": 1 });
-        for status in ["completed", "failed"] {
-            let (agent, feed) = acting();
-            feed("c1", open_call("t1", &body));
-            feed(
-                "c1",
-                json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": status }),
-            );
-            assert_eq!(agent.call_of("c1", ANNOTATE, &body), None, "{status}");
-        }
-
-        let (agent, feed) = acting();
-        feed("c1", open_call("t1", &body));
-        feed("c1", open_call("t2", &body));
-        assert_eq!(agent.call_of("c1", ANNOTATE, &body), None, "two open");
-        feed(
-            "c1",
-            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" }),
-        );
-        assert_eq!(
-            agent.call_of("c1", ANNOTATE, &body),
-            Some("t2".into()),
-            "neither was claimed"
-        );
-    }
-
-    #[test]
-    fn a_call_tags_one_act_of_its_chat_route_and_body_and_the_next_call_the_next() {
+    fn an_act_is_tagged_to_the_one_open_unclaimed_call_of_its_chat_route_and_body() {
         let body = json!({ "price": 1 });
         let (agent, feed) = acting();
         feed("c1", open_call("t1", &body));
@@ -15176,6 +15099,30 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"s1","c
         assert_eq!(agent.call_of("c1", ANNOTATE, &body), None, "t1 is claimed");
         feed("c1", open_call("t2", &body));
         assert_eq!(agent.call_of("c1", ANNOTATE, &body), Some("t2".into()));
+
+        for status in ["completed", "failed"] {
+            let (agent, feed) = acting();
+            feed("c1", open_call("t1", &body));
+            feed(
+                "c1",
+                json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": status }),
+            );
+            assert_eq!(agent.call_of("c1", ANNOTATE, &body), None, "{status}");
+        }
+
+        let (agent, feed) = acting();
+        feed("c1", open_call("t1", &body));
+        feed("c1", open_call("t2", &body));
+        assert_eq!(agent.call_of("c1", ANNOTATE, &body), None, "two open");
+        feed(
+            "c1",
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" }),
+        );
+        assert_eq!(
+            agent.call_of("c1", ANNOTATE, &body),
+            Some("t2".into()),
+            "neither was claimed"
+        );
     }
 
     /// A chat whose parked act waits on the user reads `asking`, `why` the
