@@ -2751,120 +2751,146 @@ mod tests {
 
     // ------------------------------------------------------- order_status --
 
+    /// The lookup window is rolling, not midnight UTC of the current UTC day,
+    /// which during the CME evening session is in the FUTURE by ET reckoning --
+    /// at 21:00 ET the UTC date has already rolled, so "midnight UTC today" is
+    /// 20:00 ET and an order placed at 18:30 ET, half an hour into the session,
+    /// would be outside it.
     #[tokio::test]
-    async fn order_status_not_found_in_either_endpoint_is_not_found() {
+    async fn an_order_in_neither_listing_is_not_found_over_a_rolling_week() {
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path(format!("/v3/brokerage/accounts/{ACCOUNT}/orders")))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"Errors": [], "Orders": []})),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/v3/brokerage/accounts/{ACCOUNT}/historicalorders"
-            )))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"Errors": [], "Orders": []})),
-            )
-            .mount(&server)
-            .await;
+        mount_empty_open_orders(&server).await;
+        mount_historical_orders(&server, serde_json::json!([])).await;
         let b = broker_at(&server);
         let err = b.order_status("token", "no-such-order").await.unwrap_err();
         assert!(matches!(err, BrokerageError::NotFound(_)), "got {err:?}");
-    }
 
-    // ------------------------------------------------- GetOrdersByOrderID --
-
-    /// The fast path is REAL, not inert: `order_status` resolves from
-    /// `GetOrdersByOrderID` ALONE here -- `/orders` and `/historicalorders`
-    /// are deliberately left unmounted, so a regression that stopped calling
-    /// the fast path (or stopped trusting its result) would 404 instead of
-    /// finding this order.
-    #[tokio::test]
-    async fn order_status_resolves_from_the_get_orders_by_id_fast_path_alone() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path(format!("/v3/brokerage/accounts/{ACCOUNT}/orders/999000777")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Errors": [],
-                "Orders": [{
-                    "OrderID": "999000777",
-                    "Status": "ACK",
-                    "OpenedDateTime": "2026-08-12T17:05:10Z",
-                    "Legs": [{"Symbol": "MNQU26", "BuyOrSell": "Buy", "ExecQuantity": "0", "QuantityOrdered": "1"}],
-                }],
-            })))
-            .mount(&server)
-            .await;
-        let b = broker_at(&server);
-        let snap = b.order_status("token", "999000777").await.unwrap();
-        assert_eq!(snap.order_id, "999000777");
-        assert_eq!(snap.state, "ack");
-    }
-
-    /// A half-bogus `GetOrdersByOrderID` response (`Errors[]` populated) must
-    /// not be trusted even for the row that DID resolve -- it falls through
-    /// to the existing full-listing scan instead of adopting the row from the
-    /// failed fast-path call.
-    #[tokio::test]
-    async fn a_half_bogus_get_orders_by_id_response_falls_through_to_the_scan() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path(format!("/v3/brokerage/accounts/{ACCOUNT}/orders/999000888")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Errors": [{"Error": "NotFound", "Message": "Order ID not found.", "OrderID": "999000888"}],
-                "Orders": [{
-                    "OrderID": "999000888",
-                    "Status": "ACK",
-                    "OpenedDateTime": "2026-08-12T17:05:10Z",
-                    "Legs": [],
-                }],
-            })))
-            .mount(&server)
-            .await;
-        // The scan is what must actually resolve it -- a DIFFERENT row shape
-        // (FLL) than the fast-path's ACK, so the assertion below can only
-        // pass if the scan's answer -- not the untrusted fast-path row -- won.
-        mount_open_orders(
-            &server,
-            serde_json::json!([{
-                "OrderID": "999000888",
-                "Status": "FLL",
-                "OpenedDateTime": "2026-08-12T17:05:10Z",
-                "ClosedDateTime": "2026-08-12T17:05:10Z",
-                "FilledPrice": "20512.5",
-                "Legs": [{
-                    "Symbol": "MNQU26", "BuyOrSell": "Buy", "ExecQuantity": "1",
-                    "ExecutionPrice": "20512.5", "QuantityOrdered": "1",
-                }],
-            }]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let b = broker_at(&server);
-        let snap = b.order_status("token", "999000888").await.unwrap();
-        assert_eq!(
-            snap.state, "filled",
-            "the SCAN's row must win, not the half-bogus fast-path row"
+        let sent = since_params_sent(&server).await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let sent: jiff::Timestamp = sent[0].parse().unwrap();
+        let age = taji_plugin::clock::now().duration_since(sent);
+        assert!(
+            age > jiff::SignedDuration::from_hours(6 * 24),
+            "the lookup window must span the CME weekend closure; got one only {age:?} deep"
         );
+        assert_eq!(LOCATE_LOOKBACK, jiff::SignedDuration::from_hours(7 * 24));
+    }
+
+    /// A clean `GetOrdersByOrderID` answer resolves ALONE: the listings are
+    /// deliberately left unmounted there, so a regression that stopped calling
+    /// it (or stopped trusting its result) would 404. A half-bogus one
+    /// (`Errors[]` populated) is not trusted even for the row that DID resolve:
+    /// the scan's row differs (FLL, not ACK), so "filled" can only be its.
+    #[tokio::test]
+    async fn order_status_trusts_a_clean_lookup_by_id_alone_and_scans_past_a_half_bogus_one() {
+        for (case, id, by_id, scanned, state) in [
+            (
+                "a clean answer",
+                "999000777",
+                serde_json::json!({
+                    "Errors": [],
+                    "Orders": [{
+                        "OrderID": "999000777",
+                        "Status": "ACK",
+                        "OpenedDateTime": "2026-08-12T17:05:10Z",
+                        "Legs": [{"Symbol": "MNQU26", "BuyOrSell": "Buy", "ExecQuantity": "0", "QuantityOrdered": "1"}],
+                    }],
+                }),
+                None,
+                "ack",
+            ),
+            (
+                "a half-bogus answer",
+                "999000888",
+                serde_json::json!({
+                    "Errors": [{"Error": "NotFound", "Message": "Order ID not found.", "OrderID": "999000888"}],
+                    "Orders": [{
+                        "OrderID": "999000888",
+                        "Status": "ACK",
+                        "OpenedDateTime": "2026-08-12T17:05:10Z",
+                        "Legs": [],
+                    }],
+                }),
+                Some(serde_json::json!([{
+                    "OrderID": "999000888",
+                    "Status": "FLL",
+                    "OpenedDateTime": "2026-08-12T17:05:10Z",
+                    "ClosedDateTime": "2026-08-12T17:05:10Z",
+                    "FilledPrice": "20512.5",
+                    "Legs": [{
+                        "Symbol": "MNQU26", "BuyOrSell": "Buy", "ExecQuantity": "1",
+                        "ExecutionPrice": "20512.5", "QuantityOrdered": "1",
+                    }],
+                }])),
+                "filled",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/v3/brokerage/accounts/{ACCOUNT}/orders/{id}"
+                )))
+                .respond_with(ResponseTemplate::new(200).set_body_json(by_id))
+                .mount(&server)
+                .await;
+            if let Some(rows) = scanned {
+                mount_open_orders(&server, rows).await;
+                mount_historical_orders(&server, serde_json::json!([])).await;
+            }
+            let b = broker_at(&server);
+            let snap = b.order_status("token", id).await.expect(case);
+            assert_eq!(snap.order_id, id, "{case}");
+            assert_eq!(snap.state, state, "{case}");
+        }
     }
 
     // ----------------------------------------------------------- cancel --
 
+    /// The venue refuses a DELETE inside a 200 too.
     #[tokio::test]
-    async fn cancel_order_calls_delete_on_the_inferred_v3_path() {
-        let server = MockServer::start().await;
-        Mock::given(method("DELETE"))
-            .and(path("/v3/orderexecution/orders/999000111"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
-            .mount(&server)
-            .await;
-        let b = broker_at(&server);
-        assert!(b.cancel_order("token", "999000111").await.is_ok());
+    async fn a_cancel_is_taken_refused_inside_a_200_or_unanswered_at_its_budget() {
+        for (case, id, answer, budget) in [
+            (
+                "taken",
+                "999000111",
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({})),
+                None,
+            ),
+            (
+                "refused",
+                "999000111",
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "Error": "FAILED", "Message": "Order is not open.", "OrderID": "999000111"
+                })),
+                None,
+            ),
+            (
+                "unanswered",
+                "1",
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(60)),
+                Some(Duration::from_millis(200)),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("DELETE"))
+                .and(path(format!("/v3/orderexecution/orders/{id}")))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+            let mut broker = broker_at(&server);
+            if let Some(budget) = budget {
+                broker.cancel_budget = budget;
+            }
+            let heard = match broker.cancel_order("token", id).await {
+                Ok(()) => "taken",
+                Err(BrokerageError::Refused { .. }) => "refused",
+                Err(BrokerageError::Network(why)) if why.contains("cancel_order exceeded") => {
+                    "unanswered"
+                }
+                Err(e) => panic!("{case}: {e:?}"),
+            };
+            assert_eq!(heard, case);
+        }
     }
 
     /// A resting future reprices by `PUT orders/{id}` ("valid for `Futures`"
@@ -2978,28 +3004,59 @@ mod tests {
 
     // -------------------------------------------------------- place_order --
 
-    /// The POST's `OrderID` is the answer: no confirming GET.
+    /// The POST's `OrderID` is the answer, with no confirming GET, wherever the
+    /// route is echoed. `Confirmations[0].Route` is where `orderconfirm` echoes
+    /// it (measured, 12/12 cells). An ABSENT echo is a warning, not a refusal
+    /// that throws away a live order's id: the venue lists 36 routes and zero of
+    /// them are futures (measured), so it withholds nothing an echo would have
+    /// supplied.
     #[tokio::test]
-    async fn a_place_replies_on_the_post() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
+    async fn a_place_sends_its_confirm_id_and_answers_on_the_post_wherever_the_route_is_echoed() {
+        for (case, answer) in [
+            (
+                "echoed on the order",
                 serde_json::json!({"Orders": [{"OrderID": "999000111", "Route": "Intelligent"}]}),
-            ))
-            .mount(&server)
-            .await;
-        let b = broker_at(&server);
-        let intent = future_intent(1, Exec::Market, Tif::Ioc);
-        let snap = b.place_order("token", &intent).await.unwrap();
-        assert_eq!(snap.order_id, "999000111");
-        assert_eq!(snap.native_id.as_deref(), Some("999000111"));
-        assert!(snap.cancelable, "an acked order is working");
-        let reqs = server.received_requests().await.unwrap();
-        assert!(
-            reqs.iter().all(|r| r.method.as_str() == "POST"),
-            "no confirming GET"
-        );
+            ),
+            (
+                "echoed on the confirmation",
+                serde_json::json!({
+                    "Orders": [{"OrderID": "999000111"}],
+                    "Confirmations": [{"Route": "Intelligent", "OrderConfirmID": "Tq7mZ2kWn4Lp/Rx9Ya3vBd"}],
+                }),
+            ),
+            (
+                "echoed nowhere",
+                serde_json::json!({"Orders": [{"OrderID": "999000111"}]}),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v3/orderexecution/orders"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&server)
+                .await;
+            let intent = future_intent(1, Exec::Market, Tif::Ioc);
+            let placed = broker_at(&server).place_order("token", &intent).await;
+
+            let reqs = server.received_requests().await.unwrap();
+            let sent: Vec<_> = reqs.iter().map(|r| r.method.as_str()).collect();
+            assert_eq!(sent, ["POST"], "{case}: one POST and no confirming GET");
+            let body: serde_json::Value = reqs[0].body_json().unwrap();
+            let sent_id = body["OrderConfirmID"]
+                .as_str()
+                .expect("OrderConfirmID must be present");
+            assert_eq!(sent_id.len(), 22, "{case}: {sent_id:?}");
+            assert_eq!(
+                sent_id,
+                orders::order_confirm_id(*intent.intent_id.as_bytes()),
+                "{case}: the sent id must be the DETERMINISTIC function of intent_id, not a random one"
+            );
+
+            let snap = placed.expect(case);
+            assert_eq!(snap.order_id, "999000111", "{case}");
+            assert_eq!(snap.native_id.as_deref(), Some("999000111"), "{case}");
+            assert!(snap.cancelable, "{case}: an acked order is working");
+        }
     }
 
     #[tokio::test]
@@ -3051,107 +3108,70 @@ mod tests {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 
-    /// An ABSENT route echo is a warning, not a refusal that throws away a
-    /// live order's id. The venue lists 36 routes and zero of them are
-    /// futures (measured), so a missing echo withholds nothing an echo would
-    /// have supplied.
-    #[tokio::test]
-    async fn place_order_proceeds_when_the_route_echo_is_absent_rather_than_discarding_a_live_order()
-     {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"Orders": [{"OrderID": "999000111"}]})),
-            )
-            .mount(&server)
-            .await;
-        let b = broker_at(&server);
-        let snap = b
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap();
-        assert_eq!(snap.order_id, "999000111");
-    }
-
-    /// `Confirmations[0].Route` is where `orderconfirm` echoes the route
-    /// (measured, 12/12 cells), so a placement response shaped that way must
-    /// not be rejected as "no Route echo" after the order is live.
-    #[tokio::test]
-    async fn place_order_accepts_the_only_route_echo_location_ever_observed() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Orders": [{"OrderID": "999000111"}],
-                "Confirmations": [{"Route": "Intelligent", "OrderConfirmID": "Tq7mZ2kWn4Lp/Rx9Ya3vBd"}],
-            })))
-            .mount(&server)
-            .await;
-        let b = broker_at(&server);
-        let snap = b
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap();
-        assert_eq!(snap.order_id, "999000111");
-    }
-
     // ------------------------------------------ read-back mitigation coverage --
 
-    /// Path 2: a 2xx whose body will not decode. `post_json`
-    /// only reaches `serde_json::from_str` after its own 2xx check
-    /// (`TsClient::post_json` checks the status before it parses), so this
-    /// means the vendor ACCEPTED the order and the read-back must run.
+    /// An answer that is no verdict means the order may have landed, so the
+    /// read-back runs, a QUERY and never a second POST. `post_json` parses a
+    /// body only after its own 2xx check, so one that will not decode was
+    /// ACCEPTED, as was one naming no `OrderID` at either location searched
+    /// (the shape of a `Confirmations`-only response). A 5xx or a 429 without
+    /// `x-ratelimit-*` (a proxy's could follow a landed order) is the venue not
+    /// answering.
     #[tokio::test]
-    async fn place_order_reads_back_when_a_2xx_body_does_not_decode() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("<html>not json</html>"))
-            .mount(&server)
-            .await;
-        // The candidate sits in `/orders`, where a just-placed order really is,
-        // and `/historicalorders` is DELIBERATELY not mounted: the read-back's
-        // window is inside today, so asking for it at all would be the defect
-        // this models. An unmounted path 404s, so a regression is loud.
-        mount_open_orders(&server, serde_json::json!([readback_candidate_json()])).await;
-        let b = broker_at(&server);
-        let snap = b
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap();
-        assert_eq!(
-            snap.order_id, "999000222",
-            "the read-back must adopt the order the vendor actually accepted"
-        );
-    }
-
-    /// Path 3: a 2xx carrying no `OrderID` at either location
-    /// searched. The read-back matches on `(Symbol, TradeAction,
-    /// Quantity)` instead, which is exactly the shape a `Confirmations`-only
-    /// placement response would produce.
-    #[tokio::test]
-    async fn place_order_reads_back_when_the_2xx_carries_no_locatable_order_id() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Confirmations": [{"Route": "Intelligent", "OrderConfirmID": "Tq7mZ2kWn4Lp/Rx9Ya3vBd"}],
-            })))
-            .mount(&server)
-            .await;
-        // The candidate sits in `/orders`, where a just-placed order really is,
-        // and `/historicalorders` is DELIBERATELY not mounted: the read-back's
-        // window is inside today, so asking for it at all would be the defect
-        // this models. An unmounted path 404s, so a regression is loud.
-        mount_open_orders(&server, serde_json::json!([readback_candidate_json()])).await;
-        let b = broker_at(&server);
-        let snap = b
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap();
-        assert_eq!(snap.order_id, "999000222");
+    async fn a_place_answered_without_a_verdict_is_read_back_and_never_resent() {
+        let accepted = [
+            (
+                "a 2xx whose body does not decode".to_string(),
+                ResponseTemplate::new(200).set_body_string("<html>not json</html>"),
+            ),
+            (
+                "a 2xx naming no order id".to_string(),
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "Confirmations": [{"Route": "Intelligent", "OrderConfirmID": "Tq7mZ2kWn4Lp/Rx9Ya3vBd"}],
+                })),
+            ),
+        ];
+        let unanswered = [500u16, 502, 503, 504, 429].map(|status| {
+            (
+                format!("HTTP {status}"),
+                ResponseTemplate::new(status).set_body_json(
+                    serde_json::json!({"Error": "ServerError", "Message": "no verdict"}),
+                ),
+            )
+        });
+        for (case, answer) in accepted.into_iter().chain(unanswered) {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v3/orderexecution/orders"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+            // The candidate sits in `/orders`, where a just-placed order really is,
+            // and `/historicalorders` is DELIBERATELY not mounted: the read-back's
+            // window is inside today, so asking for it at all would be the defect
+            // this models. An unmounted path 404s, so a regression is loud.
+            mount_open_orders(&server, serde_json::json!([readback_candidate_json()])).await;
+            let placed = broker_at(&server)
+                .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
+                .await;
+            let posts = server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.method.as_str() == "POST")
+                .count();
+            assert_eq!(
+                posts, 1,
+                "{case}: the recovery is a QUERY, never a second POST"
+            );
+            let snap =
+                placed.unwrap_or_else(|e| panic!("{case}: the read-back must resolve it: {e}"));
+            assert_eq!(
+                snap.order_id, "999000222",
+                "{case}: the read-back must adopt the order the vendor actually accepted"
+            );
+        }
     }
 
     /// A lost-ack stop adopts its own row, not a Limit or another stop on the
@@ -3226,43 +3246,42 @@ mod tests {
         assert!(err.to_string().contains("ZERO orders matching"), "{err}");
     }
 
-    /// The venue refuses a DELETE inside a 200 too.
+    /// The read-back's fail-closed direction: zero matches is still an error,
+    /// because zero is not proof the order did not land, and it says so rather
+    /// than hand over a bare `tradestation 502: ...`.
     #[tokio::test]
-    async fn a_cancel_refused_inside_a_200_is_refused() {
-        let server = MockServer::start().await;
-        Mock::given(method("DELETE"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Error": "FAILED", "Message": "Order is not open.", "OrderID": "999000111"
-            })))
-            .mount(&server)
-            .await;
-        let cancelled = broker_at(&server).cancel_order("token", "999000111").await;
-        assert!(
-            matches!(cancelled, Err(BrokerageError::Refused { .. })),
-            "{cancelled:?}"
-        );
-    }
-
-    /// The read-back's fail-closed direction is unchanged: zero matches is
-    /// still an error, because zero is not proof the order did not land.
-    #[tokio::test]
-    async fn place_order_read_back_with_no_candidate_is_still_an_error() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
-            .mount(&server)
-            .await;
-        mount_empty_open_orders(&server).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let b = broker_at(&server);
-        let err = b
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("ZERO orders matching"), "{msg}");
-        assert!(msg.contains("reconcile will settle it"), "{msg}");
+    async fn a_read_back_that_finds_nothing_is_an_error_saying_what_is_not_known() {
+        for (case, answer, said) in [
+            (
+                "a 2xx whose body does not decode",
+                ResponseTemplate::new(200).set_body_string("not json"),
+                &["ZERO orders matching", "reconcile will settle it"][..],
+            ),
+            (
+                "a server error",
+                ResponseTemplate::new(502).set_body_json(
+                    serde_json::json!({"Error": "BadGateway", "Message": "upstream timed out"}),
+                ),
+                &["502", "MAY have landed", "reconcile will settle it"][..],
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v3/orderexecution/orders"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+            mount_empty_open_orders(&server).await;
+            mount_historical_orders(&server, serde_json::json!([])).await;
+            let msg = broker_at(&server)
+                .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
+                .await
+                .expect_err(case)
+                .to_string();
+            for words in said {
+                assert!(msg.contains(words), "{case}: no {words:?} in {msg}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -3298,43 +3317,57 @@ mod tests {
 
     // ------------------------------------------------ OrderConfirmID dedupe --
 
-    /// The critical direction: a 2xx-with-`Orders[0].Error` refusal is the ONE
-    /// shape that would double a LIVE order if it were ever retried, so it
-    /// must never trigger one -- proved by counting the actual POSTs the mock
-    /// server received. Unchecked, a well-formed-but-refused futures order
-    /// would read as an ACK.
+    /// A 2xx refusal whose rejected row cannot be found cannot say whether it
+    /// refused a duplicate of a live order: unconfirmed, never rejected, and
+    /// never an ACK. It is the ONE shape that would double a LIVE order if it
+    /// were ever retried -- so the POSTs the mock server received are counted.
     #[tokio::test]
-    async fn place_submit_never_retries_a_two_hundred_refusal() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Orders": [{"Error": "FAILED", "Message": "insufficient buying power", "OrderID": "999000444"}]
-            })))
-            .mount(&server)
-            .await;
-        // Deliberately no GET mock: the rejected-row lookup 404s immediately
-        // (unmounted), so the refusal cannot be decided.
-        let b = broker_at(&server);
-        let err = b
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "got {err:?}"
-        );
-        let posts = server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|r| r.method.as_str() == "POST")
-            .count();
-        assert_eq!(
-            posts, 1,
-            "a 2xx refusal must NEVER be retried -- retrying it risks a genuine second order"
-        );
+    async fn a_refusal_whose_row_cannot_be_found_is_unconfirmed_and_never_resent() {
+        for (case, message, id, listed) in [
+            (
+                "the listings do not answer",
+                "insufficient buying power",
+                "999000444",
+                false,
+            ),
+            (
+                "the listings are empty",
+                "Order failed. OrderConfirmID must be unique and no longer than 22 characters.",
+                "100000035",
+                true,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v3/orderexecution/orders"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "Orders": [{"Error": "FAILED", "Message": message, "OrderID": id}]
+                })))
+                .mount(&server)
+                .await;
+            if listed {
+                mount_empty_open_orders(&server).await;
+                mount_historical_orders(&server, serde_json::json!([])).await;
+            }
+            let placed = broker_at(&server)
+                .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
+                .await;
+            let posts = server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.method.as_str() == "POST")
+                .count();
+            assert_eq!(
+                posts, 1,
+                "{case}: a 2xx refusal must NEVER be retried -- retrying it risks a genuine second order"
+            );
+            assert!(
+                matches!(placed, Err(BrokerageError::AckedUnconfirmed(_))),
+                "{case}: got {placed:?}"
+            );
+        }
     }
 
     /// A POST that times out may have landed: it is read back, never sent
@@ -3373,40 +3406,6 @@ mod tests {
             .filter(|r| r.method.as_str() == "POST")
             .count();
         assert_eq!(posts, 1, "{out:?}");
-    }
-
-    /// The outbound body carries `OrderConfirmID`, and it survives to the
-    /// wire byte-for-byte.
-    #[tokio::test]
-    async fn the_posted_body_carries_an_order_confirm_id() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"Orders": [{"OrderID": "1"}]})),
-            )
-            .mount(&server)
-            .await;
-        mount_empty_open_orders(&server).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let intent = future_intent(1, Exec::Market, Tif::Ioc);
-        let _ = broker_at(&server).place_order("token", &intent).await;
-        let reqs = server.received_requests().await.unwrap();
-        let post = reqs
-            .iter()
-            .find(|r| r.method.as_str() == "POST")
-            .expect("a POST was sent");
-        let body: serde_json::Value = post.body_json().unwrap();
-        let sent_id = body["OrderConfirmID"]
-            .as_str()
-            .expect("OrderConfirmID must be present");
-        assert_eq!(sent_id.len(), 22, "{sent_id:?}");
-        assert_eq!(
-            sent_id,
-            orders::order_confirm_id(*intent.intent_id.as_bytes()),
-            "the sent id must be the DETERMINISTIC function of intent_id, not a random one"
-        );
     }
 
     /// The end-to-end recovery path: a refusal whose rejected-attempt row's
@@ -3530,116 +3529,53 @@ mod tests {
 
     /// The safety rail: a refusal whose rejected-attempt row's `RejectReason`
     /// does NOT parse as a duplicate must still report `OrderRejected` --
-    /// never silently adopt an unrelated order.
+    /// never silently adopt an unrelated order. The vendor's documented
+    /// top-level `Errors[]` (OpenAPI `OrderResponses`) is read, and its row
+    /// looked up, the same way.
     #[tokio::test]
-    async fn a_refusal_that_is_not_a_duplicate_still_reports_rejected() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"Orders": [{
-                "Error": "FAILED",
-                "Message": "Order failed. Reason: insufficient buying power",
-                "OrderID": "999000555"}]})),
-            )
-            .mount(&server)
-            .await;
-        mount_open_orders(
-            &server,
-            serde_json::json!([{
-                "OrderID": "999000555",
-                "Status": "REJ",
-                "OpenedDateTime": "2026-08-12T17:05:12Z",
-                "ClosedDateTime": "2026-08-12T17:05:12Z",
-                "RejectReason": "insufficient buying power",
-                "Legs": [],
-            }]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let b = broker_at(&server);
-        let err = b
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::OrderRejected(_)),
-            "got {err:?}"
-        );
-        assert!(format!("{err}").contains("insufficient buying power"));
-    }
-
-    /// The same refusal in the vendor's documented top-level `Errors[]`
-    /// (OpenAPI `OrderResponses`) is read, and its row looked up, the same way.
-    #[tokio::test]
-    async fn a_refusal_in_the_documented_errors_array_reports_rejected() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({"Orders": [], "Errors": [{
-                "Error": "FAILED",
-                "Message": "Order failed. Reason: insufficient buying power",
-                "OrderID": "999000555"}]}),
-            ))
-            .mount(&server)
-            .await;
-        mount_open_orders(
-            &server,
-            serde_json::json!([{
-                "OrderID": "999000555",
-                "Status": "REJ",
-                "OpenedDateTime": "2026-08-12T17:05:12Z",
-                "ClosedDateTime": "2026-08-12T17:05:12Z",
-                "RejectReason": "insufficient buying power",
-                "Legs": [],
-            }]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let err = broker_at(&server)
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::OrderRejected(_)),
-            "got {err:?}"
-        );
-        assert!(format!("{err}").contains("insufficient buying power"));
-    }
-
-    /// The twin of the options adapter's own arm. A 5xx or a 429 without
-    /// `x-ratelimit-*` (a proxy's could follow a landed order) is NOT the
-    /// venue answering "no" -- it is the venue not answering, so it reaches
-    /// the read-back rather than `Err(other) => return Err(map_err(other))`.
-    #[tokio::test]
-    async fn a_server_side_or_bare_throttled_placement_post_still_reaches_the_read_back() {
-        for status in [500u16, 502, 503, 504, 429] {
+    async fn a_refusal_that_is_not_a_duplicate_is_rejected_in_orders_or_errors() {
+        let refused = serde_json::json!({
+            "Error": "FAILED",
+            "Message": "Order failed. Reason: insufficient buying power",
+            "OrderID": "999000555"
+        });
+        for (case, answer) in [
+            ("in Orders", serde_json::json!({"Orders": [refused]})),
+            (
+                "in Errors",
+                serde_json::json!({"Orders": [], "Errors": [refused]}),
+            ),
+        ] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
                 .and(path("/v3/orderexecution/orders"))
-                .respond_with(ResponseTemplate::new(status).set_body_json(
-                    serde_json::json!({"Error": "ServerError", "Message": "no verdict"}),
-                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
                 .mount(&server)
                 .await;
-            mount_open_orders(&server, serde_json::json!([readback_candidate_json()])).await;
-            let b = broker_at(&server);
-            let snap = b
+            mount_open_orders(
+                &server,
+                serde_json::json!([{
+                    "OrderID": "999000555",
+                    "Status": "REJ",
+                    "OpenedDateTime": "2026-08-12T17:05:12Z",
+                    "ClosedDateTime": "2026-08-12T17:05:12Z",
+                    "RejectReason": "insufficient buying power",
+                    "Legs": [],
+                }]),
+            )
+            .await;
+            mount_historical_orders(&server, serde_json::json!([])).await;
+            let err = broker_at(&server)
                 .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
                 .await
-                .unwrap_or_else(|e| panic!("HTTP {status}: the read-back must resolve it: {e}"));
-            assert_eq!(snap.order_id, "999000222", "HTTP {status}");
-            let posts = server
-                .received_requests()
-                .await
-                .unwrap()
-                .iter()
-                .filter(|r| r.method.as_str() == "POST")
-                .count();
-            assert_eq!(
-                posts, 1,
-                "HTTP {status}: the recovery is a QUERY, never a second POST"
+                .expect_err(case);
+            assert!(
+                matches!(err, BrokerageError::OrderRejected(_)),
+                "{case}: got {err:?}"
+            );
+            assert!(
+                format!("{err}").contains("insufficient buying power"),
+                "{case}: {err}"
             );
         }
     }
@@ -3677,57 +3613,6 @@ mod tests {
             matches!(err, BrokerageError::RateLimited { retry_after_ms } if retry_after_ms > 25_000),
             "{err:?}"
         );
-    }
-
-    /// A 2xx refusal whose rejected row cannot be found cannot say whether
-    /// it refused a duplicate of a live order: unconfirmed, never rejected.
-    #[tokio::test]
-    async fn a_refusal_whose_lookup_cannot_decide_is_unconfirmed() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"Orders": [{
-                "Error": "FAILED",
-                "Message": "Order failed. OrderConfirmID must be unique and no longer than 22 characters.",
-                "OrderID": "100000035"}]})))
-            .expect(1)
-            .mount(&server)
-            .await;
-        mount_empty_open_orders(&server).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let err = broker_at(&server)
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "got {err:?}"
-        );
-    }
-
-    /// And when the read-back finds nothing, the error says the order may
-    /// have landed rather than handed a bare `tradestation 502: ...`.
-    #[tokio::test]
-    async fn an_unresolvable_server_side_placement_says_the_order_may_have_landed() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(502).set_body_json(
-                serde_json::json!({"Error": "BadGateway", "Message": "upstream timed out"}),
-            ))
-            .mount(&server)
-            .await;
-        mount_empty_open_orders(&server).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let b = broker_at(&server);
-        let err = b
-            .place_order("token", &future_intent(1, Exec::Market, Tif::Ioc))
-            .await
-            .unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("502"), "the vendor status must survive: {msg}");
-        assert!(msg.contains("MAY have landed"), "{msg}");
-        assert!(msg.contains("reconcile will settle it"), "{msg}");
     }
 
     // ------------------------------------------------ two independent budgets --
@@ -3855,26 +3740,16 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_cancel_the_venue_never_answers_ends_at_its_budget() {
-        let server = MockServer::start().await;
-        Mock::given(method("DELETE"))
-            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
-            .mount(&server)
-            .await;
-        let mut broker = broker_at(&server);
-        broker.cancel_budget = Duration::from_millis(200);
-        let err = broker.cancel_order("token", "1").await.unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::Network(why) if why.contains("cancel_order exceeded")),
-            "{err:?}"
-        );
-    }
-
     // ------------------------------------- the 730-day lookback clamp --
 
+    /// Measured: since=today-730 -> 200; since=today-731 -> 400 "maximum
+    /// lookback is 730 calendar days". The clamp sits one day inside the
+    /// accepted edge.
     #[test]
     fn a_since_older_than_the_vendor_cap_is_clamped_and_one_inside_it_passes_through_untouched() {
+        assert_eq!(VENDOR_MAX_LOOKBACK_DAYS, 730);
+        assert_eq!(CLAMPED_LOOKBACK, jiff::SignedDuration::from_hours(729 * 24));
+
         let now: jiff::Timestamp = "2026-08-01T12:00:00Z".parse().unwrap();
         let epoch = jiff::Timestamp::from_second(0).unwrap();
         let (effective, clamped) = clamp_since_to_vendor_cap(epoch, now);
@@ -3896,15 +3771,6 @@ mod tests {
             effective, inside,
             "a since inside the window must not be moved"
         );
-    }
-
-    #[test]
-    fn the_clamp_boundary_matches_the_measured_vendor_cap() {
-        // Measured: since=today-730 -> 200; since=today-731 -> 400 "maximum
-        // lookback is 730 calendar days". The clamp sits one day inside the
-        // accepted edge.
-        assert_eq!(VENDOR_MAX_LOOKBACK_DAYS, 730);
-        assert_eq!(CLAMPED_LOOKBACK, jiff::SignedDuration::from_hours(729 * 24));
     }
 
     /// The behavioural half of the clamp: what actually reaches the
@@ -3960,39 +3826,13 @@ mod tests {
         assert!(format!("{err}").contains("OpenedDateTime"), "{err}");
     }
 
-    // ------------------------------------------------- the order-lookup window --
-
-    /// The status-lookup window is rolling, not midnight UTC of the current
-    /// UTC day, which during the CME evening session is in the FUTURE by ET
-    /// reckoning -- at 21:00 ET the UTC date has already rolled, so "midnight
-    /// UTC today" is 20:00 ET and an order placed at 18:30 ET, half an hour
-    /// into the session, would be outside it.
-    #[tokio::test]
-    async fn the_status_lookup_window_is_a_rolling_span_not_a_civil_date_boundary() {
-        let server = MockServer::start().await;
-        mount_empty_open_orders(&server).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let b = broker_at(&server);
-        let _ = b.order_status("token", "no-such-order").await;
-
-        let sent = since_params_sent(&server).await;
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        let sent: jiff::Timestamp = sent[0].parse().unwrap();
-        let age = taji_plugin::clock::now().duration_since(sent);
-        assert!(
-            age > jiff::SignedDuration::from_hours(6 * 24),
-            "the lookup window must span the CME weekend closure; got one only {age:?} deep"
-        );
-        assert_eq!(LOCATE_LOOKBACK, jiff::SignedDuration::from_hours(7 * 24));
-    }
-
     // ---------------------------------------- error mapping --
 
     /// `TsError::is_recoverable()` already answers this: a bare 429 or 5xx
     /// must not map to `Provider`, a definite failure where the outcome is
     /// unknown.
     #[test]
-    fn recoverable_vendor_failures_map_to_network() {
+    fn a_recoverable_vendor_failure_maps_to_network_and_any_other_to_provider_or_auth() {
         assert!(matches!(
             map_err(TsError::RateLimited {
                 budget: "quotes".into(),
@@ -4002,25 +3842,21 @@ mod tests {
                 retry_after_ms: 30_000
             }
         ));
-        for status in [429_u16, 500, 502, 503] {
-            let mapped = map_err(TsError::Api {
+        let api = |status: u16| {
+            map_err(TsError::Api {
                 status,
                 message: "vendor said so".into(),
-            });
+            })
+        };
+        for status in [429, 500, 502, 503] {
+            let mapped = api(status);
             assert!(
                 matches!(mapped, BrokerageError::Network(_)),
                 "HTTP {status} mapped to {mapped:?}, a definite failure"
             );
         }
-    }
-
-    #[test]
-    fn unrecoverable_vendor_failures_still_map_to_provider_and_auth() {
-        for status in [400_u16, 404, 307] {
-            let mapped = map_err(TsError::Api {
-                status,
-                message: "vendor said so".into(),
-            });
+        for status in [400, 404, 307] {
+            let mapped = api(status);
             assert!(
                 matches!(mapped, BrokerageError::Provider(_)),
                 "HTTP {status} mapped to {mapped:?}"
@@ -4062,12 +3898,8 @@ mod tests {
     // --------------------------------------------------- order client config --
 
     #[test]
-    fn order_client_timeout_is_pinned_at_10_seconds() {
+    fn the_order_client_timeout_and_the_total_operation_budgets_are_pinned() {
         assert_eq!(ORDER_CLIENT_TIMEOUT, Duration::from_secs(10));
-    }
-
-    #[test]
-    fn the_total_operation_budgets_are_pinned() {
         assert_eq!(PLACE_PHASE_BUDGET, Duration::from_secs(4));
         assert_eq!(READ_OP_BUDGET, Duration::from_secs(25));
         assert_eq!(CANCEL_OP_BUDGET, Duration::from_secs(8));
@@ -4080,7 +3912,14 @@ mod tests {
     /// a future that never completes; no IO is involved, so the runtime's
     /// auto-advance is safe here.
     #[tokio::test(start_paused = true)]
-    async fn a_hung_operation_is_bounded_by_its_total_budget_rather_than_hanging_forever() {
+    async fn an_operation_answers_its_own_result_and_a_hung_one_ends_at_its_total_budget() {
+        let ok = with_budget(READ_OP_BUDGET, "order_status", async {
+            Ok::<_, BrokerageError>(7)
+        })
+        .await
+        .unwrap();
+        assert_eq!(ok, 7);
+
         let err = with_budget(
             READ_OP_BUDGET,
             "order_status",
@@ -4093,16 +3932,6 @@ mod tests {
             "an expired budget is an UNKNOWN outcome, which is what stadium retries: {err:?}"
         );
         assert!(format!("{err}").contains("total-operation budget"), "{err}");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_budget_that_is_not_exceeded_returns_the_inner_result_untouched() {
-        let ok = with_budget(READ_OP_BUDGET, "order_status", async {
-            Ok::<_, BrokerageError>(7)
-        })
-        .await
-        .unwrap();
-        assert_eq!(ok, 7);
     }
 
     /// The constructor builds the order-execution
@@ -4136,65 +3965,40 @@ mod tests {
 
     // ------------------------------------------------- pure helper coverage --
 
-    /// A `since` inside
-    /// today must NOT produce a `/historicalorders` request, because the venue
-    /// refuses one (`400 "Date is out of range. Since date should be before
-    /// today"`) and `/orders` already covers that window in every state.
+    /// A `since` inside today must NOT produce a `/historicalorders` request,
+    /// because the venue refuses one (`400 "Date is out of range. Since date
+    /// should be before today"`) and `/orders` already covers that window in
+    /// every state. One that genuinely predates today still asks: skipping THAT
+    /// would silently narrow a reconcile window, the fail-open direction. The
+    /// day is Eastern, not UTC, which would call 22:00 ET last night "today".
     #[test]
-    fn a_since_inside_today_skips_the_historical_half_entirely() {
+    fn the_historical_half_is_asked_only_for_a_since_before_today_in_eastern_time() {
         let now: jiff::Timestamp = "2026-08-03T15:23:45Z".parse().unwrap();
-        // 10 minutes back -- exactly what TsOptionsBroker's read-back asks for.
-        let since = now - jiff::SignedDuration::from_mins(10);
-        assert_eq!(historical_since_param(since, now), None);
-        // Still inside the same ET day at its very start.
-        let et_midnight: jiff::Timestamp = "2026-08-03T04:00:00Z".parse().unwrap();
-        assert_eq!(historical_since_param(et_midnight, now), None);
-    }
-
-    /// ... while a window that genuinely predates today still asks, in the
-    /// measured format. Skipping THAT would silently narrow a reconcile
-    /// window, which is the fail-open direction.
-    #[test]
-    fn a_since_before_today_still_queries_the_historical_half() {
-        let now: jiff::Timestamp = "2026-08-03T15:23:45Z".parse().unwrap();
-        for (label, raw) in [
-            ("yesterday", "2026-08-02T18:00:00Z"),
-            ("a week back", "2026-07-27T12:00:00Z"),
+        for (case, since, asked) in [
+            // What TsOptionsBroker's read-back asks for.
+            ("10 minutes back", "2026-08-03T15:13:45Z", false),
+            ("midnight ET today", "2026-08-03T04:00:00Z", false),
+            ("22:00 ET yesterday", "2026-08-03T02:00:00Z", true),
+            ("yesterday", "2026-08-02T18:00:00Z", true),
+            ("a week back", "2026-07-27T12:00:00Z", true),
         ] {
-            let since: jiff::Timestamp = raw.parse().unwrap();
             assert_eq!(
-                historical_since_param(since, now),
-                Some(raw.to_string()),
-                "{label} must still be fetched"
+                historical_since_param(since.parse().unwrap(), now),
+                asked.then(|| since.to_string()),
+                "{case}"
             );
         }
     }
 
-    /// The ET boundary is the one that matters, not UTC: 2026-08-03T02:00:00Z is
-    /// 22:00 ET on 2026-08-02, so it belongs to YESTERDAY and must be fetched.
-    /// Judging this in UTC would call it "today" and silently drop it.
     #[test]
-    fn the_day_boundary_is_eastern_not_utc() {
-        let now: jiff::Timestamp = "2026-08-03T15:23:45Z".parse().unwrap();
-        let late_last_night: jiff::Timestamp = "2026-08-03T02:00:00Z".parse().unwrap();
-        assert_eq!(
-            historical_since_param(late_last_night, now),
-            Some("2026-08-03T02:00:00Z".to_string()),
-            "22:00 ET on the 2nd is not today"
-        );
-    }
-
-    #[test]
-    fn since_query_param_matches_the_measured_working_format() {
-        // The measured full-datetime form, verbatim shape.
-        let ts: jiff::Timestamp = "2026-04-03T12:00:00Z".parse().unwrap();
-        assert_eq!(since_query_param(ts), "2026-04-03T12:00:00Z");
-    }
-
-    #[test]
-    fn since_query_param_truncates_sub_second_precision() {
-        let ts: jiff::Timestamp = "2026-04-03T12:00:00.123456789Z".parse().unwrap();
-        assert_eq!(since_query_param(ts), "2026-04-03T12:00:00Z");
+    fn since_query_param_is_the_measured_working_format_to_the_whole_second() {
+        for since in ["2026-04-03T12:00:00Z", "2026-04-03T12:00:00.123456789Z"] {
+            assert_eq!(
+                since_query_param(since.parse().unwrap()),
+                "2026-04-03T12:00:00Z",
+                "{since}"
+            );
+        }
     }
 
     #[test]

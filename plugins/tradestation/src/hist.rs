@@ -842,52 +842,74 @@ mod tests {
         Utc.with_ymd_and_hms(y, m, d, 0, 0, 0).unwrap().timestamp()
     }
 
-    /// A 1m window over four calendar months is four vendor requests, one per
-    /// month, each ending on a UTC month end, answered in order with no seam
-    /// twice and the rows trimmed to the asked span.
+    /// A 1m window is one vendor request per calendar month, each ending on a
+    /// UTC month end, answered in order with no seam twice and the rows trimmed
+    /// to the asked span. An ask ending the day after a holiday is no different:
+    /// cut at the ask, its last window would be the vendor's 404.
     #[tokio::test]
-    async fn a_minute_window_is_one_request_per_calendar_month() {
-        let server = MockServer::start().await;
-        let seams = Seams(Arc::default());
-        Mock::given(method("GET"))
-            .and(path("/v3/marketdata/barcharts/NQU26"))
-            .respond_with(seams.clone())
-            .mount(&server)
-            .await;
-        let mut tokens = TokenStore::new(crate::test_login("tok"), reqwest::Client::new());
-        tokens.seed_for_test(Duration::from_secs(1200));
-        let bars =
-            TsBars::new("test", tokens, Arc::new(RateLimits::new())).with_test_base(server.uri());
+    async fn a_minute_ask_is_one_request_per_calendar_month_each_ending_on_a_month_end() {
+        for (item, symbol, holiday, end, months) in [
+            (
+                "future:NQU26",
+                "NQU26",
+                false,
+                utc(2026, 9, 10),
+                vec![
+                    (utc(2026, 6, 15), utc(2026, 7, 1)),
+                    (utc(2026, 7, 1), utc(2026, 8, 1)),
+                    (utc(2026, 8, 1), utc(2026, 9, 1)),
+                    (utc(2026, 9, 1), utc(2026, 10, 1)),
+                ],
+            ),
+            (
+                "equity:SPY",
+                "SPY",
+                true,
+                utc(2008, 1, 2),
+                vec![
+                    (utc(2007, 11, 15), utc(2007, 12, 1)),
+                    (utc(2007, 12, 1), utc(2008, 1, 1)),
+                    (utc(2008, 1, 1), utc(2008, 2, 1)),
+                ],
+            ),
+        ] {
+            let server = MockServer::start().await;
+            let seams = Seams(Arc::default());
+            let barcharts =
+                Mock::given(method("GET")).and(path(format!("/v3/marketdata/barcharts/{symbol}")));
+            let answers = if holiday {
+                barcharts.respond_with(WholeMonths(seams.clone()))
+            } else {
+                barcharts.respond_with(seams.clone())
+            };
+            answers.mount(&server).await;
+            let mut tokens = TokenStore::new(crate::test_login("tok"), reqwest::Client::new());
+            tokens.seed_for_test(Duration::from_secs(1200));
+            let bars = TsBars::new("test", tokens, Arc::new(RateLimits::new()))
+                .with_test_base(server.uri());
 
-        let (start, end) = (utc(2026, 6, 15), utc(2026, 9, 10));
-        let rows = bars
-            .get_bars(&it("future:NQU26"), Timeframe::OneMinute, start, end)
-            .await
-            .unwrap();
+            let start = months[0].0;
+            let rows = bars
+                .get_bars(&it(item), Timeframe::OneMinute, start, end)
+                .await
+                .expect(item);
 
-        let months = [
-            (start, utc(2026, 7, 1)),
-            (utc(2026, 7, 1), utc(2026, 8, 1)),
-            (utc(2026, 8, 1), utc(2026, 9, 1)),
-            (utc(2026, 9, 1), utc(2026, 10, 1)),
-        ];
-        let asked = seams.0.lock().unwrap().clone();
-        let expected: Vec<(String, String)> = months
-            .iter()
-            .map(|(from, to)| {
-                (
-                    stamp_param(DateTime::from_timestamp(*from, 0).unwrap()),
-                    stamp_param(DateTime::from_timestamp(to + 60, 0).unwrap()),
-                )
-            })
-            .collect();
-        assert_eq!(asked, expected);
-        let times: Vec<i64> = rows.iter().map(|bar| bar.time).collect();
-        assert_eq!(
-            times,
-            [start, utc(2026, 7, 1), utc(2026, 8, 1), utc(2026, 9, 1)]
-        );
-        assert!(times.iter().all(|t| (start..end).contains(t)));
+            let asked = seams.0.lock().unwrap().clone();
+            let expected: Vec<(String, String)> = months
+                .iter()
+                .map(|(from, to)| {
+                    (
+                        stamp_param(DateTime::from_timestamp(*from, 0).unwrap()),
+                        stamp_param(DateTime::from_timestamp(to + 60, 0).unwrap()),
+                    )
+                })
+                .collect();
+            assert_eq!(asked, expected, "{item}");
+            let times: Vec<i64> = rows.iter().map(|bar| bar.time).collect();
+            let opens: Vec<i64> = months.iter().map(|(from, _)| *from).collect();
+            assert_eq!(times, opens, "{item}");
+            assert!(times.iter().all(|t| (start..end).contains(t)), "{item}");
+        }
     }
 
     /// A raw read is a window's bytes and request each, in order, with the
@@ -1101,47 +1123,6 @@ mod tests {
         }
     }
 
-    /// An ask ending the day after a holiday still ends its windows on month
-    /// ends, and the answer is cut to the span asked.
-    #[tokio::test]
-    async fn a_minute_ask_ending_on_a_holiday_reads_whole_months() {
-        let server = MockServer::start().await;
-        let seams = Seams(Arc::default());
-        Mock::given(method("GET"))
-            .and(path("/v3/marketdata/barcharts/SPY"))
-            .respond_with(WholeMonths(seams.clone()))
-            .mount(&server)
-            .await;
-        let mut tokens = TokenStore::new(crate::test_login("tok"), reqwest::Client::new());
-        tokens.seed_for_test(Duration::from_secs(1200));
-        let bars = TsBars::new("holiday-test", tokens, Arc::new(RateLimits::new()))
-            .with_test_base(server.uri());
-
-        let (start, end) = (utc(2007, 11, 15), utc(2008, 1, 2));
-        let rows = bars
-            .get_bars(&it("equity:SPY"), Timeframe::OneMinute, start, end)
-            .await
-            .expect("whole months answer");
-
-        let months = [
-            (start, utc(2007, 12, 1)),
-            (utc(2007, 12, 1), utc(2008, 1, 1)),
-            (utc(2008, 1, 1), utc(2008, 2, 1)),
-        ];
-        let expected: Vec<(String, String)> = months
-            .iter()
-            .map(|(from, to)| {
-                (
-                    stamp_param(DateTime::from_timestamp(*from, 0).unwrap()),
-                    stamp_param(DateTime::from_timestamp(to + 60, 0).unwrap()),
-                )
-            })
-            .collect();
-        assert_eq!(*seams.0.lock().unwrap(), expected);
-        let times: Vec<i64> = rows.iter().map(|bar| bar.time).collect();
-        assert_eq!(times, [start, utc(2007, 12, 1), utc(2008, 1, 1)]);
-    }
-
     /// The current month, cut at now, that has no session yet is an empty
     /// window after an answered month, not a missing one; its 404 adds no bars
     /// and keeps the boundary bar the earlier window returned.
@@ -1316,9 +1297,18 @@ mod tests {
         assert_eq!(asked[1], format!("{}&sessiontemplate=USEQ24Hour", asked[0]));
     }
 
-    /// A crypto pair is asked as TradeStation spells it, `BTCUSD`.
     #[tokio::test]
-    async fn a_crypto_pair_is_asked_without_its_slash() {
+    async fn an_instrument_is_asked_in_tradestations_spelling() {
+        for (item, spelling) in [
+            ("option:SPY260925C00770000", "SPY%20260925C770"),
+            ("index:$SPX", "$SPX.X"),
+            ("index:$SPX.X", "$SPX.X"),
+            ("equity:AAPL", "AAPL"),
+            ("crypto:BTC/USD", "BTCUSD"),
+        ] {
+            assert_eq!(spelled(&it(item)).unwrap(), spelling, "{item}");
+        }
+
         let server = MockServer::start().await;
         let queries = Queries(Arc::default());
         Mock::given(method("GET"))
@@ -1338,25 +1328,11 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(queries.0.lock().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn forex_and_future_option_daily_pick_their_stamp_arms() {
-        let unit = |class| bar_unit(Timeframe::Daily, Some(class)).unwrap().unit;
-        assert_eq!(unit(InstrumentClass::Forex), Unit::CryptoDaily);
-        assert_eq!(unit(InstrumentClass::FutureOption), Unit::FuturesDaily);
-    }
-
-    #[test]
-    fn an_occ_contract_is_asked_in_tradestations_spelling() {
         assert_eq!(
-            spelled(&it("option:SPY260925C00770000")).unwrap(),
-            "SPY%20260925C770"
+            queries.0.lock().unwrap().len(),
+            1,
+            "a read asks under the spelling"
         );
-        assert_eq!(spelled(&it("index:$SPX")).unwrap(), "$SPX.X");
-        assert_eq!(spelled(&it("index:$SPX.X")).unwrap(), "$SPX.X");
-        assert_eq!(spelled(&it("equity:AAPL")).unwrap(), "AAPL");
     }
 
     /// The one decision in this file that could be silently wrong: a timeframe
@@ -1368,11 +1344,15 @@ mod tests {
             bar_unit(Timeframe::OneMinute, Some(InstrumentClass::Future)).unwrap(),
             BarUnit::one_minute()
         );
-        let daily = bar_unit(Timeframe::Daily, Some(InstrumentClass::Equity)).unwrap();
-        assert_eq!(daily.unit, Unit::Daily);
-        assert_eq!(daily.interval, 1);
-        let future = bar_unit(Timeframe::Daily, Some(InstrumentClass::Future)).unwrap();
-        assert_eq!(future.unit, Unit::FuturesDaily);
+        for (class, daily) in [
+            (InstrumentClass::Equity, Unit::Daily),
+            (InstrumentClass::Future, Unit::FuturesDaily),
+            (InstrumentClass::FutureOption, Unit::FuturesDaily),
+            (InstrumentClass::Forex, Unit::CryptoDaily),
+        ] {
+            let unit = bar_unit(Timeframe::Daily, Some(class)).unwrap();
+            assert_eq!((unit.interval, unit.unit), (1, daily), "{class:?}");
+        }
         for (tf, width) in [
             (Timeframe::FiveMinute, 5),
             (Timeframe::ThirtyMinute, 30),

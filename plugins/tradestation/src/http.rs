@@ -33,10 +33,11 @@ use taji_plugin::vendor::brokerage::traits::Raw;
 /// ever check ONE direction: a `Sim`-configured client would refuse live URLs (correct), but
 /// nothing would stop a `Live`-configured client's `expected_base()` from
 /// being pointed at `SIM_API_BASE` by a future refactor that reads the wrong
-/// field. `Env` makes the two directions independently assertable: see
-/// `a_sim_client_refuses_a_live_url` and `a_live_client_refuses_a_sim_url`
-/// below, both of which exercise a real `TsClient` end to end rather than
-/// trusting `expected_base()`'s internals.
+/// field. `Env` makes the two directions independently assertable: see the
+/// first two rows of
+/// `a_client_refuses_a_url_off_its_own_host_or_its_allowed_paths` below, both
+/// of which exercise a real `TsClient` end to end rather than trusting
+/// `expected_base()`'s internals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Env {
     /// `crate::API_BASE` -- `https://api.tradestation.com`. Real money.
@@ -1174,24 +1175,50 @@ mod tests {
         assert_eq!(accepted.load(Ordering::SeqCst), 2);
     }
 
+    /// A client refuses a URL off its own host, or off the v3 and allow-listed
+    /// v2 paths; the guard anchors on the full prefix, never a substring.
     #[tokio::test]
-    async fn a_non_v3_url_is_refused_before_it_is_sent() {
-        let c = client();
+    async fn a_client_refuses_a_url_off_its_own_host_or_its_allowed_paths() {
         // The URL is bound to a name so the marker below stays on the line
         // immediately above it: the scanner requires adjacency, and rustfmt is
-        // free to split a long method chain, which silently unmarks it.
+        // free to split a table's row, which silently unmarks it.
         // no-v2-scan-exempt: negative control -- this URL exists to be REFUSED.
         let v2 = "https://api.tradestation.com/v2/data/quote/NQU26";
-        let e = c.get_json(v2).await.unwrap_err();
-        assert!(matches!(e, TsError::InvalidRequest(_)));
-        // The runtime guard and the source-scanning test cover different holes:
-        // one catches a literal in the tree, the other a URL assembled at runtime.
-        assert!(format!("{e}").contains("/v3/"));
         let quotes = v2.replace("quote/NQU26", "quotes/AAPL");
-        assert!(matches!(
-            c.get_json(&quotes).await.unwrap_err(),
-            TsError::InvalidRequest(_)
-        ));
+        for (case, c, url, named) in [
+            (
+                "a live URL on a SIM client",
+                client_for(Env::Sim),
+                "https://api.tradestation.com/v3/brokerage/accounts",
+                "sim-api.tradestation.com",
+            ),
+            (
+                "a SIM URL on a live client",
+                client_for(Env::Live),
+                "https://sim-api.tradestation.com/v3/brokerage/accounts",
+                "api.tradestation.com",
+            ),
+            (
+                "another host",
+                client(),
+                "https://evil.example.com/v3/marketdata/quotes/NQU26",
+                "/v3/",
+            ),
+            ("a v2 path", client(), v2, "/v3/"),
+            (
+                "a v2 path near an allow-listed one",
+                client(),
+                quotes.as_str(),
+                "/v3/",
+            ),
+        ] {
+            let e = c.get_json(url).await.expect_err(case);
+            assert!(matches!(e, TsError::InvalidRequest(_)), "{case}: {e:?}");
+            assert!(
+                format!("{e}").contains(named),
+                "{case} must name what was expected: {e}"
+            );
+        }
     }
 
     /// The read-POST guard admits the one exact URL and nothing beside it.
@@ -1230,31 +1257,10 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
-    /// An allow-listed v2 path is admitted and read like any v3 GET.
+    /// The allow-listed v2 paths are admitted, a GET and a stream alike; a v2
+    /// quote beside them is not, and is never sent.
     #[tokio::test]
-    async fn the_suggest_url_is_admitted() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path(format!("{}APP", crate::v2::V2_PREFIXES[1])))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!([{"Name": "AAPL"}])),
-            )
-            .mount(&server)
-            .await;
-        let c = client().with_test_base(server.uri());
-        let url = crate::v2::suggest_url(c.base(), "APP", Some(25), Some("Category eq 'Stock'"));
-        assert_eq!(
-            c.get_json(&url).await.unwrap(),
-            serde_json::json!([{"Name": "AAPL"}])
-        );
-    }
-
-    /// The tick-bar stream is admitted under its prefix; a v2 quote beside it
-    /// is not.
-    #[tokio::test]
-    async fn the_tickbars_url_is_admitted_and_a_v2_quote_is_not() {
+    async fn an_allow_listed_v2_url_is_admitted_and_a_v2_quote_is_not() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
@@ -1263,15 +1269,33 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string("{\"Heartbeat\":1}\n"))
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{}APP", crate::v2::V2_PREFIXES[1])))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{"Name": "AAPL"}])),
+            )
+            .mount(&server)
+            .await;
         let c = client().with_test_base(server.uri());
-        let url = crate::v2::tickbars_url(c.base(), "AAPL");
-        assert_eq!(c.get_stream(&url).await.unwrap().status(), 200);
-        let quote = url.replace("stream/tickbars/AAPL/1/1", "data/quote/AAPL");
+        let tickbars = crate::v2::tickbars_url(c.base(), "AAPL");
+        let quote = tickbars.replace("stream/tickbars/AAPL/1/1", "data/quote/AAPL");
         assert!(matches!(
             c.get_stream(&quote).await.unwrap_err(),
             TsError::InvalidRequest(_)
         ));
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "the quote is refused unsent"
+        );
+        assert_eq!(c.get_stream(&tickbars).await.unwrap().status(), 200);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let suggest =
+            crate::v2::suggest_url(c.base(), "APP", Some(25), Some("Category eq 'Stock'"));
+        assert_eq!(
+            c.get_json(&suggest).await.unwrap(),
+            serde_json::json!([{"Name": "AAPL"}])
+        );
     }
 
     /// The guards read the URL as reqwest sends it: a dot segment, spelled or
@@ -1310,17 +1334,6 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 0);
     }
 
-    #[tokio::test]
-    async fn a_url_on_another_host_is_refused() {
-        let c = client();
-        assert!(
-            c.get_json("https://evil.example.com/v3/marketdata/quotes/NQU26")
-                .await
-                .is_err()
-        );
-        // Substring checks would pass this; the guard anchors on the full prefix.
-    }
-
     // ------------------------------------------------------------- Env --
 
     fn client_for(env: Env) -> TsClient {
@@ -1333,34 +1346,6 @@ mod tests {
             ts,
             Arc::new(RateLimits::new()),
         )
-    }
-
-    #[tokio::test]
-    async fn a_sim_client_refuses_a_live_url() {
-        let c = client_for(Env::Sim);
-        let e = c
-            .get_json("https://api.tradestation.com/v3/brokerage/accounts")
-            .await
-            .unwrap_err();
-        assert!(matches!(e, TsError::InvalidRequest(_)), "got {e:?}");
-        assert!(
-            format!("{e}").contains("sim-api.tradestation.com"),
-            "must name the expected sim host"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_live_client_refuses_a_sim_url() {
-        let c = client_for(Env::Live);
-        let e = c
-            .get_json("https://sim-api.tradestation.com/v3/brokerage/accounts")
-            .await
-            .unwrap_err();
-        assert!(matches!(e, TsError::InvalidRequest(_)), "got {e:?}");
-        assert!(
-            format!("{e}").contains("api.tradestation.com"),
-            "must name the expected live host"
-        );
     }
 
     #[test]
@@ -1389,20 +1374,19 @@ mod tests {
     }
 
     #[test]
-    fn the_vendor_message_survives_error_mapping() {
-        let body = r#"{"Error":"BadRequest","Message":"Request exceeds history limit: a maximum of 57600 intraday bars is allowed."}"#;
-        assert!(vendor_message(body).contains("57600"));
-    }
-
-    #[test]
-    fn a_non_json_error_body_still_yields_something_readable() {
-        assert_eq!(vendor_message("upstream timeout"), "upstream timeout");
-    }
-
-    #[test]
-    fn the_error_body_is_truncated_rather_than_logged_whole() {
+    fn a_vendor_message_is_the_errors_own_words_else_the_bodys_first_300_characters() {
         let long = "x".repeat(5000);
-        assert_eq!(vendor_message(&long).len(), 300);
+        for (case, body, words) in [
+            (
+                "a JSON error",
+                r#"{"Error":"BadRequest","Message":"Request exceeds history limit: a maximum of 57600 intraday bars is allowed."}"#,
+                "Request exceeds history limit: a maximum of 57600 intraday bars is allowed.",
+            ),
+            ("no JSON", "upstream timeout", "upstream timeout"),
+            ("a long body", long.as_str(), &long[..300]),
+        ] {
+            assert_eq!(vendor_message(body), words, "{case}");
+        }
     }
 
     #[test]
@@ -1413,121 +1397,91 @@ mod tests {
     // --------------------------------------------------------- retry_verdict --
 
     #[test]
-    fn a_401_on_the_first_two_attempts_refreshes_and_retries() {
-        assert_eq!(
-            retry_verdict(401, 1, TRANSIENT_BACKOFF, 1),
-            RetryVerdict::RefreshAndRetry
-        );
-        assert_eq!(
-            retry_verdict(401, 2, TRANSIENT_BACKOFF, 1),
-            RetryVerdict::RefreshAndRetry
-        );
-    }
-
-    #[test]
-    fn a_401_on_the_third_attempt_gives_up_rather_than_sending_a_fourth_time() {
-        // This is the exhaustion boundary MAX_AUTH_ATTEMPTS pins: attempt 3 having
-        // already been sent and still coming back 401 means stop, not "try again".
-        assert_eq!(
-            retry_verdict(401, MAX_AUTH_ATTEMPTS, TRANSIENT_BACKOFF, 1),
-            RetryVerdict::GiveUp
-        );
-    }
-
-    #[test]
-    fn a_401_past_the_cap_still_gives_up_rather_than_wrapping_or_retrying_forever() {
-        // Not a reachable state via get_with_auth_retry (the loop returns on
-        // GiveUp), but a boundary worth pinning: the verdict function itself must
-        // never resume retrying once past the cap.
-        assert_eq!(
-            retry_verdict(401, MAX_AUTH_ATTEMPTS + 1, TRANSIENT_BACKOFF, 1),
-            RetryVerdict::GiveUp
-        );
-    }
-
-    #[test]
-    fn a_status_that_is_neither_401_nor_transient_is_accepted_at_every_attempt_index() {
+    fn a_401_and_a_transient_5xx_are_each_resent_within_their_own_cap_and_no_other_status_is() {
+        // Literal delays, not `TRANSIENT_BACKOFF * expr`: a test that derives its
+        // expectation from the constant under test passes at every value of that
+        // constant, including zero -- which would busy-retry a struggling origin
+        // as fast as the pacer allows.
+        let first_wait = RetryVerdict::BackoffAndRetry(Duration::from_secs(2));
+        let second_wait = RetryVerdict::BackoffAndRetry(Duration::from_secs(4));
+        let mut rows = vec![
+            ("a first 401", 401, 1, 1, RetryVerdict::RefreshAndRetry),
+            ("a second 401", 401, 2, 1, RetryVerdict::RefreshAndRetry),
+            (
+                "a 401 at the cap",
+                401,
+                MAX_AUTH_ATTEMPTS,
+                1,
+                RetryVerdict::GiveUp,
+            ),
+            // Unreachable through get_with_auth_retry, which returns on GiveUp.
+            (
+                "a 401 past the cap",
+                401,
+                MAX_AUTH_ATTEMPTS + 1,
+                1,
+                RetryVerdict::GiveUp,
+            ),
+            // Exhaustion is the plain TsError::Api a no-retry client returns.
+            (
+                "a 504 at the cap",
+                504,
+                1,
+                MAX_TRANSIENT_ATTEMPTS,
+                RetryVerdict::Accept,
+            ),
+            (
+                "a 504 past the cap",
+                504,
+                1,
+                MAX_TRANSIENT_ATTEMPTS + 1,
+                RetryVerdict::Accept,
+            ),
+            // The budgets are independent: a stale token is unrelated to a slow origin.
+            (
+                "a first 401 with the transient rounds spent",
+                401,
+                1,
+                MAX_TRANSIENT_ATTEMPTS,
+                RetryVerdict::RefreshAndRetry,
+            ),
+            (
+                "a first 504 with the auth rounds spent",
+                504,
+                MAX_AUTH_ATTEMPTS,
+                1,
+                first_wait,
+            ),
+        ];
+        for status in [500u16, 502, 503, 504] {
+            rows.push(("a first transient status", status, 1, 1, first_wait));
+            rows.push(("a second transient status", status, 1, 2, second_wait));
+        }
         // 429 is in this list on purpose and is not an oversight: the vendor
         // answering "too many requests" is an ANSWER, and the fix is the pacer,
         // not a re-send. See `is_transient`'s doc.
         for status in [200u16, 201, 400, 404, 429] {
             for attempt in 1..=MAX_AUTH_ATTEMPTS {
-                assert_eq!(
-                    retry_verdict(status, attempt, TRANSIENT_BACKOFF, attempt),
-                    RetryVerdict::Accept,
-                    "status {status} at attempt {attempt} must be accepted, not retried"
-                );
+                rows.push(("an answer", status, attempt, attempt, RetryVerdict::Accept));
             }
         }
-    }
-
-    #[test]
-    fn a_gateway_timeout_backs_off_and_re_sends_rather_than_failing_the_caller() {
-        // Literal delays, not `TRANSIENT_BACKOFF * expr`: a test that derives its
-        // expectation from the constant under test passes at every value of that
-        // constant, including zero -- which would busy-retry a struggling origin
-        // as fast as the pacer allows.
-        for status in [500u16, 502, 503, 504] {
+        for (case, status, auth, transient, verdict) in rows {
             assert_eq!(
-                retry_verdict(status, 1, TRANSIENT_BACKOFF, 1),
-                RetryVerdict::BackoffAndRetry(Duration::from_secs(2)),
-                "{status} must be retried, not handed to the caller"
-            );
-            assert_eq!(
-                retry_verdict(status, 1, TRANSIENT_BACKOFF, 2),
-                RetryVerdict::BackoffAndRetry(Duration::from_secs(4)),
-                "{status} round 2 must wait longer than round 1"
+                retry_verdict(status, auth, TRANSIENT_BACKOFF, transient),
+                verdict,
+                "{case}: {status} at auth attempt {auth}, transient attempt {transient}"
             );
         }
     }
 
+    /// The verdict's rows above are relative to the caps, so they stay green if
+    /// a cap's VALUE drifts, and the docs on `get_with_auth_retry` and the
+    /// constants state all three numbers as facts.
     #[test]
-    fn a_transient_status_that_keeps_recurring_degrades_to_the_plain_api_error() {
-        // Exhaustion must not invent a new error shape: the caller gets the same
-        // TsError::Api it would have got with no retry at all, so a genuinely
-        // broken endpoint fails exactly as before, just later.
-        assert_eq!(
-            retry_verdict(504, 1, TRANSIENT_BACKOFF, MAX_TRANSIENT_ATTEMPTS),
-            RetryVerdict::Accept
-        );
-        assert_eq!(
-            retry_verdict(504, 1, TRANSIENT_BACKOFF, MAX_TRANSIENT_ATTEMPTS + 1),
-            RetryVerdict::Accept
-        );
-    }
-
-    #[test]
-    fn the_two_budgets_are_independent_so_gateway_failures_cannot_starve_auth_recovery() {
-        // A request that burned all three transient rounds and THEN hits a 401
-        // must still have its refresh rounds: the token being stale is unrelated
-        // to the origin having been slow.
-        assert_eq!(
-            retry_verdict(401, 1, TRANSIENT_BACKOFF, MAX_TRANSIENT_ATTEMPTS),
-            RetryVerdict::RefreshAndRetry
-        );
-        // And the mirror: auth rounds spent must not stop a 504 being retried.
-        assert_eq!(
-            retry_verdict(504, MAX_AUTH_ATTEMPTS, TRANSIENT_BACKOFF, 1),
-            RetryVerdict::BackoffAndRetry(Duration::from_secs(2))
-        );
-    }
-
-    #[test]
-    fn transient_retry_is_pinned_to_3_rounds_of_2_seconds() {
-        // Same contract as `max_auth_attempts_is_pinned_at_3` below, for the same
-        // reason: the prose above quotes both numbers as facts.
+    fn the_retry_caps_are_pinned_at_3_and_the_backoff_at_2_seconds() {
+        assert_eq!(MAX_AUTH_ATTEMPTS, 3);
         assert_eq!(MAX_TRANSIENT_ATTEMPTS, 3);
         assert_eq!(TRANSIENT_BACKOFF, Duration::from_secs(2));
-    }
-
-    #[test]
-    fn max_auth_attempts_is_pinned_at_3() {
-        // Every retry_verdict test above is expressed RELATIVE to MAX_AUTH_ATTEMPTS, so all four stay green even
-        // if the constant's VALUE drifts from 3 -- and the doc comments on
-        // get_with_auth_retry and MAX_AUTH_ATTEMPTS both assert "at most 3
-        // times" as a fact, not a parameter. This is what makes that prose a
-        // contract.
-        assert_eq!(MAX_AUTH_ATTEMPTS, 3);
     }
 
     // ------------------------------------------------- get_with_auth_retry --
@@ -1599,77 +1553,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn three_401s_exhaust_the_cap_sending_exactly_3_gets_and_2_refreshes_and_yield_auth_error()
-     {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v3/resource"))
-            .respond_with(
-                ResponseTemplate::new(401)
-                    .set_body_json(serde_json::json!({"Message": "nope", "StatusCode": 401})),
-            )
-            .mount(&server)
-            .await;
-        mount_sequential_refresh(&server, &["tok-2", "tok-3"]).await;
+    async fn a_401_is_refreshed_and_resent_and_a_third_yields_the_auth_error() {
+        for (case, refusals, fresh, recovers, gets, refreshes) in [
+            (
+                "401 every time",
+                u64::MAX,
+                &["tok-2", "tok-3"][..],
+                false,
+                3,
+                2,
+            ),
+            ("one 401, then 200", 1, &["tok-2"][..], true, 2, 1),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v3/resource"))
+                .respond_with(
+                    ResponseTemplate::new(401)
+                        .set_body_json(serde_json::json!({"Message": "nope", "StatusCode": 401})),
+                )
+                .up_to_n_times(refusals)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v3/resource"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})),
+                )
+                .with_priority(2)
+                .mount(&server)
+                .await;
+            mount_sequential_refresh(&server, fresh).await;
 
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/resource", server.uri());
-        let err = client.get_json(&url).await.unwrap_err();
-        assert!(
-            matches!(err, TsError::Auth(_)),
-            "expected TsError::Auth after exhausting the cap, got {err:?}"
-        );
+            let client = client_at(&server, "tok-1");
+            let url = format!("{}/v3/resource", server.uri());
+            let got = client.get_json(&url).await;
 
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "GET").count(),
-            3,
-            "exactly 3 GETs must leave the process"
-        );
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "POST").count(),
-            2,
-            "refresh must be attempted exactly twice"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_401_then_200_recovers_on_the_second_attempt_sending_exactly_2_requests() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v3/resource"))
-            .respond_with(
-                ResponseTemplate::new(401).set_body_json(serde_json::json!({"Message": "nope"})),
-            )
-            .up_to_n_times(1)
-            .with_priority(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v3/resource"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
-            .with_priority(2)
-            .mount(&server)
-            .await;
-        mount_sequential_refresh(&server, &["tok-2"]).await;
-
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/resource", server.uri());
-        let body = client
-            .get_json(&url)
-            .await
-            .expect("must recover on the second attempt");
-        assert_eq!(body, serde_json::json!({"ok": true}));
-
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "GET").count(),
-            2
-        );
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "POST").count(),
-            1
-        );
+            let reqs = server.received_requests().await.unwrap();
+            assert_eq!(
+                reqs.iter().filter(|r| r.method.as_str() == "GET").count(),
+                gets,
+                "{case}: GETs that left the process"
+            );
+            assert_eq!(
+                reqs.iter().filter(|r| r.method.as_str() == "POST").count(),
+                refreshes,
+                "{case}: refreshes"
+            );
+            match got {
+                Ok(body) if recovers => {
+                    assert_eq!(body, serde_json::json!({"ok": true}), "{case}");
+                }
+                Err(TsError::Auth(_)) if !recovers => {}
+                got => panic!("{case}: {got:?}"),
+            }
+        }
     }
 
     #[tokio::test]
@@ -1767,78 +1706,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_bulk_client_recovers_a_504_on_the_second_send_and_never_refreshes_the_token() {
-        // The rebuild defect, end to end.
-        let server = MockServer::start().await;
-        mount_gateway_timeouts_then_ok(&server, 1).await;
+    async fn a_bulk_client_resends_a_504_after_a_doubling_wait_until_the_transient_cap() {
+        for (case, timeouts, recovers, sends, waited) in [
+            // The rebuild defect, end to end.
+            ("one 504, then 200", 1, true, 2, TEST_BACKOFF),
+            // One base then double it. Pins the doubling in the LOOP -- the verdict's
+            // own tests cannot see whether the loop honours what it returns.
+            (
+                "504 every time",
+                u64::MAX,
+                false,
+                MAX_TRANSIENT_ATTEMPTS as usize,
+                TEST_BACKOFF * 3,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            mount_gateway_timeouts_then_ok(&server, timeouts).await;
 
-        let client = bulk_client_at(&server, "tok-1");
-        let url = format!("{}/v3/resource", server.uri());
-        let began = std::time::Instant::now();
-        let body = client
-            .get_json(&url)
-            .await
-            .expect("a 504 is the vendor failing to answer; the re-send must succeed");
-        assert_eq!(body, serde_json::json!({"ok": true}));
+            let client = bulk_client_at(&server, "tok-1");
+            let url = format!("{}/v3/resource", server.uri());
+            let began = std::time::Instant::now();
+            let got = client.get_json(&url).await;
+            let elapsed = began.elapsed();
 
-        // Counting sends proves a retry happened; only the clock proves it BACKED
-        // OFF. Without this, replacing `sleep(wait)` in the send loop with
-        // `sleep(Duration::ZERO)` leaves every other assertion here green -- the
-        // pure `retry_verdict` tests pin the Duration and the counts below pin
-        // the sends, but nothing would pin the wiring between them.
-        assert!(
-            began.elapsed() >= TEST_BACKOFF,
-            "the re-send must wait out the vendor's latency tail, not hammer it: \
-             waited {:?}",
-            began.elapsed()
-        );
-
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "GET").count(),
-            2,
-            "one original send plus one re-send"
-        );
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "POST").count(),
-            0,
-            "a 504 says nothing about the credential -- refreshing it would burn \
-             the auth budget on an unrelated failure"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_bulk_client_stops_at_the_transient_cap_and_returns_the_vendors_own_status() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v3/resource"))
-            .respond_with(ResponseTemplate::new(504).set_body_string("Gateway Timeout"))
-            .mount(&server)
-            .await;
-
-        let client = bulk_client_at(&server, "tok-1");
-        let url = format!("{}/v3/resource", server.uri());
-        let began = std::time::Instant::now();
-        let err = client.get_json(&url).await.unwrap_err();
-        assert!(
-            matches!(err, TsError::Api { status: 504, .. }),
-            "exhaustion must degrade to the error a no-retry client would have \
-             produced, not to a new shape, got {err:?}"
-        );
-        // One base then double it. Pins the doubling in the LOOP -- the verdict's
-        // own tests cannot see whether the loop honours what it returns.
-        assert!(
-            began.elapsed() >= TEST_BACKOFF * 3,
-            "three sends means two waits that double: {:?}",
-            began.elapsed()
-        );
-
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "GET").count(),
-            MAX_TRANSIENT_ATTEMPTS as usize,
-            "a persistently failing endpoint must not be hammered past the cap"
-        );
+            let reqs = server.received_requests().await.unwrap();
+            assert_eq!(
+                reqs.iter().filter(|r| r.method.as_str() == "GET").count(),
+                sends,
+                "{case}: a failing endpoint is re-sent to, never hammered past the cap"
+            );
+            assert_eq!(
+                reqs.iter().filter(|r| r.method.as_str() == "POST").count(),
+                0,
+                "{case}: a 504 says nothing about the credential -- refreshing it would burn \
+                 the auth budget on an unrelated failure"
+            );
+            // Counting sends proves a retry happened; only the clock proves it BACKED
+            // OFF. Without this, replacing `sleep(wait)` in the send loop with
+            // `sleep(Duration::ZERO)` leaves every other assertion here green -- the
+            // pure `retry_verdict` rows pin the Duration and the counts above pin
+            // the sends, but nothing would pin the wiring between them.
+            assert!(
+                elapsed >= waited,
+                "{case}: the re-send must wait out the vendor's latency tail, not hammer it: \
+                 waited {elapsed:?}"
+            );
+            match got {
+                Ok(body) if recovers => {
+                    assert_eq!(body, serde_json::json!({"ok": true}), "{case}");
+                }
+                // Exhaustion is the error a no-retry client would have produced.
+                Err(TsError::Api { status: 504, .. }) if !recovers => {}
+                got => panic!("{case}: {got:?}"),
+            }
+        }
     }
 
     #[tokio::test]
@@ -2057,7 +1978,7 @@ mod tests {
         }
     }
 
-    // --------------------------------------------- post_json / delete_json --
+    // ---------------------------------- post_json / put_json / delete_json --
     //
     // Write path. `client_at` (above) is reused for the guard/shape
     // tests; a couple of tests below need a DIFFERENT underlying
@@ -2083,47 +2004,61 @@ mod tests {
         .with_test_base(server.uri())
     }
 
+    /// One write of `verb`; a DELETE carries no body.
+    async fn write(
+        client: &TsClient,
+        verb: &str,
+        url: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        match verb {
+            "POST" => client.post_json(url, body).await,
+            "PUT" => client.put_json(url, body).await,
+            "DELETE" => client.delete_json(url).await,
+            other => panic!("{other} is no write"),
+        }
+    }
+
     #[tokio::test]
-    async fn post_json_is_confined_to_v3_orderexecution_and_refuses_a_marketdata_path() {
+    async fn a_write_is_confined_to_orders_and_group_edits_and_refused_unsent_elsewhere() {
         let server = MockServer::start().await;
         let client = client_at(&server, "tok-1");
-        // Deliberately no mock mounted: a correct guard refuses this LOCALLY,
+        let body = serde_json::json!({});
+        // Deliberately no mock mounted: a correct guard refuses these LOCALLY,
         // before any request reaches the (unmounted) server -- if the guard
         // regressed, this would 404 rather than hitting the InvalidRequest arm.
-        let url = format!("{}/v3/marketdata/quotes/MNQU26", server.uri());
-        let err = client
-            .post_json(&url, &serde_json::json!({}))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, TsError::InvalidRequest(_)), "got {err:?}");
-        assert!(format!("{err}").contains("orderexecution"));
+        for (verb, at) in [
+            ("POST", "marketdata/quotes/MNQU26"),
+            ("PUT", "marketdata/quotes/MNQU26"),
+            ("DELETE", "brokerage/accounts/ACCT/orders/123"),
+            ("PUT", "brokerage/positiongroups/mode"),
+        ] {
+            let url = format!("{}/v3/{at}", server.uri());
+            let err = write(&client, verb, &url, &body).await.expect_err(at);
+            assert!(
+                server.received_requests().await.unwrap().is_empty(),
+                "{verb} {at}: the guard must refuse before sending"
+            );
+            assert!(
+                matches!(err, TsError::InvalidRequest(_)),
+                "{verb} {at}: got {err:?}"
+            );
+            assert!(
+                format!("{err}").contains("orderexecution"),
+                "{verb} {at}: {err}"
+            );
+        }
+        let edits = format!("{}/v3/brokerage/positiongroups/groups", server.uri());
+        let err = write(&client, "PUT", &edits, &body).await.unwrap_err();
         assert!(
-            server.received_requests().await.unwrap().is_empty(),
-            "the guard must refuse before sending"
+            matches!(err, TsError::Api { status: 404, .. }),
+            "got {err:?}"
         );
-    }
-
-    #[tokio::test]
-    async fn delete_json_is_confined_to_v3_orderexecution_and_refuses_a_brokerage_read_path() {
-        let server = MockServer::start().await;
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/brokerage/accounts/ACCT/orders/123", server.uri());
-        let err = client.delete_json(&url).await.unwrap_err();
-        assert!(matches!(err, TsError::InvalidRequest(_)), "got {err:?}");
-        assert!(server.received_requests().await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_write_admits_the_group_edits_and_not_the_group_mode() {
-        let server = MockServer::start().await;
-        let client = client_at(&server, "tok-1");
-        let mode = format!("{}/v3/brokerage/positiongroups/mode", server.uri());
-        let err = client
-            .put_json(&mode, &serde_json::json!({}))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, TsError::InvalidRequest(_)), "got {err:?}");
-        assert!(server.received_requests().await.unwrap().is_empty());
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "a group edit is admitted, and reaches the server"
+        );
     }
 
     /// The guard admits the URL; the login, granted 127.0.0.1 alone, refuses
@@ -2150,229 +2085,94 @@ mod tests {
         assert!(err.is_recoverable());
     }
 
+    /// The load-bearing property of the whole write path: unlike
+    /// get_with_auth_retry's up-to-3-attempts loop, a write gets exactly one
+    /// send. A retried POST does not retry the first order -- there is no dedupe
+    /// key for the vendor to collapse a resend against (identical bodies mint
+    /// distinct OrderConfirmIDs). The answers are the measured shapes: a refusal
+    /// is a clean 4xx with `{"Error", "Message"}` (12/12 malformed cases), a
+    /// ReplaceOrder's 200 a flat object with no `Orders[]` wrapper.
     #[tokio::test]
-    async fn post_json_succeeds_on_200_and_returns_the_decoded_body() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"OrderID": "100000013"})),
-            )
-            .mount(&server)
-            .await;
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/orderexecution/orders", server.uri());
-        let body = client
-            .post_json(&url, &serde_json::json!({"Symbol": "MNQU26"}))
-            .await
-            .unwrap();
-        assert_eq!(body["OrderID"], "100000013");
-    }
+    async fn a_write_is_sent_exactly_once_and_answers_the_vendors_body_or_its_refusal() {
+        let expired = serde_json::json!({"Error": "Unauthorized", "Message": "token expired"});
+        let order = serde_json::json!({"Symbol": "MNQU26"});
+        let reprice = serde_json::json!({"LimitPrice": "-39"});
+        for (verb, at, body, status, answer) in [
+            ("POST", "orders", &order, 401u16, expired.clone()),
+            (
+                "DELETE",
+                "orders/100000013",
+                &serde_json::Value::Null,
+                401,
+                expired.clone(),
+            ),
+            ("PUT", "orders/100000042", &reprice, 401, expired),
+            (
+                "POST",
+                "orders",
+                &serde_json::json!({"Quantity": "0"}),
+                400,
+                serde_json::json!({"Error": "BadRequest", "Message": "Failed to build order: Invalid quantity."}),
+            ),
+            (
+                "PUT",
+                "orders/100000042",
+                &reprice,
+                400,
+                serde_json::json!({"Error": "BadRequest", "Message": "Order is not in a replaceable state."}),
+            ),
+            (
+                "POST",
+                "orders",
+                &order,
+                200,
+                serde_json::json!({"OrderID": "100000013"}),
+            ),
+            (
+                "PUT",
+                "orders/100000042",
+                &reprice,
+                200,
+                serde_json::json!({"Message": "Cancel/Replace order sent.", "OrderID": "100000042"}),
+            ),
+        ] {
+            let case = format!("{verb} answered {status}");
+            let at = format!("/v3/orderexecution/{at}");
+            let server = MockServer::start().await;
+            // Deliberately no /oauth/token stub: a refresh-and-retry attempt here
+            // is exactly the regression this test exists to catch, and would be a
+            // second request below.
+            Mock::given(method(verb))
+                .and(path(at.as_str()))
+                .respond_with(ResponseTemplate::new(status).set_body_json(&answer))
+                .mount(&server)
+                .await;
+            let client = client_at(&server, "tok-1");
+            let got = write(&client, verb, &format!("{}{at}", server.uri()), body).await;
 
-    #[tokio::test]
-    async fn post_json_sends_exactly_once_and_never_retries_even_on_a_401() {
-        // The load-bearing property of the whole write path: unlike
-        // get_with_auth_retry's up-to-3-attempts loop, a write gets exactly one
-        // send. A retried POST does not retry the first order -- there is
-        // no dedupe key for the vendor to collapse a resend
-        // against (identical bodies mint distinct OrderConfirmIDs).
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(ResponseTemplate::new(401).set_body_json(
-                serde_json::json!({"Error": "Unauthorized", "Message": "token expired"}),
-            ))
-            .mount(&server)
-            .await;
-        // Deliberately no /oauth/token stub: a refresh-and-retry attempt here
-        // is exactly the regression this test exists to catch, and an
-        // unmounted mock 404s rather than silently succeeding -- which would
-        // surface as a wrong received-request count below, not a silent pass.
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/orderexecution/orders", server.uri());
-        let err = client
-            .post_json(&url, &serde_json::json!({"Symbol": "MNQU26"}))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, TsError::Api { status: 401, .. }),
-            "got {err:?}"
-        );
-
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "POST").count(),
-            1,
-            "exactly one POST must leave the process, never a retry"
-        );
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "GET").count(),
-            0,
-            "no refresh round trip either"
-        );
-    }
-
-    #[tokio::test]
-    async fn post_json_preserves_the_vendor_error_message_on_a_400() {
-        // Measured shape (12/12 malformed cases): a clean 4xx
-        // with {"Error", "Message"}.
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(400)
-                    .set_body_json(serde_json::json!({"Error": "BadRequest", "Message": "Failed to build order: Invalid quantity."})),
-            )
-            .mount(&server)
-            .await;
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/orderexecution/orders", server.uri());
-        let err = client
-            .post_json(&url, &serde_json::json!({"Quantity": "0"}))
-            .await
-            .unwrap_err();
-        match err {
-            TsError::Api { status, message } => {
-                assert_eq!(status, 400);
-                assert!(
-                    message.contains("Invalid quantity"),
-                    "vendor message must survive: {message}"
-                );
+            let sent: Vec<_> = server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| format!("{} {}", r.method, r.url.path()))
+                .collect();
+            assert_eq!(
+                sent,
+                [format!("{verb} {at}")],
+                "{case}: exactly one send, never a retry, no refresh round trip either"
+            );
+            match got {
+                Ok(got) if status == 200 => assert_eq!(got, answer, "{case}"),
+                Err(TsError::Api {
+                    status: got,
+                    message,
+                }) if status != 200 => {
+                    assert_eq!(got, status, "{case}");
+                    assert_eq!(answer["Message"], message, "{case}: the vendor's words");
+                }
+                got => panic!("{case}: {got:?}"),
             }
-            other => panic!("expected TsError::Api, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn delete_json_sends_exactly_once_and_never_retries_even_on_a_401() {
-        let server = MockServer::start().await;
-        Mock::given(method("DELETE"))
-            .and(path("/v3/orderexecution/orders/100000013"))
-            .respond_with(ResponseTemplate::new(401).set_body_json(
-                serde_json::json!({"Error": "Unauthorized", "Message": "token expired"}),
-            ))
-            .mount(&server)
-            .await;
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/orderexecution/orders/100000013", server.uri());
-        let err = client.delete_json(&url).await.unwrap_err();
-        assert!(
-            matches!(err, TsError::Api { status: 401, .. }),
-            "got {err:?}"
-        );
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.iter()
-                .filter(|r| r.method.as_str() == "DELETE")
-                .count(),
-            1,
-            "exactly one DELETE, never a retry"
-        );
-    }
-
-    // --------------------------------------------------------- put_json --
-    //
-    // ReplaceOrder. Mirrors post_json's own test suite above -- same
-    // guard, same no-retry contract, same non-2xx mapping.
-
-    #[tokio::test]
-    async fn put_json_is_confined_to_v3_orderexecution_and_refuses_a_marketdata_path() {
-        let server = MockServer::start().await;
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/marketdata/quotes/MNQU26", server.uri());
-        let err = client
-            .put_json(&url, &serde_json::json!({}))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, TsError::InvalidRequest(_)), "got {err:?}");
-        assert!(format!("{err}").contains("orderexecution"));
-        assert!(
-            server.received_requests().await.unwrap().is_empty(),
-            "the guard must refuse before sending"
-        );
-    }
-
-    #[tokio::test]
-    async fn put_json_succeeds_on_200_and_returns_the_decoded_body() {
-        // Measured ReplaceOrder response shape:
-        // a flat {"Message","OrderID"} object, no Orders[] wrapper.
-        let server = MockServer::start().await;
-        Mock::given(method("PUT"))
-            .and(path("/v3/orderexecution/orders/100000042"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Message": "Cancel/Replace order sent.",
-                "OrderID": "100000042",
-            })))
-            .mount(&server)
-            .await;
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/orderexecution/orders/100000042", server.uri());
-        let body = client
-            .put_json(&url, &serde_json::json!({"LimitPrice": "-39"}))
-            .await
-            .unwrap();
-        assert_eq!(body["OrderID"], "100000042");
-    }
-
-    #[tokio::test]
-    async fn put_json_sends_exactly_once_and_never_retries_even_on_a_401() {
-        let server = MockServer::start().await;
-        Mock::given(method("PUT"))
-            .and(path("/v3/orderexecution/orders/100000042"))
-            .respond_with(ResponseTemplate::new(401).set_body_json(
-                serde_json::json!({"Error": "Unauthorized", "Message": "token expired"}),
-            ))
-            .mount(&server)
-            .await;
-        // Deliberately no /oauth/token stub -- see post_json's identical test
-        // for why a refresh-and-retry attempt here would be the regression.
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/orderexecution/orders/100000042", server.uri());
-        let err = client
-            .put_json(&url, &serde_json::json!({"LimitPrice": "-39"}))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, TsError::Api { status: 401, .. }),
-            "got {err:?}"
-        );
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "PUT").count(),
-            1,
-            "exactly one PUT must leave the process, never a retry"
-        );
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "GET").count(),
-            0,
-            "no refresh round trip either"
-        );
-    }
-
-    #[tokio::test]
-    async fn put_json_preserves_the_vendor_error_message_on_a_400() {
-        let server = MockServer::start().await;
-        Mock::given(method("PUT"))
-            .and(path("/v3/orderexecution/orders/100000042"))
-            .respond_with(
-                ResponseTemplate::new(400)
-                    .set_body_json(serde_json::json!({"Error": "BadRequest", "Message": "Order is not in a replaceable state."})),
-            )
-            .mount(&server)
-            .await;
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/orderexecution/orders/100000042", server.uri());
-        let err = client
-            .put_json(&url, &serde_json::json!({"LimitPrice": "-39"}))
-            .await
-            .unwrap_err();
-        match err {
-            TsError::Api { status, message } => {
-                assert_eq!(status, 400);
-                assert!(message.contains("not in a replaceable state"), "{message}");
-            }
-            other => panic!("expected TsError::Api, got {other:?}"),
         }
     }
 

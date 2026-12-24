@@ -293,6 +293,13 @@ mod tests {
         serde_json::from_str(TAPE.lines().nth(n).unwrap()).unwrap()
     }
 
+    /// The measured frame without its `Groups`.
+    fn positions_only() -> Value {
+        let mut f = frame(0);
+        f.as_object_mut().unwrap().remove("Groups");
+        f
+    }
+
     fn client_at(server: &MockServer) -> TsClient {
         let mut tokens = TokenStore::new(crate::test_login("tok"), reqwest::Client::new());
         tokens.seed_for_test(std::time::Duration::from_secs(1200));
@@ -313,57 +320,66 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_measured_vertical_is_one_group_of_two_signed_members() {
-        assert_eq!(
-            decode_groups(&frame(0)).unwrap().groups,
-            vec![Membership {
-                id: "p12".into(),
-                members: vec![member("SPY 261203C700", 1), member("SPY 261203C705", -1)],
-            }]
-        );
+    /// The tape's one group.
+    fn measured_group() -> Membership {
+        Membership {
+            id: "p12".into(),
+            members: vec![member("SPY 261203C700", 1), member("SPY 261203C705", -1)],
+        }
     }
 
     #[test]
-    fn a_member_spells_its_id_as_a_held_position_does() {
+    fn the_measured_frame_is_one_signed_vertical_and_every_position_id() {
         let f = frame(0);
-        let held =
-            crate::brokerage_stream::decode_position_row(&f["Groups"][0]["Positions"][1]).unwrap();
-        let got = decode_groups(&f).unwrap().groups;
-        assert_eq!(got[0].members[1].instrument_id, held.instrument_id);
-        assert_eq!(got[0].members[1].qty, held.side_quantity);
-    }
-
-    #[test]
-    fn a_deleted_group_is_dropped() {
-        let mut f = frame(0);
-        f["Groups"][0]["Deleted"] = true.into();
-        assert_eq!(decode_groups(&f).unwrap().groups, vec![]);
-        f["Groups"][0]["Deleted"] = false.into();
-        assert_eq!(decode_groups(&f).unwrap().groups.len(), 1);
-        f["Groups"][0]["Deleted"] = "yes".into();
-        assert!(decode_groups(&f).is_err());
-    }
-
-    #[test]
-    fn a_group_without_an_id_or_a_frame_of_no_known_kind_is_refused() {
-        let mut f = frame(0);
-        f["Groups"][0].as_object_mut().unwrap().remove("GroupID");
-        assert!(decode_groups(&f).is_err());
-        assert!(decode_groups(&serde_json::json!({"Other": []})).is_err());
-    }
-
-    #[test]
-    fn a_positions_only_or_aggregates_frame_holds_no_groups() {
-        let mut f = frame(0);
-        f.as_object_mut().unwrap().remove("Groups");
-        assert_eq!(decode_groups(&f).unwrap().groups, vec![]);
+        let got = decode_groups(&f).unwrap();
+        assert_eq!(got.groups, vec![measured_group()]);
+        let held = ts_stream::decode_position_row(&f["Groups"][0]["Positions"][1]).unwrap();
+        let member = &got.groups[0].members[1];
         assert_eq!(
-            decode_groups(&serde_json::json!({"Aggregates": []}))
-                .unwrap()
-                .groups,
-            vec![]
+            member.instrument_id, held.instrument_id,
+            "a member spells its id as a held position does"
         );
+        assert_eq!(member.qty, held.side_quantity);
+        for (symbol, id) in [
+            ("SPY 261203C700", "p13"),
+            ("SPY 261203C705", "p14"),
+            ("AAA", "p1"),
+        ] {
+            assert_eq!(got.position_ids[symbol], id, "{symbol}");
+        }
+    }
+
+    #[test]
+    fn a_frame_holds_its_live_groups_alone_and_one_of_no_known_shape_is_refused() {
+        let deleted = |word: Value| {
+            let mut f = frame(0);
+            f["Groups"][0]["Deleted"] = word;
+            f
+        };
+        let mut idless = frame(0);
+        idless["Groups"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("GroupID");
+        for (case, f, groups) in [
+            ("a deleted group", deleted(true.into()), Some(vec![])),
+            (
+                "a group not deleted",
+                deleted(false.into()),
+                Some(vec![measured_group()]),
+            ),
+            ("a Deleted that is no bool", deleted("yes".into()), None),
+            ("a group without an id", idless, None),
+            ("a positions-only frame", positions_only(), Some(vec![])),
+            (
+                "an aggregates frame",
+                json!({"Aggregates": []}),
+                Some(vec![]),
+            ),
+            ("a frame of no known kind", json!({"Other": []}), None),
+        ] {
+            assert_eq!(decode_groups(&f).ok().map(|f| f.groups), groups, "{case}");
+        }
     }
 
     #[test]
@@ -396,83 +412,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_tape_reads_to_its_marker() {
-        let server = serving(TAPE).await;
-        let got = read_groups(&client_at(&server), "SIM1234567M")
-            .await
-            .unwrap();
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].members.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn a_response_that_ends_before_the_marker_is_an_error() {
-        let server = serving(TAPE.lines().next().unwrap()).await;
-        let e = read_groups(&client_at(&server), "SIM1234567M")
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(e, TsError::StreamControl { status: None, .. }),
-            "{e:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_go_away_before_the_marker_is_an_error() {
-        let server = serving("{\"StreamStatus\":\"GoAway\"}\n").await;
-        assert!(
-            read_groups(&client_at(&server), "SIM1234567M")
+    async fn a_stream_is_read_to_its_marker_and_the_marker_alone_is_no_groups() {
+        const MARKER: &str = "{\"StreamStatus\":\"EndSnapshot\"}\n";
+        for (case, body, groups) in [
+            ("the tape", TAPE.to_string(), vec![measured_group()]),
+            // The futures account's measured shape.
+            ("the marker alone", MARKER.to_string(), vec![]),
+            (
+                "a positions-only frame",
+                format!("{}\n{MARKER}", positions_only()),
+                vec![],
+            ),
+            (
+                "an account with no groups",
+                format!("{{\"Positions\":[],\"Groups\":[]}}\n{MARKER}"),
+                vec![],
+            ),
+        ] {
+            let server = serving(&body).await;
+            let got = read_groups(&client_at(&server), "SIM1234567M")
                 .await
-                .is_err()
-        );
+                .expect(case);
+            assert_eq!(got, groups, "{case}");
+        }
     }
 
     #[tokio::test]
-    async fn an_error_frame_before_the_marker_is_an_error() {
-        let server = serving("{\"Error\":\"Forbidden\",\"Message\":\"no\"}\n").await;
-        assert!(
-            read_groups(&client_at(&server), "SIM1234567M")
+    async fn a_stream_that_ends_goes_away_or_errs_before_the_marker_is_an_error() {
+        for (case, body) in [
+            ("the response ends", TAPE.lines().next().unwrap()),
+            ("a go-away", "{\"StreamStatus\":\"GoAway\"}\n"),
+            (
+                "an error frame",
+                "{\"Error\":\"Forbidden\",\"Message\":\"no\"}\n",
+            ),
+        ] {
+            let server = serving(body).await;
+            let e = read_groups(&client_at(&server), "SIM1234567M")
                 .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_positions_only_frame_then_the_marker_reads_empty() {
-        let mut f = frame(0);
-        f.as_object_mut().unwrap().remove("Groups");
-        let body = format!("{f}\n{{\"StreamStatus\":\"EndSnapshot\"}}\n");
-        let server = serving(&body).await;
-        assert_eq!(
-            read_groups(&client_at(&server), "SIM1234567M")
-                .await
-                .unwrap(),
-            vec![]
-        );
-    }
-
-    /// The futures account's measured shape: nothing before the marker.
-    #[tokio::test]
-    async fn the_marker_alone_reads_empty() {
-        let server = serving("{\"StreamStatus\":\"EndSnapshot\"}\n").await;
-        assert_eq!(
-            read_groups(&client_at(&server), "SIM1234567M")
-                .await
-                .unwrap(),
-            vec![]
-        );
-    }
-
-    #[tokio::test]
-    async fn an_account_with_no_groups_reads_empty() {
-        let body = "{\"Positions\":[],\"Groups\":[]}\n{\"StreamStatus\":\"EndSnapshot\"}\n";
-        let server = serving(body).await;
-        assert_eq!(
-            read_groups(&client_at(&server), "SIM1234567M")
-                .await
-                .unwrap(),
-            vec![]
-        );
+                .expect_err(case);
+            assert!(
+                matches!(e, TsError::StreamControl { status: None, .. }),
+                "{case}: {e:?}"
+            );
+        }
     }
 
     const WRITES: &str = include_str!("../tests/fixtures/positiongroups/writes.json");
@@ -563,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn each_edit_builds_the_measured_request_and_reads_the_measured_answer() {
+    fn an_edit_is_its_measured_request_and_answer_and_an_unheld_or_fractional_member_is_refused() {
         for (name, edit, verb, path, ids) in the_five_edits() {
             let (request, answered) = measured(name);
             let c = call("<ACCT>", &edit, &held()).unwrap();
@@ -574,36 +557,37 @@ mod tests {
             );
             assert_eq!(answer(&edit, &answered).unwrap(), ids, "{name}");
         }
-    }
-
-    #[test]
-    fn a_member_no_snapshot_row_names_or_a_fractional_quantity_is_refused_unsent() {
-        let create = |members| call("A", &GroupEdit::Create { members }, &held());
-        assert!(create(vec![member("SPY 261203C999", 1)]).is_err());
         let half = Member {
             instrument_id: "SPY 261203C700".into(),
             qty: "0.5".parse().unwrap(),
         };
-        assert!(create(vec![half]).is_err());
-    }
-
-    #[test]
-    fn an_answer_missing_its_id_is_refused() {
+        for (case, member) in [
+            (
+                "a member no snapshot row names",
+                member("SPY 261203C999", 1),
+            ),
+            ("a fractional quantity", half),
+        ] {
+            let create = GroupEdit::Create {
+                members: vec![member],
+            };
+            assert!(call("A", &create, &held()).is_err(), "{case}");
+        }
         let merge = GroupEdit::Merge { ids: vec![] };
-        assert!(answer(&merge, &serde_json::json!({})).is_err());
         let split = GroupEdit::Split {
             id: "g".into(),
             parts: vec![],
         };
-        assert!(answer(&split, &serde_json::json!({"GroupID": "g"})).is_err());
-    }
-
-    #[test]
-    fn the_snapshot_keeps_every_position_id_beside_its_symbol() {
-        let ids = decode_groups(&frame(0)).unwrap().position_ids;
-        assert_eq!(ids["SPY 261203C700"], "p13");
-        assert_eq!(ids["SPY 261203C705"], "p14");
-        assert_eq!(ids["AAA"], "p1");
+        for (case, edit, answered) in [
+            ("a merge's answer without an id", merge, json!({})),
+            (
+                "a split's answer without its groups",
+                split,
+                json!({"GroupID": "g"}),
+            ),
+        ] {
+            assert!(answer(&edit, &answered).is_err(), "{case}");
+        }
     }
 
     /// The edit sent against a mock that serves the tape and the one write, matched on method, path
