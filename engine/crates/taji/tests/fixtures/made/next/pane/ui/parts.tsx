@@ -1,10 +1,10 @@
 import { Chart, stepped, treemap } from "@taji/plugin/chart";
 import type { PlotTokens, Units } from "@taji/plugin/chart";
 import {
-  ArrowDown, ArrowUp, AskAgent, axisTicks, Calendar, Camera, Card, Check, ChevronLeft, ChevronRight, Choice, CircleHelp, Dialog, Do, DraftOrder, Dropdown, Each, enter, Eye, EyeOff,
+  ArrowDown, ArrowUp, AskAgent, axisTicks, Calendar, Camera, Candles, Card, Check, ChevronLeft, ChevronRight, Choice, CircleHelp, Dialog, Do, DraftOrder, Dropdown, Each, enter, Eye, EyeOff,
   Figure, Float, Grid, Histogram, Info, Levels, LevelTable, Lines, Listing, Live, Maximize2, Menu, Minus, NOT_YET, NumberInput, occOption, Payoff, Pencil, percent, Plus, Popover, printed,
-  Profile, RotateCcw, runs, Said, Section, Segmented, Settings, Show, Slider, SlidersHorizontal, Smile, sortLine, spell, Stack, Stat, surfacePath, Switch, TabBar, Table, Tabs,
-  TakeawayRow, Tick, Trash2, useSaid, useScoped, X,
+  Profile, RotateCcw, runs, Said, Section, Segmented, Settings, Show, Slider, SlidersHorizontal, Smile, sortLine, spell, Stack, Stat, surfacePath, Switch, SymbolInput, TabBar, Table, Tabs,
+  TakeawayRow, Tick, Trash2, useSaid, useScoped, Words, X,
 } from "@taji/plugin/kit";
 import type {
   Atm, Binding, CardProps, Column, Columns, DraftNode, Format, GridProps, KernelInstrument, Meta, Net, NumberInputProps, Option, SaidValue, SectionProps, SegmentedOption, SliderProps,
@@ -83,6 +83,7 @@ function Controls() {
       <Switch label="On" eid="made.on" on={on} onValueChange={setOn} />
       <Slider {...DAYS} value={days} onCommit={setDays} />
       <NumberInput {...SHARES} onCommit={(n) => note(String(n))} />
+      <SymbolInput label="Symbol" value="equity:SIMA" onValueChange={note} eid="made.symbol" />
       <Said said={said} role="status" />
       <input aria-label="Made" onKeyDown={(event) => enter(event) && note("Entered")} />
       <Do eid="made.do" note="Opens" onClick={() => setOpen(true)}>Open</Do>
@@ -119,6 +120,8 @@ export function Parts() {
       <Listing of={BARS} columns={[CLOSE]} />
       <Lines of={BARS} columns={[CLOSE]} />
       <Histogram of={BARS} column="volume" />
+      <Candles of={BARS} levels={[{ label: "Last", tone: UP, value: LAST }]} />
+      <Words text="SIMA last traded at {last}." figures={{ last: { value: LAST, format: "price" } }} />
       <Profile of={{ product: "made.strikes", words: SIMA }} columns={["puts", "calls"]} />
       <Levels price={LAST} levels={[{ label: "Wall", tone: UP, value: { product: "made.walls", words: SIMA, column: "wall" } }]} />
       <LevelTable last={100} item="equity:SIMA" rows={[{ label: "Wall", tone: UP, price: 110 }]} />
