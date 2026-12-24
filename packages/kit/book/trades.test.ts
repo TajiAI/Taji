@@ -16,6 +16,20 @@ test("an order of ours reads its status, prices and exits off its intent", () =>
   expect([done("Filled"), done("Canceled"), done("Expired"), done("Rejected"), done("Unknown")]).toEqual(["Filled", "Cancelled", "Expired", "Rejected", "Unknown"]);
 });
 
+test("an order whose answer was lost reads Unconfirmed until the book says which", () => {
+  const row = (state: string, line_state: string | null, answer: string) => ({
+    intent_id: "a",
+    intent: { kind: { Order: { instrument: { Equity: { symbol: "AAPL" } }, side: "Buy", qty: "10", entry: { Limit: "180.00" }, tif: "Day" } } },
+    state,
+    line_state,
+    answer,
+  });
+  expect(order(row("PendingIntent", "PENDING", "UNCONFIRMED · network: operation timed out"))).toMatchObject({ status: "working", word: "Unconfirmed", cancelable: false });
+  expect(order(row("Acked", "WORKING", "CONFIRMED")).word).toBe("Working");
+  expect(order(row("Rejected", null, "not placed: alpaca has no such order")).word).toBe("Rejected");
+  expect(order(row("Unknown", null, "LOST · network: operation timed out")).word).toBe("Unknown");
+});
+
 test("an exit pair is an OCO at the prices the venue holds now", () => {
   const row = {
     intent_id: "a",

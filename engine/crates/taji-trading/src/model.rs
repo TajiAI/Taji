@@ -2262,6 +2262,9 @@ const FILLED_DURING_MOVE: &str = "filled in part during the move · nothing re-p
 const UNCONFIRMED_REPLACE: &str =
     "The change hasn't been confirmed; the order may still be working at its old price";
 
+/// A place whose answer the venue never gave.
+const UNCONFIRMED_PLACE: &str = "The venue hasn't confirmed it and it may be working. Don't send it again until its row says which";
+
 tokio::task_local! {
     /// Set inside a draft's place once a refusal framed on an order.
     static ORDER_FRAMED: std::cell::Cell<bool>;
@@ -5022,9 +5025,11 @@ impl TradingModel {
             })
             .await;
         self.write().placing.take_if(|placing| *placing == rev);
-        // A refusal already framed on its order is said once.
+        // A refusal already framed on its order is said once, and an order the
+        // venue may hold was not refused: `unconfirmed` said so.
         if let Err(err) = &placed
             && !framed
+            && !matches!(err, TradingError::AmbiguousSubmit { .. })
         {
             self.place_refused("draft", &err.to_string());
         }
@@ -12085,7 +12090,7 @@ impl TradingModel {
                 Some(draft) => draft_refused(&draft, kind),
                 None => said_row(kind, "Order rejected".into()),
             },
-            (None, _) => said_row(kind, "Order rejected".into()),
+            (None, _) => said_row(kind, format!("Order {verb}")),
         };
         row["order"] = json!(order);
         row["words"] = json!(err);
@@ -12481,6 +12486,9 @@ impl TradingModel {
             }
             self.write().plans.remove(&symbol);
             self.release_held(&symbol);
+            if died && let Some(id) = orders.iter().find(|id| self.never_found(**id)) {
+                self.say_never_found(plan, *id);
+            }
             self.plan_changed(&plan.symbol);
         }
     }
@@ -12714,6 +12722,30 @@ impl TradingModel {
         })
     }
 
+    /// `plan` ended with its entry `id` [`Self::never_found`], which may still
+    /// be working: said on the plan, with the exits that ended with it.
+    fn say_never_found(&self, plan: &Plan, id: Uuid) {
+        let entry = (self.order_view(id))
+            .and_then(|view| kind_line(&view.intent.kind))
+            .unwrap_or_else(|| format!("order {id}"));
+        let held: Vec<String> = (plan.legs().into_iter())
+            .filter(|leg| leg.state == LineState::Supervised)
+            .map(|leg| leg.label)
+            .collect();
+        // Exits resting on the entry are the venue's, wherever the entry is.
+        let exits = if held.is_empty() {
+            "Taji no longer follows it or the exits sent with it".to_string()
+        } else {
+            format!("its exits ({}) are off", held.join(", "))
+        };
+        let words = format!(
+            "the venue never answered for {entry} and does not list it: {exits}. Check {}'s orders at the venue before sending again",
+            self.account
+        );
+        self.framed(&Plan::tail(&plan.symbol), &words);
+        self.say_refused(&format!("orders/{id}"), &words, "refused", "not found");
+    }
+
     /// The venue still works something of `id`: the order itself, not yet
     /// terminal, or a filled bracket's or OTO's exits. `Unknown` is not a
     /// terminal the fold reached, so it counts as working.
@@ -12802,8 +12834,8 @@ impl TradingModel {
     }
 
     /// The venue may hold `intent_id`, its place answered `err`: pending for
-    /// reconcile, never re-placed, and ambiguous to every caller whatever the
-    /// error.
+    /// reconcile, never re-placed, said unconfirmed on `outcomes`, and ambiguous
+    /// to every caller whatever the error.
     async fn unconfirmed(&self, intent_id: Uuid, err: TradingError) -> TradingError {
         let path = format!("orders/{intent_id}");
         let detail = match err {
@@ -12814,6 +12846,13 @@ impl TradingModel {
         log::warn!("{} {path}: unconfirmed: {routed}", self.account);
         self.settle_answered(intent_id, format!("UNCONFIRMED · {routed}"))
             .await;
+        // A pass may have found it while its answer was out: the fold said so.
+        if (self.order_view(intent_id))
+            .is_none_or(|view| view.lifecycle.state == OrderState::PendingIntent)
+        {
+            let words = format!("{UNCONFIRMED_PLACE} ({routed})");
+            self.say_refused(&path, &words, "refused", "unconfirmed");
+        }
         self.changed(&path);
         TradingError::AmbiguousSubmit { intent_id, detail }
     }
@@ -25003,10 +25042,15 @@ mod tests {
                 node["answer"], "UNCONFIRMED · network: operation timed out",
                 "{row}: the entry reads unconfirmed"
             );
-            let refused = failures(&mut heard);
-            assert!(
-                !refused.iter().any(|(path, _)| path.contains("/orders/")),
-                "{row}: the entry is not said refused: {refused:?}"
+            assert_eq!(
+                failures(&mut heard),
+                [],
+                "{row}: nothing of it is framed failed"
+            );
+            assert_eq!(
+                said_in_words(&model),
+                [unconfirmed("Limit", id)],
+                "{row}: the one thing said is that it may be working"
             );
 
             let again = (model.place_staged(staged, false, Actor::Human, id)).await;
@@ -25020,11 +25064,50 @@ mod tests {
                 model.plan("AMD").is_some_and(|p| p.armed),
                 "{row}: nor does it drop the plan"
             );
+            failures(&mut heard);
 
             match book {
                 Book::Finds | Book::NeverPlaced => reconcile_a_minute_on(&model, &sim).await,
                 Book::NeverLists => lose(&model, &journal, id).await,
             }
+            model.settle().await;
+            let exits = if native {
+                "Taji no longer follows it or the exits sent with it"
+            } else {
+                "its exits (TP1, SL1) are off"
+            };
+            let lost = format!(
+                "the venue never answered for BUY LMT 3 AMD 205.00 and does not list it: {exits}. Check {ACCOUNT}'s orders at the venue before sending again"
+            );
+            let (framed, said) = match book {
+                Book::NeverLists => (
+                    vec![(model.node_path("plans/equity:AMD"), lost.clone())],
+                    ("refused", "Limit order not found on AMD", lost),
+                ),
+                Book::NeverPlaced => (
+                    vec![],
+                    (
+                        "rejected",
+                        "Limit order rejected on AMD",
+                        "not placed: sim has no such order".to_string(),
+                    ),
+                ),
+                Book::Finds => (
+                    vec![],
+                    ("placed", "Limit order placed on AMD", String::new()),
+                ),
+            };
+            assert_eq!(
+                failures(&mut heard),
+                framed,
+                "{row}: the plan says once that it ended with its entry never found, and only then"
+            );
+            let (kind, title, words) = said;
+            assert_eq!(
+                said_in_words(&model).last(),
+                Some(&(kind.into(), Some(id.to_string()), title.into(), words)),
+                "{row}: what the book made of the entry is the last thing said"
+            );
             if !taken {
                 assert!(
                     model.plan("AMD").is_none(),
@@ -25056,6 +25139,133 @@ mod tests {
         }
     }
 
+    /// Every outcome said, as its kind, order, title and words.
+    fn said_in_words(model: &TradingModel) -> Vec<(String, Option<String>, String, String)> {
+        (outcomes_of(model).iter())
+            .map(|row| {
+                let word = |k: &str| row[k].as_str().unwrap_or_default().to_string();
+                let order = row["order"].as_str().map(str::to_string);
+                (word("kind"), order, word("title"), word("words"))
+            })
+            .collect()
+    }
+
+    /// What is said of `id`, an AMD order whose answer timed out.
+    fn unconfirmed(shape: &str, id: Uuid) -> (String, Option<String>, String, String) {
+        (
+            "refused".into(),
+            Some(id.to_string()),
+            format!("{shape} order unconfirmed on AMD"),
+            "The venue hasn't confirmed it and it may be working. Don't send it again until its row says which (network: operation timed out)".into(),
+        )
+    }
+
+    /// A place whose answer is lost says at once, on its order, that it may be
+    /// working: never rejected, whichever door sent it.
+    #[tokio::test]
+    async fn a_place_whose_answer_is_lost_is_said_unconfirmed() {
+        enum Door {
+            Ticket,
+            Kind,
+            Market,
+        }
+        for (door, shape) in [
+            (Door::Ticket, "Limit"),
+            (Door::Kind, "Limit"),
+            (Door::Market, "Market"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (model, _, _, gate, market) = lost_bracket(dir.path(), false, false).await;
+            let _passes = gate.passes.write().await;
+            *market.0.lock().unwrap() = Some(SPOT);
+            model.mark("AMD", SPOT, taji_types::clock::now());
+            let staged = Draft {
+                qty: d(1, 0),
+                ..draft()
+            };
+            model.stage(staged).expect("a plain limit staged");
+            let staged = model.draft().expect("staged");
+            let id = taji_types::ids::mint("intent");
+            let mut heard = model.subscribe();
+
+            let (row, answer) = match door {
+                Door::Ticket => (
+                    "the ticket",
+                    (model.place_staged(staged, false, Actor::Human, id)).await,
+                ),
+                Door::Kind => {
+                    let kind = limit("AMD", Side::Buy, 1, d(20500, 2));
+                    (
+                        "a named kind",
+                        (model.place_order(kind, Some(SPOT), Actor::Human, false, None, id)).await,
+                    )
+                }
+                Door::Market => {
+                    let amd = item("equity:AMD");
+                    (
+                        "one click at market",
+                        (model.place_at_market_by(
+                            &amd,
+                            Side::Buy,
+                            d(1, 0),
+                            false,
+                            &Actor::Human,
+                            id,
+                        ))
+                        .await,
+                    )
+                }
+            };
+
+            assert!(
+                matches!(&answer, Err(TradingError::AmbiguousSubmit { intent_id, .. }) if *intent_id == id),
+                "{row}: {answer:?}"
+            );
+            assert_eq!(
+                said_in_words(&model),
+                [unconfirmed(shape, id)],
+                "{row}: the one thing said is that it may be working"
+            );
+            assert_eq!(failures(&mut heard), [], "{row}: nothing is framed failed");
+        }
+    }
+
+    /// A pass found the order while its answer was still out: the book has said
+    /// so, and nothing says it is unconfirmed after.
+    #[tokio::test]
+    async fn an_order_the_book_found_before_its_answer_was_lost_is_not_said_unconfirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+        drop(sim);
+        let (model, journal) =
+            launch_every(dir.path(), &ops, config(dir.path()).reconcile_cadence).await;
+        let id = taji_types::ids::mint("intent");
+        journal_all(&model, &journal, journaled_limit(id, OrderSource::Human)).await;
+        model.settle().await;
+
+        model
+            .landed(
+                id,
+                limit("AMD", Side::Buy, 1, d(20000, 2)),
+                Err(PlaceError::Submit(TradingError::AmbiguousSubmit {
+                    intent_id: id,
+                    detail: "network: operation timed out".into(),
+                })),
+                "PLACED BUY LMT".to_string(),
+            )
+            .await
+            .expect_err("the answer was lost");
+
+        assert_eq!(
+            said_for(&model, id),
+            [(
+                "placed".to_string(),
+                "Limit order placed on AMD".to_string()
+            )],
+            "only what the book found is said"
+        );
+    }
+
     /// An arm by hand of a plan over the staged entry loses the answer the
     /// same: the plan is armed over an entry the venue may hold, so a second
     /// arm sends no second one.
@@ -25083,6 +25293,7 @@ mod tests {
         );
         assert!(model.plan("AMD").is_some_and(|p| p.armed && p.held));
         assert!(model.draft().is_none(), "the draft is spent");
+        assert_eq!(said_in_words(&model), [unconfirmed("Limit", id)]);
         let again = model.arm_plan("AMD", false, true).await;
         assert!(
             matches!(&again, Err(TradingError::Config(words)) if words == "no unarmed plan to confirm"),
@@ -34730,7 +34941,7 @@ mod tests {
     }
 
     /// With the account's order task dead, an order and a close it never had each end rejected and
-    /// said; the order it held as it died may be at the venue, so it is not.
+    /// said; the order it held as it died may be at the venue, so it is said unconfirmed.
     #[tokio::test]
     async fn an_order_or_a_close_to_a_dead_order_task_is_said_rejected() {
         let dir = tempfile::tempdir().unwrap();
@@ -34782,7 +34993,13 @@ mod tests {
         };
         assert_eq!(said_for(&model, order), rejected("SPY"));
         assert_eq!(said_for(&model, close), rejected("AMD"));
-        assert_eq!(said_for(&model, in_hand), []);
+        assert_eq!(
+            said_for(&model, in_hand),
+            [(
+                "refused".to_string(),
+                "Market order unconfirmed on SPY".to_string()
+            )]
+        );
         let node = model.read_tail(&format!("orders/{order}")).expect("a row");
         assert_eq!(node["state"], "Rejected", "{node}");
         assert_eq!(model.held("AMD"), d(10, 0));
