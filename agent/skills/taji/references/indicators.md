@@ -212,9 +212,9 @@ In order; the first that fails refuses the write and stores nothing:
 ```
 
 - Before the first write, tell the user the guess about their words that would change the most answers, ask for one answer they know, and keep it as `by: "trader"`: it alone shows the indicator does what they meant, and it changes on their word alone. `hand` is your own working, in `said`; `last` is what the last version answered, never proof.
-- A bar is `[open time in UTC seconds, open, high, low, close, volume]`; `value: null` is na. A value is held to half a unit of the finest digit given, whole ones exactly, or to `tol`. `plot` may be left out where there is one.
+- A bar is `[open time in UTC seconds, open, high, low, close, volume]`; `value: null` is na. A value is held to half a unit of the finest digit given, whole ones exactly (0 to 1e-9), or to `tol`. `plot` may be left out where there is one.
 - A write without `expected` keeps the newest version's cases; a list replaces them all, `[]` drops them. At most 16, 256 KiB.
-- `expected_changed`, on the answer and in `versions`, says each case the write changed or dropped: relay every sentence to the user. Taji shows them the same.
+- `expected_changed`, on the answer and in `versions`, says each case the write changed or dropped, and on a `seat` of an older version each it changes of the newest's: relay every sentence to the user. Taji shows them the same.
 - A case covers its own bars: an indicator that reads another plot, a `data` product or another timeframe takes none.
 
 Passing the fixture is not the user's chart: bind it and read it back.
@@ -230,7 +230,7 @@ Passing the fixture is not the user's chart: bind it and read it back.
 - `source` 256 KiB at most.
 - `strategy` is not for indicators: it holds the message format a strategy module speaks (`Batch` in, `Turn` out), and Taji runs no strategy yet.
 - `note` is optional (1 KiB at most). Every distinct write creates immutable `<name>@1`, `@2`, … and seats the newest; a bare `<name>` follows the seated version (the newest unless `seat` moved it back; the next write seats the newest again), while `<name>@N` pins one. A `source` identical to the newest, with the same expected answers, stores nothing and seats the newest.
-- List versions with `read read/desk/<id>/indicators/<name>/versions` (`{head, seated, versions: [{version, note, at_utc, expected_changed}]}`), read one version's source and its `expected` with `read read/desk/<id>/catalog/indicator/<name>@<N>`, and revert/seat with `call verb/desk/<id>/indicators/<name>/seat {version}`.
+- List versions with `read read/desk/<id>/indicators/<name>/versions` (`{head, seated, expected_changed, versions: [{version, note, at_utc, expected_changed}]}`), read one version's source and its `expected` with `read read/desk/<id>/catalog/indicator/<name>@<N>`, and revert/seat with `call verb/desk/<id>/indicators/<name>/seat {version}`.
 
 ## Worked example: MACD in four colours
 

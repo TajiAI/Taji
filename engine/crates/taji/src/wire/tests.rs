@@ -12373,9 +12373,12 @@ impl TestApp {
             } => {
                 let path = self.desk_path(desk)?;
                 let customs = &self.indicators.customs;
-                let cases = (expected
-                    .or_else(|| Some(crate::customs::expected(customs, desk, &path, &name?))))
-                .unwrap_or_default();
+                let head = || Some(crate::customs::expected(customs, desk, &path, &name?));
+                let cases = expected
+                    .map(Ok)
+                    .or_else(head)
+                    .transpose()?
+                    .unwrap_or_default();
                 Ok(super::to_wire(crate::customs::check(&source, &cases)))
             }
             AppVerb::IndicatorCompare { desk, .. } => {

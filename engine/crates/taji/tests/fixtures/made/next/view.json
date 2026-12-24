@@ -53,6 +53,18 @@
             "children": [{ "type": "tick", "value": { "product": "bars", "words": { "symbols": "$pick", "timeframe": "D", "from": "2026-01-02" }, "column": "close" }, "format": "price" }],
             "action": { "type": "set_param", "param": "span", "value": 30 }
           },
+          {
+            "type": "stat",
+            "label": "Size",
+            "value": { "product": "calc", "words": { "calc": "size = floor(usd(50000) * $span% / (price(450) - price(440)))" }, "column": "size" },
+            "format": "int"
+          },
+          {
+            "type": "stat",
+            "label": "Above the close",
+            "value": { "product": "quotes", "words": { "symbols": "$sym", "calc": "above = last - bars[symbols=$sym&timeframe=D&limit=20].close" }, "column": "above" },
+            "format": "price"
+          },
           { "type": "card", "title": "SIMB", "children": [], "action": { "type": "set_param", "param": "pick", "value": "equity:SIMB" } },
           { "type": "card", "title": "Ask", "children": [], "action": { "type": "ask_draft", "text": "Why is it moving?" } }
         ]
@@ -66,6 +78,11 @@
             "source": { "product": "screener", "words": { "class": "equity", "list": "percent_change_gainers", "limit": "20" } },
             "columns": [{ "column": "symbol", "label": "Item", "format": "text" }, { "column": "last", "format": "price" }, { "column": "change_pct", "format": "percent" }, { "column": "volume", "format": "int" }],
             "sort": { "column": "change_pct", "dir": "desc" }
+          },
+          {
+            "type": "table",
+            "source": { "product": "details", "words": { "symbols": "$pick", "calc": "off_high = quotes.last / high_52w - 1" } },
+            "columns": [{ "column": "symbol", "format": "text" }, { "column": "off_high", "label": "Off high", "format": "fraction" }]
           },
           {
             "type": "table",

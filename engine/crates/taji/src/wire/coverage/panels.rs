@@ -1741,7 +1741,7 @@ mod tests {
 
     /// Each reader by name: one naming its product as its first word, or one
     /// that reads its own.
-    const READERS: [(&str, Option<DataProduct>); 15] = [
+    const READERS: [(&str, Option<DataProduct>); 16] = [
         ("useProduct", None),
         ("useProductEach", None),
         ("getProduct", None),
@@ -1757,6 +1757,7 @@ mod tests {
         ("getBars", Some(DataProduct::Bars)),
         ("useQuote", Some(DataProduct::Quotes)),
         ("useQuotes", Some(DataProduct::Quotes)),
+        ("useDetails", Some(DataProduct::Details)),
     ];
 
     fn words() -> Vec<DataProduct> {

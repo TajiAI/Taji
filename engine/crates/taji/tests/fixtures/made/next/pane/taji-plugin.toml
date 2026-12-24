@@ -4,7 +4,7 @@ version = "0.1.0"
 taji = ">=0.4, <0.5"
 
 [grants]
-reads = ["bars", "chains", "quotes"]
+reads = ["bars", "calc", "chains", "quotes"]
 
 [ui]
 trades = true

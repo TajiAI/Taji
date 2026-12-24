@@ -349,6 +349,14 @@ A plugin shipped with Taji is switched by `plugins/disable` and `plugins/enable`
 - **Enforced by.** `Registry::add` and `Registry::bundle` in `engine/crates/taji/src/plugin.rs`, which mark a plugin switchable and leave one recorded off out (`Registry::leave_out`, its mark and `[ui]` kept in `Tables::left`, which `Registry::rows` and `Registry::mark` read); `Installed::switch_off` and `Installed::switch_on` in `engine/crates/taji/src/install.rs`, which record the switch in `<state dir>/plugins.json` (`Record::off`).
 - **Held by.** `heavy_a_bundled_package_turns_off_and_on_while_taji_runs`, `heavy_a_bundled_package_turned_off_keeps_its_mark_and_lists_what_it_declares`, `a_compiled_in_plugin_switches_at_the_next_launch`, `a_compiled_in_id_is_not_installed` and `an_off_record_of_a_compiled_in_plugin_with_no_card_leaves_it_in` in `engine/crates/taji/src/install.rs`. Taji's own row by review.
 
+### P12. What you made in Taji opens in every later release
+
+A view, a pane, a backend, an indicator, a playbook or a desk made with one release, from 0.6.0 on, opens in every later one, with its sums and the expected answers it is held to: what it is written in only gains optional parts ([what you made in Taji](../reference/compatibility.md#what-you-made-in-taji)).
+
+- **Why.** Your agent wrote it once, and you trade beside it. An update that stopped it would take away a tool you did not ask to change, and one that dropped its expected answers would leave the next wrong version nothing to fail.
+- **Enforced by.** `unread` in `engine/crates/taji/src/stock_panes.rs`, by which a view of a later Taji is kept as it is and says so; `Installed::parsed` in `engine/crates/taji/src/written.rs`, which asks a written plugin's `taji` range at its write alone; `Installed::answers` there and `expected` in `engine/crates/taji/src/customs.rs`, which refuse a write over expected answers that do not load. That a change only adds is by review, from `git diff schema/`.
+- **Held by.** `every_releases_view_opens` in `engine/crates/taji/src/stock_panes.rs`; `heavy_every_releases_desk_playbook_and_indicator_open` in `engine/crates/taji/src/recipe.rs`; `heavy_every_releases_typescript_backend_answers` and `every_releases_python_backend_answers` in `engine/crates/taji/src/plugin_check.rs`; `every_releases_manifest_is_admitted` and `versions_tell_which_changed_an_expected_answer` in `engine/crates/taji/src/written.rs`; `heavy_an_omitted_expected_carries_over` in `engine/crates/taji/src/customs.rs`; `no_released_tool_was_edited` and `the_next_tools_ask_sums_and_keep_expected_answers` in `engine/crates/taji/src/made.rs`; `plugins/stock/ui/eject.test.ts` and `packages/plugin/frame/kit.runtime.test.tsx` for a pane.
+
 ## Which rules bound your agent and models?
 
 ### A1. Taji calls no model

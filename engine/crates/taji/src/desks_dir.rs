@@ -703,11 +703,12 @@ fn expected_file(dir: &Path, n: u32) -> PathBuf {
     dir.join(format!("{n}.expected.json"))
 }
 
-/// The expected answers version `n` of the indicator in `dir` holds: none
-/// where their file does not parse.
-#[must_use]
-pub fn expected(dir: &Path, n: u32) -> Vec<IndicatorAnswer> {
-    crate::expected::load_indicator_file(&expected_file(dir, n)).unwrap_or_default()
+/// The expected answers version `n` of the indicator in `dir` holds.
+///
+/// # Errors
+/// Names their file, and why it does not load.
+pub fn expected(dir: &Path, n: u32) -> Result<Vec<IndicatorAnswer>, String> {
+    crate::expected::load_indicator_file(&expected_file(dir, n))
 }
 
 /// The number above `after` and every `<N>.*` in `dir`, made if absent.
@@ -818,6 +819,7 @@ pub fn versions(dir: &Path, exts: &[&str]) -> DeskVersions {
         head,
         seated,
         versions,
+        expected_changed: Vec::new(),
     }
 }
 

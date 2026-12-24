@@ -5675,6 +5675,233 @@
       ],
       "additionalProperties": false
     },
+    "By": {
+      "description": "Who vouches for an expected answer.",
+      "enum": [
+        "trader",
+        "hand",
+        "last"
+      ],
+      "type": "string"
+    },
+    "ExpectedBar": {
+      "description": "One bar of an indicator's expected answer: `[time, open, high, low, close, volume]`, its time the open in UTC seconds.",
+      "maxItems": 6,
+      "minItems": 6,
+      "prefixItems": [
+        {
+          "type": "integer"
+        },
+        {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        }
+      ],
+      "type": "array"
+    },
+    "ExpectedValue": {
+      "additionalProperties": false,
+      "description": "One bar's expected value in an indicator's expected answer.",
+      "properties": {
+        "at": {
+          "description": "The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date.",
+          "type": "integer"
+        },
+        "value": {
+          "description": "Expected numeric value, or `null` for na.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "IndicatorAnswer": {
+      "additionalProperties": false,
+      "description": "One expected-answer case for a written indicator, an item of `expected` in its `<N>.expected.json`.",
+      "properties": {
+        "bars": {
+          "description": "Synthetic bars to run the indicator on.",
+          "items": {
+            "$ref": "#/$defs/ExpectedBar"
+          },
+          "type": "array"
+        },
+        "by": {
+          "$ref": "#/$defs/By",
+          "description": "Provenance of the expected answer."
+        },
+        "name": {
+          "description": "Case name, `[a-z0-9-]{1,64}`.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "Parameters passed to the indicator.",
+          "type": "object"
+        },
+        "plot": {
+          "default": null,
+          "description": "Plot name; unset selects the indicator's only plot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "said": {
+          "description": "One line of 1 to 200 characters explaining where the answer came from.",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "The item, `kind:key`.",
+          "type": "string"
+        },
+        "timeframe": {
+          "description": "Bar interval word (`15m`, `D`).",
+          "type": "string"
+        },
+        "tol": {
+          "default": null,
+          "description": "Explicit numeric tolerance; unset uses half a unit of the finest fractional digit.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "values": {
+          "description": "Expected plot values at named bar opens.",
+          "items": {
+            "$ref": "#/$defs/ExpectedValue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "symbol",
+        "timeframe",
+        "bars",
+        "by",
+        "said",
+        "values"
+      ],
+      "type": "object"
+    },
+    "PluginAnswer": {
+      "additionalProperties": false,
+      "description": "One plugin case's `expected/<case>/answer.json`.",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/By",
+          "description": "Provenance of the expected answer."
+        },
+        "from": {
+          "default": null,
+          "description": "UTC seconds, inclusive; null is open.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "product": {
+          "description": "Bare `[[products]]` name, so a fork keeps it.",
+          "type": "string"
+        },
+        "rows": {
+          "description": "Expected rows; unnamed rows and columns are not judged.",
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "said": {
+          "description": "One line of 1 to 200 characters explaining where the answer came from.",
+          "type": "string"
+        },
+        "symbol": {
+          "default": null,
+          "description": "The item, `kind:key`; absent or null where the read names no item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "default": null,
+          "description": "UTC seconds, exclusive; null is open.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tol": {
+          "default": null,
+          "description": "Explicit numeric tolerance; unset uses half a unit of the finest fractional digit in that column.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "words": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The product's other query words.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "product",
+        "by",
+        "said",
+        "rows"
+      ],
+      "type": "object"
+    },
     "StrategyAction": {
       "enum": [
         "Adopt",

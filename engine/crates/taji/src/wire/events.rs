@@ -870,10 +870,11 @@ pub(super) fn tells(target: &str, status: u16, answer: &Value) -> bool {
 }
 
 /// The sentences of `answer`'s `expected_changed`, one to a line, off the
-/// writes whose answers the kernel puts them in; `None` with none.
+/// writes and the seat whose answers the kernel puts them in; `None` with none.
 fn expected_changed(target: &str, answer: &Value) -> Option<String> {
-    let (["plugins", _, "write" | "edit"] | ["desk", _, "indicators", "write"]) =
-        target.split('/').collect::<Vec<_>>()[..]
+    let (["plugins", _, "write" | "edit"]
+    | ["desk", _, "indicators", "write"]
+    | ["desk", _, "indicators", _, "seat"]) = target.split('/').collect::<Vec<_>>()[..]
     else {
         return None;
     };
@@ -2068,6 +2069,13 @@ mod tests {
                 200,
                 changed(&[]),
                 Some(("mean write", Value::Null)),
+            ),
+            (
+                "desk/d1/indicators/mean/seat",
+                AGENT,
+                200,
+                changed(&[one]),
+                Some(("mean seat", json!(one))),
             ),
             (
                 "desk/d1/watches/add",

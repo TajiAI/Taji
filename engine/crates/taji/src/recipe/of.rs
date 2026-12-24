@@ -531,7 +531,7 @@ impl Reading<'_> {
 
     /// The Desk's customs, by name, each at the newest Rust version something
     /// names, else its seated one, else its newest; another version named, and
-    /// every AssemblyScript one, is left out.
+    /// every AssemblyScript one, is left out, as are its expected answers.
     fn customs(&mut self) -> Vec<Custom> {
         let mut newest: BTreeMap<&str, &desks_dir::Stored> = BTreeMap::new();
         for stored in &self.customs {
@@ -561,6 +561,14 @@ impl Reading<'_> {
                         stored.n
                     ));
                 }
+            }
+            let answers = (self.tools.dir).map(|dir| {
+                desks_dir::expected(&dir.join(desks_dir::INDICATORS).join(name), stored.n)
+            });
+            if answers.is_some_and(|held| held.map_or(true, |cases| !cases.is_empty())) {
+                self.left_out.push(format!(
+                    "{name}'s expected answers: the new desk's {name} is held to none"
+                ));
             }
         }
         (newest.into_values())
@@ -887,7 +895,8 @@ mod tests {
     /// An AssemblyScript version is left out, named with the sentence a bound
     /// one faults with; a Rust version above it is carried. An alert naming
     /// a name with no Rust version keeps its pin; one naming the
-    /// AssemblyScript version of a carried name is moved to the carried one.
+    /// AssemblyScript version of a carried name is moved to the carried one,
+    /// whose expected answers are named too.
     #[test]
     fn an_assemblyscript_version_is_left_out_with_its_sentence() {
         let dir = tempfile::tempdir().unwrap();
@@ -896,14 +905,14 @@ mod tests {
             std::fs::create_dir_all(&versions).unwrap();
             std::fs::write(versions.join("1.ts"), "export {};\n").unwrap();
         }
-        let n = desks_dir::write_version(
-            &dir.path().join(desks_dir::INDICATORS).join("mine"),
-            "rs",
-            0,
-            "// mine\n",
-            "",
-        )
+        let case = serde_json::from_value(json!({
+            "name": "a-day", "symbol": "equity:TOY", "timeframe": "15m",
+            "bars": [[1_767_623_400, 10, 10, 10, 10, 100]], "by": "trader", "said": "10 at 9:30",
+            "values": [{"at": 1_767_623_400, "value": 10}]
+        }))
         .unwrap();
+        let mine = dir.path().join(desks_dir::INDICATORS).join("mine");
+        let n = desks_dir::write_indicator(&mine, 0, "// mine\n", "", &[case]).unwrap();
         let mut desk = Desk::new(PaneLayout::create());
         for name in ["old@1", "mine@1"] {
             desk.watches
@@ -921,6 +930,8 @@ mod tests {
         assert_eq!(named, [json!("old@1"), json!("mine")]);
         let moved = "mine@1, named here: the recipe carries mine@2".to_owned();
         assert!(read.left_out.contains(&moved), "{:?}", read.left_out);
+        let held = "mine's expected answers: the new desk's mine is held to none".to_owned();
+        assert!(read.left_out.contains(&held), "{:?}", read.left_out);
         assert!(
             !read
                 .left_out

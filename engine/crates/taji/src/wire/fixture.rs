@@ -2087,7 +2087,7 @@ fn write_the_wire_fixture() {
     write(wire_ts(), &super::typescript::render(&document));
     println!("wrote {}", wire_ts().display());
     let held = std::fs::read_to_string(taji_schema()).expect("schema/taji.json reads");
-    write(taji_schema(), &with_the_lane(&held));
+    write(taji_schema(), &with_the_kernels(&held));
     println!("wrote {}", taji_schema().display());
 }
 
@@ -2095,14 +2095,19 @@ fn taji_schema() -> PathBuf {
     Path::new(env!("TAJI_CHECKOUT")).join("schema/taji.json")
 }
 
-/// `held`, `schema/taji.json`'s text, its last `$defs` the kernel's `Strategy*`:
-/// spliced as text, for the rest is written by hand in its own order.
-fn with_the_lane(held: &str) -> String {
+/// `held`, `schema/taji.json`'s text, its last `$defs` the kernel's: an
+/// expected answer's file and `Strategy*`, spliced as text, for the rest is
+/// written by hand in its own order.
+fn with_the_kernels(held: &str) -> String {
     const END: &str = "\n  }\n}\n";
-    let at = (held.find("\n    \"Strategy"))
+    let mut defs = crate::expected::defs();
+    defs.extend(contract::DEFS.clone());
+    let at = (defs.keys())
+        .filter_map(|name| held.find(&format!("\n    \"{name}\": ")))
+        .min()
         .or_else(|| held.rfind(END))
         .expect("`$defs` ends the file");
-    let defs = serde_json::to_string_pretty(&*contract::DEFS).expect("the defs print");
+    let defs = serde_json::to_string_pretty(&defs).expect("the defs print");
     let defs = (defs.strip_prefix('{')).and_then(|defs| defs.strip_suffix("\n}"));
     let defs = defs.expect("an object").replace('\n', "\n  ");
     format!("{},{defs}{END}", held[..at].trim_end_matches(','))
@@ -2423,8 +2428,8 @@ fn the_wire_fixture_is_the_kernels() {
     );
     let held = std::fs::read_to_string(taji_schema()).unwrap_or_default();
     assert!(
-        held == with_the_lane(&held),
-        "schema/taji.json's Strategy* $defs are stale: the strategy lane changed. Rerun cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored, read git diff schema/taji.json, and declare each change (CONTRIBUTING.md, \"API changes\")"
+        held == with_the_kernels(&held),
+        "schema/taji.json's last $defs are stale: the strategy lane or an expected answer's file changed. Rerun cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored, read git diff schema/taji.json, and declare each change (CONTRIBUTING.md, \"API changes\")"
     );
 }
 

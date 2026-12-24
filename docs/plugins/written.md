@@ -123,7 +123,7 @@ Every new version runs its cases before it is stored, and one that answers other
 expected: two-prints: `short_interest` at 2026-01-30 expected 1500, got 3000 (the trader said so: 1,500 short on 30 January)
 ```
 
-An edit and a fork carry the cases; a write is the whole version, so one that leaves them out drops them. Your agent can also change an answer together with the code, and that version passes, so Taji tells you, in its own words and never the agent's: a notice names each case the write changed or dropped and stays until you close it, and the version menu keeps the same lines under that version's note.
+An edit and a fork carry the cases; a write is the whole version, so one that leaves them out drops them. Your agent can also change an answer together with the code, and that version passes, so Taji tells you, in its own words and never the agent's: a notice names each case the write changed or dropped and stays until you close it, and the version menu keeps the same lines under that version's note. Your own answers come first, and an answer respelt so that it is held looser (11 as 11.0) says so: `held to 0.05, was exact`. Where the head's cases do not load, as when a later Taji wrote them, a write is 500 `io` naming that version and stores nothing.
 
 An answer is worth who gave it (`by`). One you gave (`the trader said so`) shows the plugin does what you meant. One your agent worked out (`worked by hand`) shares its reading of your words, and one taken from the version before (`only what the last version answered`) shows only that nothing moved. Taji cannot know what you said; it shows you the claim.
 

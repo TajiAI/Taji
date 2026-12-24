@@ -48,7 +48,7 @@ expected/two-prints/answer.json
 - `bodies/` is what the vendor answered. The check has no network: it hands the files as `ask["bodies"]`, which a live read never has, so take them before any fetch or use of `p.login`: `text = ask["bodies"]["short_interest.csv"] if "bodies" in ask else await fetch(…)`.
 - A backend's case holds `fixtures/<product>.jsonl` in place of `bodies/`; Taji's own bars do not stand in for it. A pane alone takes no case: put it on its backend.
 - `by` is who knows it. `trader`: the user said it, in `said`; it alone shows the tool does what they meant, and it changes on their word alone. `hand`: you worked it from the inputs, `said` the working; it shares your reading of their words. `last`: what the last version answered, for behaviour meant to stay; never call it proof.
-- `rows` names only the columns you are sure of. A number is held to half a unit of the finest digit its column gives (1.25 takes 1.254), a whole one exactly, or to `tol`.
+- `rows` names only the columns you are sure of, and each its instant (`ts_utc` or `ts_ms`) where the product has one. A number is held to half a unit of the finest digit its column gives (1.25 takes 1.254), a whole one exactly (0 to 1e-9), or to `tol`.
 - Relay every sentence of `expected_changed` to the user: each names a case this write changed or dropped, and Taji shows them the same.
 - `edit` changes a case's file and cannot add one: a new case is a whole `write`, and a `write` without the head's `expected/` drops its cases. At most 16.
 

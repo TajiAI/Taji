@@ -4331,7 +4331,7 @@ export interface components {
              * sentence: drawings and the alerts on them, a popup, a chart's view or
              * frozen window, a card's question, on-focus count and count since
              * Keep, an alert ended, an alert's start of the agent, another version
-             * of a custom.
+             * of a custom, a custom's expected answers.
              */
             left_out: string[];
             recipe: components["schemas"]["RecipeDesk"];
@@ -4412,6 +4412,8 @@ export interface components {
         };
         /** A Desk custom's or saved playbook's versions, and the one that runs. */
         DeskVersions: {
+            /** Kernel-written sentences naming each expected-answer case the seated version changes or drops against `head`'s; empty where `head` runs, and for a playbook. */
+            expected_changed: string[];
             /** The newest version; `null` holding none. */
             head: (number | null);
             /** The version that runs: the seated one where it is held, else `head`. */
@@ -6934,7 +6936,7 @@ export interface components {
             /** The legend's name. */
             short: string;
         };
-        /** One expected-answer case for a written indicator. */
+        /** One expected-answer case for a written indicator, an item of `expected` in its `<N>.expected.json`. */
         IndicatorAnswer: {
             /** Synthetic bars to run the indicator on. */
             bars: components["schemas"]["ExpectedBar"][];
@@ -6957,7 +6959,7 @@ export interface components {
             /** Expected plot values at named bar opens. */
             values: components["schemas"]["ExpectedValue"][];
         };
-        /** One expected-answer case for a written indicator. */
+        /** One expected-answer case for a written indicator, an item of `expected` in its `<N>.expected.json`. */
         IndicatorAnswerAsk: {
             /** Synthetic bars to run the indicator on. */
             bars: components["schemas"]["ExpectedBarAsk"][];
