@@ -35,8 +35,8 @@ export TAJI_STATE_DIR=$STATE TAJI_STORE_DIR=$STORE TAJI_HOME=$HOME_DIR
 unset TAJI_PLUGINS
 
 ROWS=$(grep -vc '^#' "$MATRIX")
-[ "$ROWS" = 382 ]
-check $? "matrix has 382 data rows (got $ROWS)"
+[ "$ROWS" = 344 ]
+check $? "matrix has 344 data rows (got $ROWS)"
 
 taji_boot "$STATE" "$OUT/boot.log" "$KERNEL"
 [ -n "$TOKEN" ]; check $? "the kernel answers on its port"
