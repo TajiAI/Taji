@@ -216,7 +216,6 @@ fn resolve_source<'a>(
     }
 }
 
-/// Formats a `Value` array check helper for tests.
 #[cfg(test)]
 mod tests {
     use std::path::Path;

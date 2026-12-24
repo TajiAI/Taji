@@ -1944,6 +1944,12 @@ impl Installed {
             .await
     }
 
+    /// The expected answers `<id>@<n>` holds: none where `expected/` is not
+    /// what a check admits, as in a version stored before one read it.
+    fn expected(&self, id: &str, n: u32) -> Vec<crate::expected::PluginCase> {
+        crate::expected::load_plugin_dir(&self.dir(id, n)).unwrap_or_default()
+    }
+
     /// `files` held to a write's bounds and `m`, their manifest, [`admit`]ted
     /// for `id`.
     ///
@@ -1997,9 +2003,7 @@ impl Installed {
         self.retire(floating, id, serves);
         let expected_changed = match (report.as_ref(), head) {
             (Some(_), Some(prev)) => {
-                let before = crate::expected::load_plugin_dir_lenient(&self.dir(id, prev));
-                let after = crate::expected::load_plugin_dir_lenient(&self.dir(id, n));
-                crate::expected::moved_plugin(&before, &after)
+                crate::expected::moved_plugin(&self.expected(id, prev), &self.expected(id, n))
             }
             _ => Vec::new(),
         };
@@ -2267,7 +2271,7 @@ impl Installed {
         let mut prev: Option<Vec<crate::expected::PluginCase>> = None;
         let versions = (w.versions.into_iter())
             .map(|v| {
-                let cases = crate::expected::load_plugin_dir_lenient(&self.dir(id, v.n));
+                let cases = self.expected(id, v.n);
                 let expected_changed = match &prev {
                     Some(before) => crate::expected::moved_plugin(before, &cases),
                     None => Vec::new(),

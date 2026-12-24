@@ -1126,28 +1126,6 @@ pub fn load_plugin_dir(dir: &Path) -> Result<Vec<PluginCase>, String> {
     Ok(cases)
 }
 
-/// Best-effort loader for version-history diffs: returns empty when `expected/` is absent or unreadable.
-#[must_use]
-pub fn load_plugin_dir_lenient(dir: &Path) -> Vec<PluginCase> {
-    let root = dir.join("expected");
-    let Ok(read) = std::fs::read_dir(&root) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<_> = read.flatten().collect();
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    let mut cases = Vec::new();
-    for entry in entries {
-        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if let Ok(case) = load_one_case(&entry.path(), &name) {
-            cases.push(case);
-        }
-    }
-    cases
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
