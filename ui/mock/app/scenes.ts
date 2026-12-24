@@ -1997,6 +1997,13 @@ function actedScene(): { tree: Tree; frames: NonNullable<Scene["frames"]> } {
   ]);
 }
 
+/** Claude Code's write of `mean@2`, stored with one expected answer changed and one dropped, then an alert set. */
+function expectedScene(): { tree: Tree; frames: NonNullable<Scene["frames"]> } {
+  const claude = { session: "s1", agent: "claude", name: "Claude Code" };
+  const words = "two-bar-mean (the trader said so): at 2026-01-05T14:45:00Z was 11, now 22\nflat (worked by hand): case was dropped";
+  return eventsFrame([{ ...actedRow(2, "mean write", claude, null), words }, actedRow(3, "add alert", claude, null)]);
+}
+
 /** One question's three acts, one toast of what the kernel holds them to have changed. */
 function requestScene(): { tree: Tree; frames: NonNullable<Scene["frames"]> } {
   const claude = { session: "s1", agent: "claude", name: "Claude Code" };
@@ -7946,6 +7953,7 @@ export const SCENES: Scene[] = [
   { id: "notices-plugin", title: "A plugin's notice: taji-gex · plugin: Gamma flip on SPY, the plugin mark after its id and its words under it; its next row, inside 30 s, toasts nothing", url: "?view=desk", ...pluginNoticeScene(), book: PAPER },
   { id: "agent-acted", title: "The agent's acts as toasts: Claude Code's line with Undo, its three alerts folded as ×3, the user's own agent app's watchlist add as Your agent", url: "?view=desk", ...actedScene(), book: PAPER },
   { id: "agent-acted-request", title: "One question's three acts as one toast: Claude Code · Changed 3 things, Undo 2", url: "?view=desk", ...requestScene(), book: PAPER },
+  { id: "agent-acted-expected", title: "Claude Code's write of the mean indicator that changed two expected answers: a toast of its own, a line each, kept until ✕, under its alert's", url: "?view=desk", ...expectedScene(), book: PAPER },
   { id: "notices-many", title: "Order notices: seven of the agent's rungs, three shown and Show more 4", url: "?view=desk", ...noticesManyScene(), book: PAPER },
   { id: "shell-glass", title: "The frame over a futures desk: opaque chrome, the chart area in its gutter", url: "?view=desk", get tree() { return futuresScene(); }, book: PAPER },
   { id: "menu-zones-open", title: "The clock's zone menu open over the bars", url: "?view=desk", get tree() { return deskScene("paper", 0); }, book: PAPER, press: ["Timezone"] },
@@ -17126,7 +17134,7 @@ const levelsVersions = (seated: number) => ({
   versions: [
     { version: 1, at_utc: NOW - 2 * 86_400, from: null, hosts: ["a.example.com"], note: "AAPL's swing levels over 60 sessions", sha256: "" },
     { version: 2, at_utc: NOW - 3_600, from: null, hosts: ["a.example.com", "b.example.com"], note: "weight each level by volume", sha256: "" },
-    { version: 3, at_utc: NOW - 300, from: null, hosts: ["a.example.com", "b.example.com"], note: "cap the levels at five", sha256: "" },
+    { version: 3, at_utc: NOW - 300, from: null, hosts: ["a.example.com", "b.example.com"], note: "cap the levels at five", sha256: "", expected_changed: ["five-levels (the trader said so): `level` at 2026-01-30 was 186.4, now 188.05"] },
   ],
 });
 /** The Levels table at `levels@3` in `state` with the kernel's `sentence` (Fault1), its versions served. */
@@ -17168,7 +17176,7 @@ SCENES.push(
   },
   {
     id: "written-versions",
-    title: "The Levels table's head sentence, its ⇅ after it, pressed: its versions newest first, @3 checked, each with its note and time",
+    title: "The Levels table's head sentence, its ⇅ after it, pressed: its versions newest first, @3 checked, each with its note and time, the expected answer @3 changed under its note",
     url: "?view=desk",
     get tree() { return writtenStateScene("live", null); },
     book: PAPER,
