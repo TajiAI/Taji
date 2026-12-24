@@ -9338,7 +9338,7 @@ async fn an_on_stop_on_a_delayed_only_feed_is_no_feed() {
 
 /// The raw `chart.add_annotation` tool input the agent emits, minus the
 /// `pane_id` the wire takes from the path — otherwise the fixture in
-/// `tests/agent_chart_command_e2e.rs`.
+/// `taji-open`'s `tests/agent_chart_command_e2e.rs`.
 /// A filled OTO's one exit is the whole group the venue still holds, so its
 /// leg's `✕` withdraws it rather than refusing: 202, then the order's outcome,
 /// the notice that the last pair's shares are bare, and the plan frame, and
