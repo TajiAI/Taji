@@ -24,6 +24,7 @@ pub const COVERS: &[(&str, fn())] = &[
     ("link/account/alias", sim_row),
     ("/read/approvals", parked_until_answered),
     ("approvals/{id}/approve", parked_until_answered),
+    ("approvals/{id}/edit", parked_until_answered),
     ("approvals/{id}/decline", parked_until_answered),
 ];
 
@@ -280,8 +281,8 @@ fn agent_scope() {
 }
 
 /// The agent's parked ask waits in `/read/approvals` until the user declines
-/// it; the wire token cannot approve it (only Taji's own window does), so
-/// nothing runs.
+/// it; the wire token can neither approve it nor take it into the ticket (only
+/// Taji's own window does), so nothing runs.
 #[test]
 fn parked_until_answered() {
     let mut kernel = boot();
@@ -307,8 +308,10 @@ fn parked_until_answered() {
     assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));
 
     let id = park(&mut kernel, "null");
-    let (code, said) = kernel.json("POST", &format!("/verb/approvals/{id}/approve"), "{}");
-    assert_eq!(code, 403, "{said}");
-    refused(&said, "hand");
+    for verb in ["approve", "edit"] {
+        let (code, said) = kernel.json("POST", &format!("/verb/approvals/{id}/{verb}"), "{}");
+        assert_eq!(code, 403, "{verb}: {said}");
+        refused(&said, "hand");
+    }
     assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));
 }

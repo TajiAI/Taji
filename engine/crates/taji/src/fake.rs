@@ -158,7 +158,23 @@ pub async fn sim_root_over(
     std::sync::Arc<taji_trading::TradingRoot>,
     TradingModel,
 ) {
-    sim_root_carrying(dir, account, hub, seat_gates, |carry| carry).await
+    let sim = taji_trading::Arm::Sim;
+    sim_root_carrying(dir, account, hub, seat_gates, sim, |carry| carry).await
+}
+
+/// [`sim_root`] bound as a live account, the sim still filling it.
+pub async fn sim_root_live() -> (
+    tempfile::TempDir,
+    std::sync::Arc<taji_trading::TradingRoot>,
+    TradingModel,
+) {
+    let dir = tempfile::tempdir().expect("a temp state dir");
+    let hub = taji_trading::hub::Hub::quiet(tokio::runtime::Handle::current());
+    let live = taji_trading::Arm::Venue {
+        venue: taji_types::Venue::register("alpaca").expect("a venue"),
+        env: taji_trading::Env::Live,
+    };
+    sim_root_carrying(dir, ACCOUNT, Some(hub), Vec::new(), live, |carry| carry).await
 }
 
 /// [`sim_root`] whose every POST waits for a permit of `places`, and every
@@ -173,18 +189,20 @@ pub async fn sim_root_held(
 ) {
     let dir = tempfile::tempdir().expect("a temp state dir");
     let hub = taji_trading::hub::Hub::quiet(tokio::runtime::Handle::current());
-    sim_root_carrying(dir, ACCOUNT, Some(hub), Vec::new(), |carry| {
+    let sim = taji_trading::Arm::Sim;
+    sim_root_carrying(dir, ACCOUNT, Some(hub), Vec::new(), sim, |carry| {
         carry.held(ACCOUNT, places, cancels)
     })
     .await
 }
 
-/// [`sim_root_over`] on the carry `arm` makes of the sim's.
+/// [`sim_root_over`] bound as `bound`, on the carry `arm` makes of the sim's.
 async fn sim_root_carrying(
     dir: tempfile::TempDir,
     account: &str,
     hub: Option<std::sync::Arc<taji_trading::hub::Hub>>,
     seat_gates: Vec<taji_trading::SeatGate>,
+    bound: taji_trading::Arm,
     arm: impl FnOnce(taji_trading::config::Carry) -> taji_trading::config::Carry,
 ) -> (
     tempfile::TempDir,
@@ -198,7 +216,7 @@ async fn sim_root_carrying(
         egress: taji_brokerage::egress::Egress::new(),
         accounts: vec![taji_trading::AccountConfig {
             account: account.to_string(),
-            arm: taji_trading::Arm::Sim,
+            arm: bound,
             hash: String::new(),
             tail: String::new(),
         }],

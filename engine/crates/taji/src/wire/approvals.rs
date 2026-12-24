@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use taji_brokerage::intent::{Exec, Instrument, OrderKind, Tif};
 use taji_brokerage::{EquitySession, InstrumentClass, calendar, fill};
 use taji_plugin::Scope;
-use taji_trading::{Known, ModelEvent, PaneRef};
+use taji_trading::{Draft, Known, ModelEvent, PaneRef};
 use uuid::Uuid;
 
 use super::Reply;
@@ -143,7 +143,7 @@ pub enum State {
     Approved,
     /// Sent; `result` holds its answer.
     Done,
-    /// Refused by a person, or withdrawn by the agent.
+    /// Refused by a person, its order taken into their ticket too, or withdrawn by the agent.
     Declined,
     /// Still pending at `expires_at`: never sent, and `result` says what ended.
     Expired,
@@ -215,6 +215,30 @@ pub struct Approval {
     /// The order it asks for, which a repeat asks again.
     #[serde(skip)]
     ask: Option<Ask>,
+    /// Where the order a `draft/place` asks for is, `None` for any other act.
+    #[serde(skip)]
+    order: Option<OrderAt>,
+}
+
+/// Where the order of a `draft/place` not on its way is: in one place at every moment.
+#[derive(Clone)]
+pub enum OrderAt {
+    /// Here, in no ticket.
+    Card(Box<Draft>),
+    /// Leaving for the ticket: neither sent, declined nor expired until that answers.
+    Moving,
+    /// In the ticket while it holds this `rev`.
+    Ticket(Uuid),
+}
+
+/// What [`super::DRAFT_SEAT_BUILT`] makes the user's own draft.
+#[derive(Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Seating {
+    /// An order no ticket holds, into an empty one.
+    Order(Box<Draft>),
+    /// The draft the ticket holds under this `rev`.
+    Rev(Uuid),
 }
 
 /// Which order a held place asks for, so asking for it again is one approval.
@@ -377,6 +401,8 @@ pub struct Parked<'a> {
     pub awaiting: Option<AwaitingOrder>,
     /// The order it asks for, else `None`.
     pub ask: Option<Ask>,
+    /// [`Approval`]'s `order`.
+    pub held: Option<OrderAt>,
 }
 
 /// Why an act `gate` held on `target` is the user's, in one sentence: `live`
@@ -490,10 +516,11 @@ impl Approvals {
     }
 
     /// Under the lock, at `now`: each pending act past its life expired and
-    /// each final an hour ago forgotten. The accounts of those that expired.
+    /// each final an hour ago forgotten, but one whose order is
+    /// [`OrderAt::Moving`]. The accounts of those that expired.
     fn settle(held: &mut Vec<Approval>, now: i64) -> Vec<Option<String>> {
         let mut expired = Vec::new();
-        for approval in held.iter_mut() {
+        for approval in held.iter_mut().filter(|a| !a.moving()) {
             if approval.state == State::Pending && now >= approval.expires_at {
                 approval.state = State::Expired;
                 let missed = Reply::refusal(Code::State, approval.ends.missed("approved"));
@@ -502,7 +529,7 @@ impl Approvals {
                 expired.push(approval.account.clone());
             }
         }
-        held.retain(|a| a.ended_at.is_none_or(|ended| now - ended < APPROVAL_LIFE));
+        held.retain(|a| a.moving() || a.ended_at.is_none_or(|ended| now - ended < APPROVAL_LIFE));
         expired
     }
 
@@ -597,6 +624,7 @@ impl Approvals {
                 ..order
             }),
             ask: parked.ask,
+            order: parked.held,
         };
         let answer = Awaiting::of(&approval, window);
         let account = approval.account.clone();
@@ -661,6 +689,69 @@ impl Approvals {
         answer
     }
 
+    /// The order of a `draft/place` waiting, declined, expired or refused, put
+    /// in the ticket as the user's own by `seat(route, body, scope)`, which
+    /// ends one waiting as `declined`. Refused, it stands as it was. Its order's
+    /// session goes out of it once that has ended. 200 the approval.
+    pub fn edit(
+        &self,
+        id: &str,
+        by: Scope,
+        now: i64,
+        seat: impl FnOnce(&str, &Value, Scope) -> Reply,
+    ) -> Reply {
+        let (route, at, seating) = {
+            let mut held = self.lock(now);
+            let Some(approval) = held.iter_mut().find(|a| a.id.to_string() == id) else {
+                return unknown(id);
+            };
+            let (Some(at), Some(account)) = (&approval.order, &approval.account) else {
+                let why = format_args!("approval {id} holds no order for a ticket");
+                return Reply::refusal(Code::BadAsk, why);
+            };
+            if !approval.unsent() {
+                return approval.stands();
+            }
+            let seating = match at {
+                OrderAt::Moving => return approval.stands(),
+                OrderAt::Ticket(rev) => Seating::Rev(*rev),
+                OrderAt::Card(order) => {
+                    let mut order = order.clone();
+                    let session = Ends::session(&order.kind(), approval.parked_at);
+                    if session.is_some_and(|ends| ends.at <= now) {
+                        order.session = None;
+                    }
+                    Seating::Order(order)
+                }
+            };
+            let route = format!("trading/{account}/{}", super::DRAFT_SEAT_BUILT);
+            (route, approval.order.replace(OrderAt::Moving), seating)
+        };
+        let seated = seat(&route, &json!(seating), by);
+        let rev = (serde_json::from_slice::<Value>(&seated.body).ok())
+            .filter(|_| seated.status == 200)
+            .and_then(|body| body["rev"].as_str()?.parse().ok());
+        let mut held = self.held.lock().expect("never poisoned");
+        let Some(approval) = held.iter_mut().find(|a| a.id.to_string() == id) else {
+            return seated;
+        };
+        let Some(rev) = rev else {
+            approval.order = at;
+            return seated;
+        };
+        approval.order = Some(OrderAt::Ticket(rev));
+        if approval.state == State::Pending {
+            approval.state = State::Declined;
+            approval.by = Some(by);
+            approval.ended_at = Some(now);
+        }
+        let answer = Reply::of(200, &*approval);
+        let account = approval.account.clone();
+        drop(held);
+        self.changed([&account]);
+        answer
+    }
+
     /// Every pending act and each final in the last hour, or the one `id`
     /// names (404 `no_approval`).
     pub fn read(&self, id: Option<&str>, now: i64) -> Reply {
@@ -684,8 +775,8 @@ impl Approvals {
     }
 
     /// `GET /read/approvals[/<id>]`, `GET /read/trading/<acct>/awaiting` and `POST /verb/approvals/<id>/{approve,
-    /// decline}`, `send` the approved act's dispatch; `None` for any other
-    /// request.
+    /// decline,edit}`, `send` the dispatch of the approved act or of the seat;
+    /// `None` for any other request.
     pub fn route(
         &self,
         request: &super::Request,
@@ -701,7 +792,7 @@ impl Approvals {
             "POST" => {
                 let target = request.path.strip_prefix("/verb/approvals/")?;
                 let (id, verb) = target.split_once('/')?;
-                if !matches!(verb, "approve" | "decline") {
+                if !matches!(verb, "approve" | "decline" | "edit") {
                     return None;
                 }
                 if let Err(refused) = super::answers::ask::<super::answers::Nothing>(&request.body)
@@ -710,6 +801,7 @@ impl Approvals {
                 }
                 Some(match verb {
                     "approve" => self.approve(id, request.scope, now, send),
+                    "edit" => self.edit(id, request.scope, now, send),
                     _ => self.decline(id, request.scope, now),
                 })
             }
@@ -809,26 +901,51 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
     }
 }
 
+impl Approval {
+    /// Whether its order is on its way to the ticket.
+    fn moving(&self) -> bool {
+        matches!(self.order, Some(OrderAt::Moving))
+    }
+
+    /// Whether nothing went out for it, nor may have: waiting, ended by a no or
+    /// its time, or refused, but for an order already going out under its id.
+    fn unsent(&self) -> bool {
+        match (self.state, &self.result) {
+            (State::Pending | State::Declined | State::Expired, _) => true,
+            (State::Done, Some(sent)) => {
+                (400..500).contains(&sent.status) && sent.body["error"] != json!(Code::InFlight)
+            }
+            (State::Approved | State::Done, _) => false,
+        }
+    }
+
+    /// 409 `state`, the state it is in: an expired one's with what ended, one
+    /// moving to the ticket so.
+    fn stands(&self) -> Reply {
+        let state = self.state;
+        let word = json!(state);
+        let word = word.as_str().unwrap_or_default();
+        let (id, reason) = (
+            self.id,
+            match state {
+                _ if self.moving() => "being moved to the ticket".to_string(),
+                State::Expired => format!("{word}: {}", self.ends.missed("approved")),
+                _ => word.to_string(),
+            },
+        );
+        let reason = format_args!("approval {id} is {reason}");
+        Reply::refusal_with(Code::State, reason, json!({ "state": state }))
+    }
+}
+
 /// The pending approval `id` names: 404 `no_approval`, or 409 `state`
-/// naming the state it is in, an expired one's with what ended.
+/// ([`Approval::stands`]).
 fn pending<'a>(held: &'a mut [Approval], id: &str) -> Result<&'a mut Approval, Reply> {
     let Some(approval) = held.iter_mut().find(|a| a.id.to_string() == id) else {
         return Err(unknown(id));
     };
-    if approval.state != State::Pending {
-        let state = approval.state;
-        let missed = match state {
-            State::Expired => format!(": {}", approval.ends.missed("approved")),
-            _ => String::new(),
-        };
-        return Err(Reply::refusal_with(
-            Code::State,
-            format_args!(
-                "approval {id} is {}{missed}",
-                json!(state).as_str().unwrap_or_default()
-            ),
-            json!({ "state": state }),
-        ));
+    if approval.state != State::Pending || approval.moving() {
+        return Err(approval.stands());
     }
     Ok(approval)
 }
@@ -940,6 +1057,7 @@ mod tests {
             order: None,
             awaiting: None,
             ask: None,
+            held: None,
         }
     }
 
@@ -974,6 +1092,7 @@ mod tests {
             order: None,
             awaiting: None,
             ask: None,
+            held: None,
         };
         let t0 = 1_800_000_000;
         let id = body(&approvals.park(parked, false, t0))["approval"]
@@ -1057,6 +1176,7 @@ mod tests {
                 order: None,
                 awaiting: None,
                 ask: None,
+                held: None,
             };
             let id = body(&approvals.park(parked, false, t0))["approval"]
                 .as_str()
@@ -1186,6 +1306,115 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// While its order moves to the ticket an approval is neither approved, declined, edited again,
+    /// expired nor forgotten, and asked for again it answers as it stood. The seat refused, it
+    /// stands as it was; taken, one waiting is declined and a second edit names that draft. One
+    /// being sent, or sent, does not move.
+    #[test]
+    fn an_order_moving_to_the_ticket_is_nowhere_else() {
+        const HOME: &str = "trading/taji_sim/draft/place";
+        let t0 = 1_800_000_000;
+        let late = t0 + 3 * APPROVAL_LIFE;
+        let rev = Uuid::from_u128(9);
+        let price = |cents| rust_decimal::Decimal::new(cents, 2);
+        let item = "equity:RKLB".parse().expect("an item");
+        let buy = taji_brokerage::intent::Side::Buy;
+        let order = Draft::human(item, price(1250), price(1260), buy);
+        let said = |reply: &Reply| (reply.status, body(reply));
+        for state in ["pending", "declined"] {
+            let approvals = Approvals::new(Stamper::booted());
+            let asked = json!({ "draft": { "qty": "1" }, "intent_id": Uuid::from_u128(2) });
+            let ask = Ask::of(&asked);
+            let parks = Parked {
+                route: HOME.into(),
+                body: asked,
+                ask: ask.clone(),
+                held: Some(OrderAt::Card(Box::new(order.clone()))),
+                ..parked()
+            };
+            let first = body(&approvals.park(parks, false, t0));
+            let id = first["approval"].as_str().expect("an id");
+            if state == "declined" {
+                approvals.decline(id, Scope::Page, t0);
+            }
+            let read = |now| said(&approvals.read(Some(id), now));
+            let again = |now| {
+                let ask = ask.as_ref().expect("an ask");
+                approvals.again(HOME, ask, false, now).as_ref().map(said)
+            };
+            let (stood, repeat) = (read(t0), again(t0));
+            assert_eq!(stood.1["state"], state);
+            let moving = |route: &str, seating: &Value, by: Scope| {
+                assert_eq!(
+                    (route, by),
+                    ("trading/taji_sim/draft/seat_built", Scope::Page)
+                );
+                assert_eq!(seating["order"]["price"], "12.50", "{seating}");
+                let nothing = |_: &str, _: &Value, _: Scope| panic!("{state}: moved twice");
+                let reason = format!("approval {id} is being moved to the ticket");
+                let refusal = json!({ "error": "state", "reason": reason, "state": state });
+                for (what, reply) in [
+                    (
+                        "approved",
+                        approvals.approve(id, Scope::Page, late, nothing),
+                    ),
+                    ("declined", approvals.decline(id, Scope::Page, late)),
+                    ("edited", approvals.edit(id, Scope::Page, late, nothing)),
+                ] {
+                    assert_eq!(said(&reply), (409, refusal.clone()), "{state}: {what}");
+                }
+                assert_eq!(read(late), stood, "{state}: neither expired nor forgotten");
+                assert_eq!(again(late), repeat, "{state}: asked for again");
+            };
+            let full = Reply::refusal(Code::DraftOccupied, "full");
+            for seats in [false, true] {
+                let answer = approvals.edit(id, Scope::Page, t0, |route, seating, by| {
+                    moving(route, seating, by);
+                    match seats {
+                        true => Reply::json(200, &json!({ "node": "n", "rev": rev })),
+                        false => full.clone(),
+                    }
+                });
+                if !seats {
+                    assert_eq!(said(&answer), said(&full), "{state}");
+                    assert_eq!(read(t0), stood, "{state}: a seat refused leaves it");
+                    continue;
+                }
+                assert_eq!(
+                    (answer.status, &body(&answer)["state"]),
+                    (200, &json!("declined"))
+                );
+                assert_eq!(read(t0), said(&answer), "{state}");
+            }
+            approvals.edit(id, Scope::Page, t0, |_, seating, _| {
+                assert_eq!(seating, &json!({ "rev": rev }), "{state}: in the ticket");
+                full.clone()
+            });
+        }
+
+        let approvals = Approvals::new(Stamper::booted());
+        let parks = Parked {
+            held: Some(OrderAt::Card(Box::new(order))),
+            ..parked()
+        };
+        let parked = body(&approvals.park(parks, false, t0));
+        let id = parked["approval"].as_str().expect("an id");
+        let stays = |state: &str| {
+            let reply = approvals.edit(id, Scope::Page, t0, |_, _, _| panic!("{state}: moved"));
+            let said = body(&reply);
+            assert_eq!(
+                (reply.status, &said["state"]),
+                (409, &json!(state)),
+                "{said}"
+            );
+        };
+        approvals.approve(id, Scope::Page, t0, |_, _, _| {
+            stays("approved");
+            Reply::json(202, &json!({ "intent_id": rev }))
+        });
+        stays("done");
     }
 
     /// An approval ends an hour after it parks, or sooner the end of the session its order is for:

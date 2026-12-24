@@ -302,6 +302,10 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("POST /verb/approvals/{id}/approve", "Approve a request"),
     ("POST /verb/approvals/{id}/decline", "Decline a request"),
     (
+        "POST /verb/approvals/{id}/edit",
+        "Open a requested order in the ticket",
+    ),
+    (
         "POST /verb/strategies/{desk}/{id}/{name}/arm",
         "Arm a strategy",
     ),
