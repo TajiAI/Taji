@@ -28,6 +28,7 @@ mod raw_ibkr;
 mod raw_tradestation_products;
 mod raw_tradovate;
 pub(super) mod reached;
+pub(super) mod rebuilt;
 mod schwab;
 mod session_starts;
 mod tradestation;
@@ -23591,15 +23592,15 @@ fn a_pull_says_how_the_vendor_answered() {
     assert_eq!(rows[0].ask["to"], D0 + 10 * DAY);
 }
 
-/// An Alpaca, a Schwab and a TradeStation bars read over a local vendor, each
-/// pull's raw answer, and the replay of every vendor's raw bars with no vendor
-/// at all.
+/// An Alpaca, a Schwab and a TradeStation bars read over a local vendor, and
+/// each pull's raw answer.
 mod raw {
     use std::sync::atomic::{AtomicI64, Ordering};
 
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+    use super::rebuilt::{Bars, KeptBars, Seat, every_ask_held, restated_alone};
     use super::*;
 
     const KEY: &str = "PKRAWTESTKEY";
@@ -23720,115 +23721,73 @@ mod raw {
         )
     }
 
-    /// What the store answers for `a`, read off nothing but the store.
-    fn read_from(store: &Store, a: &HistoryAsk, provider: ProviderId) -> String {
-        let interval = Interval::of_item(a.timeframe, &a.item);
-        let held = store
-            .find(
-                &a.item.key().to_uppercase(),
-                interval,
-                a.adjustment,
-                Some(provider),
-                a.session,
-            )
-            .expect("held");
-        let rows = store.read(&held, a.timeframe, a.from, a.to).expect("rows");
-        format!("{:?} {:?} {:?}", held.held(), held.sessions(), rows)
-    }
-
     /// A batch stores each name its own slice, a lone read the vendor's bytes, and
     /// neither the key.
-    #[test]
-    fn an_alpaca_pull_keeps_its_raw_answer() {
+    pub(super) fn alpaca_kept() -> KeptBars {
         const FIRST: &str = r#"[{"t":"2024-01-02T05:00:00Z", "o":10.50,"h":11,"l":9,"c":10,"v":100,"n":5,"vw":10}]"#;
         const SECOND: &str =
             r#"[{"t":"2024-01-03T05:00:00Z","o":12,"h":13,"l":11,"c":12,"v":100,"n":5,"vw":12}]"#;
         let page =
             format!(r#"{{"bars":{{"AAPL":{FIRST},"MSFT":{SECOND}}},"next_page_token":"p2"}}"#);
         let last = format!(r#"{{"bars":{{"AAPL":{SECOND}}},"next_page_token":null}}"#);
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let server = rt.block_on(async {
-            let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path("/v2/stocks/bars"))
-                .and(query_param("page_token", "p2"))
-                .and(header("APCA-API-KEY-ID", KEY))
-                .respond_with(ResponseTemplate::new(200).set_body_string(last.clone()))
-                .with_priority(1)
-                .mount(&server)
-                .await;
-            Mock::given(method("GET"))
-                .and(path("/v2/stocks/bars"))
-                .and(header("APCA-API-KEY-ID", KEY))
-                .respond_with(ResponseTemplate::new(200).set_body_string(page.clone()))
-                .mount(&server)
-                .await;
-            server
-        });
-        let (_tmp, store) = store();
-        let hub = stored_hub(&rt, &store);
-        let client = client(&rt, &server.uri());
-        let asks = [week("AAPL"), week("MSFT")];
-        let served = hub
-            .many_on(
-                &asks,
-                taji_alpaca::provider(),
-                &client,
-                &Paid::default(),
-                false,
-            )
-            .block();
-        assert!(served.iter().all(Result::is_ok), "{served:?}");
-        let rows = store.pull_rows().expect("the log");
-        assert_eq!(rows.len(), 2, "{rows:?}");
-        let text = |row: &store::PullRow| {
-            String::from_utf8(row.body.clone().expect("a body")).expect("text")
-        };
-        assert_eq!(
-            text(&rows[0]),
-            format!(r#"{{"bars":{{"AAPL":{FIRST}}}}}{{"bars":{{"AAPL":{SECOND}}}}}"#)
-        );
-        assert_eq!(text(&rows[1]), format!(r#"{{"bars":{{"MSFT":{SECOND}}}}}"#));
-        for row in &rows {
-            assert_eq!(row.status, "ok");
-            assert_eq!(row.format.as_deref(), Some(taji_alpaca::BARS_FORMAT));
-            assert_eq!(row.body_len, Some(i64::try_from(text(row).len()).unwrap()));
-            assert_eq!(row.request[0]["method"], "GET");
-            assert_eq!(row.request[0]["params"]["symbols"], "AAPL,MSFT");
-            assert_eq!(row.request[0]["params"]["feed"], "sip");
-            assert_eq!(row.request[1]["params"]["page_token"], "p2");
-            let request = row.request.to_string();
-            assert!(
-                !request.contains(KEY) && !request.contains(SECRET),
-                "{request}"
-            );
-            assert!(!request.to_uppercase().contains("APCA"), "{request}");
-        }
-        assert_eq!(rows[0].rows, Some(2));
-
-        let lone = [ask(
+        let lone = ask(
             "AAPL",
             Timeframe::OneMinute,
             EquitySession::Extended,
             (JAN_2 + 13 * 3_600, JAN_2 + 13 * 3_600 + 120),
-        )];
-        let answered = hub
-            .many_on(
-                &lone,
-                taji_alpaca::provider(),
-                &client,
-                &Paid::default(),
-                false,
-            )
-            .block();
-        assert!(answered[0].is_ok(), "{answered:?}");
-        let rows = store.pull_rows().expect("the log");
-        let lone = rows.last().expect("its pull");
-        assert_eq!(text(lone), format!("{page}{last}"), "the vendor's bytes");
-        assert_eq!(
-            lone.body_len,
-            Some(i64::try_from(page.len() + last.len()).unwrap())
         );
+        KeptBars {
+            format: taji_alpaca::BARS_FORMAT,
+            reads: vec![
+                vec![
+                    (
+                        week("AAPL"),
+                        format!(r#"{{"bars":{{"AAPL":{FIRST}}}}}{{"bars":{{"AAPL":{SECOND}}}}}"#),
+                        2,
+                        2,
+                    ),
+                    (
+                        week("MSFT"),
+                        format!(r#"{{"bars":{{"MSFT":{SECOND}}}}}"#),
+                        1,
+                        1,
+                    ),
+                ],
+                // Daily stamps, none inside the minutes asked.
+                vec![(lone, format!("{page}{last}"), 2, 0)],
+            ],
+            seat: Box::new(move |rt| {
+                let server = rt.block_on(async {
+                    let server = MockServer::start().await;
+                    let bars = || {
+                        Mock::given(method("GET"))
+                            .and(path("/v2/stocks/bars"))
+                            .and(header("APCA-API-KEY-ID", KEY))
+                    };
+                    bars()
+                        .and(query_param("page_token", "p2"))
+                        .respond_with(ResponseTemplate::new(200).set_body_string(last))
+                        .with_priority(1)
+                        .mount(&server)
+                        .await;
+                    bars()
+                        .respond_with(ResponseTemplate::new(200).set_body_string(page))
+                        .mount(&server)
+                        .await;
+                    server
+                });
+                Seat::over(client(rt, &server.uri()), server)
+            }),
+            requests: |requests| {
+                for request in &requests[..2] {
+                    assert_eq!(request[0]["method"], "GET");
+                    assert_eq!(request[0]["params"]["symbols"], "AAPL,MSFT");
+                    assert_eq!(request[0]["params"]["feed"], "sip");
+                    assert_eq!(request[1]["params"]["page_token"], "p2");
+                }
+            },
+            secrets: &[KEY, SECRET, "APCA"],
+        }
     }
 
     /// A pair is on no batch wire: its batched pull answers no coverage and costs
@@ -23942,9 +23901,9 @@ mod raw {
         assert!(log.iter().all(|pull| pull.body.is_some()), "pulls stay");
     }
 
-    /// Every read the Alpaca rebuild is held to.
-    fn asked_of_rebuild() -> Vec<HistoryAsk> {
-        vec![
+    /// NVDA's later week is restated at 20.
+    pub(super) fn alpaca_bars() -> Bars {
+        let asks = vec![
             week("AAPL"),
             ask(
                 "AAPL",
@@ -23972,7 +23931,22 @@ mod raw {
                 EquitySession::Regular,
                 (JAN_2 + 5 * DAY, JAN_2 + 10 * DAY),
             ),
-        ]
+        ];
+        Bars {
+            seat: |rt| {
+                let (server, price) = vendor(rt);
+                Seat {
+                    next: Box::new(move |n| {
+                        if n == 5 {
+                            price.store(20, Ordering::Relaxed);
+                        }
+                    }),
+                    ..Seat::over(client(rt, &server.uri()), server)
+                }
+            },
+            asks,
+            rebuilt: |_, _, asks, again| restated_alone(&asks[5], &again[5]),
+        }
     }
 
     /// Answers any `pricehistory` ask: a daily candle per UTC day stamped at
@@ -24023,70 +23997,58 @@ mod raw {
         })
     }
 
-    /// A Schwab pull keeps the vendor's bytes and the call's words, and no token.
-    #[test]
-    fn a_schwab_pull_keeps_its_raw_answer() {
+    pub(super) fn schwab_kept() -> KeptBars {
         const BODY: &str = r#"{ "symbol":"AAPL", "empty":false, "candles":[{"open":10.5,"high":11,"low":9,"close":10,"volume":100,"datetime":1704175200000}] }"#;
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let server = rt.block_on(async {
-            let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path("/marketdata/v1/pricehistory"))
-                .and(header("Authorization", format!("Bearer {SCHWAB_TOKEN}")))
-                .respond_with(ResponseTemplate::new(200).set_body_string(BODY))
-                .expect(1)
-                .mount(&server)
-                .await;
-            server
-        });
-        let (_tmp, store) = store();
-        let hub = stored_hub(&rt, &store);
-        let served = hub
-            .many_on(
-                &[week("AAPL")],
-                taji_schwab::provider(),
-                &schwab(&rt, &server),
-                &Paid::default(),
-                false,
-            )
-            .block();
-        assert!(served.iter().all(Result::is_ok), "{served:?}");
-        let rows = store.pull_rows().expect("the log");
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        let row = &rows[0];
-        assert_eq!(row.status, "ok");
-        assert_eq!(row.format.as_deref(), Some(taji_schwab::BARS_FORMAT));
-        assert_eq!(row.body.as_deref(), Some(BODY.as_bytes()));
-        assert_eq!(row.body_len, Some(i64::try_from(BODY.len()).unwrap()));
-        assert_eq!(row.rows, Some(1));
-        assert_eq!(
-            row.request.as_array().map(Vec::len),
-            Some(1),
-            "{:?}",
-            row.request
-        );
-        assert_eq!(row.request[0]["method"], "GET");
-        assert!(
-            row.request[0]["url"]
-                .as_str()
-                .is_some_and(|url| url.ends_with("/marketdata/v1/pricehistory"))
-        );
-        assert_eq!(row.request[0]["params"]["symbol"], "AAPL");
-        assert_eq!(row.request[0]["params"]["frequencyType"], "daily");
-        let request = row.request.to_string();
-        for secret in [
-            SCHWAB_TOKEN,
-            "test-key",
-            "test-secret",
-            "Bearer",
-            "Authorization",
-        ] {
-            assert!(!request.contains(secret), "{secret} in {request}");
+        KeptBars {
+            seat: Box::new(|rt| {
+                let server = rt.block_on(async {
+                    let server = MockServer::start().await;
+                    Mock::given(method("GET"))
+                        .and(path("/marketdata/v1/pricehistory"))
+                        .and(header("Authorization", format!("Bearer {SCHWAB_TOKEN}")))
+                        .respond_with(ResponseTemplate::new(200).set_body_string(BODY))
+                        .expect(1)
+                        .mount(&server)
+                        .await;
+                    server
+                });
+                Seat::over(schwab(rt, &server), server)
+            }),
+            format: taji_schwab::BARS_FORMAT,
+            reads: vec![vec![(week("AAPL"), BODY.into(), 1, 1)]],
+            requests: |requests| {
+                let [call] = requests[0].as_array().expect("calls").as_slice() else {
+                    panic!("one call: {requests:?}")
+                };
+                assert_eq!(call["method"], "GET");
+                let url = call["url"].as_str().expect("a url");
+                assert!(url.ends_with("/marketdata/v1/pricehistory"), "{url}");
+                assert_eq!(call["params"]["symbol"], "AAPL");
+                assert_eq!(call["params"]["frequencyType"], "daily");
+            },
+            secrets: &[
+                SCHWAB_TOKEN,
+                "test-key",
+                "test-secret",
+                "Bearer",
+                "Authorization",
+            ],
+        }
+    }
+
+    pub(super) fn schwab_bars() -> Bars {
+        Bars {
+            seat: |rt| {
+                let server = schwab_vendor(rt);
+                Seat::over(schwab(rt, &server), server)
+            },
+            asks: asked_of_aapl(),
+            rebuilt: every_ask_held,
         }
     }
 
     /// Every read the Schwab and the Robinhood rebuild are held to.
-    fn asked_of_aapl() -> Vec<HistoryAsk> {
+    pub(super) fn asked_of_aapl() -> Vec<HistoryAsk> {
         vec![
             week("AAPL"),
             ask(
@@ -24205,228 +24167,37 @@ mod raw {
         ]
     }
 
-    /// A TradeStation pull stores the windows' bytes back to back, its requests
-    /// beside them, and the rows it answers are those bytes parsed.
-    #[test]
-    fn a_tradestation_pull_keeps_its_raw_answer() {
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        let hub = stored_hub(&rt, &store);
-        let client: Arc<dyn HistoricalData> = Arc::new(StampedTape);
-        let asks = asked_of_tradestation();
-        let served = hub
-            .many_on(
-                &asks[..1],
-                taji_tradestation::provider(),
-                &client,
-                &Paid::default(),
-                false,
-            )
-            .block();
-        let answered = served[0].as_ref().expect("answered");
-        assert_eq!(answered.rows.len(), 60);
-        let rows = store.pull_rows().expect("the log");
-        let pull = rows
-            .iter()
-            .find(|row| row.format.is_some())
-            .expect("a raw pull");
+    /// The windows' bytes back to back.
+    pub(super) fn tradestation_kept() -> KeptBars {
         let times: Vec<i64> = (OPEN..OPEN + 3_600).step_by(60).collect();
-        let body = String::from_utf8(pull.body.clone().expect("a body")).expect("text");
-        let want = [
-            StampedTape::body(times[..=30].iter().copied(), 60),
-            StampedTape::body(times[30..].iter().copied(), 60),
-        ]
-        .concat();
-        assert_eq!(body.as_bytes(), want.as_slice(), "the vendor's bytes");
-        assert_eq!(pull.status, "ok");
-        assert_eq!(
-            pull.format.as_deref(),
-            Some(taji_tradestation::hist::BARS_FORMAT)
-        );
-        assert_eq!(pull.body_len, Some(i64::try_from(body.len()).unwrap()));
-        assert_eq!(pull.rows, Some(60));
-        assert_eq!(pull.request.as_array().map(Vec::len), Some(2));
-        assert_eq!(pull.request[0]["method"], "GET");
-        assert_eq!(pull.request[0]["params"]["unit"], "Minute");
-        let request = pull.request.to_string().to_lowercase();
-        assert!(
-            !request.contains("bearer") && !request.contains("authorization"),
-            "{request}"
-        );
-    }
-
-    /// What a vendor reads a rebuild's asks off: its local server where it has
-    /// one, up until dropped, a client of it, and the price of its figures.
-    type Vendor = (Option<MockServer>, Arc<dyn HistoricalData>, Arc<AtomicI64>);
-
-    /// One vendor's two lives: its asks, NVDA's restated at 20 where they hold
-    /// a later week of it, and what the rebuilt store also shows, `again` what
-    /// it holds of each ask.
-    struct Life {
-        provider: ProviderId,
-        asks: Vec<HistoryAsk>,
-        vendor: fn(&tokio::runtime::Runtime) -> Vendor,
-        rebuilt: fn(&Store, ProviderId, &[HistoryAsk], &[String]),
-    }
-
-    fn lives() -> Vec<Life> {
-        vec![
-            Life {
-                provider: taji_alpaca::provider(),
-                asks: asked_of_rebuild(),
-                vendor: |rt| {
-                    let (server, price) = vendor(rt);
-                    let client = client(rt, &server.uri());
-                    (Some(server), client, price)
-                },
-                rebuilt: |_, _, asks, again| restated_alone(&asks[5], &again[5]),
+        let body = [&times[..=30], &times[30..]]
+            .map(|window| StampedTape::body(window.iter().copied(), 60))
+            .concat();
+        KeptBars {
+            seat: Box::new(|_| Seat::over(Arc::new(StampedTape), ())),
+            format: taji_tradestation::hist::BARS_FORMAT,
+            reads: vec![vec![(
+                asked_of_tradestation().swap_remove(0),
+                String::from_utf8(body).expect("text"),
+                60,
+                60,
+            )]],
+            requests: |requests| {
+                assert_eq!(requests[0].as_array().map(Vec::len), Some(2));
+                assert_eq!(requests[0][0]["method"], "GET");
+                assert_eq!(requests[0][0]["params"]["unit"], "Minute");
             },
-            Life {
-                provider: taji_schwab::provider(),
-                asks: asked_of_aapl(),
-                vendor: |rt| {
-                    let server = schwab_vendor(rt);
-                    let client = schwab(rt, &server);
-                    (Some(server), client, Arc::default())
-                },
-                rebuilt: every_ask_held,
-            },
-            Life {
-                provider: taji_tradestation::provider(),
-                asks: asked_of_tradestation(),
-                vendor: |_| (None, Arc::new(StampedTape), Arc::default()),
-                rebuilt: |_, _, _, again| {
-                    assert!(again.concat().contains("10.5"), "rows were read: {again:?}");
-                },
-            },
-            Life {
-                provider: taji_massive::provider(),
-                asks: super::raw_massive::asked_of_rebuild(),
-                vendor: |rt| {
-                    let (server, price) = super::raw_massive::vendor(rt);
-                    let client = super::raw_massive::client(rt, &server.uri());
-                    (Some(server), client, price)
-                },
-                rebuilt: |store, provider, asks, again| {
-                    restated_alone(&asks[4], &again[4]);
-                    assert_eq!(from_cache(store, provider, &asks[0]).len(), 5);
-                },
-            },
-            Life {
-                provider: taji_robinhood::provider(),
-                asks: asked_of_aapl(),
-                vendor: |_| (None, Arc::new(super::raw_robinhood::Mcp), Arc::default()),
-                rebuilt: every_ask_held,
-            },
-        ]
-    }
-
-    /// A restated series is `a`'s window at the new price, nothing before it.
-    fn restated_alone(a: &HistoryAsk, held: &str) {
-        let window = format!("[({}, {})]", a.from, a.to);
-        assert!(held.starts_with(&window), "only the window is held: {held}");
-        assert!(held.contains("20.5") && !held.contains("10.5"), "{held}");
-    }
-
-    /// `a`'s bars off the store alone: the vendor would panic.
-    fn from_cache(store: &Store, provider: ProviderId, a: &HistoryAsk) -> Vec<OHLCV> {
-        let answer = serve(
-            a,
-            provider,
-            store,
-            &Paid::default(),
-            taji_types::clock::now().as_second(),
-            (None, None),
-            false,
-            &|_, _, _| panic!("a vendor call"),
-        )
-        .expect("held");
-        assert_eq!(answer.source, "cache", "{a:?}");
-        answer.rows
-    }
-
-    /// Each of the three asks holds rows and is served with no pull of its own.
-    fn every_ask_held(store: &Store, provider: ProviderId, asks: &[HistoryAsk], again: &[String]) {
-        assert!(
-            again.iter().all(|read| !read.contains("[]")),
-            "something was held: {again:?}"
-        );
-        for a in asks {
-            assert!(!from_cache(store, provider, a).is_empty(), "{a:?}");
-        }
-        assert_eq!(store.pull_rows().expect("the log").len(), 3);
-    }
-
-    /// The first life of [`a_rebuild_answers_the_same_bars_from_the_log`]: each
-    /// vendor's asks read into a store of its own, what that store then answers
-    /// written beside it.
-    #[test]
-    #[ignore = "a rebuild test's first life"]
-    fn rebuild_child() {
-        let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-            return;
-        };
-        for life in lives() {
-            let vendor = life.provider.wire();
-            eprintln!("case: {vendor}");
-            let dir = Path::new(&root).join(vendor);
-            std::fs::create_dir_all(&dir).expect("its directory");
-            let rt = tokio::runtime::Runtime::new().expect("a runtime");
-            let (_server, client, price) = (life.vendor)(&rt);
-            let store = Store::new(dir.join("store"));
-            let hub = stored_hub(&rt, &store);
-            for a in &life.asks {
-                if a.item.key() == "NVDA" && a.from > JAN_2 {
-                    price.store(20, Ordering::Relaxed);
-                }
-                let served = hub
-                    .many_on(
-                        std::slice::from_ref(a),
-                        life.provider,
-                        &client,
-                        &Paid::default(),
-                        false,
-                    )
-                    .block();
-                assert!(served[0].is_ok(), "{a:?}: {served:?}");
-                store.settled().expect("landed");
-            }
-            let read: Vec<String> = (life.asks.iter())
-                .map(|a| read_from(&store, a, life.provider))
-                .collect();
-            std::fs::write(dir.join("read"), read.join("\n")).expect("written");
+            secrets: &["bearer", "authorization"],
         }
     }
 
-    /// With `catalog.db` and `taji.duckdb` gone, an open rebuilds each vendor's
-    /// series from `pulls.db` alone: the same bars, the vendor gone with the
-    /// first life and no client in this one.
-    #[test]
-    fn a_rebuild_answers_the_same_bars_from_the_log() {
-        let tmp = tempfile::tempdir().expect("a root");
-        let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args(["--exact", "hub::tests::raw::rebuild_child", "--ignored"])
-            .env("TAJI_STORE_CRASH_ROOT", tmp.path())
-            .output()
-            .expect("the child");
-        assert!(first.status.success(), "{first:?}");
-        for life in lives() {
-            let vendor = life.provider.wire();
-            eprintln!("case: {vendor}");
-            let dir = tmp.path().join(vendor);
-            let root = dir.join("store");
-            for file in ["catalog.db", "taji.duckdb"] {
-                for suffix in ["", "-wal", "-shm", ".wal"] {
-                    let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-                }
-            }
-            let store = Store::new(root);
-            let again: Vec<String> = (life.asks.iter())
-                .map(|a| read_from(&store, a, life.provider))
-                .collect();
-            let before = std::fs::read_to_string(dir.join("read")).expect("the first life's");
-            assert_eq!(before, again.join("\n"), "{vendor}");
-            (life.rebuilt)(&store, life.provider, &life.asks, &again);
+    pub(super) fn tradestation_bars() -> Bars {
+        Bars {
+            seat: |_| Seat::over(Arc::new(StampedTape), ()),
+            asks: asked_of_tradestation(),
+            rebuilt: |_, _, _, again| {
+                assert!(again.concat().contains("10.5"), "rows were read: {again:?}");
+            },
         }
     }
 }
@@ -24438,6 +24209,7 @@ mod raw_massive {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+    use super::rebuilt::{Bars, KeptBars, Seat, from_cache, restated_alone};
     use super::*;
 
     const KEY: &str = "MASSIVERAWTESTKEY";
@@ -24505,14 +24277,14 @@ mod raw_massive {
         }
     }
 
-    pub(super) fn client(rt: &tokio::runtime::Runtime, base: &str) -> Arc<dyn HistoricalData> {
+    fn client(rt: &tokio::runtime::Runtime, base: &str) -> Arc<dyn HistoricalData> {
         let _inside = rt.enter();
         let (_, login) =
             taji_brokerage::egress::harness::fixed("massive", &["key"], &[("key", KEY)]);
         Arc::new(taji_massive::MassiveClient::new(login, base))
     }
 
-    pub(super) fn vendor(rt: &tokio::runtime::Runtime) -> (MockServer, Arc<AtomicI64>) {
+    fn vendor(rt: &tokio::runtime::Runtime) -> (MockServer, Arc<AtomicI64>) {
         let price = Arc::new(AtomicI64::new(10));
         let server = rt.block_on(async {
             let server = MockServer::start().await;
@@ -24554,9 +24326,8 @@ mod raw_massive {
         )
     }
 
-    /// A lone pull keeps the vendor's bytes, its pages in order, and not the key.
-    #[test]
-    fn a_massive_pull_keeps_its_raw_answer() {
+    /// The vendor's bytes, its pages in order, but the key.
+    pub(super) fn kept() -> KeptBars {
         let (open, close) = (JAN_2 + 14 * 3_600 + 1_800, JAN_2 + 15 * 3_600);
         let row = |t: i64, price: u32| {
             format!(
@@ -24564,77 +24335,54 @@ mod raw_massive {
                 t * 1000
             )
         };
-        let first = format!(
-            r#"{{"status":"OK","results":[{}],"next_url":"https://api.massive.com/v2/aggs/ticker/AAPL/range/1/minute/cursor?cursor=p2&apiKey={KEY}"}}"#,
-            row(open, 10)
-        );
+        let first = |key: &str| {
+            format!(
+                r#"{{"status":"OK","results":[{}],"next_url":"https://api.massive.com/v2/aggs/ticker/AAPL/range/1/minute/cursor?cursor=p2{key}"}}"#,
+                row(open, 10)
+            )
+        };
         let last = format!(r#"{{"status":"OK","results":[{}]}}"#, row(open + 60, 11));
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let server = rt.block_on(async {
-            let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path("/v2/aggs/ticker/AAPL/range/1/minute/cursor"))
-                .respond_with(ResponseTemplate::new(200).set_body_string(last.clone()))
-                .mount(&server)
-                .await;
-            Mock::given(method("GET"))
-                .and(header("authorization", format!("Bearer {KEY}").as_str()))
-                .respond_with(ResponseTemplate::new(200).set_body_string(first.clone()))
-                .with_priority(5)
-                .mount(&server)
-                .await;
-            server
-        });
-        let (_tmp, store) = store();
-        let hub = stored_hub(&rt, &store);
-        let client = client(&rt, &server.uri());
-        let asks = [ask(
+        let minutes = ask(
             "AAPL",
             Timeframe::OneMinute,
             EquitySession::Regular,
             (open, close),
-        )];
-        let served = hub
-            .many_on(
-                &asks,
-                taji_massive::provider(),
-                &client,
-                &Paid::default(),
-                false,
-            )
-            .block();
-        assert!(served[0].is_ok(), "{served:?}");
-        let rows = store.pull_rows().expect("the log");
-        let pull = rows
-            .iter()
-            .find(|row| row.format.is_some())
-            .expect("a pull with raw");
-        assert_eq!(pull.status, "ok");
-        assert_eq!(pull.format.as_deref(), Some(taji_massive::BARS_FORMAT));
-        assert_eq!(pull.rows, Some(2));
-        let body = String::from_utf8(pull.body.clone().expect("a body")).expect("text");
-        let keyless = first.replace(&format!("&apiKey={KEY}"), "");
-        assert_eq!(
-            body,
-            format!("{keyless}{last}"),
-            "the vendor's bytes but the key"
         );
-        assert!(!body.contains(KEY), "{body}");
-        assert_eq!(pull.body_len, Some(i64::try_from(body.len()).unwrap()));
-        assert_eq!(pull.request[0]["method"], "GET");
-        assert_eq!(pull.request[0]["params"]["adjusted"], "true");
-        assert_eq!(pull.request[1]["params"]["cursor"], "p2");
-        let request = pull.request.to_string();
-        assert!(!request.contains(KEY), "{request}");
-        assert!(
-            !request.to_lowercase().contains("authorization"),
-            "{request}"
-        );
+        let body = format!("{}{last}", first(""));
+        let first = first(&format!("&apiKey={KEY}"));
+        KeptBars {
+            seat: Box::new(move |rt| {
+                let server = rt.block_on(async {
+                    let server = MockServer::start().await;
+                    Mock::given(method("GET"))
+                        .and(path("/v2/aggs/ticker/AAPL/range/1/minute/cursor"))
+                        .respond_with(ResponseTemplate::new(200).set_body_string(last))
+                        .mount(&server)
+                        .await;
+                    Mock::given(method("GET"))
+                        .and(header("authorization", format!("Bearer {KEY}").as_str()))
+                        .respond_with(ResponseTemplate::new(200).set_body_string(first))
+                        .with_priority(5)
+                        .mount(&server)
+                        .await;
+                    server
+                });
+                Seat::over(client(rt, &server.uri()), server)
+            }),
+            format: taji_massive::BARS_FORMAT,
+            reads: vec![vec![(minutes, body, 2, 2)]],
+            requests: |requests| {
+                assert_eq!(requests[0][0]["method"], "GET");
+                assert_eq!(requests[0][0]["params"]["adjusted"], "true");
+                assert_eq!(requests[0][1]["params"]["cursor"], "p2");
+            },
+            secrets: &[KEY, "authorization"],
+        }
     }
 
-    /// Every read [`super::raw`]'s rebuild is held to off Massive.
-    pub(super) fn asked_of_rebuild() -> Vec<HistoryAsk> {
-        vec![
+    /// NVDA's later week is restated at 20.
+    pub(super) fn bars() -> Bars {
+        let asks = vec![
             week("AAPL"),
             ask(
                 "AAPL",
@@ -24656,7 +24404,25 @@ mod raw_massive {
                 EquitySession::Regular,
                 (JAN_2 + 5 * DAY, JAN_2 + 10 * DAY),
             ),
-        ]
+        ];
+        Bars {
+            seat: |rt| {
+                let (server, price) = vendor(rt);
+                Seat {
+                    next: Box::new(move |n| {
+                        if n == 4 {
+                            price.store(20, Ordering::Relaxed);
+                        }
+                    }),
+                    ..Seat::over(client(rt, &server.uri()), server)
+                }
+            },
+            asks,
+            rebuilt: |store, provider, asks, again| {
+                restated_alone(&asks[4], &again[4]);
+                assert_eq!(from_cache(store, provider, &asks[0]).len(), 5);
+            },
+        }
     }
 }
 
@@ -24776,6 +24542,7 @@ mod raw_databento {
 /// has no local endpoint outside its own crate's tests) and its pull's raw
 /// answer.
 mod raw_robinhood {
+    use super::rebuilt::{Bars, KeptBars, Seat, every_ask_held};
     use super::*;
 
     /// 2024-01-02, a Tuesday, at UTC midnight.
@@ -24822,7 +24589,7 @@ mod raw_robinhood {
     }
 
     /// Answers every ask raw, the frame generated.
-    pub(super) struct Mcp;
+    struct Mcp;
 
     impl HistoricalData for Mcp {
         fn get_bars(
@@ -24877,41 +24644,33 @@ mod raw_robinhood {
         )
     }
 
-    /// A pull keeps the tool's frames and the call's words.
-    #[test]
-    fn a_robinhood_pull_keeps_its_raw_answer() {
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        let hub = stored_hub(&rt, &store);
-        let client: Arc<dyn HistoricalData> = Arc::new(Mcp);
-        let ask = week("AAPL");
-        let served = hub
-            .many_on(
-                std::slice::from_ref(&ask),
-                taji_robinhood::provider(),
-                &client,
-                &Paid::default(),
-                false,
-            )
-            .block();
-        assert!(served.iter().all(Result::is_ok), "{served:?}");
-        let rows = store.pull_rows().expect("the log");
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        let row = &rows[0];
-        let kept = raw("AAPL", Timeframe::Daily, JAN_2, JAN_2 + 5 * DAY);
-        let body = kept.pages.concat();
-        assert_eq!(row.status, "ok");
-        assert_eq!(
-            row.format.as_deref(),
-            Some(taji_robinhood::mcp::history::BARS_FORMAT)
-        );
-        assert_eq!(row.body.as_deref(), Some(body.as_slice()));
-        assert_eq!(row.body_len, Some(i64::try_from(body.len()).unwrap()));
-        assert_eq!(row.rows, Some(5));
-        assert_eq!(row.request, serde_json::Value::Array(kept.request));
-        let request = row.request.to_string();
-        for secret in ["Bearer", "Authorization", "access", "refresh"] {
-            assert!(!request.contains(secret), "{secret} in {request}");
+    /// The tool's frames and the call's words.
+    pub(super) fn kept() -> KeptBars {
+        let body = raw("AAPL", Timeframe::Daily, JAN_2, JAN_2 + 5 * DAY)
+            .pages
+            .concat();
+        KeptBars {
+            seat: Box::new(|_| Seat::over(Arc::new(Mcp), ())),
+            format: taji_robinhood::mcp::history::BARS_FORMAT,
+            reads: vec![vec![(
+                week("AAPL"),
+                String::from_utf8(body).expect("text"),
+                5,
+                5,
+            )]],
+            requests: |requests| {
+                let kept = raw("AAPL", Timeframe::Daily, JAN_2, JAN_2 + 5 * DAY);
+                assert_eq!(requests[0], Value::Array(kept.request));
+            },
+            secrets: &["Bearer", "Authorization", "access", "refresh"],
+        }
+    }
+
+    pub(super) fn bars() -> Bars {
+        Bars {
+            seat: |_| Seat::over(Arc::new(Mcp), ()),
+            asks: super::raw::asked_of_aapl(),
+            rebuilt: every_ask_held,
         }
     }
 }

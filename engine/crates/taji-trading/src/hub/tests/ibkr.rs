@@ -18,8 +18,8 @@ use taji_ibkr::{Dial, IbkrError, Snapshot, Tws, data};
 use taji_plugin::vendor::{Span, TickAsk, TickEvent, VendorError};
 use taji_types::px;
 
-mod chain_tests;
-mod raw_tests;
+pub(super) mod chain_tests;
+pub(super) mod raw_tests;
 
 /// A continuous future is refused before any dial; a future's book is its
 /// listing's own, an equity's smart depth on SMART.

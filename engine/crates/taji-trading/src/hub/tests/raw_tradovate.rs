@@ -2,16 +2,13 @@
 //! raw answer, a page per call, and a rebuild that answers the same JSON with
 //! no vendor.
 
-use std::future::Ready;
-
 use serde_json::{Value, json};
 use taji_brokerage::{DataProduct, InstrumentClass};
 use wiremock::matchers::{body_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::super::products::serve_read;
-use super::super::store::Store;
-use super::super::{Hub, tests::store as a_store};
+use super::super::Hub;
+use super::rebuilt::{Products, Seat, Stored};
 use super::*;
 
 const TOKEN: &str = "TVTOKEN123";
@@ -141,7 +138,7 @@ fn unit(product: DataProduct, symbol: Option<&str>, words: &[(&str, &str)]) -> U
 
 /// Every stored Tradovate product, with the format its pull holds and the
 /// calls it makes: a search with no text makes none.
-fn stored_asks() -> Vec<(&'static str, usize, Unit)> {
+fn stored_asks() -> Vec<Stored> {
     let front = crate::quarterly::quarterly(0).id("MNQ");
     vec![
         (
@@ -162,158 +159,31 @@ fn stored_asks() -> Vec<(&'static str, usize, Unit)> {
     ]
 }
 
-/// What the store alone answers `ask`: the vendor would panic.
-fn from_the_store(ask: &Unit, store: &Store, now: i64) -> Value {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    rt.block_on(serve_read(
-        ask,
-        taji_tradovate::provider(),
-        store,
-        now,
-        |_| -> Ready<Result<Value, TradingError>> { panic!("a vendor call: {ask:?}") },
-    ))
-    .expect("held")
-}
-
-/// Each pull: `format`, a document per call in `body`, `request` the calls and
-/// never the login or its token.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stored_tradovate_product_keeps_its_raw_answer() {
-    let server = vendor().await;
-    let (_tmp, store) = a_store();
-    let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store.clone());
-    let _seated = seat(&hub, &server);
-    for (format, calls, ask) in stored_asks() {
-        let before = store.pull_rows().expect("the log").len();
-        hub.serve_product(taji_tradovate::provider(), &ask, &store)
-            .await
-            .unwrap_or_else(|e| panic!("{ask:?}: {e}"));
-        let rows = store.pull_rows().expect("the log");
-        let [pull] = &rows[before..] else {
-            panic!("one pull of {ask:?}: {:?}", &rows[before..])
-        };
-        assert_eq!(pull.format.as_deref(), Some(format), "{ask:?}");
-        let status = if calls == 0 { "empty" } else { "ok" };
-        assert_eq!(pull.status, status, "{ask:?}");
-        let body = pull.body.as_deref().unwrap_or_default();
-        assert_eq!(pull.body_len, Some(i64::try_from(body.len()).unwrap()));
-        let documents = serde_json::Deserializer::from_slice(body)
-            .into_iter::<Value>()
-            .count();
-        assert_eq!(documents, calls, "{ask:?}: one document a call");
-        assert_eq!(
-            pull.request.as_array().map(Vec::len),
-            Some(calls),
-            "{ask:?}"
-        );
-        let request = pull.request.to_string().to_lowercase();
-        for secret in [TOKEN, PASSWORD, "bearer", "authorization", "password"] {
-            assert!(!request.contains(&secret.to_lowercase()), "{request}");
-        }
-        assert!(
-            !String::from_utf8_lossy(body).contains(TOKEN),
-            "{ask:?}: the token is in the body"
-        );
-        if calls > 0 {
-            assert_eq!(pull.request[0]["method"], "GET", "{ask:?}");
-        }
+/// A document a call, and never the login or its token.
+pub(super) fn stored_products() -> Products {
+    Products {
+        seat: |rt, store, _| {
+            let server = rt.block_on(vendor());
+            let hub = Hub::stored(Vec::new(), rt.handle().clone(), store.clone());
+            let session = seat(&hub, &server);
+            Seat::over(hub, (session, server))
+        },
+        asks: |_| stored_asks(),
+        secrets: &[TOKEN, PASSWORD, "bearer", "authorization", "password"],
+        call: |call| call["method"] == "GET" || call["body"] == json!({"productIds": [1001]}),
+        documents: |calls| calls,
+        kept: |pulls, _| {
+            for pull in [&pulls[0], &pulls[2]] {
+                assert_eq!(pull.request[0]["method"], "GET", "{:?}", pull.ask);
+            }
+            let calls = pulls[2].request.as_array().expect("calls");
+            let posts = calls.iter().filter(|call| call["method"] == "POST");
+            assert_eq!(posts.count(), 1, "the fee params: {calls:?}");
+        },
+        answers: |was, _| {
+            assert_eq!(was[0]["rows"].as_array().map(Vec::len), Some(2));
+            assert_eq!(was[1]["rows"], json!([]));
+            assert_eq!(was[2]["rows"][0]["exchange"], "CME");
+        },
     }
-    let rows = store.pull_rows().expect("the log");
-    let fees = rows
-        .iter()
-        .find(|row| row.format.as_deref() == Some(taji_tradovate::source::INSTRUMENT_FORMAT))
-        .expect("the instrument");
-    let posts: Vec<_> = fees
-        .request
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|call| call["method"] == "POST")
-        .collect();
-    assert_eq!(posts.len(), 1, "the fee params: {:?}", fees.request);
-    assert_eq!(posts[0]["body"], json!({"productIds": [1001]}));
-}
-
-/// The first life of [`a_rebuild_answers_every_product_from_the_log`]: what the
-/// store then answers, and at what instant, to `TAJI_STORE_CRASH_READ`.
-#[test]
-#[ignore = "a rebuild test's first life"]
-fn products_child() {
-    let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-        return;
-    };
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let server = rt.block_on(vendor());
-    let store = Store::new(root.into());
-    let hub = Hub::stored(Vec::new(), rt.handle().clone(), store.clone());
-    let _seated = seat(&hub, &server);
-    let asks = stored_asks();
-    for (_, _, ask) in &asks {
-        rt.block_on(hub.serve_product(taji_tradovate::provider(), ask, &store))
-            .unwrap_or_else(|e| panic!("{ask:?}: {e}"));
-    }
-    store.settled().expect("landed");
-    let now = taji_types::clock::now().as_second();
-    let read: Vec<Value> = asks
-        .iter()
-        .map(|(_, _, ask)| from_the_store(ask, &store, now))
-        .collect();
-    std::fs::write(
-        std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-        json!({"now": now, "read": read}).to_string(),
-    )
-    .expect("written");
-}
-
-/// Delete everything derived, reopen, and read with a vendor that panics and no
-/// session seated: every product answers the JSON it answered, byte for byte,
-/// its pulls clean.
-#[test]
-fn a_rebuild_answers_every_product_from_the_log() {
-    let tmp = tempfile::tempdir().expect("a root");
-    let root = tmp.path().join("store");
-    let read = tmp.path().join("read");
-    let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-        .args([
-            "--exact",
-            "hub::tests::raw_tradovate::products_child",
-            "--ignored",
-        ])
-        .env("TAJI_STORE_CRASH_ROOT", &root)
-        .env("TAJI_STORE_CRASH_READ", &read)
-        .output()
-        .expect("the child");
-    assert!(first.status.success(), "{first:?}");
-    for file in ["catalog.db", "taji.duckdb"] {
-        for suffix in ["", "-wal", "-shm", ".wal"] {
-            let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-        }
-    }
-    let before: Value =
-        serde_json::from_str(&std::fs::read_to_string(&read).expect("the first life's"))
-            .expect("json");
-    let now = before["now"].as_i64().expect("its instant");
-    let store = Store::new(root);
-    let asks = stored_asks();
-    let was = before["read"].as_array().expect("its reads");
-    assert_eq!(was.len(), asks.len());
-    for (i, (_, _, ask)) in asks.iter().enumerate() {
-        let again = from_the_store(ask, &store, now);
-        assert_eq!(was[i].to_string(), again.to_string(), "{ask:?}");
-    }
-    assert_eq!(was[0]["rows"].as_array().map(Vec::len), Some(2));
-    assert_eq!(was[1]["rows"], json!([]));
-    assert_eq!(was[2]["rows"][0]["exchange"], "CME");
-    store.settled().expect("open");
-    let c = rusqlite::Connection::open(store.root.join("catalog.db")).expect("the catalog");
-    let mut errors = c
-        .prepare("SELECT error FROM applied ORDER BY pull_id")
-        .expect("a query");
-    let errors: Vec<Option<String>> = errors
-        .query_map([], |r| r.get(0))
-        .expect("rows")
-        .collect::<Result<_, _>>()
-        .expect("errors");
-    assert_eq!(errors.len(), asks.len(), "{errors:?}");
-    assert!(errors.iter().all(Option::is_none), "{errors:?}");
 }

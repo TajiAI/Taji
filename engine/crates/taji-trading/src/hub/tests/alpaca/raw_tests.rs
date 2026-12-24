@@ -1,6 +1,5 @@
 //! Alpaca's chain read keeps every call's answer and an open replays it.
 
-use std::future::Ready;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -11,11 +10,11 @@ use taji_brokerage::{DataProduct, InstrumentClass, ProviderId, Subject};
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::error::TradingError;
 use crate::hub::Hub;
-use crate::hub::products::{self, Unit, serve_read};
+use crate::hub::products::{self, Unit};
 use crate::hub::raw;
 use crate::hub::store::{self, Store};
+use crate::hub::tests::rebuilt::{Chain, Seat};
 use crate::hub::tests::{FakeStream, alpaca, alpaca_over, store as a_store};
 
 const KEY: &str = "PKCHAINKEY";
@@ -362,138 +361,17 @@ async fn a_chain_is_not_knowable_before_it_answered() {
     assert!(refused.is_err(), "{refused:?}");
 }
 
-fn read_held(store: &Store, day: &str) -> Vec<String> {
-    store::read_chain(
-        &store.root,
-        &store::chain_id(&aapl(), taji_alpaca::provider()),
-        day,
-        i64::MIN,
-        i64::MAX,
-        i64::MAX,
-    )
-    .expect("the day")
-    .iter()
-    .map(|row| format!("{row:?}"))
-    .collect()
-}
-
-/// What the store alone answers: the vendor would panic.
-fn from_the_store(ask: &Unit, store: &Store, now: i64) -> Value {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    rt.block_on(serve_read(
-        ask,
-        taji_alpaca::provider(),
-        store,
-        now,
-        |_| -> Ready<Result<Value, TradingError>> { panic!("a vendor call: {ask:?}") },
-    ))
-    .expect("held")
-}
-
-/// The first life of the rebuild tests: a whole read off the vendor, then what the
-/// store answers and holds, to `TAJI_STORE_CRASH_READ`.
-#[test]
-#[ignore = "a rebuild test's first life"]
-fn chain_child() {
-    let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-        return;
-    };
-    let now = taji_types::clock::now().as_second();
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let server = rt.block_on(vendor(now));
-    let store = Store::new(root.into());
-    let hub = seated(
-        &server.uri(),
-        vec![(taji_alpaca::provider(), FakeStream::new())],
-        rt.handle().clone(),
-        store.clone(),
-    );
-    let get = products::chain_ask(&aapl(), "");
-    rt.block_on(hub.fetch_cut(&get, &alpaca())).expect("a read");
-    store.settled().expect("landed");
-    let at = the_pull(&store).done_utc.expect("landed");
-    let answer = from_the_store(&chain_unit(&[]), &store, at);
-    let day = jiff::Timestamp::from_second(stamped_at(&answer))
-        .expect("a stamp")
-        .in_tz("America/New_York")
-        .expect("New York")
-        .date()
-        .to_string();
-    let held = read_held(&store, &day);
-    if std::env::var("TAJI_CHAIN_DUMP").is_ok() {
-        let id = store::chain_id(&aapl(), taji_alpaca::provider());
-        store
-            .dump(store::layout::dataset_id(&id))
-            .expect("the dump");
+/// A call and a put, their quotes over two pages.
+pub(crate) fn chain() -> Chain {
+    Chain {
+        seat: |rt, store| {
+            let server = rt.block_on(vendor(taji_types::clock::now().as_second()));
+            let clients: Vec<(_, Arc<dyn LiveStream>)> =
+                vec![(taji_alpaca::provider(), FakeStream::new())];
+            let hub = seated(&server.uri(), clients, rt.handle().clone(), store.clone());
+            Seat::over(hub, server)
+        },
+        reads: vec![(chain_unit(&[]), 2, 1)],
+        dumped: true,
     }
-    std::fs::write(
-        std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-        json!({"at": at, "day": day, "answer": answer, "held": held}).to_string(),
-    )
-    .expect("written");
-}
-
-/// A first life, its derived files gone, and the store reopened on what is left.
-fn rebuilt(dump: bool) -> (tempfile::TempDir, Value, Store) {
-    let tmp = tempfile::tempdir().expect("a root");
-    let root = tmp.path().join("store");
-    let read = tmp.path().join("read");
-    let mut child = std::process::Command::new(std::env::current_exe().expect("this test"));
-    child
-        .args([
-            "--exact",
-            "hub::tests::alpaca::raw_tests::chain_child",
-            "--ignored",
-        ])
-        .env("TAJI_STORE_CRASH_ROOT", &root)
-        .env("TAJI_STORE_CRASH_READ", &read);
-    if dump {
-        child.env("TAJI_CHAIN_DUMP", "1");
-    }
-    let first = child.output().expect("the child");
-    assert!(first.status.success(), "{first:?}");
-    for file in ["catalog.db", "taji.duckdb"] {
-        for suffix in ["", "-wal", "-shm", ".wal"] {
-            let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-        }
-    }
-    let before: Value =
-        serde_json::from_str(&std::fs::read_to_string(&read).expect("the first life's"))
-            .expect("json");
-    (tmp, before, Store::new(root))
-}
-
-/// With `catalog.db` and `taji.duckdb` gone a vendor that panics answers the JSON it
-/// answered byte for byte, the held rows carry the figures they carried, and every
-/// pull opens clean.
-#[test]
-fn a_rebuild_answers_the_chain_from_the_log() {
-    let (_tmp, before, store) = rebuilt(false);
-    let again = from_the_store(&chain_unit(&[]), &store, before["at"].as_i64().unwrap());
-    assert_eq!(before["answer"].to_string(), again.to_string());
-    assert_eq!(again["rows"].as_array().map(Vec::len), Some(2), "{again}");
-    let was: Vec<String> = serde_json::from_value(before["held"].clone()).expect("rows");
-    assert_eq!(was.len(), 2, "{before}");
-    assert!(was.iter().all(|row| row.contains("delta: Some")), "{was:?}");
-    assert_eq!(read_held(&store, before["day"].as_str().unwrap()), was);
-    store.settled().expect("open");
-    let c = rusqlite::Connection::open(store.root.join("catalog.db")).expect("the catalog");
-    let mut errors = c
-        .prepare("SELECT error FROM applied ORDER BY pull_id")
-        .expect("a query");
-    let errors: Vec<Option<String>> = errors
-        .query_map([], |r| r.get(0))
-        .expect("rows")
-        .collect::<Result<_, _>>()
-        .expect("errors");
-    assert_eq!(errors.len(), 2, "the vendor's pull and the held chain's");
-    assert!(errors.iter().all(Option::is_none), "{errors:?}");
-}
-
-/// A dumped held chain stays dumped through a rebuild of the pull that answered it.
-#[test]
-fn a_rebuild_does_not_resurrect_a_dumped_chain() {
-    let (_tmp, before, store) = rebuilt(true);
-    store.settled().expect("open");
-    assert!(read_held(&store, before["day"].as_str().unwrap()).is_empty());
 }

@@ -8,7 +8,7 @@ use taji_brokerage::{DataProduct, InstrumentClass};
 
 use crate::hub::products::{self, Unit};
 
-mod raw_tests;
+pub(super) mod raw_tests;
 
 const NOW: i64 = 1_800_000_000;
 
