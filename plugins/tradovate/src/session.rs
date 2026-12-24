@@ -929,68 +929,38 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_sign_in_that_is_not_json_names_serdes_line_and_column() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/auth/accesstokenrequest"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("<html>down</html>"))
-            .mount(&server)
-            .await;
-        let session = Session::shared(&format!("{}/v1", server.uri()), login("u", "p"), None);
-        let err = token(&session).await.unwrap_err();
-        assert!(
-            matches!(&err, TradovateError::Shape(m)
-                if m.starts_with("/auth/accesstokenrequest: ") && m.contains("line 1 column 1")),
-            "{err:?}"
-        );
-        assert!(!err.to_string().contains("down"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn a_wrong_login_is_denied_in_tradovates_words() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/auth/accesstokenrequest"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "errorText": "Incorrect username or password. Please try again."
-            })))
-            .mount(&server)
-            .await;
-        let session = Session::shared(&format!("{}/v1", server.uri()), login("u", "p"), None);
-        let err = token(&session).await.unwrap_err();
-        assert!(
-            matches!(&err, TradovateError::Denied(t) if t.starts_with("Incorrect")),
-            "{err:?}"
-        );
-        assert!(!err.to_string().contains("\"p\""), "{err}");
-    }
-
-    #[tokio::test]
-    async fn a_token_inside_its_last_fifteen_minutes_is_renewed_once() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/auth/accesstokenrequest"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(token_json("t1", SignedDuration::from_mins(10))),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v1/auth/renewaccesstoken"))
-            .and(header("authorization", "Bearer t1"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(token_json("t2", SignedDuration::from_mins(90))),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let session = Session::shared(&format!("{}/v1", server.uri()), login("u", "p"), None);
-        assert_eq!(token(&session).await.unwrap(), "t1");
-        assert_eq!(token(&session).await.unwrap(), "t2");
-        assert_eq!(token(&session).await.unwrap(), "t2");
+    async fn a_sign_in_that_mints_no_token_says_why_and_shows_nothing_more() {
+        for (case, answer, why, hidden) in [
+            (
+                "not JSON: serde's line and column",
+                ResponseTemplate::new(200).set_body_string("<html>down</html>"),
+                (|e: &TradovateError| {
+                    matches!(e, TradovateError::Shape(m)
+                        if m.starts_with("/auth/accesstokenrequest: ") && m.contains("line 1 column 1"))
+                }) as fn(&TradovateError) -> bool,
+                "down",
+            ),
+            (
+                "a wrong login: Tradovate's words",
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "errorText": "Incorrect username or password. Please try again."
+                })),
+                (|e: &TradovateError| matches!(e, TradovateError::Denied(t) if t.starts_with("Incorrect")))
+                    as fn(&TradovateError) -> bool,
+                "\"p\"",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/auth/accesstokenrequest"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+            let session = Session::shared(&format!("{}/v1", server.uri()), login("u", "p"), None);
+            let err = token(&session).await.unwrap_err();
+            assert!(why(&err), "{case}: {err:?}");
+            assert!(!err.to_string().contains(hidden), "{case}: {err}");
+        }
     }
 
     /// A session on `server` whose login answers `access` living `lives`,
@@ -1010,42 +980,49 @@ pub(crate) mod tests {
         session_with_hold(server, None)
     }
 
-    #[tokio::test]
-    async fn a_renew_401_logs_in_once() {
-        let server = MockServer::start().await;
-        let session = session_living(&server, "t1", SignedDuration::from_mins(10), 2).await;
-        Mock::given(method("GET"))
-            .and(path("/v1/auth/renewaccesstoken"))
-            .respond_with(ResponseTemplate::new(401))
-            .expect(1)
-            .mount(&server)
-            .await;
-        token(&session).await.unwrap();
-        assert_eq!(token(&session).await.unwrap(), "t1");
-    }
-
     /// A penalised or failed renew leaves the old token living, and a fresh
     /// login would spend one of the user's two sessions: calls carry on with
     /// it, and renew waits out `p-time` (or its back-off) rather than
     /// lengthening it.
     #[tokio::test]
-    async fn a_renew_that_fails_keeps_the_token_and_is_not_resent_inside_its_wait() {
-        for refusal in [
-            ResponseTemplate::new(200).set_body_json(json!({"p-ticket": "tk", "p-time": 30})),
-            ResponseTemplate::new(503),
+    async fn a_token_in_its_last_fifteen_minutes_is_renewed_once_and_only_a_401_logs_in_again() {
+        for (case, renewal, sign_ins, held) in [
+            (
+                "renewed",
+                ResponseTemplate::new(200)
+                    .set_body_json(token_json("t2", SignedDuration::from_mins(90))),
+                1,
+                &["t1", "t2", "t2"][..],
+            ),
+            ("refused", ResponseTemplate::new(401), 2, &["t1", "t1"][..]),
+            (
+                "penalised",
+                ResponseTemplate::new(200).set_body_json(json!({"p-ticket": "tk", "p-time": 30})),
+                1,
+                &["t1", "t1", "t1"][..],
+            ),
+            (
+                "down",
+                ResponseTemplate::new(503),
+                1,
+                &["t1", "t1", "t1"][..],
+            ),
         ] {
             let server = MockServer::start().await;
-            let session = session_living(&server, "t1", SignedDuration::from_mins(10), 1).await;
+            let session =
+                session_living(&server, "t1", SignedDuration::from_mins(10), sign_ins).await;
             Mock::given(method("GET"))
                 .and(path("/v1/auth/renewaccesstoken"))
                 .and(header("authorization", "Bearer t1"))
-                .respond_with(refusal)
+                .respond_with(renewal)
                 .expect(1)
+                .named(case)
                 .mount(&server)
                 .await;
-            for _ in 0..3 {
-                assert_eq!(token(&session).await.unwrap(), "t1");
+            for want in held {
+                assert_eq!(token(&session).await.unwrap(), *want, "{case}");
             }
+            assert_eq!(logins(&server).await as u64, sign_ins, "{case}");
         }
     }
 
@@ -1257,63 +1234,60 @@ pub(crate) mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), calls);
     }
 
-    #[tokio::test]
-    async fn a_login_captcha_holds_and_the_hold_outlives_the_session() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/auth/accesstokenrequest"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"p-ticket": "tk", "p-time": 0, "p-captcha": true})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("venue-holds").join("tradovate-x.json");
-        let session = session_with_hold(&server, Some(file.clone()));
-        assert!(matches!(
-            token(&session).await,
-            Err(TradovateError::Captcha)
-        ));
-        assert!(file.exists());
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert!(!text.contains("\"u\"") && !text.contains("\"p\""), "{text}");
-
-        // A new session on a new key reads the file: still held, nothing sent.
-        let again = Session::shared(
-            &format!("{}/v1", server.uri()),
-            login("u2", "p"),
-            Some(file),
-        );
-        assert!(matches!(
-            token(&again).await,
-            Err(TradovateError::Held { .. })
-        ));
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
-    }
-
     /// A 423 is the captcha's lock on a retry that carried no solved captcha
     /// (partner docs, Error handling): the hour's hold, as `p-captcha`.
     #[tokio::test]
-    async fn a_423_is_the_captcha_and_holds_every_call() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/auth/accesstokenrequest"))
-            .respond_with(ResponseTemplate::new(423))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let session = session_with_hold(&server, None);
-        assert!(matches!(
-            token(&session).await,
-            Err(TradovateError::Captcha)
-        ));
-        assert!(matches!(
-            token(&session).await,
-            Err(TradovateError::Held { captcha: true, .. })
-        ));
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    async fn a_captcha_at_sign_in_holds_every_call_and_the_hold_outlives_the_session() {
+        for (case, answer) in [
+            (
+                "p-captcha",
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"p-ticket": "tk", "p-time": 0, "p-captcha": true})),
+            ),
+            ("a 423", ResponseTemplate::new(423)),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/auth/accesstokenrequest"))
+                .respond_with(answer)
+                .expect(1)
+                .named(case)
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("venue-holds").join("tradovate-x.json");
+            let session = session_with_hold(&server, Some(file.clone()));
+            let first = token(&session).await;
+            assert!(
+                matches!(first, Err(TradovateError::Captcha)),
+                "{case}: {first:?}"
+            );
+            let next = token(&session).await;
+            assert!(
+                matches!(next, Err(TradovateError::Held { captcha: true, .. })),
+                "{case}: {next:?}"
+            );
+            assert_eq!(server.received_requests().await.unwrap().len(), 1, "{case}");
+            assert!(file.exists(), "{case}");
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(
+                !text.contains("\"u\"") && !text.contains("\"p\""),
+                "{case}: {text}"
+            );
+
+            // A new session on a new key reads the file: still held, nothing sent.
+            let again = Session::shared(
+                &format!("{}/v1", server.uri()),
+                login("u2", "p"),
+                Some(file),
+            );
+            let held = token(&again).await;
+            assert!(
+                matches!(held, Err(TradovateError::Held { .. })),
+                "{case}, a new session: {held:?}"
+            );
+            assert_eq!(server.received_requests().await.unwrap().len(), 1, "{case}");
+        }
     }
 
     #[tokio::test]
