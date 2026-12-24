@@ -3,7 +3,7 @@
   "version": "0.5.4",
   "private": true,
   "license": "Apache-2.0",
-  "packageManager": "pnpm@12.23.0",
+  "packageManager": "pnpm@12.30.1",
   "description": "Agent-native trading terminal",
   "scripts": {
     "build": "pnpm -r run build",
@@ -12,7 +12,7 @@
     "lint": "node scripts/lint.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
+    "@biomejs/biome": "2.6.12",
     "typescript": "7.1.2"
   },
   "engines": {

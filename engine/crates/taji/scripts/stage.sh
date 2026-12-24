@@ -394,7 +394,7 @@ list_crates() {
     done << 'SOURCES'
 ruff 0.17.6 1 crates/ruff/Cargo.toml 0378ef60356caaad7b84653691a5d57a1d8b57fd59d173cfc27b0fd4a91a13f3 https://github.com/astral-sh/ruff/releases/download/0.17.6/source.tar.gz
 ty 1.3.0 0 ruff/crates/ty/Cargo.toml bae60cad812290dd8539b82effdfa7e5b8ec8ae26aca3d9488ce1cbb0b113a36 https://github.com/astral-sh/ty/releases/download/1.3.0/source.tar.gz
-biome 2.6.10 1 crates/biome_cli/Cargo.toml a506b66b050358b98cc55b1de030557a455d5fbd323c7fc82c9bd2a09607fff7 https://github.com/biomejs/biome/archive/refs/tags/%40biomejs%2Fbiome%402.6.10.tar.gz
+biome 2.6.12 1 crates/biome_cli/Cargo.toml cc09654435a55849d9852af815674501778fa4eb5616f464404ec70e6b537c1e https://github.com/biomejs/biome/archive/refs/tags/%40biomejs%2Fbiome%402.6.12.tar.gz
 SOURCES
 }
 for step in lay_python lay_bun lay_sidecar list_crates; do beside $step; done

@@ -98,7 +98,7 @@ import { NOT_RECORDED, OUT_OF_BOOK, type ShaderModule, type Shapes } from "@taji
 import { HATCH_ALPHA, type Scale } from "@taji/plugin/layer/stock";
 import type { RasterQuads } from "./layers";
 
-// A transparent Line2 blends over a copy of its frame, which three 0.187 keeps in one page-wide texture cloned per
+// A transparent Line2 blends over a copy of its frame, which three 0.188 keeps in one page-wide texture cloned per
 // renderer. Its clones share one image, so a pane reads another pane's size as its own and copies past its texture's
 // edge (a WebGPU validation error); each clone gets an image of its own.
 const frameCopy = (viewportOpaqueMipTexture() as unknown as { referenceNode: { defaultFramebuffer: Texture } }).referenceNode.defaultFramebuffer;
@@ -622,7 +622,7 @@ export async function createRenderer(
   let shaderError = opts.onShaderError;
   let textsHook = opts.onTexts;
   let disposed = false;
-  // A frame's passes write their timestamps here, not to three's pool, which keeps only each pass's start-to-end (`passMs`).
+  // A frame's passes write their timestamps here, not to three's pool, which keeps one span per timer, not each pass's (`passMs`).
   const device = isWebGPU && rawBackend.device!.features.has("timestamp-query") ? rawBackend.device! : null;
   const stamps = device && {
     set: device.createQuerySet({ type: "timestamp", count: 4 * TIMED_PASSES }),
@@ -743,7 +743,7 @@ export async function createRenderer(
   // haze). The snap is in the
   // vertex path off three uniforms — the view's left edge, the pixels a slot is
   // worth, and the width — so a pan re-rounds without touching a buffer.
-  // `positionNode` runs AFTER the instance matrix in three 0.187, so
+  // `positionNode` runs AFTER the instance matrix in three 0.188, so
   // `positionLocal.x` is the bar's own index plus the plane's ±0.5.
   const viewLeft = uniform(0);
   const perIndex = uniform(1);

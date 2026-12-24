@@ -460,7 +460,7 @@ test("a lost device calls onLost once per loss, after three's own; a dispose tak
   expect(seen).toEqual(["three", "lost"]);
 });
 
-/** A WebGL renderer as three 0.187 leaves it: a dispose that, given a canvas, never loses the context. */
+/** A WebGL renderer as three 0.188 leaves it: a dispose that, given a canvas, never loses the context. */
 function webgl(order: string[]) {
   const lose = { loseContext: () => void order.push("lose") };
   const gl = { getExtension: (name: string) => (name === "WEBGL_lose_context" ? lose : null) };

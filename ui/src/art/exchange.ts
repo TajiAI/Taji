@@ -293,8 +293,8 @@ export function mountExchange(slot: HTMLElement, forceWebGL = false): { dispose(
     if (at > lens[0]!) { at -= lens[0]!; j = 1; }
     const lit = parts[j]!, P = lit.P, h = inward ? 1 - Math.min(1, at / (lens[j] || 1)) : Math.min(1, at / (lens[j] || 1));
     if (inward) s.set(k, P[3]!, P[2]!, P[1]!, P[0]!); else s.set(k, P[0]!, P[1]!, P[2]!, P[3]!);
-    s.u.uHead.array[k] = 1.3 * ease(h);
-    s.u.uI.array[k] = level;
+    s.heads[k] = 1.3 * ease(h);
+    s.lights[k] = level;
     // a faint data pulse only colours a route nothing brighter holds
     if (lit.lit <= level) { lit.lit = level; if (level < 1) lit.gold = 0; }
   };
@@ -314,7 +314,7 @@ export function mountExchange(slot: HTMLElement, forceWebGL = false): { dispose(
     edges.forEach((e) => branch(e.P, e.c!));
     const drawn = reduced ? 1 : ease((since - ASSEMBLED) / (DRAWN - ASSEMBLED));
 
-    for (const s of Object.values(S)) for (let k = 0; k < s.max; k++) { s.u.uI.array[k] = 0; s.u.uHead.array[k] = -2; }
+    for (const s of Object.values(S)) for (let k = 0; k < s.max; k++) { s.lights[k] = 0; s.heads[k] = -2; }
     for (const e of [...edges, ...trunks]) e.lit = Math.max(0, e.lit - dt / FADE);
     chips.forEach((c) => { c.on = 0; });
     let flare = 0;
@@ -323,7 +323,7 @@ export function mountExchange(slot: HTMLElement, forceWebGL = false): { dispose(
       [...avail(agents).slice(0, 1), ...avail(providers)].forEach((c, k) => {
         const e = edgeOf(c), tr = trunks[ix(c.side)]!;
         e.lit = 1; e.gold = 0; c.on = 1; tr.lit = 1;
-        S.data.set(k, e.P[0]!, e.P[1]!, e.P[2]!, e.P[3]!); S.data.u.uHead.array[k] = -1; S.data.u.uI.array[k] = 0.7;
+        S.data.set(k, e.P[0]!, e.P[1]!, e.P[2]!, e.P[3]!); S.data.heads[k] = -1; S.data.lights[k] = 0.7;
       });
       flare = 0.3;
     } else if (since >= DRAWN) {
@@ -429,8 +429,9 @@ export function mountExchange(slot: HTMLElement, forceWebGL = false): { dispose(
     const n = max * perStream, sid = new Float32Array(n), r = new Float32Array(n * 4);
     for (let i = 0; i < n; i++) { sid[i] = Math.floor(i / perStream); r.set([Math.random(), gauss() * 0.5, gauss() * 0.5, Math.random()], i * 4); }
     const P = Array.from({ length: max * 4 }, () => new T.Vector3());
+    const lights: number[] = new Array(max).fill(0), heads: number[] = new Array(max).fill(-1);
     const su = {
-      uP: uniformArray<"vec3">(P, "vec3"), uI: floats(max, 0), uHead: floats(max, -1), uSpeed: floats(max, 0.4), uSpread: floats(max, spread),
+      uP: uniformArray<"vec3">(P, "vec3"), uI: uniformArray<"float">(lights, "float"), uHead: uniformArray<"float">(heads, "float"), uSpeed: floats(max, 0.4), uSpread: floats(max, spread),
       uColor: uniform(col(INK)), uHot: uniform(col(HOT, 1.2)), uSize: uniform(size),
     };
     const aR = instanced<"vec4">(r, 4), i = int(instanced<"float">(sid, 1).add(0.5));
@@ -448,7 +449,7 @@ export function mountExchange(slot: HTMLElement, forceWebGL = false): { dispose(
     const p = bez(a, b, c, d, u).add(n1.mul(aR.y).add(n2.mul(aR.z)).mul(su.uSpread.element(i)).mul(sp));
     const object = dots(n, p, su.uSize.mul(hot.mul(1.2).add(1)).mul(aR.w.mul(0.8).add(0.6)), mix(su.uColor, su.uHot, hot), su.uI.element(i).mul(w).mul(hot.mul(1.5).add(0.5)), 1);
     return {
-      object, u: su, max,
+      object, u: su, max, heads, lights,
       set(i: number, a: T.Vector3, b: T.Vector3, c: T.Vector3, d: T.Vector3) { P[i * 4]!.copy(a); P[i * 4 + 1]!.copy(b); P[i * 4 + 2]!.copy(c); P[i * 4 + 3]!.copy(d); },
     };
   }

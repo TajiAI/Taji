@@ -10,7 +10,8 @@ UV_ROWS = [e for e in MANIFEST if "bin/uv" in e.get("binaries", [])]
 TAJI_ROWS = [e for e in MANIFEST if "bin/taji" in e.get("binaries", ["bin/taji"])]
 PLUGINS = sorted({b for e in MANIFEST for b in e.get("binaries", []) if b.startswith("plugins/")})
 RUSTC_ROWS = [e for e in MANIFEST if "bin/taji-rustc" in e.get("binaries", [])]
-CHECKERS = {"ruff": "0.17.6", "ty": "1.3.0", "biome": "2.6.10"}
+# The sources stage.sh reads each checker's notices off: name, version, then its other columns.
+CHECKERS = dict(re.findall(r"^(ruff|ty|biome) (\S+) \d ", (HERE / "stage.sh").read_text(), re.M))
 # The rows of the toolchain itself are held to rust-toolchain.toml's channel, the rest to the SDK's lock.
 CHANNEL = next(e["version"] for e in RUSTC_ROWS if e["crate"] == "rust")
 RUST_DOC = ("COPYRIGHT.html", "COPYRIGHT-library.html", "licenses/MIT.txt", "README.md")
@@ -207,15 +208,20 @@ class Notices(unittest.TestCase):
         for want in ["tsc's notice", "Biome.", "Rome."]:
             self.assertIn(want, text)
 
+    def test_each_checkers_notices_are_off_the_version_the_package_carries(self):
+        npm = json.loads((ROOT / "engine/crates/taji-host/checkers/package.json").read_text())["dependencies"]
+        pypi = dict(re.findall(r"^(\w+)==(\S+)", (ROOT / "substrate/taji-python/checkers.lock").read_text(), re.M))
+        self.assertEqual(CHECKERS, {"ruff": pypi["ruff"], "ty": pypi["ty"], "biome": npm["@biomejs/biome"]})
+
     def test_a_checker_crate_that_drifts_from_its_row_fails_and_is_named(self):
-        src = self.tmp / "meta/checkers/biome-2.6.10"
+        src = self.tmp / f"meta/checkers/biome-{CHECKERS['biome']}"
         self.stage(checkers=True)
         write(src / "Cargo.lock", lock({e["crate"]: "9.9.9" if e["crate"] == "boa_ast" else e["version"] for e in MANIFEST
                                         if "checkers/biome" in e.get("binaries", [])}))
         shutil.rmtree(self.tmp / "out")
         done = self.stage()
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("checkers/biome-2.6.10/Cargo.lock has boa_ast 9.9.9", done.stderr)
+        self.assertIn(f"checkers/biome-{CHECKERS['biome']}/Cargo.lock has boa_ast 9.9.9", done.stderr)
 
     def test_uv_in_tree_licences_are_named_and_its_test_fixtures_are_not(self):
         text = self.run_notices()
