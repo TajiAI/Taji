@@ -652,7 +652,7 @@ jobs:
           save-if: false
       - *nextest
       - *test-clock
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
       # The vendors' live suites, `test = false` in their manifests.
       - run: cargo clippy --locked --workspace --test '*live' -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
