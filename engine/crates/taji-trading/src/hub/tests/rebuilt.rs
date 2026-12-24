@@ -285,6 +285,7 @@ fn a_rebuild_does_not_resurrect_a_dumped_chain() {
     each(rows, |provider, row| {
         let (_tmp, before, store) =
             second_life("chain_child", provider, &[("TAJI_CHAIN_DUMP", "1")]);
+        assert_ne!(before["held"], json!([]), "held until its dump");
         store.settled().expect("open");
         let held = held_rows(&store, provider, &row.reads[0].0, &before["day"]);
         assert!(held.is_empty(), "{held:?}");
