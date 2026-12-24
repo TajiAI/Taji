@@ -2002,7 +2002,7 @@ mod tests {
                 vec![600.0, -600.0],
             ),
         ] {
-            let second = |i| (i * 10, (if i < 300 { &first } else { &then }).clone());
+            let second = |i: i64| (i * 10, (if i < 300 { &first } else { &then }).clone());
             let seconds: Vec<Second> = (0..600).map(second).collect();
             let mut slice = figured(Some(("0", Some("0.01"))));
             slice.take(&footprint(&seconds)).unwrap();

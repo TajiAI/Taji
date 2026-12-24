@@ -402,7 +402,11 @@ mod tests {
         assert!(!ended.synced, "{}", ended.why);
         assert!(ended.wait > Duration::ZERO, "{}", ended.why);
         assert_eq!(ended.ticket, Some("tk".into()), "unsent, it rides on");
-        assert_eq!(sent, [authorize.clone()], "no sync leaves a spent budget");
+        assert_eq!(
+            sent,
+            std::slice::from_ref(&authorize),
+            "no sync leaves a spent budget"
+        );
 
         let limited = r#"a[{"s":429,"i":0}]"#;
         let (ended, sent) = sync_answered(&session, &tx, None, &[limited]).await;
