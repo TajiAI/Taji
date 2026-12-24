@@ -53,7 +53,6 @@ jobs:
       gates: ${{ steps.pick.outputs.gates }}
       code: ${{ steps.pick.outputs.code }}
       sidecar: ${{ steps.pick.outputs.sidecar }}
-      setup: ${{ steps.pick.outputs.setup }}
       workspaces: ${{ steps.pick.outputs.workspaces }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,7 +71,7 @@ jobs:
           [ "$(printf '%s\n' "$files" | wc -l)" -lt 3000 ] || { everything; exit 0; }
           printf '%s\n' "$files" | python3 -I .github/scripts/changes.py | tee -a "$GITHUB_OUTPUT"
 
-  # Every test, sliced four ways (a narrowed pull request: one), each shard building its scope off main's caches.
+  # Every test, a job for some of the crates (changes.py's SHARDS) and a slice of their tests, each building off main's caches.
   test-linux:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -82,15 +81,16 @@ jobs:
       name: ${{ github.ref == 'refs/heads/main' && 'main-cache' || '' }}
       deployment: false
     timeout-minutes: 45
+    name: test-linux (${{ matrix.crates }} ${{ matrix.slice }}/${{ matrix.of }})
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+        include: ${{ fromJSON(needs.changes.outputs.shards) }}
     env:
       RUSTC_WRAPPER: sccache
-      SCOPE: ${{ needs.changes.outputs.scope }}
+      SCOPE: ${{ matrix.scope }}
       FILTER: ${{ needs.changes.outputs.filter }}
-      PARTITION: slice:${{ matrix.shard }}/${{ strategy.job-total }}
+      PARTITION: slice:${{ matrix.slice }}/${{ matrix.of }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,33 +121,35 @@ jobs:
         run: SCCACHE_S3_KEY_PREFIX="main-$RUNNER_OS-$(rustc -V | cut -d' ' -f2)" sccache --start-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # One entry for every shard and the extras, saved by main's first shard alone: a pull request reads
-          # main's cache and cannot write one main would read.
-          shared-key: test-linux
+          # An entry for each group of crates, whose dependencies' features differ, saved by main's first slice alone: a
+          # pull request reads main's cache and cannot write one main would read.
+          shared-key: test-linux-${{ matrix.crates }}
           add-job-id-key: false
-          save-if: ${{ github.ref == 'refs/heads/main' && strategy.job-index == 0 }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.slice == 1 }}
           cache-on-failure: true
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.152
-      # An uncached workspace build fills a small runner's disk: there, drop the preinstalled SDKs it never uses.
-      - if: needs.changes.outputs.setup == 'true'
+      # taji-docs's tests read files alone: a job of nothing else needs none of the next five steps.
+      # An uncached build fills a small runner's disk: there, drop the preinstalled SDKs it never uses.
+      - if: matrix.scope != '-p taji-docs'
         run: df -h / && [ "$(df --output=avail -BG / | tr -dc 0-9)" -ge 60 ] || sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       # docs/guide/install.md's Linux packages; the sandbox needs bubblewrap, slirp4netns, iptables and iproute2.
-      - if: needs.changes.outputs.setup == 'true'
+      - if: matrix.scope != '-p taji-docs'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential bubblewrap slirp4netns iptables iproute2 ca-certificates curl git xz-utils unzip
       # Ubuntu 24.04 refuses unprivileged user namespaces to unprofiled programs; bwrap needs them.
-      - if: needs.changes.outputs.setup == 'true'
+      - if: matrix.scope != '-p taji-docs'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # The Rust tests drive no browser: no Electron, Chromium or WebKit download.
-      - if: needs.changes.outputs.setup == 'true'
+      - if: matrix.scope != '-p taji-docs'
         run: make deps
-      - if: needs.changes.outputs.setup == 'true'
+      - if: matrix.scope != '-p taji-docs'
         run: pnpm --filter @taji/ui build
       - run: read -ra scope <<< "$SCOPE" && cargo nextest run --locked --profile ci "${scope[@]}" --no-run
       # The workspaces of their own that taji-open's heavy tests build offline (catalog, flow, strategies): the two plugins
       # built here, so a test's own build is a no-op inside its timeout; the strategy example builds in its test's dir.
-      - run: |
+      - if: contains(matrix.scope, '-p taji-open')
+        run: |
           make build-plugin-workspaces
           (cd docs/plugins/examples/strategy/strategy && cargo fetch --locked)
       # Egress refused to the group `offline <command>` runs in, loopback open: a test that dials out fails, while the
@@ -169,20 +171,31 @@ jobs:
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: junit-linux-${{ matrix.shard }}
+          name: junit-linux-${{ matrix.crates }}-${{ matrix.slice }}
           path: target/nextest/*/junit.xml
           retention-days: 14
           if-no-files-found: ignore
       # The tests that run Python (python_gate.sh's cargo legs), less those that lay from PyPI, which the registry step runs.
-      - if: needs.changes.outputs.setup == 'true'
+      - if: matrix.scope != '-p taji-docs'
         run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile python "${scope[@]}" --partition "$PARTITION" --no-tests=warn --run-ignored only ${FILTER:+-E "$FILTER"}
+      # `cargo test` has no setup script to set the clock.
+      - if: needs.changes.outputs.code == 'true' && matrix.slice == 1
+        run: export "$(bash .config/test_clock.sh)" && read -ra scope <<< "$SCOPE" && offline cargo test --locked --doc "${scope[@]}"
+      # taji-host's tests of what a release build alone does (`cfg(not(debug_assertions))`): its written plugin names no
+      # address (decision 14), its sidecar runs no checkout source and no Bun from PATH, and it starts nothing unsandboxed.
+      # The dev build with those two crates' debug assertions off: the release profile would build every crate again.
+      - if: needs.changes.outputs.code == 'true' && contains(matrix.scope, '-p taji-host') && matrix.slice == 1
+        run: >-
+          offline cargo nextest run --locked --profile ci -p taji-host --lib --test heavy_sidecar
+          --config 'profile.dev.package.taji-host.debug-assertions=false'
+          --config 'profile.dev.package.taji-bun.debug-assertions=false' -E 'test(a_release_build)'
       # `[process.bun]` plugins on .mise.toml's Bun under bubblewrap, in one shard so one log holds the suite; it runs
-      # whatever the shards said.
+      # whatever the slices said.
       - name: bun
-        if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        if: ${{ !cancelled() && contains(matrix.scope, '-p taji-host') && matrix.slice == 1 }}
         run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn -E "binary_id(taji-host::heavy_bun)${FILTER:+ & ($FILTER)}"
       # The bun step's results and times, as the slice's are kept.
-      - if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+      - if: ${{ !cancelled() && contains(matrix.scope, '-p taji-host') && matrix.slice == 1 }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-linux-bun
@@ -193,23 +206,23 @@ jobs:
       # environment and the four checkers, under bubblewrap behind the one registry's proxy, and taji's writes through
       # them (the Python step runs the one of those that needs no network). Not `offline`: they need it.
       - name: registry
-        if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        if: ${{ !cancelled() && matrix.crates != 'rest' && matrix.slice == 1 }}
         env:
           REGISTRY_TESTS: binary_id(taji-host::heavy_bun) | (binary_id(taji-host::python) & test(/^network::/)) | (package(taji) & kind(lib) & (test(/^written::tests::heavy_routes::/) | test(=wire::tests::a_written_plugins_write_answers_plugin_written)) & !test(/^written::tests::heavy_routes::with_no_checkers_laid_and_no_network_a_python_write/))
         run: read -ra scope <<< "$SCOPE" && cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn --run-ignored only -E "($REGISTRY_TESTS)${FILTER:+ & ($FILTER)}"
-      - if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+      - if: ${{ !cancelled() && matrix.crates != 'rest' && matrix.slice == 1 }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: junit-linux-registry
+          name: junit-linux-registry-${{ matrix.crates }}
           path: target/nextest/ci/junit.xml
           retention-days: 14
           if-no-files-found: ignore
       # taji-host's armed children (tests/armed.rs) under bubblewrap, in one shard so one log holds the suite. On Linux it
-      # fails without bubblewrap, so it runs only where the system packages laid it; it runs whatever the shards said.
+      # fails without bubblewrap, so it runs only where the system packages laid it; it runs whatever the slices said.
       - name: armed
-        if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+        if: ${{ !cancelled() && contains(matrix.scope, '-p taji-host') && matrix.slice == 1 }}
         run: read -ra scope <<< "$SCOPE" && offline cargo nextest run --locked --profile ci "${scope[@]}" --no-tests=warn -E "binary_id(taji-host::heavy_armed)${FILTER:+ & ($FILTER)}"
-      - if: ${{ !cancelled() && needs.changes.outputs.setup == 'true' && strategy.job-index == 0 }}
+      - if: ${{ !cancelled() && contains(matrix.scope, '-p taji-host') && matrix.slice == 1 }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-linux-armed
@@ -221,17 +234,15 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-  # What nextest does not run, beside the shards: doc tests, a release build's own tests, substrate's own workspaces, and
-  # the gates.
+  # Beside the shards: substrate's own workspaces, and the gates.
   test-extras:
     needs: changes
-    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.gates == 'true' || needs.changes.outputs.substrate == 'true'
+    if: needs.changes.outputs.gates == 'true' || needs.changes.outputs.substrate == 'true'
     runs-on: ubuntu-latest
     environment: *main-cache
     timeout-minutes: 60
     env:
       RUSTC_WRAPPER: sccache
-      SCOPE: ${{ needs.changes.outputs.scope }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -251,8 +262,8 @@ jobs:
       - *sccache-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # test-linux's entry, which its first shard saves.
-          shared-key: test-linux
+          # test-linux's entry of the crates holding the kernel's binary, which their first slice saves.
+          shared-key: test-linux-app
           add-job-id-key: false
           save-if: false
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
@@ -274,24 +285,14 @@ jobs:
       - if: needs.changes.outputs.substrate == 'true'
         run: cargo test --locked --no-run
         working-directory: substrate/taji-sdk
-      # What no build above fetched: the crates the doc tests and python_gate.sh's `cargo tree` read, and the SDK's own
-      # workspace, which taji-script's build script builds for wasm.
+      # What no build above fetched: the crates python_gate.sh's `cargo tree` reads, and the SDK's own workspace, which
+      # taji-script's build script builds for wasm.
       - run: cargo fetch --locked && (cd substrate/taji-sdk && cargo fetch --locked)
       # The sidecars example's, which sidecar_gate.sh builds offline: its own workspace.
       - if: needs.changes.outputs.gates == 'true'
         run: cargo fetch --locked
         working-directory: docs/plugins/examples/sidecars/sidecars
       - *offline
-      - if: needs.changes.outputs.code == 'true'
-        run: read -ra scope <<< "$SCOPE" && offline cargo test --locked --doc "${scope[@]}"
-      # taji-host's tests of what a release build alone does (`cfg(not(debug_assertions))`): its written plugin names no
-      # address (decision 14), its sidecar runs no checkout source and no Bun from PATH, and it starts nothing unsandboxed.
-      # The dev build with those two crates' debug assertions off: the release profile would build every crate again.
-      - if: needs.changes.outputs.code == 'true'
-        run: >-
-          offline cargo nextest run --locked --profile ci -p taji-host --lib --test heavy_sidecar
-          --config 'profile.dev.package.taji-host.debug-assertions=false'
-          --config 'profile.dev.package.taji-bun.debug-assertions=false' -E 'test(a_release_build)'
       - if: needs.changes.outputs.substrate == 'true'
         run: offline cargo nextest run --locked --profile ci --workspace && offline cargo test --locked --doc --workspace
         working-directory: substrate
