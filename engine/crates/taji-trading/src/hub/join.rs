@@ -2658,7 +2658,7 @@ mod tests {
                 Some(corporate_actions::schema()),
                 "{case}"
             );
-            assert_eq!(told(&got), [held.clone()], "{case}");
+            assert_eq!(told(&got), std::slice::from_ref(&held), "{case}");
 
             plane.cold.lock().unwrap().clear();
             let got = read(&plane, &ask, &Policy::default());

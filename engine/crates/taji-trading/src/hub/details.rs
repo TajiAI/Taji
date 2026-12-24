@@ -669,7 +669,7 @@ mod tests {
                     .as_primitive::<arrow::datatypes::Decimal128Type>();
                 assert_eq!(
                     taji_brokerage::read::dec_at(held, 0),
-                    d(*want),
+                    d(want),
                     "{case}: {column}"
                 );
             }

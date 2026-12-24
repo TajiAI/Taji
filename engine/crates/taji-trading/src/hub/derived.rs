@@ -1261,7 +1261,7 @@ mod tests {
     /// market cap standing in dollars. A derived money line is in yen.
     #[test]
     fn a_valuation_lacking_a_positive_a_priced_or_a_dollar_input_is_left_out_alone() {
-        use Line::{EnterpriseValue, MarketCap, Pb, Pe, Pfcf, Ps};
+        use Line::{EnterpriseValue, MarketCap, Pb, Pfcf, Ps};
         let with = |lines: &[Line], value: Decimal| -> Vec<Row> {
             let mut rows = valued();
             for r in &mut rows {
