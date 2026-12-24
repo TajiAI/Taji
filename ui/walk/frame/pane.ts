@@ -23,6 +23,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative } from "node:path";
 import { _electron, chromium, type ElectronApplication, type ElementHandle, type Frame, type Page } from "playwright-core";
+import { READ_MS } from "../../src/shell/useRead";
 import { within } from "../within";
 
 const [base, desk, anchor] = process.argv.slice(2) as [string, string, string];
@@ -404,6 +405,8 @@ try {
     viewed.status === 200 && ["Gate section", "Gate days"].every((words) => viewText.includes(words)),
     `a view draws its parts from data alone: add_pane ${viewed.status}, ${JSON.stringify(viewText.slice(0, 200))}`,
   );
+  // A card that has only just come up takes no press.
+  await sleep(READ_MS + 100);
   await page.locator('[data-eid="answer.dismiss"]').click({ timeout: WAIT });
 
   const popped = app.waitForEvent("window", { timeout: WAIT }).catch(() => null);

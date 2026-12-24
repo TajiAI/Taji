@@ -17,6 +17,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { READ_MS } from "../../src/shell/useRead";
 
 const [base, desk] = process.argv.slice(2) as [string, string];
 const { GATE_TOKEN: TOKEN = "", KERNEL_PID = "" } = process.env;
@@ -285,6 +286,8 @@ try {
       code = (await panes("answers")).find((one) => one.kind.endsWith(".pane"))?.kind.split(".")[0];
       if (code) drew = (await main(inFrame, { part: `/plugin/${code}/frame`, js: TEXT("body") }).catch(() => null)) as string | null;
     }
+    // A card that has only just come up takes no press.
+    await sleep(READ_MS + 100);
     return { viewed, code, drew };
   };
   const { viewed, code, drew } = await eject();
