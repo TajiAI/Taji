@@ -971,7 +971,7 @@ mod tests {
                 undated,
                 json!({"path": "../vix1d.csv"}),
                 (400, "bad_ask"),
-                None,
+                Some("stays inside the desk"),
             ),
             (
                 "an availability column that is not there",

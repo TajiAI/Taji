@@ -23821,7 +23821,7 @@ fn a_registered_table_reads_on_get_series_until_data_dump_drops_it() {
     assert_eq!((status, &body["dumped"]), (200, &json!(true)), "{body}");
     assert_eq!(held(&store), 0);
     let (status, body) = data_read("/get/series?symbols=series:pair&from=0", &store, &plane);
-    assert_ne!(status, 200, "{body}");
+    assert_eq!((status, &body["error"]), (400, &json!("bad_ask")), "{body}");
     assert_eq!(store.spend(), spent);
     assert_eq!(dump(r#"{"dataset":"series:pair@1"}"#).0, 404);
 }

@@ -603,7 +603,8 @@ mod tests {
     async fn each_class_streams_on_its_contract_and_a_continuous_future_is_refused() {
         use ibapi::contracts::SecurityType;
         let untyped = |symbol| crate::contract::untyped(symbol).unwrap();
-        let (live, dials) = over(&Arc::new(FakeTws::default()));
+        let fake = Arc::new(FakeTws::default());
+        let (live, dials) = over(&fake);
         for front in ["@MNQ", "MNQ1!"] {
             let refused = live
                 .subscribe_bars(&untyped(front), Timeframe::OneMinute, None)
@@ -615,6 +616,27 @@ mod tests {
             );
         }
         assert_eq!(dials.load(Ordering::SeqCst), 0, "no dial for a refusal");
+
+        // On one client a second item opens a stream of its own beside the first's.
+        for (symbol, streamed) in [
+            ("BTC/USD", "realtime_bars BTC Extended AGGTRADES"),
+            ("$SPX.X", "realtime_bars SPX Extended TRADES"),
+        ] {
+            let item = untyped(symbol);
+            fake.details(vec![ContractDetails {
+                contract: crate::contract::contract_of(
+                    &item,
+                    taji_plugin::vendor::brokerage::EquitySession::Regular,
+                )
+                .unwrap(),
+                ..ContractDetails::default()
+            }]);
+            live.subscribe_bars(&item, Timeframe::OneMinute, None)
+                .await
+                .unwrap();
+            assert_eq!(fake.streams.lock().unwrap().last().unwrap(), streamed);
+        }
+        assert_eq!(dials.load(Ordering::SeqCst), 2, "a dial for each stream");
 
         for (item, class, asked, streamed) in [
             (

@@ -6922,6 +6922,29 @@ mod tests {
             let row = broker.order_status("", &placed.order_id).await.unwrap();
             assert_eq!((row.state.as_str(), row.why.as_deref()), want, "{case}");
         }
+
+        // Of two orders in one book, a completed row ends its own.
+        let (fake, broker) = broker().await;
+        let limit = || intent(Exec::Limit(px(100)), Tif::Fok);
+        broker.place_order("", &limit()).await.unwrap();
+        fake.push(status(id, OrderStatusKind::PreSubmitted, 0.0));
+        fake.push(notice(id, 201, "Order rejected - reason:FOK is invalid"));
+        settle().await;
+        let second = broker.place_order("", &limit()).await.unwrap();
+        let (_, contract, order) = fake.placed.lock().unwrap()[1].clone();
+        let mut data = OrderData {
+            contract,
+            order,
+            ..OrderData::default()
+        };
+        data.order_state.status = OrderStatusKind::Cancelled;
+        data.order_state.completed_status = "Rejected by System:\nOrder was discarded.".into();
+        fake.completed.lock().unwrap().push(data);
+        let row = broker.order_status("", &second.order_id).await.unwrap();
+        assert_eq!(
+            (row.state.as_str(), row.why.as_deref()),
+            ("rejected", Some("Rejected by System: Order was discarded."))
+        );
     }
 
     /// A lagged order stream (-6) or a reconnect (-8) re-lists at once and

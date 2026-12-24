@@ -30375,7 +30375,7 @@ mod tests {
         );
         let frames = failures(&mut heard);
         assert!(
-            !frames.iter().any(|(_, f)| f.contains("nothing resting")),
+            !frames.iter().any(|(_, f)| f.contains("nothing rests")),
             "{frames:?}"
         );
     }
@@ -32407,7 +32407,7 @@ mod tests {
             let model = model(dir.path()).await;
             let id = taji_types::ids::mint("intent");
             let mut heard = model.subscribe();
-            model
+            let said = model
                 .landed(
                     id,
                     limit("AMD", Side::Buy, 1, d(20000, 2)),
@@ -32417,6 +32417,9 @@ mod tests {
                 .await
                 .expect_err(answer);
             assert_eq!(model.answer(id).as_deref(), Some(answer));
+            if failed.is_some() {
+                assert_eq!(answer, format!("FAILED · {said}"));
+            }
             let node = format!("trading/{ACCOUNT}/orders/{id}");
             let failed: Vec<_> = (failed.into_iter())
                 .map(|words| (node.clone(), words.to_string()))
