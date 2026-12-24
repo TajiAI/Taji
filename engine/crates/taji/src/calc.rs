@@ -2398,29 +2398,244 @@ mod tests {
         Ok((figures(&rows, "x")[0], unit(&rows, "x")))
     }
 
+    /// A sum's name, its figure a row and what it counts.
+    type Figure<'a> = (&'a str, &'a [Option<f64>], &'a str);
+
     #[test]
-    fn the_reads_a_sum_is_for() {
-        let text = "off_high = quotes.last / high_52w - 1";
-        let rows = got("details", "equity:NVDA,equity:AMD", text).unwrap();
-        assert_eq!(figures(&rows, "off_high"), [Some(-0.5), None]);
-        assert_eq!(unit(&rows, "off_high"), "ratio");
-
-        let rows = got("bars", "equity:NVDA", "base = close / first(close) * 100").unwrap();
+    fn a_row_answers_its_own_symbols_figure_over_rows_in_time_and_other_reads() {
+        let spy = "bars[symbols=equity:SPY&timeframe=D&limit=3";
+        let latest = format!(
+            "now = {spy}].close; avg_now = avg({spy}].close); was = prev({spy}].close); vol = stdev({spy}&calc=r = ln(close / prev(close))].r); rel = quotes.last / now"
+        );
+        let calc = Calc::parse(&latest).unwrap();
+        let reads = calc.reads().cloned().collect::<Vec<_>>();
+        let words = [
+            ("symbols", "equity:SPY"),
+            ("timeframe", "D"),
+            ("limit", "3"),
+        ];
+        let mut summed = words.to_vec();
+        summed.push(("calc", "r = ln(close / prev(close))"));
+        let own_symbols = Read {
+            product: "quotes".into(),
+            words: None,
+        };
         assert_eq!(
-            figures(&rows, "base"),
-            [Some(100.0), Some(120.0), Some(90.0)]
+            reads,
+            [read("bars", &words), read("bars", &summed), own_symbols]
         );
 
-        let text = "risk = usd(100000) * 1%; size = floor(risk / (price(450) - price(440)))";
-        let rows = got("calc", "", text).unwrap();
+        let six = "equity:NVDA,equity:SPY";
+        let table: &[(&str, &str, &str, &[Figure<'_>])] = &[
+            // The reads a sum is for.
+            (
+                "details",
+                "equity:NVDA,equity:AMD",
+                "off_high = quotes.last / high_52w - 1",
+                &[("off_high", &[Some(-0.5), None], "ratio")],
+            ),
+            (
+                "bars",
+                "equity:NVDA",
+                "base = close / first(close) * 100",
+                &[("base", &[Some(100.0), Some(120.0), Some(90.0)], "ratio")],
+            ),
+            (
+                "calc",
+                "",
+                "risk = usd(100000) * 1%; size = floor(risk / (price(450) - price(440)))",
+                &[
+                    ("risk", &[Some(1000.0)], "usd"),
+                    ("size", &[Some(100.0)], "shares"),
+                ],
+            ),
+            (
+                "bars",
+                six,
+                "a = prev(close); b = prev(close, 2)",
+                &[
+                    (
+                        "a",
+                        &[None, Some(404.0), Some(10.0), Some(400.0), Some(12.0), None],
+                        "price",
+                    ),
+                    (
+                        "b",
+                        &[None, Some(400.0), None, None, Some(10.0), None],
+                        "price",
+                    ),
+                ],
+            ),
+            // A bracketed read: its latest row, and over its rows.
+            (
+                "details",
+                "equity:NVDA,equity:AMD",
+                &latest,
+                &[
+                    ("now", &[Some(408.0); 2], "price"),
+                    ("avg_now", &[Some(404.0); 2], "price"),
+                    ("was", &[Some(404.0); 2], "price"),
+                    ("rel", &[Some(9.0 / 408.0), None], "ratio"),
+                ],
+            ),
+            (
+                "calc",
+                "",
+                "x = floor(usd(50000) * 1% / (quotes[symbols=equity:NVDA].last - 8))",
+                &[("x", &[Some(500.0)], "shares")],
+            ),
+            // Its latest row is a figure on every row here, whatever its own first lacks.
+            (
+                "bars",
+                "equity:NVDA",
+                "x = bars[symbols=equity:SPY&calc=r = close - prev(close)].r; s = sum(x)",
+                &[("s", &[Some(12.0); 3], "price")],
+            ),
+            // Asked for several, each row finds its own symbol's.
+            (
+                "quotes",
+                "equity:NVDA,equity:AMD,equity:SPY",
+                "x = last(bars[symbols=equity:NVDA,equity:SPY].close); n = count(bars[symbols=equity:NVDA,equity:SPY].close)",
+                &[
+                    ("x", &[Some(9.0), None, Some(408.0)], "price"),
+                    ("n", &[Some(3.0), Some(0.0), Some(3.0)], "count"),
+                ],
+            ),
+            // Its sum of no unit, once stated.
+            (
+                "bars",
+                "equity:NVDA",
+                "x = close + price(bars[symbols=equity:SPY&calc=r = 2 * 3].r)",
+                &[("x", &[Some(16.0), Some(18.0), Some(15.0)], "price")],
+            ),
+            // A side not there still says what the figure counts: `details` has
+            // no row of SPY.
+            (
+                "quotes",
+                six,
+                "x = if(last > 0, change_pct, details.beta)",
+                &[("x", &[Some(0.025), Some(0.005)], "ratio")],
+            ),
+            (
+                "quotes",
+                six,
+                "x = if(last > 0, change_pct, avg(details.beta))",
+                &[("x", &[Some(0.025), Some(0.005)], "ratio")],
+            ),
+            (
+                "bars",
+                "equity:NVDA",
+                "r = close / first(close); x = if(close > 0, 5%, prev(r))",
+                &[("x", &[Some(0.05); 3], "ratio")],
+            ),
+            // Where only its row could say, the side taken counts what it did.
+            (
+                "quotes",
+                "equity:SPY",
+                "x = last * if(last > 0, change_pct, fundamentals.value)",
+                &[("x", &[Some(2.04)], "price")],
+            ),
+            (
+                "fundamentals",
+                "equity:NVDA,equity:TM",
+                "x = if(1 < 2, 1, fundamentals[symbols=equity:TM,equity:AMD].value)",
+                &[("x", &[Some(1.0); 3], "jpy")],
+            ),
+            // A unit a row carries is its own.
+            (
+                "fundamentals",
+                "equity:NVDA,equity:TM",
+                "x = value * 2",
+                &[("x", &[Some(100.0), Some(1.4), Some(18000.0)], "")],
+            ),
+            (
+                "fundamentals",
+                "equity:TM",
+                "x = value * 2",
+                &[("x", &[Some(18000.0)], "jpy")],
+            ),
+            (
+                "details",
+                "equity:NVDA",
+                "x = avg(fundamentals[symbols=equity:NVDA&calc=r = number(value) * 2].r)",
+                &[("x", &[Some(50.7)], "")],
+            ),
+            // A price is dollars, so yen a share are none.
+            (
+                "fundamentals",
+                "equity:TM",
+                "x = value / shares(3); back = x * shares(3)",
+                &[("x", &[Some(3000.0)], ""), ("back", &[Some(9000.0)], "")],
+            ),
+            // A plugin's rows are the symbol asked.
+            (
+                "details",
+                "equity:NVDA",
+                "a = taji-gex.levels.net; b = first(taji-gex.levels[symbols=index:SPX].net); c = beta - taji-gex.levels.net / usd(1)",
+                &[
+                    ("a", &[Some(7.0)], "usd"),
+                    ("b", &[Some(5.0)], "usd"),
+                    ("c", &[Some(-5.5)], "ratio"),
+                ],
+            ),
+            (
+                "taji.ladder",
+                "equity:NVDA",
+                "x = sum(size)",
+                &[("x", &[Some(12.0); 2], "shares")],
+            ),
+            // A column's tests are tests.
+            (
+                "details",
+                "equity:NVDA,equity:AMD",
+                "x = if(tradable, 1, 0); y = if(not tradable or beta > 1, 1, 0)",
+                &[("x", &[Some(1.0), None], ""), ("y", &[Some(1.0), None], "")],
+            ),
+        ];
+        for &(product, symbols, text, wanted) in table {
+            let rows = got(product, symbols, text).unwrap_or_else(|why| panic!("{text}: {why}"));
+            for &(name, want, counts) in wanted {
+                assert_eq!(figures(&rows, name), want, "{text}: {name}");
+                assert_eq!(unit(&rows, name), counts, "{text}: {name}");
+            }
+        }
+        let rows = got("details", "equity:NVDA,equity:AMD", &latest).unwrap();
+        let (a, b) = ((404.0_f64 / 400.0).ln(), (408.0_f64 / 404.0).ln());
+        let want = (a - b).abs() / 2.0_f64.sqrt();
+        assert!((figures(&rows, "vol")[0].unwrap() - want).abs() < 1e-12);
+        assert_eq!(unit(&rows, "vol"), "ratio");
+
+        // Over one symbol's rows in time, whatever order they come.
+        let near = |text: &str, want: [f64; 6]| {
+            let rows = got("bars", six, &format!("x = {text}")).unwrap();
+            for (got, want) in figures(&rows, "x").into_iter().zip(want) {
+                assert!(
+                    (got.unwrap() - want).abs() < 1e-9,
+                    "{text}: {got:?}, {want}"
+                );
+            }
+            unit(&rows, "x")
+        };
+        let (nvda, spy) = (31.0 / 3.0, 404.0);
         assert_eq!(
-            (figures(&rows, "risk"), unit(&rows, "risk")),
-            (vec![Some(1000.0)], "usd".into())
+            near("sum(volume)", [600.0, 6.0, 600.0, 6.0, 600.0, 6.0]),
+            "shares"
         );
         assert_eq!(
-            (figures(&rows, "size"), unit(&rows, "size")),
-            (vec![Some(100.0)], "shares".into())
+            near("avg(close)", [nvda, spy, nvda, spy, nvda, spy]),
+            "price"
         );
+        let nvda = (7.0_f64 / 3.0).sqrt();
+        assert_eq!(
+            near("stdev(close)", [nvda, 4.0, nvda, 4.0, nvda, 4.0]),
+            "price"
+        );
+        near("highest(high)", [13.0, 410.0, 13.0, 410.0, 13.0, 410.0]);
+        near("lowest(low)", [8.0, 399.0, 8.0, 399.0, 8.0, 399.0]);
+        near("first(close)", [10.0, 400.0, 10.0, 400.0, 10.0, 400.0]);
+        near("last(close)", [9.0, 408.0, 9.0, 408.0, 9.0, 408.0]);
+        assert_eq!(near("count(close)", [3.0; 6]), "count");
+        near("sum(if(close > avg(close), 1, 0))", [1.0; 6]);
     }
 
     #[test]
@@ -2561,7 +2776,8 @@ mod tests {
     }
 
     #[test]
-    fn what_is_no_number_is_null() {
+    fn what_is_not_known_is_null() {
+        // A formula's own.
         for formula in [
             "1 / 0",
             "0 / 0",
@@ -2579,10 +2795,85 @@ mod tests {
             assert_eq!(figures(&got.unwrap(), "x")[0], None, "{formula}");
         }
         assert_eq!(one("stdev(1)").unwrap().0, None, "of one row");
+
+        // A column's.
+        let big = Decimal128Array::from(vec![Some(i128::MAX), Some(i128::MIN), None]);
+        let big = big.with_precision_and_scale(38, 10).unwrap();
+        let odd = Float64Array::from(vec![f64::NAN, f64::INFINITY, -0.0]);
+        let whole = Int64Array::from(vec![i64::MIN, 0, i64::MAX]);
+        assert_eq!(values(&(Arc::new(big) as ArrayRef)), [None; 3]);
+        assert_eq!(
+            values(&(Arc::new(odd) as ArrayRef)),
+            [None, None, Some(0.0)]
+        );
+        assert_eq!(values(&(Arc::new(whole) as ArrayRef))[1], Some(0.0));
+        assert_eq!(
+            values(&dec(&["3234567890123", "5123456.78", "0.0000000001"])),
+            [Some(3_234_567_890_123.0), Some(5_123_456.78), Some(1e-10)]
+        );
+
+        // A row's that is missing makes its sum null, and no row before the first does not.
+        let rows = |closes: &[Option<&str>], text: &str| {
+            let n = i64::try_from(closes.len()).unwrap();
+            let rows = batch(&[
+                ("symbol", "", texts(&vec!["NVDA"; closes.len()])),
+                ("start_dt", "", days(&(0..n).collect::<Vec<_>>())),
+                ("close", "price", decimals(closes)),
+            ]);
+            got_of(&|_: &str| Some(rows.clone()), "bars", "equity:NVDA", text).unwrap()
+        };
+        let text = "r = close / prev(close) - 1; s = sum(r); n = count(r); f = first(r); c = sum(close); l = last(close); k = count(close); g = if(k > 1, 1, c)";
+        let first = |rows: &RecordBatch, name| *figures(rows, name).last().unwrap();
+
+        let whole = rows(&[Some("10"), Some("15"), Some("30")], text);
+        assert_eq!(figures(&whole, "r"), [None, Some(0.5), Some(1.0)]);
+        assert_eq!(first(&whole, "s"), Some(1.5));
+        assert_eq!(first(&whole, "n"), Some(2.0));
+        assert_eq!(first(&whole, "f"), Some(0.5));
+
+        let holed = rows(&[Some("10"), None, Some("30")], text);
+        for (name, value) in [
+            ("s", None),
+            ("n", Some(0.0)),
+            ("f", None),
+            ("c", None),
+            ("l", Some(30.0)),
+            ("k", Some(2.0)),
+            // The side not taken is no part of the figure.
+            ("g", Some(1.0)),
+        ] {
+            assert_eq!(first(&holed, name), value, "{name}");
+        }
+
+        let none = rows(&[], text);
+        assert_eq!(none.num_rows(), 0);
+        assert_eq!(unit(&none, "s"), "ratio");
+
+        let level = rows(&[Some("0.1"); 3], "d = stdev(close); z = 1 / d");
+        assert_eq!((first(&level, "d"), first(&level, "z")), (Some(0.0), None));
+
+        // A symbol's the other read was refused is unknown, not none.
+        let refused = |product: &str| {
+            let mut rows = held(product)?;
+            if product == "bars" {
+                let missing = r#"[{"product": "bars", "symbol": "equity:AMD", "status": 501}]"#;
+                (rows.schema_metadata_mut()).insert("missing".to_owned(), missing.to_owned());
+            }
+            Some(rows)
+        };
+        let symbols = "equity:NVDA,equity:AMD";
+        let out = got_of(&refused, "quotes", symbols, "n = count(bars.close)").unwrap();
+        assert_eq!(figures(&out, "n"), [Some(3.0), None]);
     }
 
     #[test]
     fn a_refusal_says_what_where_and_how() {
+        // Judged with nothing read.
+        let unread = |product: &str, symbols: &str, text: &str| {
+            let own = read(product, &[("symbols", symbols)]);
+            let checked = Calc::parse(text).and_then(|calc| calc.check(&own, &schema));
+            checked.map(|_| ())
+        };
         for (product, text, why) in [
             (
                 "details",
@@ -2858,14 +3149,135 @@ mod tests {
                 "x = bars[symbols=equity:SPY&calc=r = clos].r",
                 "x: r: clos is no column of bars at 38: it has symbol, start_dt, high, low, close, volume",
             ),
+            (
+                "bars",
+                "x = close + bars[symbols=equity:SPY&calc=r = 2 * 3].r",
+                "x: bars.r states no unit at 13: say what it counts, as price(bars[symbols=equity:SPY&calc=r = 2 * 3].r)",
+            ),
+            // A field states one unit, so what is read back off it has said which.
+            (
+                "details",
+                "x = avg(fundamentals[symbols=equity:NVDA&calc=r = value * 2].r)",
+                "x: fundamentals.r counts what its row says at 5: state one unit in its brackets, as usd(value)",
+            ),
         ] {
-            let got = got(
-                product,
-                if product == "calc" { "" } else { "equity:NVDA" },
-                text,
+            let symbols = if product == "calc" { "" } else { "equity:NVDA" };
+            assert_eq!(
+                unread(product, symbols, text),
+                Err(format!("calc: {why}")),
+                "{text}"
             );
-            assert_eq!(got.unwrap_err(), format!("calc: {why}"), "{text}");
         }
+        assert_eq!(
+            unread("details", "equity:NVDA,equity:AMD", "x = taji-gex.levels.net"),
+            Err("calc: x: a read of several symbols whose rows name none at 5: read one symbol at a time".into())
+        );
+
+        // What only the rows show: a unit one carries, no time to order them,
+        // a page the hub cut, a bare symbol of two classes.
+        let cut = |product: &str| {
+            let mut rows = held(product)?;
+            if product == "bars" {
+                (rows.schema_metadata_mut()).insert("cursor".to_owned(), "c".to_owned());
+            }
+            Some(rows)
+        };
+        let shared = batch(&[
+            ("symbol", "", texts(&["ESZ26", "ESZ26"])),
+            ("start_dt", "", days(&[1, 1])),
+            ("close", "price", dec(&["1", "2"])),
+        ]);
+        let twice = |_: &str| Some(shared.clone());
+        let on_rows = |kernel: Kernel<'_>, product: &str, symbols: &str, text: &str| {
+            assert_eq!(unread(product, symbols, text), Ok(()), "{text}");
+            let own = read(product, &[("symbols", symbols)]);
+            let asked = parse_symbols(symbols).unwrap();
+            let rows = answer_of(kernel, &own, &asked).unwrap();
+            worked_of(kernel, text, &own, &rows, &asked)
+        };
+        let [whole, cut, twice]: [Kernel<'_>; 3] = [&held, &cut, &twice];
+        let both = "equity:ESZ26,future:ESZ26";
+        assert!(on_rows(cut, "bars", "equity:NVDA", "x = high - low").is_ok());
+        assert!(on_rows(twice, "bars", both, "x = close * 2").is_ok());
+        let paged =
+            "bars was cut to a page at 5: a figure of its rows needs them all: narrow from and to";
+        for (kernel, product, symbols, text, why) in [
+            (
+                whole,
+                "fundamentals",
+                "equity:NVDA",
+                "x = value + ratio(1)",
+                "fundamentals.value counts usd and ratio(1) counts ratio at 11: + takes one unit",
+            ),
+            (
+                whole,
+                "fundamentals",
+                "equity:TM",
+                "x = value + usd(1)",
+                "fundamentals.value counts jpy and usd(1) counts usd at 11: + takes one unit",
+            ),
+            (
+                whole,
+                "fundamentals",
+                "equity:NVDA",
+                "x = sum(value)",
+                "fundamentals.value counts usd and ratio in one symbol's rows at 5: sum takes one unit",
+            ),
+            (
+                whole,
+                "fundamentals",
+                "equity:TM",
+                "x = price(value)",
+                "fundamentals.value counts jpy at 11: number(value) drops its unit",
+            ),
+            (
+                whole,
+                "details",
+                "equity:NVDA",
+                "x = fundamentals.value",
+                "fundamentals has 2 rows of equity:NVDA at 5: no time tells which comes last",
+            ),
+            (
+                whole,
+                "taji.ladder",
+                "equity:NVDA",
+                "x = last(size)",
+                "taji.ladder has 2 rows of equity:NVDA at 5: no time tells which comes last",
+            ),
+            (cut, "bars", "equity:NVDA", "x = avg(close)", paged),
+            (cut, "bars", "equity:NVDA", "x = prev(close)", paged),
+            (cut, "bars", "equity:NVDA", "x = count(close)", paged),
+            (
+                cut,
+                "details",
+                "equity:NVDA",
+                "x = bars[symbols=equity:NVDA].close",
+                paged,
+            ),
+            (
+                twice,
+                "bars",
+                both,
+                "x = sum(close)",
+                "ESZ26 is equity:ESZ26 and future:ESZ26 in one read at 5: read them apart",
+            ),
+        ] {
+            let refused = on_rows(kernel, product, symbols, text).unwrap_err();
+            assert_eq!(refused, format!("calc: x: {why}"), "{text}");
+        }
+
+        // The items a read names, where its rows tell them apart.
+        let asked = parse_symbols(both).unwrap();
+        let of = |asked| Rows {
+            batch: &shared,
+            asked,
+        };
+        assert_eq!(items(of(&asked[1..])).unwrap(), ["future:ESZ26"]);
+        assert!(items(of(&asked)).is_err());
+        let details = held("details").unwrap();
+        let batch = &details;
+        let named = items(Rows { batch, asked: &[] }).unwrap();
+        assert_eq!(named, ["equity:NVDA", "equity:AMD"]);
     }
 
     #[test]
@@ -2937,364 +3349,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn over_the_rows_of_one_symbol_in_time_whatever_order_they_come() {
-        let near = |text: &str, want: [f64; 6]| {
-            let rows = got("bars", "equity:NVDA,equity:SPY", &format!("x = {text}")).unwrap();
-            for (got, want) in figures(&rows, "x").into_iter().zip(want) {
-                assert!(
-                    (got.unwrap() - want).abs() < 1e-9,
-                    "{text}: {got:?}, {want}"
-                );
-            }
-            unit(&rows, "x")
-        };
-        let (nvda, spy) = (31.0 / 3.0, 404.0);
-        assert_eq!(
-            near("sum(volume)", [600.0, 6.0, 600.0, 6.0, 600.0, 6.0]),
-            "shares"
-        );
-        assert_eq!(
-            near("avg(close)", [nvda, spy, nvda, spy, nvda, spy]),
-            "price"
-        );
-        let nvda = (7.0_f64 / 3.0).sqrt();
-        assert_eq!(
-            near("stdev(close)", [nvda, 4.0, nvda, 4.0, nvda, 4.0]),
-            "price"
-        );
-        near("highest(high)", [13.0, 410.0, 13.0, 410.0, 13.0, 410.0]);
-        near("lowest(low)", [8.0, 399.0, 8.0, 399.0, 8.0, 399.0]);
-        near("first(close)", [10.0, 400.0, 10.0, 400.0, 10.0, 400.0]);
-        near("last(close)", [9.0, 408.0, 9.0, 408.0, 9.0, 408.0]);
-        assert_eq!(near("count(close)", [3.0; 6]), "count");
-        near("sum(if(close > avg(close), 1, 0))", [1.0; 6]);
-
-        let symbols = "equity:NVDA,equity:SPY";
-        let rows = got("bars", symbols, "a = prev(close); b = prev(close, 2)").unwrap();
-        assert_eq!(
-            figures(&rows, "a"),
-            [None, Some(404.0), Some(10.0), Some(400.0), Some(12.0), None]
-        );
-        assert_eq!(
-            figures(&rows, "b"),
-            [None, Some(400.0), None, None, Some(10.0), None]
-        );
-    }
-
-    #[test]
-    fn a_missing_figure_makes_its_sum_null_and_no_row_before_the_first_does_not() {
-        let own = read("bars", &[("symbols", "equity:NVDA")]);
-        let asked = parse_symbols("equity:NVDA").unwrap();
-        let rows = |closes: &[Option<&str>]| {
-            let n = i64::try_from(closes.len()).unwrap();
-            batch(&[
-                ("symbol", "", texts(&vec!["NVDA"; closes.len()])),
-                ("start_dt", "", days(&(0..n).collect::<Vec<_>>())),
-                ("close", "price", decimals(closes)),
-            ])
-        };
-        let text = "r = close / prev(close) - 1; s = sum(r); n = count(r); f = first(r); c = sum(close); l = last(close); k = count(close); g = if(k > 1, 1, c)";
-        let first = |rows: &RecordBatch, name| *figures(rows, name).last().unwrap();
-
-        let whole = worked(
-            text,
-            &own,
-            &rows(&[Some("10"), Some("15"), Some("30")]),
-            &asked,
-        );
-        let whole = whole.unwrap();
-        assert_eq!(figures(&whole, "r"), [None, Some(0.5), Some(1.0)]);
-        assert_eq!(first(&whole, "s"), Some(1.5));
-        assert_eq!(first(&whole, "n"), Some(2.0));
-        assert_eq!(first(&whole, "f"), Some(0.5));
-
-        let holed = worked(text, &own, &rows(&[Some("10"), None, Some("30")]), &asked);
-        let holed = holed.unwrap();
-        for (name, value) in [
-            ("s", None),
-            ("n", Some(0.0)),
-            ("f", None),
-            ("c", None),
-            ("l", Some(30.0)),
-            ("k", Some(2.0)),
-            // The side not taken is no part of the figure.
-            ("g", Some(1.0)),
-        ] {
-            assert_eq!(first(&holed, name), value, "{name}");
-        }
-
-        let none = worked(text, &own, &rows(&[]), &asked).unwrap();
-        assert_eq!(none.num_rows(), 0);
-        assert_eq!(unit(&none, "s"), "ratio");
-
-        let level = rows(&[Some("0.1"); 3]);
-        let level = worked("d = stdev(close); z = 1 / d", &own, &level, &asked).unwrap();
-        assert_eq!((first(&level, "d"), first(&level, "z")), (Some(0.0), None));
-    }
-
-    #[test]
-    fn a_bracketed_read_answers_its_latest_row_and_over_its_rows() {
-        let spy = "bars[symbols=equity:SPY&timeframe=D&limit=3";
-        let text = format!(
-            "now = {spy}].close; avg_now = avg({spy}].close); was = prev({spy}].close); vol = stdev({spy}&calc=r = ln(close / prev(close))].r); rel = quotes.last / now"
-        );
-        let calc = Calc::parse(&text).unwrap();
-        let reads = calc.reads().cloned().collect::<Vec<_>>();
-        let words = [
-            ("symbols", "equity:SPY"),
-            ("timeframe", "D"),
-            ("limit", "3"),
-        ];
-        let mut summed = words.to_vec();
-        summed.push(("calc", "r = ln(close / prev(close))"));
-        let own_symbols = Read {
-            product: "quotes".into(),
-            words: None,
-        };
-        assert_eq!(
-            reads,
-            [read("bars", &words), read("bars", &summed), own_symbols]
-        );
-
-        let rows = got("details", "equity:NVDA,equity:AMD", &text).unwrap();
-        assert_eq!(figures(&rows, "now"), [Some(408.0); 2]);
-        assert_eq!(figures(&rows, "avg_now"), [Some(404.0); 2]);
-        assert_eq!(figures(&rows, "was"), [Some(404.0); 2]);
-        let (a, b) = ((404.0_f64 / 400.0).ln(), (408.0_f64 / 404.0).ln());
-        let want = (a - b).abs() / 2.0_f64.sqrt();
-        assert!((figures(&rows, "vol")[0].unwrap() - want).abs() < 1e-12);
-        assert_eq!(unit(&rows, "vol"), "ratio");
-        assert_eq!(figures(&rows, "rel"), [Some(9.0 / 408.0), None]);
-
-        let sized = "x = floor(usd(50000) * 1% / (quotes[symbols=equity:NVDA].last - 8))";
-        let rows = got("calc", "", sized).unwrap();
-        assert_eq!(
-            (figures(&rows, "x"), unit(&rows, "x")),
-            (vec![Some(500.0)], "shares".into())
-        );
-
-        // Its latest row is a figure on every row here, whatever its own first lacks.
-        let moved = "x = bars[symbols=equity:SPY&calc=r = close - prev(close)].r; s = sum(x)";
-        let rows = got("bars", "equity:NVDA", moved).unwrap();
-        assert_eq!(figures(&rows, "s"), [Some(12.0); 3]);
-
-        // Asked for several, each row finds its own symbol's.
-        let both = "x = last(bars[symbols=equity:NVDA,equity:SPY].close); n = count(bars[symbols=equity:NVDA,equity:SPY].close)";
-        let rows = got("quotes", "equity:NVDA,equity:AMD,equity:SPY", both).unwrap();
-        assert_eq!(figures(&rows, "x"), [Some(9.0), None, Some(408.0)]);
-        assert_eq!(figures(&rows, "n"), [Some(3.0), Some(0.0), Some(3.0)]);
-
-        // Rows in no order have no latest, but for one alone.
-        let text = "x = fundamentals.value";
-        let why = got("details", "equity:NVDA", text).unwrap_err();
-        assert_eq!(
-            why,
-            "calc: x: fundamentals has 2 rows of equity:NVDA at 5: no time tells which comes last"
-        );
-    }
-
-    #[test]
-    fn a_bracketed_sum_is_checked_as_its_field_will_say_it() {
-        let own = read("bars", &[("symbols", "equity:NVDA")]);
-        let sum = "bars[symbols=equity:SPY&calc=r = 2 * 3].r";
-        let checked = Calc::parse(&format!("x = close + {sum}")).unwrap();
-        assert_eq!(
-            checked.check(&own, &schema).unwrap_err(),
-            format!("calc: x: bars.r states no unit at 13: say what it counts, as price({sum})")
-        );
-        let rows = got("bars", "equity:NVDA", &format!("x = close + price({sum})")).unwrap();
-        assert_eq!(figures(&rows, "x"), [Some(16.0), Some(18.0), Some(15.0)]);
-    }
-
-    #[test]
-    fn a_symbol_the_other_read_was_refused_is_unknown_not_none() {
-        let own = read("quotes", &[("symbols", "equity:NVDA,equity:AMD")]);
-        let asked = parse_symbols("equity:NVDA,equity:AMD").unwrap();
-        let rows = answer(&own, &asked).unwrap();
-        let bars = held("bars").unwrap();
-        let missing = r#"[{"product": "bars", "symbol": "equity:AMD", "status": 501}]"#;
-        let said = std::collections::HashMap::from([("missing".to_owned(), missing.to_owned())]);
-        let schema = Schema::new_with_metadata(bars.schema().fields().clone(), said);
-        let bars = bars.with_schema(Arc::new(schema)).unwrap();
-        let calc = Calc::parse("n = count(bars.close)").unwrap();
-        let [mine, theirs] = [&rows, &bars].map(|batch| Rows {
-            batch,
-            asked: &asked,
-        });
-        let out = calc.apply(&own, mine, &[theirs]).unwrap();
-        assert_eq!(figures(&out, "n"), [Some(3.0), None]);
-    }
-
-    #[test]
-    fn a_side_not_there_still_says_what_the_figure_counts() {
-        // `details` has no row of SPY.
-        let symbols = "equity:NVDA,equity:SPY";
-        for side in ["details.beta", "avg(details.beta)"] {
-            let text = format!("x = if(last > 0, change_pct, {side})");
-            let rows = got("quotes", symbols, &text).unwrap();
-            assert_eq!(unit(&rows, "x"), "ratio", "{side}");
-            assert_eq!(figures(&rows, "x"), [Some(0.025), Some(0.005)], "{side}");
-        }
-        let before = "r = close / first(close); x = if(close > 0, 5%, prev(r))";
-        let rows = got("bars", "equity:NVDA", before).unwrap();
-        assert_eq!(unit(&rows, "x"), "ratio");
-        assert_eq!(figures(&rows, "x"), [Some(0.05); 3]);
-
-        // Where only its row could say, the side taken counts what it did.
-        let text = "x = last * if(last > 0, change_pct, fundamentals.value)";
-        let rows = got("quotes", "equity:SPY", text).unwrap();
-        assert_eq!(unit(&rows, "x"), "price");
-        assert_eq!(figures(&rows, "x"), [Some(2.04)]);
-        let text = "x = if(1 < 2, 1, fundamentals[symbols=equity:TM,equity:AMD].value)";
-        let rows = got("fundamentals", "equity:NVDA,equity:TM", text).unwrap();
-        assert_eq!(unit(&rows, "x"), "jpy");
-        assert_eq!(figures(&rows, "x"), [Some(1.0); 3]);
-    }
-
-    #[test]
-    fn a_unit_a_row_carries_is_judged_on_the_rows() {
-        let rows = got("fundamentals", "equity:NVDA,equity:TM", "x = value * 2").unwrap();
-        assert_eq!(figures(&rows, "x"), [Some(100.0), Some(1.4), Some(18000.0)]);
-        assert_eq!(unit(&rows, "x"), "");
-        let rows = got("fundamentals", "equity:TM", "x = value * 2").unwrap();
-        assert_eq!(unit(&rows, "x"), "jpy");
-
-        for (symbol, text, why) in [
-            (
-                "equity:NVDA",
-                "x = value + ratio(1)",
-                "fundamentals.value counts usd and ratio(1) counts ratio at 11: + takes one unit",
-            ),
-            (
-                "equity:TM",
-                "x = value + usd(1)",
-                "fundamentals.value counts jpy and usd(1) counts usd at 11: + takes one unit",
-            ),
-            (
-                "equity:NVDA",
-                "x = sum(value)",
-                "fundamentals.value counts usd and ratio in one symbol's rows at 5: sum takes one unit",
-            ),
-            (
-                "equity:TM",
-                "x = price(value)",
-                "fundamentals.value counts jpy at 11: number(value) drops its unit",
-            ),
-        ] {
-            let checked = Calc::parse(text)
-                .unwrap()
-                .check(&read("fundamentals", &[("symbols", symbol)]), &schema);
-            assert!(checked.is_ok(), "{text}");
-            let why = format!("calc: x: {why}");
-            assert_eq!(got("fundamentals", symbol, text).unwrap_err(), why);
-        }
-        // A field states one unit, so what is read back off it has said which.
-        let sum = |r: &str| format!("x = avg(fundamentals[symbols=equity:NVDA&calc=r = {r}].r)");
-        assert_eq!(
-            got("details", "equity:NVDA", &sum("value * 2")).unwrap_err(),
-            "calc: x: fundamentals.r counts what its row says at 5: state one unit in its brackets, as usd(value)"
-        );
-        let rows = got("details", "equity:NVDA", &sum("number(value) * 2")).unwrap();
-        assert_eq!(figures(&rows, "x"), [Some(50.7)]);
-        // A price is dollars, so yen a share are none.
-        let text = "x = value / shares(3); back = x * shares(3)";
-        let rows = got("fundamentals", "equity:TM", text).unwrap();
-        assert_eq!(
-            (
-                figures(&rows, "x")[0],
-                unit(&rows, "x"),
-                unit(&rows, "back")
-            ),
-            (Some(3000.0), String::new(), String::new())
-        );
-    }
-
-    #[test]
-    fn a_page_the_hub_cut_sums_no_rows() {
-        let own = read("bars", &[("symbols", "equity:NVDA")]);
-        let asked = parse_symbols("equity:NVDA").unwrap();
-        let rows = answer(&own, &asked).unwrap();
-        let said = std::collections::HashMap::from([("cursor".to_owned(), "c".to_owned())]);
-        let schema = Schema::new_with_metadata(rows.schema().fields().clone(), said);
-        let cut = rows.clone().with_schema(Arc::new(schema)).unwrap();
-        assert!(worked("x = high - low", &own, &cut, &asked).is_ok());
-        for text in ["x = avg(close)", "x = prev(close)", "x = count(close)"] {
-            assert_eq!(
-                worked(text, &own, &cut, &asked).unwrap_err(),
-                "calc: x: bars was cut to a page at 5: a figure of its rows needs them all: narrow from and to"
-            );
-        }
-        let calc = Calc::parse("x = bars[symbols=equity:NVDA].close").unwrap();
-        let [mine, theirs] = [&rows, &cut].map(|batch| Rows {
-            batch,
-            asked: &asked,
-        });
-        let why = calc.apply(&own, mine, &[theirs]).unwrap_err();
-        assert!(why.contains("bars was cut to a page at 5"), "{why}");
-    }
-
-    #[test]
-    fn a_bare_symbol_of_two_classes_is_refused_where_rows_are_told_apart() {
-        let symbols = "equity:ESZ26,future:ESZ26";
-        let own = read("bars", &[("symbols", symbols)]);
-        let asked = parse_symbols(symbols).unwrap();
-        let rows = batch(&[
-            ("symbol", "", texts(&["ESZ26", "ESZ26"])),
-            ("start_dt", "", days(&[1, 1])),
-            ("close", "price", dec(&["1", "2"])),
-        ]);
-        assert!(worked("x = close * 2", &own, &rows, &asked).is_ok());
-        assert_eq!(
-            worked("x = sum(close)", &own, &rows, &asked).unwrap_err(),
-            "calc: x: ESZ26 is equity:ESZ26 and future:ESZ26 in one read at 5: read them apart"
-        );
-        let rows = |asked| Rows {
-            batch: &rows,
-            asked,
-        };
-        assert_eq!(items(rows(&asked[1..])).unwrap(), ["future:ESZ26"]);
-        assert!(items(rows(&asked)).is_err());
-        let details = held("details").unwrap();
-        let batch = &details;
-        let named = items(Rows { batch, asked: &[] }).unwrap();
-        assert_eq!(named, ["equity:NVDA", "equity:AMD"]);
-    }
-
-    #[test]
-    fn a_plugins_rows_are_the_symbol_asked_and_in_time_where_none_share_one() {
-        let text = "a = taji-gex.levels.net; b = first(taji-gex.levels[symbols=index:SPX].net); c = beta - taji-gex.levels.net / usd(1)";
-        let rows = got("details", "equity:NVDA", text).unwrap();
-        assert_eq!(figures(&rows, "a"), [Some(7.0)]);
-        assert_eq!(figures(&rows, "b"), [Some(5.0)]);
-        assert_eq!(figures(&rows, "c"), [Some(-5.5)]);
-
-        let why = got(
-            "details",
-            "equity:NVDA,equity:AMD",
-            "x = taji-gex.levels.net",
-        )
-        .unwrap_err();
-        assert_eq!(
-            why,
-            "calc: x: a read of several symbols whose rows name none at 5: read one symbol at a time"
-        );
-        assert_eq!(
-            got("taji.ladder", "equity:NVDA", "x = last(size)").unwrap_err(),
-            "calc: x: taji.ladder has 2 rows of equity:NVDA at 5: no time tells which comes last"
-        );
-        let rows = got("taji.ladder", "equity:NVDA", "x = sum(size)").unwrap();
-        assert_eq!(figures(&rows, "x"), [Some(12.0); 2]);
-    }
-
-    #[test]
-    fn a_columns_tests_are_tests() {
-        let text = "x = if(tradable, 1, 0); y = if(not tradable or beta > 1, 1, 0)";
-        let rows = got("details", "equity:NVDA,equity:AMD", text).unwrap();
-        assert_eq!(figures(&rows, "x"), [Some(1.0), None]);
-        assert_eq!(figures(&rows, "y"), [Some(1.0), None]);
-    }
-
     /// A column a product's order is read from is one its schema holds.
     #[test]
     fn the_core_products_rows_that_follow_time() {
@@ -3322,24 +3376,6 @@ mod tests {
         }
         assert_eq!(clock(DataProduct::Quotes, &[("from", "1")]), Some("ts"));
         assert_eq!(clock(DataProduct::Quotes, &[("from", "")]), None);
-    }
-
-    #[test]
-    fn a_number_reads_as_the_column_holds_it() {
-        let big = Decimal128Array::from(vec![Some(i128::MAX), Some(i128::MIN), None]);
-        let big = big.with_precision_and_scale(38, 10).unwrap();
-        let odd = Float64Array::from(vec![f64::NAN, f64::INFINITY, -0.0]);
-        let whole = Int64Array::from(vec![i64::MIN, 0, i64::MAX]);
-        assert_eq!(values(&(Arc::new(big) as ArrayRef)), [None; 3]);
-        assert_eq!(
-            values(&(Arc::new(odd) as ArrayRef)),
-            [None, None, Some(0.0)]
-        );
-        assert_eq!(values(&(Arc::new(whole) as ArrayRef))[1], Some(0.0));
-        assert_eq!(
-            values(&dec(&["3234567890123", "5123456.78", "0.0000000001"])),
-            [Some(3_234_567_890_123.0), Some(5_123_456.78), Some(1e-10)]
-        );
     }
 
     /// Texts near the language: its own words in any order, and any text.
