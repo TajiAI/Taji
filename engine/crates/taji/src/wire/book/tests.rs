@@ -847,7 +847,7 @@ fn amd(book: &Value) -> &Value {
 }
 
 /// The totals sum each account's own figures, and buying power is none of
-/// them: each account keeps its own.
+/// them: each account keeps its own. The book's own line says the same.
 #[test]
 fn the_totals_sum_the_accounts_and_never_buying_power() {
     let book = book("");
@@ -887,6 +887,15 @@ fn the_totals_sum_the_accounts_and_never_buying_power() {
     );
     assert_eq!(book["accounts"][2]["margin"]["auto_liq_level"], "25000");
     assert_eq!(book["since_utc"], SINCE);
+
+    let nodes = nodes();
+    let line = describe("trading/book", &link(), Stage::Live, &|path| {
+        nodes.get(path).cloned()
+    });
+    assert_eq!(
+        line.as_deref(),
+        Some("live book · 4 accounts · equity 260000 · 4 positions")
+    );
 }
 
 /// A figure a row does not state (TradeStation's `Equity` can be `null`) is
@@ -938,24 +947,27 @@ fn a_figure_a_row_does_not_state_is_named_and_left_out_of_its_total() {
 }
 
 /// AMD held in two accounts is one row: the signed net, the blended
-/// average, the legs' unrealized summed, each leg its own account's.
+/// average, the legs' unrealized summed, each leg its own account's. Long in
+/// one account and short in another, it has no one average. As its figures sum
+/// every leg it reads as stale as its stalest: a disconnected leg outranks
+/// every other, and legs that do not rank as stale keep their state.
 #[test]
 fn a_symbol_held_in_two_accounts_merges_into_one_row() {
     let book = book("");
-    let amd = amd(&book);
-    assert_eq!(amd["net"], "600", "{amd}");
-    assert_eq!(amd["basis"], "100", "{amd}");
-    assert_eq!(amd["unrealized"], "600", "{amd}");
-    assert_eq!(amd["day_pnl"], "804", "{amd}");
-    assert_eq!(amd["realized_today"], "250", "{amd}");
-    assert_eq!(amd["stopped"], "400", "{amd}");
-    assert_eq!(amd["accounts"], 2);
+    let held = amd(&book);
+    assert_eq!(held["net"], "600", "{held}");
+    assert_eq!(held["basis"], "100", "{held}");
+    assert_eq!(held["unrealized"], "600", "{held}");
+    assert_eq!(held["day_pnl"], "804", "{held}");
+    assert_eq!(held["realized_today"], "250", "{held}");
+    assert_eq!(held["stopped"], "400", "{held}");
+    assert_eq!(held["accounts"], 2);
     // The freshest mark is Schwab's, but the sums span IBKR's delayed leg too.
     assert_eq!(
-        (&amd["mark"], &amd["liveness"]),
+        (&held["mark"], &held["liveness"]),
         (&json!("101.00"), &json!("delayed"))
     );
-    let legs = amd["legs"].as_array().expect("legs");
+    let legs = held["legs"].as_array().expect("legs");
     assert_eq!(legs[0]["account"], SCHWAB);
     assert_eq!(legs[0]["placed_by"], breakout().as_str());
     assert_eq!(legs[0]["desk_id"], desk_id().to_string().as_str());
@@ -981,13 +993,7 @@ fn a_symbol_held_in_two_accounts_merges_into_one_row() {
         .filter_map(|p| p["symbol"].as_str())
         .collect();
     assert_eq!(symbols, ["AAPL", "AMD", "MNQZ26", "NVDA"]);
-}
 
-/// A merged row reads as stale as its stalest leg, as its figures sum every
-/// leg: a disconnected leg outranks every other, and legs that do not rank as
-/// stale keep their state.
-#[test]
-fn a_merged_row_reads_its_stalest_leg() {
     for (schwab, ibkr, merged) in [
         ("live", "stale", "stale"),
         ("live", "disconnected", "disconnected"),
@@ -1003,23 +1009,18 @@ fn a_merged_row_reads_its_stalest_leg() {
         let book = book_over("", &link(), &nodes);
         assert_eq!(amd(&book)["liveness"], merged, "{schwab} and {ibkr}");
     }
-}
 
-/// Long in one account and short in another: the net is the signed sum and
-/// there is no one average.
-#[test]
-fn opposite_legs_net_and_state_no_basis() {
     let mut nodes = nodes();
     let leg = &mut nodes
         .get_mut(&format!("trading/{IBKR}/account"))
         .expect("ibkr")["positions"][0];
     leg["net"] = json!("-150");
     let book = book_over("", &link(), &nodes);
-    let amd = amd(&book);
-    assert_eq!(amd["net"], "250", "{amd}");
-    assert_eq!(amd["basis"], Value::Null, "{amd}");
+    let held = amd(&book);
+    assert_eq!(held["net"], "250", "{held}");
+    assert_eq!(held["basis"], Value::Null, "{held}");
     // What a stop holds is read against every share held, not the net.
-    assert_eq!(amd["gross"], "550", "{amd}");
+    assert_eq!(held["gross"], "550", "{held}");
 }
 
 /// `live` is the four live rows, `paper` every other (the sim's included);
@@ -1060,11 +1061,12 @@ fn the_stage_picks_the_rows() {
     assert!(read("trading/book/positions", &link(), Stage::Paper, &|_| None).is_none());
 }
 
-/// A row with no book here is listed with its reason, every figure `null`,
-/// and named in every total it leaves out; with no book at all the node
-/// still answers off the link rows.
+/// A row with no book here, no money yet or a node that is not the shape its
+/// row serves is listed with its state and reason, every figure `null`, and
+/// named in every total it leaves out; the bound row beside it keeps its own.
+/// With no book at all the node still answers off the link rows.
 #[test]
-fn a_row_with_no_book_is_listed_with_null_figures() {
+fn a_row_with_no_figures_is_listed_with_nulls_and_costs_no_other_row() {
     let paper = book("?stage=paper");
     let locked = &paper["accounts"][1];
     assert_eq!(
@@ -1091,12 +1093,7 @@ fn a_row_with_no_book_is_listed_with_null_figures() {
     let none = book_over("?stage=live", &link(), &BTreeMap::new());
     assert_eq!(none["accounts"].as_array().map(Vec::len), Some(4));
     assert_eq!(none["totals"]["equity"], Value::Null);
-}
 
-/// A row whose node holds no money yet, or is not the shape its row serves,
-/// is listed with null figures; the bound row beside it keeps its own.
-#[test]
-fn a_row_with_no_figures_does_not_cost_the_book_its_other_rows() {
     let live = live_rows();
     let connecting = json!({"accounts": [
         link_row(&live[0], "bound", &["equity", "option"], "50000"),
@@ -1299,18 +1296,6 @@ fn the_fills_and_orders_lists() {
             &json!("00000000-0000-4000-8000-000000000001")
         ),
         "{ours}"
-    );
-}
-
-#[test]
-fn the_book_describes_itself() {
-    let nodes = nodes();
-    let line = describe("trading/book", &link(), Stage::Live, &|path| {
-        nodes.get(path).cloned()
-    });
-    assert_eq!(
-        line.as_deref(),
-        Some("live book · 4 accounts · equity 260000 · 4 positions")
     );
 }
 

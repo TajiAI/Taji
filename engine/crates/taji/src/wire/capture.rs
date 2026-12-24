@@ -319,46 +319,93 @@ mod tests {
         serde_json::from_slice(&reply.body).expect("a JSON body")
     }
 
+    /// An ask frames its pane and its kind. A text ask is answered by the
+    /// rendered post, up to 64 KiB of it; an answer of the other kind is no
+    /// window; a post with both answers, or past 64 KiB, is refused and leaves
+    /// the read waiting, here until its time is up.
     #[test]
-    fn a_text_ask_frames_as_text_and_is_answered_by_the_rendered_post() {
-        for rendered in [
+    fn an_ask_is_answered_by_one_post_of_the_kind_it_frames_and_at_most_64_kib() {
+        let rendered = |text: String| {
             serde_json::json!({
-                "text": "AAPL\t190.10", "labels": ["open 189"], "truncated": false,
-                "drawn_by": { "plugin": "scan", "source": "written" },
-            }),
-            serde_json::json!({
-                "text": "x", "labels": [], "truncated": false, "drawn_by": null,
-            }),
-        ] {
-            let (read, frame, posted) = asked(
-                "pane=p1&as=text",
-                |record| serde_json::json!({ "id": record["id"], "rendered": rendered }),
-            );
-            assert_eq!(frame["record"]["as"], "text");
-            assert_eq!(frame["record"]["pane"], "p1");
-            assert_eq!(posted.status, 204);
-            assert_eq!((read.status, read.content_type), (200, "application/json"));
-            assert_eq!(json(&read), rendered);
-        }
-    }
-
-    #[test]
-    fn an_ask_frames_its_kind_and_an_answer_of_the_other_is_no_window() {
-        let rendered = serde_json::json!({
-            "text": "x", "labels": [], "truncated": false, "drawn_by": null,
-        });
-        for (query, kind, other, answer) in [
-            ("pane=p1&as=text", "text", "png", serde_json::json!("")),
-            ("pane=p1", "png", "rendered", rendered),
+                "text": text, "labels": [], "truncated": false, "drawn_by": null,
+            })
+        };
+        let text = |text: String| serde_json::json!({ "rendered": rendered(text) });
+        let written = serde_json::json!({ "rendered": {
+            "text": "AAPL\t190.10", "labels": ["open 189"], "truncated": false,
+            "drawn_by": { "plugin": "scan", "source": "written" },
+        } });
+        let png = serde_json::json!({ "png": "" });
+        let both = serde_json::json!({ "png": "", "rendered": rendered(String::new()) });
+        let pane = "pane=p1&as=text";
+        let refused = Some("no_window");
+        let late = Some("capture");
+        let bytes = |bytes: usize| text("a".repeat(bytes));
+        for (case, query, post, kind, statuses, error) in [
+            ("a plugin's text", pane, written, "text", (204, 200), None),
+            (
+                "Taji's own text",
+                pane,
+                text("x".into()),
+                "text",
+                (204, 200),
+                None,
+            ),
+            (
+                "a png to a text ask",
+                pane,
+                png,
+                "text",
+                (204, 409),
+                refused,
+            ),
+            (
+                "a text to a png ask",
+                "pane=p1",
+                text("x".into()),
+                "png",
+                (204, 409),
+                refused,
+            ),
+            (
+                "both png and rendered",
+                "as=text",
+                both,
+                "text",
+                (400, 504),
+                late,
+            ),
+            (
+                "64 KiB and one byte",
+                "as=text",
+                bytes(64 * 1024 + 1),
+                "text",
+                (400, 504),
+                late,
+            ),
+            (
+                "64 KiB",
+                "as=text",
+                bytes(64 * 1024),
+                "text",
+                (204, 200),
+                None,
+            ),
         ] {
             let (read, frame, posted) = asked(query, |record| {
-                let mut post = serde_json::json!({ "id": record["id"] });
-                post[other] = answer;
+                let mut post = post.clone();
+                post["id"] = record["id"].clone();
                 post
             });
-            assert_eq!(frame["record"]["as"], kind, "{query}");
-            assert_eq!((posted.status, read.status), (204, 409), "{query}");
-            assert_eq!(json(&read)["error"], "no_window", "{query}");
+            assert_eq!(frame["record"]["as"], kind, "{case}");
+            let pane = query.contains("pane=p1").then_some("p1");
+            assert_eq!(frame["record"]["pane"], serde_json::json!(pane), "{case}");
+            assert_eq!((posted.status, read.status), statuses, "{case}");
+            assert_eq!(read.content_type, "application/json", "{case}");
+            match error {
+                Some(error) => assert_eq!(json(&read)["error"], error, "{case}"),
+                None => assert_eq!(json(&read), post["rendered"], "{case}"),
+            }
         }
     }
 
@@ -371,33 +418,6 @@ mod tests {
         assert_eq!(json(&reply)["error"], "bad_ask");
         assert!(page.try_recv().is_err());
         assert_eq!(capture.read("as=word").status, 400);
-    }
-
-    /// A refused post leaves the read waiting, here until its time is up.
-    #[test]
-    fn a_post_with_both_answers_or_a_text_past_64_kib_is_refused_and_64_kib_is_kept() {
-        let rendered = |text: String| {
-            serde_json::json!({
-                "text": text, "labels": [], "truncated": false, "drawn_by": null,
-            })
-        };
-        let text = |bytes: usize| serde_json::json!({ "rendered": rendered("a".repeat(bytes)) });
-        for (case, answer, statuses) in [
-            (
-                "both png and rendered",
-                serde_json::json!({ "png": "", "rendered": rendered(String::new()) }),
-                (400, 504),
-            ),
-            ("64 KiB and one byte", text(64 * 1024 + 1), (400, 504)),
-            ("64 KiB", text(64 * 1024), (204, 200)),
-        ] {
-            let (read, _, posted) = asked("as=text", |record| {
-                let mut post = answer;
-                post["id"] = record["id"].clone();
-                post
-            });
-            assert_eq!((posted.status, read.status), statuses, "{case}");
-        }
     }
 
     #[test]

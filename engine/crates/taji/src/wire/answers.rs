@@ -2548,30 +2548,12 @@ mod tests {
         }
     }
 
-    /// A body component that differs from the answer of its name is
-    /// `<name>Ask`: an order's `kind` reads a `Chase` without `then`, which
-    /// every answer's `Chase` carries.
-    #[test]
-    fn a_body_unlike_its_answer_is_its_ask() {
-        let document = document(&crate::plugin::Registry::default());
-        let schemas = &document["components"]["schemas"];
-        let required = |name: &str| schemas[name]["required"].clone();
-        assert_eq!(
-            required("Chase"),
-            json!(["every_secs", "step", "cap", "then"])
-        );
-        assert_eq!(required("ChaseAsk"), json!(["every_secs", "step", "cap"]));
-        let placing = &schemas["OrderPlacing"]["properties"]["kind"]["$ref"];
-        assert_eq!(placing, "#/components/schemas/OrderKindAsk");
-        assert!(
-            schemas.get("OrderPlacingAsk").is_none(),
-            "no answer is named OrderPlacing"
-        );
-    }
-
-    /// Answers open, bodies closed: no schema reachable from a response
-    /// says `additionalProperties: false`; every object with `properties`
-    /// reachable from a body says it, but the maps checked after the parse.
+    /// A body and an answer are typed apart, answers open and bodies closed: no
+    /// schema reachable from a response says `additionalProperties: false`;
+    /// every object with `properties` reachable from a body says it, but the
+    /// maps checked after the parse. So a body component that differs from the
+    /// answer of its name is `<name>Ask`: an order's `kind` reads a `Chase`
+    /// without `then`, which every answer's `Chase` carries.
     #[test]
     fn answers_are_open_and_bodies_closed() {
         const OPEN_BODIES: &[&str] = &["ChannelLink", "Fetching", "VenueLink", "VoiceLink"];
@@ -2613,6 +2595,19 @@ mod tests {
             })
             .collect();
         assert_eq!(open, Vec::<String>::new(), "a body open");
+
+        let required = |name: &str| schemas[name]["required"].clone();
+        assert_eq!(
+            required("Chase"),
+            json!(["every_secs", "step", "cap", "then"])
+        );
+        assert_eq!(required("ChaseAsk"), json!(["every_secs", "step", "cap"]));
+        let placing = &schemas["OrderPlacing"]["properties"]["kind"]["$ref"];
+        assert_eq!(placing, "#/components/schemas/OrderKindAsk");
+        assert!(
+            schemas.get("OrderPlacingAsk").is_none(),
+            "no answer is named OrderPlacing"
+        );
     }
 
     /// A `Secret` sent as a number is refused without the number.
@@ -2632,10 +2627,12 @@ mod tests {
         assert!(!format!("{key:?}").contains("918273645"));
     }
 
-    /// The kernel answering 2xx to a body its schema refuses fails `conforms`, as
-    /// does an answer with a member its type lacks, or without one it requires.
+    /// What crosses the wire is held to its schema. The kernel answering 2xx to
+    /// a body its schema refuses fails `conforms`, as does an answer with a
+    /// member its type lacks, or without one it requires; a frame of either
+    /// side fails `frame_conforms` alike, or of a kind neither list holds.
     #[test]
-    fn an_accepted_body_and_an_answer_are_held_to_their_schemas() {
+    fn a_body_an_answer_and_a_frame_are_held_to_their_schemas() {
         let sent = |sent: &str| {
             conforms(
                 "POST",
@@ -2668,6 +2665,27 @@ mod tests {
         for unlike in [r#"{"text":"x","extra":1}"#, "{}"] {
             assert!(answered(unlike).is_err(), "{unlike}");
         }
+
+        let live = |side, frame: &Value| frame_conforms("/ws/live", side, frame);
+        let hello = json!({ "type": "hello", "client": "c", "seq": 1 });
+        assert_eq!(live("kernel", &hello), Ok(()));
+        let mut extra = hello.clone();
+        extra["extra"] = 1.into();
+        assert!(live("kernel", &extra).is_err(), "a member no type declares");
+        assert!(live("kernel", &json!({ "type": "hello", "seq": 1 })).is_err());
+        assert!(live("kernel", &json!({ "type": "unheard" })).is_err());
+        let auth = json!({ "type": "auth", "token": "t", "extra": 1 });
+        assert!(live("client", &auth).is_err(), "an auth is closed");
+        let market = |frame: &Value| frame_conforms("/ws/market", "kernel", frame);
+        let rows = json!({ "type": "rows", "id": "b1", "history": true, "seq": 1 });
+        assert_eq!(market(&rows), Ok(()));
+        assert!(
+            market(&json!({ "type": "rows", "id": "b1" })).is_err(),
+            "no seq"
+        );
+        let mut extra = rows;
+        extra["extra"] = 1.into();
+        assert!(market(&extra).is_err(), "a member no type declares");
     }
 
     /// A composed plugin's rows are its own operations, marked `x-taji.plugin`.
@@ -2728,32 +2746,6 @@ mod tests {
                 assert!(held.contains(opens.as_str()), "{opens} is listed");
             }
         }
-    }
-
-    /// A frame is held to its kind's schema, a kernel's closed; a kind in
-    /// neither list fails.
-    #[test]
-    fn a_frame_is_held_to_its_schema() {
-        let live = |side, frame: &Value| frame_conforms("/ws/live", side, frame);
-        let hello = json!({ "type": "hello", "client": "c", "seq": 1 });
-        assert_eq!(live("kernel", &hello), Ok(()));
-        let mut extra = hello.clone();
-        extra["extra"] = 1.into();
-        assert!(live("kernel", &extra).is_err(), "a member no type declares");
-        assert!(live("kernel", &json!({ "type": "hello", "seq": 1 })).is_err());
-        assert!(live("kernel", &json!({ "type": "unheard" })).is_err());
-        let auth = json!({ "type": "auth", "token": "t", "extra": 1 });
-        assert!(live("client", &auth).is_err(), "an auth is closed");
-        let market = |frame: &Value| frame_conforms("/ws/market", "kernel", frame);
-        let rows = json!({ "type": "rows", "id": "b1", "history": true, "seq": 1 });
-        assert_eq!(market(&rows), Ok(()));
-        assert!(
-            market(&json!({ "type": "rows", "id": "b1" })).is_err(),
-            "no seq"
-        );
-        let mut extra = rows;
-        extra["extra"] = 1.into();
-        assert!(market(&extra).is_err(), "a member no type declares");
     }
 
     /// Every data product is its own operation: each word it takes a typed
@@ -2829,51 +2821,45 @@ mod tests {
         }
     }
 
-    /// Every path is an OpenAPI template: its names `[a-z_]+`, each once,
-    /// and no `…` or space.
+    /// Every path is an OpenAPI template, its names `[a-z_]+`, each once, and no
+    /// `…` or space; every operation's `operationId` is its own. Both hold of
+    /// the kernel alone and with the composed plugins.
     #[test]
-    fn every_path_is_a_valid_template() {
-        let document = document(&crate::plugin::Registry::default());
-        let mut faults = Vec::new();
-        for path in document["paths"]
-            .as_object()
-            .into_iter()
-            .flat_map(Map::keys)
-        {
-            let names: Vec<&str> = (path.split('{').skip(1))
-                .filter_map(|rest| Some(rest.split_once('}')?.0))
-                .collect();
-            let unique: BTreeSet<&str> = names.iter().copied().collect();
-            let named =
-                |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-            if unique.len() != names.len()
-                || !names.iter().all(|n| named(n))
-                || path.contains('…')
-                || path.contains(' ')
-            {
-                faults.push(path.clone());
-            }
-        }
-        assert!(
-            faults.is_empty(),
-            "not an OpenAPI path template: {faults:?}"
-        );
-    }
-
-    /// Every operation's `operationId` is its own, the composed plugins' too.
-    #[test]
-    fn every_operation_id_is_unique() {
-        let document = document(&super::super::fixture::composed());
-        let mut seen = BTreeMap::new();
-        for (path, ops) in document["paths"].as_object().expect("paths") {
-            for (method, op) in ops.as_object().expect("operations") {
-                let id = op["operationId"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("{method} {path} has no operationId"));
-                if let Some(held) = seen.insert(id.to_string(), format!("{method} {path}")) {
-                    panic!("{id} is both {held} and {method} {path}");
+    fn every_operation_has_a_template_path_and_an_id_of_its_own() {
+        for document in [
+            document(&crate::plugin::Registry::default()),
+            document(&super::super::fixture::composed()),
+        ] {
+            let mut faults = Vec::new();
+            let mut seen = BTreeMap::new();
+            for (path, ops) in document["paths"].as_object().expect("paths") {
+                let names: Vec<&str> = (path.split('{').skip(1))
+                    .filter_map(|rest| Some(rest.split_once('}')?.0))
+                    .collect();
+                let unique: BTreeSet<&str> = names.iter().copied().collect();
+                let named = |n: &str| {
+                    !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                };
+                if unique.len() != names.len()
+                    || !names.iter().all(|n| named(n))
+                    || path.contains('…')
+                    || path.contains(' ')
+                {
+                    faults.push(path.clone());
+                }
+                for (method, op) in ops.as_object().expect("operations") {
+                    let id = op["operationId"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{method} {path} has no operationId"));
+                    if let Some(held) = seen.insert(id.to_string(), format!("{method} {path}")) {
+                        panic!("{id} is both {held} and {method} {path}");
+                    }
                 }
             }
+            assert!(
+                faults.is_empty(),
+                "not an OpenAPI path template: {faults:?}"
+            );
         }
     }
 

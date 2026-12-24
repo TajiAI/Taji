@@ -447,8 +447,11 @@ fields = [{{ name = "token", label = "Token", kind = "secret" }}]
         }
     }
 
+    /// A post of its form takes what the flow carries, once, and a field typed
+    /// into it wins; a post of another form or route takes nothing and leaves
+    /// it held.
     #[test]
-    fn a_post_of_its_form_takes_what_a_flow_carries_and_a_typed_field_wins() {
+    fn a_post_of_its_form_alone_takes_what_a_flow_carries_and_a_typed_field_wins() {
         let carry = Carry::new(registry(), Stamper::booted(), PathBuf::new());
         let forms = [form("discord", "channels/link", "discord")];
         let fill = |body: Value| {
@@ -482,26 +485,18 @@ fields = [{{ name = "token", label = "Token", kind = "secret" }}]
             assert!(carry.names("discord").is_empty(), "{body}");
             assert_eq!(fill(bare.clone()), None, "a second post after {body}");
         }
-    }
 
-    #[test]
-    fn post_of_another_form_takes_nothing() {
-        let carry = Carry::new(registry(), Stamper::booted(), PathBuf::new());
         let forms = [
             form("discord", "channels/link", "discord"),
             form("slack", "channels/link", "slack"),
         ];
         carry.carry("discord", "token", Some("secret".into()));
-        assert!(
-            carry
-                .fill(&forms, "channels/link", br#"{"channel":"slack"}"#)
-                .is_none()
-        );
-        assert!(
-            carry
-                .fill(&forms, "link/data/link", br#"{"channel":"discord"}"#)
-                .is_none()
-        );
+        for (route, body) in [
+            ("channels/link", br#"{"channel":"slack"}"#.as_slice()),
+            ("link/data/link", br#"{"channel":"discord"}"#.as_slice()),
+        ] {
+            assert!(carry.fill(&forms, route, body).is_none(), "{route}");
+        }
         assert_eq!(carry.names("discord"), vec!["token"]);
     }
 

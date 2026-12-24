@@ -324,20 +324,41 @@ mod tests {
     use crate::study::run::tests::{is_older, restamp, run_on, split_paths};
     use crate::study::stat::Finding;
 
+    /// A stored study's sessions are read on the whole and on either side of
+    /// its split, a side above the floor each from its own entry; once its
+    /// format is an older Taji's, it lists refused and its card is refused.
     #[test]
-    fn a_study_an_older_taji_stored_lists_refused_and_is_refused_on_the_whole_and_a_split_side() {
-        let (bars, spec, _) = split_paths();
+    fn a_studys_sessions_are_read_whole_or_by_split_side_until_its_format_is_older() {
+        let (bars, spec, thirds) = split_paths();
         let dir = tempfile::tempdir().unwrap();
         let id = run_on(spec, &bars, dir.path()).expect("runs").id;
         let Ok(current) = card(Some(dir.path()), &id) else {
             panic!("a current study's card")
         };
-        let side = IdeaSplit {
-            index: 0,
-            above: false,
+        assert!(
+            matches!(
+                current.splits[0].rows[0].scored.finding,
+                Finding::Rate { .. }
+            ),
+            "the side above the floor states a rate"
+        );
+        let side = |above| IdeaSplit { index: 0, above };
+        assert!(sessions(&current, None, &id).is_ok(), "the whole");
+        assert!(
+            sessions(&current, Some(&side(false)), &id).is_ok(),
+            "the side at or under"
+        );
+        let Ok(over) = sessions(&current, Some(&side(true)), &id) else {
+            panic!("the side's sessions")
         };
-        assert!(sessions(&current, None, &id).is_ok());
-        assert!(sessions(&current, Some(&side), &id).is_ok());
+        assert_eq!(over.len(), thirds.len(), "one session an event");
+        // Each from its third-bar entry: offset 0 is the entry close itself.
+        assert!(
+            over.iter()
+                .all(|s| s.closes[0] == 0.0 && s.reach.highs.len() == 7),
+            "each session starts at its entry close"
+        );
+
         let listed = || {
             let runs = crate::study::runs::Runs::default();
             let desk = taji_chart_objects::DeskId(Uuid::nil());
@@ -347,40 +368,14 @@ mod tests {
         for format in [None, Some(crate::study::card::FORMAT - 1)] {
             restamp(dir.path(), &id, format);
             let Err(refused) = card(Some(dir.path()), &id) else {
-                panic!("an older study's card is refused")
+                panic!("an older study's card is refused: {format:?}")
             };
             is_older(&refused);
             assert_eq!(
                 listed()["refused"],
-                serde_json::to_value(crate::study::runs::older()).unwrap()
+                serde_json::to_value(crate::study::runs::older()).unwrap(),
+                "{format:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_compare_on_a_split_side_above_the_floor_answers_its_sessions() {
-        let (bars, spec, thirds) = split_paths();
-        let dir = tempfile::tempdir().unwrap();
-        let id = run_on(spec, &bars, dir.path()).expect("runs").id;
-        let stored = crate::study::runs::study(dir.path(), id.parse().unwrap()).unwrap();
-        let card = stored.card.expect("a card");
-        assert!(matches!(
-            card.splits[0].rows[0].scored.finding,
-            Finding::Rate { .. }
-        ));
-        let side = IdeaSplit {
-            index: 0,
-            above: true,
-        };
-        let Ok(sessions) = sessions(&card, Some(&side), &id) else {
-            panic!("the side's sessions")
-        };
-        assert_eq!(sessions.len(), thirds.len());
-        // Each from its third-bar entry: offset 0 is the entry close itself.
-        assert!(
-            sessions
-                .iter()
-                .all(|s| s.closes[0] == 0.0 && s.reach.highs.len() == 7)
-        );
     }
 }
