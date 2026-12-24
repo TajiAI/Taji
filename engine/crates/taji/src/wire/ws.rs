@@ -5466,21 +5466,42 @@ mod tests {
         }
     }
 
-    /// A buy inside a call on a Desk is bought, its pull naming the plugin
-    /// and that desk, and counted in the plugin's spend.
+    /// Inside a call on a Desk, a quote answers the price and reserves nothing: no pull, no
+    /// spend. The buy after it, at exactly the budget, is bought: its pull names the plugin
+    /// and that desk, the plugin's spend counts it, and its span is the next scan's rows,
+    /// where before it was the scan's `missing` entry.
     #[test]
     fn a_buys_pull_names_its_calls_desk() {
-        let buying = Buying::new(rust_decimal::Decimal::ONE);
-        let (status, body) = buying.buy(false);
-        assert_eq!(status, 200, "{body}");
+        use taji_trading::hub::fake::{FAKE_COST, MINUTE};
+        let buying = Buying::new(FAKE_COST);
+        let body = json!({ "product": "bars", "symbols": ["future:ESZ26"], "at": MINUTE + 3_599,
+            "from": MINUTE, "timeframe": "1m", "provider": "databento" });
+        let scanned =
+            || scan_pages(&buying.runtime, &buying.asks.scan, body.clone()).expect("a scan");
+        let before = scanned();
+        assert!(
+            matches!(before.as_slice(), [Ok(taji_host::Scanned::Missing(_))]),
+            "{before:?}"
+        );
+        let (status, quote) = buying.buy(true);
+        assert_eq!(status, 200, "{quote}");
+        assert_eq!(quote["cost_usd"], json!("0.25"), "{quote}");
+        assert_eq!(buying.paid_pulls(), [], "the quote's");
+        assert_eq!(
+            buying.store.spend_of("gex"),
+            rust_decimal::Decimal::ZERO,
+            "the quote's"
+        );
+        let (status, bought) = buying.buy(false);
+        assert_eq!(status, 200, "{bought}");
         assert_eq!(
             buying.paid_pulls(),
             [(Some("gex".to_string()), Some(buying.desk.clone()))]
         );
-        assert_eq!(
-            buying.store.spend_of("gex"),
-            taji_trading::hub::fake::FAKE_COST
-        );
+        assert_eq!(buying.store.spend_of("gex"), FAKE_COST);
+        let after = parts(scanned());
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert!(after[0].count > 0, "{:?}", after[0]);
     }
 
     /// A buy past the plugin's own budget, the device's well above it, is
@@ -5515,42 +5536,6 @@ mod tests {
             );
         }
         assert_eq!(buying.paid_pulls(), []);
-    }
-
-    /// A quote inside a call answers the price and reserves nothing: no pull,
-    /// no spend, and a buy at exactly the budget passes after it.
-    #[test]
-    fn a_dry_run_inside_a_call_quotes_and_reserves_nothing() {
-        let buying = Buying::new(taji_trading::hub::fake::FAKE_COST);
-        let (status, quote) = buying.buy(true);
-        assert_eq!(status, 200, "{quote}");
-        assert_eq!(quote["cost_usd"], json!("0.25"), "{quote}");
-        assert_eq!(buying.paid_pulls(), []);
-        assert_eq!(buying.store.spend_of("gex"), rust_decimal::Decimal::ZERO);
-        let (status, body) = buying.buy(false);
-        assert_eq!(status, 200, "{body}");
-    }
-
-    /// The span a buy bought is the next scan's rows, where before it was
-    /// the scan's `missing` entry.
-    #[test]
-    fn a_bought_span_is_seen_by_the_next_scan() {
-        use taji_trading::hub::fake::MINUTE;
-        let buying = Buying::new(rust_decimal::Decimal::ONE);
-        let body = json!({ "product": "bars", "symbols": ["future:ESZ26"], "at": MINUTE + 3_599,
-            "from": MINUTE, "timeframe": "1m", "provider": "databento" });
-        let scanned =
-            || scan_pages(&buying.runtime, &buying.asks.scan, body.clone()).expect("a scan");
-        let before = scanned();
-        assert!(
-            matches!(before.as_slice(), [Ok(taji_host::Scanned::Missing(_))]),
-            "{before:?}"
-        );
-        let (status, bought) = buying.buy(false);
-        assert_eq!(status, 200, "{bought}");
-        let after = parts(scanned());
-        assert_eq!(after.len(), 1, "{after:?}");
-        assert!(after[0].count > 0, "{:?}", after[0]);
     }
 
     /// A desks dir holding one Desk, and that Desk's id and directory.
@@ -5618,30 +5603,22 @@ mod tests {
         assert_eq!((status, &body["error"]), (404, &json!("desk")), "{body}");
     }
 
-    /// A process's hello lists the registry's desks as they stand when it
-    /// greets: those seeded, then each made or deleted since.
-    #[test]
-    fn a_process_hello_lists_the_registrys_desks() {
-        let registry = crate::plugin::Registry::default();
-        registry.seed(["D1".to_string()]);
-        let asks = process_asks(Wired::default(), None, registry.listed());
-        assert_eq!((asks.desks)(), ["D1"]);
-        registry.desk(&taji_plugin::DeskMove::Made("D2".into()));
-        registry.desk(&taji_plugin::DeskMove::Deleted("D1".into()));
-        assert_eq!((asks.desks)(), ["D2"]);
-    }
-
-    /// A process's hello says records are kept only where the kernel booted
-    /// with a desks root: on a snapshot or stateless boot, a desk's folder an
+    /// A process's hello lists the registry's desks as they stand when it greets: those
+    /// seeded, then each made or deleted since. It says records are kept only where the
+    /// kernel booted with a desks root: on a snapshot or stateless boot, a desk's folder an
     /// earlier boot made is not its records.
     #[test]
-    fn a_process_hears_records_are_kept_only_with_a_desks_root() {
+    fn a_process_hello_lists_the_registrys_desks_and_keeps_records_only_with_a_desks_root() {
         let (desks, _, _) = one_desk();
         for (root, kept) in [(Some(desks.path().to_path_buf()), true), (None, false)] {
-            assert_eq!(
-                process_asks(Wired::default(), root, Arc::new(Vec::new)).records,
-                kept
-            );
+            let registry = crate::plugin::Registry::default();
+            registry.seed(["D1".to_string()]);
+            let asks = process_asks(Wired::default(), root, registry.listed());
+            assert_eq!(asks.records, kept);
+            assert_eq!((asks.desks)(), ["D1"], "records kept: {kept}");
+            registry.desk(&taji_plugin::DeskMove::Made("D2".into()));
+            registry.desk(&taji_plugin::DeskMove::Deleted("D1".into()));
+            assert_eq!((asks.desks)(), ["D2"], "records kept: {kept}");
         }
     }
 

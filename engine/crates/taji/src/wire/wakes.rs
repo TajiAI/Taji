@@ -1134,23 +1134,19 @@ mod tests {
     }
 
     #[test]
-    fn a_fire_with_agent_off_or_muted_starts_none() {
-        let rig = Rig::new();
-        let wakes = rig.wakes(1_000);
-        rig.fire("w1", false, 1_010, false, 1_010);
-        rig.fire("w2", true, 1_011, true, 1_011);
-        notes(&wakes, 1_011);
-        assert_eq!(rig.woken(), 0);
-        assert!(rows(&wakes).is_empty(), "a muted fire records nothing");
-    }
-
-    #[test]
-    fn an_expiry_note_starts_none() {
-        let rig = Rig::new();
-        let wakes = rig.wakes(1_000);
-        rig.fire("w1", true, 900, false, 1_010);
-        notes(&wakes, 1_010);
-        assert_eq!(rig.woken(), 0);
+    fn a_note_of_no_fire_or_of_one_muted_or_with_agent_off_starts_none() {
+        for (case, id, agent, fired, muted, noted) in [
+            ("agent off", "w1", false, 1_010, false, 1_010),
+            ("a muted fire", "w2", true, 1_011, true, 1_011),
+            ("an expiry's note", "w1", true, 900, false, 1_010),
+        ] {
+            let rig = Rig::new();
+            let wakes = rig.wakes(1_000);
+            rig.fire(id, agent, fired, muted, noted);
+            notes(&wakes, noted);
+            assert_eq!(rig.woken(), 0, "{case}");
+            assert!(rows(&wakes).is_empty(), "{case} records nothing");
+        }
     }
 
     #[test]
@@ -1255,32 +1251,36 @@ mod tests {
         assert_eq!(rig.woken(), 1, "the running wake folds it");
     }
 
-    /// An id in `taji.agent.wakes` that no written plugin holds stays inert: a bundled
-    /// plugin's fault starts nothing.
+    /// An id in `taji.agent.wakes` that no written plugin holds stays inert (a bundled
+    /// plugin has no versions), and a strategy child's fault is its strategy's to wake.
     #[test]
-    fn an_opted_id_that_is_not_a_written_plugin_is_inert() {
-        let rig = Rig::new();
-        rig.opt_in(&["bundled"], &[]);
-        let wakes = rig.wakes(1_000);
-        rig.set(
-            "/read/plugins/bundled/health",
-            json!({ "state": "fault", "processes": [{ "name": "main", "faults": [fault(1_010, 1)] }] }),
-        );
-        wakes.handle(&Work::Path("plugins/bundled/health".into()), 1_010);
-        wakes.tick(2_000);
-        assert_eq!(rig.woken(), 0);
-        assert!(rows(&wakes).is_empty());
-    }
-
-    #[test]
-    fn a_strategy_childs_fault_is_not_the_plugins() {
-        let rig = Rig::new();
-        rig.opt_in(&["tool"], &[]);
-        let wakes = rig.wakes(1_000);
-        health(&rig, "strategy:d1/s", json!([fault(1_010, 2)]), 2);
-        wakes.handle(&Work::Path("plugins/tool/health".into()), 1_010);
-        wakes.tick(2_000);
-        assert_eq!(rig.woken(), 0);
+    fn a_fault_of_no_written_plugin_or_of_a_strategy_child_starts_none() {
+        for (case, plugin, state, process, version, versions) in [
+            ("a bundled plugin's", "bundled", "fault", "main", 1, None),
+            (
+                "a strategy child's",
+                "tool",
+                "live",
+                "strategy:d1/s",
+                2,
+                Some(json!({ "seated": 2 })),
+            ),
+        ] {
+            let rig = Rig::new();
+            rig.opt_in(&[plugin], &[]);
+            let wakes = rig.wakes(1_000);
+            rig.set(
+                &format!("/read/plugins/{plugin}/health"),
+                json!({ "state": state, "processes": [{ "name": process, "faults": [fault(1_010, version)] }] }),
+            );
+            if let Some(versions) = versions {
+                rig.set(&format!("/read/plugins/{plugin}/versions"), versions);
+            }
+            wakes.handle(&Work::Path(format!("plugins/{plugin}/health")), 1_010);
+            wakes.tick(2_000);
+            assert_eq!(rig.woken(), 0, "{case}");
+            assert!(rows(&wakes).is_empty(), "{case} records nothing");
+        }
     }
 
     /// `rows` the events log's, numbered from 1.
@@ -1298,42 +1298,28 @@ mod tests {
     }
 
     #[test]
-    fn a_kernel_hold_on_crashed_starts_a_turn_and_a_persons_halt_does_not() {
+    fn a_kernel_hold_on_crashed_starts_a_turn_and_a_persons_halt_or_a_locked_vault_does_not() {
         let rig = Rig::new();
-        rig.opt_in(&[], &["d1/tool/s", "d1/tool/t"]);
+        rig.opt_in(&[], &["d1/tool/s", "d1/tool/t", "d1/tool/u", "d1/tool/v"]);
         let wakes = rig.wakes(1_000);
         held(
             &rig,
             json!([
                 hold("d1/tool/s", "kernel", &["crashed"]),
-                hold("d1/tool/t", "person", &[])
+                hold("d1/tool/t", "person", &[]),
+                hold("d1/tool/u", "kernel", &[]),
+                hold("d1/tool/v", "kernel", &["vault_locked"])
             ]),
         );
         wakes.handle(&Work::Path("events".into()), 1_010);
-        assert_eq!(rig.woken(), 1);
         let woken = rig.woken.lock().unwrap();
+        let texts: Vec<_> = woken.iter().map(|(_, one)| one.text.as_str()).collect();
+        assert_eq!(texts, ["d1/tool/s was held: crashed: it exited"]);
         let (desk, one) = &woken[0];
         assert_eq!((desk.as_str(), one.kind), ("d1", "strategy"));
-        assert_eq!(one.text, "d1/tool/s was held: crashed: it exited");
         assert_eq!(one.row.uri, "taji://strategies/d1/tool/s");
         let row: Value = serde_json::from_str(&one.row.text).unwrap();
         assert!(row.get("positions").is_none(), "{row}");
-    }
-
-    #[test]
-    fn a_hold_on_vault_locked_alone_starts_none() {
-        let rig = Rig::new();
-        rig.opt_in(&[], &["d1/tool/s", "d1/tool/u"]);
-        let wakes = rig.wakes(1_000);
-        held(
-            &rig,
-            json!([
-                hold("d1/tool/s", "kernel", &["vault_locked"]),
-                hold("d1/tool/u", "kernel", &[])
-            ]),
-        );
-        wakes.handle(&Work::Path("events".into()), 1_010);
-        assert_eq!(rig.woken(), 0);
     }
 
     #[test]
@@ -1361,21 +1347,27 @@ mod tests {
     }
 
     #[test]
-    fn a_starting_refusal_is_tried_again() {
-        let rig = Rig::new();
-        let wakes = rig.wakes(1_000);
-        rig.refusals.lock().unwrap().push_back(Reply::refusal(
-            Code::Starting,
-            "An Agent chat is already starting.",
-        ));
-        rig.fire("w1", true, 1_010, false, 1_010);
-        notes(&wakes, 1_010);
-        assert!(rows(&wakes).is_empty());
-        wakes.tick(1_014);
-        assert_eq!(rig.woken(), 0);
-        wakes.tick(1_015);
-        assert_eq!(rig.woken(), 1);
-        assert_eq!(rows(&wakes)[0].state, WakeState::Running);
+    fn a_starting_refusal_is_tried_again_unless_the_switch_is_off_by_then() {
+        for (case, still_on, woken) in [("still on", true, 1), ("turned off", false, 0)] {
+            let rig = Rig::new();
+            let wakes = rig.wakes(1_000);
+            rig.refusals.lock().unwrap().push_back(Reply::refusal(
+                Code::Starting,
+                "An Agent chat is already starting.",
+            ));
+            rig.fire("w1", true, 1_010, false, 1_010);
+            notes(&wakes, 1_010);
+            assert!(rows(&wakes).is_empty(), "{case}");
+            if !still_on {
+                rig.fire("w1", false, 1_010, false, 1_010);
+            }
+            wakes.tick(1_014);
+            assert_eq!(rig.woken(), 0, "{case}: before its time");
+            wakes.tick(1_015);
+            assert_eq!(rig.woken(), woken, "{case}");
+            let states: Vec<_> = rows(&wakes).iter().map(|row| row.state).collect();
+            assert_eq!(states, vec![WakeState::Running; woken], "{case}");
+        }
     }
 
     /// A retry is held to the hourly cap at its own start: five started and two retries due,
@@ -1409,22 +1401,6 @@ mod tests {
         );
     }
 
-    /// A retry after the user turned the alert's switch off starts nothing.
-    #[test]
-    fn a_retry_after_the_switch_is_off_starts_nothing() {
-        let rig = Rig::new();
-        let wakes = rig.wakes(1_000);
-        rig.refusals.lock().unwrap().push_back(Reply::refusal(
-            Code::Starting,
-            "An Agent chat is already starting.",
-        ));
-        rig.fire("w1", true, 1_010, false, 1_010);
-        notes(&wakes, 1_010);
-        rig.fire("w1", false, 1_010, false, 1_010);
-        wakes.tick(1_015);
-        assert_eq!(rig.woken(), 0);
-    }
-
     #[test]
     fn nothing_before_boot_wakes() {
         let rig = Rig::new();
@@ -1454,7 +1430,7 @@ mod tests {
     }
 
     #[test]
-    fn one_live_wake_per_subject_folds() {
+    fn a_wake_on_a_subject_with_one_live_or_under_300_seconds_old_folds() {
         let mut ledger = ledger();
         ledger.started(WakeKind::Fault, SUBJECT, "t", None, "s", "claude", 0);
         assert_eq!(
@@ -1467,11 +1443,6 @@ mod tests {
         );
         ledger.fold(SUBJECT);
         assert_eq!(ledger.rows[0].folded, 1);
-    }
-
-    #[test]
-    fn the_cooldown_folds_at_299_seconds_and_starts_at_300() {
-        let mut ledger = ledger();
         ran(&mut ledger, WakeKind::Watch, "desk/d1/watches/w1", 1_000);
         let at = |secs: i64| ledger.admit(WakeKind::Watch, "desk/d1/watches/w1", 1_000 + secs);
         assert_eq!(at(299), Verdict::Fold);
@@ -1479,8 +1450,8 @@ mod tests {
     }
 
     #[test]
-    fn the_fourth_fault_wake_in_a_day_skips_and_the_fifth_folds_into_it() {
-        let mut ledger = ledger();
+    fn the_fourth_wake_in_a_day_skips_and_the_fifth_folds_into_it_and_a_watch_has_no_daily_cap() {
+        let (mut ledger, mut watched) = (ledger(), ledger());
         for at in [0, 300, 600] {
             assert_eq!(ledger.admit(WakeKind::Fault, SUBJECT, at), Verdict::Start);
             ran(&mut ledger, WakeKind::Fault, SUBJECT, at);
@@ -1511,6 +1482,15 @@ mod tests {
             Verdict::Start,
             "the first has left the day"
         );
+        let watch = "desk/d1/watches/w1";
+        for at in [0, 300, 600] {
+            ran(&mut watched, WakeKind::Watch, watch, at);
+        }
+        assert_eq!(watched.admit(WakeKind::Watch, watch, 900), Verdict::Start);
+        assert_eq!(
+            watched.admit(WakeKind::Strategy, watch, 900),
+            Verdict::Skip(DAY_CAP.to_string())
+        );
     }
 
     #[test]
@@ -1528,20 +1508,6 @@ mod tests {
         assert_eq!(
             ledger.admit(WakeKind::Watch, "desk/d1/watches/w7", HOUR_SECS + 6),
             Verdict::Start
-        );
-    }
-
-    #[test]
-    fn a_watch_subject_has_no_daily_cap() {
-        let mut ledger = ledger();
-        let subject = "desk/d1/watches/w1";
-        for at in [0, 300, 600] {
-            ran(&mut ledger, WakeKind::Watch, subject, at);
-        }
-        assert_eq!(ledger.admit(WakeKind::Watch, subject, 900), Verdict::Start);
-        assert_eq!(
-            ledger.admit(WakeKind::Strategy, subject, 900),
-            Verdict::Skip(DAY_CAP.to_string())
         );
     }
 
