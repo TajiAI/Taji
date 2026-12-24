@@ -1,7 +1,7 @@
 // The `taji.levels` pane (`engine/crates/taji/src/stock_panes.rs` `LevelsProps`): a chart's named levels, high to low, each
 // with its distance from the chart's last close and whether a study on the Desk tested it (`desk/<id>/badge`).
 // An indicator level draws "—": a binding's values stream inside the chart plugin, not through `@taji/plugin`.
-import { useBarsPick, useNode, useNodes, useProductEach, type BarsNode, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
+import { latestRow, useBarsPick, useNode, useNodes, useProductEach, type BarsNode, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { LevelTable, type Tone } from "@taji/plugin/kit";
 import type { Verdict } from "@taji/kit/ui/Badge";
 import "./levels.css";
@@ -34,7 +34,7 @@ export default function Levels({ deskId, props: raw }: PaneProps) {
 
   const rows = levels.map((level, i) => {
     const read = asks[i] ? reads[paths.indexOf(asks[i])]?.data : undefined;
-    const value = isColumn(level) ? read?.rows.at(-1)?.[level.column as never] : undefined;
+    const value = isColumn(level) ? latestRow(read?.rows ?? [], level)?.[level.column] : undefined;
     const price = value === null || value === undefined ? NaN : Number(value);
     return { label: level.label, tone: level.tone, price: Number.isFinite(price) ? price : null, badge: badges[i]?.data ?? null };
   });

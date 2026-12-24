@@ -72,6 +72,16 @@ test("a distance prints at the chart's instrument's own decimals", async () => {
   expect(table(await drawn(props, reads))).toEqual([["Call wall", "+0.00285", "untested"]]);
 });
 
+test("a level is its product's latest row's, whichever end it is served at", async () => {
+  close = 26_222.25;
+  const props: LevelsProps = { chart: 1, levels: [{ label: "Call wall", tone: "up", product: "taji-gex.levels", column: "call_wall" }] };
+  const [early, late] = [{ ts_utc: 1_790_000_000, call_wall: "26250" }, { ts_utc: 1_790_086_400, call_wall: "26300" }];
+  for (const served of [[early, late], [late, early]]) {
+    const host = await drawn(props, { ...READS, [`get/taji-gex.levels?${SYMBOL}`]: { ...rows({}), rows: served } });
+    expect(table(host)).toEqual([["Call wall", "+77.75", "24 of 34"]]);
+  }
+});
+
 test("an unserved level keeps its row: no row served, or no last close, draws a dash", async () => {
   close = 26_222.25;
   const host = await drawn(PROPS, { ...READS, [`get/taji.sessions?bar=5m&${SYMBOL}`]: rows({}) });

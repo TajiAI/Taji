@@ -12,7 +12,7 @@ export type { Row } from "@taji/kit/chart/row";
 export type { DayQuote } from "@taji/kit/state/quote";
 export type { ArrowRow, DetailsRow, FundamentalRow, RowsBody } from "@taji/kit/state/rows";
 export { getProduct, getRows, PaneSource, rowsBodyOf, rowsFromArrow, useBars, useBarsEach, useChain, useChainEach, usePin, usePinnedNode, useProduct, rereadChain, rereadSearches, detailsOf, useDetails, useProductEach, useQuote, useRows, useRowsEach, type BarRow, type BarsQuery, type ChainBody, type ChainQuery, type ChainRow, type Expiry, type Product, type RowProduct, type SearchRow } from "./state/data";
-export { rowKeys } from "./kit/view/rows";
+export { latestRow, rowKeys } from "./kit/view/rows";
 export { useTape } from "./state/tapes";
 export { useTicks, useTicksEach, type Ticks, type TickWords } from "./state/ticks";
 export { ACK_MS, act, written, type Patch } from "./state/act";

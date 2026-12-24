@@ -4,7 +4,7 @@
 // against them, the cases singly under the floor or where the card leads with each event, then gaps, what was assumed, the lease's layers and the fixed line.
 // The table a study was run over stands above its card, drawn before the study is read. A `part` shows one of those figures alone; a product's row the kernel marks `delayed` (one derived off a late read) its D. Linked to a chart, a many-symbol card draws the kernel's rows of the chart's
 // symbol. The window words nothing with trading meaning of its own (0001).
-import { DelayedChip, Refused, useDisplayTz, useNode, useProduct, type PaneProps, type Product } from "@taji/plugin";
+import { DelayedChip, latestRow, Refused, useDisplayTz, useNode, useProduct, type PaneProps, type Product } from "@taji/plugin";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
 import { named } from "@taji/kit/link/forms";
 import { textOf } from "@taji/kit/state/item";
@@ -346,7 +346,7 @@ function Leased({ deskId, paneId, symbol, timeframe }: { deskId: string; paneId:
 /** A cell as served: a number to at most four places, a null empty, never zero. */
 const cellText = (value: unknown) => (value === null || value === undefined ? "" : typeof value === "number" ? value.toLocaleString("en-US", { maximumFractionDigits: 4 }) : String(value));
 
-/** A product's last row served, `columns` of it, each value's source and time on focus. */
+/** A product's latest row, `columns` of it, each value's source and time on focus. */
 function Latest({ product, words, columns }: ProductProps) {
   const zone = useDisplayTz();
   const answer = useProduct<RowsBody>(product as Product, new URLSearchParams(words).toString());
@@ -363,7 +363,7 @@ function Latest({ product, words, columns }: ProductProps) {
       </p>
     );
   const { rows, provider, computed_by, model } = answer.data;
-  const row = rows.at(-1);
+  const row = latestRow(rows, { product, words });
   if (!row)
     return (
       <p className="stock-empty" data-eid="stock.card.empty">

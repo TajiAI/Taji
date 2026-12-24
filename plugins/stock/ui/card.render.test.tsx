@@ -406,13 +406,16 @@ test("a study the kernel refuses is worded by its reason alone, no status or cod
   expect(markup).toMatch(/data-eid="stock.card.said">Stored by an older Taji: run it again</);
 });
 
-test("the product form draws the last row's columns, a null empty, its source and time on focus", () => {
+test("the product form draws the latest row's columns, whichever end it is served at, a null empty, its source and time on focus", () => {
   const body = { rows: [{ ts_utc: 1_790_000_000, knowable_utc: 1_790_000_060, iv_rank: 31, implied_move: null }, { ts_utc: 1_790_086_400, knowable_utc: 1_790_086_460, iv_rank: 42.5, implied_move: null }], provider: "cboe", lapsed: null, lost: 0 };
   const markup = shown({ product: "statistics", words: { symbols: "equity:AAPL" }, columns: ["iv_rank", "implied_move"] }, { "get/statistics?symbols=equity%3AAAPL": body });
   expect(markup).toContain("<dd tabindex=\"0\"");
   expect(text(markup)).toContain("iv_rank 42.5");
   expect(markup).toMatch(/<dt>implied_move<\/dt><dd[^>]*><\/dd>/);
   expect(markup).toMatch(/data-tip="cboe · as of [^"]+ · knowable [^"]+"/);
+  // Filings are served newest first.
+  const filings = { rows: [{ knowable_utc: 1_790_086_460, form: "8-K" }, { knowable_utc: 1_790_000_060, form: "10-Q" }], provider: "edgar", lapsed: null, lost: 0 };
+  expect(text(shown({ product: "filings", words: { symbols: "equity:AAPL" }, columns: ["form"] }, { "get/filings?symbols=equity%3AAAPL": filings }))).toContain("form 8-K");
 });
 
 test("the product form's row the kernel marks delayed carries its D with how late; a live row, none", () => {

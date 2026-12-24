@@ -59,7 +59,7 @@ const INDEX = [
     "RefreshCw", "Refused", "Row", "RowProduct", "RowsBody", "STAGE_LOADING", "SearchRow", "Segment", "Slots", "SourceMark", "SourceRefused", "Stage", "StyleWords",
     "StyledNode", "StyledRow", "TAJI", "TickWords", "Ticks", "ToolbarProps", "TradingSettings", "Unserved", "Updown", "Versions", "View", "ViewPatch", "act",
     "asOfIn", "ask", "bookAccountOf", "bookPath", "classOf", "clockIn", "compactNumber", "decimalNumber", "definePlugin", "detailsOf", "draft", "fieldPatch",
-    "getProduct", "getRows", "invalidate", "itemOf", "items", "keep", "keepPane", "keepPaneOwn", "lastSeq", "late", "markNote", "marksNote",
+    "getProduct", "getRows", "invalidate", "itemOf", "items", "keep", "keepPane", "keepPaneOwn", "lastSeq", "late", "latestRow", "markNote", "marksNote",
     "mention", "onFrame", "onSettings", "paneKey", "paneSetting", "pickSymbol", "positionOf", "positionsRefusalOf",
     "providerName", "read", "refusalLine", "rereadChain", "rereadSearches", "rereadWhere", "rowKeys", "rowsBodyOf", "rowsFromArrow", "run", "runsBefore", "say", "sayRefused",
     "schedule", "searchQuery", "seatAt", "seatSaid", "setChartSymbol", "setPaneProps", "setSymbol", "setView", "setting", "settled", "subscribeBars", "switchDesk", "textOf",
