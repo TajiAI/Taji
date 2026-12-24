@@ -646,6 +646,8 @@ jobs:
       - *nextest
       - *test-clock
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The vendors' live suites, `test = false` in their manifests.
+      - run: cargo clippy --locked --workspace --test '*live' -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
         working-directory: substrate
       - run: cargo nextest run --locked --profile ci --workspace && cargo test --locked --doc --workspace
