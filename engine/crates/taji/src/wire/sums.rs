@@ -1069,6 +1069,8 @@ mod tests {
     #[test]
     fn a_sum_follows_every_read_a_price_moves() {
         let bars = "bars[symbols=equity:SPY&timeframe=D&limit=1";
+        // Bars as of an instant state their span.
+        let past = format!("bars[symbols=equity:SPY&timeframe=D&from={}", NOW - 9 * DAY);
         for (path, follows) in [
             (
                 format!("calc?calc=x = {bars}].close"),
@@ -1079,7 +1081,10 @@ mod tests {
                 json!(["equity:SPY"]),
             ),
             (format!("calc?calc=x = {bars}&to={NOW}].close"), Value::Null),
-            (format!("calc?at={NOW}&calc=x = {bars}].close"), Value::Null),
+            (
+                format!("calc?at={NOW}&calc=x = last({past}].close)"),
+                Value::Null,
+            ),
             (
                 "calc?calc=x = details[symbols=equity:SPY].high_52w".into(),
                 Value::Null,
