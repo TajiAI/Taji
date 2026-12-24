@@ -49,7 +49,7 @@ Each wire request carries a token, and the token decides both whether a trading 
 
 A pane a plugin draws holds no token, and its frame refuses every order verb with `scope` before the wire hears it (`packages/plugin/frame/host.test.ts`), but for the four draft verbs under `[ui] trades` (`trading/<acct>/draft/{stage,edit,clear,place}`), whose place always waits for your approval. A process plugin cannot be a venue: venues are compiled in.
 
-An agent's draft and order carry the `taji-agent` source (`AgentOrder` in `engine/crates/taji-trading/src/commands.rs`). They pass the same checks as yours, and the journal row says the agent sent them. The manual order and the approved proposal are exercised end to end on the sim in `engine/crates/taji/tests/trading_vs_code.rs`.
+An agent's draft and order carry the `taji-agent` source (`AgentOrder` in `engine/crates/taji-trading/src/commands.rs`). They pass the same checks as yours, and the journal row says the agent sent them. The manual order and the approved proposal are exercised end to end on the sim in `engine/crates/taji-open/tests/trading_vs_code.rs`.
 
 ## When does an order wait for your approval?
 
