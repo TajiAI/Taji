@@ -165,9 +165,12 @@ jobs:
         run: bash engine/crates/taji/scripts/desk_gate.sh
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/register_gate.sh
-      # Here, not in gates-linux: `taji plugin check` draws a shaded layer on WebGPU, which Chrome gives no Linux runner.
+      # The one check outsider_gate.sh skips in gates-linux: a shaded layer draws on WebGPU, which Chrome gives no Linux runner.
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: bash engine/crates/taji/scripts/outsider_gate.sh
+        run: |
+          export CARGO_TARGET_DIR="$PWD/target" GATE_TIMING=0
+          cargo build --locked --manifest-path plugins/taji-gex/Cargo.toml
+          target/debug/taji plugin check plugins/taji-gex
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/frame_gate.sh
       # The gates' logs and `taji plugin check`'s shots, to read a failure rather than rerun it; not their state dirs,
@@ -225,6 +228,8 @@ jobs:
         run: bash engine/crates/taji/scripts/plugin_install_gate.sh
       - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
         run: bash engine/crates/taji/scripts/ui_gate.sh
+      - if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: bash engine/crates/taji/scripts/outsider_gate.sh
       # The gates' logs and `taji plugin check`'s shots, to read a failure rather than rerun it; not their state dirs,
       # which hold each throwaway kernel's token.
       - if: failure()
@@ -647,7 +652,7 @@ jobs:
           save-if: false
       - *nextest
       - *test-clock
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
       # The vendors' live suites, `test = false` in their manifests.
       - run: cargo clippy --locked --workspace --test '*live' -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
