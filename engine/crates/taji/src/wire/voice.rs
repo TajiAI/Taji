@@ -3338,6 +3338,7 @@ mod tests {
     }
 
     /// A `/ws/voice` socket past its auth and `hello`, sent `start` on `d1`.
+    #[cfg(unix)]
     fn started(addr: SocketAddr) -> Client {
         started_with(addr, &json!({ "type": "start", "desk": "d1" }))
     }
