@@ -1337,6 +1337,9 @@ mod tests {
                 }
             }
             fs::write(&file, flat).unwrap();
+            // A second flat one in the same desk: one boot moves every one, not the first alone.
+            let other = root.join("other.md");
+            fs::write(&other, "other text").unwrap();
             let mtime = mtime_utc(&file);
 
             let laid = tree(&root);
@@ -1347,6 +1350,12 @@ mod tests {
             unflatten(dir.path());
             assert_eq!(load(dir.path()).len(), 1, "{case}");
             assert!(!file.exists(), "{case}");
+            assert!(!other.exists(), "{case}: the other stays flat");
+            assert_eq!(
+                fs::read_to_string(root.join("other/1.md")).unwrap(),
+                "other text",
+                "{case}"
+            );
             for (n, text) in (1..).zip(want) {
                 let version = fs::read_to_string(at.join(format!("{n}.md"))).unwrap();
                 assert_eq!(version, *text, "{case}: version {n}");
