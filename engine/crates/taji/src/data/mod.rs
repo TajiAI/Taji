@@ -256,14 +256,7 @@ pub enum UserEvent {
         name: String,
         source: String,
         note: String,
-        passed: Result<
-            (
-                crate::customs::Scratch,
-                taji_indicators::manifest::Manifest,
-                taji_script::Report,
-            ),
-            crate::wire::Reply,
-        >,
+        passed: Result<crate::customs::Passed, crate::wire::Reply>,
         answer: mpsc::SyncSender<crate::wire::Reply>,
     },
     /// A `desks/new` recipe's check ended on its blocking thread

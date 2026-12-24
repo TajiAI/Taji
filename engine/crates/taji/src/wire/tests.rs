@@ -11765,6 +11765,7 @@ fn heavy_the_layout_read_badges_an_indicator_card_as_the_badge_route() {
         "ma_src",
         MA_SRC_RS,
         "",
+        None,
     )
     .expect("ma_src@1 written");
     let runs = crate::study::runs::Runs::default();
@@ -12317,7 +12318,7 @@ impl TestApp {
                 let path = self.desk_path(desk)?;
                 let customs = &self.indicators.customs;
                 let (answer, _) =
-                    crate::customs::write(customs, desk, &path, &name, &source, &note)?;
+                    crate::customs::write(customs, desk, &path, &name, &source, &note, None)?;
                 self.changed(&format!("desk/{desk}/indicators/{name}/versions"));
                 Ok(super::to_wire(answer))
             }
@@ -12352,7 +12353,7 @@ impl TestApp {
             }
             AppVerb::IndicatorCheck { desk, source } => {
                 self.row(desk)?;
-                Ok(super::to_wire(crate::customs::check(&source)))
+                Ok(super::to_wire(crate::customs::check(&source, &[])))
             }
             AppVerb::IndicatorCompare { desk, .. } => {
                 self.row(desk)?;

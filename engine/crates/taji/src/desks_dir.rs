@@ -9,6 +9,7 @@
 //! | `DESK.md` | the instructions, ≤ 64 KiB | [`write_file`]; absent is empty |
 //! | `documents/<name>` | any bytes, ≤ 256 KiB | [`write_file`]; the user may add files by hand, a link never read |
 //! | `indicators/<name>/<N>.rs` | one version of an agent-written indicator, immutable; a `<N>.ts` is an AssemblyScript version, held | `indicators/write` ([`write_version`]), never rewritten |
+//! | `indicators/<name>/<N>.expected.json` | the expected answers version `N` was held to, when it has any ([`crate::expected::IndicatorAnswer`]) | [`write_indicator`], once, before its version file |
 //! | `studies/<id>.json` | one study run: its spec, lineage and card ([`crate::study::run::Study`]) | [`crate::study::run::run`], once |
 //! | `tables/<id>.json` | one table: its spec, columns, rows and gaps ([`crate::table::Table`]) | [`crate::study::runs::Runs`] |
 //! | `playbooks/<id>/<N>.md` | one version of a saved playbook, in the shipped file form ([`crate::playbooks::Written::text`]), immutable; a flat `playbooks/<id>.md` becomes `<id>/1.md` at the stateful boot ([`unflatten`]) | `playbooks/write` ([`crate::playbooks::write`]), never rewritten |
@@ -35,6 +36,7 @@ use taji_persist::write_atomic;
 use taji_types::DeskId;
 
 use crate::behind;
+use crate::expected::IndicatorAnswer;
 use crate::wire::{DeskVersion, DeskVersions};
 
 pub const DESK_JSON: &str = "desk.json";
@@ -671,12 +673,51 @@ fn stem(file: &str) -> Option<u32> {
 /// # Errors
 /// The filesystem's refusal, or a version on disk numbered `u32::MAX`.
 pub fn write_version(dir: &Path, ext: &str, after: u32, text: &str, note: &str) -> io::Result<u32> {
+    let n = next_version(dir, after)?;
+    put_version(dir, n, ext, text, note)?;
+    Ok(n)
+}
+
+/// [`write_version`] of an indicator's Rust `source` held to `expected`, whose
+/// file is written first: no version lies on disk without its answers.
+///
+/// # Errors
+/// As [`write_version`].
+pub fn write_indicator(
+    dir: &Path,
+    after: u32,
+    source: &str,
+    note: &str,
+    expected: &[IndicatorAnswer],
+) -> io::Result<u32> {
+    let n = next_version(dir, after)?;
+    if !expected.is_empty() {
+        let file = crate::expected::indicator_file(expected);
+        write_atomic(&expected_file(dir, n), file.as_bytes())?;
+    }
+    put_version(dir, n, "rs", source, note)?;
+    Ok(n)
+}
+
+fn expected_file(dir: &Path, n: u32) -> PathBuf {
+    dir.join(format!("{n}.expected.json"))
+}
+
+/// The expected answers version `n` of the indicator in `dir` holds: none
+/// where their file does not parse.
+#[must_use]
+pub fn expected(dir: &Path, n: u32) -> Vec<IndicatorAnswer> {
+    crate::expected::load_indicator_file(&expected_file(dir, n)).unwrap_or_default()
+}
+
+/// The number above `after` and every `<N>.*` in `dir`, made if absent.
+fn next_version(dir: &Path, after: u32) -> io::Result<u32> {
     fs::create_dir_all(dir)?;
     let on_disk = fs::read_dir(dir)?
         .filter_map(Result::ok)
         .filter_map(|file| file.file_name().to_str().and_then(stem))
         .max();
-    let n = (on_disk.unwrap_or(0).max(after))
+    (on_disk.unwrap_or(0).max(after))
         .checked_add(1)
         .ok_or_else(|| {
             io::Error::other(format!(
@@ -684,12 +725,15 @@ pub fn write_version(dir: &Path, ext: &str, after: u32, text: &str, note: &str) 
                 dir.display(),
                 u32::MAX
             ))
-        })?;
+        })
+}
+
+fn put_version(dir: &Path, n: u32, ext: &str, text: &str, note: &str) -> io::Result<()> {
     write_atomic(&dir.join(format!("{n}.{ext}")), text.as_bytes())?;
     if !note.is_empty() {
         write_atomic(&dir.join(format!("{n}.note")), note.as_bytes())?;
     }
-    Ok(n)
+    Ok(())
 }
 
 /// A Desk custom's version files: `<N>.rs`, or a held AssemblyScript `<N>.ts`.

@@ -2,7 +2,7 @@
 //! value comparison (reusing [`crate::indicators::compare::agree`]), and
 //! kernel-written change sentences ([`moved`]) that never quote agent text.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
@@ -287,11 +287,44 @@ impl IndicatorAnswer {
         if self.bars.windows(2).any(|w| w[1].0 <= w[0].0) {
             return Err("`bars` must be strictly ascending by timestamp".into());
         }
+        if (self.bars.first().into_iter().chain(self.bars.last()))
+            .any(|bar| jiff::Timestamp::from_second(bar.0).is_err())
+        {
+            return Err("a bar's time is UTC seconds".into());
+        }
         if self.values.is_empty() {
             return Err("`values` must hold at least one expected value".into());
         }
         Ok(())
     }
+}
+
+/// Holds an indicator's cases to their count, their size, distinct names and each one's own bounds.
+///
+/// # Errors
+/// Describes the first failing rule.
+pub fn validate_indicator(cases: &[IndicatorAnswer]) -> Result<(), String> {
+    if cases.len() > MAX_CASES {
+        return Err(format!(
+            "at most {MAX_CASES} expected cases; found {}",
+            cases.len()
+        ));
+    }
+    if indicator_file(cases).len() > MAX_INDICATOR_BYTES {
+        return Err(format!(
+            "`expected` is past {} KiB",
+            MAX_INDICATOR_BYTES >> 10
+        ));
+    }
+    let mut names = HashSet::new();
+    for case in cases {
+        case.validate()
+            .map_err(|why| format!("{}: {why}", case.name))?;
+        if !names.insert(&case.name) {
+            return Err(format!("two cases are named {}", case.name));
+        }
+    }
+    Ok(())
 }
 
 /// Validates every named column and value shape in `answer` against `decl`.
@@ -1126,6 +1159,34 @@ pub fn load_plugin_dir(dir: &Path) -> Result<Vec<PluginCase>, String> {
     Ok(cases)
 }
 
+/// An indicator version's `<N>.expected.json`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndicatorFile {
+    expected: Vec<IndicatorAnswer>,
+}
+
+/// The text of the file [`load_indicator_file`] reads `cases` back from.
+#[must_use]
+pub fn indicator_file(cases: &[IndicatorAnswer]) -> String {
+    serde_json::json!({ "expected": cases }).to_string()
+}
+
+/// Loads an indicator version's cases from `path`; returns `Ok(Vec::new())` if it is absent.
+///
+/// # Errors
+/// Describes a file that does not read, does not parse or is past a bound of [`validate_indicator`].
+pub fn load_indicator_file(path: &Path) -> Result<Vec<IndicatorAnswer>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        read => read.map_err(|e| format!("{}: {e}", path.display()))?,
+    };
+    let IndicatorFile { expected } =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    validate_indicator(&expected)?;
+    Ok(expected)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1493,5 +1554,48 @@ mod tests {
         assert!(valid_said("line1\nline2").is_err());
         assert!(valid_said(&"x".repeat(201)).is_err());
         assert!(valid_said("1,500 short on 30 January").is_ok());
+    }
+
+    /// Cases past a bound are refused in a write, and read as none in a
+    /// version's file, as is a file that does not parse.
+    #[test]
+    fn an_indicators_cases_past_a_bound_are_refused_and_read_as_none() {
+        let case = |name: &str, times: &[i64]| -> IndicatorAnswer {
+            let bars: Vec<Value> = times.iter().map(|t| json!([t, 1, 1, 1, 1, 1])).collect();
+            serde_json::from_value(json!({
+                "name": name, "symbol": "equity:TOY", "timeframe": "15m", "bars": bars,
+                "by": "hand", "said": "one", "values": [{"at": times[0], "value": 1}]
+            }))
+            .unwrap()
+        };
+        let named = |n: usize| -> Vec<_> { (0..n).map(|i| case(&format!("c{i}"), &[0])).collect() };
+        let long: Vec<i64> = (0..8_000).map(|i| 1_767_623_400 + i * 900).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("1.expected.json");
+        for (cases, why) in [
+            (named(MAX_CASES), None),
+            (
+                named(MAX_CASES + 1),
+                Some("at most 16 expected cases; found 17"),
+            ),
+            (
+                vec![case("a", &[0]), case("a", &[0])],
+                Some("two cases are named a"),
+            ),
+            (vec![case("a", &long)], Some("`expected` is past 256 KiB")),
+            (
+                vec![case("ms", &[1_767_623_400_000])],
+                Some("ms: a bar's time is UTC seconds"),
+            ),
+        ] {
+            assert_eq!(validate_indicator(&cases).err().as_deref(), why);
+            std::fs::write(&file, indicator_file(&cases)).unwrap();
+            let held = if why.is_none() { cases } else { Vec::new() };
+            assert!(crate::desks_dir::expected(dir.path(), 1) == held, "{why:?}");
+        }
+        std::fs::write(&file, "[]").unwrap();
+        assert!(load_indicator_file(&file).is_err());
+        assert_eq!(crate::desks_dir::expected(dir.path(), 1), []);
+        assert_eq!(crate::desks_dir::expected(dir.path(), 2), []);
     }
 }

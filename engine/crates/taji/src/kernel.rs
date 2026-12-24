@@ -12,11 +12,9 @@ use std::time::{Duration, Instant};
 
 use taji_brokerage::Subject;
 use taji_chart::{ChartEngine, ChartEngineGuard, ChartPane, Pane, PaneId};
-use taji_indicators::manifest::Manifest;
 use taji_pane_layout::{Desks, PaneLayout};
-use taji_script::Report;
 
-use crate::customs::Scratch;
+use crate::customs::{Cases, Passed};
 use taji_types::DeskId;
 
 use taji_types::Timeframe;
@@ -7733,9 +7731,7 @@ impl App {
         name: String,
         source: String,
         note: String,
-        passed: impl FnOnce(&str) -> Result<(Scratch, Manifest, Report), crate::wire::Reply>
-        + Send
-        + 'static,
+        passed: impl FnOnce(&str) -> Result<Passed, crate::wire::Reply> + Send + 'static,
     ) -> crate::wire::Reply {
         if let Err(refused) = self.indicators_dir(desk) {
             return refused;
@@ -7766,7 +7762,7 @@ impl App {
         name: &str,
         source: &str,
         note: &str,
-        passed: Result<(Scratch, Manifest, Report), crate::wire::Reply>,
+        passed: Result<Passed, crate::wire::Reply>,
         answer: &mpsc::SyncSender<crate::wire::Reply>,
     ) {
         let stored = self.indicators_dir(desk).and_then(|path| {
@@ -9695,7 +9691,9 @@ impl App {
                 name,
                 source,
                 note,
-            } => Err(self.indicator_write_by(desk, name, source, note, crate::customs::passed)),
+            } => Err(self.indicator_write_by(desk, name, source, note, |source| {
+                crate::customs::passed(source, Cases::default())
+            })),
             AppVerb::IndicatorSeat {
                 desk,
                 name,
@@ -9716,7 +9714,7 @@ impl App {
                 self.seated(desk)?;
                 let (answer, pending) = mpsc::sync_channel(1);
                 self.tokio_handle.spawn_blocking(move || {
-                    let _ = answer.send(Reply::of(200, &crate::customs::check(&source)));
+                    let _ = answer.send(Reply::of(200, &crate::customs::check(&source, &[])));
                 });
                 Err(Reply::later(pending))
             }
@@ -24235,7 +24233,7 @@ mod indicator_write_tests {
             String::new(),
             move |source| {
                 gate.recv_timeout(HANG).expect("the gate opens");
-                crate::customs::passed(source)
+                crate::customs::passed(source, Cases::default())
             },
         );
         noted(&mut rig, desk);

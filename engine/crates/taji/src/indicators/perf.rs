@@ -178,8 +178,9 @@ fn the_write_route() {
             let source = format!("{ZIGZAG}{body}// write {i}\n");
             assert_eq!(source.lines().count(), 200);
             let start = Instant::now();
-            let (_, stored) = crate::customs::write(&customs, desk, dir.path(), "bf", &source, "")
-                .unwrap_or_else(|r| panic!("{}", String::from_utf8_lossy(&r.body)));
+            let (_, stored) =
+                crate::customs::write(&customs, desk, dir.path(), "bf", &source, "", None)
+                    .unwrap_or_else(|r| panic!("{}", String::from_utf8_lossy(&r.body)));
             assert!(stored);
             start.elapsed()
         })
