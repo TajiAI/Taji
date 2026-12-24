@@ -11026,6 +11026,10 @@ mod tests {
             let first = live_second();
             let second_of = |past: Option<i64>| past.map_or(MINUTE, |past| first + past);
 
+            if during.contains(&Some(0)) {
+                // Short of the stop: now only the read back keeps the next from firing.
+                print(exits, 96.0, first).await;
+            }
             for past in during {
                 print(exits, 90.0, second_of(past)).await;
             }
