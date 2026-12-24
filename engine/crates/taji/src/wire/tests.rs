@@ -9267,63 +9267,10 @@ fn sync_wire(stack: Desks, dir: std::path::PathBuf, changes: &Stamper) -> Socket
     )
 }
 
-/// `set_sync` sets the toggles it names, frames the layout, and the Desk's
-/// directory carries them into the next launch; a body naming none is a 400.
-#[test]
-fn set_sync_persists_and_frames() {
-    let (stack, _, _) = two_pane_stack();
-    let id = stack.active_id().expect("a Desk");
-    let home = tempfile::tempdir().expect("a desks dir");
-    let dir = desks_dir::create(home.path(), stack.active().expect("a Desk")).expect("its dir");
-    let changes = Stamper::booted();
-    let addr = sync_wire(stack, dir, &changes);
-    let mut events = stream(addr);
-    let verb = format!("/verb/desk/{id}/layout/set_sync");
-
-    for body in ["{}", r#"{"symbol": 1}"#, "[]"] {
-        assert_eq!(post(addr, &verb, body).0, 400, "{body}");
-    }
-    let (status, body) = post(addr, &verb, r#"{"symbol": true, "crosshair": false}"#);
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body), json!({ "node": format!("desk/{id}/layout") }));
-    assert_eq!(
-        event(&mut events),
-        (
-            "changed".to_string(),
-            json!({ "path": format!("desk/{id}/layout") })
-        )
-    );
-    let want = json!({ "symbol": true, "interval": false, "crosshair": false, "time": false, "date_range": false });
-    let (_, layout) = get(addr, &format!("/read/desk/{id}/layout"));
-    assert_eq!(json(&layout)["sync"], want, "{layout}");
-
-    let relaunched = desks_dir::load(home.path());
-    assert_eq!(json!(relaunched[0].2.sync), want);
-}
-
-/// A crypto pair, spelled with its slash, binds the pane and reads as crypto.
-#[test]
-fn set_symbol_takes_a_crypto_pair() {
-    let (stack, first, _) = two_pane_stack();
-    let id = stack.active_id().expect("a Desk");
-    let home = tempfile::tempdir().expect("a desks dir");
-    let dir = desks_dir::create(home.path(), stack.active().expect("a Desk")).expect("its dir");
-    let addr = sync_wire(stack, dir, &Stamper::booted());
-    let chart = format!("/verb/desk/{id}/chart/{first}/set_symbol");
-    for off in ["/BTC", "BTC//"] {
-        let body = json!({ "symbol": off }).to_string();
-        assert_eq!(post(addr, &chart, &body).0, 400, "{off}");
-    }
-    let (status, body) = post(addr, &chart, r#"{"symbol": "crypto:btc/usd"}"#);
-    assert_eq!(status, 200, "{body}");
-    let (_, view) = get(addr, &format!("/read/desk/{id}/chart/{first}/view"));
-    let view = json(&view);
-    assert_eq!(view["symbol"], "crypto:BTC/USD", "{view}");
-    assert_eq!(view["instrument"]["class"], "crypto", "{view}");
-}
-
-/// With symbol (interval) sync on, one `set_symbol` (`set_timeframe`) moves
-/// both panes and frames each; with it off, only the pane it names.
+/// With symbol sync off, `set_symbol` moves the pane it names, a crypto pair spelled with its slash
+/// too. `set_sync` sets the toggles it names, frames the layout, and the Desk's directory carries
+/// them into the next launch; a body naming none is a 400. With symbol (interval) sync on, one
+/// `set_symbol` (`set_timeframe`) moves both panes and frames each.
 #[test]
 fn synced_panes_follow_set_symbol_and_set_timeframe() {
     let (stack, first, second) = two_pane_stack();
@@ -9333,75 +9280,72 @@ fn synced_panes_follow_set_symbol_and_set_timeframe() {
     let changes = Stamper::booted();
     let addr = sync_wire(stack, dir, &changes);
     let mut events = stream(addr);
-    let chart = |pane: u32, verb: &str| format!("/verb/desk/{id}/chart/{pane}/{verb}");
+    let changed = |path: String| ("changed".to_string(), json!({ "path": path }));
+    let view = |pane: u32| changed(format!("desk/{id}/chart/{pane}/view"));
+    let layout = || json(&get(addr, &format!("/read/desk/{id}/layout")).1);
     let bindings = || {
-        let (_, layout) = get(addr, &format!("/read/desk/{id}/layout"));
-        json(&layout)["panes"]
+        layout()["panes"]
             .as_array()
             .expect("the panes")
             .iter()
             .map(|pane| (pane["symbol"].clone(), pane["timeframe"].clone()))
             .collect::<Vec<_>>()
     };
-    let view = |pane: u32| {
-        (
-            "changed".to_string(),
-            json!({ "path": format!("desk/{id}/chart/{pane}/view") }),
-        )
+    let both = |first: [&str; 2], second: [&str; 2]| {
+        [first, second].map(|[symbol, timeframe]| (json!(symbol), json!(timeframe)))
     };
 
-    // Off: one pane.
-    let (status, body) = post(
-        addr,
-        &chart(first, "set_symbol"),
-        r#"{"symbol": "equity:NVDA"}"#,
-    );
+    let set_symbol = format!("/verb/desk/{id}/chart/{first}/set_symbol");
+    for off in ["/BTC", "BTC//"] {
+        let body = json!({ "symbol": off }).to_string();
+        assert_eq!(post(addr, &set_symbol, &body).0, 400, "{off}");
+    }
+    let (status, body) = post(addr, &set_symbol, r#"{"symbol": "crypto:btc/usd"}"#);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(event(&mut events), view(first));
+    let read = json(&get(addr, &format!("/read/desk/{id}/chart/{first}/view")).1);
+    assert_eq!(read["symbol"], "crypto:BTC/USD", "{read}");
+    assert_eq!(read["instrument"]["class"], "crypto", "{read}");
+
+    let (status, body) = post(addr, &set_symbol, r#"{"symbol": "equity:NVDA"}"#);
     assert_eq!(status, 200, "{body}");
     assert_eq!(event(&mut events), view(first));
     assert_eq!(
         bindings(),
-        vec![
-            (json!("equity:NVDA"), json!("5m")),
-            (json!("equity:AAPL"), json!("5m"))
-        ]
+        both(["equity:NVDA", "5m"], ["equity:AAPL", "5m"])
     );
 
     let set_sync = format!("/verb/desk/{id}/layout/set_sync");
-    assert_eq!(post(addr, &set_sync, r#"{"symbol": true}"#).0, 200);
-    event(&mut events);
-    let (status, body) = post(
-        addr,
-        &chart(first, "set_symbol"),
-        r#"{"symbol": "equity:MSFT"}"#,
-    );
+    for body in ["{}", r#"{"symbol": 1}"#, "[]"] {
+        assert_eq!(post(addr, &set_sync, body).0, 400, "{body}");
+    }
+    let (status, body) = post(addr, &set_sync, r#"{"symbol": true, "crosshair": false}"#);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body), json!({ "node": format!("desk/{id}/layout") }));
+    assert_eq!(event(&mut events), changed(format!("desk/{id}/layout")));
+    let want = json!({ "symbol": true, "interval": false, "crosshair": false, "time": false, "date_range": false });
+    let read = layout();
+    assert_eq!(read["sync"], want, "{read}");
+    let relaunched = desks_dir::load(home.path());
+    assert_eq!(json!(relaunched[0].2.sync), want);
+
+    let (status, body) = post(addr, &set_symbol, r#"{"symbol": "equity:MSFT"}"#);
     assert_eq!(status, 200, "{body}");
     assert_eq!(event(&mut events), view(first));
     assert_eq!(event(&mut events), view(second));
     assert_eq!(
         bindings(),
-        vec![
-            (json!("equity:MSFT"), json!("5m")),
-            (json!("equity:MSFT"), json!("5m"))
-        ]
+        both(["equity:MSFT", "5m"], ["equity:MSFT", "5m"])
     );
 
     assert_eq!(post(addr, &set_sync, r#"{"interval": true}"#).0, 200);
     event(&mut events);
-    let (status, body) = post(
-        addr,
-        &chart(second, "set_timeframe"),
-        r#"{"timeframe": "D"}"#,
-    );
+    let set_timeframe = format!("/verb/desk/{id}/chart/{second}/set_timeframe");
+    let (status, body) = post(addr, &set_timeframe, r#"{"timeframe": "D"}"#);
     assert_eq!(status, 200, "{body}");
     assert_eq!(event(&mut events), view(second));
     assert_eq!(event(&mut events), view(first));
-    assert_eq!(
-        bindings(),
-        vec![
-            (json!("equity:MSFT"), json!("D")),
-            (json!("equity:MSFT"), json!("D"))
-        ]
-    );
+    assert_eq!(bindings(), both(["equity:MSFT", "D"], ["equity:MSFT", "D"]));
 }
 
 /// The wire, and the log of what the layout closure heard.
@@ -10022,7 +9966,8 @@ fn the_layout_read_says_an_answer_over_a_throwing_written_product_is_fault() {
 /// linked provider serves with the unlinked ones that would, and `ready` for the chart beside
 /// them. A pane no item of the recipe judges, the popup, reads `null`, not `ready`. A Desk whose
 /// recipe does not check (a table pane whose props boot kept but `check` refuses) still judges
-/// each pane from the pane alone; this world holds no `taji.table` kind.
+/// each pane from the pane alone; this world holds no `taji.table` kind. A pane built from a tool
+/// names it; a pane without one has no `from` key.
 #[test]
 fn the_layout_read_judges_each_pane_and_names_who_would_serve_it() {
     use taji_pane_layout::PaneKindRecord;
@@ -10085,17 +10030,9 @@ fn the_layout_read_judges_each_pane_and_names_who_would_serve_it() {
     let rows = judged_layout(&stack, world_without_news());
     let states = [chart, flow, table].map(|pane| judged(&rows, pane).0);
     assert_eq!(states, ["ready", "not_built", "not_built"], "{rows:?}");
-}
 
-/// A pane built from a tool names it in the layout read; a pane without one has no `from` key.
-#[test]
-fn the_layout_read_names_the_tool_a_pane_was_built_from() {
     let (mut stack, chart) = stack_with_pane("equity:AAPL");
-    let ladder = with_pane(
-        &mut stack,
-        taji_pane_layout::PaneKindRecord::Ladder,
-        Value::Null,
-    );
+    let ladder = with_pane(&mut stack, PaneKindRecord::Ladder, Value::Null);
     stack
         .active_mut()
         .expect("a Desk")
@@ -11924,42 +11861,6 @@ fn a_crossing_and_an_instant_watch_read_back_and_a_word_they_lack_is_refused() {
     }
 }
 
-/// Clone takes a list of ids and copies an active alert beside it.
-#[test]
-fn clone_copies_an_active_alert() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-    let verb = |name: &str| format!("/verb/desk/{id}/watches/{name}");
-    assert_eq!(
-        post(
-            addr,
-            &verb("add"),
-            r#"{"symbol":"equity:SPY","when":"crosses","price":770}"#
-        )
-        .0,
-        200
-    );
-    let source = json(&get(addr, &format!("/read/desk/{id}/watches")).1)[0]["id"].clone();
-    for body in ["{}", r#"{"ids":[]}"#, r#"{"ids":["x"]}"#] {
-        assert_eq!(post(addr, &verb("clone"), body).0, 400, "{body}");
-    }
-    let (status, body) = post(
-        addr,
-        &verb("clone"),
-        &json!({ "ids": [source] }).to_string(),
-    );
-    assert_eq!(status, 200, "{body}");
-    let rows = json(&get(addr, &format!("/read/desk/{id}/watches")).1);
-    assert_eq!(json(&body)["ids"][0], rows[1]["id"]);
-    assert_eq!(
-        (&rows[1]["state"], &rows[1]["price"]),
-        (&json!("active"), &json!(770.0))
-    );
-    let missing = json!({ "ids": [desk_id().0.to_string()] }).to_string();
-    assert_eq!(post(addr, &verb("clone"), &missing).0, 404);
-}
-
 /// Each watch, watchlist and pane verb takes its type's members and no other, a chart's with or
 /// without a pane in the path.
 #[test]
@@ -12018,14 +11919,16 @@ fn a_watch_watchlist_or_pane_verb_refuses_an_unknown_member() {
     }
 }
 
-/// The Create alert dialog's body reads back whole; edit restarts, pause
-/// stops, remove names the id, a bad body is 400 and an unknown id 404.
+/// The Create alert dialog's body reads back whole; edit restarts, pause stops, clone takes a list
+/// of ids and copies an active alert beside it, remove names the id, a bad body is 400 and an
+/// unknown id 404.
 #[test]
-fn an_alert_adds_edits_and_pauses() {
+fn an_alert_adds_pauses_edits_clones_and_removes() {
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, _app) = app_wire(&changes, Some(id));
     let verb = |name: &str| format!("/verb/desk/{id}/watches/{name}");
+    let read = || json(&get(addr, &format!("/read/desk/{id}/watches")).1);
     for body in [
         r#"{"symbol":"equity:SPY","when":"inside_channel","price":770}"#,
         r#"{"symbol":"equity:SPY","when":"crosses","price":770,"trigger":"twice"}"#,
@@ -12040,16 +11943,10 @@ fn an_alert_adds_edits_and_pauses() {
         r#"{"symbol":"equity:spy","when":"entering_channel","price":770,"upper":780,"trigger":"every","expires_utc":null,"message":"","notify":{"toast":true,"sound":false}}"#,
     );
     assert_eq!(status, 200, "{body}");
-    let rows = json(&get(addr, &format!("/read/desk/{id}/watches")).1);
-    let row = &rows[0];
+    let row = &read()[0];
     assert_eq!(
-        (&row["when"], &row["upper"], &row["trigger"], &row["state"]),
-        (
-            &json!("entering_channel"),
-            &json!(780.0),
-            &json!("every"),
-            &json!("active")
-        )
+        json!([row["when"], row["upper"], row["trigger"], row["state"]]),
+        json!(["entering_channel", 780.0, "every", "active"])
     );
     assert_eq!(
         row["message"],
@@ -12066,8 +11963,7 @@ fn an_alert_adds_edits_and_pauses() {
     let pause = format!(r#"{{"id":"{watch}"}}"#);
     assert_eq!(post(addr, &verb("pause"), &pause).0, 200);
     assert_eq!(post(addr, &verb("pause"), &pause).0, 409, "paused already");
-    let rows = json(&get(addr, &format!("/read/desk/{id}/watches")).1);
-    assert_eq!(rows[0]["state"], "paused");
+    assert_eq!(read()[0]["state"], "paused");
 
     for body in [
         r#"{"price":1}"#.to_string(),
@@ -12085,21 +11981,29 @@ fn an_alert_adds_edits_and_pauses() {
         &format!(r#"{{"id":"{watch}","when":"crosses","price":775.5,"message":"breakout"}}"#),
     );
     assert_eq!(status, 200, "{body}");
-    let rows = json(&get(addr, &format!("/read/desk/{id}/watches")).1);
+    let row = &read()[0];
     assert_eq!(
-        (
-            &rows[0]["state"],
-            &rows[0]["when"],
-            &rows[0]["upper"],
-            &rows[0]["message"]
-        ),
-        (
-            &json!("active"),
-            &json!("crosses"),
-            &json!(null),
-            &json!("breakout")
-        )
+        json!([row["state"], row["when"], row["upper"], row["message"]]),
+        json!(["active", "crosses", null, "breakout"])
     );
+
+    let crossing = r#"{"symbol":"equity:SPY","when":"crosses","price":770}"#;
+    assert_eq!(post(addr, &verb("add"), crossing).0, 200);
+    let source = read()[1]["id"].clone();
+    for body in ["{}", r#"{"ids":[]}"#, r#"{"ids":["x"]}"#] {
+        assert_eq!(post(addr, &verb("clone"), body).0, 400, "{body}");
+    }
+    let ids = json!({ "ids": [source] }).to_string();
+    let (status, body) = post(addr, &verb("clone"), &ids);
+    assert_eq!(status, 200, "{body}");
+    let copy = &read()[2];
+    assert_eq!(json(&body)["ids"][0], copy["id"]);
+    assert_eq!(
+        (&copy["state"], &copy["price"]),
+        (&json!("active"), &json!(770.0))
+    );
+    let missing = json!({ "ids": [desk_id().0.to_string()] }).to_string();
+    assert_eq!(post(addr, &verb("clone"), &missing).0, 404);
 
     // Removing answers the id it removed.
     let (status, body) = post(addr, &verb("remove"), &format!(r#"{{"id":"{watch}"}}"#));
@@ -12359,74 +12263,19 @@ fn the_calendar_serves_each_class_and_root_its_own_sessions() {
     }
 }
 
-/// ⌘W by id: any pane, whoever opened it, focused or not, including the last.
+/// `keep`, `set_props` and `close_pane` reach the app parsed, a body off their words refused before
+/// it is asked. ⌘W by id closes any pane, whoever opened it, focused or not, including the last.
 #[test]
-fn close_pane_takes_a_pane_id_and_closes_the_last() {
+fn the_pane_verbs_reach_the_app_parsed_and_close_pane_closes_the_last() {
     let id = desk_id();
     let other = desk_id();
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
     app.lock().expect("the app").desks.push(meta(other));
     let mut events = stream(addr);
-    let close = format!("/verb/desk/{id}/layout/close_pane");
-
-    // The id is `RemovePaneCmd.pane_id`'s integer, refused before the app is asked.
-    for body in [
-        "",
-        "{}",
-        r#"{"pane_id":"two"}"#,
-        r#"{"pane_id":4294967296}"#,
-    ] {
-        let (status, answer) = post(addr, &close, body);
-        assert_eq!(status, 400, "{body}: {answer}");
-    }
-
-    let (status, body) = post(addr, &close, r#"{"pane_id":9}"#);
-    assert_eq!(status, 404, "{body}");
-    assert_eq!(json(&body)["reason"], "no pane 9");
-
-    let (status, body) = post(
-        addr,
-        &format!("/verb/desk/{other}/layout/close_pane"),
-        r#"{"pane_id":2}"#,
-    );
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(json(&body)["reason"], "not the active Desk");
-
-    let (status, body) = post(addr, &close, r#"{"pane_id":2}"#);
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["node"], format!("desk/{id}/layout"));
-    assert_eq!(event(&mut events).1["path"], format!("desk/{id}/layout"));
-
-    let (status, body) = post(addr, &close, r#"{"pane_id":1}"#);
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["node"], format!("desk/{id}/layout"));
-    assert_eq!(event(&mut events).1["path"], format!("desk/{id}/layout"));
-
-    assert_eq!(
-        app.lock().expect("the app").heard,
-        [
-            AppVerb::ClosePane { desk: id, pane: 9 },
-            AppVerb::ClosePane {
-                desk: other,
-                pane: 2,
-            },
-            AppVerb::ClosePane { desk: id, pane: 2 },
-            AppVerb::ClosePane { desk: id, pane: 1 },
-        ],
-    );
-}
-
-/// `keep` and `set_props` reach the app parsed, a body off their words
-/// refused before it is asked.
-#[test]
-fn keep_and_set_props_reach_the_app_parsed() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(id));
-    let mut events = stream(addr);
-    let keep = format!("/verb/desk/{id}/layout/keep");
-    let set_props = format!("/verb/desk/{id}/layout/set_props");
+    let layout = format!("desk/{id}/layout");
+    let [keep, set_props, close] =
+        ["keep", "set_props", "close_pane"].map(|verb| format!("/verb/{layout}/{verb}"));
 
     for (route, body) in [
         (&keep, "{}"),
@@ -12435,6 +12284,11 @@ fn keep_and_set_props_reach_the_app_parsed() {
         (&set_props, r#"{"pane":2}"#),
         (&set_props, r#"{"props":{}}"#),
         (&set_props, r#"{"pane":2,"props":{},"kind":"taji.card"}"#),
+        // The id is `RemovePaneCmd.pane_id`'s integer.
+        (&close, ""),
+        (&close, "{}"),
+        (&close, r#"{"pane_id":"two"}"#),
+        (&close, r#"{"pane_id":4294967296}"#),
     ] {
         let (status, answer) = post(addr, route, body);
         assert_eq!(status, 400, "{route} {body}: {answer}");
@@ -12442,7 +12296,6 @@ fn keep_and_set_props_reach_the_app_parsed() {
 
     let (status, body) = post(addr, &keep, r#"{"pane":9}"#);
     assert_eq!((status, json(&body)["error"].as_str()), (404, Some("pane")));
-
     let (status, body) = post(
         addr,
         &keep,
@@ -12450,12 +12303,25 @@ fn keep_and_set_props_reach_the_app_parsed() {
     );
     assert_eq!(status, 200, "{body}");
     assert_eq!(json(&body)["released"], json!([]));
-    assert_eq!(event(&mut events).1["path"], format!("desk/{id}/layout"));
-
+    assert_eq!(event(&mut events).1["path"], layout);
     let (status, body) = post(addr, &set_props, r#"{"pane":1,"props":{"study":"s1"}}"#);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["node"], format!("desk/{id}/layout"));
-    assert_eq!(event(&mut events).1["path"], format!("desk/{id}/layout"));
+    assert_eq!(json(&body)["node"], layout);
+    assert_eq!(event(&mut events).1["path"], layout);
+
+    let (status, body) = post(addr, &close, r#"{"pane_id":9}"#);
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(json(&body)["reason"], "no pane 9");
+    let elsewhere = format!("/verb/desk/{other}/layout/close_pane");
+    let (status, body) = post(addr, &elsewhere, r#"{"pane_id":2}"#);
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(json(&body)["reason"], "not the active Desk");
+    for pane in [2, 1] {
+        let (status, body) = post(addr, &close, &format!(r#"{{"pane_id":{pane}}}"#));
+        assert_eq!(status, 200, "{pane}: {body}");
+        assert_eq!(json(&body)["node"], layout, "{pane}");
+        assert_eq!(event(&mut events).1["path"], layout, "{pane}");
+    }
 
     assert_eq!(
         app.lock().expect("the app").heard,
@@ -12483,6 +12349,13 @@ fn keep_and_set_props_reach_the_app_parsed() {
                 pane: 1,
                 props: json!({"study": "s1"}),
             },
+            AppVerb::ClosePane { desk: id, pane: 9 },
+            AppVerb::ClosePane {
+                desk: other,
+                pane: 2,
+            },
+            AppVerb::ClosePane { desk: id, pane: 2 },
+            AppVerb::ClosePane { desk: id, pane: 1 },
         ],
     );
 }
@@ -12561,38 +12434,6 @@ fn a_new_desk_becomes_the_active_one_at_a_path_holding_its_instructions() {
     assert_eq!(post(addr, "/verb/desks/new", "{}").0, 400);
     let long = json!({ "name": "long", "instructions": "a".repeat(64 * 1024 + 1) });
     assert_eq!(post(addr, "/verb/desks/new", &long.to_string()).0, 400);
-}
-
-/// The Desks' order reaches the app as ids, and the list reads in it; an id
-/// that is not a uuid is 400 before the app hears anything.
-#[test]
-fn desks_order_reaches_the_app_and_the_list_reads_in_it() {
-    let changes = Stamper::booted();
-    let first = desk_id();
-    let (addr, _app) = app_wire(&changes, Some(first));
-    let first = first.to_string();
-    let (_, body) = post(addr, "/verb/desks/new", r#"{"name":"second"}"#);
-    let second = json(&body)["desk"].as_str().expect("a desk").to_string();
-    let listed = |addr| -> Vec<String> {
-        json(&get(addr, "/read/desks").1)
-            .as_array()
-            .expect("the list")
-            .iter()
-            .map(|row| row["id"].as_str().expect("an id").to_string())
-            .collect()
-    };
-    assert_eq!(listed(addr), [first.clone(), second.clone()]);
-    for body in ["{}", r#"{"ids":["not-a-uuid"]}"#, r#"{"ids":[1]}"#] {
-        assert_eq!(post(addr, "/verb/desks/order", body).0, 400, "{body}");
-    }
-    let flipped = json!({ "ids": [second, first] });
-    let (status, body) = post(addr, "/verb/desks/order", &flipped.to_string());
-    assert_eq!(
-        (status, json(&body)["node"].clone()),
-        (200, json!("desks")),
-        "{body}"
-    );
-    assert_eq!(listed(addr), [second, first]);
 }
 
 /// A query word in a Desk's name outweighs one in its instructions, and a Desk
@@ -12684,10 +12525,11 @@ async fn the_wire_serves_its_openapi_document() {
     assert!(document["paths"]["/read/openapi"]["get"].is_object());
 }
 
-/// What `write` puts under `documents/` lists and reads back; a file that is
-/// not text is 415, and a name that is not a document's is refused.
+/// What `write` puts under `documents/` lists and reads back; a file that is not text is 415. It
+/// takes `DESK.md` and `documents/<name>` alone: a crate's path under the Desk is a plugin's to
+/// write, never this verb's.
 #[test]
-fn a_written_document_reads_back() {
+fn a_written_document_reads_back_and_a_path_beside_the_documents_is_refused() {
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, _app) = app_wire(&changes, Some(id));
@@ -12739,12 +12581,20 @@ fn a_written_document_reads_back() {
         404
     );
 
-    for file in ["../x", "documents/a/b", ""] {
-        let write = json!({ "file": file, "body": "x" }).to_string();
+    for file in [
+        "../x",
+        "documents/a/b",
+        "",
+        "crates/breakout/src/lib.rs",
+        "breakout/Cargo.toml",
+        "desk.json",
+    ] {
+        let refused = json!({ "file": file, "body": "x" }).to_string();
+        let (status, body) = post(addr, &format!("/verb/desk/{desk}/write"), &refused);
         assert_eq!(
-            post(addr, &format!("/verb/desk/{desk}/write"), &write).0,
-            400,
-            "{file}"
+            (status, json(&body)["error"].clone()),
+            (400, json!("bad_ask")),
+            "{file}: {body}"
         );
     }
     let long = json!({ "file": "DESK.md", "body": "a".repeat(64 * 1024 + 1) }).to_string();
@@ -12753,54 +12603,6 @@ fn a_written_document_reads_back() {
         (status, json(&body)["reason"].clone()),
         (400, json!("too long"))
     );
-}
-
-#[test]
-fn a_switch_over_the_wire_moves_the_root() {
-    let id = desk_id();
-    let other = desk_id();
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(id));
-    app.lock().expect("the app").desks.push(meta(other));
-    let mut events = stream(addr);
-
-    let (status, body) = post(addr, &format!("/verb/desk/{other}/switch"), "");
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["desk"], other.to_string(), "{body}");
-    assert_eq!(event(&mut events).1["path"], "ui/active");
-
-    let root = json(&get(addr, "/").1);
-    assert_eq!(root["active"], other.to_string(), "{root}");
-    // The tree under it is the Desk that is active NOW.
-    assert_eq!(root["desk"]["desk"], other.to_string(), "{root}");
-    assert_eq!(
-        json(&get(addr, "/describe/desks").1)["line"],
-        "2 desks, active open drive",
-    );
-}
-
-#[test]
-fn a_rename_over_the_wire_lands_on_the_row() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-    let mut events = stream(addr);
-
-    let (status, body) = post(
-        addr,
-        &format!("/verb/desk/{id}/rename"),
-        r#"{"name":"  afternoon fade  "}"#,
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["desk"], id.to_string(), "{body}");
-    assert_eq!(event(&mut events).1["path"], format!("desk/{id}/meta"));
-
-    let desks = json(&get(addr, "/read/desks").1);
-    assert_eq!(desks[0]["name"], "afternoon fade", "{desks}");
-
-    let (status, body) = post(addr, &format!("/verb/desk/{id}/rename"), r#"{"name":"  "}"#);
-    assert_eq!(status, 400);
-    assert_eq!(json(&body)["reason"], "type a name for the desk");
 }
 
 // ── custom indicators on a Desk ──────────────────────────────────────────
@@ -13626,14 +13428,31 @@ fn a_metered_link_waits_on_the_device_budget() {
     );
 }
 
-/// What an external agent writes on the Desk: the note lands, the node counts
-/// it, and the change frames — and a note with no text is not a note.
+/// What an external agent writes on the Desk: the note lands, the node counts it, and the change
+/// frames, and a note with no text is not a note. A range on the read that cannot be answered,
+/// backwards or unparsable, is 400 `bad_ask`.
 #[test]
 fn a_note_added_over_the_wire_lands_on_the_desk_and_frames() {
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, _app) = app_wire(&changes, Some(id));
     let mut events = stream(addr);
+
+    let ranged = |range: &str| get(addr, &format!("/read/desk/{id}/notes?{range}"));
+    for bad in ["from=20&to=10", "from=yesterday"] {
+        let (status, body) = ranged(bad);
+        assert_eq!(
+            (status, json(&body)["error"].clone()),
+            (400, json!("bad_ask")),
+            "{bad}: {body}"
+        );
+    }
+    let (status, body) = ranged("from=10&to=10");
+    assert_eq!(
+        (status, json(&body)),
+        (200, json!([])),
+        "a span of one instant"
+    );
 
     let (status, body) = post(
         addr,
@@ -13722,27 +13541,73 @@ fn a_notes_author_is_its_tokens() {
     );
 }
 
-/// Irreversible: the row leaves the list, the last Desk too, and then the root
-/// has none.
+/// Desks over the wire: the list reads in the order set, an id that is not a uuid refused before
+/// the app hears it; a switch moves the root and the tree under it; a rename lands on the row,
+/// trimmed; a delete, irreversible, takes the row, the last Desk's too, and then the root has none.
 #[test]
-fn a_delete_over_the_wire_removes_the_desk_down_to_none() {
-    let id = desk_id();
-    let other = desk_id();
-    let stranger = desk_id();
+fn desks_are_ordered_switched_renamed_and_deleted_down_to_none() {
+    let (id, stranger) = (desk_id(), desk_id());
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
-    app.lock().expect("the app").desks.push(meta(other));
+    let (_, body) = post(addr, "/verb/desks/new", r#"{"name":"second"}"#);
+    let second = json(&body)["desk"].as_str().expect("a desk").to_string();
+    let other = app.lock().expect("the app").active.expect("a Desk");
+    assert_eq!(other.to_string(), second);
+    app.lock().expect("the app").heard.clear();
+    let first = id.to_string();
+    let listed = || -> Vec<String> {
+        json(&get(addr, "/read/desks").1)
+            .as_array()
+            .expect("the list")
+            .iter()
+            .map(|row| row["id"].as_str().expect("an id").to_string())
+            .collect()
+    };
+
+    assert_eq!(listed(), [first.clone(), second.clone()]);
+    for body in ["{}", r#"{"ids":["not-a-uuid"]}"#, r#"{"ids":[1]}"#] {
+        assert_eq!(post(addr, "/verb/desks/order", body).0, 400, "{body}");
+    }
+    let flipped = json!({ "ids": [second, first] });
+    let (status, body) = post(addr, "/verb/desks/order", &flipped.to_string());
+    assert_eq!(
+        (status, json(&body)["node"].clone()),
+        (200, json!("desks")),
+        "{body}"
+    );
+    assert_eq!(listed(), [second.clone(), first.clone()]);
     let mut events = stream(addr);
+
+    let (status, body) = post(addr, &format!("/verb/desk/{id}/switch"), "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["desk"], first, "{body}");
+    assert_eq!(event(&mut events).1["path"], "ui/active");
+    let root = json(&get(addr, "/").1);
+    assert_eq!(root["active"], first, "{root}");
+    // The tree under it is the Desk that is active NOW.
+    assert_eq!(root["desk"]["desk"], first, "{root}");
+    assert_eq!(
+        json(&get(addr, "/describe/desks").1)["line"],
+        "2 desks, active open drive",
+    );
+
+    let rename = format!("/verb/desk/{id}/rename");
+    let (status, body) = post(addr, &rename, r#"{"name":"  afternoon fade  "}"#);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["desk"], first, "{body}");
+    assert_eq!(event(&mut events).1["path"], format!("desk/{id}/meta"));
+    let desks = json(&get(addr, "/read/desks").1);
+    assert_eq!(desks[1]["name"], "afternoon fade", "{desks}");
+    let (status, body) = post(addr, &rename, r#"{"name":"  "}"#);
+    assert_eq!(status, 400);
+    assert_eq!(json(&body)["reason"], "type a name for the desk");
 
     // The active Desk went, so the active one changed.
     let (status, body) = post(addr, &format!("/verb/desk/{id}/delete"), "");
     assert_eq!(status, 200, "{body}");
-    assert_eq!(json(&body)["desk"], id.to_string(), "{body}");
+    assert_eq!(json(&body)["desk"], first, "{body}");
     assert_eq!(event(&mut events).1["path"], "ui/active");
-    let rows = json(&get(addr, "/read/desks").1);
-    assert_eq!(rows.as_array().expect("a list").len(), 1, "{rows}");
-    assert_eq!(rows[0]["id"], other.to_string(), "{rows}");
-
+    assert_eq!(listed(), [second]);
     // The only Desk goes too, and it was the active one.
     let (status, body) = post(addr, &format!("/verb/desk/{other}/delete"), "");
     assert_eq!(status, 200, "{body}");
@@ -13751,13 +13616,20 @@ fn a_delete_over_the_wire_removes_the_desk_down_to_none() {
     assert_eq!(root["active"], Value::Null, "{root}");
     assert_eq!(root["desks"], json!([]), "{root}");
     assert_eq!(root["desk"], Value::Null, "{root}");
-
     let (status, body) = post(addr, &format!("/verb/desk/{stranger}/delete"), "");
     assert_eq!(status, 404, "{body}");
 
     assert_eq!(
         app.lock().expect("the app").heard,
         [
+            AppVerb::DeskOrder {
+                ids: vec![other, id]
+            },
+            AppVerb::Switch { desk: id },
+            AppVerb::Rename {
+                desk: id,
+                name: "afternoon fade".into(),
+            },
             AppVerb::Delete { desk: id },
             AppVerb::Delete { desk: other },
             AppVerb::Delete { desk: stranger },
@@ -14011,14 +13883,16 @@ fn unset_sources_body() -> Value {
     json!({ "desk": null, "items": [], "chat": null, "at_utc": null })
 }
 
-/// The window's cursor: posted whole, read back at `ui/cursor`, framed there;
-/// a pane the Desk does not hold is 404.
+/// The window's cursor, posted whole, and the agent's point, set with the Desk's chart pane when
+/// `pane` is absent and cleared by `{}`: each reads back at its node and is framed there; a missing
+/// field or a long label is 400, a pane the Desk does not hold 404.
 #[test]
-fn the_cursor_is_posted_and_read_over_the_wire() {
+fn the_cursor_and_the_point_are_posted_and_read_over_the_wire() {
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, _app) = app_wire(&changes, Some(id));
     assert_eq!(json(&get(addr, "/read/ui/cursor").1), unset_cursor_body());
+    assert_eq!(json(&get(addr, "/read/ui/point").1), unset_point_body());
     let mut events = stream(addr);
 
     let (status, body) = post(
@@ -14030,21 +13904,15 @@ fn the_cursor_is_posted_and_read_over_the_wire() {
     assert_eq!(event(&mut events).1["path"], "ui/cursor");
     let cursor = json(&get(addr, "/read/ui/cursor").1);
     assert_eq!(
-        (
-            &cursor["pane"],
-            &cursor["time"],
-            &cursor["price"],
-            &cursor["selection"]
-        ),
-        (
-            &json!(1),
-            &json!(1_759_258_800),
-            &json!(231.4),
-            &json!(["a"])
-        ),
+        json!([
+            cursor["pane"],
+            cursor["time"],
+            cursor["price"],
+            cursor["selection"]
+        ]),
+        json!([1, 1_759_258_800, 231.4, ["a"]]),
         "{cursor}"
     );
-
     let (status, body) = post(
         addr,
         "/verb/ui/cursor",
@@ -14057,17 +13925,45 @@ fn the_cursor_is_posted_and_read_over_the_wire() {
         (&Value::Null, &json!([]))
     );
 
-    assert_eq!(
-        post(
-            addr,
-            "/verb/ui/cursor",
-            &format!(r#"{{"desk":"{id}","pane":9}}"#)
-        )
-        .0,
-        404
+    let mut events = stream(addr);
+    let (status, body) = post(
+        addr,
+        "/verb/ui/point",
+        &format!(r#"{{"desk":"{id}","time":1759258800,"price":231.4,"label":"stop here"}}"#),
     );
-    for body in [r#"{"pane":1}"#.to_string(), format!(r#"{{"desk":"{id}"}}"#)] {
-        assert_eq!(post(addr, "/verb/ui/cursor", &body).0, 400, "{body}");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(event(&mut events).1["path"], "ui/point");
+    let point = json(&get(addr, "/read/ui/point").1);
+    assert_eq!(
+        json!([point["pane"], point["time"], point["price"], point["label"]]),
+        json!([1, 1_759_258_800, 231.4, "stop here"]),
+        "{point}"
+    );
+    assert_eq!(post(addr, "/verb/ui/point", "{}").0, 200);
+    assert_eq!(event(&mut events).1["path"], "ui/point");
+    assert_eq!(json(&get(addr, "/read/ui/point").1), unset_point_body());
+
+    let long = "x".repeat(81);
+    for (verb, body, status) in [
+        ("cursor", format!(r#"{{"desk":"{id}","pane":9}}"#), 404),
+        ("cursor", r#"{"pane":1}"#.to_string(), 400),
+        ("cursor", format!(r#"{{"desk":"{id}"}}"#), 400),
+        (
+            "point",
+            format!(r#"{{"desk":"{id}","pane":9,"time":1,"price":1}}"#),
+            404,
+        ),
+        ("point", format!(r#"{{"desk":"{id}","price":1}}"#), 400),
+        ("point", format!(r#"{{"desk":"{id}","time":1}}"#), 400),
+        ("point", r#"{"time":1,"price":1}"#.to_string(), 400),
+        (
+            "point",
+            format!(r#"{{"desk":"{id}","time":1,"price":1,"label":"{long}"}}"#),
+            400,
+        ),
+    ] {
+        let answered = post(addr, &format!("/verb/ui/{verb}"), &body).0;
+        assert_eq!(answered, status, "{verb}: {body}");
     }
 }
 
@@ -14141,65 +14037,6 @@ fn the_cursor_and_point_die_with_their_desk() {
         unset_takeaway_body()
     );
     assert_eq!(json(&get(addr, "/read/ui/sources").1), unset_sources_body());
-}
-
-/// The agent's point: set with the Desk's chart pane when `pane` is absent,
-/// framed at `ui/point`, cleared by `{}`; a missing field or a long label is
-/// 400, a pane the Desk does not hold 404.
-#[test]
-fn the_point_is_posted_and_cleared_over_the_wire() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(id));
-    assert_eq!(json(&get(addr, "/read/ui/point").1), unset_point_body());
-    let mut events = stream(addr);
-
-    let (status, body) = post(
-        addr,
-        "/verb/ui/point",
-        &format!(r#"{{"desk":"{id}","time":1759258800,"price":231.4,"label":"stop here"}}"#),
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(event(&mut events).1["path"], "ui/point");
-    let point = json(&get(addr, "/read/ui/point").1);
-    assert_eq!(
-        (
-            &point["pane"],
-            &point["time"],
-            &point["price"],
-            &point["label"]
-        ),
-        (
-            &json!(1),
-            &json!(1_759_258_800),
-            &json!(231.4),
-            &json!("stop here")
-        ),
-        "{point}"
-    );
-
-    assert_eq!(post(addr, "/verb/ui/point", "{}").0, 200);
-    assert_eq!(event(&mut events).1["path"], "ui/point");
-    assert_eq!(json(&get(addr, "/read/ui/point").1), unset_point_body());
-
-    assert_eq!(
-        post(
-            addr,
-            "/verb/ui/point",
-            &format!(r#"{{"desk":"{id}","pane":9,"time":1,"price":1}}"#)
-        )
-        .0,
-        404
-    );
-    let long = "x".repeat(81);
-    for body in [
-        format!(r#"{{"desk":"{id}","price":1}}"#),
-        format!(r#"{{"desk":"{id}","time":1}}"#),
-        r#"{"time":1,"price":1}"#.to_string(),
-        format!(r#"{{"desk":"{id}","time":1,"price":1,"label":"{long}"}}"#),
-    ] {
-        assert_eq!(post(addr, "/verb/ui/point", &body).0, 400, "{body}");
-    }
 }
 
 /// The agent's takeaway: held whole with its `at_utc`, framed at
@@ -14633,36 +14470,34 @@ fn set_view_takes_the_views_words_and_refuses_the_rest() {
     }
 }
 
-/// `set_provider` takes a pin or `null`, its pane the path's or `pane_id`;
-/// a word that is no provider or handle is 400, as is an absent `provider`:
-/// whether a pin is linked the kernel judges.
+/// A pane's pin and width reach the app parsed, the pane the path's or `pane_id`. `set_provider`
+/// takes a pin or `null`; a word that is no provider or handle is 400, as is an absent `provider`:
+/// whether a pin is linked the kernel judges. `set_width` takes the plot's px and px a bar, each
+/// positive.
 #[test]
-fn set_provider_parses_the_pin() {
+fn set_provider_parses_the_pin_and_set_width_takes_positive_px() {
     let id = desk_id();
     let changes = Stamper::booted();
     let (addr, app) = app_wire(&changes, Some(id));
     let verb = format!("/verb/desk/{id}/chart/set_provider");
-    let heard = |provider| AppVerb::SetProvider {
-        desk: id,
-        pane: Some(1),
-        provider,
+    let heard = || app.lock().expect("the app").heard.last().cloned();
+    let pinned = |provider| {
+        Some(AppVerb::SetProvider {
+            desk: id,
+            pane: Some(1),
+            provider,
+        })
     };
     assert_eq!(
         post(addr, &verb, r#"{"pane_id": 1, "provider": "edgar"}"#).0,
         200
     );
-    assert_eq!(
-        app.lock().expect("the app").heard.last(),
-        Some(&heard(Some(taji_edgar::provider())))
-    );
+    assert_eq!(heard(), pinned(Some(taji_edgar::provider())));
     assert_eq!(
         post(addr, &verb, r#"{"pane_id": 1, "provider": null}"#).0,
         200
     );
-    assert_eq!(
-        app.lock().expect("the app").heard.last(),
-        Some(&heard(None))
-    );
+    assert_eq!(heard(), pinned(None));
     let (status, reply) = post(addr, &verb, r#"{"pane_id": 1, "provider": "nobody"}"#);
     assert_eq!(
         (status, json(&reply)["error"].clone()),
@@ -14679,20 +14514,12 @@ fn set_provider_parses_the_pin() {
         post(addr, &pane, r#"{"pane_id": 2, "provider": null}"#).0,
         400
     );
-}
 
-/// `set_width` takes the plot's px and px a bar, each positive, its pane
-/// the path's or the Desk's chart pane.
-#[test]
-fn set_width_takes_positive_px() {
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (addr, app) = app_wire(&changes, Some(id));
     let verb = format!("/verb/desk/{id}/chart/1/set_width");
     assert_eq!(post(addr, &verb, r#"{"width": 900, "spacing": 6}"#).0, 200);
     assert_eq!(
-        app.lock().expect("the app").heard.last(),
-        Some(&AppVerb::SetWidth {
+        heard(),
+        Some(AppVerb::SetWidth {
             desk: id,
             pane: Some(1),
             width: 900.0,
@@ -16423,28 +16250,6 @@ async fn every_path_the_root_names_answers_a_read_and_a_describe() {
     }
 }
 
-/// A tree read's range that cannot be answered is 400 `bad_ask` over the wire.
-#[test]
-fn a_backwards_or_unparsable_range_on_a_tree_read_is_400() {
-    let changes = Stamper::booted();
-    let id = desk_id();
-    let addr = trading_wire(Some((id, Tree::new(id))), None, &changes, unspawned());
-    for bad in ["from=20&to=10", "from=yesterday"] {
-        let (status, body) = get(addr, &format!("/read/desk/{id}/notes?{bad}"));
-        assert_eq!(
-            (status, json(&body)["error"].clone()),
-            (400, json!("bad_ask")),
-            "{bad}: {body}"
-        );
-    }
-    let (status, body) = get(addr, &format!("/read/desk/{id}/notes?from=10&to=10"));
-    assert_eq!(
-        (status, json(&body)),
-        (200, json!([])),
-        "a span of one instant"
-    );
-}
-
 /// A plane that counts every call, so a test can show none was made.
 #[derive(Default)]
 struct Untouched(std::sync::atomic::AtomicUsize);
@@ -17273,58 +17078,6 @@ fn a_metered_product_over_the_device_budget_is_refused_and_buys_nothing() {
             }
         }
     }
-}
-
-/// A `holdings` dry run answers the 13F sets a buy would download beside its price.
-#[test]
-fn a_holdings_dry_run_answers_its_sets() {
-    struct Sets;
-    #[async_trait::async_trait]
-    impl HistoryPlane for Sets {
-        async fn fetch(
-            &self,
-            ask: &taji_brokerage::Get,
-            _: &taji_brokerage::Policy,
-            _: &Paid,
-        ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
-            let mut answer =
-                taji_trading::hub::priced_answer(ask, taji_databento::provider(), Decimal::ZERO);
-            answer.parts[0].rows = taji_brokerage::Rows::Native(vec![json!({
-                "bytes": 3,
-                "sets": [{"name": "2024q1", "bytes": 3}, {"name": "2024q2", "bytes": null}],
-            })]);
-            Ok(answer)
-        }
-    }
-    let cache = tempfile::tempdir().expect("a temp cache");
-    let store = Store::new(cache.path().to_path_buf());
-    let desks = tempfile::tempdir().expect("a temp desks dir");
-    let desk = Desk::new(PaneLayout::create());
-    desks_dir::create(desks.path(), &desk).expect("the desk");
-    let body = format!(
-        r#"{{"desk_id":"{}","product":"holdings","filer":"0001067983","quarters":2,"dry_run":true}}"#,
-        desk.id
-    );
-    let reply = super::data::fetch_with(
-        body.as_bytes(),
-        &store,
-        Some(desks.path()),
-        desks.path(),
-        FAKE_NOW,
-        &Sets,
-        None,
-    );
-    super::answers::held("POST", "/fetch", &body, &reply);
-    assert_eq!(
-        (
-            reply.status,
-            std::str::from_utf8(&reply.body).expect("UTF-8")
-        ),
-        (
-            200,
-            r#"{"budget_usd":"0","bytes":3,"class":"equity","cost_usd":"0","product":"holdings","provider":"databento","sets":[{"bytes":3,"name":"2024q1"},{"bytes":null,"name":"2024q2"}],"spent_usd":"0"}"#
-        )
-    );
 }
 
 /// A tick buy of more than one symbol is 400: a quote prices one symbol.
@@ -20295,16 +20048,19 @@ fn a_repeat_fetch_ending_now_is_cached() {
     }
 }
 
-/// Raw AAPL daily cached: a split-spinoff dry run over the same range is
-/// priced, not `cached`, and one asking `raw` is — a dataset on another basis
-/// is no answer, whichever came first.
+/// A dataset answers an ask of its own basis alone, whichever came first: with raw AAPL daily
+/// cached, a split-spinoff dry run over the same range is priced, not `cached`, and one asking `raw`
+/// is. Databento's bars are raw at both doors: `fetch` naming it takes raw when the ask states no
+/// basis, and `get/bars` passes `adjustment=raw` on.
 #[test]
-fn a_cached_dataset_of_another_adjustment_prices_the_fetch() {
+fn a_bars_dataset_is_held_on_its_basis_and_databentos_is_raw_at_both_doors() {
     use super::data;
 
     const NOW: i64 = 1_800_000_000;
     const JAN_2_2024: i64 = 1_704_153_600;
     const DAY: i64 = 86_400;
+    // After `EQUS.SUMMARY` starts, so the date does not refuse it.
+    const FROM: i64 = 1_719_792_000 + 86_400;
     let cache = tempfile::tempdir().expect("a temp cache");
     let store = Store::new(cache.path().to_path_buf());
     let desks = tempfile::tempdir().expect("a temp desks dir");
@@ -20313,25 +20069,23 @@ fn a_cached_dataset_of_another_adjustment_prices_the_fetch() {
     crate::data::budget::set_device_at(desks.path(), Decimal::ONE).expect("a ceiling");
     desks_dir::create(desks.path(), &desk).expect("the desk");
     let id = desk.id.to_string();
-    let hub = FakeHub::new(
-        Decimal::new(25, 2),
-        vec![taji_types::OHLCV {
-            time: JAN_2_2024,
-            open: d(185.0),
-            high: d(186.0),
-            low: d(184.0),
-            close: d(185.5),
+    let hub = |provider, time, [open, high, low, close]: [f64; 4]| {
+        let bar = taji_types::OHLCV {
+            time,
+            open: d(open),
+            high: d(high),
+            low: d(low),
+            close: d(close),
             volume: d(1_000.0),
             vwap: None,
             ..taji_types::OHLCV::default()
-        }],
-        &store,
-    )
-    .linking(vec![taji_alpaca::provider()]);
-    let fetch = |extra: &str| {
+        };
+        FakeHub::new(Decimal::new(25, 2), vec![bar], &store).linking(vec![provider])
+    };
+    let fetch = |hub: &FakeHub, symbol: &str, from: i64, extra: &str| {
         let body = format!(
-            r#"{{"desk_id":"{id}","symbols":"equity:AAPL","timeframe":"D","from":{JAN_2_2024},"to":{}{extra}}}"#,
-            JAN_2_2024 + DAY
+            r#"{{"desk_id":"{id}","symbols":"{symbol}","timeframe":"D","from":{from},"to":{}{extra}}}"#,
+            from + DAY
         );
         let reply = data::fetch_with(
             body.as_bytes(),
@@ -20339,7 +20093,7 @@ fn a_cached_dataset_of_another_adjustment_prices_the_fetch() {
             Some(desks.path()),
             desks.path(),
             NOW,
-            &hub,
+            hub,
             None,
         );
         (
@@ -20348,83 +20102,46 @@ fn a_cached_dataset_of_another_adjustment_prices_the_fetch() {
         )
     };
 
-    let (status, bought) = fetch(r#","adjustment":"raw""#);
+    let alpaca = hub(
+        taji_alpaca::provider(),
+        JAN_2_2024,
+        [185.0, 186.0, 184.0, 185.5],
+    );
+    let aapl = |extra: &str| fetch(&alpaca, "equity:AAPL", JAN_2_2024, extra);
+    let (status, bought) = aapl(r#","adjustment":"raw""#);
     assert_eq!(
         (status, &bought["dataset_id"]),
         (200, &json!("bars:alpaca:AAPL:D:raw")),
         "{bought}"
     );
-
-    let (status, priced) = fetch(r#","dry_run":true"#);
+    let (status, priced) = aapl(r#","dry_run":true"#);
     assert_eq!(status, 200, "{priced}");
     assert_eq!(
         (&priced["cached"], &priced["cost_usd"]),
         (&json!(false), &json!("0.25")),
         "a raw dataset is no answer to a split-spinoff ask: {priced}"
     );
-
-    let (status, held) = fetch(r#","dry_run":true,"adjustment":"raw""#);
+    let (status, held) = aapl(r#","dry_run":true,"adjustment":"raw""#);
     assert_eq!(
         (status, &held["cached"], &held["dataset_id"]),
         (200, &json!(true), &json!("bars:alpaca:AAPL:D:raw")),
         "{held}"
     );
-}
 
-/// Databento's bars are raw at both doors: `fetch` naming it takes raw
-/// when the ask states no basis, and `get/bars` passes `adjustment=raw` on.
-#[test]
-fn databento_bars_are_raw_at_both_doors() {
-    use super::data;
-    use taji_brokerage::DataProduct;
-
-    const NOW: i64 = 1_800_000_000;
-    // After `EQUS.SUMMARY` starts, so the date does not refuse it.
-    const FROM: i64 = 1_719_792_000 + 86_400;
-    let cache = tempfile::tempdir().expect("a temp cache");
-    let store = Store::new(cache.path().to_path_buf());
-    let desks = tempfile::tempdir().expect("a temp desks dir");
-    let desk = Desk::new(PaneLayout::create());
-    crate::data::budget::set_device_at(desks.path(), Decimal::ONE).expect("a ceiling");
-    desks_dir::create(desks.path(), &desk).expect("the desk");
-    let id = desk.id.to_string();
-    let hub = FakeHub::new(
-        Decimal::new(25, 2),
-        vec![taji_types::OHLCV {
-            time: FROM,
-            open: d(400.0),
-            high: d(401.0),
-            low: d(399.0),
-            close: d(400.5),
-            volume: d(1_000.0),
-            vwap: None,
-            ..taji_types::OHLCV::default()
-        }],
-        &store,
-    )
-    .linking(vec![taji_databento::provider()]);
-    let body = format!(
-        r#"{{"desk_id":"{id}","symbols":"equity:MSFT","timeframe":"D","from":{FROM},"to":{},"provider":"databento"}}"#,
-        FROM + 86_400
+    let databento = hub(
+        taji_databento::provider(),
+        FROM,
+        [400.0, 401.0, 399.0, 400.5],
     );
-    let reply = data::fetch_with(
-        body.as_bytes(),
-        &store,
-        Some(desks.path()),
-        desks.path(),
-        NOW,
-        &hub,
-        None,
-    );
-    let bought: Value = serde_json::from_slice(&reply.body).expect("JSON");
+    let named = r#","provider":"databento""#;
+    let (status, bought) = fetch(&databento, "equity:MSFT", FROM, named);
     assert_eq!(
-        (reply.status, &bought["dataset_id"]),
+        (status, &bought["dataset_id"]),
         (200, &json!("bars:databento:MSFT:D:raw")),
         "{bought}"
     );
-
     let (asked, _) = data::parse_list(
-        DataProduct::Bars,
+        taji_brokerage::DataProduct::Bars,
         &format!("symbols=equity:MSFT&timeframe=D&from={FROM}&adjustment=raw"),
         NOW,
         cache.path(),
@@ -20483,28 +20200,6 @@ fn desk_with_dir(addr: SocketAddr, name: &str) -> String {
     );
     assert_eq!(status, 200, "{body}");
     json(&body)["desk"].as_str().expect("the desk").to_string()
-}
-
-/// A Desk's write takes `DESK.md` and `documents/<name>` alone: a crate's path
-/// under the Desk is a plugin's to write, never this verb's.
-#[test]
-fn a_desk_write_refuses_a_path_beside_its_documents() {
-    let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(desk_id()));
-    let desk = desk_with_dir(addr, "Crate");
-    for file in [
-        "crates/breakout/src/lib.rs",
-        "breakout/Cargo.toml",
-        "desk.json",
-    ] {
-        let refused = json!({ "file": file, "body": "x" }).to_string();
-        let (status, body) = post(addr, &format!("/verb/desk/{desk}/write"), &refused);
-        assert_eq!(
-            (status, json(&body)["error"].clone()),
-            (400, json!("bad_ask")),
-            "{file}: {body}"
-        );
-    }
 }
 
 /// A strict MCP client refuses a `$schema` key inside a tool's input schema.
@@ -22510,79 +22205,100 @@ fn a_chain_buy_is_the_reads_answer_or_its_first_refusal() {
     );
 }
 
-/// A `trades` buy answers Arrow, as its `get` does, which `/fetch` declares beside `Fetched`.
+/// A buy answers its product's own shape: a `holdings` dry run the 13F sets it would download beside
+/// its price; a `trades` buy Arrow, as its `get` does, which `/fetch` declares beside `Fetched`; a
+/// product neither bars, `chains` nor a tick product, as news, the vendor's row as given.
 #[test]
-fn a_trades_fetch_answers_arrow() {
+fn a_fetch_answers_its_products_own_shape() {
     use super::data;
+    struct Sets;
+    #[async_trait::async_trait]
+    impl HistoryPlane for Sets {
+        async fn fetch(
+            &self,
+            ask: &taji_brokerage::Get,
+            _: &taji_brokerage::Policy,
+            _: &Paid,
+        ) -> Result<taji_brokerage::Answer, taji_brokerage::ReadError> {
+            let mut answer =
+                taji_trading::hub::priced_answer(ask, taji_databento::provider(), Decimal::ZERO);
+            answer.parts[0].rows = taji_brokerage::Rows::Native(vec![json!({
+                "bytes": 3,
+                "sets": [{"name": "2024q1", "bytes": 3}, {"name": "2024q2", "bytes": null}],
+            })]);
+            Ok(answer)
+        }
+    }
     let cache = tempfile::tempdir().expect("a temp cache");
     let store = Store::new(cache.path().to_path_buf());
     let desks = tempfile::tempdir().expect("a temp desks dir");
     let desk = Desk::new(PaneLayout::create());
     desks_dir::create(desks.path(), &desk).expect("the desk");
+    let fetch = |body: &str, hub: &dyn HistoryPlane| {
+        let reply = data::fetch_with(
+            body.as_bytes(),
+            &store,
+            Some(desks.path()),
+            desks.path(),
+            FAKE_NOW,
+            hub,
+            None,
+        );
+        super::answers::held("POST", "/fetch", body, &reply);
+        reply
+    };
+
+    let body = format!(
+        r#"{{"desk_id":"{}","product":"holdings","filer":"0001067983","quarters":2,"dry_run":true}}"#,
+        desk.id
+    );
+    let reply = fetch(&body, &Sets);
+    assert_eq!(
+        (
+            reply.status,
+            std::str::from_utf8(&reply.body).expect("UTF-8")
+        ),
+        (
+            200,
+            r#"{"budget_usd":"0","bytes":3,"class":"equity","cost_usd":"0","product":"holdings","provider":"databento","sets":[{"bytes":3,"name":"2024q1"},{"bytes":null,"name":"2024q2"}],"spent_usd":"0"}"#
+        )
+    );
+
     let mut part = tick_part("databento", Some(FAKE_NOW));
     part["provider"] = Value::Null;
+    let trades = Answering::new(json!({"product": "trades", "parts": [part], "missing": []}));
     let body = format!(
         r#"{{"desk_id":"{}","product":"trades","symbols":"equity:AAPL","from":"{}","to":"{FAKE_NOW}"}}"#,
         desk.id,
         FAKE_NOW - 60
     );
-    let reply = data::fetch_with(
-        body.as_bytes(),
-        &store,
-        Some(desks.path()),
-        desks.path(),
-        FAKE_NOW,
-        &Answering::new(json!({"product": "trades", "parts": [part], "missing": []})),
-        None,
-    );
-    super::answers::held("POST", "/fetch", &body, &reply);
+    let reply = fetch(&body, &trades);
     assert_eq!(
         (reply.status, reply.content_type),
         (200, data::ARROW),
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
-    let mut wrong = reply.clone();
-    wrong.content_type = "image/png";
     assert!(
-        super::answers::conforms("POST", "/fetch", &body, 200, wrong.content_type, "").is_err(),
+        super::answers::conforms("POST", "/fetch", &body, 200, "image/png", "").is_err(),
         "a media type /fetch does not declare"
     );
-}
 
-/// A buy of a product neither bars, `chains` nor a tick product answers the
-/// vendor's row as given.
-#[test]
-fn a_news_fetch_is_the_vendors_row() {
-    use super::data;
-    let cache = tempfile::tempdir().expect("a temp cache");
-    let store = Store::new(cache.path().to_path_buf());
-    let desks = tempfile::tempdir().expect("a temp desks dir");
-    let desk = Desk::new(PaneLayout::create());
-    desks_dir::create(desks.path(), &desk).expect("the desk");
     let row = json!({"ts_utc": FAKE_NOW, "headline": "h"});
-    let mut answer: taji_brokerage::Answer = serde_json::from_value(json!({"product": "news",
+    let mut news: taji_brokerage::Answer = serde_json::from_value(json!({"product": "news",
         "parts": [{"symbol": "equity:AAPL", "class": "equity", "provider": null, "source": "vendor",
         "fetched_at_utc": FAKE_NOW, "through_utc": null, "count": 1, "clamped": false,
         "error": null, "cost_usd": null, "rows": []}], "missing": []}))
     .expect("an answer");
-    answer.parts[0].rows = taji_brokerage::Rows::Native(vec![row.clone()]);
+    news.parts[0].rows = taji_brokerage::Rows::Native(vec![row.clone()]);
     let body = format!(
         r#"{{"desk_id":"{}","product":"news","symbols":"equity:AAPL","from":"{}"}}"#,
         desk.id,
         FAKE_NOW - 86_400
     );
-    let reply = data::fetch_with(
-        body.as_bytes(),
-        &store,
-        Some(desks.path()),
-        desks.path(),
-        FAKE_NOW,
-        &Answering::of(answer),
-        None,
-    );
-    super::answers::held("POST", "/fetch", &body, &reply);
-    let reply = data::fetched(reply, body.as_bytes(), &|_| None);
+    let reply = data::fetched(fetch(&body, &Answering::of(news)), body.as_bytes(), &|_| {
+        None
+    });
     let said: Value = serde_json::from_slice(&reply.body).expect("JSON");
     assert_eq!((reply.status, said), (200, row));
     assert_eq!(
@@ -22734,10 +22450,11 @@ fn a_quote_says_whether_it_is_delayed_by_whom_and_how_late() {
     }
 }
 
-/// `get/quotes` with no span is the read's answer as one Arrow row a symbol:
-/// Schwab's quote now, its last trade at `lastPrice` (190.5).
+/// `get/quotes` with no span is the read's answer as one Arrow row a symbol: Schwab's quote now, its
+/// last trade at `lastPrice` (190.5). One of mixed kinds reaches the hub as one read of its typed
+/// items, naming no class, and answers a row for each in the asked order.
 #[test]
-fn get_quotes_now_is_one_arrow_row_a_symbol() {
+fn get_quotes_now_is_one_arrow_row_a_symbol_off_one_read() {
     let store = Store::new(std::path::PathBuf::new());
     let trade = json!({"symbol": "AAPL", "class": "equity", "provider": "schwab",
         "price": "190.5", "size": "100", "exchange": null, "conditions": [],
@@ -22760,22 +22477,15 @@ fn get_quotes_now_is_one_arrow_row_a_symbol() {
     assert_eq!(status, 200, "{body}");
     let row = &body["rows"][0];
     assert_eq!(
-        (
-            &row["symbol"],
-            &row["bid"],
-            &row["ask"],
-            &row["last"],
-            &row["ask_size"],
-            &row["last_ts"]
-        ),
-        (
-            &json!("AAPL"),
-            &Value::Null,
-            &json!(190.6),
-            &json!(190.5),
-            &json!(4.0),
-            &json!(1_790_000_000)
-        ),
+        json!([
+            row["symbol"],
+            row["bid"],
+            row["ask"],
+            row["last"],
+            row["ask_size"],
+            row["last_ts"]
+        ]),
+        json!(["AAPL", null, 190.6, 190.5, 4.0, 1_790_000_000]),
         "{body}"
     );
     assert_eq!(body["rows"].as_array().map(Vec::len), Some(1), "{body}");
@@ -22783,6 +22493,41 @@ fn get_quotes_now_is_one_arrow_row_a_symbol() {
     assert_eq!(
         (asked[0].symbols[0].to_string(), asked[0].from),
         ("equity:AAPL".to_string(), None)
+    );
+
+    let plane = Arc::new(PerItem::default());
+    let (status, body) = data_read(
+        "/get/quotes?symbols=equity:AAPL,index:SPX,crypto:BTC/USD,option:AAPL261016C00200000",
+        &store,
+        &plane,
+    );
+    assert_eq!(status, 200, "{body}");
+    let rows: Vec<&Value> = body["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| &row["symbol"])
+        .collect();
+    assert_eq!(
+        rows,
+        ["AAPL", "$SPX", "BTC/USD", "AAPL261016C00200000"],
+        "{body}"
+    );
+    // The day figures' bar reads aside.
+    let asked: Vec<taji_brokerage::Get> = (plane.0.lock().expect("the asks").iter())
+        .filter(|ask| ask.product == taji_brokerage::DataProduct::Quotes)
+        .cloned()
+        .collect();
+    let items: Vec<String> = asked[0].symbols.iter().map(ToString::to_string).collect();
+    assert_eq!((asked.len(), asked[0].class), (1, None));
+    assert_eq!(
+        items,
+        [
+            "equity:AAPL",
+            "index:$SPX",
+            "crypto:BTC/USD",
+            "option:AAPL261016C00200000"
+        ]
     );
 }
 
@@ -22830,55 +22575,6 @@ impl HistoryPlane for PerItem {
             missing: Vec::new(),
         })
     }
-}
-
-/// One `get/quotes` of mixed kinds reaches the hub as one read of its typed
-/// items, naming no class, and answers a row for each in the asked order.
-#[test]
-fn a_mixed_quotes_read_is_one_read_of_its_items() {
-    let store = Store::new(std::path::PathBuf::new());
-    let plane = Arc::new(PerItem::default());
-    let (status, body) = data_read(
-        "/get/quotes?symbols=equity:AAPL,index:SPX,crypto:BTC/USD,option:AAPL261016C00200000",
-        &store,
-        &plane,
-    );
-    assert_eq!(status, 200, "{body}");
-    let rows: Vec<&Value> = body["rows"]
-        .as_array()
-        .expect("rows")
-        .iter()
-        .map(|row| &row["symbol"])
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            &json!("AAPL"),
-            &json!("$SPX"),
-            &json!("BTC/USD"),
-            &json!("AAPL261016C00200000")
-        ],
-        "{body}"
-    );
-    // The day figures' bar reads aside.
-    let asked: Vec<taji_brokerage::Get> = (plane.0.lock().expect("the asks").iter())
-        .filter(|ask| ask.product == taji_brokerage::DataProduct::Quotes)
-        .cloned()
-        .collect();
-    let items: Vec<String> = asked[0].symbols.iter().map(ToString::to_string).collect();
-    assert_eq!(
-        (asked.len(), asked[0].class, items),
-        (
-            1,
-            None,
-            vec![
-                "equity:AAPL".to_string(),
-                "index:$SPX".to_string(),
-                "crypto:BTC/USD".to_string(),
-                "option:AAPL261016C00200000".to_string()
-            ]
-        )
-    );
 }
 
 /// On a kernel whose sandbox gate refuses, Yahoo's and EDGAR's rows read
@@ -23075,10 +22771,11 @@ impl HistoryPlane for Getting {
     }
 }
 
-/// `get/trades` over a span is Arrow on the trades schema, a past `at`
-/// keeping the prints received by then.
+/// `get/trades` over a span is Arrow on the trades schema, a past `at` keeping the prints received
+/// by then. `quotes` is the span's word, carried to the plane; without `from`, or live with `hold`,
+/// it is 400.
 #[test]
-fn a_trades_span_answers_arrow() {
+fn a_trades_span_answers_arrow_and_takes_quotes() {
     let store = Store::new(std::path::PathBuf::new());
     let print = |ns: i64| taji_brokerage::TradeTick {
         symbol: "AAPL".into(),
@@ -23136,13 +22833,7 @@ fn a_trades_span_answers_arrow() {
         (asked[0].from, asked[0].to),
         (Some(JAN_3_2024_1430), JAN_3_2024_1430 + 60)
     );
-}
 
-/// `quotes` is a `get/trades` span's word, carried to the plane; without
-/// `from`, or live with `hold`, it is 400.
-#[test]
-fn trades_quotes_is_a_span_word() {
-    let store = Store::new(std::path::PathBuf::new());
     let plane = Arc::new(Getting(Answering::new(
         json!({"product": "trades", "parts": [], "missing": []}),
     )));
@@ -23164,43 +22855,6 @@ fn trades_quotes_is_a_span_word() {
     read("/get/trades?symbols=equity:AAPL&from=1&to=2&quotes=1");
     let asked = plane.0.1.lock().expect("the asks");
     assert_eq!(asked[0].words.get("quotes").map(String::as_str), Some("1"));
-}
-
-/// No symbol answered: the status is the first `missing` entry's, the body
-/// the whole answer, each entry with its own status.
-#[test]
-fn every_symbol_missing_is_the_first_refusal() {
-    let store = Store::new(std::path::PathBuf::new());
-    let missing = |symbol: &str, error: Value| json!({"product": "quotes", "symbol": symbol, "timeframe": null, "error": error});
-    let refusals = [
-        (
-            "equity:AAPL",
-            429,
-            json!({"error": "rate_limited", "provider": "alpaca",
-                             "rest_after": 1790000003, "reason": "429"}),
-        ),
-        (
-            "equity:MSFT",
-            501,
-            json!({"error": "not_served", "product": "quotes", "class": "equity", "skipped": [],
-                             "reason": "no source"}),
-        ),
-    ];
-    let answer = json!({"product": "quotes", "parts": [], "missing":
-        refusals.iter().map(|(symbol, _, error)| missing(symbol, error.clone())).collect::<Vec<_>>()});
-    let mut entries = answer["missing"].clone();
-    for (entry, (_, status, _)) in entries.as_array_mut().unwrap().iter_mut().zip(&refusals) {
-        entry["status"] = json!(status);
-    }
-    let mut want = refusals[0].2.clone();
-    want["missing"] = entries;
-    let plane = Arc::new(Answering::new(answer));
-    let (status, body) = data_read(
-        "/get/quotes?symbols=equity:AAPL,equity:MSFT",
-        &store,
-        &plane,
-    );
-    assert_eq!((status, &body), (429, &want));
 }
 
 /// `count` 1m bars of BTC/USD from [`JAN_3_2024_1430`], held off Alpaca; the
@@ -23248,8 +22902,9 @@ fn hold_crypto_minutes(store: &Store, count: i64) -> i64 {
     to
 }
 
-/// 25,000 held minutes at `limit=10000` page 10k, 10k, 5k, each page on from
-/// the last through `get/<product>?cursor=`; an idle cursor is 404.
+/// 25,000 held minutes at `limit=10000` page 10k, 10k, 5k, each page on from the last through
+/// `get/<product>?cursor=`. A cursor whose page fails is still there to read again; an idle one is
+/// 410, and aging it leaves another.
 #[test]
 fn a_clamped_bars_read_pages_through_its_cursor() {
     let cache = tempfile::tempdir().expect("a temp cache");
@@ -23259,6 +22914,7 @@ fn a_clamped_bars_read_pages_through_its_cursor() {
     let path = format!(
         "/get/bars?symbols=crypto:BTC/USD&timeframe=1m&from={JAN_3_2024_1430}&to={to}&limit=10000&store_only=1"
     );
+    let next = |body: &Value| body["meta"]["cursor"].as_str().map(String::from);
     let (mut status, mut body) = data_read(&path, &store, &hub);
     let mut pages = Vec::new();
     loop {
@@ -23268,7 +22924,7 @@ fn a_clamped_bars_read_pages_through_its_cursor() {
             json!(rows.len()),
             rows.last().expect("a row")["knowable"].clone(),
         ));
-        let Some(cursor) = body["meta"]["cursor"].as_str().map(String::from) else {
+        let Some(cursor) = next(&body) else {
             break;
         };
         (status, body) = data_read(&format!("/get/bars?cursor={cursor}"), &store, &hub);
@@ -23282,12 +22938,8 @@ fn a_clamped_bars_read_pages_through_its_cursor() {
             (json!(5_000), start(25_000)),
         ]
     );
-
     let (_, body) = data_read(&path, &store, &hub);
-    let cursor = body["meta"]["cursor"]
-        .as_str()
-        .expect("a cursor")
-        .to_string();
+    let cursor = next(&body).expect("a cursor");
     taji_trading::hub::age_cursor(&cursor);
     let (status, body) = data_read(&format!("/get/bars?cursor={cursor}"), &store, &hub);
     assert_eq!(
@@ -23296,6 +22948,33 @@ fn a_clamped_bars_read_pages_through_its_cursor() {
         "{body}"
     );
     assert_eq!(hub.asked(), 0, "held bars reach no vendor");
+
+    let cache = tempfile::tempdir().expect("a temp cache");
+    let store = Store::new(cache.path().to_path_buf());
+    let to = hold_crypto_minutes(&store, 30);
+    let plane = Arc::new(Flaky {
+        store: store.clone(),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let path = format!(
+        "/get/bars?symbols=crypto:BTC/USD&timeframe=1m&from={JAN_3_2024_1430}&to={to}&limit=10"
+    );
+    let page = |cursor: &str| data_read(&format!("/get/bars?cursor={cursor}"), &store, &plane);
+    let (status, body) = data_read(&path, &store, &plane);
+    assert_eq!(status, 200, "{body}");
+    let cursor = next(&body).expect("a cursor");
+    let (status, body) = page(&cursor);
+    assert_eq!(status, 429, "{body}");
+    let (status, body) = page(&cursor);
+    assert_eq!(status, 200, "the cursor survives its failed page: {body}");
+    assert_eq!(body["rows"].as_array().map(Vec::len), Some(10), "{body}");
+
+    let fresh = || next(&data_read(&path, &store, &plane).1).expect("a cursor");
+    let (a, b) = (fresh(), fresh());
+    taji_trading::hub::age_cursor(&a);
+    assert_eq!(page(&a).0, 410);
+    let (status, body) = page(&b);
+    assert_eq!(status, 200, "aging a leaves b: {body}");
 }
 
 /// A bars page is one IPC stream of the bars schema, its `vwap` the stored bars', its timeframe
@@ -23357,10 +23036,11 @@ fn an_arrow_bars_read_is_one_ipc_stream_carrying_the_stored_vwap() {
     }
 }
 
-/// `at` with a `to` past it is 400 `lookahead`; inside the held span no row
-/// ends after it; a tail with `at` is refused.
+/// `at` with a `to` past it is 400 `lookahead`; inside the held span no row ends after it; a tail
+/// with `at` is refused. A span with no `at` keeps the running bar, as the read answers it: a
+/// chart's compare line and spread legs need it.
 #[test]
-fn a_bars_read_at_an_instant_sees_nothing_after_it() {
+fn a_bars_read_sees_nothing_after_its_at_and_the_running_bar_without_one() {
     let cache = tempfile::tempdir().expect("a temp cache");
     let store = Store::new(cache.path().to_path_buf());
     let to = hold_crypto_minutes(&store, 30);
@@ -23389,6 +23069,27 @@ fn a_bars_read_at_an_instant_sees_nothing_after_it() {
         &hub,
     );
     assert_eq!(status, 400);
+
+    let cache = tempfile::tempdir().expect("a temp cache");
+    let store = Store::new(cache.path().to_path_buf());
+    let plane = Arc::new(Running {
+        store: store.clone(),
+    });
+    let (status, body) = data_read(
+        &format!(
+            "/get/bars?symbols=crypto:BTC/USD&timeframe=D&from={}&to={FAKE_NOW}",
+            FAKE_TODAY - 5 * 86_400
+        ),
+        &store,
+        &plane,
+    );
+    assert_eq!(status, 200, "{body}");
+    let rows = body["rows"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        rows.last().map(|row| &row["start_dt"]),
+        Some(&json!(FAKE_TODAY)),
+        "{body}"
+    );
 }
 
 /// `held` lists each held series and its spans; another product is 400.
@@ -23527,9 +23228,11 @@ fn refusal_of(body: &Value) -> Value {
 
 /// A symbol no linked provider serves, beside a served one, is its own refusal: 200 with the served
 /// one's rows, `missing` naming it alone as what it answers alone, over a span or a tail, or in a
-/// whole refusal beside another unserved one. The combined read reads the vendor once.
+/// whole refusal beside another unserved one. The combined read reads the vendor once. With no
+/// symbol answered the status is the first `missing` entry's, the body the whole answer, each entry
+/// with its own status.
 #[test]
-fn an_unserved_entry_is_its_own_refusal_at_one_vendor_read() {
+fn an_unserved_entry_is_its_own_refusal_beside_a_served_one_or_none() {
     let cache = tempfile::tempdir().expect("a temp cache");
     let store = Store::new(cache.path().to_path_buf());
     hold_minutes(&store, "equity:AAPL", 190.0);
@@ -23583,6 +23286,38 @@ fn an_unserved_entry_is_its_own_refusal_at_one_vendor_read() {
             "{both} {whole}"
         );
     }
+
+    let store = Store::new(std::path::PathBuf::new());
+    let missing = |symbol: &str, error: Value| json!({"product": "quotes", "symbol": symbol, "timeframe": null, "error": error});
+    let refusals = [
+        (
+            "equity:AAPL",
+            429,
+            json!({"error": "rate_limited", "provider": "alpaca",
+                             "rest_after": 1790000003, "reason": "429"}),
+        ),
+        (
+            "equity:MSFT",
+            501,
+            json!({"error": "not_served", "product": "quotes", "class": "equity", "skipped": [],
+                             "reason": "no source"}),
+        ),
+    ];
+    let answer = json!({"product": "quotes", "parts": [], "missing":
+        refusals.iter().map(|(symbol, _, error)| missing(symbol, error.clone())).collect::<Vec<_>>()});
+    let mut entries = answer["missing"].clone();
+    for (entry, (_, status, _)) in entries.as_array_mut().unwrap().iter_mut().zip(&refusals) {
+        entry["status"] = json!(status);
+    }
+    let mut want = refusals[0].2.clone();
+    want["missing"] = entries;
+    let plane = Arc::new(Answering::new(answer));
+    let (status, body) = data_read(
+        "/get/quotes?symbols=equity:AAPL,equity:MSFT",
+        &store,
+        &plane,
+    );
+    assert_eq!((status, &body), (429, &want));
 }
 
 /// The registered table `series:pair@1` and its rows.
@@ -23853,32 +23588,6 @@ impl HistoryPlane for Running {
     }
 }
 
-/// A `get/bars` span with no `at` keeps the running bar, as the read
-/// answers it: a chart's compare line and spread legs need it.
-#[test]
-fn a_bars_span_without_at_keeps_its_running_bar() {
-    let cache = tempfile::tempdir().expect("a temp cache");
-    let store = Store::new(cache.path().to_path_buf());
-    let plane = Arc::new(Running {
-        store: store.clone(),
-    });
-    let (status, body) = data_read(
-        &format!(
-            "/get/bars?symbols=crypto:BTC/USD&timeframe=D&from={}&to={FAKE_NOW}",
-            FAKE_TODAY - 5 * 86_400
-        ),
-        &store,
-        &plane,
-    );
-    assert_eq!(status, 200, "{body}");
-    let rows = body["rows"].as_array().cloned().unwrap_or_default();
-    assert_eq!(
-        rows.last().map(|row| &row["start_dt"]),
-        Some(&json!(FAKE_TODAY)),
-        "{body}"
-    );
-}
-
 /// `store_only` past the store is the 409 miss of what it lacks, never the held rows alone: the
 /// unheld half of a half-held span, the whole of one nothing holds. With nothing linked, each gap
 /// names the provider the source rule would buy it from, unpriced.
@@ -24013,45 +23722,6 @@ impl HistoryPlane for Flaky {
         }
         taji_trading::hub::answer(self, &self.store, g, policy, now).await
     }
-}
-
-/// A cursor whose page fails is still there to read again; aging one cursor
-/// leaves another.
-#[test]
-fn a_cursor_outlives_a_failed_page_and_ages_alone() {
-    let cache = tempfile::tempdir().expect("a temp cache");
-    let store = Store::new(cache.path().to_path_buf());
-    let to = hold_crypto_minutes(&store, 30);
-    let plane = Arc::new(Flaky {
-        store: store.clone(),
-        calls: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let path = format!(
-        "/get/bars?symbols=crypto:BTC/USD&timeframe=1m&from={JAN_3_2024_1430}&to={to}&limit=10"
-    );
-    let (status, body) = data_read(&path, &store, &plane);
-    assert_eq!(status, 200, "{body}");
-    let cursor = body["meta"]["cursor"]
-        .as_str()
-        .expect("a cursor")
-        .to_string();
-    let (status, body) = data_read(&format!("/get/bars?cursor={cursor}"), &store, &plane);
-    assert_eq!(status, 429, "{body}");
-    let (status, body) = data_read(&format!("/get/bars?cursor={cursor}"), &store, &plane);
-    assert_eq!(status, 200, "the cursor survives its failed page: {body}");
-    assert_eq!(body["rows"].as_array().map(Vec::len), Some(10), "{body}");
-
-    let (_, a) = data_read(&path, &store, &plane);
-    let (_, b) = data_read(&path, &store, &plane);
-    let (a, b) = (
-        a["meta"]["cursor"].as_str().unwrap_or_default(),
-        b["meta"]["cursor"].as_str().unwrap_or_default(),
-    );
-    taji_trading::hub::age_cursor(a);
-    let (status, _) = data_read(&format!("/get/bars?cursor={a}"), &store, &plane);
-    assert_eq!(status, 410);
-    let (status, body) = data_read(&format!("/get/bars?cursor={b}"), &store, &plane);
-    assert_eq!(status, 200, "aging a leaves b: {body}");
 }
 
 /// A close, a reverse or a market order naming an `actor` is refused, and one without is the
