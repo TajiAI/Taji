@@ -1896,54 +1896,50 @@ mod tests {
         );
     }
 
-    /// A hub over two sources: a gate for each and for the composed series,
-    /// and `NoSource` for any other, through the hub and through a source's
-    /// own door.
+    /// A hub over no source has no gate for a provider, through the hub or
+    /// through a source's own door; one over two has a gate for each and for
+    /// the composed series.
     #[tokio::test]
-    async fn a_hub_over_a_source_list_has_a_gate_for_each() {
+    async fn a_hub_has_a_gate_for_each_of_its_sources_and_no_other() {
+        let hub = |sources: Vec<std::sync::Arc<dyn Source>>| {
+            super::Hub::sourced(
+                Vec::new(),
+                sources,
+                tokio::runtime::Handle::current(),
+                crate::hub::store::Store::temp(),
+            )
+        };
+        let none = hub(Vec::new());
+        let refused = |e: VendorError| matches!(&e, VendorError::NoSource(why) if why == "massive is not registered");
+        assert!(
+            (none
+                .gate(taji_massive::provider())
+                .map_err(VendorError::from))
+            .is_err_and(refused)
+        );
+        let called = none
+            .cx(taji_massive::provider())
+            .call(async { Ok(()) })
+            .await;
+        assert!(called.is_err_and(refused));
+
         let sources: Vec<std::sync::Arc<dyn Source>> = vec![
             std::sync::Arc::new(taji_fred::source::Fred::default()),
             std::sync::Arc::new(taji_massive::source::Massive::default()),
         ];
-        let hub = super::Hub::sourced(
-            Vec::new(),
-            sources,
-            tokio::runtime::Handle::current(),
-            crate::hub::store::Store::temp(),
-        );
+        let two = hub(sources);
         for p in [
             taji_fred::provider(),
             taji_massive::provider(),
             ProviderId::SYNTHETIC,
         ] {
-            assert!(hub.gate(p).is_ok(), "{p:?}");
+            assert!(two.gate(p).is_ok(), "{p:?}");
         }
         assert!(
-            hub.cx(taji_fred::provider())
+            two.cx(taji_fred::provider())
                 .call(async { Ok(()) })
                 .await
                 .is_ok()
         );
-    }
-
-    #[tokio::test]
-    async fn the_gate_of_an_unregistered_provider_is_no_source() {
-        let hub = super::Hub::sourced(
-            Vec::new(),
-            Vec::new(),
-            tokio::runtime::Handle::current(),
-            crate::hub::store::Store::temp(),
-        );
-        let refused = |e: VendorError| matches!(&e, VendorError::NoSource(why) if why == "massive is not registered");
-        assert!(
-            (hub.gate(taji_massive::provider())
-                .map_err(VendorError::from))
-            .is_err_and(refused)
-        );
-        let called = hub
-            .cx(taji_massive::provider())
-            .call(async { Ok(()) })
-            .await;
-        assert!(called.is_err_and(refused));
     }
 }

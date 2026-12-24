@@ -643,103 +643,123 @@ mod tests {
         assert_eq!(pages(&hub, ask), [Ok(("edge@1".to_string(), 5))]);
     }
 
-    /// A `limit` the wire's `?limit=` refuses is the ask's one refusal.
+    /// What the wire refuses, a `limit` past `?limit=`'s range or a `from` past
+    /// the read's end, and what no stamp could name is the ask's one refusal,
+    /// nothing read; a bars ask of no timeframe is refused on each symbol's
+    /// read, `bad_ask` too: no symbol is named missing for it.
     #[test]
-    fn a_history_ask_with_a_limit_out_of_range_is_refused() {
+    fn a_history_ask_that_cannot_be_read_is_the_asks_refusal() {
         let runtime = tokio::runtime::Runtime::new().expect("a runtime");
         let (_tmp, store) = store();
         hold(&store, "AAPL", D0, 20);
+        hold_aapl_news(&store);
         let hub = stored_hub(&runtime, &store);
-        for limit in [0, get::MAX_LIMIT + 1] {
-            let read = pages(
-                &hub,
-                daily_ask(&["AAPL", "MSFT"], D0, D0 + 20 * DAY, Some(limit)),
-            );
-            let refused = ReadError::BadAsk {
-                reason: format!("limit {limit}: 1..{}", get::MAX_LIMIT),
-            };
-            assert_eq!(read, [Err(HistoryError::Read(refused))]);
+        let bars = |from, at, limit| daily_ask(&["AAPL", "MSFT"], from, at, limit);
+        let (from, at) = (D0 + 15 * DAY, D0 + 10 * DAY);
+        let over = get::MAX_LIMIT + 1;
+        let unstamped =
+            "trades: a history read names a dataset version only for bars, chains, series and news";
+        for (case, ask, reason, times) in [
+            (
+                "a limit of none",
+                bars(D0, D0 + 20 * DAY, Some(0)),
+                format!("limit 0: 1..{}", get::MAX_LIMIT),
+                1,
+            ),
+            (
+                "a limit past the most",
+                bars(D0, D0 + 20 * DAY, Some(over)),
+                format!("limit {over}: 1..{}", get::MAX_LIMIT),
+                1,
+            ),
+            (
+                "a from past its instant",
+                bars(from, at, None),
+                format!("from {from} is not before to {}", open_end(at)),
+                1,
+            ),
+            (
+                "an unstamped product",
+                ask_of(
+                    DataProduct::Trades,
+                    &["equity:AAPL"],
+                    (D0, D0 + DAY),
+                    Some(taji_alpaca::provider()),
+                ),
+                unstamped.into(),
+                1,
+            ),
+            (
+                "unpinned news",
+                ask_of(
+                    DataProduct::News,
+                    &["equity:AAPL"],
+                    (D0, D0 + 10 * DAY),
+                    None,
+                ),
+                "news is read pinned to one provider".into(),
+                1,
+            ),
+            (
+                "bars of no timeframe",
+                HistoryAsk {
+                    timeframe: None,
+                    ..bars(D0, D0 + 20 * DAY, None)
+                },
+                "bars take a timeframe".into(),
+                2,
+            ),
+        ] {
+            let refused = Err(HistoryError::Read(ReadError::BadAsk { reason }));
+            assert_eq!(pages(&hub, ask), vec![refused; times], "{case}");
         }
     }
 
-    /// A `from` past the read's end, as the wire refuses `from >= to`, is the
-    /// ask's one refusal.
+    /// AAPL held, MSFT and NVDA not: each unheld symbol is handed out as its
+    /// own entry, naming the symbol and the read's timeframe, its vendor seated
+    /// and never asked.
     #[test]
-    fn a_history_ask_from_past_its_instant_is_refused() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        hold(&store, "AAPL", D0, 20);
-        let hub = stored_hub(&runtime, &store);
-        let at = D0 + 10 * DAY;
-        let from = D0 + 15 * DAY;
-        let read = pages(&hub, daily_ask(&["AAPL", "MSFT"], from, at, None));
-        let refused = ReadError::BadAsk {
-            reason: format!("from {from} is not before to {}", open_end(at)),
-        };
-        assert_eq!(read, [Err(HistoryError::Read(refused))]);
-    }
-
-    #[test]
-    fn a_history_ask_of_an_unstamped_product_is_refused() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        let hub = stored_hub(&runtime, &store);
-        let ask = ask_of(
-            DataProduct::Trades,
-            &["equity:AAPL"],
-            (D0, D0 + DAY),
-            Some(taji_alpaca::provider()),
-        );
-        let refused = ReadError::BadAsk {
-            reason: "trades: a history read names a dataset version only for bars, chains, \
-                     series and news"
-                .into(),
-        };
-        assert_eq!(pages(&hub, ask), [Err(HistoryError::Read(refused))]);
-    }
-
-    #[test]
-    fn an_unpinned_news_ask_is_refused() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        hold_aapl_news(&store);
-        let hub = stored_hub(&runtime, &store);
-        let ask = ask_of(
-            DataProduct::News,
-            &["equity:AAPL"],
-            (D0, D0 + 10 * DAY),
-            None,
-        );
-        let refused = ReadError::BadAsk {
-            reason: "news is read pinned to one provider".into(),
-        };
-        assert_eq!(pages(&hub, ask), [Err(HistoryError::Read(refused))]);
-    }
-
-    #[test]
-    fn a_history_read_fetches_nothing() {
+    fn a_history_read_hands_out_each_missing_symbol_and_fetches_nothing() {
         let runtime = tokio::runtime::Runtime::new().expect("a runtime");
         let (_tmp, store) = store();
         hold(&store, "AAPL", D0, 20);
         let hub = stored_hub(&runtime, &store);
         let vendor = Arc::new(FakeHistory::new());
         hub.seat(taji_alpaca::provider(), vendor.clone());
-        let read = pages(&hub, daily_ask(&["AAPL", "MSFT"], D0, D0 + 20 * DAY, None));
-        assert_eq!(read.len(), 2, "{read:?}");
-        assert_eq!(read[0], Ok(("AAPL".to_string(), 20)));
-        assert!(
-            matches!(
-                &read[1],
-                Err(HistoryError::Missing(missing))
-                    if matches!(missing.error, ReadError::FetchFirst { .. })
-            ),
-            "{read:?}"
-        );
+        let mut read = hub.history(daily_ask(
+            &["MSFT", "AAPL", "NVDA"],
+            D0,
+            D0 + 20 * DAY,
+            None,
+        ));
+        let read = all(&mut read);
         assert_eq!(vendor.asked(), [], "the vendor was asked");
         assert_eq!(
-            hub.held_spans(Some(DataProduct::Bars), &[item("MSFT")]),
+            hub.held_spans(Some(DataProduct::Bars), &[item("MSFT"), item("NVDA")]),
             [],
-            "MSFT was stored"
+            "an unheld symbol was stored"
+        );
+        let handed: Vec<_> = (read.iter())
+            .map(|page| match page {
+                Ok(page) => Ok((page.part.symbol.clone(), page.part.count)),
+                Err(HistoryError::Missing(missing)) => {
+                    assert!(
+                        matches!(missing.error, ReadError::FetchFirst { .. }),
+                        "{missing:?}"
+                    );
+                    Err((missing.product, missing.symbol.clone(), missing.timeframe))
+                }
+                Err(other) => panic!("not a missing symbol: {other:?}"),
+            })
+            .collect();
+        let missing = |s| Err((DataProduct::Bars, item(s), Some(Timeframe::Daily)));
+        assert_eq!(
+            handed,
+            [
+                missing("MSFT"),
+                Ok((Some(item("AAPL")), 20)),
+                missing("NVDA")
+            ]
         );
     }
 
@@ -834,63 +854,6 @@ mod tests {
                     ("equity:SPY".to_string(), D0 + 2 * DAY + 5 * 3_600),
                 ],
                 "a gap each New York session day"
-            );
-        }
-    }
-
-    /// AAPL held, MSFT and NVDA not: each unheld symbol is handed out as its
-    /// own entry, naming the symbol and the read's timeframe.
-    #[test]
-    fn history_hands_out_each_missing_symbol() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        hold(&store, "AAPL", D0, 20);
-        let hub = stored_hub(&runtime, &store);
-        let mut read = hub.history(daily_ask(
-            &["MSFT", "AAPL", "NVDA"],
-            D0,
-            D0 + 20 * DAY,
-            None,
-        ));
-        let read = all(&mut read);
-        let handed: Vec<_> = (read.iter())
-            .map(|page| match page {
-                Ok(page) => Ok(page.part.symbol.clone()),
-                Err(HistoryError::Missing(missing)) => {
-                    Err((missing.product, missing.symbol.clone(), missing.timeframe))
-                }
-                Err(other) => panic!("not a missing symbol: {other:?}"),
-            })
-            .collect();
-        let missing = |s| Err((DataProduct::Bars, item(s), Some(Timeframe::Daily)));
-        assert_eq!(
-            handed,
-            [missing("MSFT"), Ok(Some(item("AAPL"))), missing("NVDA")]
-        );
-    }
-
-    /// A bars ask naming no timeframe is refused as the ask's, `bad_ask`, on
-    /// each symbol's read: no symbol is named missing for it.
-    #[test]
-    fn a_history_bars_ask_with_no_timeframe_is_the_asks_refusal() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        hold(&store, "AAPL", D0, 20);
-        let hub = stored_hub(&runtime, &store);
-        let ask = HistoryAsk {
-            timeframe: None,
-            ..daily_ask(&["AAPL", "MSFT"], D0, D0 + 20 * DAY, None)
-        };
-        let read = pages(&hub, ask);
-        assert_eq!(read.len(), 2, "{read:?}");
-        for page in &read {
-            assert!(
-                matches!(
-                    page,
-                    Err(HistoryError::Read(ReadError::BadAsk { reason }))
-                        if reason == "bars take a timeframe"
-                ),
-                "{read:?}"
             );
         }
     }
@@ -1165,35 +1128,37 @@ mod tests {
         ((tmp, store), tried(&tries), page)
     }
 
-    /// Yahoo states split alone: its segment names the split series.
+    /// Yahoo states split alone: its segment names the split series. Massive
+    /// states raw and split: which its segment is on only the held corporate
+    /// actions say, so the part is unstamped, on its one read too.
     #[test]
-    fn an_off_basis_member_names_the_series_it_is_held_on() {
-        let ((_tmp, store), tries, page) =
-            off_basis_read((taji_yahoo::provider(), Adjustment::Split));
-        assert_eq!(tries, [1]);
-        assert_eq!(
-            page.expect("composed").read,
-            [
-                stamp(&store, "bars:alpaca:AAPL:1m:split-spinoff"),
-                stamp(&store, "bars:yahoo:AAPL:1m:split"),
-            ]
-        );
-    }
-
-    /// Massive states raw and split: which its segment is on only the held
-    /// corporate actions say, so the part is unstamped on its one read.
-    #[test]
-    fn a_member_whose_basis_only_held_actions_name_is_unstamped() {
-        let (_held, tries, page) = off_basis_read((taji_massive::provider(), Adjustment::Split));
-        assert_eq!(tries, [1]);
-        let reason =
-            "equity:AAPL: massive's segment is on a basis only held corporate actions name";
-        assert_eq!(
-            page,
-            Err(HistoryError::Unstamped {
-                reason: reason.into()
-            })
-        );
+    fn an_off_basis_member_names_its_held_series_or_leaves_the_part_unstamped() {
+        for (member, read) in [
+            (
+                taji_yahoo::provider(),
+                Ok([
+                    "bars:alpaca:AAPL:1m:split-spinoff",
+                    "bars:yahoo:AAPL:1m:split",
+                ]),
+            ),
+            (
+                taji_massive::provider(),
+                Err(
+                    "equity:AAPL: massive's segment is on a basis only held corporate actions name",
+                ),
+            ),
+        ] {
+            let ((_tmp, store), tries, page) = off_basis_read((member, Adjustment::Split));
+            assert_eq!(tries, [1], "{member:?}");
+            assert_eq!(
+                page.map(|page| page.read),
+                read.map(|ids| ids.map(|id| stamp(&store, id)).to_vec())
+                    .map_err(|reason| HistoryError::Unstamped {
+                        reason: reason.into()
+                    }),
+                "{member:?}"
+            );
+        }
     }
 
     #[test]
@@ -1495,54 +1460,52 @@ mod tests {
     }
 
     #[test]
-    fn a_history_read_pages_a_symbol_past_its_limit() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        hold(&store, "AAPL", D0, 20);
-        hold(&store, "MSFT", D0, 20);
-        let hub = stored_hub(&runtime, &store);
-        let ask = daily_ask(&["AAPL", "MSFT"], D0, D0 + 20 * DAY, Some(7));
-        let mut read = hub.history(ask);
-        let mut seen = Vec::new();
-        let mut msft = Vec::new();
-        while let Some(page) = read.next().block() {
-            let part = page.expect("a page").part;
-            let symbol = part.symbol.as_ref().expect("a symbol").key();
-            if symbol == "MSFT" {
-                msft.extend(bars_of(&part).iter().map(|bar| bar.time));
+    fn a_history_read_pages_a_symbol_past_its_limit_or_the_default() {
+        let long = PAGE_ROWS as i64 + 50;
+        for (case, symbols, (from, days), limit, counts) in [
+            (
+                "a limit of 7",
+                &["AAPL", "MSFT"][..],
+                (D0, 20),
+                Some(7),
+                &[(7, true), (7, true), (6, false)][..],
+            ),
+            (
+                "no limit",
+                &["SPY"][..],
+                (D0 - long * DAY, long),
+                None,
+                &[(PAGE_ROWS, true), (50, false)][..],
+            ),
+        ] {
+            let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+            let (_tmp, store) = store();
+            for symbol in symbols {
+                hold(&store, symbol, from, days);
             }
-            seen.push((symbol, part.count, part.clamped));
+            let hub = stored_hub(&runtime, &store);
+            let mut read = hub.history(daily_ask(symbols, from, from + days * DAY, limit));
+            let mut seen = Vec::new();
+            let mut times = BTreeMap::<String, Vec<i64>>::new();
+            while let Some(page) = read.next().block() {
+                let part = page.expect("a page").part;
+                let symbol = part.symbol.as_ref().expect("a symbol").key();
+                (times.entry(symbol.clone()).or_default())
+                    .extend(bars_of(&part).iter().map(|bar| bar.time));
+                seen.push((symbol, (part.count, part.clamped)));
+            }
+            let paged: Vec<_> = (symbols.iter())
+                .flat_map(|symbol| counts.iter().map(move |page| (symbol.to_string(), *page)))
+                .collect();
+            assert_eq!(seen, paged, "{case}");
+            let whole: Vec<_> = (0..days).map(|i| from + i * DAY).collect();
+            for symbol in symbols {
+                assert_eq!(
+                    times[*symbol], whole,
+                    "{case}: {symbol}'s bars once, in order"
+                );
+            }
         }
-        let page = |symbol: &str, count, clamped| (symbol.to_string(), count, clamped);
-        assert_eq!(
-            seen,
-            [
-                page("AAPL", 7, true),
-                page("AAPL", 7, true),
-                page("AAPL", 6, false),
-                page("MSFT", 7, true),
-                page("MSFT", 7, true),
-                page("MSFT", 6, false),
-            ]
-        );
-        assert_eq!(
-            msft,
-            (0..20).map(|i| D0 + i * DAY).collect::<Vec<_>>(),
-            "each bar once, in order"
-        );
-    }
-
-    #[test]
-    fn a_history_read_without_a_limit_pages_at_the_default() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        let days = PAGE_ROWS as i64 + 50;
-        let from = D0 - days * DAY;
-        hold(&store, "SPY", from, days);
-        let hub = stored_hub(&runtime, &store);
-        let read = pages(&hub, daily_ask(&["SPY"], from, D0, None));
-        let spy = |count| Ok(("SPY".to_string(), count));
-        assert_eq!(read, [spy(PAGE_ROWS), spy(50)]);
     }
 
     /// The read's seconds, printed under `--nocapture`: 20 symbols of 2 000

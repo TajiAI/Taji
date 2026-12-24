@@ -534,26 +534,42 @@ mod tests {
     }
 
     /// A chain read at now is held only off the vendor and quoted: never a
-    /// stored answer read back, an empty chain, or a listing.
+    /// stored answer read back, an empty chain, or a listing. A span's is held
+    /// whole, a listing too, when its `ts` lies in the span; stamped outside
+    /// it, or a body that is no chain, it is `NotServed`.
     #[test]
-    fn a_now_chain_is_held_only_when_quoted() {
-        let held = |part| holds(part, None).unwrap();
-        assert!(held(spy_part(Source::Vendor, true)));
-        assert!(!held(spy_part(Source::Store, true)));
-        assert!(!held(spy_part(Source::Vendor, false)));
-        assert!(!held(unquoted(spy_part(Source::Vendor, true))));
-    }
-
-    /// A span's chain is held whole, a listing too, when its `ts` lies in the
-    /// span; stamped outside it, it is `NotServed`.
-    #[test]
-    fn a_spans_chain_is_held_whole_inside_it_and_refused_outside() {
+    fn a_chain_is_held_quoted_at_now_or_whole_inside_its_span_else_refused() {
         let ts = 1_704_207_600;
-        let listing = || unquoted(spy_part(Source::Vendor, true));
-        assert!(holds(listing(), Some((ts - 60, ts))).unwrap());
-        let refused = holds(listing(), Some((ts + 1, ts + 86_400)));
+        let vendors = || spy_part(Source::Vendor, true);
+        for (case, part, span, held) in [
+            ("a vendor's quoted", vendors(), None, true),
+            (
+                "a stored answer's",
+                spy_part(Source::Store, true),
+                None,
+                false,
+            ),
+            ("an empty", spy_part(Source::Vendor, false), None, false),
+            ("a listing", unquoted(vendors()), None, false),
+            (
+                "a listing inside its span",
+                unquoted(vendors()),
+                Some((ts - 60, ts)),
+                true,
+            ),
+        ] {
+            assert_eq!(holds(part, span), Ok(held), "{case}");
+        }
+        let refused = holds(unquoted(vendors()), Some((ts + 1, ts + 86_400)));
         assert!(
             matches!(&refused, Err(ReadError::NotServed { reason, .. }) if reason == "schwab serves no chain as of the span"),
+            "{refused:?}"
+        );
+        let mut part = vendors();
+        part.rows = Rows::Native(vec![serde_json::json!({"rows": [], "count": 0})]);
+        let refused = holds(part, None);
+        assert!(
+            matches!(&refused, Err(ReadError::NotServed { reason, .. }) if reason.starts_with("a chain body that is no Chain")),
             "{refused:?}"
         );
     }
@@ -590,24 +606,6 @@ mod tests {
         assert_eq!(
             (fresh[0].iv, fresh[0].delta),
             (held[0].2.row.iv, held[0].2.row.delta)
-        );
-    }
-
-    /// A source answering a body that is no chain is `NotServed`.
-    #[test]
-    fn a_body_that_is_no_chain_is_not_served() {
-        let mut part = spy_part(Source::Vendor, true);
-        part.rows = Rows::Native(vec![serde_json::json!({"rows": [], "count": 0})]);
-        let tmp = tempfile::tempdir().unwrap();
-        let refused = chain_part(
-            part,
-            None,
-            &Store::new(tmp.path().to_path_buf()),
-            &ChainKeep::default(),
-        );
-        assert!(
-            matches!(&refused, Err(ReadError::NotServed { reason, .. }) if reason.starts_with("a chain body that is no Chain")),
-            "{refused:?}"
         );
     }
 }
