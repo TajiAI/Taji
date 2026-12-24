@@ -90,7 +90,7 @@ use taji_brokerage::EquitySession;
 use taji_brokerage::intent::{
     Chase, ConstraintWord, Exec, NetPrice, OrderKind, OrderWord, PositionIntentEffect, Side, Trail,
 };
-use taji_trading::{Glyph, Shown};
+use taji_trading::Glyph;
 
 use crate::drawing::Drawing;
 use crate::trading::stakes::{self, Stakes};
@@ -4579,12 +4579,6 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
                     let ends = Ends::of(Some(kind), taji_types::clock::now().as_second());
                     acts["ends"] = json!({ "at": ends.at, "missed": ends.missed("allowed") });
                 }
-                if let Some(built) = &order.built {
-                    let shown = built.stands.shown(&built.kind);
-                    if shown != Shown::default() {
-                        acts["shown"] = json!(shown);
-                    }
-                }
                 if let Some(net) = order.closes {
                     acts["closes"] = json!(net);
                 }
@@ -4610,44 +4604,34 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
     Some(acts)
 }
 
-/// Why the order of a card allowed now is not sent: it is no longer what its
-/// `acts` showed ([`Shown::unlike`]), they showed it close another net, or it
-/// cannot be read. `None` where it stands, for a card that showed none of these,
-/// and for a close that cannot be read in time, which closes what is there.
-/// Waits on the kernel: call it off every lock.
+/// Why a close or a reverse allowed now is not sent: the net it acts on is no
+/// longer the one its `acts` showed, or cannot be read. `None` where it stands,
+/// for a card of any other act, where less is left to close, and for a close that
+/// cannot be read in time: it closes what is there. Waits on the kernel: call it
+/// off every lock.
 fn moved(acts: &Value, input: &Value, kernel: Arc<Kernel>) -> Option<String> {
-    let shown: Option<Shown> = serde_json::from_value(acts["shown"].clone()).ok();
-    let closed: Option<Decimal> = acts["closes"].as_str().and_then(|net| net.parse().ok());
-    if shown.is_none() && closed.is_none() {
-        return None;
-    }
+    let shown: Decimal = acts["closes"].as_str()?.parse().ok()?;
     let asked = input.clone();
     let now = off_reader(RESOLVE_WITHIN, move || order_of(&asked, &*kernel)).flatten();
     if now.is_none() && acts["order"]["act"] == "close" {
         return None;
     }
     let now = now.unwrap_or_default();
-    let on = now.account.as_deref().unwrap_or_default();
-    let why = match (&now.built, now.closes, closed) {
-        (Some(built), ..) => {
-            let (kind, stands) = (&built.kind, &built.stands);
-            shown?.unlike(kind, stands.moves.as_deref(), stands.naked, on)?
-        }
+    let why = match now.closes {
+        Some(net) if net == shown => return None,
         // What is left of the position it showed is closed all the same.
-        (None, Some(net), Some(shown))
-            if net == shown
-                || now.act == "close"
-                    && (net * shown > Decimal::ZERO)
-                    && net.abs() < shown.abs() =>
+        Some(net)
+            if now.act == "close" && net * shown > Decimal::ZERO && net.abs() < shown.abs() =>
         {
             return None;
         }
-        (None, Some(net), Some(shown)) => {
+        Some(net) => {
             let symbol = now.legs.first().map_or("", |leg| leg.symbol.as_str());
+            let on = now.account.as_deref().unwrap_or_default();
             let (net, shown) = (net.normalize(), shown.normalize());
             format!("{symbol} on {on} is now {net}, not {shown} as shown")
         }
-        _ => {
+        None => {
             let said = (now.said.as_deref()).unwrap_or("Taji could not read it in time");
             format!("This is no longer the order its card showed ({said})")
         }
@@ -8508,17 +8492,16 @@ cat >> '{log}'"#,
         }
     }
 
-    /// An allow is held to what its card showed: an order said to reduce a position that no longer
-    /// does, a call sold that nothing covers now, and a close or a reverse of another net, send
-    /// nothing and say why, the agent told no. A close goes where the position cannot be read.
+    /// An allowed close or reverse is held to the net its card showed: over another it sends nothing
+    /// and says why, the agent told no. A close goes where less is left, or where it cannot be read.
+    /// An order goes whatever became of the position its card showed.
     #[cfg(unix)]
     #[test]
-    fn an_allow_is_held_to_the_position_its_card_showed() {
+    fn an_allowed_close_is_held_to_the_net_its_card_showed() {
         /// A book the kernel dies reading.
-        const UNREAD: (i64, Option<i64>, Option<bool>) = (i64::MIN, None, None);
+        const UNREAD: i64 = i64::MIN;
         let host = Host::new(true, true, "exit 1").with_cli("codex");
-        // What is held, what a sell already working has left, and for a call sold whether it is naked.
-        let book = Arc::new(Mutex::new((0i64, None::<i64>, None::<bool>)));
+        let book = Arc::new(Mutex::new(0i64));
         let answering = Arc::new(std::sync::OnceLock::<Arc<Chat>>::new());
         let agent = host.agent(tempfile::tempdir().unwrap().keep()).kernel({
             let (book, answering) = (book.clone(), answering.clone());
@@ -8527,8 +8510,8 @@ cat >> '{log}'"#,
                 if let Some(chat) = answering.get() {
                     drop(chat.held.pending.lock().unwrap());
                 }
-                let (net, working, naked) = *book.lock().unwrap();
-                assert_ne!((net, working, naked), UNREAD, "no answer");
+                let net = *book.lock().unwrap();
+                assert_ne!(net, UNREAD, "no answer");
                 let answer = match (method, path) {
                     ("GET", "/read/link/accounts") => {
                         json!([{ "id": "a1", "brokerage": "alpaca", "approvals": false }])
@@ -8537,15 +8520,9 @@ cat >> '{log}'"#,
                         json!({ "positions": [position("AAPL", net)] })
                     }
                     ("POST", "/verb/trading/a1/draft/build") => {
-                        let mut order = draft("AAPL", Side::Sell, 100, 185);
-                        if naked.is_some() {
-                            order.symbol = "option:AAPL271217C00200000".parse().unwrap();
-                        }
-                        let mut build = built(order);
-                        build["stands"]["naked"] = json!(naked);
-                        let working: Vec<_> = working.iter().map(i64::to_string).collect();
+                        let mut build = built(draft("AAPL", Side::Sell, 100, 185));
                         build["stands"]["moves"] = json!([{ "held": net.to_string(),
-                            "side": "Sell", "qty": "100", "working": working }]);
+                            "side": "Sell", "qty": "100", "working": [] }]);
                         build
                     }
                     _ => return (404, json!({ "reason": "no such node" })),
@@ -8573,93 +8550,39 @@ cat >> '{log}'"#,
 
         let flat = "This is no longer the order its card showed (nothing is held on AAPL)";
         for (route, shown, now, why) in [
-            (
-                "draft/place",
-                (100, None, None),
-                (40, None, None),
-                Some(
-                    "AAPL on a1 is now 40: this would sell 40 and open a short of 60, not reduce your position",
-                ),
-            ),
-            (
-                "draft/place",
-                (100, None, None),
-                (100, Some(30), None),
-                Some(
-                    "AAPL on a1 is now 100, and a sell of 30 is already working: this would sell 70 and open a short of 30, not reduce your position",
-                ),
-            ),
-            ("draft/place", (100, None, None), (140, None, None), None),
-            // Its card said it opens a short.
-            ("draft/place", (40, None, None), (0, None, None), None),
+            ("draft/place", 100, 40, None),
+            ("positions/AAPL/close", 100, 40, None),
+            ("positions/AAPL/close", 100, 100, None),
             (
                 "positions/AAPL/close",
-                (100, None, None),
-                (40, None, None),
-                None,
-            ),
-            (
-                "positions/AAPL/close",
-                (100, None, None),
-                (140, None, None),
+                100,
+                140,
                 Some("AAPL on a1 is now 140, not 100 as shown"),
             ),
+            ("positions/AAPL/close", 100, 0, Some(flat)),
+            ("positions/AAPL/close", 100, UNREAD, None),
             (
                 "positions/AAPL/reverse",
-                (100, None, None),
-                (40, None, None),
+                100,
+                40,
                 Some("AAPL on a1 is now 40, not 100 as shown"),
             ),
             (
                 "positions/AAPL/reverse",
-                (100, None, None),
-                (-100, None, None),
+                100,
+                -100,
                 Some("AAPL on a1 is now -100, not 100 as shown"),
             ),
             (
-                "positions/AAPL/close",
-                (100, None, None),
-                (0, None, None),
-                Some(flat),
-            ),
-            (
-                "positions/AAPL/close",
-                (100, None, None),
-                (100, None, None),
-                None,
-            ),
-            ("positions/AAPL/close", (100, None, None), UNREAD, None),
-            (
                 "positions/AAPL/reverse",
-                (100, None, None),
+                100,
                 UNREAD,
                 Some(
                     "This is no longer the order its card showed (Taji could not read it in time)",
                 ),
             ),
-            (
-                "draft/place",
-                (0, None, Some(false)),
-                (0, None, Some(true)),
-                Some(
-                    "AAPL271217C00200000 sold on a1 is not covered now, so this could lose without limit, which its card did not say",
-                ),
-            ),
-            (
-                "draft/place",
-                (0, None, Some(false)),
-                (0, None, Some(false)),
-                None,
-            ),
-            // Its card said so.
-            (
-                "draft/place",
-                (0, None, Some(true)),
-                (0, None, Some(true)),
-                None,
-            ),
         ] {
-            let what = format!("{route}, {shown:?} shown, now {now:?}");
+            let what = format!("{route}, {shown} shown, now {now}");
             *book.lock().unwrap() = shown;
             let route = format!("verb/trading/a1/{route}");
             let call = json!({ "toolCallId": "t1", "_meta": { "is_mcp_tool_call": true },

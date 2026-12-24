@@ -566,7 +566,7 @@ impl RulesDriver {
             let old = self.armed.as_ref().and_then(|a| a.working_resident);
             let on = vec![self.symbol.clone()];
             // Before the cancel: a close of the symbol leaves the old stop to it.
-            let cleared = (self.exits.clearances()).in_stead(&self.account, on, None);
+            let cleared = (self.exits.clearances()).in_stead(&self.account, on);
             if let Err(err) = &cleared {
                 log::warn!(
                     "rule fire on {}/{}: the resting protective stop is not moved to {}: {err}",

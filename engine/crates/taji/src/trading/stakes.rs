@@ -13,7 +13,7 @@ use taji_brokerage::intent::{
     PositionIntentEffect, Side, Stop, Tif, Trail,
 };
 use taji_brokerage::{EquitySession, InstrumentClass, Subject, calendar};
-use taji_trading::{Moved, Shown, Track, TradingModel, order_legs};
+use taji_trading::{Moved, Track, TradingModel};
 use taji_trading::{buying_power_of, funds_pct, next_open_words, sells_calls, waits_for_open};
 use uuid::Uuid;
 
@@ -106,25 +106,6 @@ impl Stands {
             per_point: model.per_point(&Subject::Instrument(kind.instrument().clone())),
             naked: model.naked_call(kind, replaces),
             broken: (!broken.is_empty()).then(|| broken.join(" ")),
-        }
-    }
-
-    /// The symbols whose position the order `kind` reduces, as its card says.
-    #[must_use]
-    pub fn reduces(&self, kind: &OrderKind) -> Vec<String> {
-        (order_legs(kind).into_iter())
-            .zip(self.moves.iter().flatten())
-            .filter(|(_, moved)| moved.reduces())
-            .map(|((on, _), _)| on.id())
-            .collect()
-    }
-
-    /// What its card says of the order `kind`, which its send holds it to.
-    #[must_use]
-    pub fn shown(&self, kind: &OrderKind) -> Shown {
-        Shown {
-            reduces: self.reduces(kind),
-            covered: sells_calls(kind) && self.naked == Some(false),
         }
     }
 }
@@ -248,7 +229,7 @@ fn resting(exec: &Exec, at: impl Fn(Decimal) -> String) -> String {
         } => format!(
             "on a trailing stop of {}, limit {} from it",
             trailing(trail),
-            at(limit_offset)
+            exact(limit_offset)
         ),
         Exec::Vol { .. } => "on a volatility order".into(),
         Exec::Mtl => "at market, the rest at that price".into(),
@@ -604,11 +585,14 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         OrderKind::Order { effect, .. } => *effect,
         OrderKind::Spread { .. } => None,
     };
-    // A sale of what may be held already: neither an opening order nor a closing one.
+    // It says it closes, or sells what may be held: no opening order as far as is known.
     let unsure = opens
-        && side == Side::Sell
         && stands.moves.is_none()
-        && effect != Some(PositionIntentEffect::Open);
+        && match effect {
+            Some(PositionIntentEffect::Open) => false,
+            Some(PositionIntentEffect::Close) => true,
+            None => side == Side::Sell,
+        };
     let spends = !reduces && !protective && !unsure;
     let buying_power_pct = notional.filter(|_| spends).and_then(|n| {
         let power = buying_power_of(inputs.money, class?)?;
@@ -765,7 +749,10 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
             limit_offset,
         }) => {
             details.push(row("Trail", trailing(*trail)));
-            details.push(row("Limit", format!("{} from the stop", at(*limit_offset))));
+            details.push(row(
+                "Limit",
+                format!("{} from the stop", exact(*limit_offset)),
+            ));
         }
         Some(vol @ Exec::Vol { .. }) => {
             details.push(row("Volatility", spelled(&serde_json::json!(vol)["Vol"])));
@@ -1858,10 +1845,11 @@ mod tests {
     }
 
     /// A card's prices and its worst case are the order's own: a spread's exits and a
-    /// chase's step at the net's tick, not a leg's, and a trail as it is sent; the most
-    /// a spread can lose said over whatever stop; a naked call's break-even to the cent;
-    /// a sale in dollars of what is held no opening order, of no size it opens, and one
-    /// of what is not known to be held neither, unless it says it opens.
+    /// chase's step at the net's tick, not a leg's, and a trail and its limit as they are
+    /// sent; the most a spread can lose said over whatever stop; a naked call's break-even
+    /// to the cent; a sale in dollars of what is held no opening order, of no size it opens,
+    /// and one of what is not known to be held neither, unless it says it opens, nor one
+    /// that says it closes.
     #[test]
     fn a_card_rounds_no_net_and_hides_no_unbounded_loss() {
         let spread = |root: &str, right: &str, (first, second): (u32, u32), ratio: u32, exits| {
@@ -1998,6 +1986,20 @@ mod tests {
         let trail = json!({ "TrailingStop": { "Amount": "3.05" } });
         let trail = card(&option("Call", trail), Beside::default()).sentence;
         assert!(trail.contains("on a trailing stop of 3.05"), "{trail}");
+        let limited = json!({ "TrailingStopLimit": { "trail": { "Amount": "3.05" },
+            "limit_offset": "3.05" } });
+        let limited = card(&option("Call", limited), Beside::default());
+        let row = ("Limit", "3.05 from the stop", false);
+        assert!(labelled(&limited).contains(&row), "{limited:?}");
+        let mut closes = option("Put", json!({ "Limit": "3.00" }));
+        if let OrderKind::Order { side, effect, .. } = &mut closes {
+            (*side, *effect) = (Side::Buy, Some(PositionIntentEffect::Close));
+        }
+        let closes = card(&closes, Beside::default()).sentence;
+        assert!(
+            !closes.contains("no stop"),
+            "it closes what it can: {closes}"
+        );
     }
 
     /// Every member an order can differ in, down to a stop's limit and each

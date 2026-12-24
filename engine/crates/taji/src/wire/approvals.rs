@@ -564,14 +564,16 @@ impl Approvals {
         again(&self.lock(now), route, ask, window)
     }
 
-    /// What asking for a staged draft no longer there is answered where an approval
-    /// sent it: that order.
-    pub fn sent(&self, route: &str, ask: &Ask, now: i64) -> Option<Reply> {
+    /// The order the last approval of what `ask` asks for sent, and its account.
+    pub fn sent(&self, route: &str, ask: &Ask, now: i64) -> Option<(Uuid, String)> {
         let held = self.lock(now);
         let same = |a: &&Approval| {
             a.route == route && (a.ask.as_ref()).is_some_and(|held| held.asked == ask.asked)
         };
-        held.iter().filter(same).find_map(Approval::order_sent)
+        held.iter()
+            .rev()
+            .filter(same)
+            .find_map(Approval::order_sent)
     }
 
     /// 202 [`Awaiting`]; [`again`]'s answer where its order was asked for
@@ -874,8 +876,8 @@ fn shown(route: &str, body: &Value) -> Value {
 /// being sent by or may have gone out by, as it stands: a retry never undoes a
 /// no, nor asks for a second order. A no ends that ask and not the draft, and so
 /// does a sent order its venue refused: a draft still there parks anew under a new
-/// `intent_id`, and one gone is answered by [`Approvals::sent`]. An arm answered is
-/// over, for its plan is armed or it is not.
+/// `intent_id`, and one gone is answered with the order that went
+/// ([`Approvals::sent`]). An arm answered is over, for its plan is armed or it is not.
 fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Reply> {
     let named = |a: &&Approval| {
         let id = a.ask.as_ref().and_then(|held| held.intent_id);
@@ -912,7 +914,10 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
         (State::Done, Some(sent)) if sent.status >= 400 && !found.unsent() => {
             Some(Reply::of(sent.status, &sent.body))
         }
-        (State::Done, Some(sent)) if sent.status < 400 => found.order_sent(),
+        (State::Done, Some(sent)) if sent.status < 400 => {
+            let (order, account) = found.order_sent()?;
+            Some(super::known(order, Known::Placed { account }))
+        }
         (State::Done, _) => ended("was refused"),
         (State::Declined, _) => ended("was declined"),
         (State::Expired, _) => ended("expired"),
@@ -920,12 +925,11 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
 }
 
 impl Approval {
-    /// The answer that names the order it sent; `None` where it sent none.
-    fn order_sent(&self) -> Option<Reply> {
+    /// The order it sent and its account; `None` where it sent none.
+    fn order_sent(&self) -> Option<(Uuid, String)> {
         let sent = self.result.as_ref().filter(|sent| sent.status < 400)?;
         let order = sent.body["intent_id"].as_str()?.parse().ok()?;
-        let account = self.account.clone()?;
-        Some(super::known(order, Known::Placed { account }))
+        Some((order, self.account.clone()?))
     }
 
     /// Whether its order is on its way to the ticket.
@@ -1267,8 +1271,8 @@ mod tests {
                         let sent = approvals.sent(route, &ask, now);
                         let theirs = became == "sent" && route == HOME && what != "other terms";
                         assert_eq!(
-                            sent.as_ref().map(said).as_ref(),
-                            theirs.then_some(&stands),
+                            sent.map(|(order, _)| order),
+                            theirs.then_some(id(2)),
                             "{case}, once its draft is gone"
                         );
                         if let Some(want) = want {
@@ -1334,6 +1338,24 @@ mod tests {
             Reply::refusal(Code::NoAnswer, "the work answered nothing")
         });
         assert_ne!(arms(1), first, "its answer lost: armed or not, it is over");
+
+        // Its venue refused the first: asked for anew, the draft was sent.
+        let asks = |n: u128| json!({ "rev": id(1), "intent_id": id(n) });
+        let mut last = None;
+        for n in [2, 3] {
+            let parks = Parked {
+                ask: Ask::of(&asks(n)),
+                body: asks(n),
+                ..parked()
+            };
+            let held = body(&approvals.park(parks, false, t0))["approval"].clone();
+            approvals.approve(held.as_str().expect("an id"), Scope::Page, t0, |_, _, _| {
+                Reply::json(202, &json!({ "intent_id": id(n) }))
+            });
+            let ask = Ask::of(&asks(4)).expect("an ask");
+            last = approvals.sent(HOME, &ask, t0).map(|(order, _)| order);
+        }
+        assert_eq!(last, Some(id(3)), "the order that went last");
     }
 
     /// `editable` is what an edit would answer: an order waiting, declined, expired or refused goes

@@ -196,6 +196,26 @@ pub async fn sim_root_held(
     .await
 }
 
+/// [`sim_root`] over a hub nothing streams to: its sim journals an equity order that
+/// rests, then refuses it.
+pub async fn sim_root_unfed() -> (
+    tempfile::TempDir,
+    std::sync::Arc<taji_trading::TradingRoot>,
+    TradingModel,
+) {
+    let dir = tempfile::tempdir().expect("a temp state dir");
+    let hub = taji_trading::hub::Hub::stored(
+        Vec::new(),
+        tokio::runtime::Handle::current(),
+        taji_trading::hub::store::Store::temp(),
+    );
+    let sim = taji_trading::Arm::Sim;
+    sim_root_carrying(dir, ACCOUNT, Some(hub.clone()), Vec::new(), sim, |_| {
+        taji_trading::config::Carry::hub(hub)
+    })
+    .await
+}
+
 /// [`sim_root_over`] bound as `bound`, on the carry `arm` makes of the sim's.
 async fn sim_root_carrying(
     dir: tempfile::TempDir,

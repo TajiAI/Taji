@@ -1981,7 +1981,7 @@ impl Exits {
                 }
                 // A close that began since the check above keeps them held.
                 let on = vec![symbol.to_string()];
-                let Ok(cleared) = self.clearances.in_stead(account, on, None) else {
+                let Ok(cleared) = self.clearances.in_stead(account, on) else {
                     continue;
                 };
                 let cleared = Arc::new(cleared);
@@ -2053,7 +2053,7 @@ impl Exits {
                 if reached {
                     let on = order_legs(&a.intent.kind);
                     let on = on.into_iter().map(|(on, _)| on.id()).collect();
-                    match self.clearances.in_stead(&a.intent.account, on, None) {
+                    match self.clearances.in_stead(&a.intent.account, on) {
                         Ok(given) => cleared = Some(given),
                         Err(_) => return true,
                     }
@@ -3938,7 +3938,7 @@ impl Exits {
             taji_brokerage::facts::Facts::table(&s.legs[0].instrument).net_ticks_of(&s.legs);
         // A leg's position being closed, its tranches wait for the close to end.
         let on = s.legs.iter().map(|leg| leg.instrument.id()).collect();
-        let cleared = self.clearances.in_stead(&s.account, on, None).ok()?;
+        let cleared = self.clearances.in_stead(&s.account, on).ok()?;
         let (mut tripped, mut flags) = (Vec::new(), Vec::new());
         {
             let held = self.lock();

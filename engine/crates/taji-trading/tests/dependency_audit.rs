@@ -165,7 +165,7 @@ const UPWARD_SURFACE: &[&str] = &[
     "pub use model::{Moved, sells_calls, waits_for_open};",
     "pub use model::{OrderRow, PendingLeg, PendingReprice, Plan, PlanLeg};",
     "pub use model::{Refusal, RepriceAnswer, Reseat};",
-    "pub use model::{Shown, Size, SymbolView, TradingModel};",
+    "pub use model::{Size, SymbolView, TradingModel};",
     "pub use model::{ArmWord, arm_word, clip, describe_trading_node, direction_of};",
     "pub use model::{buying_power_of, default_pair, exit_by, funds_pct};",
     "pub use model::{distance, infer_order_type, lot, position_symbol, unescape};",
