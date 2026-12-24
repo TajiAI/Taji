@@ -1995,18 +1995,6 @@ mod tests {
 
     use taji_plugin::vendor::brokerage::EquitySession;
 
-    /// A regroup for another account is refused before any request.
-    #[tokio::test]
-    async fn a_regroup_for_another_account_sends_nothing() {
-        let server = MockServer::start().await;
-        let req = Regroup {
-            account: "another".into(),
-            edit: taji_plugin::vendor::brokerage::GroupEdit::Merge { ids: vec![] },
-        };
-        assert!(broker_at(&server).regroup("t", &req).await.is_err());
-        assert!(server.received_requests().await.unwrap().is_empty());
-    }
-
     /// The id the venue's sign-in returns: the only word its URLs accept.
     const VENUE_ACCOUNT: &str = "SIM1234567M";
     /// The account row's id, Taji's own name for the same account, which is
@@ -2065,9 +2053,11 @@ mod tests {
         }
     }
 
-    /// A sign-in refused before the POST leaves placed nothing.
+    /// A placement's fault is `NotSent` only when the connection never opened, by
+    /// a sign-in refused before the POST or a refused connection; a timeout after
+    /// the bytes left may have placed it.
     #[tokio::test]
-    async fn a_place_whose_token_fetch_is_refused_is_not_sent() {
+    async fn a_place_is_not_sent_only_when_it_failed_before_the_connection() {
         let server = MockServer::start().await;
         let signin = MockServer::start().await;
         Mock::given(method("POST"))
@@ -2079,7 +2069,7 @@ mod tests {
         let tokens = TokenStore::new(crate::test_login("tok"), reqwest::Client::new())
             .with_signin_base(signin.uri())
             .with_retry_budget(std::time::Duration::ZERO);
-        let broker = TsEquityBroker::new(
+        let signed_out = TsEquityBroker::new(
             "taji-test",
             Env::Sim,
             tokens,
@@ -2089,12 +2079,40 @@ mod tests {
         )
         .expect("the client builds")
         .with_test_base(server.uri());
-        let err = broker
-            .place_order("tok", &equity_intent(Side::Buy, Exec::Limit(px("4"))))
+        let unreachable = broker().with_test_base(taji_brokerage::egress::harness::REFUSED);
+        for (case, broker, exec) in [
+            ("a refused sign-in", signed_out, Exec::Limit(px("4"))),
+            ("a refused connection", unreachable, Exec::Market),
+        ] {
+            let err = broker
+                .place_order("token", &equity_intent(Side::Buy, exec))
+                .await
+                .expect_err(case);
+            assert!(
+                server.received_requests().await.unwrap().is_empty(),
+                "{case}"
+            );
+            assert!(matches!(err, BrokerageError::NotSent(_)), "{case}: {err:?}");
+        }
+
+        // Never accepted: the kernel completes the handshake and holds the
+        // request, and no answer comes.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let timeout = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap()
+            .post(format!("http://{}/", silent.local_addr().unwrap()))
+            .body("{}")
+            .send()
             .await
             .unwrap_err();
-        assert!(server.received_requests().await.unwrap().is_empty());
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
+        assert!(timeout.is_timeout() && !timeout.is_connect(), "{timeout:?}");
+        let err = map_place_err(TsError::Transport(timeout));
+        assert!(
+            matches!(err, BrokerageError::AckedUnconfirmed(_)),
+            "{err:?}"
+        );
     }
 
     fn equity_intent(side: Side, exec: Exec) -> OrderIntent {
@@ -2240,37 +2258,6 @@ mod tests {
         let posts = reqs.iter().filter(|r| r.method.as_str() == "POST").count();
         assert_eq!(posts, 1, "{reqs:?}");
         assert!(format!("{err:?}").contains("307"), "{err:?}");
-    }
-
-    /// A placement's transport fault is `NotSent` only when the connection
-    /// never opened; a timeout after the bytes left may have placed it.
-    #[tokio::test]
-    async fn a_placement_transport_fault_is_not_sent_only_before_the_connection() {
-        let err = broker()
-            .with_test_base(taji_brokerage::egress::harness::REFUSED)
-            .place_order("token", &equity_intent(Side::Buy, Exec::Market))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::NotSent(_)), "{err:?}");
-
-        // Never accepted: the kernel completes the handshake and holds the
-        // request, and no answer comes.
-        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let timeout = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(200))
-            .build()
-            .unwrap()
-            .post(format!("http://{}/", silent.local_addr().unwrap()))
-            .body("{}")
-            .send()
-            .await
-            .unwrap_err();
-        assert!(timeout.is_timeout() && !timeout.is_connect(), "{timeout:?}");
-        let err = map_place_err(TsError::Transport(timeout));
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
     }
 
     /// A base in front of `server` that reads each POST and closes it
@@ -2450,29 +2437,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_place_the_venue_never_answers_is_acked_unconfirmed() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"Errors": [], "Orders": []})),
-            )
-            .mount(&server)
-            .await;
-        let err = hurried(&server)
-            .place_order("token", &equity_intent(Side::Buy, Exec::Limit(px("5"))))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn a_cancel_the_venue_never_answers_ends_at_its_budget() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -2489,26 +2453,12 @@ mod tests {
         );
     }
 
-    /// A fan-out places a bracket per tranche: the second POST unanswered and the cancel of
-    /// the first unanswered too is several requests, and the whole call ends at its budget.
+    /// A lone order's POST unanswered, its read-back out of time. A fan-out places a
+    /// bracket per tranche: the second POST unanswered and the cancel of the first unanswered
+    /// too is several requests, and the whole call ends at its budget.
     #[tokio::test]
-    async fn a_fan_out_the_venue_stops_answering_ends_at_its_budget() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Orders": [
-                {"OrderID": "972300001"}, {"OrderID": "972300002"}, {"OrderID": "972300003"}
-            ]})))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        for verb in ["POST", "GET"] {
-            Mock::given(method(verb))
-                .respond_with(
-                    ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)),
-                )
-                .mount(&server)
-                .await;
-        }
+    async fn a_place_the_venue_stops_answering_ends_at_its_budget_acked_unconfirmed() {
+        let silence = || ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60));
         let tranche = |take: &str, stop: &str| Tranche {
             qty: Decimal::ONE,
             take: Some(px(take)),
@@ -2520,7 +2470,7 @@ mod tests {
             oca: OcaMode::default(),
         };
         let multibracket = intent(OrderKind::Order {
-            instrument: Instrument::Equity { symbol: "F".into() },
+            instrument: f_shares(),
             side: Side::Buy,
             qty: Decimal::TWO,
             entry: Some(Exec::Limit(px("5"))),
@@ -2532,14 +2482,46 @@ mod tests {
             constraints: None,
             chase: None,
         });
-        let err = hurried(&server)
-            .place_order("token", &multibracket)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "{err:?}"
-        );
+        for (case, intent, acked, reads) in [
+            (
+                "a lone order",
+                equity_intent(Side::Buy, Exec::Limit(px("5"))),
+                None,
+                answer(200, json!({"Errors": [], "Orders": []})),
+            ),
+            (
+                "a fan-out, its first bracket placed",
+                multibracket,
+                Some(json!({"Orders": [
+                    {"OrderID": "972300001"}, {"OrderID": "972300002"}, {"OrderID": "972300003"}
+                ]})),
+                silence(),
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let server = MockServer::start().await;
+            if let Some(acked) = acked {
+                Mock::given(method("POST"))
+                    .respond_with(answer(200, acked))
+                    .up_to_n_times(1)
+                    .mount(&server)
+                    .await;
+            }
+            for (verb, reply) in [("POST", silence()), ("GET", reads)] {
+                Mock::given(method(verb))
+                    .respond_with(reply)
+                    .mount(&server)
+                    .await;
+            }
+            let err = hurried(&server)
+                .place_order("token", &intent)
+                .await
+                .expect_err(case);
+            assert!(
+                matches!(err, BrokerageError::AckedUnconfirmed(_)),
+                "{case}: {err:?}"
+            );
+        }
     }
 
     async fn mount_post(server: &MockServer, at: &str, answer: Value) {
@@ -2674,29 +2656,11 @@ mod tests {
         }
     }
 
+    /// A lone order's constraints are its `AdvancedOptions`. A group's body
+    /// carries its `Route` and no `AdvancedOptions` of the constraints, so every
+    /// other word is refused, on every class and shape.
     #[test]
-    fn effect_spells_the_short_and_the_cover() {
-        for (side, effect, action) in [
-            (Side::Sell, Some(PositionIntentEffect::Open), "SELLSHORT"),
-            (Side::Buy, Some(PositionIntentEffect::Close), "BUYTOCOVER"),
-            (Side::Buy, Some(PositionIntentEffect::Open), "BUY"),
-            (Side::Sell, Some(PositionIntentEffect::Close), "SELL"),
-            (Side::Sell, None, "SELL"),
-        ] {
-            let mut kind = equity(side, Exec::Limit(px("40")), Tif::Gtc);
-            if let OrderKind::Order { effect: e, .. } = &mut kind {
-                *e = effect;
-            }
-            assert_eq!(
-                body_of(kind).1["TradeAction"],
-                action,
-                "{side:?} {effect:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn constraints_become_advanced_options() {
+    fn constraints_become_a_lone_orders_advanced_options_and_a_group_takes_a_route_alone() {
         let mut kind = equity(Side::Buy, Exec::Limit(px("5")), Tif::Gtc);
         if let OrderKind::Order { constraints, .. } = &mut kind {
             *constraints = Some(Constraints {
@@ -2726,12 +2690,7 @@ mod tests {
                 "TimeActivationRules": [{"TimeUtc": "2026-09-23T19:00:00Z"}]
             })
         );
-    }
 
-    /// A group's body carries its `Route` and no `AdvancedOptions` of the
-    /// constraints, so every other word is refused, on every class and shape.
-    #[test]
-    fn a_group_refuses_every_constraint_but_a_route() {
         let group = |instrument: &Instrument, entry: Option<Exec>, take, c: Constraints| {
             intent(OrderKind::Order {
                 instrument: instrument.clone(),
@@ -2765,18 +2724,14 @@ mod tests {
             ),
         ];
         for instrument in [
-            Instrument::Equity { symbol: "F".into() },
+            f_shares(),
             Instrument::Option {
                 root: "F".into(),
                 expiry: jiff::civil::date(2026, 12, 18),
                 strike: px("20"),
                 right: OptionRight::Call,
             },
-            Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
+            mnq(),
         ] {
             for (shape, entry, take) in [
                 ("bracket", limit(), Some(px("20"))),
@@ -2800,8 +2755,7 @@ mod tests {
             route: Some("ARCX".into()),
             ..Constraints::default()
         };
-        let equity = Instrument::Equity { symbol: "F".into() };
-        let kind = group(&equity, limit(), Some(px("20")), routed);
+        let kind = group(&f_shares(), limit(), Some(px("20")), routed);
         let (_, body) = order_body(VENUE_ACCOUNT, &kind, None, noon()).unwrap();
         assert_eq!(body["Route"], "ARCX");
         assert_eq!(body["OSOs"][0]["Orders"][1]["Route"], "ARCX");
@@ -2963,77 +2917,85 @@ mod tests {
         assert!(order_body(VENUE_ACCOUNT, &blocking, None, noon()).is_ok());
     }
 
+    /// A share's effect spells the short and the cover; an option is the vendor
+    /// symbol and an option action. A Robinhood `SPX` monthly chain row is the
+    /// AM-settled series, not `SPXW`: the underlying named is the root sent.
     #[test]
-    fn a_single_leg_option_is_the_vendor_symbol_and_an_option_action() {
-        let (_, body) = body_of(OrderKind::Order {
-            instrument: Instrument::Option {
-                root: "F".into(),
-                expiry: jiff::civil::date(2026, 12, 18),
-                strike: px("20"),
-                right: OptionRight::Call,
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Limit(px("0.01"))),
-            exits: vec![],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: Some(PositionIntentEffect::Open),
-            constraints: None,
-            chase: None,
-        });
-        assert_eq!(body["Symbol"], "F 261218C20");
-        assert_eq!(body["TradeAction"], "BUYTOOPEN");
-        assert_eq!(body["LimitPrice"], "0.01");
-        // A Robinhood `SPX` monthly chain row is the AM-settled series, not
-        // `SPXW`: the underlying named is the root sent.
-        for (underlying, symbol) in [("SPX", "SPX 261016C6000"), ("SPXW", "SPXW 261016C6000")] {
-            let (_, body) = body_of(OrderKind::Order {
-                instrument: Instrument::Option {
-                    root: underlying.into(),
-                    expiry: jiff::civil::date(2026, 10, 16),
-                    strike: px("6000"),
-                    right: OptionRight::Call,
-                },
-                side: Side::Buy,
-                qty: Decimal::ONE,
-                entry: Some(Exec::Limit(px("1"))),
-                exits: vec![],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: Some(PositionIntentEffect::Open),
-                constraints: None,
-                chase: None,
-            });
-            assert_eq!(body["Symbol"], symbol);
-        }
-        for (exec, order_type) in [
-            (Exec::Market, "Market"),
-            (Exec::Stop(px("5")), "StopMarket"),
+    fn a_single_leg_is_its_vendor_symbol_and_the_action_its_side_and_effect_spell() {
+        let (open, close) = (PositionIntentEffect::Open, PositionIntentEffect::Close);
+        let limit = |price| Exec::Limit(px(price));
+        let share = |side, effect| {
+            one_lot(
+                f_shares(),
+                side,
+                Some(limit("40")),
+                vec![],
+                Tif::Gtc,
+                effect,
+            )
+        };
+        let option = |root: &str, month, day, strike| Instrument::Option {
+            root: root.into(),
+            expiry: jiff::civil::date(2026, month, day),
+            strike: px(strike),
+            right: OptionRight::Call,
+        };
+        let f_call = || option("F", 12, 18, "20");
+        let opening = |on, side, exec, tif| one_lot(on, side, Some(exec), vec![], tif, Some(open));
+        let action = |word| vec![("/TradeAction", word)];
+        let sold_to_open = |order_type| {
+            vec![
+                ("/OrderType", order_type),
+                ("/TradeAction", "SELLTOOPEN"),
+                ("/TimeInForce/Duration", "DAY"),
+            ]
+        };
+        for (kind, want) in [
+            (share(Side::Sell, Some(open)), action("SELLSHORT")),
+            (share(Side::Buy, Some(close)), action("BUYTOCOVER")),
+            (share(Side::Buy, Some(open)), action("BUY")),
+            (share(Side::Sell, Some(close)), action("SELL")),
+            (share(Side::Sell, None), action("SELL")),
+            (
+                opening(f_call(), Side::Buy, limit("0.01"), Tif::Gtc),
+                vec![
+                    ("/Symbol", "F 261218C20"),
+                    ("/TradeAction", "BUYTOOPEN"),
+                    ("/LimitPrice", "0.01"),
+                ],
+            ),
+            (
+                opening(
+                    option("SPX", 10, 16, "6000"),
+                    Side::Buy,
+                    limit("1"),
+                    Tif::Day,
+                ),
+                vec![("/Symbol", "SPX 261016C6000")],
+            ),
+            (
+                opening(
+                    option("SPXW", 10, 16, "6000"),
+                    Side::Buy,
+                    limit("1"),
+                    Tif::Day,
+                ),
+                vec![("/Symbol", "SPXW 261016C6000")],
+            ),
+            (
+                opening(f_call(), Side::Sell, Exec::Market, Tif::Day),
+                sold_to_open("Market"),
+            ),
+            (
+                opening(f_call(), Side::Sell, Exec::Stop(px("5")), Tif::Day),
+                sold_to_open("StopMarket"),
+            ),
         ] {
-            let (_, body) = body_of(OrderKind::Order {
-                instrument: Instrument::Option {
-                    root: "F".into(),
-                    expiry: jiff::civil::date(2026, 12, 18),
-                    strike: px("20"),
-                    right: OptionRight::Call,
-                },
-                side: Side::Sell,
-                qty: Decimal::ONE,
-                entry: Some(exec),
-                exits: vec![],
-                tif: Tif::Day,
-                session: EquitySession::Regular,
-                notional: None,
-                effect: Some(PositionIntentEffect::Open),
-                constraints: None,
-                chase: None,
-            });
-            assert_eq!(body["OrderType"], order_type);
-            assert_eq!(body["TradeAction"], "SELLTOOPEN");
-            assert_eq!(body["TimeInForce"]["Duration"], "DAY");
+            let case = format!("{kind:?}");
+            let (_, body) = body_of(kind);
+            for (at, word) in want {
+                assert_eq!(body.pointer(at), Some(&json!(word)), "{case}: {at}");
+            }
         }
     }
 
@@ -3703,7 +3665,10 @@ mod tests {
 
     /// A working vertical states its legs and its signed net, so a reader does
     /// not take it for its first leg: two combos of a credit. A debit's side is
-    /// Buy, and a 1:2 ratio is one combo of ratios 1 and 2. A condor states all four.
+    /// Buy, and a 1:2 ratio is one combo of ratios 1 and 2. A condor states all
+    /// four. A row the adapter cannot spell (a stop on it, or a leg that is no
+    /// option symbol) states no legs: a reader refuses it, never reads its first
+    /// leg.
     #[tokio::test]
     async fn a_listed_spread_states_its_legs_and_net() {
         let credit = listed(vec![spread_row(
@@ -3772,6 +3737,24 @@ mod tests {
         .await;
         let condor = condor[0].asked.clone().expect("the ask");
         assert_eq!(condor.legs.len(), 4);
+
+        let mut stopped = spread_row(
+            &[
+                ("SPXW 261008P7705", "Sell", "1"),
+                ("SPXW 261008P7700", "Buy", "1"),
+            ],
+            "-1.5",
+        );
+        stopped["StopPrice"] = json!("-1");
+        let odd = spread_row(
+            &[("SPXW 261008P7705", "Sell", "1"), ("SPY", "Buy", "1")],
+            "-1.5",
+        );
+        for row in [stopped, odd] {
+            let listed = listed(vec![row]).await;
+            let asked = listed[0].asked.clone().expect("the ask");
+            assert!(asked.legs.is_empty() && asked.net.is_none(), "{asked:?}");
+        }
     }
 
     /// A row the listing cannot read fails it, or a live order would leave
@@ -3825,117 +3808,78 @@ mod tests {
         assert_eq!(effect("SPY", "Open").await, None);
     }
 
-    /// A multi-leg row the adapter cannot spell (a stop on it, or a leg that is
-    /// no option symbol) states no legs: a reader refuses it, never reads its
-    /// first leg.
+    /// The held history is re-read while an order in it works, and once a row
+    /// leaves `/orders`: that row now lives only in `/historicalorders` (the
+    /// evening trade-date roll), whatever the day, and the next listing still
+    /// names it.
     #[tokio::test]
-    async fn an_undescribable_multi_leg_row_states_no_legs() {
-        let mut stopped = spread_row(
-            &[
-                ("SPXW 261008P7705", "Sell", "1"),
-                ("SPXW 261008P7700", "Buy", "1"),
-            ],
-            "-1.5",
-        );
-        stopped["StopPrice"] = json!("-1");
-        let odd = spread_row(
-            &[("SPXW 261008P7705", "Sell", "1"), ("SPY", "Buy", "1")],
-            "-1.5",
-        );
-        for row in [stopped, odd] {
-            let listed = listed(vec![row]).await;
-            let asked = listed[0].asked.clone().expect("the ask");
-            assert!(asked.legs.is_empty() && asked.net.is_none(), "{asked:?}");
-        }
-    }
-
-    /// Two `UNIX_EPOCH` listings on one broker; the hits on `/orders` and
-    /// `/historicalorders`.
-    async fn listing_hits(historical: Value) -> (usize, usize) {
-        let server = MockServer::start().await;
-        let today = done(row("1000000001", "Limit", &[]), "FLL", "Buy", "5");
-        for (list, orders) in [("orders", json!([today])), ("historicalorders", historical)] {
-            Mock::given(method("GET"))
-                .and(path(format!(
-                    "/v3/brokerage/accounts/{VENUE_ACCOUNT}/{list}"
-                )))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(json!({"Errors": [], "Orders": orders})),
-                )
-                .mount(&server)
-                .await;
-        }
-        let b = broker_at(&server);
-        let first = b
-            .orders_since("token", LABEL, jiff::Timestamp::UNIX_EPOCH)
-            .await
-            .expect("the first list");
-        let second = b
-            .orders_since("token", LABEL, jiff::Timestamp::UNIX_EPOCH)
-            .await
-            .expect("the second list");
-        assert_eq!(first, second);
-        let requests = server.received_requests().await.expect("the mock records");
-        let hits = |list: &str| {
-            requests
-                .iter()
-                .filter(|r| r.url.path().ends_with(&format!("/{list}")))
-                .count()
-        };
-        (hits("orders"), hits("historicalorders"))
-    }
-
-    #[tokio::test]
-    async fn a_second_listing_rereads_the_history_only_while_an_order_in_it_works() {
+    async fn a_second_listing_rereads_the_history_only_for_an_order_working_or_rolled_into_it() {
         let closed = done(row("900000001", "Limit", &[]), "FLL", "Buy", "5");
         let mut working = row("900000002", "Limit", &[]);
         working["Status"] = json!("OPN");
-        for (case, historical, hits) in [
-            ("every order closed", json!([closed]), (2, 1)),
-            ("one working", json!([closed, working]), (2, 2)),
-        ] {
-            assert_eq!(listing_hits(historical).await, hits, "{case}");
-        }
-    }
-
-    /// A row that leaves `/orders` now lives only in `/historicalorders` (the
-    /// evening trade-date roll), so the held history is re-read, whatever the
-    /// day: the next listing still names it.
-    #[tokio::test]
-    async fn a_row_leaving_orders_rereads_the_held_history() {
-        let server = MockServer::start().await;
-        let closed = done(row("900000001", "Limit", &[]), "FLL", "Buy", "5");
         let today = done(row("1000000001", "Limit", &[]), "FLL", "Buy", "5");
-        let answers = [
-            ("orders", json!([today]), json!([])),
-            ("historicalorders", json!([closed]), json!([closed, today])),
-        ];
-        for (list, first, then) in answers {
-            let at = format!("/v3/brokerage/accounts/{VENUE_ACCOUNT}/{list}");
-            for (orders, priority) in [(first, 1), (then, 2)] {
-                let mock = Mock::given(method("GET"))
-                    .and(path(at.clone()))
-                    .respond_with(
-                        ResponseTemplate::new(200)
-                            .set_body_json(json!({"Errors": [], "Orders": orders})),
-                    );
-                let mock = if priority == 1 {
-                    mock.up_to_n_times(1)
-                } else {
-                    mock
-                };
-                mock.with_priority(priority).mount(&server).await;
+        let same = |orders: Value| [orders.clone(), orders];
+        for (case, orders, historical, reads, listed) in [
+            (
+                "every order closed",
+                same(json!([today])),
+                same(json!([closed])),
+                1,
+                vec!["1000000001", "900000001"],
+            ),
+            (
+                "one working",
+                same(json!([today])),
+                same(json!([closed, working])),
+                2,
+                vec!["1000000001", "900000001", "900000002"],
+            ),
+            (
+                "one rolled out of /orders",
+                [json!([today]), json!([])],
+                [json!([closed]), json!([closed, today])],
+                2,
+                vec!["1000000001", "900000001"],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let server = MockServer::start().await;
+            for (list, [first, then]) in [("orders", orders), ("historicalorders", historical)] {
+                let at = format!("/v3/brokerage/accounts/{VENUE_ACCOUNT}/{list}");
+                for (orders, priority, times) in [(first, 1, 1), (then, 2, u64::MAX)] {
+                    Mock::given(method("GET"))
+                        .and(path(at.clone()))
+                        .respond_with(answer(200, json!({"Errors": [], "Orders": orders})))
+                        .up_to_n_times(times)
+                        .with_priority(priority)
+                        .mount(&server)
+                        .await;
+                }
             }
-        }
-        let b = broker_at(&server);
-        for pass in ["before the roll", "after it"] {
-            let listed = b
-                .orders_since("token", LABEL, jiff::Timestamp::UNIX_EPOCH)
-                .await
-                .expect("the list");
-            let ids: Vec<&str> = listed.iter().map(|s| s.order_id.as_str()).collect();
-            assert_eq!(ids, ["1000000001", "900000001"], "{pass}");
+            let b = broker_at(&server);
+            let mut passes = Vec::new();
+            for pass in ["the first list", "the second list"] {
+                let snaps = b
+                    .orders_since("token", LABEL, jiff::Timestamp::UNIX_EPOCH)
+                    .await
+                    .expect(pass);
+                let ids: Vec<&str> = snaps.iter().map(|s| s.order_id.as_str()).collect();
+                assert_eq!(ids, listed, "{case}: {pass}");
+                passes.push(snaps);
+            }
+            assert_eq!(passes[0], passes[1], "{case}");
+            let requests = server.received_requests().await.expect("the mock records");
+            let hits = |list: &str| {
+                requests
+                    .iter()
+                    .filter(|r| r.url.path().ends_with(&format!("/{list}")))
+                    .count()
+            };
+            assert_eq!(
+                (hits("orders"), hits("historicalorders")),
+                (2, reads),
+                "{case}"
+            );
         }
     }
 
@@ -4734,7 +4678,7 @@ mod tests {
 
     /// The two names are not interchangeable: the URL carries the venue's id
     /// while the call names Taji's label, and naming the VENUE's id in the call
-    /// is refused like any other foreign name.
+    /// is refused before any request, like any other foreign name.
     #[tokio::test]
     async fn the_url_carries_the_venue_id_while_a_call_names_only_the_label() {
         let server = MockServer::start().await;
@@ -4752,17 +4696,16 @@ mod tests {
         }
         let b = broker_at(&server);
         let since = jiff::Timestamp::UNIX_EPOCH;
-        b.positions("token", LABEL)
-            .await
-            .expect("the label is the name this broker answers for");
-        b.orders_since("token", LABEL, since)
-            .await
-            .expect("and lists for");
         // The venue id is the routing word, not a name calls may address.
-        for foreign in [VENUE_ACCOUNT, "SIM999999M"] {
+        for foreign in [VENUE_ACCOUNT, "SIM999999M", "another"] {
+            let regroup = Regroup {
+                account: foreign.into(),
+                edit: taji_plugin::vendor::brokerage::GroupEdit::Merge { ids: vec![] },
+            };
             for refused in [
                 b.positions("token", foreign).await.map(drop),
                 b.orders_since("token", foreign, since).await.map(drop),
+                b.regroup("token", &regroup).await.map(drop),
             ] {
                 assert!(
                     matches!(&refused, Err(BrokerageError::Provider(why)) if why.contains("is scoped to account")),
@@ -4770,6 +4713,16 @@ mod tests {
                 );
             }
         }
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "a foreign name sends nothing"
+        );
+        b.positions("token", LABEL)
+            .await
+            .expect("the label is the name this broker answers for");
+        b.orders_since("token", LABEL, since)
+            .await
+            .expect("and lists for");
     }
 
     #[test]

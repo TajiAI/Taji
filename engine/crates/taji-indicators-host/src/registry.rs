@@ -596,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn a_built_in_binds_at_its_version_and_an_unknown_name_or_a_bad_param_is_refused() {
+    fn a_built_in_binds_at_its_version_and_a_bad_param_or_update_is_refused_leaving_its_params() {
         let obj = built("ema", json!({ "period": 9 })).expect("binds");
         let snap = obj.snapshot();
         let taji_chart_objects::ChartObjectSnapshotPayload::Indicator(i) = snap.kind_payload else {
@@ -612,10 +612,7 @@ mod tests {
             panic!("a refusal");
         };
         assert!(message.contains("period"), "{message}");
-    }
 
-    #[test]
-    fn a_bad_update_leaves_the_params_and_a_good_one_sets_them() {
         let host = IndicatorHost::of(taji_indicators::defs::DEFS);
         for (held, bad, named) in [
             (json!({ "period": 9 }), json!({ "period": "x" }), "period"),
@@ -685,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_binds_bare_and_pinned_as_given_and_refuses_an_unknown_input_or_name() {
+    fn a_custom_binds_and_updates_bare_and_pinned_against_the_version_it_resolves_to() {
         let desk = DeskId::new();
         let host = with_foo(desk);
         for (definition, params) in [
@@ -715,12 +712,7 @@ mod tests {
                 "{case}"
             );
         }
-    }
 
-    #[test]
-    fn an_update_validates_against_the_version_the_binding_resolves_to() {
-        let desk = DeskId::new();
-        let host = with_foo(desk);
         let mut bare = bound(&host, desk, "foo", json!({})).expect("binds");
         let mut pinned = bound(&host, desk, "foo@1", json!({})).expect("binds");
         host.apply_update_params(bare.as_mut(), json!({ "window": 7 }))
@@ -736,37 +728,6 @@ mod tests {
             Err(RegistryError::InvalidParams { .. })
         ));
         assert_eq!(params_of(pinned.as_ref()), json!({ "length": 7 }));
-    }
-
-    /// A Desk that held `ema` before a built-in of that name existed keeps its
-    /// own, bare and pinned; another Desk's `ema` is the built-in.
-    #[test]
-    fn a_desks_own_custom_wins_over_a_built_in_of_its_name_bare_and_pinned() {
-        let desk = DeskId::new();
-        let host = with_foo(desk);
-        let ema = |n| Version {
-            name: "ema".into(),
-            ..version(n, "window")
-        };
-        host.customs.insert(Some(desk), ema(1));
-        host.customs.insert(Some(desk), ema(2));
-        for (definition, n) in [("ema", 2), ("ema@1", 1), ("ema@2", 2)] {
-            let Ok(Found::Script(Some(held), own)) = host.resolve(Some(desk), definition) else {
-                panic!("{definition}: the desk's own");
-            };
-            assert_eq!((held, own.n), (desk, n), "{definition}");
-            let obj = bound(&host, desk, definition, json!({ "window": 9 })).expect("binds");
-            assert_eq!(definition_of(obj.as_ref()), definition);
-        }
-        assert_eq!(
-            why(&host, desk, "ema@3"),
-            "ema has no version 3: it has 1, 2"
-        );
-        assert!(matches!(
-            host.resolve(Some(DeskId::new()), "ema@1"),
-            Ok(Found::Def(def)) if def.name == "ema"
-        ));
-        assert!(matches!(host.resolve(None, "ema"), Ok(Found::Def(_))));
     }
 
     /// Why `definition` resolves to nothing on `desk`.
@@ -835,11 +796,38 @@ mod tests {
         }
     }
 
-    /// On a Desk holding its own `foo` at 1 and 2, a bare `foo` and an
-    /// integer `@N` reach the custom alone, and the plugin's pin the plugin's
-    /// script alone.
+    /// A Desk that held `ema` before a built-in of that name existed keeps its
+    /// own, bare and pinned; another Desk's `ema` is the built-in. On a Desk
+    /// holding its own `foo` at 1 and 2, a bare `foo` and an integer `@N` reach
+    /// the custom alone, and the plugin's pin the plugin's script alone.
     #[test]
-    fn a_desks_own_custom_wins_over_a_plugins_script_and_the_plugins_pin_reaches_the_script() {
+    fn a_desks_own_custom_wins_over_a_built_in_or_a_plugins_script_whose_pin_reaches_it() {
+        let desk = DeskId::new();
+        let host = with_foo(desk);
+        let ema = |n| Version {
+            name: "ema".into(),
+            ..version(n, "window")
+        };
+        host.customs.insert(Some(desk), ema(1));
+        host.customs.insert(Some(desk), ema(2));
+        for (definition, n) in [("ema", 2), ("ema@1", 1), ("ema@2", 2)] {
+            let Ok(Found::Script(Some(held), own)) = host.resolve(Some(desk), definition) else {
+                panic!("{definition}: the desk's own");
+            };
+            assert_eq!((held, own.n), (desk, n), "{definition}");
+            let obj = bound(&host, desk, definition, json!({ "window": 9 })).expect("binds");
+            assert_eq!(definition_of(obj.as_ref()), definition);
+        }
+        assert_eq!(
+            why(&host, desk, "ema@3"),
+            "ema has no version 3: it has 1, 2"
+        );
+        assert!(matches!(
+            host.resolve(Some(DeskId::new()), "ema@1"),
+            Ok(Found::Def(def)) if def.name == "ema"
+        ));
+        assert!(matches!(host.resolve(None, "ema"), Ok(Found::Def(_))));
+
         let desk = DeskId::new();
         let host = with_foo(desk);
         let pinned = |definition: &str| match host.resolve(Some(desk), definition) {

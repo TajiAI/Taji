@@ -604,9 +604,9 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// A set of filer 3's lines in the store under `name`, at its root.
-    fn loaded(name: &str) -> (std::path::PathBuf, Sets) {
-        let root = std::env::temp_dir().join(format!("taji-13f-{name}-{}", std::process::id()));
+    /// A set of filer 3's lines in the store at the root beside it.
+    fn loaded() -> (std::path::PathBuf, Sets) {
+        let root = std::env::temp_dir().join(format!("taji-13f-asked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let store = Store::new(root.clone());
         let end = NaiveDate::from_ymd_opt(2022, 8, 31).unwrap();
@@ -616,10 +616,11 @@ mod tests {
     }
 
     /// A CUSIP that is not one (a quote, a parenthesis) reaches no statement:
-    /// asked alone, it answers no filer and no line.
+    /// asked alone, it answers no filer and no line. No accession asked holds
+    /// none.
     #[test]
-    fn a_cusip_that_is_not_one_answers_nothing() {
-        let (root, sets) = loaded("cusip");
+    fn an_ask_naming_no_cusip_or_accession_answers_nothing() {
+        let (root, sets) = loaded();
         let quarter = NaiveDate::from_ymd_opt(2022, 6, 30).unwrap();
         let day = NaiveDate::from_ymd_opt(2030, 1, 2).unwrap();
         let at = 1_893_600_000;
@@ -634,14 +635,7 @@ mod tests {
             Ok(Vec::new())
         );
         assert_eq!(sets.lines(&[quarter], at, day, &forged), Ok(Vec::new()));
-        drop(sets);
-        std::fs::remove_dir_all(&root).unwrap();
-    }
 
-    /// No accession asked holds none.
-    #[test]
-    fn no_accession_asked_holds_none() {
-        let (root, sets) = loaded("accessions");
         assert_eq!(sets.held_accessions(&[]), Ok(Vec::new()));
         assert_eq!(
             sets.held_accessions(&["A".to_string(), "B".to_string()]),

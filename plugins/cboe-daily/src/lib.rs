@@ -134,9 +134,10 @@ pub fn rows(symbol: &str, csv: &str, since: Option<i64>) -> Result<Vec<Row>, Str
 mod tests {
     use super::{date, rows};
 
-    /// A price is read as the decimal Cboe wrote, never through a float.
+    /// A row's price is the decimal Cboe wrote, never through a float, and its date a
+    /// `MM/DD/YYYY` day, UTC midnight; a date of any other shape is refused by its text.
     #[test]
-    fn a_price_reads_as_a_decimal() {
+    fn a_row_reads_its_price_as_a_decimal_and_its_date_as_utc_midnight() {
         let csv = "DATE,OPEN,HIGH,LOW,CLOSE\n01/02/1990,20.00,21.00,19.00,20.50\n";
         let [row] = rows("VIX", csv, None).unwrap().try_into().unwrap();
         assert_eq!(row.close.to_string(), "20.50");
@@ -144,10 +145,7 @@ mod tests {
         let close_only = rows("SPX", "DATE,SPX\n01/02/1990,5000.25\n", None).unwrap();
         assert_eq!(close_only[0].close.to_string(), "5000.25");
         assert_eq!(close_only[0].open, None);
-    }
 
-    #[test]
-    fn ts_reads_a_cboe_date() {
         assert_eq!(date("01/02/1990"), Ok(631_238_400), "1990-01-02T00:00:00Z");
         assert_eq!(date("9/5/2026"), Ok(1_788_566_400), "2026-09-05T00:00:00Z");
         assert!(date("02/29/2024").is_ok());

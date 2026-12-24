@@ -859,8 +859,11 @@ pub(crate) mod tests {
         });
     }
 
+    /// `net.hosts` takes a public one from any plugin and a loopback or private one from a dev
+    /// plugin alone; `[sign_in]`, whose relay reaches a literal without TLS, takes no public one.
     #[test]
-    fn a_loopback_or_private_literal_is_a_dev_plugins_alone() {
+    fn each_table_takes_only_the_ip_literals_its_plugin_may_reach() {
+        let sign_in = |d: &str| Hosts::sign_in(&["auth.vendor.example".to_string(), d.to_string()]);
         for d in [
             "127.0.0.1:4002",
             "10.0.0.5:4002",
@@ -868,14 +871,30 @@ pub(crate) mod tests {
             "192.168.1.2:7497",
             "[fd00::1]:4002",
             "169.254.0.1:80",
+            "127.0.0.1:8080",
+            "[::1]:8081",
+            "10.0.0.5:9",
         ] {
-            let decl = [d.to_string()];
-            assert!(Hosts::parse(&decl).is_ok(), "{d}: a dev plugin's");
+            assert!(hosts(&[d]).is_ok(), "{d}: a dev plugin's");
             assert_eq!(
-                Hosts::installed(&decl).err(),
+                Hosts::installed(&[d.to_string()]).err(),
                 Some(format!(
                     "net.hosts under [grants] in taji-plugin.toml: \"{d}\" is a loopback or private address, which only a plugin under TAJI_PLUGINS reaches"
                 )),
+            );
+            assert!(sign_in(d).is_ok(), "{d}: a sign-in's");
+        }
+        for d in ["1.1.1.1:8080", "[2606:4700::1111]:8080"] {
+            let e = sign_in(d).unwrap_err();
+            assert!(
+                e.starts_with(&format!(
+                    "hosts under [sign_in] in taji-plugin.toml: \"{d}\" is a public IP literal"
+                )),
+                "{d}: {e}"
+            );
+            assert!(
+                hosts(&[d]).is_ok(),
+                "{d}: net.hosts still takes a public literal"
             );
         }
         let public = ["8.8.8.8:443".to_string(), "api.example.com".to_string()];
@@ -1022,34 +1041,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sign_in_host_may_not_be_a_public_ip_literal() {
-        let sign_in =
-            |d: &[&str]| Hosts::sign_in(&d.iter().map(|d| (*d).to_string()).collect::<Vec<_>>());
-        for d in ["1.1.1.1:8080", "[2606:4700::1111]:8080"] {
-            let e = sign_in(&["auth.vendor.example", d]).unwrap_err();
-            assert!(
-                e.starts_with(&format!(
-                    "hosts under [sign_in] in taji-plugin.toml: \"{d}\" is a public IP literal"
-                )),
-                "{d}: {e}"
-            );
-        }
-        assert!(
-            sign_in(&[
-                "auth.vendor.example",
-                "127.0.0.1:8080",
-                "[::1]:8081",
-                "10.0.0.5:9"
-            ])
-            .is_ok()
-        );
-        assert!(
-            hosts(&["1.1.1.1:8080"]).is_ok(),
-            "net.hosts still takes a public literal"
-        );
-    }
-
-    #[test]
     fn a_target_matches_only_its_rule_and_port() {
         let h = hosts(&[
             "feed.vendor.example:9000",
@@ -1095,8 +1086,10 @@ pub(crate) mod tests {
         assert!(undeclared("p", "1.1.1.1", 443).contains("\"1.1.1.1:443\""));
     }
 
+    /// Private, loopback, mapped and reserved addresses are not public; one among a name's answers
+    /// refuses them all, and so does this machine's own.
     #[test]
-    fn private_loopback_and_mapped_addresses_are_not_public() {
+    fn a_name_reaches_public_addresses_alone() {
         for ip in [
             "127.0.0.1",
             "10.0.0.1",
@@ -1149,6 +1142,24 @@ pub(crate) mod tests {
         ] {
             assert!(public(ip.parse().unwrap()), "{ip}");
         }
+        let addr = |a: &str| a.parse::<SocketAddr>().unwrap();
+        assert_eq!(vet("one.example.com", &[addr("1.1.1.1:443")]), Ok(()));
+        assert_eq!(
+            vet("rebind.example.com", &[addr("1.1.1.1:443"), addr("10.0.0.1:443")]),
+            Err("\"rebind.example.com\" resolved to 10.0.0.1, which is not public: declare \"ip:port\" to reach it".into()),
+            "one private answer refuses all, naming it"
+        );
+        assert!(vet("metadata.example.com", &[addr("169.254.169.254:80")]).is_err());
+        assert_eq!(
+            vet("loop.example.com", &[addr("1.1.1.1:443"), addr("127.0.0.1:443")]),
+            Err("\"loop.example.com\" resolved to 127.0.0.1, this machine's own address: declare \"ip:port\" to reach a listener here".into()),
+            "this machine's own address refuses all, naming it"
+        );
+        assert!(vet("six.example.com", &[addr("[::ffff:127.0.0.1]:443")]).is_err());
+        assert_eq!(
+            vet("none.example.com", &[]),
+            Err("\"none.example.com\" resolved to no address".into())
+        );
     }
 
     /// The status line `CONNECT target` is answered with.
@@ -1198,27 +1209,5 @@ pub(crate) mod tests {
             let noted = proxy.unreached().map(|(host, _)| host);
             assert_eq!(noted.as_deref(), Some("127.0.0.1"));
         });
-    }
-
-    #[test]
-    fn a_name_that_resolves_to_a_private_address_is_refused() {
-        let addr = |a: &str| a.parse::<SocketAddr>().unwrap();
-        assert_eq!(vet("one.example.com", &[addr("1.1.1.1:443")]), Ok(()));
-        assert_eq!(
-            vet("rebind.example.com", &[addr("1.1.1.1:443"), addr("10.0.0.1:443")]),
-            Err("\"rebind.example.com\" resolved to 10.0.0.1, which is not public: declare \"ip:port\" to reach it".into()),
-            "one private answer refuses all, naming it"
-        );
-        assert!(vet("metadata.example.com", &[addr("169.254.169.254:80")]).is_err());
-        assert_eq!(
-            vet("loop.example.com", &[addr("1.1.1.1:443"), addr("127.0.0.1:443")]),
-            Err("\"loop.example.com\" resolved to 127.0.0.1, this machine's own address: declare \"ip:port\" to reach a listener here".into()),
-            "this machine's own address refuses all, naming it"
-        );
-        assert!(vet("six.example.com", &[addr("[::ffff:127.0.0.1]:443")]).is_err());
-        assert_eq!(
-            vet("none.example.com", &[]),
-            Err("\"none.example.com\" resolved to no address".into())
-        );
     }
 }

@@ -287,10 +287,12 @@ mod tests {
     const PAPER: &str = "alpaca_paper_0000";
 
     /// Nothing written is every `orders` class `intelligent` and every `data`
-    /// class `[]`; a write is one value and leaves the rest; an unlink resets
-    /// the values naming the row.
+    /// class `[]`; a write is one value and leaves the rest, and one that
+    /// fails leaves the file whole (temp file, then rename); an unlink resets
+    /// the values naming the row. A list may order any class's data: crypto,
+    /// forex and future options too.
     #[test]
-    fn a_preference_is_one_value_and_an_unlink_resets_it() {
+    fn a_preference_is_one_value_written_whole_and_an_unlink_resets_it() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let node = read_at(dir.path());
         assert_eq!(node.orders["equity"], INTELLIGENT);
@@ -301,6 +303,12 @@ mod tests {
         );
 
         write_at(dir.path(), "orders", Some(Equity), &json!(PAPER)).expect("the write");
+        let whole = std::fs::read(dir.path().join(FILE)).expect("written");
+        let blocker = dir.path().join(format!("{FILE}.tmp"));
+        std::fs::create_dir(&blocker).expect("a blocker");
+        assert!(write_at(dir.path(), "routing", None, &json!("explicit")).is_err());
+        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), whole);
+        std::fs::remove_dir(&blocker).expect("the blocker goes");
         write_at(dir.path(), "data", Some(Index), &json!([PAPER])).expect("the write");
         let node = read_at(dir.path());
         assert_eq!(node.orders["equity"], PAPER);
@@ -327,6 +335,13 @@ mod tests {
         let node = read_at(dir.path());
         assert_eq!(node.orders["equity"], INTELLIGENT);
         assert_eq!(node.data["index"], Vec::<String>::new());
+
+        for class in InstrumentClass::ALL {
+            let words = json!([PAPER]);
+            write_at(dir.path(), "data", Some(class), &words).expect("the write");
+            let node = crate::wire::to_wire(read_at(dir.path()));
+            assert_eq!(node["data"][class.wire()], words, "{class:?}");
+        }
     }
 
     /// A file that is there and does not read (emptied, torn, not JSON) is not
@@ -369,18 +384,6 @@ mod tests {
             assert_eq!(wire.get("products"), None, "{case}");
             let classes: Vec<&String> = wire["data"].as_object().expect("a map").keys().collect();
             assert_eq!(classes.len(), InstrumentClass::ALL.len(), "{case}");
-        }
-    }
-
-    /// A list may order any class's data: crypto, forex and future options too.
-    #[test]
-    fn every_class_takes_a_list() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        for class in InstrumentClass::ALL {
-            let words = json!([PAPER]);
-            write_at(dir.path(), "data", Some(class), &words).expect("the write");
-            let node = crate::wire::to_wire(read_at(dir.path()));
-            assert_eq!(node["data"][class.wire()], words, "{class:?}");
         }
     }
 
@@ -440,17 +443,6 @@ mod tests {
         assert_eq!(set(news, json!([]), &linked), Ok(Value::Null));
     }
 
-    /// A write that fails leaves the file whole: temp file, then rename.
-    #[test]
-    fn a_failed_prefer_write_leaves_the_file_whole() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        write_at(dir.path(), "orders", Some(Equity), &json!(PAPER)).expect("the write");
-        let whole = std::fs::read(dir.path().join(FILE)).expect("written");
-        std::fs::create_dir(dir.path().join(format!("{FILE}.tmp"))).expect("a blocker");
-        assert!(write_at(dir.path(), "routing", None, &json!("explicit")).is_err());
-        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), whole);
-    }
-
     /// The providers whose facts read equities, in the hub's table order.
     fn equity_readers() -> Vec<ProviderId> {
         let composed = crate::wire::fixture::composed();
@@ -462,7 +454,8 @@ mod tests {
     }
 
     /// A `data` list takes each word once, linked here or already listed, and
-    /// reading the class; an unlink drops its word from every list.
+    /// reading the class; an unlink drops its word from every list; a listed
+    /// word of a plugin whose facts are not composed stays.
     #[test]
     fn a_data_list_holds_linked_capable_words_once() {
         let dir = tempfile::tempdir().expect("a temp state dir");
@@ -512,28 +505,12 @@ mod tests {
         assert_eq!(data["equity"], json!([]));
         assert_eq!(data["future"], json!([c]));
         assert_eq!(data["option"], json!([a]));
-    }
 
-    /// A listed word of a plugin whose facts are not composed stays, though
-    /// the process has interned the word.
-    #[test]
-    fn a_listed_word_of_an_absent_plugin_stays() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let one = equity_readers()[0];
+        // The process has interned the word all the same.
         let absent = ProviderId::register("absent-f9").expect("interned");
-        let words = json!([one.wire(), absent.wire()]);
+        let words = json!([a, absent.wire()]);
         write_at(dir.path(), "data", Some(Equity), &words).expect("the write");
-        assert_eq!(
-            set_at(
-                dir.path(),
-                "data",
-                Some(Over::Class(Equity)),
-                &words,
-                &[one]
-            )
-            .map(|node| crate::wire::to_wire(node)["data"]["equity"].clone()),
-            Ok(words)
-        );
+        assert_eq!(set(words.clone(), &[one]), Ok(words), "an absent plugin's");
     }
 
     #[test]

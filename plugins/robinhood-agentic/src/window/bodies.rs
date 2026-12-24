@@ -356,8 +356,16 @@ mod tests {
         assert_eq!(ssr_row(&body, "MSFT"), None);
     }
 
+    /// A contract's root drops its month and year; a future's exchange is the MIC the page spells either with.
     #[test]
     fn futures_instrument_exchange_is_the_dxlink_mic_of_the_contract_or_root() {
+        assert_eq!(root_of("/MESH27"), "/MES");
+        assert_eq!(root_of("/ZNZ26"), "/ZN");
+        assert_eq!(root_of("/6EH27"), "/6E");
+        assert_eq!(root_of("/MES"), "/MES");
+        assert_eq!(root_of("/M2K"), "/M2K");
+        assert_eq!(root_of("/H27"), "/H27", "no root left");
+
         let subscribed = [
             "AAPL",
             "/MNQH27:XCME",
@@ -413,17 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn a_contracts_root_drops_its_month_and_year() {
-        assert_eq!(root_of("/MESH27"), "/MES");
-        assert_eq!(root_of("/ZNZ26"), "/ZN");
-        assert_eq!(root_of("/6EH27"), "/6E");
-        assert_eq!(root_of("/MES"), "/MES");
-        assert_eq!(root_of("/M2K"), "/M2K");
-        assert_eq!(root_of("/H27"), "/H27", "no root left");
-    }
-
-    #[test]
-    fn roll_bodies_state_the_front_contracts_last_date() {
+    fn roll_bodies_state_the_front_contracts_last_date_and_its_sessions_in_utc() {
         let body = json!({"results": [
             {"futuresContractId": "c-z26", "symbol": "/MESZ26:XCME", "startDate": "2026-09-12",
                 "rollTime": "2026-12-12T14:30:00Z", "endDate": "2026-12-12", "productId": "p"},
@@ -440,10 +438,7 @@ mod tests {
             Some("2027-03-13")
         );
         assert_eq!(date(&json!("soon")), None);
-    }
 
-    #[test]
-    fn roll_bodies_state_trading_sessions_in_utc() {
         let body = json!({"date": "2026-12-21", "futuresContractId": "c-h27", "isHoliday": false,
         "startTime": "2026-12-20T23:00:00Z", "endTime": "2026-12-21T22:00:00Z",
         "sessions": [
@@ -600,6 +595,12 @@ mod tests {
                 };
                 read(&self.rh, &self.cx, &ask).await
             }
+
+            async fn fee_rate(&self, item: &str) -> Result<Value, VendorError> {
+                let (product, class) = (DataProduct::Statistics, InstrumentClass::Equity);
+                self.read_words(product, class, item, &[("kind", "fee_rate")])
+                    .await
+            }
         }
 
         /// `body`'s typed rows of `product`, as the hub maps them.
@@ -643,14 +644,23 @@ mod tests {
             );
         }
 
+        /// Each body states its part once loaded: the instrument its roll, then the details their sessions, and another
+        /// future's details none.
         #[tokio::test(start_paused = true)]
-        async fn futures_instrument_states_kind_exchange_and_roll_of_the_front_contract() {
+        async fn a_futures_instrument_and_details_state_its_front_contract_as_its_bodies_load() {
             let rig = rig().await;
+            let mes: Subject = MES.parse().unwrap();
+            let es: Subject = "continuous:@ES".parse().unwrap();
             let body = rig
                 .read(DataProduct::Instrument, InstrumentClass::Future, MES)
                 .await
                 .unwrap();
             assert_eq!(body["rows"][0]["until"], Value::Null, "no roll body loaded");
+            assert!(
+                rig.rh.details(&rig.cx, &mes, 7).await.is_err(),
+                "no sessions body loaded"
+            );
+
             rig.load(tap::ROLLS, "p", &rolls());
             let body = rig
                 .read(DataProduct::Instrument, InstrumentClass::Future, MES)
@@ -674,18 +684,7 @@ mod tests {
                 [(Some("future"), Some("XCME"))]
             );
             holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
-        }
 
-        #[tokio::test(start_paused = true)]
-        async fn roll_bodies_state_the_front_contracts_sessions() {
-            let rig = rig().await;
-            let mes: Subject = MES.parse().unwrap();
-            let es: Subject = "continuous:@ES".parse().unwrap();
-            assert!(
-                rig.rh.details(&rig.cx, &mes, 7).await.is_err(),
-                "no sessions body loaded"
-            );
-            rig.load(tap::ROLLS, "p", &rolls());
             rig.load(tap::SESSIONS, "c-h27", &json!({"date": "2026-12-21", "futuresContractId": "c-h27",
                 "isHoliday": false, "startTime": "2026-12-20T23:00:00Z", "endTime": "2026-12-21T22:00:00Z",
                 "sessions": [{"tradingDate": "2026-12-21", "isTrading": true, "startTime": "2026-12-20T23:00:00Z",
@@ -708,52 +707,40 @@ mod tests {
             );
         }
 
+        /// The shorting body is the one its instrument row's id names.
         #[tokio::test(start_paused = true)]
-        async fn status_bodies_state_a_loaded_equitys_short_sale_restriction() {
+        async fn a_loaded_equity_states_its_short_sale_restriction_and_its_borrow_fee() {
             let rig = rig().await;
             passed_over(
                 rig.read(DataProduct::Status, InstrumentClass::Equity, "equity:AAPL")
                     .await,
             );
+            assert!(rig.shared.equity_instrument("AAPL").is_err());
+            passed_over(rig.fee_rate("equity:AAPL").await);
             equity_bodies(&rig);
+
             let body = rig
                 .read(DataProduct::Status, InstrumentClass::Equity, "equity:AAPL")
                 .await
                 .unwrap();
-            let rows: Vec<_> = (rows(DataProduct::Status, &body).into_iter())
+            let status: Vec<_> = (rows(DataProduct::Status, &body).into_iter())
                 .flat_map(|rows| match rows {
                     Rows::Status(rows) => rows,
                     _ => Vec::new(),
                 })
                 .collect();
             assert_eq!(
-                rows.iter()
+                (status.iter())
                     .map(|r| (r.symbol.as_str(), r.is_short_restricted))
                     .collect::<Vec<_>>(),
                 [("AAPL", Some(true))]
             );
-            holds(InstrumentClass::Equity, DataProduct::Status, &rows);
+            holds(InstrumentClass::Equity, DataProduct::Status, &status);
             passed_over(
                 rig.read(DataProduct::Status, InstrumentClass::Equity, "equity:MSFT")
                     .await,
             );
-        }
 
-        /// The shorting body is the one its instrument row's id names.
-        #[tokio::test(start_paused = true)]
-        async fn fee_rate_is_a_loaded_equitys_borrow_fee_found_by_its_instrument_row() {
-            let rig = rig().await;
-            assert!(rig.shared.equity_instrument("AAPL").is_err());
-            passed_over(
-                rig.read_words(
-                    DataProduct::Statistics,
-                    InstrumentClass::Equity,
-                    "equity:AAPL",
-                    &[("kind", "fee_rate")],
-                )
-                .await,
-            );
-            equity_bodies(&rig);
             assert_eq!(
                 rig.shared.equity_instrument("AAPL").unwrap()["list_date"],
                 "1990-01-02"
@@ -764,23 +751,15 @@ mod tests {
                     .unwrap_err()
                     .contains("not loaded in the window")
             );
-            let body = rig
-                .read_words(
-                    DataProduct::Statistics,
-                    InstrumentClass::Equity,
-                    "equity:AAPL",
-                    &[("kind", "fee_rate")],
-                )
-                .await
-                .unwrap();
-            let rows: Vec<_> = (rows(DataProduct::Statistics, &body).into_iter())
+            let body = rig.fee_rate("equity:AAPL").await.unwrap();
+            let fees: Vec<_> = (rows(DataProduct::Statistics, &body).into_iter())
                 .flat_map(|rows| match rows {
                     Rows::Statistics(rows) => rows,
                     _ => Vec::new(),
                 })
                 .collect();
             assert_eq!(
-                rows.iter()
+                fees.iter()
                     .map(|r| (r.symbol.as_str(), r.stat.map(|s| s.word()), r.price))
                     .collect::<Vec<_>>(),
                 [(
@@ -789,12 +768,12 @@ mod tests {
                     Some(rust_decimal::Decimal::new(3, 1))
                 )]
             );
-            assert_eq!(rows[0].ts_event, 1_797_604_200 * 1_000_000_000);
+            assert_eq!(fees[0].ts_event, 1_797_604_200 * 1_000_000_000);
             // `iv` is the daily chart's, the rest the live statistics'.
             crate::source::tests::holds_but(
                 InstrumentClass::Equity,
                 DataProduct::Statistics,
-                &rows,
+                &fees,
                 &[
                     "iv",
                     "hv",
@@ -823,24 +802,8 @@ mod tests {
                 ],
             );
             // MSFT's instrument row is loaded, its shorting body is not.
-            passed_over(
-                rig.read_words(
-                    DataProduct::Statistics,
-                    InstrumentClass::Equity,
-                    "equity:MSFT",
-                    &[("kind", "fee_rate")],
-                )
-                .await,
-            );
-            passed_over(
-                rig.read_words(
-                    DataProduct::Statistics,
-                    InstrumentClass::Equity,
-                    "equity:TSLA",
-                    &[("kind", "fee_rate")],
-                )
-                .await,
-            );
+            passed_over(rig.fee_rate("equity:MSFT").await);
+            passed_over(rig.fee_rate("equity:TSLA").await);
         }
     }
 }

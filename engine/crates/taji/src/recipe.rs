@@ -2240,9 +2240,28 @@ pub(crate) mod tests {
         );
     }
 
-    /// The canonical form moves an unbuilt column last; its path is where it lands.
+    /// A definition the registry holds is built by it, or refused; one it does
+    /// not is admitted. The canonical form moves an unbuilt column last; its
+    /// path is where it lands.
     #[test]
-    fn a_pane_kind_or_a_product_nobody_holds_is_admitted_as_not_built_at_its_canonical_path() {
+    fn an_indicator_a_pane_kind_or_a_product_nobody_holds_is_not_built_at_its_canonical_path() {
+        let mut recipe = desk();
+        let chart = &mut recipe["layouts"][0]["tree"]["split"]["a"]["stack"]["panes"][0];
+        chart["indicators"] =
+            json!([{"definition": "sma", "params": {"length": "x"}}, {"definition": "acme.heat"}]);
+        let why = refused(recipe.clone());
+        assert!(
+            why.iter()
+                .any(|w| w.starts_with("layouts[0].pane[0].indicators[0]: ")),
+            "{why:?}"
+        );
+        recipe["layouts"][0]["tree"]["split"]["a"]["stack"]["panes"][0]["indicators"] =
+            json!([{"definition": "acme.heat"}]);
+        assert_eq!(
+            checked(recipe).expect("admitted").not_built,
+            ["layouts[0].pane[0].indicators[0]"]
+        );
+
         let mut recipe = desk();
         recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"]
             .as_array_mut()
@@ -2269,26 +2288,6 @@ pub(crate) mod tests {
         };
         assert_eq!(product.name, "acme.flow");
         assert_eq!(checked.not_built, ["watchlist.columns[1]"]);
-    }
-
-    #[test]
-    fn a_binding_is_built_by_the_registry_or_not_built() {
-        let mut recipe = desk();
-        let chart = &mut recipe["layouts"][0]["tree"]["split"]["a"]["stack"]["panes"][0];
-        chart["indicators"] =
-            json!([{"definition": "sma", "params": {"length": "x"}}, {"definition": "acme.heat"}]);
-        let why = refused(recipe.clone());
-        assert!(
-            why.iter()
-                .any(|w| w.starts_with("layouts[0].pane[0].indicators[0]: ")),
-            "{why:?}"
-        );
-        recipe["layouts"][0]["tree"]["split"]["a"]["stack"]["panes"][0]["indicators"] =
-            json!([{"definition": "acme.heat"}]);
-        assert_eq!(
-            checked(recipe).expect("admitted").not_built,
-            ["layouts[0].pane[0].indicators[0]"]
-        );
     }
 
     /// An alert on a tool's rank and a watchlist column on a tool's column

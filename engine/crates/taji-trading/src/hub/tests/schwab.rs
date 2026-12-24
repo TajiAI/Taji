@@ -4,8 +4,8 @@ use serde_json::json;
 use taji_brokerage::DataProduct;
 use taji_schwab::source::{found, rows};
 
-mod chain_tests;
-mod raw_tests;
+pub(super) mod chain_tests;
+pub(super) mod raw_tests;
 
 const NOW: i64 = 1_790_000_000;
 

@@ -1022,9 +1022,11 @@ mod tests {
 
     /// Pages walk back from the end, an empty one or a 162 "HMDS query returned
     /// no data" steps a day, overlap lands once, and nothing outside the span
-    /// is kept; no page waits for the last.
+    /// is kept; no page waits for the last. A page refused after one landed ends
+    /// the read with that page's bars, covering from where the pager stopped to
+    /// the end.
     #[tokio::test(start_paused = true)]
-    async fn a_span_pages_backward_without_waiting() {
+    async fn a_span_pages_backward_without_waiting_and_a_refused_page_keeps_those_before_it() {
         // 14:00 UTC each day.
         let (wed, tue) = (MON + 2 * DAY + 50_400, MON + DAY + 50_400);
         for (case, start, pages, kept, ends) in [
@@ -1078,6 +1080,33 @@ mod tests {
                 asked.iter().all(|a| a.at == asked[0].at),
                 "{case}: {asked:?}"
             );
+        }
+
+        let (fake, bars) = client();
+        fake.pages.lock().unwrap().extend([
+            Ok(vec![bar(wed), bar(wed + 60)]),
+            Err(IbkrError::RateLimited {
+                message: "pacing".into(),
+                retry_after_ms: 5000,
+            }),
+        ]);
+        let got = bars
+            .get_bars(&it("equity:AAPL"), Timeframe::OneMinute, MON, MON + 3 * DAY)
+            .await;
+        match got {
+            Err(BrokerageError::RateLimitedPart {
+                retry_after_ms,
+                bars,
+                from,
+            }) => {
+                assert_eq!(retry_after_ms, 5000);
+                assert_eq!(
+                    bars.iter().map(|b| b.time).collect::<Vec<_>>(),
+                    [wed, wed + 60]
+                );
+                assert_eq!(from, wed);
+            }
+            other => panic!("{other:?}"),
         }
     }
 
@@ -1762,10 +1791,29 @@ mod tests {
         }
     }
 
-    /// IB refuses an identical request inside 15 s and a sixth on one contract
-    /// inside 2 s: each is refused unsent, naming the release.
+    /// Nothing spaces an ask: two contracts' leave at once. IB refuses an identical
+    /// request inside 15 s and a sixth on one contract inside 2 s: each is refused
+    /// unsent, naming the release, and leaves once it comes.
     #[tokio::test(start_paused = true)]
-    async fn an_identical_ask_in_15_s_and_a_sixth_on_one_contract_in_2_s_are_refused() {
+    async fn a_history_ask_leaves_at_once_or_is_refused_until_its_window_clears() {
+        let (fake, bars) = client();
+        let start = tokio::time::Instant::now();
+        for symbol in ["AAPL", "MSFT"] {
+            fake.details(vec![ContractDetails {
+                contract: Contract::stock(symbol).build(),
+                ..ContractDetails::default()
+            }]);
+            bars.get_bars(
+                &crate::contract::untyped(symbol).unwrap(),
+                Timeframe::Daily,
+                MON,
+                MON + DAY,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(fake.asked.lock().unwrap().len(), 2, "two contracts");
+        assert_eq!(tokio::time::Instant::now(), start, "two contracts");
         for (case, sent, again, wait_ms) in
             [("identical", 1, 1, 15_000), ("a sixth in 2 s", 5, 6, 2_000)]
         {
@@ -1795,62 +1843,6 @@ mod tests {
                     .is_ok(),
                 "{case}"
             );
-        }
-    }
-
-    /// Asks on two contracts leave at once: nothing spaces them.
-    #[tokio::test(start_paused = true)]
-    async fn history_asks_are_not_spaced() {
-        let (fake, bars) = client();
-        let start = tokio::time::Instant::now();
-        for symbol in ["AAPL", "MSFT"] {
-            fake.details(vec![ContractDetails {
-                contract: Contract::stock(symbol).build(),
-                ..ContractDetails::default()
-            }]);
-            bars.get_bars(
-                &crate::contract::untyped(symbol).unwrap(),
-                Timeframe::Daily,
-                MON,
-                MON + DAY,
-            )
-            .await
-            .unwrap();
-        }
-        assert_eq!(fake.asked.lock().unwrap().len(), 2);
-        assert_eq!(tokio::time::Instant::now(), start);
-    }
-
-    /// A page refused after one landed ends the read with that page's bars,
-    /// covering from where the pager stopped to the end.
-    #[tokio::test(start_paused = true)]
-    async fn a_refused_page_keeps_the_pages_before_it() {
-        let (fake, bars) = client();
-        let wed = MON + 2 * DAY + 50_400;
-        fake.pages.lock().unwrap().extend([
-            Ok(vec![bar(wed), bar(wed + 60)]),
-            Err(IbkrError::RateLimited {
-                message: "pacing".into(),
-                retry_after_ms: 5000,
-            }),
-        ]);
-        let got = bars
-            .get_bars(&it("equity:AAPL"), Timeframe::OneMinute, MON, MON + 3 * DAY)
-            .await;
-        match got {
-            Err(BrokerageError::RateLimitedPart {
-                retry_after_ms,
-                bars,
-                from,
-            }) => {
-                assert_eq!(retry_after_ms, 5000);
-                assert_eq!(
-                    bars.iter().map(|b| b.time).collect::<Vec<_>>(),
-                    [wed, wed + 60]
-                );
-                assert_eq!(from, wed);
-            }
-            other => panic!("{other:?}"),
         }
     }
 

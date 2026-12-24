@@ -182,7 +182,7 @@ No capture yet: no test talks to Tailscale, and `remote_walk.py <port> link` aga
 {"up":{"host":"taji.example.ts.net","login":"p1","expires_utc":1795000000}}
 ```
 
-**What the kernel's arm makes of them.** In `link_reports_each_step_and_url_then_reaches_and_keeps_serving` (`plugins/tailscale/src/lib.rs`), a fake sidecar prints an `auth`, a non-event line, a `consent`, a `resolving` and an `up`. The arm starts it with these arguments:
+**What the kernel's arm makes of them.** In `link_reports_each_step_and_url_then_reaches_and_serves_until_stopped` (`plugins/tailscale/src/lib.rs`), a fake sidecar prints an `auth`, a non-event line, a `consent`, a `resolving` and an `up`. The arm starts it with these arguments:
 
 ```
 --dir <state dir>/tailscale --to 127.0.0.1:4321 --offline <state dir>/tailscale/offline.html

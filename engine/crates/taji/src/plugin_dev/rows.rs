@@ -515,7 +515,8 @@ mod tests {
     }
 
     /// A pinned stream refused once `hold` is ready is that source's
-    /// refusal, kept for its declaration, bare or as the chart streams it.
+    /// refusal, kept for its declaration, bare or as the chart streams it; one
+    /// refused at its ask is named with the kernel's reason.
     #[test]
     fn plugin_dev_rows_a_frame_is_its_streams_rows_or_why_it_has_none() {
         let hello = json!({ "type": "hello" });
@@ -559,26 +560,19 @@ mod tests {
         );
         let status = frame(&json!({ "type": "status", "id": "dev1" }), &[]);
         assert!(rows_of(&status, &streams).is_none());
-    }
 
-    #[test]
-    fn plugin_dev_rows_a_refused_chart_stream_is_named_with_the_kernels_reason() {
-        let products = [
-            (Some("taji-replay".to_string()), "trades".to_string()),
-            (None, "toy.levels".to_string()),
-        ];
         let refused = json!({ "type": "error", "id": "dev1c", "status": 400,
             "error": { "error": "bad_ask", "reason": "timeframe is not read" } });
         assert_eq!(
-            refusal(&refused, &products).unwrap(),
+            refusal(&refused, &streams).unwrap(),
             "toy.levels as the chart streams it: timeframe is not read"
         );
         let bare = json!({ "type": "error", "id": "dev0", "status": 400, "error": "no" });
         assert_eq!(
-            refusal(&bare, &products).unwrap(),
+            refusal(&bare, &streams).unwrap(),
             "trades from taji-replay: no"
         );
-        assert!(refusal(&json!({ "type": "error", "id": "g1" }), &products).is_none());
-        assert!(refusal(&json!({ "type": "status", "id": "dev1c" }), &products).is_none());
+        assert!(refusal(&json!({ "type": "error", "id": "g1" }), &streams).is_none());
+        assert!(refusal(&json!({ "type": "status", "id": "dev1c" }), &streams).is_none());
     }
 }

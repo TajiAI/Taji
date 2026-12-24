@@ -2064,33 +2064,6 @@ pub(crate) mod tests {
         ]
     }
 
-    /// A chart on a symbol Legend cannot draw has no interval button, but is still Taji's chart to steer.
-    #[test]
-    fn a_chart_on_an_unsupported_symbol_is_still_a_chart() {
-        let mut ns = within(&["w1", "hdr"], chart(UNLINKED, "BTC"));
-        ns.extend(within(
-            &["w2", "hdr"],
-            vec![
-                node("button", UNLINKED, 60),
-                node("button", "ETC", 61),
-                node("button", COMPARISONS_MENU, 62),
-            ],
-        ));
-        ns.extend(within(
-            &["w2", "body"],
-            vec![node(
-                "StaticText",
-                "ETC charts aren’t supported on Robinhood Legend.",
-                63,
-            )],
-        ));
-        let names: Vec<&str> = (symbol_buttons(&ns).iter())
-            .map(|(_, b)| b.name.as_str())
-            .collect();
-        assert_eq!(names, ["BTC", "ETC"]);
-        assert_eq!([0, 1].map(|i| unsupported(&ns, i)), [false, true]);
-    }
-
     /// The tree of `nodes`, each path's containers once, as generic nodes with no DOM node: listed level by level, as
     /// Chrome lists it (read live 2026-12-22).
     fn tree(nodes: &[Node]) -> Value {
@@ -2408,7 +2381,8 @@ pub(crate) mod tests {
     }
 
     /// A control under anything but a hover tooltip, which the mouse moves off once, or on a zoomed or scaled page takes
-    /// no press.
+    /// no press. A popup that opens or closes over it between the hover and the press takes no click, nor does what it
+    /// uncovers; a control that moved is pressed where it now is.
     #[tokio::test(start_paused = true)]
     async fn a_control_is_pressed_only_uncovered_and_on_an_unzoomed_page() {
         let under = |hit: i64, look: Look| Look {
@@ -2421,6 +2395,15 @@ pub(crate) mod tests {
         };
         let covered = || Err(Miss::Covered(ADD_CHART.into()));
         let corner = json!({"type": "mouseMoved", "x": 799.0, "y": 599.0});
+        let hovered = |sent: &[Value]| sent.iter().any(|m| m["params"]["type"] == "mouseMoved");
+        let covers = Look {
+            hit: Box::new(move |sent| if hovered(sent) { 999 } else { INNER }),
+            ..Look::of(|_| Vec::new())
+        };
+        let moves = Look {
+            top: Box::new(move |sent, _| if hovered(sent) { 60 } else { 20 }),
+            ..Look::of(|_| Vec::new())
+        };
         for (case, look, result, hits, mouse) in [
             (
                 "another node over it",
@@ -2453,6 +2436,24 @@ pub(crate) mod tests {
                     json!({"type": "mouseMoved", "x": 20.0, "y": 30.0}),
                     json!({"type": "mousePressed", "x": 20.0, "y": 30.0, "button": "left", "buttons": 1, "clickCount": 1}),
                     json!({"type": "mouseReleased", "x": 20.0, "y": 30.0, "button": "left", "buttons": 0, "clickCount": 1}),
+                ],
+            ),
+            (
+                "covered since the hover",
+                covers,
+                covered(),
+                1 + HIT_TRIES,
+                vec![json!({"type": "mouseMoved", "x": 20.0, "y": 30.0})],
+            ),
+            (
+                "moved since the hover",
+                moves,
+                Ok(()),
+                2,
+                vec![
+                    json!({"type": "mouseMoved", "x": 20.0, "y": 30.0}),
+                    json!({"type": "mousePressed", "x": 20.0, "y": 70.0, "button": "left", "buttons": 1, "clickCount": 1}),
+                    json!({"type": "mouseReleased", "x": 20.0, "y": 70.0, "button": "left", "buttons": 0, "clickCount": 1}),
                 ],
             ),
             (
@@ -2518,49 +2519,11 @@ pub(crate) mod tests {
         assert_eq!(at[2] - at[1], Duration::from_millis(80));
     }
 
-    /// A popup that opens or closes over the control between the hover and the press takes no click, nor does what it
-    /// uncovers; a control that moved is pressed where it now is.
-    #[tokio::test(start_paused = true)]
-    async fn a_control_covered_or_moved_since_the_hover_is_not_pressed_where_it_was() {
-        let hovered = |sent: &[Value]| sent.iter().any(|m| m["params"]["type"] == "mouseMoved");
-        let n = node("button", ADD_CHART, 5);
-        let mut look = Look::of(|_| Vec::new());
-        look.hit = Box::new(move |sent| if hovered(sent) { 999 } else { INNER });
-        let (cdp, log) = rig(look).await;
-        assert_eq!(
-            page(&cdp).press(&n, std::slice::from_ref(&n)).await,
-            Err(Miss::Covered(ADD_CHART.into()))
-        );
-        let sent = of(&log, "Input.dispatchMouseEvent");
-        assert!(sent.iter().all(|m| m["type"] == "mouseMoved"), "{sent:?}");
-
-        let mut look = Look::of(|_| Vec::new());
-        look.top = Box::new(move |sent, _| if hovered(sent) { 60 } else { 20 });
-        let (cdp, log) = rig(look).await;
-        (page(&cdp).press(&n, std::slice::from_ref(&n)).await).unwrap();
-        let at: Vec<Value> = (of(&log, "Input.dispatchMouseEvent").iter())
-            .map(|m| m["y"].clone())
-            .collect();
-        assert_eq!(at, [json!(30.0), json!(70.0), json!(70.0)]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn select_all_passes_the_clients_key_rule() {
-        let (cdp, log) = rig(Look::of(|_| Vec::new())).await;
-        page(&cdp).key(Key::SelectAll).await.unwrap();
-        let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
-        assert_eq!(
-            of(&log, "Input.dispatchKeyEvent"),
-            [
-                json!({"type": "rawKeyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65,
-                       "modifiers": select_all, "commands": ["selectAll"]}),
-                json!({"type": "keyUp", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 0}),
-            ]
-        );
-    }
-
+    /// Taji's chart is found by the ticker after its link button, never a price or strike, and passes the check only
+    /// there, unlinked and with no dialog open. One on a symbol Legend cannot draw has no interval button, but is still
+    /// Taji's to steer.
     #[test]
-    fn a_symbol_button_is_the_ticker_after_a_link_button_and_never_a_price_or_strike() {
+    fn a_chart_is_the_ticker_after_a_link_button_and_is_checked_unlinked() {
         let mut ns = vec![
             node("button", "AAPL", 1),
             node("textbox", "Blue", 2),
@@ -2577,7 +2540,6 @@ pub(crate) mod tests {
         assert!(!clickable(&ns[3], &ns));
         let lower = chart(UNLINKED, "spy");
         assert!(symbol_button(&lower, 0).is_err());
-
         for name in ["190", "189.23", "-1.25", "4/5"] {
             assert!(!ticker(name), "{name}");
             assert!(symbol_button(&chart(UNLINKED, name), 0).is_err(), "{name}");
@@ -2585,10 +2547,7 @@ pub(crate) mod tests {
         for name in ["SPY", "BRK.B", "/MESH27", "BTC"] {
             assert!(ticker(name), "{name}");
         }
-    }
 
-    #[test]
-    fn a_chart_not_there_or_linked_fails_the_check() {
         assert_eq!(check(&chart(UNLINKED, "SPY"), 0), Ok(()));
         let mut two = within(&["root", "1"], chart(UNLINKED, "SPY"));
         two.extend(within(
@@ -2616,6 +2575,29 @@ pub(crate) mod tests {
         let mut dialog = chart(UNLINKED, "SPY");
         dialog.push(node("alertdialog", "", 30));
         assert_eq!(check(&dialog, 0), Err(Miss::Dialog));
+
+        let mut ns = within(&["w1", "hdr"], chart(UNLINKED, "BTC"));
+        ns.extend(within(
+            &["w2", "hdr"],
+            vec![
+                node("button", UNLINKED, 60),
+                node("button", "ETC", 61),
+                node("button", COMPARISONS_MENU, 62),
+            ],
+        ));
+        ns.extend(within(
+            &["w2", "body"],
+            vec![node(
+                "StaticText",
+                "ETC charts aren’t supported on Robinhood Legend.",
+                63,
+            )],
+        ));
+        let names: Vec<&str> = (symbol_buttons(&ns).iter())
+            .map(|(_, b)| b.name.as_str())
+            .collect();
+        assert_eq!(names, ["BTC", "ETC"]);
+        assert_eq!([0, 1].map(|i| unsupported(&ns, i)), [false, true]);
     }
 
     /// The search's class buttons, backend 42 to 46 in the order Legend lists them.
@@ -2988,10 +2970,12 @@ pub(crate) mod tests {
         })
     }
 
-    /// A class button is the search popup's alone: a layout tab or a list chooser of its name, anywhere else on the
-    /// page, is never pressed, and with no popup to scope it nothing is.
+    /// A search acts in its own popup alone. A layout tab or a list chooser named as a class button, anywhere else on
+    /// the page, is never pressed, and with no popup to scope it nothing is. Nothing is typed into its box without its
+    /// focus: one unfocused is pressed once, typed into once focused, and left with nothing typed when it stays
+    /// unfocused.
     #[tokio::test(start_paused = true)]
-    async fn a_class_button_is_taken_inside_the_search_popup_alone() {
+    async fn a_search_presses_its_popups_class_alone_and_types_only_once_focused() {
         let (cdp, log) = rig(popup(true, |_| true)).await;
         page(&cdp).steer(0, "/MES", || true).await.unwrap();
         assert_eq!(pressed(&log), [SYMBOL, 44, 41], "the popup's Futures");
@@ -3008,12 +2992,7 @@ pub(crate) mod tests {
         let (cdp, log) = rig(popup(false, |_| true)).await;
         assert!(page(&cdp).steer(0, "/MES", || true).await.is_err());
         assert_eq!(pressed(&log), [SYMBOL], "no class pressed");
-    }
 
-    /// Nothing is typed into a search box without its focus: one unfocused is pressed once, typed into once focused,
-    /// and left with nothing typed when it stays unfocused.
-    #[tokio::test(start_paused = true)]
-    async fn a_search_is_typed_into_only_once_focused() {
         let pressed_box = |sent: &[Value]| {
             (sent.iter())
                 .any(|m| m["method"] == "DOM.getBoxModel" && m["params"]["backendNodeId"] == 40)
@@ -3251,9 +3230,10 @@ pub(crate) mod tests {
     }
 
     /// Of what the page streams, a chart's comparisons are the entries it lists: not its own symbol, a symbol of
-    /// another widget, nor an equity, whose ticker (`V`) can read as a figure's label.
-    #[tokio::test]
-    async fn a_charts_comparisons_are_the_entries_it_lists() {
+    /// another widget, nor an equity, whose ticker (`V`) can read as a figure's label. One is removed by hovering its
+    /// entry and pressing its own remove; a symbol no entry reads takes no click.
+    #[tokio::test(start_paused = true)]
+    async fn a_charts_comparisons_are_the_entries_it_lists_each_removed_by_its_own_remove() {
         let (cdp, _log) = rig(compared_page()).await;
         let mut ns = page(&cdp).nodes().await.unwrap();
         ns.extend(within(
@@ -3265,10 +3245,29 @@ pub(crate) mod tests {
             comparisons(&ns, 0, &BTreeSet::from(streamed)),
             ["BTC/USD:CXBITS"]
         );
+
+        let (cdp, log) = rig(compared_page()).await;
+        page(&cdp).uncompare(0, "QQQ").await.unwrap();
+        assert_eq!(presses(&log), 1);
+        let boxed: Vec<Value> = aimed(&log);
+        assert_eq!(
+            boxed,
+            [json!(30), json!(31)],
+            "its entry hovered, its own remove pressed"
+        );
+
+        let (cdp, log) = rig(compared_page()).await;
+        assert_eq!(
+            page(&cdp).uncompare(0, "ETH/USD:CXBITS").await,
+            Err(Miss::NotThere(COMPARED))
+        );
+        assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
     }
 
+    /// A comparison's controls are clickable, never a watchlist's `Add symbol` or another delete; and another entry's
+    /// remove is never taken for this one's, not drawn yet.
     #[test]
-    fn a_comparisons_controls_are_clickable_and_a_watchlists_add_symbol_or_another_delete_is_not() {
+    fn only_a_comparisons_own_controls_are_clickable_and_its_own_remove_taken() {
         let mut ns = chart(UNLINKED, "SPY");
         assert!(clickable(&node("button", COMPARISONS_MENU, 30), &ns));
         assert!(clickable(&node("menuitem", ADD_SYMBOL, 31), &ns));
@@ -3288,10 +3287,7 @@ pub(crate) mod tests {
             compared(&ns, 0, "SPY").is_none(),
             "the symbol button is no comparison's entry"
         );
-    }
 
-    #[test]
-    fn another_entrys_remove_is_never_taken_while_this_ones_is_not_drawn() {
         let mut ns = within(&["w", "hdr"], chart(UNLINKED, "/MESH27"));
         ns.extend(within(
             &["w", "cmp", "b"],
@@ -3314,29 +3310,25 @@ pub(crate) mod tests {
         );
     }
 
+    /// A layout is read once a chart has drawn. Legend's own reload, or Taji's once its page answers, leaves a moment
+    /// with no chart drawn, or not each of them: a steer waits for its own.
     #[tokio::test(start_paused = true)]
-    async fn a_comparison_is_removed_by_hovering_its_entry_then_pressing_its_own_remove() {
-        let (cdp, log) = rig(compared_page()).await;
-        page(&cdp).uncompare(0, "QQQ").await.unwrap();
-        assert_eq!(presses(&log), 1);
-        let boxed: Vec<Value> = aimed(&log);
-        assert_eq!(
-            boxed,
-            [json!(30), json!(31)],
-            "its entry hovered, its own remove pressed"
-        );
+    async fn a_layout_is_read_and_a_chart_steered_once_drawn() {
+        let (cdp, _) = rig(Look::of(|sent| {
+            let reads = sent
+                .iter()
+                .filter(|m| m["method"] == "Accessibility.getFullAXTree")
+                .count();
+            if reads < 3 {
+                Vec::new()
+            } else {
+                chart(UNLINKED, "SPY")
+            }
+        }))
+        .await;
+        let nodes = page(&cdp).settled().await.unwrap();
+        assert_eq!(symbol_buttons(&nodes).len(), 1);
 
-        let (cdp, log) = rig(compared_page()).await;
-        assert_eq!(
-            page(&cdp).uncompare(0, "ETH/USD:CXBITS").await,
-            Err(Miss::NotThere(COMPARED))
-        );
-        assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
-    }
-
-    /// Legend's own reload, or Taji's once its page answers, leaves a moment with no chart drawn, or not each of them.
-    #[tokio::test(start_paused = true)]
-    async fn a_steer_waits_for_its_chart_to_be_drawn_again() {
         let (cdp, log) = rig(Look::of(|sent| {
             let reads = (sent.iter())
                 .filter(|m| m["method"] == "Accessibility.getFullAXTree")
@@ -3359,47 +3351,6 @@ pub(crate) mod tests {
         // No search opens on this page, so the steer ends at the one its second chart's button should have.
         let steered = page(&cdp).steer(1, "AAPL", || true).await;
         assert_eq!(pressed(&log), [21], "{steered:?}");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_linked_chart_is_unlinked_before_a_steer() {
-        let (cdp, log) = rig(Look::of(|sent| {
-            match sent
-                .iter()
-                .filter(|m| m["params"]["type"] == "mousePressed")
-                .count()
-            {
-                0 => chart("Green", "MSFT"),
-                1 => {
-                    let mut ns = chart("Green", "MSFT");
-                    ns.push(node("menuitem", UNLINK, 9));
-                    ns
-                }
-                _ => chart(UNLINKED, "MSFT"),
-            }
-        }))
-        .await;
-        let ns = page(&cdp).unlinked(0).await.unwrap();
-        assert_eq!(check(&ns, 0), Ok(()));
-        assert_eq!(of(&log, "Input.dispatchMouseEvent").len(), 6);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_layout_is_read_once_its_chart_has_drawn() {
-        let (cdp, _) = rig(Look::of(|sent| {
-            let reads = sent
-                .iter()
-                .filter(|m| m["method"] == "Accessibility.getFullAXTree")
-                .count();
-            if reads < 3 {
-                Vec::new()
-            } else {
-                chart(UNLINKED, "SPY")
-            }
-        }))
-        .await;
-        let nodes = page(&cdp).settled().await.unwrap();
-        assert_eq!(symbol_buttons(&nodes).len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -3444,32 +3395,6 @@ pub(crate) mod tests {
         ns
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_watchlist_row_named_like_a_symbol_never_matches_the_charts_symbol_button() {
-        let (cdp, _) = rig(Look::of(|_| layout())).await;
-        let ns = page(&cdp).nodes().await.unwrap();
-        let pairs: Vec<(i64, i64)> = (symbol_buttons(&ns).iter())
-            .map(|(l, s)| (l.backend, s.backend))
-            .collect();
-        assert_eq!(pairs, [(LINK, SYMBOL)]);
-        assert_eq!(symbol_button(&ns, 0).unwrap().1.name, "SPY");
-        assert_eq!(check(&ns, 0), Ok(()));
-        for row in [31, 33, 41] {
-            let row = ns.iter().find(|n| n.backend == row).unwrap();
-            assert!(!clickable(row, &ns), "{}", row.name);
-        }
-        assert!(shows_list(&ns, "Taji") && !shows_list(&ns, "Taji 2"));
-
-        // With no tree to scope by, no button is taken for the chart's.
-        let flat: Vec<Node> = (ns.into_iter())
-            .map(|n| Node {
-                path: Vec::new(),
-                ..n
-            })
-            .collect();
-        assert!(symbol_button(&flat, 0).is_err());
-    }
-
     /// Taji's chart and two watchlist widgets, A's chooser reading `a` and B's `b`, B's first row `row`.
     fn two_widgets(a: &str, b: &str, row: &str) -> Vec<Node> {
         let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
@@ -3495,7 +3420,9 @@ pub(crate) mod tests {
     }
 
     /// The only chooser Taji clicks is the one a widget fell to, named for another list on the account; never a
-    /// chart's button, a row, a name it cannot tell apart, or a never word.
+    /// chart's button, a row, a name it cannot tell apart, or a never word. With the account's lists, the closed list
+    /// takes a watchlist widget's chooser named for one, and nothing else so named: not a row, a link colour, a never
+    /// word, or a button outside the chart and every watchlist widget (Legend's layout tab).
     #[test]
     fn only_a_fallen_widgets_chooser_is_taken() {
         let lists = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
@@ -3548,15 +3475,8 @@ pub(crate) mod tests {
         assert!(!clickable(&ns[8], &ns) && !clickable(&ns[5], &ns));
         assert!(clickable(&node("menuitemradio", "Taji 2", 50), &ns));
         assert!(!clickable(&node("menuitemradio", "foo", 51), &ns));
-    }
 
-    /// With the account's lists, the closed list takes a watchlist widget's chooser named for one, and nothing else
-    /// so named: not a row, a link colour, a never word, or a button outside the chart and every watchlist widget
-    /// (Legend's layout tab).
-    #[test]
-    fn a_button_named_for_a_list_is_a_chooser_in_a_watchlist_widget_alone() {
         let lists = ["Taji", "Taji 2", "foo"].map(String::from);
-        let ns = two_widgets("Taji", "foo", "MSFT");
         assert!(clickable_with(&ns[8], &ns, &lists) && clickable_with(&ns[5], &ns, &lists));
         assert!(!clickable_with(&ns[8], &ns, &lists[..2]), "not a list");
         let rows = ["MSFT", "Blue", "Buy the dip"].map(String::from);
@@ -3578,9 +3498,32 @@ pub(crate) mod tests {
         );
     }
 
-    /// A button in a widget's row named for the list the other widget fell to is no chooser, though it comes first.
+    /// A watchlist row's button named like a symbol is not the chart's symbol button; one named for the list the other
+    /// widget fell to is no chooser, though it comes first.
     #[tokio::test(start_paused = true)]
-    async fn a_row_button_named_like_a_list_is_no_chooser() {
+    async fn a_rows_button_is_neither_the_charts_symbol_nor_a_chooser() {
+        let (cdp, _) = rig(Look::of(|_| layout())).await;
+        let ns = page(&cdp).nodes().await.unwrap();
+        let pairs: Vec<(i64, i64)> = (symbol_buttons(&ns).iter())
+            .map(|(l, s)| (l.backend, s.backend))
+            .collect();
+        assert_eq!(pairs, [(LINK, SYMBOL)]);
+        assert_eq!(symbol_button(&ns, 0).unwrap().1.name, "SPY");
+        assert_eq!(check(&ns, 0), Ok(()));
+        for row in [31, 33, 41] {
+            let row = ns.iter().find(|n| n.backend == row).unwrap();
+            assert!(!clickable(row, &ns), "{}", row.name);
+        }
+        assert!(shows_list(&ns, "Taji") && !shows_list(&ns, "Taji 2"));
+        // With no tree to scope by, no button is taken for the chart's.
+        let flat: Vec<Node> = (ns.into_iter())
+            .map(|n| Node {
+                path: Vec::new(),
+                ..n
+            })
+            .collect();
+        assert!(symbol_button(&flat, 0).is_err());
+
         let lists = ["Taji", "Taji 2", "foo"].map(String::from);
         let (cdp, _) = rig(Look::of(|_| {
             let mut ns = two_widgets("Taji", "foo", "MSFT");
@@ -3665,23 +3608,6 @@ pub(crate) mod tests {
             }
             ns
         })
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_watchlist_is_added_through_add_widgets_and_counted_once_it_shows_its_list() {
-        let (cdp, log) = rig(widgets("Taji")).await;
-        page(&cdp).add_watchlist("Taji").await.unwrap();
-        let pressed: Vec<Value> = aimed(&log);
-        assert_eq!(pressed, [json!(5), json!(6)]);
-        assert!(keys(&log).is_empty());
-
-        // A widget that opens on another list is not counted.
-        let (cdp, log) = rig(widgets("My First List")).await;
-        assert_eq!(
-            page(&cdp).add_watchlist("Taji").await,
-            Err(Miss::NotThere(BOUND))
-        );
-        assert_eq!(keys(&log).last().unwrap().1, "Escape");
     }
 
     /// An expiry reading its implied volatility and expected move.
@@ -3775,17 +3701,6 @@ pub(crate) mod tests {
         })
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_chain_is_added_unlinked_on_all_strikes_with_its_iv_each_control_its_own() {
-        let (cdp, log) = rig(chain_build()).await;
-        page(&cdp).add_chain().await.unwrap();
-        let pressed: Vec<Value> = aimed(&log);
-        // Add Widgets, entry, link, unlink, filter, strikes' All, Done, chain's Settings, Show IV.
-        let order = [5, 6, 40, 9, 43, 63, 64, 42, 70];
-        assert_eq!(pressed, order.map(|b| json!(b)));
-        assert!(keys(&log).is_empty());
-    }
-
     /// A chain an earlier layout holds is set as an added one is; its IV already on, though no expiry reads one yet,
     /// is never clicked off.
     #[tokio::test(start_paused = true)]
@@ -3828,7 +3743,27 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_chain_already_unlinked_is_left_and_one_not_unlinked_is_escaped() {
+    async fn a_linked_widget_is_unlinked_an_unlinked_one_left_and_one_that_stays_linked_escaped() {
+        let (cdp, log) = rig(Look::of(|sent| {
+            match sent
+                .iter()
+                .filter(|m| m["params"]["type"] == "mousePressed")
+                .count()
+            {
+                0 => chart("Green", "MSFT"),
+                1 => {
+                    let mut ns = chart("Green", "MSFT");
+                    ns.push(node("menuitem", UNLINK, 9));
+                    ns
+                }
+                _ => chart(UNLINKED, "MSFT"),
+            }
+        }))
+        .await;
+        let ns = page(&cdp).unlinked(0).await.unwrap();
+        assert_eq!(check(&ns, 0), Ok(()));
+        assert_eq!(of(&log, "Input.dispatchMouseEvent").len(), 6);
+
         let (cdp, log) = rig(Look::of(|_| chained(true, UNLINKED, "3D Mon Dec 21"))).await;
         let ns = page(&cdp).nodes().await.unwrap();
         assert!(!chain_linked(&ns));
@@ -3857,7 +3792,8 @@ pub(crate) mod tests {
     }
 
     /// The chain's own controls, its symbol button among them, are clickable only inside its subtree; a cell, `Trade`,
-    /// `Delete widget` and the days group's `All` never are.
+    /// `Delete widget` and the days group's `All` never are. A widget beside the chain with a link button and no
+    /// `Settings` is outside its scope.
     #[test]
     fn only_the_chains_own_controls_are_clickable() {
         let mut ns = chained(
@@ -3893,11 +3829,7 @@ pub(crate) mod tests {
         ));
         assert!(chain_scope(&two).is_none());
         assert!(!clickable(&two[two.len() - 2], &two));
-    }
 
-    /// A widget beside the chain with a link button and no `Settings` is outside the chain's scope.
-    #[test]
-    fn the_chain_scope_holds_one_link_button() {
         let mut ns = within(&["root", "chart"], chart(UNLINKED, "SPY"));
         ns.extend(within(
             &["root", "watchlist"],
@@ -4332,6 +4264,15 @@ pub(crate) mod tests {
             ],
             "select all, then Enter: no Shift"
         );
+        let select_all = if cfg!(target_os = "macos") { 4 } else { 2 };
+        assert_eq!(
+            of(&log, "Input.dispatchKeyEvent")[..2],
+            [
+                json!({"type": "rawKeyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65,
+                       "modifiers": select_all, "commands": ["selectAll"]}),
+                json!({"type": "keyUp", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 0}),
+            ]
+        );
         let enter = of(&log, "Input.dispatchKeyEvent")
             .into_iter()
             .find(|p| p["type"] == "keyDown" && p["key"] == "Enter")
@@ -4361,35 +4302,10 @@ pub(crate) mod tests {
         assert_eq!(page(&cdp).insert_text("Taji\n").await, Err(Miss::Refused));
     }
 
-    /// A layout tab or `Done` whose name another button shares is never clicked.
+    /// A double-click takes only the tab named as listed, never one naming Delete, nor one whose name another button
+    /// shares.
     #[tokio::test(start_paused = true)]
-    async fn a_name_two_buttons_share_is_not_clicked() {
-        let twice = Look::of(|sent| {
-            let mut ns = (renaming().tree)(sent);
-            ns.push(node("button", "Untitled layout 2", 8));
-            ns
-        });
-        let (cdp, log) = rig(twice).await;
-        assert_eq!(
-            page(&cdp).rename_layout("Untitled layout 2", "Taji").await,
-            Err(Miss::Refused)
-        );
-        assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
-
-        let done_twice = Look::of(|sent| {
-            let mut ns = (chain_build().tree)(sent);
-            if ns.iter().any(named("button", DONE)) {
-                ns.push(node("button", DONE, 65));
-            }
-            ns
-        });
-        let (cdp, log) = rig(done_twice).await;
-        assert_eq!(page(&cdp).add_chain().await, Err(Miss::Refused));
-        assert_eq!(pressed(&log), [5, 6, 40, 9, 43, 63], "never Done");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_double_click_takes_only_the_tab_named_as_listed_and_never_one_naming_delete() {
+    async fn a_double_click_takes_only_the_one_tab_named_as_listed_and_never_one_naming_delete() {
         let (cdp, log) = rig(renaming()).await;
         let p = page(&cdp);
         for (n, listed) in [
@@ -4411,6 +4327,18 @@ pub(crate) mod tests {
             );
         }
         assert!(methods(&log).is_empty());
+
+        let twice = Look::of(|sent| {
+            let mut ns = (renaming().tree)(sent);
+            ns.push(node("button", "Untitled layout 2", 8));
+            ns
+        });
+        let (cdp, log) = rig(twice).await;
+        assert_eq!(
+            page(&cdp).rename_layout("Untitled layout 2", "Taji").await,
+            Err(Miss::Refused)
+        );
+        assert!(of(&log, "Input.dispatchMouseEvent").is_empty());
     }
 
     /// Taji's page beside, when `link` names its link colour, the asset insights widget as the real page nests it: a
@@ -4535,8 +4463,44 @@ pub(crate) mod tests {
         })
     }
 
+    /// A watchlist counts once it shows its list; a chain is unlinked, on all strikes and with its IV, each control its
+    /// own; the asset insights widget is unlinked.
     #[tokio::test(start_paused = true)]
-    async fn a_snapshot_is_added_through_add_widgets_then_unlinked() {
+    async fn each_widget_is_added_through_add_widgets_and_set_by_its_own_controls() {
+        let (cdp, log) = rig(widgets("Taji")).await;
+        page(&cdp).add_watchlist("Taji").await.unwrap();
+        let added: Vec<Value> = aimed(&log);
+        assert_eq!(added, [json!(5), json!(6)]);
+        assert!(keys(&log).is_empty());
+
+        // A widget that opens on another list is not counted.
+        let (cdp, log) = rig(widgets("My First List")).await;
+        assert_eq!(
+            page(&cdp).add_watchlist("Taji").await,
+            Err(Miss::NotThere(BOUND))
+        );
+        assert_eq!(keys(&log).last().unwrap().1, "Escape");
+
+        let (cdp, log) = rig(chain_build()).await;
+        page(&cdp).add_chain().await.unwrap();
+        let added: Vec<Value> = aimed(&log);
+        // Add Widgets, entry, link, unlink, filter, strikes' All, Done, chain's Settings, Show IV.
+        let order = [5, 6, 40, 9, 43, 63, 64, 42, 70];
+        assert_eq!(added, order.map(|b| json!(b)));
+        assert!(keys(&log).is_empty());
+
+        // A `Done` whose name another button shares is never clicked.
+        let done_twice = Look::of(|sent| {
+            let mut ns = (chain_build().tree)(sent);
+            if ns.iter().any(named("button", DONE)) {
+                ns.push(node("button", DONE, 65));
+            }
+            ns
+        });
+        let (cdp, log) = rig(done_twice).await;
+        assert_eq!(page(&cdp).add_chain().await, Err(Miss::Refused));
+        assert_eq!(pressed(&log), [5, 6, 40, 9, 43, 63], "never Done");
+
         let (cdp, log) = rig(snapshot_build()).await;
         page(&cdp).add_snapshot().await.unwrap();
         assert_eq!(pressed(&log), [5, 7, 80, 9]);
@@ -4732,50 +4696,15 @@ pub(crate) mod tests {
         })
     }
 
-    /// A future's row (`gridcell`) that reads its root and description is hovered, its `More row actions` opened, and
-    /// `Remove` pressed. A second `Remove` menu item (the user's own watchlist menu, open too) makes the choice Taji's
-    /// to refuse: neither is pressed, and Escape closes the menu.
-    #[tokio::test(start_paused = true)]
-    async fn a_futures_row_is_removed_by_its_own_remove_and_none_is_pressed_when_two_show() {
-        for (case, look, root, result, nodes, key) in [
-            (
-                "its Remove alone",
-                removing(
-                    &[
-                        ("rty", "/RTY E-mini Russell 2000 Index", 70),
-                        ("mes", "/MES Micro E-mini S&P 500", 72),
-                    ],
-                    false,
-                ),
-                "/RTY",
-                Ok(()),
-                vec![70, 71, 73],
-                None,
-            ),
-            (
-                "another Remove beside it",
-                removing(&[("mnq", "/MNQ Micro E-mini Nasdaq-100", 70)], true),
-                "/MNQ",
-                Err(Miss::Refused),
-                vec![70, 71],
-                Some("Escape"),
-            ),
-        ] {
-            let (cdp, log) = rig(look).await;
-            let r = page(&cdp).remove_row(root).await;
-            assert_eq!(boxed(&log), nodes, "{case}");
-            assert_eq!(r, result, "{case}");
-            assert_eq!(keys(&log).first().map(|k| k.1.as_str()), key, "{case}");
-        }
-    }
-
     fn boxed(log: &Log) -> Vec<i64> {
         aimed(log).iter().filter_map(Value::as_i64).collect()
     }
 
     /// A future's row is added in Taji's futures widget alone: its own `Add symbol`, the root typed, Futures, then the
-    /// continuous row, never a contract month or another watchlist's `Add symbol`; an already-drawn row takes no click;
-    /// removing hovers the gridcell, opens `More row actions`, and clicks `Remove`.
+    /// continuous row, never a contract month or another watchlist's `Add symbol`; an already-drawn row takes no click.
+    /// It is removed by hovering its `gridcell`, which reads its contract or its root and description, opening its
+    /// `More row actions` and pressing `Remove`. A second `Remove` menu item (the user's own watchlist menu, open too)
+    /// makes the choice Taji's to refuse: neither is pressed, and Escape closes the menu.
     #[tokio::test(start_paused = true)]
     async fn a_futures_row_is_added_and_removed_in_its_own_widget() {
         let (cdp, log) = rig(futures_page()).await;
@@ -4815,6 +4744,37 @@ pub(crate) mod tests {
             Err(Miss::NotThere(FUTURES_WIDGET))
         );
         assert_eq!(presses(&log), 0);
+
+        for (case, look, root, result, nodes, key) in [
+            (
+                "its Remove alone",
+                removing(
+                    &[
+                        ("rty", "/RTY E-mini Russell 2000 Index", 70),
+                        ("mes", "/MES Micro E-mini S&P 500", 72),
+                    ],
+                    false,
+                ),
+                "/RTY",
+                Ok(()),
+                vec![70, 71, 73],
+                None,
+            ),
+            (
+                "another Remove beside it",
+                removing(&[("mnq", "/MNQ Micro E-mini Nasdaq-100", 70)], true),
+                "/MNQ",
+                Err(Miss::Refused),
+                vec![70, 71],
+                Some("Escape"),
+            ),
+        ] {
+            let (cdp, log) = rig(look).await;
+            let r = page(&cdp).remove_row(root).await;
+            assert_eq!(boxed(&log), nodes, "{case}");
+            assert_eq!(r, result, "{case}");
+            assert_eq!(keys(&log).first().map(|k| k.1.as_str()), key, "{case}");
+        }
     }
 
     /// The futures widget's `Add symbol` and `More row actions` are clickable in it alone, its `Remove` menuitem and

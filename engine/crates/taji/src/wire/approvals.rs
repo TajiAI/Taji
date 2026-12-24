@@ -1891,9 +1891,13 @@ mod tests {
     /// A pending place of one instrument is listed on its account with its
     /// price and exits, a draft's with its rev; a spread is not, another
     /// account lists none, and an approval approved, declined or expired
-    /// leaves the list.
+    /// leaves the list. The wire's `GET /read/trading/<acct>/awaiting` reads it.
     #[test]
     fn an_awaiting_order_is_listed_while_it_waits() {
+        assert_eq!(awaited("/read/trading/taji_sim/awaiting"), Some("taji_sim"));
+        assert_eq!(awaited("/read/trading/awaiting"), None);
+        assert_eq!(awaited("/read/trading/a/b/awaiting"), None);
+
         let approvals = Approvals::new(Stamper::booted());
         let t0 = 1_800_000_000;
         let limit = order(json!({ "Order": {
@@ -1944,13 +1948,5 @@ mod tests {
             json!([]),
             "expired"
         );
-    }
-
-    /// The read is the wire's: `GET /read/trading/<acct>/awaiting` routes to it.
-    #[test]
-    fn the_awaiting_read_is_routed_by_its_path() {
-        assert_eq!(awaited("/read/trading/taji_sim/awaiting"), Some("taji_sim"));
-        assert_eq!(awaited("/read/trading/awaiting"), None);
-        assert_eq!(awaited("/read/trading/a/b/awaiting"), None);
     }
 }

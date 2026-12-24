@@ -1700,11 +1700,13 @@ mod tests {
         ));
     }
 
-    /// A derivative's ticks ask its own contract on its listing's exchange, a
-    /// future's and its option's on extended hours in the regular session too. IB
-    /// counts a print page as one history request and a BID_ASK page as two.
+    /// A tick read asks each class on its own venue and hours: a derivative on its
+    /// listing's exchange, a future and its option on extended hours in the regular
+    /// session too; a stock's `24h` on SMART's extended hours and the `OVERNIGHT`
+    /// venue's, one ascending series. IB counts a print page as one history request
+    /// and a BID_ASK page as two.
     #[tokio::test(start_paused = true)]
-    async fn a_derivatives_ticks_ask_its_listing_on_its_hours() {
+    async fn a_tick_read_asks_each_class_on_its_own_venue_and_hours() {
         let listed = |item: &str, exchange: &str| {
             let mut contract = contract_of(&it(item), EquitySession::Regular).unwrap();
             contract.exchange = exchange.into();
@@ -1768,6 +1770,34 @@ mod tests {
             let asked = fake.details_asked.lock().unwrap().clone();
             assert_eq!(asked[0].security_type, Some(kind), "{item}");
         }
+
+        let fake = FakeTws::default();
+        fake.details(vec![spy(&[], &[])]);
+        let t0 = TUE + 13 * HOUR + 30 * 60;
+        fake.prints
+            .lock()
+            .unwrap()
+            .extend([prints(t0, 3, 1), prints(t0 - 10, 2, 1)]);
+        let (got, clamped) = trades_between(
+            &fake,
+            &Pacer::default(),
+            &it("equity:SPY"),
+            t0 - 100,
+            t0 + 100,
+            EquitySession::H24,
+        )
+        .await
+        .unwrap();
+        assert!(!clamped, "a stock's 24h");
+        let times: Vec<i64> = got.iter().map(|t| t.time.unix_timestamp()).collect();
+        assert_eq!(times, [t0 - 10, t0 - 9, t0, t0 + 1, t0 + 2]);
+        assert_eq!(
+            *fake.tick_asked.lock().unwrap(),
+            [
+                ("SMART".to_string(), TradingHours::Extended),
+                ("OVERNIGHT".to_string(), TradingHours::Extended)
+            ]
+        );
     }
 
     /// A dated future's chain asks IB on its conid and exchange, one row per
@@ -2096,39 +2126,6 @@ mod tests {
         );
     }
 
-    /// A stock's `24h` prints are SMART's on extended hours and the
-    /// `OVERNIGHT` venue's, one ascending series.
-    #[tokio::test(start_paused = true)]
-    async fn a_24h_tick_read_merges_smart_and_the_overnight_venue() {
-        let fake = FakeTws::default();
-        fake.details(vec![spy(&[], &[])]);
-        let t0 = TUE + 13 * HOUR + 30 * 60;
-        fake.prints
-            .lock()
-            .unwrap()
-            .extend([prints(t0, 3, 1), prints(t0 - 10, 2, 1)]);
-        let (got, clamped) = trades_between(
-            &fake,
-            &Pacer::default(),
-            &it("equity:SPY"),
-            t0 - 100,
-            t0 + 100,
-            EquitySession::H24,
-        )
-        .await
-        .unwrap();
-        assert!(!clamped);
-        let times: Vec<i64> = got.iter().map(|t| t.time.unix_timestamp()).collect();
-        assert_eq!(times, [t0 - 10, t0 - 9, t0, t0 + 1, t0 + 2]);
-        assert_eq!(
-            *fake.tick_asked.lock().unwrap(),
-            [
-                ("SMART".to_string(), TradingHours::Extended),
-                ("OVERNIGHT".to_string(), TradingHours::Extended)
-            ]
-        );
-    }
-
     #[tokio::test]
     async fn the_clock_reads_the_listed_hours_skipping_a_closed_day() {
         let fake = FakeTws::default();
@@ -2153,9 +2150,10 @@ mod tests {
     }
 
     /// Through today off the schedule, after it off the listed hours; a closed
-    /// day is left out.
+    /// day is left out. Today is the venue's: at 21:00 ET UTC is already tomorrow,
+    /// and the next session still lists. A span past a year is asked in years.
     #[tokio::test]
-    async fn the_calendar_joins_the_schedule_and_the_listed_hours() {
+    async fn the_calendar_joins_the_schedule_and_the_listed_hours_at_the_venues_today() {
         let fake = FakeTws::default();
         fake.details(vec![spy(
             &LIQUID,
@@ -2194,12 +2192,7 @@ mod tests {
             Some("2026-10-01T17:00:00-04:00")
         );
         assert_eq!(days[3].extended_open, None, "no extended hours listed");
-    }
 
-    /// At 21:00 ET UTC is already tomorrow; the venue's next session still
-    /// lists. A span past a year is asked in years.
-    #[tokio::test]
-    async fn the_calendar_counts_today_in_the_venues_zone() {
         let fake = FakeTws::default();
         fake.details(vec![spy(
             &["20260929:0930-20260929:1600", "20260930:0930-20260930:1600"],
@@ -2209,16 +2202,12 @@ mod tests {
             start: at(TUE).unwrap(),
             end: at(TUE + DAY).unwrap(),
             time_zone: "US/Eastern".into(),
-            sessions: vec![Session {
-                reference: at(TUE).unwrap().date(),
-                start: at(TUE + 13 * HOUR + 30 * 60).unwrap(),
-                end: at(TUE + 20 * HOUR).unwrap(),
-            }],
+            sessions: vec![session(TUE)],
         });
         let nine_pm = TUE + 25 * HOUR;
         let days = calendar(&fake, TUE, TUE + 3 * DAY, nine_pm).await.unwrap();
         let dates: Vec<&str> = days.iter().map(|d| d.date.as_str()).collect();
-        assert_eq!(dates, ["2026-09-29", "2026-09-30"]);
+        assert_eq!(dates, ["2026-09-29", "2026-09-30"], "at 21:00 ET");
 
         calendar(&fake, TUE - 400 * DAY, TUE + DAY, TUE + 14 * HOUR)
             .await
@@ -2228,7 +2217,7 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_zone_id_reads_as_its_iana_zone() {
+    fn ibs_legacy_zone_ids_and_older_hours_format_read_too() {
         let at = jiff::Timestamp::from_second(0).unwrap();
         for (legacy, iana) in [
             ("US/Eastern", "America/New_York"),
@@ -2239,10 +2228,6 @@ mod tests {
                 at.in_tz(iana).unwrap().offset()
             );
         }
-    }
-
-    #[test]
-    fn the_older_hours_format_reads_too() {
         let days = hours(&["20090507:0700-1830,1830-2330".into()], "US/Eastern");
         assert_eq!(days.len(), 1);
         assert_eq!(days[0].0, "2009-05-07");
@@ -2538,10 +2523,12 @@ mod tests {
         );
     }
 
-    /// Without a strike word, the 10 strikes either side of the last; with
-    /// one, the strikes inside it.
+    /// A chain's words name what it keeps. Without a strike word, the 10 strikes
+    /// either side of the last; with one, the strikes inside it. A range asks one
+    /// details request per listed expiry inside it and per right; an expiry not
+    /// listed is refused naming the two nearest.
     #[tokio::test(start_paused = true)]
-    async fn the_strikes_kept_are_near_the_last_or_inside_the_words() {
+    async fn a_chain_keeps_the_strikes_and_expiries_its_words_name() {
         let strikes: Vec<(i32, f64)> = (0..41)
             .map(|n| (100 + n, 100.0 + 5.0 * f64::from(n)))
             .collect();
@@ -2570,12 +2557,7 @@ mod tests {
         .unwrap();
         let kept: Vec<f64> = inside.contracts.iter().map(|c| c.strike).collect();
         assert_eq!(kept, [290.0, 295.0, 300.0]);
-    }
 
-    /// A range asks one details request per listed expiry inside it and per
-    /// right; an expiry not listed is refused naming the two nearest.
-    #[tokio::test(start_paused = true)]
-    async fn an_expiry_range_asks_each_listed_expiry_inside_it() {
         let fake = aapl_chain(&["20261016", "20261120", "20261218"], &[]);
         for day in ["20261016", "20261120", "20261218"] {
             for right in ["C", "P"] {

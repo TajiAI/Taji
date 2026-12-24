@@ -1977,8 +1977,11 @@ pub mod rows {
             json!({"instruments": [{"symbol": "912828", "assetType": "BOND"}]})
         }
 
+        /// One listing is an instrument row, a search row and, off its `fundamental`, a details
+        /// row; an entry with no symbol is none of them. A `reference` block states the borrow,
+        /// null without one, and a bond has a kind and no class.
         #[test]
-        fn a_listing_is_an_instrument_row_and_its_reference_states_the_borrow() {
+        fn a_listing_is_an_instrument_a_search_and_a_details_row() {
             let rows = instrument_rows(&listing(), SEEN);
             assert_eq!(rows.len(), 1);
             let r = &rows[0];
@@ -2002,16 +2005,7 @@ pub mod rows {
                 (Some(true), Some(false))
             );
             holds(InstrumentClass::Equity, DataProduct::Instrument, &[row]);
-            let bond = &instrument_rows(&bond(), SEEN)[0];
-            assert_eq!(
-                (bond.class.as_deref(), bond.kind.as_deref()),
-                (None, Some("bond")),
-                "a bond has a kind and no class"
-            );
-        }
 
-        #[test]
-        fn a_listing_is_a_search_row() {
             let rows = search_rows(&listing(), SEEN);
             assert_eq!(rows.len(), 1);
             let r = &rows[0];
@@ -2025,20 +2019,7 @@ pub mod rows {
             assert_eq!((r.active, r.underlying.as_ref()), (None, None));
             search::to_batch(&rows).unwrap();
             holds(InstrumentClass::Equity, DataProduct::Search, &rows);
-            let bond = &search_rows(&bond(), SEEN)[0];
-            assert_eq!(
-                (bond.class.as_deref(), bond.kind.as_deref()),
-                (None, Some("bond")),
-                "a bond has a kind and no class"
-            );
-        }
 
-        fn d(s: &str) -> Option<Decimal> {
-            Some(s.parse().unwrap())
-        }
-
-        #[test]
-        fn a_listing_with_its_fundamental_is_a_details_row() {
             let rows = details_rows(&listing(), SEEN);
             assert_eq!(rows.len(), 1);
             let r = &rows[0];
@@ -2067,6 +2048,18 @@ pub mod rows {
             assert_eq!((r.market_cap, r.shares_outstanding), (None, None));
             details::to_batch(&rows).unwrap();
             holds(InstrumentClass::Equity, DataProduct::Details, &rows);
+
+            let (listed, found) = (instrument_rows(&bond(), SEEN), search_rows(&bond(), SEEN));
+            for (class, kind) in [
+                (&listed[0].class, &listed[0].kind),
+                (&found[0].class, &found[0].kind),
+            ] {
+                assert_eq!((class.as_deref(), kind.as_deref()), (None, Some("bond")));
+            }
+        }
+
+        fn d(s: &str) -> Option<Decimal> {
+            Some(s.parse().unwrap())
         }
 
         #[test]
@@ -2104,47 +2097,6 @@ pub mod rows {
             screener::to_batch(&rows).unwrap();
             let all = [rows, screener_rows(&listed, SEEN)].concat();
             holds(InstrumentClass::Equity, DataProduct::Screener, &all);
-        }
-
-        #[test]
-        fn a_book_frame_is_one_row_per_priced_level() {
-            let book = json!({"key": "AAPL", "SYMBOL": "AAPL", "BOOK_TIME": 1_790_000_001_500_i64,
-                "BIDS": [
-                    {"BID_PRICE": 213.49, "TOTAL_VOLUME": 700, "NUM_BIDS": 2,
-                     "BIDS": [{"EXCHANGE": "NSDQ", "BID_VOLUME": 400, "SEQUENCE": 1},
-                              {"EXCHANGE": "ARCA", "BID_VOLUME": 300, "SEQUENCE": 2}]},
-                    {"BID_PRICE": 213.48, "TOTAL_VOLUME": 100, "NUM_BIDS": 1}],
-                "ASKS": [{"ASK_PRICE": 213.51, "TOTAL_VOLUME": 200, "NUM_ASKS": 1}]});
-            let ts_init = 1_790_000_002_000_000_000;
-            let rows = depth_rows(&book, ts_init);
-            assert_eq!(rows.len(), 3);
-            let got: Vec<_> = rows
-                .iter()
-                .map(|r| (r.side.as_deref().unwrap(), r.level, r.price, r.size))
-                .collect();
-            assert_eq!(
-                got,
-                [
-                    ("bid", 0, d("213.49"), d("700")),
-                    ("bid", 1, d("213.48"), d("100")),
-                    ("ask", 0, d("213.51"), d("200")),
-                ]
-            );
-            for r in &rows {
-                assert_eq!(r.symbol, "AAPL");
-                assert_eq!(r.ts_event, 1_790_000_001_500_000_000);
-                assert_eq!(r.ts_init, ts_init);
-                assert_eq!(r.count, None);
-            }
-            depth::to_batch(&rows).unwrap();
-            let unpriced = json!({"SYMBOL": "AAPL", "BOOK_TIME": 1,
-                "BIDS": [{"TOTAL_VOLUME": 5}, {"BID_PRICE": 10.5, "TOTAL_VOLUME": 7}]});
-            let rows = depth_rows(&unpriced, 9);
-            assert_eq!(
-                (rows.len(), rows[0].level),
-                (1, 0),
-                "a level with no price takes no number"
-            );
         }
     }
 }
@@ -2261,12 +2213,15 @@ pub(crate) mod tests {
 
     /// A future's root answers under its front's name: `@NQ`'s quote is
     /// `/NQZ26`'s, and its `instrument` is keyed by that contract, which it
-    /// trades as through its expiry; a dated contract's is its own.
+    /// trades as through its expiry; a dated contract's is its own. The
+    /// listing is that `/quotes` entry, read at the top level where
+    /// `reference` states the exchange; a root's contracts carry none at all.
     #[test]
-    fn a_root_quotes_and_trades_as_its_front() {
+    fn a_futures_listing_is_its_quotes_entry_and_a_roots_its_fronts() {
         let body = json!({"/NQZ26": {"assetMainType": "FUTURE", "symbol": "/NQZ26",
             "quote": {"closePrice": 20000.75},
-            "reference": {"futureExpirationDate": 1_797_627_600_000_i64}}});
+            "reference": {"exchange": "XCME", "description": "E-mini Nasdaq 100",
+                "futureExpirationDate": 1_797_627_600_000_i64}}});
         assert!(entry_of(&body, "/NQ").is_some());
         assert!(entry_of(&body, "/ES").is_none());
         assert!(entry_of(&body, "/NQZ26").is_some());
@@ -2295,42 +2250,38 @@ pub(crate) mod tests {
                 &Value::Null
             )
         );
-        let dated = &future_rows(&ask("future:NQZ26"), &body, NOW)[0];
+        assert!(future_rows(&ask("continuous:@ES"), &body, NOW).is_empty());
+        let dated = future_rows(&ask("future:NQZ26"), &body, NOW);
         assert_eq!(
-            (&dated["trades_as"], &dated["expiry"]),
+            (&dated[0]["trades_as"], &dated[0]["expiry"]),
             (&json!("future:NQZ26"), &json!("2026-12-18"))
         );
-        assert!(future_rows(&ask("continuous:@ES"), &body, NOW).is_empty());
+
+        let typed = |product, listed: Vec<Value>| {
+            typed_rows(product, &inputs(product, &json!({"rows": listed}))[0], NOW)
+        };
+        let Rows::Instrument(rows) = typed(DataProduct::Instrument, dated) else {
+            panic!("instrument rows");
+        };
+        assert_eq!(rows.len(), 1);
+        holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
+        let Rows::Search(found) = typed(DataProduct::Search, contract_rows("NQ", &body)) else {
+            panic!("search rows");
+        };
+        assert!(found.is_empty());
+        holds(InstrumentClass::Future, DataProduct::Search, &found);
     }
 
     use super::*;
 
     const NOW: i64 = 1_790_000_000;
 
-    /// A row that moves only the bid sends the quote alone: the merged row's
+    /// A merged level-one equity row: the trade and the book each at their
+    /// own millisecond, the session's range gone, the rest the quote's. A
+    /// row that moves only the bid sends the quote alone: the merged row's
     /// last trade went with the row that brought it.
     #[test]
-    fn a_bid_change_sends_no_trade_again() {
-        let row = json!({"key": "AAPL", "delayed": false, "BID_PRICE": 213.49, "ASK_PRICE": 213.51,
-            "LAST_PRICE": 213.5, "LAST_SIZE": 100, "TRADE_TIME_MILLIS": 1_790_087_404_999_i64});
-        let mut moved = row.clone();
-        moved["BID_PRICE"] = json!(213.48);
-        let mut sent = None;
-        let events = [&row, &moved]
-            .iter()
-            .flat_map(|row| level_one_events("AAPL", InstrumentClass::Equity, row, NOW, &mut sent))
-            .collect::<Vec<_>>();
-        let trades = events
-            .iter()
-            .filter(|e| matches!(e, TickEvent::Trade(_)))
-            .count();
-        assert_eq!((trades, events.len()), (1, 3), "{events:?}");
-    }
-
-    /// A merged level-one equity row: the trade and the book each at their
-    /// own millisecond, the session's range gone, the rest the quote's.
-    #[test]
-    fn a_level_one_row_is_a_pair() {
+    fn a_level_one_row_is_a_pair_and_a_moved_bid_the_quote_alone() {
         let row = json!({"key": "AAPL", "delayed": false, "assetMainType": "EQUITY",
             "BID_PRICE": 213.49, "ASK_PRICE": 213.51, "BID_SIZE": 3, "ASK_SIZE": 2,
             "LAST_PRICE": 213.5, "LAST_SIZE": 100, "TOTAL_VOLUME": 1200,
@@ -2375,6 +2326,19 @@ pub(crate) mod tests {
         halt["SECURITY_STATUS"] = "Halted".into();
         let halted = level_one_row("AAPL", InstrumentClass::Equity, &halt, NOW).0;
         assert_eq!(halted.and_then(|q| q.halted), Some(true));
+
+        let mut moved = row.clone();
+        moved["BID_PRICE"] = json!(213.48);
+        let mut sent = None;
+        let events = [&row, &moved]
+            .iter()
+            .flat_map(|row| level_one_events("AAPL", InstrumentClass::Equity, row, NOW, &mut sent))
+            .collect::<Vec<_>>();
+        let trades = events
+            .iter()
+            .filter(|e| matches!(e, TickEvent::Trade(_)))
+            .count();
+        assert_eq!((trades, events.len()), (1, 3), "{events:?}");
     }
 
     /// Each security status as a halt, alike on a `/quotes` entry and a
@@ -2731,46 +2695,6 @@ pub(crate) mod tests {
         holds(InstrumentClass::Index, DataProduct::Quotes, &pairs);
     }
 
-    /// A future's listing is its `/quotes` entry, read at the top level where `reference`
-    /// states the exchange; a root's contracts carry no listing at all.
-    #[test]
-    fn a_futures_listing_fills_its_class_and_kind() {
-        let entry = json!({"assetMainType": "FUTURE", "symbol": "/NQZ26",
-            "reference": {"exchange": "XCME", "description": "E-mini Nasdaq 100",
-                "futureExpirationDate": 1_797_627_600_000_i64}});
-        let body = json!({"/NQZ26": entry});
-        let ask = Unit {
-            product: DataProduct::Instrument,
-            class: InstrumentClass::Future,
-            asked: Some("future:NQZ26".parse().unwrap()),
-            from: None,
-            to: None,
-            limit: None,
-            words: BTreeMap::new(),
-            refresh: false,
-        };
-        let one = json!({"rows": future_rows(&ask, &body, NOW)});
-        let Rows::Instrument(rows) = typed_rows(
-            DataProduct::Instrument,
-            &inputs(DataProduct::Instrument, &one)[0],
-            NOW,
-        ) else {
-            panic!("instrument rows");
-        };
-        assert_eq!(rows.len(), 1);
-        holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
-        let contracts = json!({"rows": contract_rows("NQ", &body)});
-        let Rows::Search(found) = typed_rows(
-            DataProduct::Search,
-            &inputs(DataProduct::Search, &contracts)[0],
-            NOW,
-        ) else {
-            panic!("search rows");
-        };
-        assert!(found.is_empty());
-        holds(InstrumentClass::Future, DataProduct::Search, &found);
-    }
-
     /// `/instruments`' answer for one symbol.
     fn apple() -> Value {
         json!({"instruments": [{"symbol": "AAPL", "description": "Apple Inc", "cusip": "037833100",
@@ -2833,18 +2757,44 @@ pub(crate) mod tests {
         );
     }
 
-    /// A NASDAQ book frame, as the streamer test sends it, labeled as the
-    /// streamer labels it: one depth frame, a row per priced level.
+    /// A NASDAQ book frame labeled as the streamer labels it: one depth frame,
+    /// a row per priced level, each side's best its level 0. A level with no
+    /// price is no row and takes no number.
     #[test]
-    fn a_book_frame_is_one_depth_frame() {
+    fn a_book_frame_is_one_depth_frame_a_row_per_priced_level() {
         use arrow::array::AsArray;
+        let d = |text: &str| Some(text.parse::<Decimal>().expect("a decimal"));
         let row = crate::stream::label(
             Service::NasdaqBook,
-            &json!({"key": "AAPL", "1": 1_715_908_546_000_i64,
-                    "2": [{"0": 190.0, "1": 300, "2": 2, "3": [{"0": "NSDQ", "1": 200, "2": 7}]}],
-                    "3": [{"0": 190.1, "1": 100, "2": 1, "3": []}]}),
+            &json!({"key": "AAPL", "1": 1_790_000_001_500_i64,
+                    "2": [{"0": 213.49, "1": 700, "2": 2,
+                           "3": [{"0": "NSDQ", "1": 400, "2": 1}, {"0": "ARCA", "1": 300, "2": 2}]},
+                          {"0": 213.48, "1": 100, "2": 1, "3": []}],
+                    "3": [{"0": 213.51, "1": 200, "2": 1, "3": []}]}),
         );
-        let ts_init = 1_715_908_546_500_000_000;
+        let ts_init = 1_790_000_002_000_000_000;
+        let levels = rows::depth_rows(&row, ts_init);
+        let got: Vec<_> = levels
+            .iter()
+            .map(|r| (r.side.as_deref().unwrap(), r.level, r.price, r.size))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("bid", 0, d("213.49"), d("700")),
+                ("bid", 1, d("213.48"), d("100")),
+                ("ask", 0, d("213.51"), d("200")),
+            ]
+        );
+        for r in &levels {
+            assert_eq!(r.symbol, "AAPL");
+            assert_eq!(r.ts_event, 1_790_000_001_500_000_000);
+            assert_eq!(r.ts_init, ts_init);
+            assert_eq!(r.count, None);
+        }
+        for class in [InstrumentClass::Equity, InstrumentClass::Option] {
+            holds(class, DataProduct::Depth, &levels);
+        }
         let Some(TickEvent::Batch(batch)) = book_event(&row, ts_init) else {
             panic!("a depth frame");
         };
@@ -2859,7 +2809,7 @@ pub(crate) mod tests {
             .iter()
             .flatten()
             .collect();
-        assert_eq!(sides, ["bid", "ask"]);
+        assert_eq!(sides, ["bid", "bid", "ask"]);
         let symbols = batch.column_by_name("symbol").unwrap().as_string::<i32>();
         assert_eq!(symbols.value(0), "AAPL");
         assert_eq!(
@@ -2867,8 +2817,13 @@ pub(crate) mod tests {
             None,
             "no level, no frame"
         );
-        for class in [InstrumentClass::Equity, InstrumentClass::Option] {
-            holds(class, DataProduct::Depth, &rows::depth_rows(&row, ts_init));
-        }
+        let unpriced = json!({"SYMBOL": "AAPL", "BOOK_TIME": 1,
+            "BIDS": [{"TOTAL_VOLUME": 5}, {"BID_PRICE": 10.5, "TOTAL_VOLUME": 7}]});
+        let levels = rows::depth_rows(&unpriced, 9);
+        assert_eq!(
+            (levels.len(), levels[0].level),
+            (1, 0),
+            "a level with no price takes no number"
+        );
     }
 }

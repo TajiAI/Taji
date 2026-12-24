@@ -1717,11 +1717,28 @@ mod tests {
     // ── (a) Golden fixture — hand-pinned JSON, byte-for-byte ─────────────
 
     #[test]
-    fn golden_fixture_encodes_byte_for_byte() {
+    fn each_layout_record_round_trips_and_the_representative_one_through_its_pinned_bytes() {
+        assert_eq!(LAYOUT_SCHEMA_VERSION, 16);
         // Hand-pinned wire bytes. If this assertion fails, the LayoutRecord
         // shape changed: bump the version AND re-pin below.
         let expected = r#"{"layout":{"kind":"tree","value":{"root":{"split":{"id":3,"dir":"row","at":12,"a":{"stack":{"panes":[1],"active":1}},"b":{"stack":{"panes":[2],"active":2}}}},"focused":1}},"popup":null,"panes":[{"paneId":1,"kind":"chart","symbol":"equity:RKLB","timeframe":"5m","window":null,"windowLabel":null,"visibleRange":null,"indicators":[{"id":"00000000-0000-7000-8000-000000000003","snapshot":{"definition":"sma@1","params":{"period":20}},"zIndex":0,"visible":true,"locked":false}]},{"paneId":2,"kind":"chart","symbol":"equity:NVDA","timeframe":"D","window":{"start_utc":1700000000,"end_utc":1700864000},"windowLabel":"+1.3% in 80 bars","visibleRange":{"startUtc":1700000000,"endUtc":1700864000},"indicators":[]}],"annotations":{"equity:NVDA":[{"id":"00000000-0000-7000-8000-000000000001","primitive":{"kind":"horizontal","payload":{"anchor":{"kind":"price_only","price":150.0}}},"label":"support","style":{"color":4281576191,"width":2.0,"line_style":"solid","opacity":1.0},"scope":{"kind":"desk"},"visible":true,"locked":false,"z_index":0,"source":{"owner":"user","desk_id":"00000000-0000-7000-8000-0000000000aa"}}],"equity:RKLB":[{"id":"00000000-0000-7000-8000-000000000002","primitive":{"kind":"horizontal","payload":{"anchor":{"kind":"price_only","price":42.0}}},"label":null,"style":{"color":4281576191,"width":2.0,"line_style":"solid","opacity":1.0},"scope":{"kind":"global"},"visible":true,"locked":false,"z_index":0,"source":{"owner":"user","desk_id":"00000000-0000-7000-8000-0000000000aa"}}]},"agentPaneProvenance":{"2":"00000000-0000-7000-8000-0000000000bb"},"chartPaneId":1,"sync":{"symbol":false,"interval":false,"crosshair":true,"time":false,"date_range":false},"layouts":[{"id":1,"name":"Layout 1"}],"answers":[{"paneId":4,"kind":"taji.card","props":{"study":"s1"},"chat":"c1","atUtc":1700000000,"lastFocusUtc":1700000060,"focusSeq":1,"lease":{"chart":1,"layers":[{"definition":"taji.path_bands","params":{"study":"s1"}}]}}]}"#;
         assert_eq!(encode(&representative_record()), expected);
+
+        for (case, record) in [
+            ("two panes", representative_record()),
+            (
+                "a single pane with a popup",
+                LayoutRecord {
+                    layout: DeskLayoutRecord::Tree(Tree::single(1)),
+                    popup: Some(2),
+                    ..bare_record()
+                },
+            ),
+            ("a bare desk", bare_record()),
+        ] {
+            let back = decode(LAYOUT_SCHEMA_VERSION, &encode(&record)).expect(case);
+            assert_eq!(record, back, "{case}");
+        }
     }
 
     // ── (b) Round-trip ──────────────────────────────────────────────────
@@ -1748,25 +1765,6 @@ mod tests {
             assert!(back.annotations.is_empty());
             assert!(back.agent_pane_provenance.is_empty());
             assert_eq!(back.chart_pane_id, None);
-        }
-    }
-
-    #[test]
-    fn each_layout_record_round_trips() {
-        for (case, record) in [
-            ("two panes", representative_record()),
-            (
-                "a single pane with a popup",
-                LayoutRecord {
-                    layout: DeskLayoutRecord::Tree(Tree::single(1)),
-                    popup: Some(2),
-                    ..bare_record()
-                },
-            ),
-            ("a bare desk", bare_record()),
-        ] {
-            let back = decode(LAYOUT_SCHEMA_VERSION, &encode(&record)).expect(case);
-            assert_eq!(record, back, "{case}");
         }
     }
 
@@ -2417,33 +2415,6 @@ mod tests {
         }
     }
 
-    /// A pane id that leaves no room to mint refuses its Desk at restore,
-    /// before a later pane's mint could panic.
-    #[test]
-    fn an_id_past_the_mint_room_is_a_typed_error() {
-        let big = u32::MAX;
-        let record = LayoutRecord {
-            layout: DeskLayoutRecord::Tree(Tree::single(big)),
-            panes: vec![PaneRecord {
-                pane_id: big,
-                ..minimal_record().panes[0].clone()
-            }],
-            chart_pane_id: Some(big),
-            ..minimal_record()
-        };
-        let restored = Desk::from_record(
-            minimal_meta(),
-            &record,
-            panes_from_record(&record),
-            &mut stub_rebind,
-        );
-        assert!(
-            matches!(restored, Err(RestoreError::IdPastMintRoom)),
-            "{:?}",
-            restored.map(|desk| desk.id)
-        );
-    }
-
     // ── (e) rebind-None drops the indicator + the desk still restores ──
 
     #[test]
@@ -2649,9 +2620,11 @@ mod tests {
     }
 
     /// A tree that breaks a rule the verbs keep is a typed error, so the boot
-    /// path skips the desk instead of drawing a stack under 3 lines.
+    /// path skips the desk instead of drawing a stack under 3 lines. So is a
+    /// pane id that leaves no room to mint, before a later pane's mint could
+    /// panic.
     #[test]
-    fn a_hostile_tree_is_a_typed_error_not_a_panic() {
+    fn a_hostile_tree_or_an_id_past_the_mint_room_is_a_typed_error_not_a_panic() {
         use crate::tree::{Dir, Node};
         let two = |at: u8, active: PaneId, focused: PaneId| Tree {
             root: Node::Split {
@@ -2696,15 +2669,39 @@ mod tests {
             )
             .is_ok()
         );
+
+        let big = u32::MAX;
+        let record = LayoutRecord {
+            layout: DeskLayoutRecord::Tree(Tree::single(big)),
+            panes: vec![PaneRecord {
+                pane_id: big,
+                ..minimal_record().panes[0].clone()
+            }],
+            chart_pane_id: Some(big),
+            ..minimal_record()
+        };
+        let restored = Desk::from_record(
+            minimal_meta(),
+            &record,
+            panes_from_record(&record),
+            &mut stub_rebind,
+        );
+        assert!(
+            matches!(restored, Err(RestoreError::IdPastMintRoom)),
+            "{:?}",
+            restored.map(|desk| desk.id)
+        );
     }
 
+    /// A record with no layouts restores to one layout, `Layout 1`.
     #[test]
-    fn dangling_chart_pane_id_clears_to_none_rest_intact() {
+    fn a_record_with_a_dangling_chart_pane_and_no_layouts_restores_the_rest_intact() {
         // A chart_pane_id naming no pane in the restored layout silently
         // degrades redraw (the add-column freeze class) —
         // restore warn-and-clears it to None; the rest restores intact.
         let mut record = minimal_record();
         record.chart_pane_id = Some(42); // not a pane in the layout
+        record.layouts.clear();
         let panes = panes_from_record(&record);
         let restored = Desk::from_record(minimal_meta(), &record, panes, &mut stub_rebind)
             .expect("desk restores despite the dangling chart_pane_id");
@@ -2712,6 +2709,7 @@ mod tests {
             restored.primary_chart_pane_id, None,
             "dangling id warn-and-cleared"
         );
+        assert_eq!(restored.layouts, LayoutSlot::first());
 
         // Rest intact: topology + binding survived the degrade.
         let (_m, recap) = capture(&restored);
@@ -2719,11 +2717,6 @@ mod tests {
         assert_eq!(recap.panes.len(), 1);
         assert_eq!(recap.panes[0].symbol, Some(item("RKLB")));
         assert_eq!(recap.chart_pane_id, None);
-    }
-
-    #[test]
-    fn schema_version_is_16() {
-        assert_eq!(LAYOUT_SCHEMA_VERSION, 16);
     }
 
     /// `chart/view` must not echo a window the price gutter widened to the
@@ -2747,25 +2740,10 @@ mod tests {
         }
     }
 
-    /// A record with no layouts restores to one layout, `Layout 1`.
-    #[test]
-    fn a_record_without_layouts_restores_one_layout() {
-        let mut read = representative_record();
-        read.layouts.clear();
-        let desk = Desk::from_record(
-            minimal_meta(),
-            &read,
-            panes_from_record(&read),
-            &mut stub_rebind,
-        )
-        .expect("restores");
-        assert_eq!(desk.layouts, LayoutSlot::first());
-    }
-
-    /// A pick puts the layout away and brings it back whole: its tree and
-    /// popup, a Book pane its kind, the chart its binding, the layout its
-    /// sync; the shelved pane and split ids count toward the next mint after
-    /// a relaunch.
+    /// A pick puts the layout away and brings it back whole: its tree, its
+    /// popup and the popup's rectangle, a Book pane its kind, the chart its
+    /// binding, the layout its sync; the shelved pane and split ids count
+    /// toward the next mint after a relaunch.
     #[test]
     fn a_shelved_layout_comes_back_and_its_ids_are_not_reminted() {
         let mut layout = PaneLayout::create();
@@ -2802,8 +2780,23 @@ mod tests {
         })
         .expect("the popup opens");
         desk.sync.time = true;
+        let rect = taji_chart_objects::PopupRect {
+            x: 40,
+            y: 30,
+            w: 480,
+            h: 420,
+        };
+        desk.popup_rect = Some(rect);
+        let json = encode(&capture(&desk).1);
+        assert!(json.contains(r#""popupRect":{"x":40,"y":30,"w":480,"h":420}"#));
+        assert_eq!(
+            decode(LAYOUT_SCHEMA_VERSION, &json).unwrap().popup_rect,
+            Some(rect)
+        );
 
         drop(desk.shelve());
+        assert_eq!(desk.popup_rect, None, "a new layout's is unplaced");
+        assert_eq!(shelf(&desk, 1).popup_rect, Some(rect));
         assert_eq!(
             desk.sync,
             crate::desk::Sync::default(),
@@ -2856,6 +2849,7 @@ mod tests {
         );
         assert_eq!(desk.primary_chart_pane_id, Some(1));
         assert!(desk.sync.time, "sync is the layout's");
+        assert_eq!(desk.popup_rect, Some(rect));
         assert_eq!(desk.active_layout(), Some(1));
         assert!(desk.layouts[1].shelved.is_some(), "Options is put away");
     }
@@ -3001,36 +2995,6 @@ mod tests {
             "a ladder spans 7 rows, the chart's 6 cannot halve for it"
         );
         assert_eq!(desk.layouts, shelves, "nothing changes on a refusal");
-    }
-
-    /// The popup's rectangle is the layout's: kept on the record, shelved
-    /// with it, and back on a pick.
-    #[test]
-    fn the_popup_rect_is_kept_per_layout() {
-        let rect = taji_chart_objects::PopupRect {
-            x: 40,
-            y: 30,
-            w: 480,
-            h: 420,
-        };
-        let mut desk = Desk::new(PaneLayout::create());
-        desk.popup_rect = Some(rect);
-        let (_, record) = capture(&desk);
-        let json = encode(&record);
-        assert!(json.contains(r#""popupRect":{"x":40,"y":30,"w":480,"h":420}"#));
-        assert_eq!(
-            decode(LAYOUT_SCHEMA_VERSION, &json).unwrap().popup_rect,
-            Some(rect)
-        );
-        drop(desk.shelve());
-        assert_eq!(desk.popup_rect, None, "a new layout's is unplaced");
-        assert_eq!(shelf(&desk, 1).popup_rect, Some(rect));
-        desk.open_layout(None);
-        drop(desk.shelve());
-        desk.unshelve(1, HashMap::new(), &mut stub_rebind)
-            .expect("shelved")
-            .expect("restores");
-        assert_eq!(desk.popup_rect, Some(rect));
     }
 
     /// A linked switch reaches the shelved layouts' panes in its group, and

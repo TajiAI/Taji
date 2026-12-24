@@ -55,11 +55,8 @@ mod tests {
             "GET /accounts/****567M/orders: {\"AccountID\":\"****567M\"} for 9QZX"
         );
         assert!(matches!(masked("no number"), Cow::Borrowed("no number")));
-    }
 
-    /// Cut first, a number that ends another would leave the rest of it in the text.
-    #[test]
-    fn a_number_that_ends_another_leaves_none_of_it() {
+        // Cut first, a number that ends another would leave the rest of it in the text.
         for number in ["7654321", "QX7654321"] {
             know(number);
         }

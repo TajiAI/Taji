@@ -134,7 +134,7 @@ accept: */*
 accept-encoding: gzip
 ```
 
-**A vintage answer.** The body of `vintage_columns_parse_dots_and_absent_columns` in `plugins/fred/src/lib.rs`, shaped as FRED's `output_type=2` answer, its figures made up. September is absent at the 10-13 vintage and present at 10-14; October is `"."`, missing:
+**A vintage answer.** The body of `vintage_columns_parse_dots_and_absences_and_merge_past_five_hundred` in `plugins/fred/src/lib.rs`, shaped as FRED's `output_type=2` answer, its figures made up. September is absent at the 10-13 vintage and present at 10-14; October is `"."`, missing:
 
 ```json
 {"observations": [

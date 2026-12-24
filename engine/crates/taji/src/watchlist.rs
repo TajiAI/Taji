@@ -947,8 +947,10 @@ pub(crate) mod tests {
         rows.iter().map(|row| listed(row)).collect()
     }
 
+    /// A body names one row, an item or a section, and any other is a 400
+    /// `bad_ask` saying what is wrong with it.
     #[test]
-    fn a_row_is_one_item_or_a_section() {
+    fn a_body_names_an_item_or_a_section_or_is_400_bad_ask() {
         let row = |body: &str| match add(body).unwrap() {
             Edit::Add { row, .. } => row,
             edit => panic!("{edit:?}"),
@@ -968,18 +970,8 @@ pub(crate) mod tests {
             Listed::Section("Indices".into()),
             "a section keeps its case"
         );
-        let refused = add(r#"{"symbol":"AAPL"}"#).expect_err("an untyped symbol");
-        assert_eq!(refused.status, 400);
-        let answer = serde_json::from_slice::<Value>(&refused.body).unwrap();
-        assert!(
-            answer["reason"].as_str().unwrap().contains("equity:AAPL"),
-            "{answer}"
-        );
-    }
-
-    #[test]
-    fn a_bad_body_is_400_bad_ask_saying_what_is_wrong() {
         for (verb, body, field) in [
+            ("add", r#"{"symbol":"AAPL"}"#, "equity:AAPL"),
             ("add", "{}", "symbol"),
             ("add", r#"{"symbol":"  "}"#, "symbol"),
             ("add", r#"{"symbol":3}"#, "expected a string"),
@@ -1362,9 +1354,15 @@ pub(crate) mod tests {
         assert_eq!(lists.show, SymbolDisplay::Name);
     }
 
+    /// One list is on show and the rest are shelved, no two of one name: a
+    /// create or a copy shows the new one, a pick another, and a delete takes
+    /// any but the one on show.
     #[test]
-    fn lists_are_created_renamed_and_picked_by_name() {
-        let (mut rows, mut lists) = (rows(&["equity:AAPL"]), Watchlists::default());
+    fn lists_are_created_renamed_picked_copied_cleared_and_deleted_by_name() {
+        let (mut rows, mut lists) = (
+            rows(&["equity:AAPL", "###Futures", "continuous:ES.c.0"]),
+            Watchlists::default(),
+        );
         let mut apply =
             |verb: &str, body: &str| apply(&mut rows, &mut lists, editing(verb, body.as_bytes())?);
         assert_eq!(status(apply("create", r#"{"name":"Watchlist"}"#)), 409);
@@ -1375,17 +1373,52 @@ pub(crate) mod tests {
         apply("rename", r#"{"name":"Futures"}"#).unwrap();
         assert_eq!(status(apply("pick", r#"{"name":"Ready"}"#)), 404);
         apply("pick", r#"{"name":"Watchlist"}"#).unwrap();
-        assert_eq!(rows, super::tests::rows(&["equity:AAPL"]));
-        assert_eq!(name(&lists), "Watchlist");
-        let node = node(&lists, &rows, Vec::new());
         assert_eq!(
-            node["lists"],
-            json!([{"name": "Watchlist", "symbols": 1}, {"name": "Futures", "symbols": 1}])
+            rows,
+            super::tests::rows(&["equity:AAPL", "###Futures", "continuous:ES.c.0"]),
+            "picked back whole"
+        );
+        assert_eq!(name(&lists), "Watchlist");
+        assert_eq!(
+            node(&lists, &rows, Vec::new())["lists"],
+            json!([{"name": "Watchlist", "symbols": 2}, {"name": "Futures", "symbols": 1}]),
+            "the count is symbols, not sections"
         );
         assert_eq!(
             lists.shelved[0].rows,
             super::tests::rows(&["continuous:NQ.c.0"])
         );
+
+        let (mut rows, mut lists) = (
+            super::tests::rows(&["equity:AAPL", "###Futures", "continuous:ES.c.0"]),
+            Watchlists::default(),
+        );
+        let mut apply = |verb: &str, body: &str| {
+            super::apply(&mut rows, &mut lists, editing(verb, body.as_bytes())?)
+        };
+        assert_eq!(status(apply("copy", r#"{"name":"Watchlist"}"#)), 409);
+        apply("copy", r#"{"name":"Ready"}"#).unwrap();
+        apply("clear", "{}").unwrap();
+        apply("create", r#"{"name":"Rates"}"#).unwrap();
+        let refused = apply("delete", r#"{"name":"Rates"}"#).expect_err("the active list");
+        assert_eq!(refused.status, 409);
+        assert!(
+            serde_json::from_slice::<Value>(&refused.body).unwrap()["reason"]
+                .as_str()
+                .is_some_and(|why| why.contains("Rates")),
+            "a sentence naming it"
+        );
+        assert_eq!(status(apply("delete", r#"{"name":"Nope"}"#)), 404);
+        apply("delete", r#"{"name":"Ready"}"#).unwrap();
+        assert_eq!(
+            node(&lists, &rows, Vec::new())["lists"],
+            json!([
+                {"name": "Rates", "symbols": 0},
+                {"name": "Watchlist", "symbols": 2},
+            ]),
+            "the copy cleared and deleted, the list never named kept as Watchlist"
+        );
+        assert_eq!(lists.shelved[0].rows.len(), 3);
     }
 
     #[test]
@@ -1444,40 +1477,6 @@ pub(crate) mod tests {
         let edit = editing("delete", br#"{"name":"Watchlist"}"#).unwrap();
         super::apply(&mut rows, &mut lists, edit).unwrap();
         assert!(lists.flags.is_empty(), "NFLX's went with Watchlist");
-    }
-
-    #[test]
-    fn a_list_is_copied_cleared_and_deleted() {
-        let (mut rows, mut lists) = (
-            rows(&["equity:AAPL", "###Futures", "continuous:ES.c.0"]),
-            Watchlists::default(),
-        );
-        let mut apply =
-            |verb: &str, body: &str| apply(&mut rows, &mut lists, editing(verb, body.as_bytes())?);
-        assert_eq!(status(apply("copy", r#"{"name":"Watchlist"}"#)), 409);
-        apply("copy", r#"{"name":"Ready"}"#).unwrap();
-        apply("clear", "{}").unwrap();
-        apply("create", r#"{"name":"Rates"}"#).unwrap();
-        let refused = apply("delete", r#"{"name":"Rates"}"#).expect_err("the active list");
-        assert_eq!(refused.status, 409);
-        assert!(
-            serde_json::from_slice::<Value>(&refused.body).unwrap()["reason"]
-                .as_str()
-                .is_some_and(|why| why.contains("Rates")),
-            "a sentence naming it"
-        );
-        assert_eq!(status(apply("delete", r#"{"name":"Nope"}"#)), 404);
-        apply("delete", r#"{"name":"Ready"}"#).unwrap();
-        let node = node(&lists, &rows, Vec::new());
-        assert_eq!(
-            node["lists"],
-            json!([
-                {"name": "Rates", "symbols": 0},
-                {"name": "Watchlist", "symbols": 2},
-            ]),
-            "the count is symbols, not sections"
-        );
-        assert_eq!(lists.shelved[0].rows.len(), 3);
     }
 
     #[test]
@@ -1581,33 +1580,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A volume the quote states is the row's over Taji's bars', a zero
-    /// included, and unnamed; unstated, the bars' is served and named.
-    #[test]
-    fn a_stated_volume_wins_and_tajis_is_named() {
-        let bars = Quote {
-            last: Some(d(101.0)),
-            prev_close: Some(d(100.0)),
-            volume: Some(d(900.0)),
-            ..Quote::default()
-        };
-        let row = figures(&bars);
-        assert_eq!(row.volume, Some(d(900.0)));
-        assert_eq!(
-            row.computed,
-            ["prev_close", "change", "change_pct", "volume"]
-        );
-        for stated in [d(1_000.0), d(0.0)] {
-            let row = figures(&Quote {
-                stated_volume: Some(stated),
-                ..bars.clone()
-            });
-            assert_eq!(row.volume, Some(stated));
-            assert_eq!(row.computed, ["prev_close", "change", "change_pct"]);
-        }
-        assert!(figures(&Quote::default()).computed.is_empty());
-    }
-
     fn bar(time: i64, close: f64, volume: f64) -> OHLCV {
         OHLCV {
             time,
@@ -1621,8 +1593,10 @@ pub(crate) mod tests {
         }
     }
 
+    /// Today is New York's day, and in crypto UTC's. A volume the quote states is the row's over
+    /// Taji's bars', a zero included, and unnamed; unstated, the bars' is served and named.
     #[test]
-    fn the_volume_is_the_latest_daily_bars_up_to_today() {
+    fn the_volume_is_the_one_stated_else_the_latest_daily_bars_up_to_today() {
         let midnight = |d: &str| {
             NaiveDate::parse_from_str(d, "%Y-%m-%d")
                 .unwrap()
@@ -1649,10 +1623,6 @@ pub(crate) mod tests {
             Some(d(9.0e6))
         );
         assert_eq!(volume(&[], Some(InstrumentClass::Equity), monday), None);
-    }
-
-    #[test]
-    fn crypto_closes_its_day_in_utc() {
         // 01:00 UTC is the previous evening in New York.
         let now = DateTime::from_timestamp(1_791_334_800, 0).unwrap();
         assert_eq!(today(Some(InstrumentClass::Crypto), now), now.date_naive());
@@ -1660,6 +1630,29 @@ pub(crate) mod tests {
             today(Some(InstrumentClass::Equity), now),
             now.date_naive().pred_opt().unwrap()
         );
+
+        let bars = Quote {
+            last: Some(d(101.0)),
+            prev_close: Some(d(100.0)),
+            volume: Some(d(900.0)),
+            ..Quote::default()
+        };
+        let row = figures(&bars);
+        assert_eq!(row.volume, Some(d(900.0)));
+        assert_eq!(
+            row.computed,
+            ["prev_close", "change", "change_pct", "volume"]
+        );
+        for stated in [d(1_000.0), d(0.0)] {
+            let row = figures(&Quote {
+                stated_volume: Some(stated),
+                ..bars.clone()
+            });
+            assert_eq!(row.volume, Some(stated));
+            let computed = ["prev_close", "change", "change_pct"];
+            assert_eq!(row.computed, computed, "{stated} stated");
+        }
+        assert!(figures(&Quote::default()).computed.is_empty());
     }
 
     /// Daily bars by date and close, any other read unserved.

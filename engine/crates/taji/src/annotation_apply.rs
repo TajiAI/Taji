@@ -132,15 +132,31 @@ mod tests {
         }
     }
 
-    // ---- undo truth table ------------------------
-
+    /// Through the core, a command that applies is one step holding the object as it was, so an
+    /// undo restores it byte-identically; one that fails records none, never a dud entry.
     #[test]
-    fn a_delete_removes_the_object_and_records_one_step_holding_it() {
+    fn a_delete_and_a_move_each_record_one_step_holding_the_object_and_a_failed_delete_none() {
         let mut annotations: HashMap<Subject, AnnotationSet> = HashMap::new();
         let key = item("equity:AAPL");
+        let ghost = ObjectId::new();
+        let result = apply_annotation_command_core(
+            &mut annotations,
+            &key,
+            &ChartCommand::Delete { id: ghost },
+            source(),
+        );
+        assert!(matches!(
+            result,
+            Err(ChartCommandError::UnknownObject { .. })
+        ));
+        assert_eq!(
+            annotations[&key].state.undo_stack.len(),
+            0,
+            "a failed apply records NOTHING"
+        );
+
         let ann = horizontal_ann(110.0);
         let id = ann.id;
-
         apply_annotation_command_core(
             &mut annotations,
             &key,
@@ -150,6 +166,15 @@ mod tests {
         .expect("add applies");
         assert!(annotations[&key].state.objects.contains_key(&id));
         let undo_before = annotations[&key].state.undo_stack.len();
+        let ann_json = |state: &ChartObjectState| -> serde_json::Value {
+            let obj = state.objects.get(&id).expect("present");
+            let a = obj
+                .as_any()
+                .downcast_ref::<Annotation>()
+                .expect("annotation");
+            serde_json::to_value(a).expect("serialize")
+        };
+        let before = ann_json(&annotations[&key].state);
 
         apply_annotation_command_core(
             &mut annotations,
@@ -158,7 +183,6 @@ mod tests {
             source(),
         )
         .expect("delete applies");
-
         assert!(
             !annotations[&key].state.objects.contains_key(&id),
             "Delete must remove the object"
@@ -182,34 +206,16 @@ mod tests {
             last.pre_state.is_some(),
             "Delete must capture a pre-state snapshot so undo can revive the object"
         );
-    }
-
-    #[test]
-    fn set_anchors_records_pre_state_and_undo_restores_byte_identically() {
-        // The needs_snapshot wiring, proven end-to-end through the core: a
-        // SetAnchors recorded via apply_annotation_command_core must carry a
-        // pre-state snapshot (else its snapshot-based inverse can't restore), and
-        // an undo through the same stack restores the annotation byte-identically.
-        let mut annotations: HashMap<Subject, AnnotationSet> = HashMap::new();
-        let key = item("equity:AAPL");
-        let ann = horizontal_ann(110.0);
-        let id = ann.id;
-        annotations
-            .entry(key.clone())
-            .or_insert_with(|| AnnotationSet::new(key.clone()))
-            .state
-            .add(Box::new(ann))
-            .expect("unique id");
-
-        let ann_json = |state: &ChartObjectState| -> serde_json::Value {
-            let obj = state.objects.get(&id).expect("present");
-            let a = obj
-                .as_any()
-                .downcast_ref::<Annotation>()
-                .expect("annotation");
-            serde_json::to_value(a).expect("serialize")
+        let undo = |annotations: &mut HashMap<Subject, AnnotationSet>| {
+            let set = annotations.get_mut(&key).unwrap();
+            set.state.undo(None).expect("undo restores");
         };
-        let before = ann_json(&annotations[&key].state);
+        undo(&mut annotations);
+        assert_eq!(
+            ann_json(&annotations[&key].state),
+            before,
+            "a delete undone"
+        );
 
         apply_annotation_command_core(
             &mut annotations,
@@ -223,7 +229,11 @@ mod tests {
             source(),
         )
         .expect("set_anchors applies");
-
+        assert_eq!(
+            annotations[&key].state.undo_stack.len(),
+            undo_before + 1,
+            "the delete undone gave its place to the move's one entry"
+        );
         let last = annotations[&key]
             .state
             .undo_stack
@@ -244,42 +254,11 @@ mod tests {
             before,
             "anchors changed"
         );
-
-        annotations
-            .get_mut(&key)
-            .unwrap()
-            .state
-            .undo(None)
-            .expect("undo restores");
+        undo(&mut annotations);
         assert_eq!(
             ann_json(&annotations[&key].state),
             before,
             "undo through the core restores the prior anchors byte-identically"
-        );
-    }
-
-    #[test]
-    fn delete_unknown_id_is_err_and_records_nothing() {
-        // Record-on-Ok: a failed apply leaves ZERO entries, not a dud
-        // entry with `pre_state: None`) — a failed
-        // apply must never strand a no-op undo entry.
-        let mut annotations: HashMap<Subject, AnnotationSet> = HashMap::new();
-        let key = item("equity:AAPL");
-        let ghost = ObjectId::new();
-        let result = apply_annotation_command_core(
-            &mut annotations,
-            &key,
-            &ChartCommand::Delete { id: ghost },
-            source(),
-        );
-        assert!(matches!(
-            result,
-            Err(ChartCommandError::UnknownObject { .. })
-        ));
-        assert_eq!(
-            annotations[&key].state.undo_stack.len(),
-            0,
-            "a failed apply records NOTHING"
         );
     }
 }

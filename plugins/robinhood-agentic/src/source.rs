@@ -2765,10 +2765,11 @@ pub(crate) mod tests {
         taji_trading::hub::fake::round_trips(&[row]);
     }
 
-    /// A polled equity quote is the trade at its venue time and the book at
-    /// the later of its bid and ask times; a crypto pair's has no trade.
+    /// A polled equity quote is its book, at the later of its bid and ask times, and its last trade at its venue time:
+    /// the extended last where it is newer (Robinhood's rule), the regular last where that is absent, older or of the
+    /// same time. A crypto pair's has no trade. An equity's and an option's day is its previous close alone.
     #[test]
-    fn a_polled_quote_is_a_pair() {
+    fn a_polled_quote_is_its_book_its_newest_trade_and_its_previous_close() {
         let equity = market::equity_quote_row(&json!({
             "symbol": "ZZA",
             "last_trade_price": "100",
@@ -2809,6 +2810,22 @@ pub(crate) mod tests {
             (Some(rust_decimal::Decimal::new(985, 1)), None, None)
         );
 
+        let newer = (Decimal::new(10060, 2), Some(1_793_312_209_000_000_000));
+        let regular = (Decimal::new(10000, 2), Some(1_793_303_999_000_000_000));
+        for (case, extended, stated) in [
+            ("newer", Some(("100.60", "2026-10-29T22:16:49Z")), newer),
+            ("none", None, regular),
+            ("older", Some(("99.00", "2026-10-29T19:00:00Z")), regular),
+            (
+                "at the same time",
+                Some(("99.00", "2026-10-29T19:59:59Z")),
+                regular,
+            ),
+        ] {
+            let trade = spy_trade(extended);
+            assert_eq!((trade.price, trade.ts_event), stated, "{case}");
+        }
+
         let pair = market::crypto_quote_row(&json!({
             "symbol": "BTCUSD", "id": "x",
             "bid_price": "100000", "bid_time": "2026-09-15T14:00:01Z",
@@ -2827,17 +2844,10 @@ pub(crate) mod tests {
         assert_eq!(trade, None);
         let book = book.expect("a book");
         assert_eq!(book.ts_event, Some(1_789_480_801_000_000_000));
-    }
 
-    /// An option's previous close is its official one before the quote's own,
-    /// and none where Robinhood interpolated it.
-    #[test]
-    fn an_options_previous_close_is_a_settled_one() {
-        let of = (
-            "SPY261218P00500000",
-            InstrumentClass::Option,
-            crate::provider(),
-        );
+        // An option's previous close is its official one before the quote's own,
+        // and none where Robinhood interpolated it.
+        let of = ("SPY261218P00500000", InstrumentClass::Option, agentic);
         let prev_close = |close: Value| {
             let frame = json!({"results": [{"quote": {
                 "instrument_id": "i-1", "updated_at": "2026-11-19T18:36:22Z",
@@ -2848,15 +2858,19 @@ pub(crate) mod tests {
             quote.day.and_then(|day| day.prev_close)
         };
         let cents = |cents| Some(rust_decimal::Decimal::new(cents, 2));
-        assert_eq!(prev_close(Value::Null), cents(400));
-        assert_eq!(
-            prev_close(json!({"price": "4.05", "date": "2026-11-18", "interpolated": false})),
-            cents(405)
-        );
-        assert_eq!(
-            prev_close(json!({"price": "4.05", "date": "2026-11-18", "interpolated": true})),
-            None
-        );
+        for (close, want) in [
+            (Value::Null, cents(400)),
+            (
+                json!({"price": "4.05", "date": "2026-11-18", "interpolated": false}),
+                cents(405),
+            ),
+            (
+                json!({"price": "4.05", "date": "2026-11-18", "interpolated": true}),
+                None,
+            ),
+        ] {
+            assert_eq!(prev_close(close.clone()), want, "{close}");
+        }
     }
 
     /// A pair's `statistics` is its `open_price`, named as Taji names the pair, stamped `updated_at`; a pair the tool
@@ -2915,27 +2929,6 @@ pub(crate) mod tests {
         quote_row(("SPY", InstrumentClass::Equity, crate::provider()), &row, 7)
             .1
             .expect("a trade")
-    }
-
-    /// A newer extended last is the trade tick (Robinhood's rule); an absent, older or equal-time one leaves the
-    /// regular last.
-    #[test]
-    fn the_trade_is_the_extended_last_only_where_it_is_newer() {
-        let newer = (Decimal::new(10060, 2), Some(1_793_312_209_000_000_000));
-        let regular = (Decimal::new(10000, 2), Some(1_793_303_999_000_000_000));
-        for (case, extended, stated) in [
-            ("newer", Some(("100.60", "2026-10-29T22:16:49Z")), newer),
-            ("none", None, regular),
-            ("older", Some(("99.00", "2026-10-29T19:00:00Z")), regular),
-            (
-                "at the same time",
-                Some(("99.00", "2026-10-29T19:59:59Z")),
-                regular,
-            ),
-        ] {
-            let trade = spy_trade(extended);
-            assert_eq!((trade.price, trade.ts_event), stated, "{case}");
-        }
     }
 
     /// A quote hold on Robinhood with its window seated: the poll's rows until the window serves the symbol, then
@@ -3649,17 +3642,19 @@ pub(crate) mod tests {
         (Source::history(rh, &cx).expect("a bars client"), host)
     }
 
-    /// The hub's bars history of a pair or a future the window's chart carries is the window's deep series in its
-    /// range, read as `Hub::many_on` reads the client `Source::history` hands it (`Hub::bars_client`): no raw answer,
-    /// then `get_bars_session`; one it carries no whole series of is refused once its wait ends, at another interval
-    /// too; an equity's is MCP's.
+    /// The hub's bars history of a pair or a future is the window's deep series in its range, read as `Hub::many_on`
+    /// reads the client `Source::history` hands it (`Hub::bars_client`): no raw answer, then `get_bars_session`. One the
+    /// chart carries no whole series of is no source, which the hub's walk passes over: at once, needing nothing and
+    /// worded with the window's down sentence, while the window is down, else once its wait ends, at another interval
+    /// too. A whole series is answered down or up; an equity's is MCP's.
     #[tokio::test(start_paused = true)]
-    async fn the_hubs_bars_history_of_a_carried_future_is_the_windows() {
+    async fn the_hubs_bars_history_is_the_windows_carried_series_or_no_source() {
         use taji_plugin::vendor::types::Timeframe::{FiveMinute, OneMinute};
+        use tokio::time::Instant;
 
         let (shared, window, _dir) = seated_window();
-        crate::window::stream::tests::signed_in(&shared, true);
-        let rh = RobinhoodAgentic::with_window(shared);
+        crate::window::stream::tests::signed_in(&shared, false);
+        let rh = RobinhoodAgentic::with_window(shared.clone());
         let (bars, _host) = bars_client(&rh);
         let (pair, mes): (Subject, Subject) = ("crypto:BTC/USD".parse().unwrap(), mes());
         let (adjustment, h24) = (Adjustment::SplitSpinoff, EquitySession::H24);
@@ -3671,6 +3666,26 @@ pub(crate) mod tests {
             got.expect("the window's").iter().map(|b| b.time).collect()
         };
 
+        assert!(
+            raw(&mes, OneMinute).is_none(),
+            "down: no tool's frame: the hub asks get_bars_session"
+        );
+        let asked = Instant::now();
+        let refused = session(&mes, 0, 600).await.expect_err("down");
+        assert_eq!(asked.elapsed(), std::time::Duration::ZERO, "at once");
+        let refused = Source::error(&rh, &mes, refused);
+        assert!(
+            matches!(&refused, VendorError::NoSource(why) if why == "Sign in to Robinhood in Taji's Chrome window"),
+            "{refused:?}"
+        );
+        assert!(window.chart_holds().bars.is_empty(), "no need");
+        window.load(&[
+            deep_row("/MES", 60_000, 0x04, 5.0),
+            deep_row("/MES", 120_000, 0x08, 6.0),
+        ]);
+        assert_eq!(times(session(&mes, 0, 600).await), [60, 120], "carried");
+
+        crate::window::stream::tests::signed_in(&shared, true);
         assert!(
             raw(&pair, OneMinute).is_none(),
             "no tool's frame: the hub asks get_bars_session"
@@ -3689,10 +3704,6 @@ pub(crate) mod tests {
         window.load(&[
             deep_row("BTC/USD:CXBITS", 120_000, 0, 2.0),
             deep_row("BTC/USD:CXBITS", 180_000, 0x08, 3.0),
-        ]);
-        window.load(&[
-            deep_row("/MES", 60_000, 0x04, 5.0),
-            deep_row("/MES", 120_000, 0x08, 6.0),
         ]);
 
         assert_eq!(times(session(&pair, 100, 180).await), [120]);
@@ -3774,42 +3785,6 @@ pub(crate) mod tests {
             arguments(Some("nancy pelosi")),
             json!({"equity_symbol": "NVDA", "politician_name": "pelosi"})
         );
-    }
-
-    /// A down window's refusal of an uncarried future's bars history is at once, needs nothing, and reaches the hub as
-    /// no source, which its walk passes over to the next ranked provider, worded with the window's down sentence; a
-    /// whole series it still holds is answered.
-    #[tokio::test(start_paused = true)]
-    async fn a_down_windows_bars_refusal_is_passed_over() {
-        use taji_plugin::vendor::types::Timeframe::OneMinute;
-        use tokio::time::Instant;
-
-        let (shared, window, _dir) = seated_window();
-        crate::window::stream::tests::signed_in(&shared, false);
-        let rh = RobinhoodAgentic::with_window(shared);
-        let (bars, _host) = bars_client(&rh);
-        let (adjustment, h24) = (Adjustment::SplitSpinoff, EquitySession::H24);
-        let session = || bars.get_bars_session(&mes(), OneMinute, 0, 600, adjustment, h24);
-
-        assert!(
-            (bars.get_bars_session_raw(&mes(), OneMinute, 0, 600, adjustment, h24)).is_none(),
-            "no tool's frame: the hub asks get_bars_session"
-        );
-        let asked = Instant::now();
-        let refused = session().await.expect_err("down");
-        assert_eq!(asked.elapsed(), std::time::Duration::ZERO, "at once");
-        let refused = Source::error(&rh, &mes(), refused);
-        assert!(
-            matches!(&refused, VendorError::NoSource(why) if why == "Sign in to Robinhood in Taji's Chrome window"),
-            "{refused:?}"
-        );
-        assert!(window.chart_holds().bars.is_empty(), "no need");
-
-        window.load(&[
-            deep_row("/MES", 60_000, 0x04, 5.0),
-            deep_row("/MES", 120_000, 0x08, 6.0),
-        ]);
-        assert!(session().await.is_ok(), "carried");
     }
 
     /// An index's prints, a future's quotes, trades and book and a pair's book are the window's holds, which its lapse
@@ -4046,11 +4021,40 @@ pub(crate) mod tests {
             .map(|period| json!({"result": {"structuredContent": both[period].clone()}}))
     }
 
-    /// Each fiscal period is its revenue, gross profit and net income, as
-    /// given (most recent first); `net_margin` is the kernel's, never a line.
+    /// An income read keeps both frames of one symbol beside a decoded row a period; each frame's typed rows are its
+    /// periods' revenue, gross profit and net income, as given (most recent first). `net_margin` is the kernel's,
+    /// never a line.
     #[test]
-    fn a_financials_frame_is_three_income_lines_per_period() {
+    fn an_income_read_keeps_its_annual_and_quarterly_frames_each_three_lines_a_period() {
         use taji_plugin::vendor::brokerage::reference::{Line, Period};
+
+        let pages: Vec<Bytes> = financials()
+            .iter()
+            .map(|frame| Bytes::from(serde_json::to_vec(frame).unwrap()))
+            .collect();
+        let ask = Unit {
+            product: DataProduct::Fundamentals,
+            class: InstrumentClass::Equity,
+            asked: Some(Subject::of_row(InstrumentClass::Equity, "AAPL").unwrap()),
+            from: None,
+            to: None,
+            limit: None,
+            words: [("kind".to_string(), "income".to_string())].into(),
+            refresh: false,
+        };
+        let body = parse(market::FUNDAMENTALS_FORMAT, &pages, &ask, SEEN).unwrap();
+        let rows = body["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4, "{body}");
+        assert_eq!(
+            (rows[0]["period"].clone(), rows[0]["fiscal_quarter"].clone()),
+            (json!("annual"), Value::Null)
+        );
+        assert_eq!(
+            (rows[2]["period"].clone(), rows[2]["fiscal_quarter"].clone()),
+            (json!("quarterly"), json!(4))
+        );
+        assert_eq!(body["vendor"].as_array().map(Vec::len), Some(2));
+
         let [annual, quarterly] = financials();
         let line = |rows: &[reference::fundamentals::Row], i: usize| {
             let r = &rows[i];
@@ -4092,38 +4096,6 @@ pub(crate) mod tests {
             (Some(4), Some(3))
         );
         assert!(rows.iter().all(|r| r.line != Some(Line::NetMargin)));
-    }
-
-    /// Income reads both frames of one symbol: the decoded rows of each, and
-    /// both kept for the typed rows.
-    #[test]
-    fn an_income_read_parses_the_annual_and_quarterly_frames() {
-        let pages: Vec<Bytes> = financials()
-            .iter()
-            .map(|frame| Bytes::from(serde_json::to_vec(frame).unwrap()))
-            .collect();
-        let ask = Unit {
-            product: DataProduct::Fundamentals,
-            class: InstrumentClass::Equity,
-            asked: Some(Subject::of_row(InstrumentClass::Equity, "AAPL").unwrap()),
-            from: None,
-            to: None,
-            limit: None,
-            words: [("kind".to_string(), "income".to_string())].into(),
-            refresh: false,
-        };
-        let body = parse(market::FUNDAMENTALS_FORMAT, &pages, &ask, SEEN).unwrap();
-        let rows = body["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 4, "{body}");
-        assert_eq!(
-            (rows[0]["period"].clone(), rows[0]["fiscal_quarter"].clone()),
-            (json!("annual"), Value::Null)
-        );
-        assert_eq!(
-            (rows[2]["period"].clone(), rows[2]["fiscal_quarter"].clone()),
-            (json!("quarterly"), json!(4))
-        );
-        assert_eq!(body["vendor"].as_array().map(Vec::len), Some(2));
     }
 
     /// A sections ask for an accession no filings read listed is passed over to the next provider, not refused.
@@ -4353,9 +4325,9 @@ pub(crate) mod tests {
     }
 
     /// An equity's news is the window's alone, refused while it is not ready; its feed body, carried under
-    /// `vendor`, maps to rows filling what [`FACTS`] declares.
-    #[test]
-    fn an_equitys_news_is_the_windows_feed() {
+    /// `vendor`, maps to rows filling what [`FACTS`] declares; with no window the ask is refused naming Legend.
+    #[tokio::test]
+    async fn an_equitys_news_is_the_windows_feed_and_no_source_without_it() {
         let news = |ready| {
             plan(ready)[&InstrumentClass::Equity]
                 .as_ref()
@@ -4371,10 +4343,7 @@ pub(crate) mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].symbols, ["AAA"]);
         holds(InstrumentClass::Equity, DataProduct::News, &rows);
-    }
 
-    #[tokio::test]
-    async fn news_with_no_window_is_refused_naming_it() {
         let ask = Unit {
             product: DataProduct::News,
             class: InstrumentClass::Equity,
@@ -4385,7 +4354,7 @@ pub(crate) mod tests {
             words: Default::default(),
             refresh: false,
         };
-        match news(&RobinhoodAgentic::default(), &ask).await {
+        match super::news(&RobinhoodAgentic::default(), &ask).await {
             Err(VendorError::NoSource(why)) => assert!(why.contains("Robinhood Legend"), "{why}"),
             other => panic!("{other:?}"),
         }
@@ -4412,33 +4381,12 @@ pub(crate) mod tests {
         ]})
     }
 
-    /// Legend's body adds each quarter's call and report time; no tool value is replaced, nor a call already stated.
+    /// A kept earnings answer gains each quarter's call and report time off Legend's body, its last page, and replays
+    /// so; without the body they are null. It replaces no value the tool states, nor a call already stated.
     #[test]
-    fn legends_earnings_body_adds_the_call_and_never_replaces_a_tool_value() {
+    fn a_kept_earnings_answer_gains_legends_calls_and_keeps_every_value_it_states() {
         use taji_robinhood_reads::earnings::decode_earnings;
-        let tool = earnings_json(&decode_earnings(&earnings_frame()).unwrap());
-        let mut merged = tool.clone();
-        merged[0]["call_url"] = "https://example.test/stated".into();
-        merge_calls(&mut merged, &legend_earnings());
-        for (was, now) in tool.iter().zip(&merged) {
-            for (key, value) in was.as_object().unwrap() {
-                assert_eq!(&now[key], value, "{key}");
-            }
-        }
-        let q3 = merged.iter().find(|r| r["quarter"] == 3).unwrap();
-        assert_eq!(q3["call_utc"], 1_793_307_600);
-        assert_eq!(q3["call_url"], "https://example.test/live");
-        assert_eq!(q3["report_time"], "16:30:00");
-        let q2 = &merged[0];
-        assert_eq!(q2["call_url"], "https://example.test/stated");
-        assert_eq!(q2["report_time"], "08:00:00");
-        let rows = earnings_rows(&json!({ "rows": merged }), SEEN);
-        holds(InstrumentClass::Equity, DataProduct::Earnings, &rows);
-    }
 
-    /// A kept earnings answer merges Legend's body off its last page, and replays so; without it the calls are null.
-    #[test]
-    fn a_kept_earnings_answer_merges_legends_body_off_its_last_page() {
         let page = |v: &Value| Bytes::from(serde_json::to_vec(v).unwrap());
         let ask = Unit {
             product: DataProduct::Earnings,
@@ -4462,6 +4410,25 @@ pub(crate) mod tests {
         let rows = earnings_rows(&body, SEEN);
         assert_eq!(rows.len(), 2);
         holds_but(InstrumentClass::Equity, DataProduct::Earnings, &rows, CALLS);
+
+        let tool = earnings_json(&decode_earnings(&earnings_frame()).unwrap());
+        let mut merged = tool.clone();
+        merged[0]["call_url"] = "https://example.test/stated".into();
+        merge_calls(&mut merged, &legend_earnings());
+        for (was, now) in tool.iter().zip(&merged) {
+            for (key, value) in was.as_object().unwrap() {
+                assert_eq!(&now[key], value, "{key}");
+            }
+        }
+        let q3 = merged.iter().find(|r| r["quarter"] == 3).unwrap();
+        assert_eq!(q3["call_utc"], 1_793_307_600);
+        assert_eq!(q3["call_url"], "https://example.test/live");
+        assert_eq!(q3["report_time"], "16:30:00");
+        let q2 = &merged[0];
+        assert_eq!(q2["call_url"], "https://example.test/stated");
+        assert_eq!(q2["report_time"], "08:00:00");
+        let rows = earnings_rows(&json!({ "rows": merged }), SEEN);
+        holds(InstrumentClass::Equity, DataProduct::Earnings, &rows);
     }
 
     /// A pair's details row is `tradable` off its pair row; Legend's forex fundamentals body, where the window

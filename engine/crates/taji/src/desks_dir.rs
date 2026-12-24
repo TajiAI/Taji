@@ -882,12 +882,47 @@ mod tests {
         desk
     }
 
-    /// The Desks sit under the state dir, the one the kernel lock covers.
+    /// The Desks sit under the state dir, the one the kernel lock covers, each
+    /// in the directory its name's slug spells: a taken one takes the id's first
+    /// hex too, and no name, or a Windows device's, is the id. A dataset named
+    /// for a device is refused the same way: its name becomes a directory too.
     #[test]
-    fn the_desks_sit_under_the_state_dir() {
+    fn a_desk_sits_under_the_state_dir_by_its_slug_or_by_its_id() {
         assert_eq!(
             desks_dir(),
             (!taji_persist::stateless()).then(|| taji_persist::state_dir().join("desks"))
+        );
+        assert_eq!(slug("  Open Drive!! "), "open-drive");
+        assert_eq!(slug("RKLB/5m -- swing"), "rklb-5m-swing");
+        assert_eq!(slug("!!!"), "");
+
+        let dir = tempfile::tempdir().expect("a temp desks dir");
+        let (first, second) = (desk(Some("Same")), desk(Some("Same")));
+        assert_eq!(
+            create(dir.path(), &first).expect("the first"),
+            dir.path().join("same")
+        );
+        let hex = second.id.0.simple().to_string();
+        assert_eq!(
+            create(dir.path(), &second).expect("the second"),
+            dir.path().join(format!("same-{}", &hex[..8]))
+        );
+        let unnamed = desk(None);
+        assert_eq!(
+            create(dir.path(), &unnamed).expect("the unnamed"),
+            dir.path().join(unnamed.id.to_string())
+        );
+        assert_eq!(load(dir.path()).len(), 3);
+
+        for name in ["con", "prn", "aux", "nul", "com1", "lpt9"] {
+            assert!(!valid_name(name), "{name}");
+        }
+        assert!(valid_name("breakout"));
+        assert!(valid_name("console"));
+        let con = desk(Some("Con"));
+        assert_eq!(
+            create(dir.path(), &con).expect("the desk"),
+            dir.path().join(con.id.to_string())
         );
     }
 
@@ -948,8 +983,10 @@ mod tests {
         }
     }
 
+    /// A created Desk loads back as it was, and beside one whose `desk.json`
+    /// does not read it still loads, that one skipped.
     #[test]
-    fn a_created_desk_loads_back() {
+    fn a_created_desk_loads_back_and_one_whose_desk_json_does_not_read_is_skipped() {
         let dir = tempfile::tempdir().expect("a temp desks dir");
         let mut original = desk(Some("Open Drive"));
         original.notes.push(Note {
@@ -974,34 +1011,13 @@ mod tests {
         );
         assert_eq!(record, &want_record);
         assert_eq!(notes, &original.notes);
-    }
 
-    #[test]
-    fn a_slug_is_lowercase_words_joined_by_dashes() {
-        assert_eq!(slug("  Open Drive!! "), "open-drive");
-        assert_eq!(slug("RKLB/5m -- swing"), "rklb-5m-swing");
-        assert_eq!(slug("!!!"), "");
-    }
-
-    #[test]
-    fn a_taken_name_takes_the_ids_first_hex_and_no_name_is_the_id() {
-        let dir = tempfile::tempdir().expect("a temp desks dir");
-        let (first, second) = (desk(Some("Same")), desk(Some("Same")));
-        assert_eq!(
-            create(dir.path(), &first).expect("the first"),
-            dir.path().join("same")
-        );
-        let hex = second.id.0.simple().to_string();
-        assert_eq!(
-            create(dir.path(), &second).expect("the second"),
-            dir.path().join(format!("same-{}", &hex[..8]))
-        );
-        let unnamed = desk(None);
-        assert_eq!(
-            create(dir.path(), &unnamed).expect("the unnamed"),
-            dir.path().join(unnamed.id.to_string())
-        );
-        assert_eq!(load(dir.path()).len(), 3);
+        let bad = create(dir.path(), &desk(Some("bad"))).expect("bad");
+        behind::flush();
+        fs::write(bad.join(DESK_JSON), "{not json").expect("corrupt it");
+        let loaded = load(dir.path());
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].0, path);
     }
 
     /// Windows reads `\` as a separator and a drive or UNC segment as a new
@@ -1078,23 +1094,6 @@ mod tests {
         ));
     }
 
-    /// Every name that becomes a directory is a segment too: a dataset named
-    /// for a device, and a desk whose slug is one.
-    #[test]
-    fn a_device_name_is_no_dataset_and_no_desk_directory() {
-        for name in ["con", "prn", "aux", "nul", "com1", "lpt9"] {
-            assert!(!valid_name(name), "{name}");
-        }
-        assert!(valid_name("breakout"));
-        assert!(valid_name("console"));
-        let dir = tempfile::tempdir().expect("a temp desks dir");
-        let con = desk(Some("Con"));
-        assert_eq!(
-            create(dir.path(), &con).expect("the desk"),
-            dir.path().join(con.id.to_string())
-        );
-    }
-
     #[test]
     fn write_if_changed_writes_once_then_only_what_changed() {
         let dir = tempfile::tempdir().expect("a temp desk dir");
@@ -1125,18 +1124,6 @@ mod tests {
             fs::read_to_string(&desk_json).expect("desk.json"),
             "sentinel"
         );
-    }
-
-    #[test]
-    fn a_desk_whose_desk_json_does_not_read_is_skipped() {
-        let dir = tempfile::tempdir().expect("a temp desks dir");
-        let good = create(dir.path(), &desk(Some("good"))).expect("good");
-        let bad = create(dir.path(), &desk(Some("bad"))).expect("bad");
-        behind::flush();
-        fs::write(bad.join(DESK_JSON), "{not json").expect("corrupt it");
-        let loaded = load(dir.path());
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].0, good);
     }
 
     #[test]
@@ -1234,15 +1221,34 @@ mod tests {
         at.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
     }
 
+    /// A write goes above every version, held or on disk, and every stray
+    /// file's stem, rewriting none; each version reads back with its note and
+    /// time, and a stray file beside them is no version.
     #[test]
-    fn a_version_never_rewrites_and_its_note_and_time_read_back() {
+    fn versions_read_back_with_their_notes_and_no_stray_file_is_one() {
         let dir = tempfile::tempdir().expect("a temp desk dir");
         let at = dir.path().join(PLAYBOOKS).join("swing");
         assert_eq!(write_version(&at, "md", 0, "one", "first try").unwrap(), 1);
         assert_eq!(write_version(&at, "md", 0, "two", "").unwrap(), 2);
+
+        fs::write(at.join("3.bak"), "a backup").unwrap();
+        fs::write(at.join("4.md~"), "an editor's").unwrap();
+        let held: Vec<u32> = kept(&at, PLAYBOOK_FILES)
+            .iter()
+            .map(|k| k.version)
+            .collect();
+        assert_eq!(held, [1, 2]);
+        let read = versions(&at, PLAYBOOK_FILES);
+        assert_eq!((read.head, read.seated), (Some(2), Some(2)));
         assert_eq!(
-            write_version(&at, "md", 5, "six", "past a held 5").unwrap(),
-            6
+            write_version(&at, "md", 0, "three", "").unwrap(),
+            5,
+            "a write still goes above every stem"
+        );
+
+        assert_eq!(
+            write_version(&at, "md", 6, "seven", "past a held 6").unwrap(),
+            7
         );
         assert_eq!(fs::read_to_string(at.join("1.md")).unwrap(), "one");
         assert!(!at.join("2.note").exists());
@@ -1255,10 +1261,25 @@ mod tests {
         };
         assert_eq!(
             kept(&at, PLAYBOOK_FILES),
-            [note(1, "first try"), note(2, ""), note(6, "past a held 5")]
+            [
+                note(1, "first try"),
+                note(2, ""),
+                note(5, ""),
+                note(7, "past a held 6")
+            ]
         );
         assert!(kept(&at, PLAYBOOK_FILES)[0].at_utc > 0);
         assert!(kept(&dir.path().join("none"), PLAYBOOK_FILES).is_empty());
+
+        let at = dir.path().join(INDICATORS).join("pulse");
+        write_version(&at, "rs", 0, "one", "").unwrap();
+        fs::write(at.join("2.ts"), "held").unwrap();
+        fs::write(at.join("3.md"), "no indicator's").unwrap();
+        let held: Vec<u32> = kept(&at, INDICATOR_FILES)
+            .iter()
+            .map(|k| k.version)
+            .collect();
+        assert_eq!(held, [1, 2]);
     }
 
     #[test]
@@ -1321,39 +1342,6 @@ mod tests {
         }
         files.sort();
         files
-    }
-
-    #[test]
-    fn a_stray_file_beside_the_versions_is_no_version() {
-        let dir = tempfile::tempdir().expect("a temp desk dir");
-        let at = dir.path().join(PLAYBOOKS).join("swing");
-        for text in ["one", "two"] {
-            write_version(&at, "md", 0, text, "").unwrap();
-        }
-        fs::write(at.join("3.bak"), "a backup").unwrap();
-        fs::write(at.join("4.md~"), "an editor's").unwrap();
-        let held: Vec<u32> = kept(&at, PLAYBOOK_FILES)
-            .iter()
-            .map(|k| k.version)
-            .collect();
-        assert_eq!(held, [1, 2]);
-        let read = versions(&at, PLAYBOOK_FILES);
-        assert_eq!((read.head, read.seated), (Some(2), Some(2)));
-        assert_eq!(
-            write_version(&at, "md", 0, "three", "").unwrap(),
-            5,
-            "a write still goes above every stem"
-        );
-
-        let at = dir.path().join(INDICATORS).join("pulse");
-        write_version(&at, "rs", 0, "one", "").unwrap();
-        fs::write(at.join("2.ts"), "held").unwrap();
-        fs::write(at.join("3.md"), "no indicator's").unwrap();
-        let held: Vec<u32> = kept(&at, INDICATOR_FILES)
-            .iter()
-            .map(|k| k.version)
-            .collect();
-        assert_eq!(held, [1, 2]);
     }
 
     #[test]

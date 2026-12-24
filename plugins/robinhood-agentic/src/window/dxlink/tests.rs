@@ -61,42 +61,6 @@ fn a_candle_is_its_bar_and_a_removal_or_end_marker_is_none() {
 }
 
 #[test]
-fn snapshot_flags_read_as_measured() {
-    let flags = |bits: u64| Flags::of(&json!({"eventFlags": bits}));
-    assert!(flags(4).begins() && !flags(4).ends());
-    for end in [10, 18] {
-        assert!(flags(end).ends() && flags(end).sentinel(), "{end}");
-    }
-    assert!(
-        flags(9).closes() && flags(9).pending() && !flags(9).ends(),
-        "an end still pending"
-    );
-    assert!(!flags(0).begins() && !flags(0).ends() && !flags(0).sentinel());
-    assert_eq!(Flags::of(&json!({})), flags(0));
-}
-
-#[test]
-fn a_trades_day_volume_is_the_vendors_tally_and_nan_or_another_kind_is_none() {
-    let trade = |kind: &str, volume: Value| json!({"eventType": kind, "eventSymbol": "BE", "price": 100.05, "dayVolume": volume});
-    assert_eq!(
-        day_volume(&trade("Trade", json!(1000.0))),
-        Some(1000.into())
-    );
-    assert_eq!(
-        day_volume(&trade("TradeETH", json!(7.0))),
-        None,
-        "extended hours' alone"
-    );
-    assert_eq!(day_volume(&trade("Trade", json!("NaN"))), None);
-    assert_eq!(day_volume(&trade("Trade", json!(-1.0))), None);
-    assert_eq!(day_volume(&trade("Summary", json!(5.0))), None);
-    assert_eq!(
-        day_volume(&json!({"eventType": "Trade", "eventSymbol": "BE", "price": 1.0})),
-        None
-    );
-}
-
-#[test]
 fn a_quote_row_is_its_bid_and_ask_at_the_later_side_time() {
     let row = json!({"askPrice": 190.12, "askSize": 300.0, "askTime": 1_800_000_001_000_i64, "bidPrice": 190.1, "bidSize": 200.0, "bidTime": 1_800_000_000_500_i64, "eventSymbol": "AAPL", "eventType": "Quote"});
     assert_eq!(
@@ -194,6 +158,25 @@ fn trade_and_trade_eth_rows_are_size_less_prints_the_trade_rows_with_the_day_vol
     );
     let quote_row = json!({"bidPrice": 1.0, "eventSymbol": "SPX", "eventType": "Quote"});
     assert_eq!(print(&quote_row), None);
+
+    for (case, kind, volume, tally) in [
+        (
+            "the vendor's tally",
+            "Trade",
+            json!(1000.0),
+            Some(d("1000")),
+        ),
+        ("extended hours' alone", "TradeETH", json!(7.0), None),
+        ("NaN", "Trade", json!("NaN"), None),
+        ("negative", "Trade", json!(-1.0), None),
+        ("another kind", "Summary", json!(5.0), None),
+    ] {
+        let row =
+            json!({"eventType": kind, "eventSymbol": "BE", "price": 100.05, "dayVolume": volume});
+        assert_eq!(day_volume(&row), tally, "{case}");
+    }
+    let unstated = json!({"eventType": "Trade", "eventSymbol": "BE", "price": 1.0});
+    assert_eq!(day_volume(&unstated), None);
 }
 
 fn order_row(index: i64, side: &str, price: Value, size: f64, flags: u64) -> Value {
@@ -279,8 +262,21 @@ fn an_order_row_is_its_index_side_price_size_source_and_flags() {
     );
 }
 
+/// A snapshot's flags say where it begins and ends: an end still pending is none until its transaction does.
 #[test]
-fn a_book_serves_nothing_until_its_snapshot_ends_across_frames() {
+fn a_book_serves_nothing_until_its_snapshot_ends() {
+    let flags = |bits: u64| Flags::of(&json!({"eventFlags": bits}));
+    assert!(flags(4).begins() && !flags(4).ends());
+    for end in [10, 18] {
+        assert!(flags(end).ends() && flags(end).sentinel(), "{end}");
+    }
+    assert!(
+        flags(9).closes() && flags(9).pending() && !flags(9).ends(),
+        "an end still pending"
+    );
+    assert!(!flags(0).begins() && !flags(0).ends() && !flags(0).sentinel());
+    assert_eq!(Flags::of(&json!({})), flags(0));
+
     let mut book = book::Book::new("/MESH27:XCME");
     assert_eq!(
         book.frame(&orders(&[order_row(9, "BUY", json!(6099.0), 1.0, 0)])),
@@ -311,6 +307,22 @@ fn a_book_serves_nothing_until_its_snapshot_ends_across_frames() {
     assert!(
         rows.iter()
             .all(|r| r.symbol == "/MESH27:XCME" && r.ts_event == 1_800_000_000_009_000_000)
+    );
+
+    let mut book = book::Book::new("/MESH27:XCME");
+    let closed = orders(&[
+        order_row(1, "BUY", json!(6100.0), 2.0, 4),
+        order_row(2, "SELL", json!(6100.25), 3.0, 8 | 1),
+    ]);
+    assert_eq!(book.frame(&closed), None, "its transaction pending");
+    let done = orders(&[order_row(2, "SELL", json!(6100.25), 5.0, 0)]);
+    assert_eq!(
+        levels(&book.frame(&done).unwrap()),
+        [
+            ("bid", 0, d("6100"), d("2")),
+            ("ask", 0, d("6100.25"), d("5"))
+        ],
+        "ended with its transaction"
     );
 }
 
@@ -348,26 +360,9 @@ fn after_its_snapshot_a_book_folds_each_frame_once() {
     assert_eq!(book.frame(&empty), Some(vec![]), "an empty snapshot");
 }
 
+/// An option's greeks and summary, and an underlying's own, configuration and series rows.
 #[test]
-fn a_snapshot_closed_while_pending_ends_with_its_transaction() {
-    let mut book = book::Book::new("/MESH27:XCME");
-    let closed = orders(&[
-        order_row(1, "BUY", json!(6100.0), 2.0, 4),
-        order_row(2, "SELL", json!(6100.25), 3.0, 8 | 1),
-    ]);
-    assert_eq!(book.frame(&closed), None, "its transaction pending");
-    let done = orders(&[order_row(2, "SELL", json!(6100.25), 5.0, 0)]);
-    assert_eq!(
-        levels(&book.frame(&done).unwrap()),
-        [
-            ("bid", 0, d("6100"), d("2")),
-            ("ask", 0, d("6100.25"), d("5"))
-        ]
-    );
-}
-
-#[test]
-fn greeks_and_a_summary_are_read_by_field_and_nan_is_absent() {
+fn a_statistics_row_is_read_by_field_and_nan_is_absent() {
     let row = json!({"delta": 0.52, "gamma": 0.01, "rho": "NaN", "theta": -0.04, "vega": 0.2, "volatility": 0.31, "time": 1800000000000_i64, "eventSymbol": ".SPY261224C500", "eventType": "Greeks"});
     let (symbol, g) = greeks(&row).unwrap();
     assert_eq!(symbol, ".SPY261224C500");
@@ -401,10 +396,7 @@ fn greeks_and_a_summary_are_read_by_field_and_nan_is_absent() {
             Some(d("812"))
         )
     );
-}
 
-#[test]
-fn an_underlyings_statistics_are_its_underlying_configuration_and_series_rows() {
     let row = json!({"callVolume": 1000.0, "putVolume": 900.0, "volatility": 0.22, "time": 1800000000000_i64, "eventSymbol": "SPY", "eventType": "Underlying"});
     let (symbol, stats) = underlying(&row).unwrap();
     assert_eq!(symbol, "SPY");

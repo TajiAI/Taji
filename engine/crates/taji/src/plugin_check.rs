@@ -1652,9 +1652,10 @@ columns = [
     }
 
     /// A `taji` range that excludes this kernel, or none, is a plugin no
-    /// kernel of this API seats.
+    /// kernel of this API seats. A manifest that fails skips every later step,
+    /// one that parses and draws a class it reads live alone among them.
     #[test]
-    fn a_manifest_this_kernel_would_not_run_fails() {
+    fn plugin_check_fails_a_bad_manifest_and_skips_every_later_step() {
         let tmp = tempfile::tempdir().unwrap();
         let toml = tmp.path().join("taji-plugin.toml");
         for (range, said) in [
@@ -1670,16 +1671,9 @@ columns = [
         }
         std::fs::write(&toml, TOY).unwrap();
         manifest(tmp.path(), Kind::Dev).expect("this kernel is in its range");
-    }
 
-    #[test]
-    fn plugin_check_fails_a_bad_manifest_and_skips_every_later_step() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join("taji-plugin.toml"),
-            TOY.replace("type = \"int\"", "type = \"integer\""),
-        )
-        .unwrap();
+        let failed = |said: &[String]| said.iter().filter(|l| l.starts_with("FAIL ")).count();
+        std::fs::write(&toml, TOY.replace("type = \"int\"", "type = \"integer\"")).unwrap();
         let said = lines(tmp.path());
         assert!(
             said[0].starts_with("FAIL manifest: taji-plugin.toml: "),
@@ -1708,26 +1702,21 @@ columns = [
                 "SKIP budget"
             ]
         );
-        assert_eq!(said.iter().filter(|l| l.starts_with("FAIL ")).count(), 1);
-    }
+        assert_eq!(failed(&said), 1);
 
-    #[test]
-    fn plugin_check_fails_a_layer_read_live_alone() {
-        let tmp = tempfile::tempdir().unwrap();
         let text = format!(
             "{TOY}\n[[sources]]\nid = \"toy\"\nreads = [\n  {{ class = [\"equity\", \"crypto\"], product = \"toy.levels\", span = \"live\", delay_s = 0 }},\n  {{ class = \"equity\", product = \"toy.levels\", span = \"history\" }},\n]\n\n[[ui.layers]]\nid = \"toy.walls\"\nlabel = \"Walls\"\nproduct = \"toy.levels\"\nrenderer = \"taji.levels\"\n"
         );
-        std::fs::write(tmp.path().join("taji-plugin.toml"), &text).unwrap();
+        std::fs::write(&toml, &text).unwrap();
         let said = lines(tmp.path());
         assert_eq!(
             said[0],
             "FAIL manifest: `toy.walls` draws `toy.levels` over the view, a history read, and crypto reads it live alone — add `{ class = \"crypto\", product = \"toy.levels\", span = \"history\" }` to [reads], or store the product (`store = true`)",
             "{said:?}"
         );
-        assert_eq!(said.iter().filter(|l| l.starts_with("FAIL ")).count(), 1);
-
+        assert_eq!(failed(&said), 1);
         let stored = text.replace("shape = \"values\"", "shape = \"values\"\nstore = true");
-        std::fs::write(tmp.path().join("taji-plugin.toml"), stored).unwrap();
+        std::fs::write(&toml, stored).unwrap();
         assert_eq!(lines(tmp.path())[0], "PASS manifest");
     }
 
@@ -1861,6 +1850,9 @@ columns = [
         }
     }
 
+    /// A second run or a prefix that differs is named by its first cell or
+    /// count, with the fix. A backend that asked `get` once scored one batch,
+    /// the newest: its fix names the walk back.
     #[test]
     fn plugin_check_fails_a_non_deterministic_row_and_a_prefix_that_differs() {
         let m = toy();
@@ -1883,33 +1875,7 @@ columns = [
             fewer.contains("(one run has 2 rows, the other 1)"),
             "{fewer}"
         );
-    }
 
-    fn at(ts: i64) -> Value {
-        let mut row = row();
-        row["ts_utc"] = json!(ts);
-        row
-    }
-
-    /// `toy` with a second product `b`, and a run's rows of `levels` and `b`.
-    fn pair(levels: &[i64], b: &[i64]) -> (Manifest, Played) {
-        let text = format!(
-            "{TOY}\n[[products]]\nname = \"b\"\ndescription = \"B.\"\nshape = \"values\"\ncolumns = [{{ name = \"ts_utc\", type = \"int\" }}, {{ name = \"spot\", type = \"decimal\", unit = \"price\" }}]\n"
-        );
-        let rows = |at: &[i64]| {
-            (at.iter())
-                .map(|&t| json!({ "ts_utc": t, "spot": "6000.5" }))
-                .collect()
-        };
-        let mut played = played(levels.iter().map(|&t| self::at(t)).collect());
-        played.rows.insert("b".into(), rows(b));
-        (Manifest::try_parse(&text).unwrap(), played)
-    }
-
-    /// A backend that asked `get` once scored one batch, the newest: the fix names the walk back.
-    #[test]
-    fn plugin_check_prefix_names_the_walk_back_to_a_plugin_whose_get_was_answered() {
-        let m = toy();
         let asked = |rows| Played {
             asked: true,
             ..played(rows)
@@ -1935,6 +1901,27 @@ columns = [
             streamed.ends_with(" — a row may depend only on the batches up to its own"),
             "{streamed}"
         );
+    }
+
+    fn at(ts: i64) -> Value {
+        let mut row = row();
+        row["ts_utc"] = json!(ts);
+        row
+    }
+
+    /// `toy` with a second product `b`, and a run's rows of `levels` and `b`.
+    fn pair(levels: &[i64], b: &[i64]) -> (Manifest, Played) {
+        let text = format!(
+            "{TOY}\n[[products]]\nname = \"b\"\ndescription = \"B.\"\nshape = \"values\"\ncolumns = [{{ name = \"ts_utc\", type = \"int\" }}, {{ name = \"spot\", type = \"decimal\", unit = \"price\" }}]\n"
+        );
+        let rows = |at: &[i64]| {
+            (at.iter())
+                .map(|&t| json!({ "ts_utc": t, "spot": "6000.5" }))
+                .collect()
+        };
+        let mut played = played(levels.iter().map(|&t| self::at(t)).collect());
+        played.rows.insert("b".into(), rows(b));
+        (Manifest::try_parse(&text).unwrap(), played)
     }
 
     /// `levels` rows at `at`, each pushed once the batch at `after(t)` was handed.
@@ -2022,45 +2009,9 @@ columns = [
         }
     }
 
-    #[test]
-    fn plugin_check_prefix_passes_a_product_of_one_fixture_beside_a_denser_one() {
-        let fixture = |item: &str, at: &[i64]| {
-            let lines = at
-                .iter()
-                .map(|t| format!("{{\"knowable_utc\":{t},\"rows\":[]}}\n"));
-            parse(
-                "x",
-                &format!("{{\"item\":\"{item}\"}}\n{}", lines.collect::<String>()),
-            )
-            .unwrap()
-        };
-        let full = Fixtures(BTreeMap::from([
-            (
-                "chains".to_string(),
-                fixture("index:$SPX", &[800, 860, 920, 980]),
-            ),
-            (
-                "trades".to_string(),
-                fixture("index:$SPX", &[801, 802, 802, 804, 805]),
-            ),
-        ]));
-        let (half, last) = full.halved().unwrap();
-        // `levels` pushes a row at each chains batch, from chains alone.
-        let levels = |f: &Fixtures| {
-            played(
-                f.0["chains"]
-                    .batches
-                    .iter()
-                    .map(|b| at(b.knowable_utc))
-                    .collect(),
-            )
-        };
-        assert_eq!(
-            compared(&toy(), &levels(&full), Ok(levels(&half)), Some(last)),
-            "PASS prefix"
-        );
-    }
-
+    /// A fixture's batches, and a `get` answered with the newest knowable at
+    /// its `at`, its spot and depth scope with it; a line off its form is
+    /// refused by its number.
     #[test]
     fn plugin_check_parses_a_fixture_and_answers_a_get_as_of_its_at() {
         let text = concat!(
@@ -2116,10 +2067,7 @@ columns = [
                 .unwrap_err()
                 .starts_with("line 2: missing field `rows`")
         );
-    }
 
-    #[test]
-    fn plugin_check_reads_a_batchs_depth_scope_and_answers_a_get_with_it() {
         let text = concat!(
             "{\"item\":\"equity:SPY\"}\n",
             "{\"knowable_utc\":100,\"scope\":{\"levels\":10,\"venues\":[\"XNAS\"]},\"rows\":[]}\n",
@@ -2248,6 +2196,8 @@ columns = [
         assert!(long.contains("an hour at most"), "{long}");
     }
 
+    /// The half ends between two instants, never at no batch or every batch,
+    /// and holds the prefix of a product of one fixture beside a denser one.
     #[test]
     fn plugin_check_halves_between_instants_and_not_into_no_batch_or_every_batch() {
         let fixtures = |product: &str, text: &str| {
@@ -2299,6 +2249,42 @@ columns = [
             let full = fixtures("chains", &format!("{{\"item\":\"index:$SPX\"}}\n{batches}"));
             assert_eq!(full.halved().map(|(_, last)| last), last, "{batches}");
         }
+
+        let fixture = |item: &str, at: &[i64]| {
+            let lines = at
+                .iter()
+                .map(|t| format!("{{\"knowable_utc\":{t},\"rows\":[]}}\n"));
+            parse(
+                "x",
+                &format!("{{\"item\":\"{item}\"}}\n{}", lines.collect::<String>()),
+            )
+            .unwrap()
+        };
+        let full = Fixtures(BTreeMap::from([
+            (
+                "chains".to_string(),
+                fixture("index:$SPX", &[800, 860, 920, 980]),
+            ),
+            (
+                "trades".to_string(),
+                fixture("index:$SPX", &[801, 802, 802, 804, 805]),
+            ),
+        ]));
+        let (half, last) = full.halved().unwrap();
+        // `levels` pushes a row at each chains batch, from chains alone.
+        let levels = |f: &Fixtures| {
+            played(
+                f.0["chains"]
+                    .batches
+                    .iter()
+                    .map(|b| at(b.knowable_utc))
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            compared(&toy(), &levels(&full), Ok(levels(&half)), Some(last)),
+            "PASS prefix"
+        );
     }
 
     /// A workspace member's plugin builds where its workspace builds.
@@ -2419,8 +2405,28 @@ columns = [
         assert_eq!(program(&dir, run0, Some(&target)), Ok(local));
     }
 
+    /// The report's words: each line as its step said it, and each skipped
+    /// step once, by its reason.
     #[test]
-    fn plugin_check_names_each_skipped_step_once_by_its_reason() {
+    fn plugin_check_prints_each_line_as_said_and_each_skipped_step_once() {
+        for said in [
+            "PASS hello",
+            "PASS read: toy.levels: 3 rows, 2 equal to live",
+            "FAIL rows: levels row 1 column `spot` is missing or null — push it",
+            "SKIP draw: no WebGPU adapter",
+            "budget toy.heat: pan p95 4.2 ms over 100 frames (960x600)",
+        ] {
+            assert_eq!(Line::said(said).to_string(), said);
+        }
+        assert_eq!(
+            Line::said("FAIL read: toy.levels: at 160 — fix"),
+            Line {
+                step: "read".into(),
+                state: State::Fail,
+                text: "toy.levels: at 160 — fix".into()
+            }
+        );
+
         let said =
             |lines: &[&str]| unproven(&lines.iter().map(|l| Line::said(l)).collect::<Vec<_>>());
         assert_eq!(said(&["PASS hello", "FAIL rows: x — y"]), None);
@@ -2441,27 +2447,6 @@ columns = [
     #[cfg(unix)]
     fn write_script(dir: &Path, name: &str, body: &str) {
         taji_plugin::script::write_script(&dir.join(name), body);
-    }
-
-    #[test]
-    fn plugin_check_fails_a_lost_line_in_a_snapshot_fixture() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("fixtures")).unwrap();
-        std::fs::write(
-            tmp.path().join("fixtures/chains.jsonl"),
-            concat!(
-                "{\"item\":\"index:$SPX\"}\n",
-                "{\"knowable_utc\":100,\"rows\":[]}\n",
-                "{\"lost\":2}\n",
-                "{\"knowable_utc\":160,\"rows\":[]}\n",
-            ),
-        )
-        .unwrap();
-        let line = fixtures(tmp.path(), &toy()).unwrap_err();
-        assert!(
-            line.contains("a `lost` line is for `trades`: `chains` keeps only its newest state"),
-            "{line}"
-        );
     }
 
     /// A toy plugin over a `trades` fixture that streams `query`, answers each `gap` with a row of it, and ends, also where its ask is refused.
@@ -2532,7 +2517,7 @@ columns = [
 
     #[cfg(unix)]
     #[test]
-    fn heavy_plugin_check_replays_a_lost_line_in_a_trades_fixture_as_a_gap() {
+    fn heavy_plugin_check_answers_a_trades_stream_with_its_gap_or_the_kernels_refusal() {
         let tmp = tempfile::tempdir().unwrap();
         let m = trades_toy(tmp.path(), "symbols=equity:TOY");
         let (said, played) = ran(tmp.path(), &m);
@@ -2540,14 +2525,10 @@ columns = [
         let played = played.expect("run passed rows");
         assert_eq!(
             played.rows["tape"],
-            vec![json!({ "ts_utc": 101, "from_seq": 2, "to_seq": 3 })]
+            vec![json!({ "ts_utc": 101, "from_seq": 2, "to_seq": 3 })],
+            "its `lost` line, a gap"
         );
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn heavy_plugin_check_fails_a_stream_ask_the_kernel_refuses() {
-        let tmp = tempfile::tempdir().unwrap();
         let m = trades_toy(tmp.path(), "symbols=equity:TOY&session=lunch");
         let (said, _) = ran(tmp.path(), &m);
         assert!(
@@ -2643,7 +2624,7 @@ columns = [
     }
 
     #[test]
-    fn plugin_check_parses_a_shut_or_by_order_depth_batch_and_refuses_one_off_its_form() {
+    fn plugin_check_parses_a_shut_or_by_order_depth_batch_and_refuses_a_line_off_its_form() {
         let fixture =
             |batches: &[&str]| format!("{{\"item\":\"future:ES\"}}\n{}\n", batches.join("\n"));
         let clear = r#"{"knowable_utc":1,"orders":[{"action":"clear","ts_event":"1"}],"rows":[]}"#;
@@ -2695,6 +2676,24 @@ columns = [
         assert_eq!(
             parse("depth", text).unwrap_err(),
             "line 2: a `shut` batch holds no rows"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("fixtures")).unwrap();
+        std::fs::write(
+            tmp.path().join("fixtures/chains.jsonl"),
+            concat!(
+                "{\"item\":\"index:$SPX\"}\n",
+                "{\"knowable_utc\":100,\"rows\":[]}\n",
+                "{\"lost\":2}\n",
+                "{\"knowable_utc\":160,\"rows\":[]}\n",
+            ),
+        )
+        .unwrap();
+        let line = fixtures(tmp.path(), &toy()).unwrap_err();
+        assert!(
+            line.contains("a `lost` line is for `trades`: `chains` keeps only its newest state"),
+            "{line}"
         );
     }
 
@@ -2939,27 +2938,6 @@ columns = [
         );
     }
 
-    #[test]
-    fn plugin_check_prints_each_line_as_its_step_said_it() {
-        for said in [
-            "PASS hello",
-            "PASS read: toy.levels: 3 rows, 2 equal to live",
-            "FAIL rows: levels row 1 column `spot` is missing or null — push it",
-            "SKIP draw: no WebGPU adapter",
-            "budget toy.heat: pan p95 4.2 ms over 100 frames (960x600)",
-        ] {
-            assert_eq!(Line::said(said).to_string(), said);
-        }
-        assert_eq!(
-            Line::said("FAIL read: toy.levels: at 160 — fix"),
-            Line {
-                step: "read".into(),
-                state: State::Fail,
-                text: "toy.levels: at 160 — fix".into()
-            }
-        );
-    }
-
     /// A toy over a `chains` fixture of a batch at each of `at` that pushes one
     /// row at 100 and ends.
     #[cfg(unix)]
@@ -3017,35 +2995,6 @@ columns = [
 
     #[cfg(unix)]
     #[test]
-    fn heavy_plugin_check_reports_from_inside_the_kernels_runtime() {
-        let tmp = tempfile::tempdir().unwrap();
-        pushes_one(tmp.path(), &[100, 160]);
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let report = runtime.block_on(async { report(tmp.path(), &With::default()) });
-        let said = report.printed();
-        assert!(said.iter().any(|l| l == "PASS prefix"), "{said:?}");
-        assert_eq!(report.fails(), 0, "{said:?}");
-    }
-
-    /// `check` tells the process its feeds are played, so a wait in real time is no part of its rows.
-    #[cfg(unix)]
-    #[test]
-    fn heavy_plugin_check_says_its_feeds_are_played() {
-        let tmp = tempfile::tempdir().unwrap();
-        pushes_one(tmp.path(), &[100, 160]);
-        let script = std::fs::read_to_string(tmp.path().join("toy.sh")).unwrap();
-        let read = "IFS= read -r answer\ncase \"$answer\" in *'\"replay\":true'*) ;; *) exit 1 ;; esac\nwhile IFS=";
-        write_script(
-            tmp.path(),
-            "toy.sh",
-            &script.replacen("while IFS=", read, 1),
-        );
-        let report = report(tmp.path(), &With::default());
-        assert_eq!(report.fails(), 0, "{:?}", report.printed());
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn heavy_plugin_check_skips_prefix_on_one_batch_and_fails_it_when_strict() {
         let tmp = tempfile::tempdir().unwrap();
         pushes_one(tmp.path(), &[100]);
@@ -3061,25 +3010,6 @@ columns = [
         let why = "prefix: nothing compared: half of the batches holds none; widen the fixture";
         assert_eq!(prefix(false), (Some(format!("SKIP {why}")), 0));
         assert_eq!(prefix(true), (Some(format!("FAIL {why}")), 1));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn heavy_plugin_check_upto_hello_plays_no_row() {
-        let tmp = tempfile::tempdir().unwrap();
-        pushes_one(tmp.path(), &[100, 160]);
-        let with = With {
-            upto: Upto::Hello,
-            ..With::default()
-        };
-        assert_eq!(
-            report(tmp.path(), &with).printed(),
-            ["PASS manifest", "PASS hello"]
-        );
-        std::fs::write(tmp.path().join("toy.sh"), "#!/bin/sh\nexit 1\n").unwrap();
-        let said = report(tmp.path(), &with).printed();
-        assert_eq!(said.len(), 2, "{said:?}");
-        assert!(said[1].starts_with("FAIL hello: "), "{said:?}");
     }
 
     /// Every path under `dir`, `/` between parts, sorted.
@@ -3100,9 +3030,13 @@ columns = [
         paths
     }
 
+    /// Given `out`, `check` writes nothing into the directory it checks. Inside
+    /// the kernel's runtime it reports, and tells the process its feeds are
+    /// played, so a wait in real time is no part of its rows. Up to `hello`, it
+    /// plays no row.
     #[cfg(unix)]
     #[test]
-    fn heavy_plugin_check_given_out_writes_nothing_into_the_directory_it_checks() {
+    fn heavy_plugin_check_writes_where_told_says_its_feeds_are_played_and_stops_at_hello() {
         let (tmp, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         pushes_one(tmp.path(), &[100, 160]);
         let before = tree(tmp.path());
@@ -3111,12 +3045,38 @@ columns = [
             state: Some(scratch.path().join("state")),
             ..With::default()
         };
-        let report = report(tmp.path(), &with);
-        assert_eq!(report.fails(), 0, "{:?}", report.printed());
+        let apart = report(tmp.path(), &with);
+        assert_eq!(apart.fails(), 0, "{:?}", apart.printed());
         assert_eq!(tree(tmp.path()), before);
         let out = scratch.path().join("out");
         assert!(out.join("rows.json").is_file());
         assert!(out.join("rows/log").is_file(), "{:?}", tree(&out));
+
+        let script = std::fs::read_to_string(tmp.path().join("toy.sh")).unwrap();
+        let read = "IFS= read -r answer\ncase \"$answer\" in *'\"replay\":true'*) ;; *) exit 1 ;; esac\nwhile IFS=";
+        write_script(
+            tmp.path(),
+            "toy.sh",
+            &script.replacen("while IFS=", read, 1),
+        );
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let inside = runtime.block_on(async { report(tmp.path(), &With::default()) });
+        let said = inside.printed();
+        assert!(said.iter().any(|l| l == "PASS prefix"), "{said:?}");
+        assert_eq!(inside.fails(), 0, "{said:?}");
+
+        let with = With {
+            upto: Upto::Hello,
+            ..With::default()
+        };
+        assert_eq!(
+            report(tmp.path(), &with).printed(),
+            ["PASS manifest", "PASS hello"]
+        );
+        std::fs::write(tmp.path().join("toy.sh"), "#!/bin/sh\nexit 1\n").unwrap();
+        let said = report(tmp.path(), &with).printed();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[1].starts_with("FAIL hello: "), "{said:?}");
     }
 
     /// A plugin `id` over the scaffold's `chains` fixture, its `[process]`

@@ -2046,44 +2046,50 @@ mod tests {
         assert!(refused(500, None, "").is_none());
     }
 
+    /// Either word comes of a 422 alone: a job is submitted, and billed, only for one naming the size.
     #[test]
-    fn a_422_resolving_none_of_the_symbols_is_unlisted() {
+    fn a_422s_words_say_whether_its_symbols_are_unlisted_or_its_size_takes_a_job() {
         let refused = |status, body: &str| BrokerageError::Refused {
             status,
             body: body.into(),
         };
-        assert!(unlisted(&refused(
-            422,
-            "symbology_invalid_request: None of the symbols could be resolved"
-        )));
-        assert!(!unlisted(&refused(
-            422,
-            "data_end_after_available_end: the end is after the available end"
-        )));
-        assert!(!unlisted(&refused(
-            400,
-            "None of the symbols could be resolved"
-        )));
-    }
-
-    #[test]
-    fn only_a_422_naming_the_size_limit_submits_a_job() {
-        let refused = |status, body: &str| BrokerageError::Refused {
-            status,
-            body: body.into(),
-        };
-        assert!(oversize(&refused(
-            422,
-            "Request size exceeds the limit; use batch download"
-        )));
-        assert!(!oversize(&refused(
-            422,
-            "data_end_after_available_end: the end is after the available end"
-        )));
-        assert!(!oversize(&refused(400, "size")));
-        assert!(!oversize(&BrokerageError::Auth(
-            "databento refused the key".into()
-        )));
+        for (err, none_resolved, past_size) in [
+            (
+                refused(
+                    422,
+                    "symbology_invalid_request: None of the symbols could be resolved",
+                ),
+                true,
+                false,
+            ),
+            (
+                refused(422, "Request size exceeds the limit; use batch download"),
+                false,
+                true,
+            ),
+            (
+                refused(
+                    422,
+                    "data_end_after_available_end: the end is after the available end",
+                ),
+                false,
+                false,
+            ),
+            (
+                refused(400, "None of the symbols could be resolved"),
+                false,
+                false,
+            ),
+            (refused(400, "size"), false, false),
+            (
+                BrokerageError::Auth("databento refused the key".into()),
+                false,
+                false,
+            ),
+        ] {
+            assert_eq!(unlisted(&err), none_resolved, "unlisted: {err:?}");
+            assert_eq!(oversize(&err), past_size, "oversize: {err:?}");
+        }
     }
 
     fn bar(time: i64, o: f64, h: f64, l: f64, c: f64, v: f64) -> OHLCV {
@@ -2239,32 +2245,59 @@ mod tests {
     }
 
     /// A future option's D is its Globex day's hours, as its future's, under its
-    /// one-digit-year, spaced spelling (`ESZ6 C7800` resolved 2026-10-31).
+    /// one-digit-year, spaced spelling (`ESZ6 C7800` resolved 2026-10-31); a 1 s ask is
+    /// `ohlcv-1s`, its records its bars. An option's seconds are refused, its bars being
+    /// folded off prints by the minute.
     #[tokio::test]
-    async fn a_future_options_daily_is_bought_as_its_sessions_hours() {
+    async fn a_bars_ask_is_bought_as_the_ohlcv_its_class_and_timeframe_are_read_from() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
         let server = MockServer::start().await;
-        Mock::given(matchers::path("/v0/timeseries.get_range"))
-            .and(matchers::body_string_contains("dataset=GLBX.MDP3"))
-            .and(matchers::body_string_contains("symbols=ESZ6+C7800"))
-            .and(matchers::body_string_contains("stype_in=raw_symbol"))
-            .and(matchers::body_string_contains("schema=ohlcv-1h"))
-            .and(matchers::body_string_contains("start=1789423200000000000"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_bytes(hours_dbn(&[hour(-2, 100.0), hour(20, 110.0)])),
-            )
-            .expect(1)
-            .mount(&server)
+        let client = at(&server, KEY);
+        let seconds = [
+            bar(TUESDAY, 100.0, 101.0, 99.0, 100.5, 7.0),
+            bar(TUESDAY + 3, 100.5, 100.5, 100.0, 100.0, 2.0),
+        ];
+        for (item, timeframe, to, bought, sold, bars) in [
+            (
+                "future_option:ESZ26 C7800",
+                Timeframe::Daily,
+                TUESDAY + 86_400,
+                vec![
+                    "dataset=GLBX.MDP3",
+                    "symbols=ESZ6+C7800",
+                    "stype_in=raw_symbol",
+                    "schema=ohlcv-1h",
+                    "start=1789423200000000000",
+                ],
+                hours_dbn(&[hour(-2, 100.0), hour(20, 110.0)]),
+                vec![bar(TUESDAY, 100.0, 111.0, 99.0, 110.0, 20.0)],
+            ),
+            (
+                "equity:AAPL",
+                Timeframe::OneSecond,
+                TUESDAY + 10,
+                vec!["dataset=EQUS.MINI", "schema=ohlcv-1s", "symbols=AAPL"],
+                ohlcv_dbn(Schema::Ohlcv1S, databento::dbn::rtype::OHLCV_1S, &seconds),
+                seconds.to_vec(),
+            ),
+        ] {
+            let mut range = Mock::given(matchers::path("/v0/timeseries.get_range"));
+            for part in bought {
+                range = range.and(matchers::body_string_contains(part));
+            }
+            range
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(sold))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let read = client.get_bars(&it(item), timeframe, TUESDAY, to).await;
+            assert_eq!(read.unwrap(), bars, "{item} {timeframe}");
+        }
+        let option = it("option:AAPL260925C00340000");
+        let refused = client
+            .get_bars(&option, Timeframe::OneSecond, TUESDAY, TUESDAY + 10)
             .await;
-        let (client, item) = (at(&server, KEY), it("future_option:ESZ26 C7800"));
-        assert_eq!(
-            client
-                .get_bars(&item, Timeframe::Daily, TUESDAY, TUESDAY + 86_400)
-                .await
-                .unwrap(),
-            [bar(TUESDAY, 100.0, 111.0, 99.0, 110.0, 20.0)]
-        );
+        assert!(refused.is_err(), "{refused:?}");
     }
 
     /// Unbilled calls only (`symbology.resolve`, `metadata.get_cost`), key from
@@ -2376,6 +2409,20 @@ mod tests {
             );
         }
         assert!(bars_schema(Option, Timeframe::FiveMinute).is_err());
+        for (timeframe, schema) in [
+            (Timeframe::OneSecond, Some("ohlcv-1s")),
+            (Timeframe::OneMinute, Some("ohlcv-1m")),
+            (Timeframe::OneHour, Some("ohlcv-1h")),
+            (Timeframe::Daily, Some("ohlcv-1d")),
+            (Timeframe::FourHour, None),
+            (Timeframe::FiveMinute, None),
+        ] {
+            assert_eq!(
+                DatabentoClient::schema(timeframe).ok(),
+                schema,
+                "{timeframe}"
+            );
+        }
     }
 
     /// 2026-09-15 is EDT: the New York date Tuesday runs from 04:00Z to
@@ -2413,10 +2460,17 @@ mod tests {
     /// A continuous ask buys off the class it declares, under its own
     /// `stype_in` and roll letters, never the raw symbol's guess.
     #[test]
-    fn a_continuous_bars_ask_is_bought_as_continuous() {
+    fn each_stype_in_is_the_vendors_and_spells_the_symbol_a_bars_ask_is_bought_by() {
+        for stype_in in Stype::ALL {
+            assert_eq!(stype_in.vendor().as_str(), stype_in.as_str());
+        }
+        let future = InstrumentClass::Future;
+        assert_eq!(Stype::Continuous.symbol(future, "ES.C.0"), "ES.c.0");
+        assert_eq!(Stype::Parent.symbol(future, "ES.FUT"), "ES.FUT");
+        assert_eq!(Stype::RawSymbol.symbol(future, "ESZ26"), "ESZ6");
         let minute = Timeframe::OneMinute;
         assert_eq!(
-            bars_target(InstrumentClass::Future, minute, Stype::Continuous, "ES.C.0").unwrap(),
+            bars_target(future, minute, Stype::Continuous, "ES.C.0").unwrap(),
             (
                 "GLBX.MDP3",
                 "ohlcv-1m",
@@ -2425,7 +2479,7 @@ mod tests {
             )
         );
         assert_eq!(
-            bars_target(InstrumentClass::Future, minute, Stype::RawSymbol, "ESZ26").unwrap(),
+            bars_target(future, minute, Stype::RawSymbol, "ESZ26").unwrap(),
             (
                 "GLBX.MDP3",
                 "ohlcv-1m",
@@ -2433,81 +2487,6 @@ mod tests {
                 "ESZ6".to_string()
             )
         );
-    }
-
-    #[test]
-    fn each_stype_in_is_the_vendors_and_spells_its_symbol() {
-        for stype_in in Stype::ALL {
-            assert_eq!(stype_in.vendor().as_str(), stype_in.as_str());
-        }
-        let future = InstrumentClass::Future;
-        assert_eq!(Stype::Continuous.symbol(future, "ES.C.0"), "ES.c.0");
-        assert_eq!(Stype::Parent.symbol(future, "ES.FUT"), "ES.FUT");
-        assert_eq!(Stype::RawSymbol.symbol(future, "ESZ26"), "ESZ6");
-    }
-
-    #[test]
-    fn schema_maps_1s_1m_1h_and_daily() {
-        assert_eq!(
-            DatabentoClient::schema(Timeframe::OneSecond).unwrap(),
-            "ohlcv-1s"
-        );
-        assert_eq!(
-            DatabentoClient::schema(Timeframe::OneMinute).unwrap(),
-            "ohlcv-1m"
-        );
-        assert_eq!(
-            DatabentoClient::schema(Timeframe::OneHour).unwrap(),
-            "ohlcv-1h"
-        );
-        assert!(DatabentoClient::schema(Timeframe::FourHour).is_err());
-        assert_eq!(
-            DatabentoClient::schema(Timeframe::Daily).unwrap(),
-            "ohlcv-1d"
-        );
-        assert!(DatabentoClient::schema(Timeframe::FiveMinute).is_err());
-    }
-
-    /// A 1 s ask is bought as `ohlcv-1s` and read as its records; an option's seconds
-    /// are refused, its bars being folded off prints by the minute.
-    #[tokio::test]
-    async fn a_one_second_ask_is_bought_as_ohlcv_1s() {
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
-        let server = MockServer::start().await;
-        let bars = [
-            bar(TUESDAY, 100.0, 101.0, 99.0, 100.5, 7.0),
-            bar(TUESDAY + 3, 100.5, 100.5, 100.0, 100.0, 2.0),
-        ];
-        Mock::given(matchers::path("/v0/timeseries.get_range"))
-            .and(matchers::body_string_contains("dataset=EQUS.MINI"))
-            .and(matchers::body_string_contains("schema=ohlcv-1s"))
-            .and(matchers::body_string_contains("symbols=AAPL"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(ohlcv_dbn(
-                Schema::Ohlcv1S,
-                databento::dbn::rtype::OHLCV_1S,
-                &bars,
-            )))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let client = at(&server, KEY);
-        assert_eq!(
-            client
-                .get_bars(
-                    &it("equity:AAPL"),
-                    Timeframe::OneSecond,
-                    TUESDAY,
-                    TUESDAY + 10
-                )
-                .await
-                .unwrap(),
-            bars
-        );
-        let option = it("option:AAPL260925C00340000");
-        let refused = client
-            .get_bars(&option, Timeframe::OneSecond, TUESDAY, TUESDAY + 10)
-            .await;
-        assert!(refused.is_err(), "{refused:?}");
     }
 
     /// A 1h ask is bought as its dataset's `ohlcv-1h` and cut to its session: an equity's extended
@@ -2575,9 +2554,10 @@ mod tests {
         }
     }
 
-    /// Every other 1h ask and every 4h one is the hub's to fold: refused before any request.
+    /// Every other 1h ask and every 4h one is the hub's to fold, and it holds raw prices only:
+    /// each is refused before any request.
     #[tokio::test]
-    async fn every_other_hour_ask_and_every_4h_is_refused_unsent() {
+    async fn an_hour_to_fold_and_an_adjusted_basis_are_refused_unsent() {
         let server = wiremock::MockServer::start().await;
         let client = at(&server, KEY);
         let (from, to) = (TUESDAY, TUESDAY + 86_400);
@@ -2648,18 +2628,7 @@ mod tests {
                 .unwrap_err(),
         );
         assert!(server.received_requests().await.unwrap().is_empty());
-    }
 
-    #[test]
-    fn debug_hides_the_key() {
-        let client = DatabentoClient::new(login(KEY, LOOPBACK));
-        assert!(!format!("{client:?}").contains("FAKEKEY"));
-    }
-
-    #[tokio::test]
-    async fn adjusted_basis_is_refused_before_any_request() {
-        let server = wiremock::MockServer::start().await;
-        let client = at(&server, KEY);
         let (from, to) = (1_793_145_600, 1_793_145_600 + 86_400);
         let item = it("equity:AAPL");
         let read = |basis| client.get_bars_adjusted(&item, Timeframe::Daily, from, to, basis);
@@ -2669,6 +2638,12 @@ mod tests {
         // The raw basis is asked for.
         let _ = read(Adjustment::Raw).await;
         assert!(!server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn debug_hides_the_key() {
+        let client = DatabentoClient::new(login(KEY, LOOPBACK));
+        assert!(!format!("{client:?}").contains(KEY));
     }
 
     /// A client that did not build answers its call with why, and nothing reaches the
@@ -2726,24 +2701,43 @@ mod tests {
         out
     }
 
-    /// A refused `get_range` is the vendor's words, as the vendor's client read them.
+    /// As the vendor's client read them; a wrong key's answer, as measured 2026-09-24, is the
+    /// key's refusal.
     #[tokio::test]
-    async fn a_refused_get_range_is_the_vendors_words() {
+    async fn a_refusal_is_in_the_vendors_words_and_a_wrong_keys_is_the_keys() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
         let server = MockServer::start().await;
+        let client = at(&server, KEY);
+        let item = it("equity:AAPL");
         let body = r#"{"detail":{"case":"data_start_before_available_start","message":"start before the dataset begins","docs":"https://databento.com/docs","payload":null}}"#;
         Mock::given(matchers::path("/v0/timeseries.get_range"))
             .respond_with(ResponseTemplate::new(422).set_body_string(body))
             .mount(&server)
             .await;
-        let bars = at(&server, KEY)
-            .get_bars(&it("equity:AAPL"), Timeframe::Daily, 0, 86_400)
-            .await;
+        let bars = client.get_bars(&item, Timeframe::Daily, 0, 86_400).await;
         assert!(
             matches!(&bars, Err(BrokerageError::Refused { status: 422, body })
                 if body == "data_start_before_available_start: start before the dataset begins"),
             "{bars:?}"
         );
+
+        let wrong = r#"{"detail":{"case":"auth_authentication_failed","message":"Authentication failed.","status_code":401,"docs":"https://databento.com/docs/portal/api-keys","payload":null}}"#;
+        Mock::given(matchers::path("/v0/metadata.get_cost"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(wrong))
+            .mount(&server)
+            .await;
+        let (from, to) = (SUMMARY_START, SUMMARY_START + 86_400);
+        let priced = client.fetch_cost(&item, Timeframe::Daily, from, to).await;
+        assert!(
+            matches!(&priced, Err(BrokerageError::Auth(words)) if words == "Authentication failed."),
+            "{priced:?}"
+        );
+        assert_eq!(words(wrong), "Authentication failed.");
+        assert_eq!(
+            words(r#"{"detail":"Not authenticated"}"#),
+            "Not authenticated"
+        );
+        assert_eq!(words(" bad gateway \n"), "bad gateway");
     }
 
     /// A cost the gateway writes as `0.105` is the decimal `0.105`, not a double's neighbour.
@@ -2765,37 +2759,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(usd.to_string(), "0.105");
-    }
-
-    /// A wrong key's answer, as measured 2026-09-24, is the key's refusal in
-    /// the vendor's words.
-    #[tokio::test]
-    async fn a_wrong_key_is_refused_in_the_vendors_words() {
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
-        let server = MockServer::start().await;
-        let wrong = r#"{"detail":{"case":"auth_authentication_failed","message":"Authentication failed.","status_code":401,"docs":"https://databento.com/docs/portal/api-keys","payload":null}}"#;
-        Mock::given(matchers::path("/v0/metadata.get_cost"))
-            .respond_with(ResponseTemplate::new(401).set_body_string(wrong))
-            .mount(&server)
-            .await;
-        let priced = at(&server, KEY)
-            .fetch_cost(
-                &it("equity:AAPL"),
-                Timeframe::Daily,
-                SUMMARY_START,
-                SUMMARY_START + 86_400,
-            )
-            .await;
-        assert!(
-            matches!(&priced, Err(BrokerageError::Auth(words)) if words == "Authentication failed."),
-            "{priced:?}"
-        );
-        assert_eq!(words(wrong), "Authentication failed.");
-        assert_eq!(
-            words(r#"{"detail":"Not authenticated"}"#),
-            "Not authenticated"
-        );
-        assert_eq!(words(" bad gateway \n"), "bad gateway");
     }
 
     /// The gateway clients of a process share one set: a refusal on one refuses the next.

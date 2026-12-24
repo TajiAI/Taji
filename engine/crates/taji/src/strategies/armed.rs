@@ -654,11 +654,12 @@ while read -r line; do log "$line"; answer "$line"; done
     }
 
     /// A child's fifth exit in ten minutes holds its row `crashed`, signed
-    /// into the index, its child stopped: nothing starts it again.
+    /// into the index, its child stopped: nothing starts it again but a
+    /// `resume`, which lifts the crash.
     // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
     #[cfg(not(windows))]
     #[test]
-    fn five_exits_in_ten_minutes_hold_the_row() {
+    fn five_exits_in_ten_minutes_hold_the_row_until_a_resume_starts_its_child_again() {
         let desk = Desk::new();
         let clocked = Clocked::new();
         let key = kid(&desk, "crash", ("SPY", InstrumentClass::Equity), "exit 3");
@@ -679,51 +680,15 @@ while read -r line; do log "$line"; answer "$line"; done
             Some(Verified::Held([KernelWhy::Crashed].into()))
         );
         clocked.advance(&desk, Duration::from_secs(600));
-        let lines = lines(&desk, &key);
-        assert_eq!(lines.lines().count(), 5, "{lines}");
-        desk.rt.block_on(state.stop_children());
-    }
+        let read = lines(&desk, &key);
+        assert_eq!(read.lines().count(), 5, "{read}");
 
-    /// A fifth exit under a locked vault still tells its hold, and the
-    /// unlock that signs the crash into the index tells it no second time.
-    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
-    #[cfg(not(windows))]
-    #[test]
-    fn a_crash_under_a_locked_vault_is_told_once_through_the_unlock() {
-        let desk = Desk::new();
-        let clocked = Clocked::new();
-        let key = kid(&desk, "locked", ("XLU", InstrumentClass::Equity), "exit 3");
-        let (mut state, rx) = seated(&desk, &clocked);
-        let events = crate::wire::events::Events::new(crate::wire::ws::Stamper::booted());
-        state.hear_holds(events.clone());
-        five_starts(&desk, &clocked, &key);
-        told_off(&rx);
-        desk.done(state.children_woke(None, desk.tokio()));
-        let told = || {
-            let log: serde_json::Value =
-                serde_json::from_slice(&events.read(None).body).expect("the log");
-            (log["rows"].as_array().into_iter().flatten())
-                .filter(|row| row["kind"] == "strategy_held")
-                .map(|row| row["strategy"]["conditions"].clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(told(), [json!(["crashed"])]);
-        let unsigned = registry::Index::read(&desk.vault).expect("an index");
-        assert!(
-            unsigned.rows[&key.source()].kernel.is_empty(),
-            "not signed while locked"
-        );
-
-        let vault = Arc::new(crate::trading::automated::minted(desk.path()));
-        if let Some(applied) = state.opened(desk.path(), vault.clone(), desk.tokio()) {
-            desk.rt.block_on(applied);
-        }
-        let signed = registry::Index::read(&vault).expect("an index");
-        assert_eq!(
-            signed.rows[&key.source()].kernel,
-            [KernelWhy::Crashed].into()
-        );
-        assert_eq!(told(), [json!(["crashed"])], "told once");
+        let (status, resumed) = state.resumed(&desk.vault, &key, desk.tokio());
+        assert_eq!((status, &resumed["lifted"]), (200, &json!(["crashed"])));
+        assert_eq!(verified(&state, &key), Some(Verified::Armed));
+        until("its sixth start", || {
+            lines(&desk, &key).lines().count() >= 6
+        });
         desk.rt.block_on(state.stop_children());
     }
 
@@ -951,71 +916,109 @@ while read -r line; do log "$line"; answer "$line"; done
         desk.rt.block_on(state.stop_children());
     }
 
-    /// A child's fifth exit under a locked vault holds its row `crashed`
-    /// though no vault signs it: its lane refuses a place, nothing restarts
-    /// it, and neither an apply nor a re-seat while locked starts it again.
-    /// The unlock signs the crash into the index, and the row stays held.
+    /// A child's fifth exit under a locked vault, or with none held, holds
+    /// its row `crashed` though no vault signs it: the hold is told, its lane
+    /// refuses a place, nothing restarts it, and neither an apply nor a
+    /// re-seat while locked starts it again. The unlock signs the crash into
+    /// the index and tells it no second time, and the row stays held.
     // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
     #[cfg(not(windows))]
     #[test]
-    fn five_exits_under_a_locked_vault_hold_the_row_until_the_unlock_signs_it() {
-        let desk = Desk::new();
-        let clocked = Clocked::new();
-        let key = kid(&desk, "locked", ("DIA", InstrumentClass::Equity), "exit 3");
-        let (mut state, rx) = seated(&desk, &clocked);
-        until("its start", || lines(&desk, &key).lines().count() >= 1);
-        desk.vault.lock();
-        five_starts(&desk, &clocked, &key);
-        told_off(&rx);
-        let applied = state.children_woke(Some(&desk.vault), desk.tokio());
-        desk.done(applied);
+    fn five_exits_under_a_locked_vault_hold_the_row_told_once_until_the_unlock_signs_it() {
+        for (case, symbol, held) in [("no vault", "XLU", false), ("a locked one", "DIA", true)] {
+            eprintln!("case: {case}");
+            let desk = Desk::new();
+            let clocked = Clocked::new();
+            let equity = InstrumentClass::Equity;
+            let key = kid(&desk, "locked", (symbol, equity), "exit 3");
+            let (mut state, rx) = seated(&desk, &clocked);
+            let events = crate::wire::events::Events::new(crate::wire::ws::Stamper::booted());
+            state.hear_holds(events.clone());
+            until("its start", || lines(&desk, &key).lines().count() >= 1);
+            desk.vault.lock();
+            let vault = held.then_some(&desk.vault);
+            five_starts(&desk, &clocked, &key);
+            told_off(&rx);
+            desk.done(state.children_woke(vault, desk.tokio()));
 
-        let crashed = Some(Verified::Held([KernelWhy::Crashed].into()));
-        assert_eq!(verified(&state, &key), crashed);
-        assert!(!on(&state, &key));
-        refused_held(&asked(
-            &desk,
-            &state,
-            &key,
-            "place",
-            place("DIA", taji_types::ids::mint("intent")),
-        ));
-        clocked.advance(&desk, Duration::from_secs(600));
+            let crashed = Some(Verified::Held([KernelWhy::Crashed].into()));
+            assert_eq!(verified(&state, &key), crashed, "{case}");
+            assert!(!on(&state, &key), "{case}");
+            let intent = taji_types::ids::mint("intent");
+            let placed = asked(&desk, &state, &key, "place", place(symbol, intent));
+            refused_held(&placed);
+            let told = || {
+                let log: serde_json::Value =
+                    serde_json::from_slice(&events.read(None).body).expect("the log");
+                (log["rows"].as_array().into_iter().flatten())
+                    .filter(|row| row["kind"] == "strategy_held")
+                    .map(|row| row["strategy"]["conditions"].clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(told(), [json!(["crashed"])], "{case}");
+            let open = Arc::new(minted(desk.path()));
+            let signed = || {
+                let index = registry::Index::read(&open).expect("an index");
+                index.rows[&key.source()].kernel.clone()
+            };
+            assert!(signed().is_empty(), "{case}: not signed while locked");
+            clocked.advance(&desk, Duration::from_secs(600));
 
-        let _ = state.moved(Some(&desk.vault), desk.tokio());
-        desk.rebuilt(&mut state, &rx);
-        assert_eq!(verified(&state, &key), crashed);
-        assert!(
-            !on(&state, &key),
-            "an apply or a re-seat while locked starts nothing"
-        );
-        clocked.advance(&desk, Duration::from_secs(16));
-        let read = lines(&desk, &key);
-        assert_eq!(read.lines().count(), 5, "{read}");
+            let _ = state.moved(vault, desk.tokio());
+            desk.rebuilt(&mut state, &rx);
+            assert_eq!(verified(&state, &key), crashed, "{case}");
+            assert!(
+                !on(&state, &key),
+                "{case}: an apply or a re-seat while locked starts nothing"
+            );
+            clocked.advance(&desk, Duration::from_secs(16));
+            let read = lines(&desk, &key);
+            assert_eq!(read.lines().count(), 5, "{case}: {read}");
 
-        let open = Arc::new(minted(desk.path()));
-        if let Some(applied) = state.opened(desk.path(), open.clone(), desk.tokio()) {
-            desk.rt.block_on(applied);
+            if let Some(applied) = state.opened(desk.path(), open.clone(), desk.tokio()) {
+                desk.rt.block_on(applied);
+            }
+            assert_eq!(signed(), [KernelWhy::Crashed].into(), "{case}");
+            assert_eq!(told(), [json!(["crashed"])], "{case}: told once");
+            assert_eq!(verified(&state, &key), crashed, "{case}");
+            assert!(!on(&state, &key), "{case}");
+            desk.rt.block_on(state.stop_children());
         }
-        let index = registry::Index::read(&open).expect("an index");
-        let signed = (index.rows.get(&key.source())).map(|entry| entry.kernel.clone());
-        assert_eq!(signed, Some([KernelWhy::Crashed].into()));
-        assert_eq!(verified(&state, &key), crashed);
-        assert!(!on(&state, &key));
-        desk.rt.block_on(state.stop_children());
     }
 
-    /// A Person hold leaves its row in force (decision 12): its child runs
-    /// on, unrestarted and counted no exit, and the lane refuses its place.
+    /// A running child runs on. An apply for another row's change leaves it
+    /// as it is: the same run, not started or hashed again. A Person hold
+    /// leaves its row in force (decision 12): the child is unrestarted and
+    /// counted no exit, and the lane refuses its place.
     // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
     #[cfg(not(windows))]
     #[test]
-    fn a_person_held_rows_child_runs_on_and_places_nothing() {
+    fn a_child_runs_on_through_another_rows_apply_and_your_hold_which_places_nothing() {
         let desk = Desk::new();
         let clocked = Clocked::new();
         let key = kid(&desk, "halted", ("XLF", InstrumentClass::Equity), "");
         let (mut state, _rx) = seated(&desk, &clocked);
         let running = pid(&desk, &key, None);
+        let run =
+            |state: &TradingState| state.strategies().children.runs[&key.seat()].built.clone();
+        let before = run(&state);
+
+        let other = Key::new("desk", "echo", "other").expect("a valid key");
+        registry::propose(&other.dir(desk.path()), None, &json!({})).expect("proposed");
+        let armed = row(&desk.account, "other", Side::Sim);
+        registry::commit(desk.path(), Some(&desk.vault), armed).expect("armed");
+        for _ in 0..3 {
+            let applied = state.changed(Some(&desk.vault), desk.tokio());
+            if let Some(applied) = applied {
+                desk.rt.block_on(applied);
+            }
+        }
+        assert_eq!(verified(&state, &other), Some(Verified::Armed));
+        assert!(Arc::ptr_eq(&before, &run(&state)), "the same run");
+        clocked.advance(&desk, Duration::from_secs(16));
+        assert!(alive(&running));
+        assert_eq!(pid(&desk, &key, None), running);
+        assert_eq!(started(&desk, &key), 1, "one start, one hash");
 
         let mut index = registry::Index::read(&desk.vault).expect("an index");
         assert!(index.hold(&key.source(), Holder::Person, "stop"));
@@ -1049,64 +1052,6 @@ while read -r line; do log "$line"; answer "$line"; done
         assert_eq!(pid(&desk, &key, None), running, "no restart");
         assert_eq!(started(&desk, &key), 1, "one start");
         assert!(state.strategies().children.offs().is_empty(), "no exit");
-        desk.rt.block_on(state.stop_children());
-    }
-
-    /// An apply for another row's change leaves a running child as it is:
-    /// the same run, not started or hashed again.
-    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
-    #[cfg(not(windows))]
-    #[test]
-    fn an_apply_for_another_row_leaves_a_running_child_be() {
-        let desk = Desk::new();
-        let clocked = Clocked::new();
-        let key = kid(&desk, "steady", ("XLE", InstrumentClass::Equity), "");
-        let (mut state, _rx) = seated(&desk, &clocked);
-        let running = pid(&desk, &key, None);
-        let run =
-            |state: &TradingState| state.strategies().children.runs[&key.seat()].built.clone();
-        let before = run(&state);
-
-        let other = Key::new("desk", "echo", "other").expect("a valid key");
-        registry::propose(&other.dir(desk.path()), None, &json!({})).expect("proposed");
-        let armed = row(&desk.account, "other", Side::Sim);
-        registry::commit(desk.path(), Some(&desk.vault), armed).expect("armed");
-        for _ in 0..3 {
-            let applied = state.changed(Some(&desk.vault), desk.tokio());
-            if let Some(applied) = applied {
-                desk.rt.block_on(applied);
-            }
-        }
-        assert_eq!(verified(&state, &other), Some(Verified::Armed));
-        assert!(Arc::ptr_eq(&before, &run(&state)), "the same run");
-        clocked.advance(&desk, Duration::from_secs(16));
-        assert!(alive(&running));
-        assert_eq!(pid(&desk, &key, None), running);
-        assert_eq!(started(&desk, &key), 1, "one start, one hash");
-        desk.rt.block_on(state.stop_children());
-    }
-
-    /// `resume` on a crashed row starts its off child again, its exits
-    /// counted anew.
-    // `taji_host::child::armed` refuses every armed child on Windows until its sandbox's probe (P3).
-    #[cfg(not(windows))]
-    #[test]
-    fn resume_starts_an_off_child_again() {
-        let desk = Desk::new();
-        let clocked = Clocked::new();
-        let key = kid(&desk, "again", ("QQQ", InstrumentClass::Equity), "exit 3");
-        let (mut state, rx) = seated(&desk, &clocked);
-        five_starts(&desk, &clocked, &key);
-        told_off(&rx);
-        let applied = state.children_woke(Some(&desk.vault), desk.tokio());
-        desk.done(applied);
-
-        let (status, resumed) = state.resumed(&desk.vault, &key, desk.tokio());
-        assert_eq!((status, &resumed["lifted"]), (200, &json!(["crashed"])));
-        assert_eq!(verified(&state, &key), Some(Verified::Armed));
-        until("its sixth start", || {
-            lines(&desk, &key).lines().count() >= 6
-        });
         desk.rt.block_on(state.stop_children());
     }
 }

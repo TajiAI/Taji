@@ -1,7 +1,7 @@
 //! The reads and refusals left over on a booted kernel: the sim account's
 //! reads, the order door's route and its kind's schema, the link node's halves and its in-flight verbs,
 //! the root, the Desk summary and the catalogs (by kind, by words, one row), the plugin list, the
-//! Agent panel's adapters and its search, the link forms as flows, the unlinked channels and the unset remote.
+//! route list and its OpenAPI document, the Agent panel's adapters and its search, the link forms as flows, the unlinked channels and the unset remote.
 
 use serde_json::{Value, json};
 use taji_plugin::voice::Voice;
@@ -10,12 +10,30 @@ use super::boot;
 use super::kernel::Kernel;
 
 pub const COVERS: &[(&str, fn())] = &[
-    ("/read/trading/taji_sim/capability", sim_reads),
-    ("/read/trading/taji_sim/breaks", sim_reads),
-    ("trading/{account}/breaks/{break_id}/adopt", sim_reads),
-    ("/describe/trading/book", sim_reads),
-    ("trading/orders/{class}/route", route),
-    ("/describe/trading/orders/equity", route),
+    (
+        "/read/trading/taji_sim/capability",
+        a_route_places_nothing_and_a_fresh_sim_declares_itself,
+    ),
+    (
+        "/read/trading/taji_sim/breaks",
+        a_route_places_nothing_and_a_fresh_sim_declares_itself,
+    ),
+    (
+        "trading/{account}/breaks/{break_id}/adopt",
+        a_route_places_nothing_and_a_fresh_sim_declares_itself,
+    ),
+    (
+        "/describe/trading/book",
+        a_route_places_nothing_and_a_fresh_sim_declares_itself,
+    ),
+    (
+        "trading/orders/{class}/route",
+        a_route_places_nothing_and_a_fresh_sim_declares_itself,
+    ),
+    (
+        "/describe/trading/orders/equity",
+        a_route_places_nothing_and_a_fresh_sim_declares_itself,
+    ),
     ("/read/link/accounts", link_halves),
     ("/read/link/data", link_halves),
     ("/read/link/forms", link_halves),
@@ -30,21 +48,74 @@ pub const COVERS: &[(&str, fn())] = &[
     ("/read/desk/{desk}/meta", desk_reads),
     ("/read/desk/{desk}/catalog", desk_reads),
     ("/read/catalog", desk_reads),
-    ("/read/plugins", plugins),
-    ("/describe/plugins", plugins),
-    ("/read/agent/adapters", plugins),
-    ("/read/agent/search", plugins),
-    ("/read/channels", unlinked_channels_and_voice),
-    ("channels/link", unlinked_channels_and_voice),
-    ("channels/unlink", unlinked_channels_and_voice),
-    ("channels/send", unlinked_channels_and_voice),
-    ("/read/voice", unlinked_channels_and_voice),
-    ("voice/link", unlinked_channels_and_voice),
-    ("voice/unlink", unlinked_channels_and_voice),
-    ("/read/remote", unset_remote),
-    ("remote/stop", unset_remote),
-    ("remote/forget", unset_remote),
-    ("remote/sign_out", unset_remote),
+    (
+        "/read/plugins",
+        the_plugins_the_adapters_and_the_routes_are_listed,
+    ),
+    (
+        "/describe/plugins",
+        the_plugins_the_adapters_and_the_routes_are_listed,
+    ),
+    (
+        "/read/agent/adapters",
+        the_plugins_the_adapters_and_the_routes_are_listed,
+    ),
+    (
+        "/read/agent/search",
+        the_plugins_the_adapters_and_the_routes_are_listed,
+    ),
+    (
+        "/read/routes",
+        the_plugins_the_adapters_and_the_routes_are_listed,
+    ),
+    (
+        "/read/openapi",
+        the_plugins_the_adapters_and_the_routes_are_listed,
+    ),
+    (
+        "/read/channels",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
+    (
+        "channels/link",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
+    (
+        "channels/unlink",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
+    (
+        "channels/send",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
+    (
+        "/read/voice",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
+    (
+        "voice/link",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
+    (
+        "voice/unlink",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
+    (
+        "/read/remote",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
+    (
+        "remote/stop",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
+    (
+        "remote/forget",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
+    (
+        "remote/sign_out",
+        nothing_linked_is_unset_and_its_verbs_change_nothing,
+    ),
     ("/read/flows", flows),
     ("flow/open", flows),
     ("flow/mark", flows),
@@ -73,36 +144,13 @@ fn refused(kernel: &Kernel, path: &str, body: Value, (code, error): (u16, &str))
     );
 }
 
-/// The sim declares its capability, holds no break, and refuses what only a
-/// venue's own credential serves.
-#[test]
-fn sim_reads() {
-    let kernel = boot();
-    let capability = get(&kernel, "/read/trading/taji_sim/capability");
-    assert_eq!(capability["capabilities"]["trade"], true, "{capability}");
-    let kinds = capability["capabilities"]["orders"]["kinds"].as_array();
-    assert!(kinds.is_some_and(|k| k.contains(&json!("limit"))));
-
-    assert_eq!(get(&kernel, "/read/trading/taji_sim/breaks"), json!([]));
-    refused(
-        &kernel,
-        "/verb/trading/taji_sim/breaks/nope/adopt",
-        json!({"reason": "x"}),
-        (409, "not_open"),
-    );
-
-    let line = get(&kernel, "/describe/trading/book");
-    assert_eq!(
-        line["line"],
-        "paper book · 1 accounts · equity unstated · 0 positions"
-    );
-}
-
 /// The door names the row an order would land on and sends nothing: a named
 /// account is the `named` rule, none the `auto` one, another class's kind is
-/// refused. Its `kind` is described as a JSON Schema whose `Exec` rides in `$defs`.
+/// refused. Its `kind` is described as a JSON Schema whose `Exec` rides in
+/// `$defs`. The sim that row is on declares its capability, holds no break and
+/// refuses what only a venue's own credential serves.
 #[test]
-fn route() {
+fn a_route_places_nothing_and_a_fresh_sim_declares_itself() {
     let kernel = boot();
     let kind: Value = serde_json::from_str(LIMIT_BUY).unwrap();
     let (code, named) = kernel.post(
@@ -133,6 +181,25 @@ fn route() {
     assert_eq!(orders["rows"], json!([]), "route placed an order");
     let schema = get(&kernel, "/describe/trading/orders/equity");
     assert!(schema["$defs"]["Exec"].is_object(), "{schema}");
+
+    let capability = get(&kernel, "/read/trading/taji_sim/capability");
+    assert_eq!(capability["capabilities"]["trade"], true, "{capability}");
+    let kinds = capability["capabilities"]["orders"]["kinds"].as_array();
+    assert!(kinds.is_some_and(|k| k.contains(&json!("limit"))));
+
+    assert_eq!(get(&kernel, "/read/trading/taji_sim/breaks"), json!([]));
+    refused(
+        &kernel,
+        "/verb/trading/taji_sim/breaks/nope/adopt",
+        json!({"reason": "x"}),
+        (409, "not_open"),
+    );
+
+    let line = get(&kernel, "/describe/trading/book");
+    assert_eq!(
+        line["line"],
+        "paper book · 1 accounts · equity unstated · 0 positions"
+    );
 }
 
 /// Each `/read/link/<half>` is that field of `/read/link`; nothing is in
@@ -272,9 +339,11 @@ fn desk_reads() {
 }
 
 /// The plugin list holds the compiled-in `fake` beside the vendors, its
-/// describe line counts them, and the Agent panel offers its four adapters.
+/// describe line counts them, and the Agent panel offers its adapters. The
+/// route list and the OpenAPI document hold `/read/desks`, the first naming
+/// the agent's scope on it.
 #[test]
-fn plugins() {
+fn the_plugins_the_adapters_and_the_routes_are_listed() {
     let kernel = boot();
     let rows = get(&kernel, "/read/plugins");
     let rows = rows.as_array().unwrap();
@@ -304,6 +373,23 @@ fn plugins() {
         ["claude", "codex", "antigravity", "grok", "cursor", "muse"]
     );
     assert_eq!(get(&kernel, "/read/agent/search?q=spy"), json!([]));
+
+    let rows = get(&kernel, "/read/routes")["rows"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let desks = rows
+        .iter()
+        .find(|row| row["method"] == "GET" && row["route"] == "/read/desks")
+        .expect("a /read/desks row");
+    assert!(
+        desks["scopes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("agent")),
+        "{desks}"
+    );
+    assert!(get(&kernel, "/read/openapi")["paths"]["/read/desks"]["get"].is_object());
 }
 
 /// Every link form is a flow; over the unsealed vault one that seals stands on
@@ -394,9 +480,12 @@ fn flows() {
 }
 
 /// The remote-access arm reads `unset` until a link, with no phone, and a stop
-/// there changes nothing. Each verb refuses a phone or session it does not hold.
+/// there changes nothing. Every compiled-in channel reads `unlinked`; so do
+/// this build's voice providers, each with its arm's voices. Each verb refuses
+/// a phone, session, channel or provider it does not hold, and a send finds no
+/// channel linked.
 #[test]
-fn unset_remote() {
+fn nothing_linked_is_unset_and_its_verbs_change_nothing() {
     let kernel = boot();
     let node = get(&kernel, "/read/remote");
     assert_eq!(
@@ -416,16 +505,9 @@ fn unset_remote() {
     ] {
         refused(&kernel, path, body, (404, error));
     }
-}
 
-/// Every compiled-in channel reads `unlinked`; so do this build's voice
-/// providers, each with its arm's voices. Each verb refuses a channel or
-/// provider it does not hold, and a send finds no channel linked.
-#[test]
-fn unlinked_channels_and_voice() {
-    let kernel = boot();
-    let rows = get(&kernel, "/read/channels");
-    let rows = rows.as_array().unwrap();
+    let channels = get(&kernel, "/read/channels");
+    let rows = channels.as_array().unwrap();
     let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
     let mut want = vec!["discord", "slack", "webhook"];
     if cfg!(target_os = "macos") {
@@ -437,7 +519,8 @@ fn unlinked_channels_and_voice() {
         "{rows:?}"
     );
 
-    let mut rows = get(&kernel, "/read/voice");
+    let voice = get(&kernel, "/read/voice");
+    let mut rows = voice.clone();
     let arms: [&dyn Voice; 2] = [
         &taji_openai::OpenAi::default(),
         &taji_gemini::Gemini::default(),
@@ -486,5 +569,12 @@ fn unlinked_channels_and_voice() {
         ),
     ] {
         refused(&kernel, path, body, (404, error));
+    }
+    for (path, was) in [
+        ("/read/remote", node),
+        ("/read/channels", channels),
+        ("/read/voice", voice),
+    ] {
+        assert_eq!(get(&kernel, path), was, "{path}");
     }
 }

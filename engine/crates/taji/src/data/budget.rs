@@ -40,22 +40,15 @@ mod tests {
     use taji_brokerage::ReadError;
     use taji_trading::hub::store::{Fetch, PullAsk, Store};
 
-    #[test]
-    fn an_unset_ceiling_reads_zero() {
-        let state = tempfile::tempdir().expect("a temp state dir");
-        assert_eq!(ceiling(state.path()), Decimal::ZERO, "never set is $0");
-        set_device_at(state.path(), Decimal::new(50, 1)).expect("written");
-        assert_eq!(device_at(state.path()), Some(Decimal::new(50, 1)));
-        assert_eq!(ceiling(state.path()), Decimal::new(50, 1));
-    }
-
     /// The vendor is never asked while a metered provider has no device
-    /// ceiling; a free one never sees the gate; a ceiling of $0 is set.
+    /// ceiling, which reads $0; a free one never sees the gate; a ceiling of $0
+    /// is set, and one set reads back.
     #[test]
     fn a_metered_link_waits_on_the_device_ceiling() {
         let _vendors = crate::wire::fixture::composed();
         let state = tempfile::tempdir().expect("a temp state dir");
         let mut asked = 0;
+        assert_eq!(ceiling(state.path()), Decimal::ZERO, "never set is $0");
         let refused = link_gate(state.path(), taji_databento::provider(), || asked += 1)
             .expect_err("no device ceiling");
         assert_eq!(refused.status, 409);
@@ -73,6 +66,9 @@ mod tests {
         set_device_at(state.path(), Decimal::ZERO).expect("written");
         link_gate(state.path(), taji_databento::provider(), || asked += 1).expect("set links");
         assert_eq!(asked, 2);
+        set_device_at(state.path(), Decimal::new(50, 1)).expect("written");
+        assert_eq!(device_at(state.path()), Some(Decimal::new(50, 1)));
+        assert_eq!(ceiling(state.path()), Decimal::new(50, 1));
     }
 
     fn charged(store: &Store, costs: &[Decimal]) {

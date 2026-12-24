@@ -809,12 +809,16 @@ mod tests {
     }
 
     /// A desk made by asking and keeping reads back as a recipe `check`
-    /// passes: its tools by name, a card's study and table among them.
+    /// passes: its tools by name, a card's study and table among them. Then a
+    /// drawing's alert, an ended one and a popup are named in `left_out`, as
+    /// is the card's question; an alert that starts the agent is rebuilt
+    /// without it, and says so.
     #[test]
-    fn a_kept_desk_reads_back_as_a_recipe_check_passes() {
+    fn a_kept_desk_reads_back_as_a_recipe_check_passes_less_what_no_recipe_says() {
         let dir = tempfile::tempdir().unwrap();
         let (t, s) = asked(dir.path());
-        let read = of(&kept(&t, &s), Some(dir.path()));
+        let mut desk = kept(&t, &s);
+        let read = of(&desk, Some(dir.path()));
         let recipe = serde_json::to_value(&read.recipe).unwrap();
         checked(recipe.clone()).expect("checks");
         assert_eq!(
@@ -830,16 +834,7 @@ mod tests {
         let b = &recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"];
         assert_eq!(b[1]["props"], json!({"study": "record", "table": "t"}));
         assert_eq!(recipe["alerts"][0]["of"]["tool"]["table"], "t");
-    }
 
-    /// A drawing's alert, an ended one and a popup are named in `left_out`,
-    /// as is the card's question; an alert that starts the agent is rebuilt
-    /// without it, and says so.
-    #[test]
-    fn what_no_recipe_says_is_left_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let (t, s) = asked(dir.path());
-        let mut desk = kept(&t, &s);
         desk.watches.push(alert(json!({"when": "crosses",
             "drawing": "6f1d2c1e-55b0-4c6b-9a43-0d6a3c1f2b7e", "shape": "trend_line"})));
         let mut ended = alert(json!({"when": "above", "price": 5.0}));
@@ -885,18 +880,19 @@ mod tests {
         checked(serde_json::to_value(&read.recipe).unwrap()).expect("checks");
     }
 
-    /// An AssemblyScript version is left out, named with the sentence a bound
-    /// one faults with; a Rust version above it is carried. An alert naming
-    /// a name with no Rust version keeps its pin; one naming the
-    /// AssemblyScript version of a carried name is moved to the carried one,
-    /// whose expected answers are named too.
+    /// A custom nothing names is carried at its seated version; one a binding
+    /// names, at the version named. An AssemblyScript version is left out,
+    /// named with the sentence a bound one faults with; a Rust version above
+    /// it is carried. An alert naming a name with no Rust version keeps its
+    /// pin; one naming the AssemblyScript version of a carried name is moved
+    /// to the carried one, whose expected answers are named too.
     #[test]
-    fn an_assemblyscript_version_is_left_out_with_its_sentence() {
+    fn a_recipe_carries_a_custom_at_its_named_or_seated_version_and_no_assemblyscript_one() {
         let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(desks_dir::INDICATORS).join(name);
         for name in ["old", "mine"] {
-            let versions = dir.path().join(desks_dir::INDICATORS).join(name);
-            std::fs::create_dir_all(&versions).unwrap();
-            std::fs::write(versions.join("1.ts"), "export {};\n").unwrap();
+            std::fs::create_dir_all(at(name)).unwrap();
+            std::fs::write(at(name).join("1.ts"), "export {};\n").unwrap();
         }
         let case = serde_json::from_value(json!({
             "name": "a-day", "symbol": "equity:TOY", "timeframe": "15m",
@@ -904,10 +900,16 @@ mod tests {
             "values": [{"at": 1_767_623_400, "value": 10}]
         }))
         .unwrap();
-        let mine = dir.path().join(desks_dir::INDICATORS).join("mine");
-        let n = desks_dir::write_indicator(&mine, 0, "// mine\n", "", &[case]).unwrap();
+        let n = desks_dir::write_indicator(&at("mine"), 0, "// mine\n", "", &[case]).unwrap();
+        assert_eq!(n, 2);
+        for name in ["seated", "named"] {
+            for text in ["// one\n", "// two\n", "// three\n"] {
+                desks_dir::write_version(&at(name), "rs", 0, text, "").unwrap();
+            }
+            desks_dir::seat(&at(name), Some(2)).unwrap();
+        }
         let mut desk = Desk::new(PaneLayout::create());
-        for name in ["old@1", "mine@1"] {
+        for name in ["old@1", "mine@1", "named@3"] {
             desk.watches
                 .push(alert(json!({"when": "above", "price": 1.0,
                 "of": {"indicator": {"name": name, "params": {}, "plot": "t"}}})));
@@ -920,7 +922,7 @@ mod tests {
         let named: Vec<Value> = (read.recipe.alerts.iter())
             .map(|one| serde_json::to_value(one).unwrap()["of"]["indicator"]["name"].clone())
             .collect();
-        assert_eq!(named, [json!("old@1"), json!("mine")]);
+        assert_eq!(named, [json!("old@1"), json!("mine"), json!("named")]);
         let moved = "mine@1, named here: the recipe carries mine@2".to_owned();
         assert!(read.left_out.contains(&moved), "{:?}", read.left_out);
         let held = "mine's expected answers: the new desk's mine is held to none".to_owned();
@@ -933,37 +935,17 @@ mod tests {
             "{:?}",
             read.left_out
         );
-        assert_eq!(
-            read.recipe.customs,
-            [Custom {
-                name: "mine".into(),
-                source: "// mine\n".into(),
-            }]
-        );
-        assert_eq!(n, 2);
-    }
-
-    /// A custom nothing names is carried at its seated version; one a binding
-    /// names, at the version named.
-    #[test]
-    fn a_recipe_carries_a_custom_at_its_seated_version_unless_one_is_named() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in ["seated", "named"] {
-            let at = dir.path().join(desks_dir::INDICATORS).join(name);
-            for text in ["// one\n", "// two\n", "// three\n"] {
-                desks_dir::write_version(&at, "rs", 0, text, "").unwrap();
-            }
-            desks_dir::seat(&at, Some(2)).unwrap();
-        }
-        let mut desk = Desk::new(PaneLayout::create());
-        desk.watches
-            .push(alert(json!({"when": "above", "price": 1.0,
-            "of": {"indicator": {"name": "named@3", "params": {}, "plot": "t"}}})));
-        let read = of(&desk, Some(dir.path()));
         let carried: Vec<(&str, &str)> = (read.recipe.customs.iter())
             .map(|c| (c.name.as_str(), c.source.as_str()))
             .collect();
-        assert_eq!(carried, [("named", "// three\n"), ("seated", "// two\n")]);
+        assert_eq!(
+            carried,
+            [
+                ("mine", "// mine\n"),
+                ("named", "// three\n"),
+                ("seated", "// two\n")
+            ]
+        );
     }
 
     /// A saved playbook is the recipe's, as `playbooks/write` held it.
@@ -1033,9 +1015,10 @@ mod tests {
 
     /// A card whose study is no longer stored, or whose spec no longer reads,
     /// carries neither tool: its props read back `null`, nothing would name
-    /// its table, and `left_out` names the study that no longer reads.
+    /// its table, and `left_out` names the study that no longer reads. Props
+    /// this Taji cannot read are read back as stored, whatever they name.
     #[test]
-    fn a_card_whose_study_is_gone_or_no_longer_reads_carries_no_tool() {
+    fn a_card_is_null_where_its_study_is_gone_or_unread_and_as_stored_where_its_props_are() {
         let card = |read: &DeskRecipe| {
             let recipe = serde_json::to_value(&read.recipe).unwrap();
             recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"][1]["props"].clone()
@@ -1045,6 +1028,17 @@ mod tests {
         let (t, s) = asked(dir.path());
         let (u, _) = asked(dir.path());
         let mut desk = kept(&t, &s);
+        let newer = json!({"study": s, "table": t, "part": "gauge"});
+        desk.layout.as_grid_mut().expect("a grid").replace_pane(
+            3,
+            Box::new(KindPane {
+                id: 3,
+                kind: PaneKindRecord::Plugin(CARD.into()),
+                props: newer.clone(),
+                unread: None,
+            }),
+        );
+        assert_eq!(card(&of(&desk, Some(dir.path()))), newer, "props unread");
         let grid = desk.layout.as_grid_mut().expect("a grid");
         grid.replace_pane(
             3,
@@ -1069,28 +1063,6 @@ mod tests {
         let said = format!("study {s}: {}", crate::study::runs::UNREAD);
         assert!(read.left_out.contains(&said), "{:?}", read.left_out);
         assert_eq!(card(&read), Value::Null, "no longer reads");
-    }
-
-    /// Props this Taji cannot read are read back as stored, whatever they name.
-    #[test]
-    fn a_pane_this_taji_cannot_read_reads_back_as_stored() {
-        let dir = tempfile::tempdir().unwrap();
-        let (t, s) = asked(dir.path());
-        let mut desk = kept(&t, &s);
-        let newer = json!({"study": s, "table": t, "part": "gauge"});
-        let grid = desk.layout.as_grid_mut().expect("a grid");
-        grid.replace_pane(
-            3,
-            Box::new(KindPane {
-                id: 3,
-                kind: PaneKindRecord::Plugin(CARD.into()),
-                props: newer.clone(),
-                unread: None,
-            }),
-        );
-        let recipe = serde_json::to_value(&of(&desk, Some(dir.path())).recipe).unwrap();
-        let b = &recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"];
-        assert_eq!(b[1]["props"], newer);
     }
 
     /// `kept`, its chart holding a layer of a plugin nobody holds whose
@@ -1192,80 +1164,6 @@ mod tests {
         );
     }
 
-    /// A docked view is judged by its parts: `not_built` in the words of the
-    /// one nobody holds, else `no_data` naming who would serve what it lacks.
-    #[test]
-    fn a_docked_view_is_judged_by_its_parts() {
-        use crate::plugin::readiness::{Server, World};
-        use crate::recipe::{Ground, State as Judged, pane_states};
-        use taji_brokerage::{DataProduct, InstrumentClass::Equity};
-        let mut world = World {
-            servers: vec![Server {
-                id: "far",
-                name: "FAR".into(),
-                reads: &[(Equity, DataProduct::Quotes, taji_plugin::vendor::Span::Now)],
-                fills: &[],
-                unclassed: &[],
-                metered: false,
-                linked: false,
-                on: false,
-            }],
-            ..crate::recipe::tests::world()
-        };
-        let ui = world.plugins[0].ui.as_mut().expect("its [ui]");
-        let mut pane = ui.panes[0].clone();
-        pane.kind = crate::stock_panes::VIEW.into();
-        ui.panes.push(pane);
-        let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
-        let ground = Ground {
-            world: &world,
-            host: &host,
-            chart: (crate::it("equity:SIMA"), Timeframe::Daily),
-            settings: None,
-            now: NOW,
-        };
-        let judged = |parts: Value| {
-            let mut grid = PaneLayout::create();
-            grid.insert_pane_with(1, |id| {
-                Box::new(KindPane {
-                    id,
-                    kind: PaneKindRecord::Plugin(crate::stock_panes::VIEW.into()),
-                    props: json!({"root": {"type": "stack", "children": parts}}),
-                    unread: None,
-                })
-            });
-            grid.set_workspace_layout(Tree {
-                root: tree::Node::Stack {
-                    active: 1,
-                    panes: vec![1],
-                },
-                focused: 1,
-            })
-            .expect("a tree");
-            let states = pane_states(&Desk::new(grid), &Shelf::default(), &ground, &|_| None);
-            let view = states[&1].clone();
-            (view.state, view.sentence.expect("a sentence"), view.would)
-        };
-        let bid = json!({"type": "tick", "value": {"product": "quotes", "words": {"symbols": "equity:SIMA"}, "column": "bid"}});
-        let net = json!({"type": "tick", "value": {"product": "gone.flow", "column": "net"}});
-        assert_eq!(
-            judged(json!([bid, net])),
-            (
-                Judged::NotBuilt,
-                "Not built: no product gone.flow".into(),
-                Vec::new()
-            )
-        );
-        assert_eq!(
-            judged(json!([bid])),
-            (
-                Judged::NoData,
-                "Needs quotes on equities: link FAR".into(),
-                vec!["far".into()]
-            )
-        );
-    }
-
     /// A table or card over a stored tool is judged by the tool on the
     /// layout: `no_data` where a column's read has no linked provider,
     /// `not_built` once its file is gone.
@@ -1327,9 +1225,11 @@ mod tests {
     /// a written product, `live` or `fault` off its version seated; over a
     /// product no enabled plugin owns, `not_built`; over one whose declared
     /// needs no linked, on provider serves, `no_data` with who would; over a
-    /// written product whose version seated no longer loads, `stale`.
+    /// written product whose version seated no longer loads, `stale`. A docked
+    /// view is judged by its parts: `not_built` in the words of the one nobody
+    /// holds, else `no_data` naming who would serve what it lacks.
     #[test]
-    fn a_table_or_card_is_judged_by_its_product() {
+    fn a_table_or_card_is_judged_by_its_product_and_a_docked_view_by_its_parts() {
         use crate::plugin::readiness::{Server, Writing};
         use crate::recipe::{Ground, State as Judged, pane_states};
         use crate::written::health::{FaultKind, HealthFault, HealthRead, HealthState, Seated};
@@ -1343,6 +1243,9 @@ mod tests {
                 taji_chart::ChartBinding::new(crate::it("equity:SIMA"), Timeframe::Daily),
             ))
         });
+        let bid = json!({"type": "tick", "value": {"product": "quotes", "words": {"symbols": "equity:SIMA"}, "column": "bid"}});
+        let net = json!({"type": "tick", "value": {"product": "gone.flow", "column": "net"}});
+        let view = |parts: Value| json!({"root": {"type": "stack", "children": parts}});
         let panes = [
             (
                 2,
@@ -1365,6 +1268,8 @@ mod tests {
                 TABLE,
                 json!({"source": {"product": "old.levels"}, "title": "Old"}),
             ),
+            (7, crate::stock_panes::VIEW, view(json!([bid, net]))),
+            (8, crate::stock_panes::VIEW, view(json!([bid]))),
         ];
         for (id, kind, props) in panes.clone() {
             grid.insert_pane_with(id, |id| {
@@ -1396,18 +1301,30 @@ mod tests {
         let desk = Desk::new(grid);
 
         let mine = taji_plugin::Manifest::parse(&crate::plugin::tests::levels("mine"));
-        let world = crate::plugin::readiness::World {
+        let mut world = crate::plugin::readiness::World {
             shipped: Vec::new(),
-            servers: vec![Server {
-                id: "off",
-                name: "OFF".into(),
-                reads: &[(Equity, DataProduct::Bars, Span::History)],
-                fills: &[],
-                unclassed: &[],
-                metered: false,
-                linked: true,
-                on: false,
-            }],
+            servers: vec![
+                Server {
+                    id: "off",
+                    name: "OFF".into(),
+                    reads: &[(Equity, DataProduct::Bars, Span::History)],
+                    fills: &[],
+                    unclassed: &[],
+                    metered: false,
+                    linked: true,
+                    on: false,
+                },
+                Server {
+                    id: "far",
+                    name: "FAR".into(),
+                    reads: &[(Equity, DataProduct::Quotes, Span::Now)],
+                    fills: &[],
+                    unclassed: &[],
+                    metered: false,
+                    linked: false,
+                    on: false,
+                },
+            ],
             plugins: [crate::recipe::tests::world().plugins, vec![mine]].concat(),
             written: vec![Writing {
                 product: "mine.levels".into(),
@@ -1417,6 +1334,10 @@ mod tests {
                 unlinked: None,
             }],
         };
+        let ui = world.plugins[0].ui.as_mut().expect("its [ui]");
+        let mut pane = ui.panes[0].clone();
+        pane.kind = crate::stock_panes::VIEW.into();
+        ui.panes.push(pane);
         let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
         let ground = Ground {
             world: &world,
@@ -1481,5 +1402,29 @@ mod tests {
             "{live:?}"
         );
         assert_eq!(live[&6].state, Judged::Stale, "{live:?}");
+        assert_eq!(
+            (
+                live[&7].state,
+                live[&7].sentence.as_deref(),
+                &live[&7].would
+            ),
+            (
+                Judged::NotBuilt,
+                Some("Not built: no product gone.flow"),
+                &Vec::new()
+            )
+        );
+        assert_eq!(
+            (
+                live[&8].state,
+                live[&8].sentence.as_deref(),
+                &live[&8].would
+            ),
+            (
+                Judged::NoData,
+                Some("Needs quotes on equities: link FAR"),
+                &vec!["far".to_owned()]
+            )
+        );
     }
 }

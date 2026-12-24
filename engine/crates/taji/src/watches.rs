@@ -3162,8 +3162,11 @@ mod tests {
         trip(watch, spot, &[], now_utc, &ny())
     }
 
+    /// A move is the spot against the close `bars` back, by percent or price,
+    /// up or down. Short of that many closes, or at a percent of 0, it waits,
+    /// fires nothing and says why; a level waits on no bar.
     #[test]
-    fn a_move_over_n_bars_by_percent_or_price_fires_both_ways() {
+    fn a_move_over_n_bars_fires_both_ways_and_waits_short_of_them() {
         // Closed closes oldest first; the spot is the forming bar's close.
         let closes = [100.0, 104.0, 102.0];
         for (when, value, bars, polls, ends) in [
@@ -3223,6 +3226,33 @@ mod tests {
             }
             assert_eq!(w.state, ends, "{when:?}");
         }
+
+        let w = moving(When::MovingUpPct, 1.0, 3);
+        assert_eq!(
+            unjudged(&w, Ok(&[1.0, 2.0])),
+            Some(Unready::Waiting("2 of 3 D bars read".into()))
+        );
+        assert_eq!(
+            unjudged(&w, Ok(&[0.0, 1.0, 2.0])),
+            Some(Unready::Waiting(
+                "a percent move needs a close above 0".into()
+            ))
+        );
+        let mut at_0 = moving(When::MovingUpPct, 1.0, 1);
+        assert_eq!(
+            trip(&mut at_0, 5.0, &[0.0], 1, &ny()),
+            None,
+            "no percent of 0"
+        );
+        assert_eq!(unjudged(&w, Ok(&[1.0, 1.0, 2.0])), None, "three read");
+        assert_eq!(
+            unjudged(
+                &new(level("equity:SPY", When::Above, 1.0), Alert::default(), 0),
+                Ok(&[])
+            ),
+            None,
+            "a level"
+        );
     }
 
     #[test]
@@ -3562,67 +3592,58 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_short_window_or_a_base_at_0_waits_and_says_why() {
-        let w = moving(When::MovingUpPct, 1.0, 3);
-        assert_eq!(
-            unjudged(&w, Ok(&[1.0, 2.0])),
-            Some(Unready::Waiting("2 of 3 D bars read".into()))
-        );
-        assert_eq!(
-            unjudged(&w, Ok(&[0.0, 1.0, 2.0])),
-            Some(Unready::Waiting(
-                "a percent move needs a close above 0".into()
-            ))
-        );
-        let mut at_0 = moving(When::MovingUpPct, 1.0, 1);
-        assert_eq!(
-            trip(&mut at_0, 5.0, &[0.0], 1, &ny()),
-            None,
-            "no percent of 0"
-        );
-        assert_eq!(unjudged(&w, Ok(&[1.0, 1.0, 2.0])), None);
-        assert_eq!(
-            unjudged(
-                &new(level("equity:SPY", When::Above, 1.0), Alert::default(), 0),
-                Ok(&[])
-            ),
-            None
-        );
-    }
-
+    /// Above and below fire past their level, once and then never, or on
+    /// `every` no sooner than a minute after the last. Each row is one watch
+    /// and its polls in order: the spot, the second, whether it fires and why.
     #[test]
     fn above_and_below_fire_once() {
-        let mut above = watch(When::Above, 100.0);
-        assert_eq!(
-            trip_(&mut above, 100.0, 1),
-            None,
-            "at the level is not above"
-        );
-        let fired = trip_(&mut above, 101.0, 2).expect("above fires");
-        assert_eq!((fired.at_utc, fired.price), (2, Some(101.0)));
-        assert_eq!(above.state, State::Triggered, "once stops");
-        assert_eq!(
-            trip_(&mut above, 102.0, 300),
-            None,
-            "a triggered watch is inert"
-        );
-        assert_eq!(above.fires, [fired]);
-
-        let mut below = watch(When::Below, 100.0);
-        assert_eq!(trip_(&mut below, 100.0, 1), None);
-        assert!(trip_(&mut below, 99.9, 2).is_some());
-    }
-
-    #[test]
-    fn every_time_refires_no_sooner_than_a_minute() {
-        let mut w = watch(When::Above, 100.0);
-        w.alert.repeat = Repeat::Every;
-        assert!(trip_(&mut w, 101.0, 1_000).is_some());
-        assert_eq!(trip_(&mut w, 101.0, 1_059), None, "59 s later");
-        assert!(trip_(&mut w, 101.0, 1_060).is_some(), "a minute later");
-        assert_eq!(trip_(&mut w, 99.0, 1_200), None, "the condition lapsed");
-        assert_eq!((w.state, w.fires.len()), (State::Active, 2));
+        for (when, repeat, polls, ends) in [
+            (
+                When::Above,
+                Repeat::Once,
+                &[
+                    (100.0, 1, false, "at the level is not above"),
+                    (101.0, 2, true, "over it"),
+                    (102.0, 300, false, "a triggered watch is inert"),
+                ][..],
+                State::Triggered,
+            ),
+            (
+                When::Below,
+                Repeat::Once,
+                &[
+                    (100.0, 1, false, "at the level is not below"),
+                    (99.9, 2, true, "under it"),
+                ][..],
+                State::Triggered,
+            ),
+            (
+                When::Above,
+                Repeat::Every,
+                &[
+                    (101.0, 1_000, true, "over it"),
+                    (101.0, 1_059, false, "59 s later"),
+                    (101.0, 1_060, true, "a minute later"),
+                    (99.0, 1_200, false, "the condition lapsed"),
+                ][..],
+                State::Active,
+            ),
+        ] {
+            let mut w = watch(when, 100.0);
+            w.alert.repeat = repeat;
+            let mut fires = Vec::new();
+            for &(spot, now, fire, why) in polls {
+                let fired = trip_(&mut w, spot, now);
+                assert_eq!(
+                    fired.as_ref().map(|f| (f.at_utc, f.price)),
+                    fire.then_some((now, Some(spot))),
+                    "{when:?} {repeat:?} at {spot}: {why}"
+                );
+                fires.extend(fired);
+            }
+            assert_eq!(w.state, ends, "{when:?} {repeat:?}");
+            assert_eq!(w.fires, fires, "{when:?} {repeat:?}: the log");
+        }
     }
 
     #[test]
@@ -3718,20 +3739,12 @@ mod tests {
         }
     }
 
+    /// A watch that paused or expired is inert until an edit restarts it, as
+    /// an edit restarts one that fired its once. One that fired leaves its
+    /// level free for another; one that expired says so once, and restarts on
+    /// a later expiry alone.
     #[test]
-    fn an_expired_watch_stops() {
-        let mut w = watch(When::Above, 100.0);
-        w.alert.expires_utc = Some(50);
-        assert!(!expire(&mut w, 49));
-        assert!(expire(&mut w, 50));
-        assert_eq!(w.state, State::Expired);
-        assert!(!expire(&mut w, 51), "it says so once");
-        assert_eq!(trip_(&mut w, 101.0, 51), None, "an expired watch is inert");
-        assert_eq!(expired_text(&w), "AAPL Greater Than 100.00: expired");
-    }
-
-    #[test]
-    fn pause_then_edit_restarts() {
+    fn a_stopped_watch_is_inert_until_an_edit_restarts_it() {
         let mut w = watch(When::Above, 100.0);
         pause(&mut w).expect("an active watch pauses");
         assert_eq!(trip_(&mut w, 101.0, 1), None, "a paused watch is inert");
@@ -3741,27 +3754,46 @@ mod tests {
         assert_eq!(w.state, State::Active, "the edit restarts it");
         assert_eq!(w.trigger, level("equity:AAPL", When::Above, 102.5));
         assert_eq!(w.alert.repeat, Repeat::Every);
-        assert!(trip_(&mut w, 103.0, 2).is_some());
+        assert!(trip_(&mut w, 103.0, 2).is_some(), "the edited level fires");
+
+        let mut held = vec![watch(When::Above, 100.0)];
+        assert!(duplicate(&held, &level("equity:AAPL", When::Above, 100.0)));
+        assert!(!duplicate(&held, &level("equity:AAPL", When::Below, 100.0)));
+        assert!(!duplicate(&held, &level("equity:MSFT", When::Above, 100.0)));
+        trip_(&mut held[0], 101.0, 1).expect("fires");
+        assert!(
+            !duplicate(&held, &level("equity:AAPL", When::Above, 100.0)),
+            "a fired watch holds its level no more"
+        );
 
         let mut once = watch(When::Below, 100.0);
         trip_(&mut once, 99.0, 1).expect("fires");
         edit(&mut once, &Map::new(), 2).expect("a bare edit is Restart");
-        assert_eq!(once.state, State::Active);
+        assert_eq!(once.state, State::Active, "a fired watch restarts");
         assert!(
             trip_(&mut once, 99.0, 3).is_some(),
             "once has no minute's floor"
         );
 
         let mut expired = watch(When::Above, 100.0);
-        expired.alert.expires_utc = Some(5);
-        expire(&mut expired, 5);
+        expired.alert.expires_utc = Some(50);
+        assert!(!expire(&mut expired, 49), "a second before its expiry");
+        assert!(expire(&mut expired, 50), "at its expiry");
+        assert_eq!(expired.state, State::Expired);
+        assert!(!expire(&mut expired, 51), "it says so once");
+        assert_eq!(
+            trip_(&mut expired, 101.0, 51),
+            None,
+            "an expired watch is inert"
+        );
+        assert_eq!(expired_text(&expired), "AAPL Greater Than 100.00: expired");
         assert!(
-            edit(&mut expired, &Map::new(), 6).is_err(),
+            edit(&mut expired, &Map::new(), 51).is_err(),
             "still past its expiry"
         );
         let later = json!({"expires_utc": 600});
-        edit(&mut expired, later.as_object().expect("an object"), 6).expect("a new expiry");
-        assert_eq!(expired.state, State::Active);
+        edit(&mut expired, later.as_object().expect("an object"), 51).expect("a new expiry");
+        assert_eq!(expired.state, State::Active, "a later expiry restarts it");
     }
 
     #[test]
@@ -3854,30 +3886,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_add_sounds_and_starts_no_agent_unless_its_notify_says_otherwise() {
-        let default = Notify {
-            toast: true,
-            sound: true,
-            sound_secs: 0,
-            schedule: Schedule::default(),
-            agent: false,
-        };
-        let mut body = json!({"symbol": "equity:SPY", "when": "crosses", "price": 778.1});
-        let (_, alert) = adding(&body, 10).expect("takes");
-        assert_eq!(alert.notify, default, "no notify");
-        body["notify"] = json!({"agent": true});
-        let (_, alert) = adding(&body, 10).expect("takes");
-        assert_eq!(
-            alert.notify,
-            Notify {
-                agent: true,
-                ..default
-            },
-            "the agent alone: the rest default"
-        );
-    }
-
     /// The window's Create alert body, pinned in `plugins/chart/ui/acts.test.ts`.
     #[test]
     fn the_dialogs_body_is_taken() {
@@ -3915,16 +3923,6 @@ mod tests {
             "AAPL Inside Channel (Upper Bound: 110.00, Lower Bound: 100.00)"
         );
         assert_eq!(taji_pane_layout::price_words(0.000_125), "0.000125");
-    }
-
-    #[test]
-    fn a_stopped_row_does_not_block_the_same_level() {
-        let mut held = vec![watch(When::Above, 100.0)];
-        assert!(duplicate(&held, &level("equity:AAPL", When::Above, 100.0)));
-        assert!(!duplicate(&held, &level("equity:AAPL", When::Below, 100.0)));
-        assert!(!duplicate(&held, &level("equity:MSFT", When::Above, 100.0)));
-        trip_(&mut held[0], 101.0, 1).expect("fires");
-        assert!(!duplicate(&held, &level("equity:AAPL", When::Above, 100.0)));
     }
 
     #[test]
@@ -4071,28 +4069,22 @@ mod tests {
         new(trigger, alert, 0)
     }
 
+    /// An add reads its table's value off the table as it stands: refused where
+    /// no table, column or rank holds it, else labelled by the kernel, whose
+    /// label replaces a sent one, and its judgement seeded, firing nothing.
     #[test]
-    fn a_tables_value_on_an_unknown_table_or_column_is_refused() {
-        let mut watch = on("gap", "");
-        assert_eq!(tooled(&mut watch, None), Err("no stored table t".into()));
-        let mut watch = on("nope", "");
-        assert_eq!(
-            tooled(&mut watch, Some(&movers(5))),
-            Err("table t has no column nope".into())
-        );
+    fn a_tables_value_is_refused_or_labelled_and_seeded_at_add() {
         let mut unranked = movers(5);
         unranked.rank = None;
-        let mut watch = on("rank", "");
-        assert_eq!(
-            tooled(&mut watch, Some(&unranked)),
-            Err("table t is not ranked".into())
-        );
-    }
+        for (column, table, why) in [
+            ("gap", None, "no stored table t"),
+            ("nope", Some(movers(5)), "table t has no column nope"),
+            ("rank", Some(unranked), "table t is not ranked"),
+        ] {
+            let mut watch = on(column, "");
+            assert_eq!(tooled(&mut watch, table.as_ref()), Err(why.into()));
+        }
 
-    /// The kernel's label replaces a sent one, and the add seeds the
-    /// judgement off the table as it stands, firing nothing.
-    #[test]
-    fn a_tables_value_is_labelled_and_seeded_at_add() {
         let mut watch = on("gap", "mine");
         chart_interval(&mut watch.trigger, Timeframe::Daily);
         tooled(&mut watch, Some(&movers(5))).expect("a stored column");
@@ -4206,79 +4198,98 @@ mod tests {
             .expect("a fire")
     }
 
+    /// An instant's fire is its instant's, logged when a late poll found it: one
+    /// at a wall time then triggers, a repeating one at the last step of its
+    /// window. Each row is a watch and the seconds past 09:00 ET it is polled at.
     #[test]
-    fn an_instant_watch_fires_one_note_at_its_instant_and_logs_a_late_poll() {
-        let trigger = instant(et_wall(9, 35), None).expect("a valid fire");
+    fn an_instant_watch_fires_at_each_of_its_instants_and_logs_a_late_poll() {
         // 2024-11-29 14:00 UTC is 09:00 ET on the half day; 09:35 ET is 14:35 UTC.
-        let added = 1_732_888_800;
-        let mut w = new(trigger, Alert::default(), added);
-        assert_eq!(next_utc(&w), Some(added + 35 * 60));
-        assert_eq!(ring(&mut w, added + 34 * 60, &ny()), None, "not yet");
-        assert_eq!(
-            ring(&mut w, added + 40 * 60, &ny()).as_deref(),
-            Some("Time alert: 09:35 ET")
-        );
-        assert_eq!(
-            w.fires
-                .iter()
+        let half_day = 1_732_888_800;
+        // 2024-11-27 14:00 UTC is 09:00 ET; the window is 09:35 to 15:45 ET, every 2 h.
+        let whole_day = 1_732_716_000;
+        let repeating: AlertFire = serde_json::from_value(json!({"kind": "et_wall_repeating",
+            "hour": 9, "minute": 35, "every_minutes": 120, "until_before_session_end": 15}))
+        .expect("a fire");
+        for (case, fire, message, added, polls, notes, logged) in [
+            (
+                "a late poll",
+                et_wall(9, 35),
+                "",
+                half_day,
+                vec![34 * 60, 40 * 60, 86_400 * 3],
+                &[("Time alert: 09:35 ET", State::Triggered)][..],
+                &[(35 * 60, Some(40 * 60))][..],
+            ),
+            (
+                "a message of its own",
+                et_wall(9, 35),
+                "Check the open",
+                half_day,
+                vec![40 * 60],
+                &[("Check the open: 09:35 ET", State::Triggered)][..],
+                &[(35 * 60, Some(40 * 60))][..],
+            ),
+            (
+                "a poll on time",
+                et_wall(9, 35),
+                "",
+                half_day,
+                vec![35 * 60],
+                &[("Time alert: 09:35 ET", State::Triggered)][..],
+                &[(35 * 60, None)][..],
+            ),
+            (
+                "each step of a window",
+                repeating,
+                "",
+                whole_day,
+                (0..=7 * 3600).step_by(300).collect(),
+                &[
+                    ("Time alert: 09:35 ET", State::Active),
+                    ("Time alert: 11:35 ET", State::Active),
+                    ("Time alert: 13:35 ET", State::Active),
+                    ("Time alert: 15:35 ET", State::Triggered),
+                ][..],
+                &[
+                    (35 * 60, None),
+                    (155 * 60, None),
+                    (275 * 60, None),
+                    (395 * 60, None),
+                ][..],
+            ),
+        ] {
+            let alert = Alert {
+                message: message.into(),
+                ..Alert::default()
+            };
+            let mut w = new(instant(fire, None).expect("a valid fire"), alert, added);
+            assert_eq!(next_utc(&w), Some(added + 35 * 60), "{case}");
+            let mut seen = Vec::new();
+            for after in polls {
+                if let Some(text) = ring(&mut w, added + after, &ny()) {
+                    seen.push((text, w.state));
+                }
+            }
+            let notes: Vec<_> = (notes.iter())
+                .map(|&(text, state)| (text.to_string(), state))
+                .collect();
+            assert_eq!(seen, notes, "{case}");
+            let fires: Vec<_> = (w.fires.iter())
                 .map(|f| (f.at_utc, f.price, f.logged_utc))
-                .collect::<Vec<_>>(),
-            [(added + 35 * 60, None, Some(added + 40 * 60))],
-            "the fire is its instant's, logged when the late poll found it"
-        );
-        assert_eq!(w.state, State::Triggered);
-        assert_eq!(next_utc(&w), None, "a fired watch has no next");
-        assert_eq!(
-            ring(&mut w, added + 86_400 * 3, &ny()),
-            None,
-            "it fires once"
-        );
-        let trigger = instant(et_wall(9, 35), None).expect("a valid fire");
-        let alert = Alert {
-            message: "Check the open".into(),
-            ..Alert::default()
-        };
-        let mut named = new(trigger, alert, added);
-        assert_eq!(
-            ring(&mut named, added + 40 * 60, &ny()).as_deref(),
-            Some("Check the open: 09:35 ET")
-        );
-        let trigger = instant(et_wall(9, 35), None).expect("a valid fire");
-        let mut on_time = new(trigger, Alert::default(), added);
-        ring(&mut on_time, added + 35 * 60, &ny()).expect("rings");
-        assert_eq!(on_time.fires[0].logged_utc, None, "a poll on time");
+                .collect();
+            let logged: Vec<_> = (logged.iter())
+                .map(|&(at, late): &(i64, Option<i64>)| {
+                    (added + at, None, late.map(|late| added + late))
+                })
+                .collect();
+            assert_eq!(fires, logged, "{case}: the log");
+            assert_eq!(next_utc(&w), None, "{case}: a fired-out watch has no next");
+        }
         assert!(instant(et_wall(25, 0), None).is_err());
         assert!(
             spec(&json!({"fire": {"kind": "et_wall", "hour": 9, "minute": 0}, "calendar": "lse"}))
                 .is_err()
         );
-    }
-
-    #[test]
-    fn a_repeating_instant_fires_each_step_of_its_window_then_triggers() {
-        // 2024-11-27 14:00 UTC is 09:00 ET; the window is 09:35 to 15:45 ET, every 2 h.
-        let fire: AlertFire = serde_json::from_value(json!({"kind": "et_wall_repeating",
-            "hour": 9, "minute": 35, "every_minutes": 120, "until_before_session_end": 15}))
-        .expect("a fire");
-        let added = 1_732_716_000;
-        let mut w = new(instant(fire, None).expect("valid"), Alert::default(), added);
-        let mut seen = Vec::new();
-        for now in (0..=7 * 3600).step_by(300).map(|s| added + s) {
-            if let Some(text) = ring(&mut w, now, &ny()) {
-                seen.push((text, w.state));
-            }
-        }
-        assert_eq!(
-            seen,
-            [
-                ("Time alert: 09:35 ET".to_string(), State::Active),
-                ("Time alert: 11:35 ET".to_string(), State::Active),
-                ("Time alert: 13:35 ET".to_string(), State::Active),
-                ("Time alert: 15:35 ET".to_string(), State::Triggered),
-            ]
-        );
-        assert_eq!(w.fires.len(), 4);
-        assert_eq!(next_utc(&w), None, "a fired-out watch has no next");
     }
 
     #[test]
@@ -4423,9 +4434,13 @@ mod tests {
         );
     }
 
+    /// A schedule is open on its days and hours, read in the display zone. A
+    /// watch still fires while it is closed: the log keeps that fire, muted.
     #[test]
-    fn a_schedule_opens_on_its_days_and_hours() {
+    fn a_fire_outside_its_schedules_days_and_hours_logs_muted() {
         let utc = jiff::tz::TimeZone::UTC;
+        let new_york = jiff::tz::TimeZone::get("America/New_York").expect("zone");
+        let london = jiff::tz::TimeZone::get("Europe/London").expect("zone");
         // 2026-10-14 is a Wednesday; 2026-10-17 a Saturday.
         let wed = |h: i64, m: i64| 1_791_936_000 + h * 3600 + m * 60;
         let sat = |h: i64, m: i64| wed(h, m) + 3 * 86_400;
@@ -4435,29 +4450,90 @@ mod tests {
         let always = Schedule::Named(Hours::Always);
         let weekdays = Schedule::Named(Hours::Weekdays);
         let working = Schedule::Named(Hours::Working);
-        assert!(open(&always, sat(3, 0), &utc));
-        assert!(open(&weekdays, wed(23, 59), &utc));
-        assert!(!open(&weekdays, sat(12, 0), &utc));
-        assert!(open(&working, wed(9, 0), &utc));
-        assert!(!open(&working, wed(18, 0), &utc), "to is exclusive");
-        assert!(!open(&working, wed(8, 59), &utc));
         let night = custom(&["we"], "22:00", "02:00");
-        assert!(open(&night, wed(23, 0), &utc));
-        assert!(open(&night, wed(25, 0), &utc), "past midnight, Wednesday's");
-        assert!(
-            !open(&night, wed(1, 0), &utc),
-            "Tuesday's night is not picked"
+        let all_day = custom(&["we"], "00:00", "00:00");
+        for (schedule, at, zone, told, why) in [
+            (&always, sat(3, 0), &utc, true, "always"),
+            (&weekdays, wed(23, 59), &utc, true, "a weekday"),
+            (&weekdays, sat(12, 0), &utc, false, "a Saturday"),
+            (&working, wed(9, 0), &utc, true, "from is inclusive"),
+            (&working, wed(18, 0), &utc, false, "to is exclusive"),
+            (&working, wed(8, 59), &utc, false, "a minute early"),
+            (&night, wed(23, 0), &utc, true, "Wednesday's night"),
+            (&night, wed(25, 0), &utc, true, "past midnight, Wednesday's"),
+            (
+                &night,
+                wed(1, 0),
+                &utc,
+                false,
+                "Tuesday's night is not picked",
+            ),
+            (&all_day, wed(13, 0), &utc, true, "midnight to midnight"),
+            (
+                &working,
+                wed(13, 0) - 6 * 3600,
+                &new_york,
+                false,
+                "03:00 ET",
+            ),
+            (&working, wed(12, 30), &new_york, false, "08:30 ET"),
+            (&working, wed(12, 30), &london, true, "13:30 in London"),
+        ] {
+            assert_eq!(open(schedule, at, zone), told, "{why}");
+            let mut w = watch(When::Above, 100.0);
+            w.alert.notify.schedule = schedule.clone();
+            let fired = trip(&mut w, 101.0, &[], at, zone).expect("it still fires");
+            assert_eq!(fired.muted, !told, "{why}: muted while closed");
+        }
+
+        let mut w = watch(When::Above, 100.0);
+        w.alert.repeat = Repeat::Every;
+        // Monday's first minute alone: a Wednesday noon is outside it in every zone.
+        w.alert.notify.schedule = custom(&["mo"], "00:00", "00:01");
+        let fired = trip_(&mut w, 101.0, wed(12, 0)).expect("it still fires");
+        assert!(fired.muted, "muted by schedule");
+        assert_eq!(w.fires, [fired], "and the log keeps it");
+        assert_eq!(
+            serde_json::to_value(&w.fires[0]).expect("encodes")["muted"],
+            json!(true)
         );
-        assert!(open(&custom(&["we"], "00:00", "00:00"), wed(13, 0), &utc));
-        let new_york = jiff::tz::TimeZone::get("America/New_York").expect("zone");
+        w.alert.notify.schedule = Schedule::default();
+        let told = trip_(&mut w, 101.0, wed(12, 0) + 60).expect("fires");
+        assert!(!told.muted);
         assert!(
-            !open(&working, wed(13, 0) - 6 * 3600, &new_york),
-            "03:00 ET"
+            serde_json::to_value(told)
+                .expect("encodes")
+                .get("muted")
+                .is_none(),
+            "a told fire carries no muted"
         );
     }
 
+    /// A notify changes only what it names: an add's rest is the default, which
+    /// sounds and starts no agent, and an edit's rest is the row's own.
     #[test]
-    fn an_edits_partial_notify_keeps_the_rest() {
+    fn a_partial_notify_changes_only_what_it_names() {
+        let default = Notify {
+            toast: true,
+            sound: true,
+            sound_secs: 0,
+            schedule: Schedule::default(),
+            agent: false,
+        };
+        let mut body = json!({"symbol": "equity:SPY", "when": "crosses", "price": 778.1});
+        let (_, alert) = adding(&body, 10).expect("takes");
+        assert_eq!(alert.notify, default, "an add with no notify");
+        body["notify"] = json!({"agent": true});
+        let (_, alert) = adding(&body, 10).expect("takes");
+        assert_eq!(
+            alert.notify,
+            Notify {
+                agent: true,
+                ..default
+            },
+            "the agent alone: the rest default"
+        );
+
         let mut w = watch(When::Above, 100.0);
         w.alert.notify.sound = true;
         w.alert.notify.sound_secs = 10;
@@ -4476,50 +4552,9 @@ mod tests {
             assert_eq!(
                 (notify.toast, notify.sound, notify.sound_secs, notify.agent),
                 want,
-                "{patch}"
+                "an edit of {patch}"
             );
         }
-    }
-
-    #[test]
-    fn a_fire_outside_its_schedule_in_the_display_zone_logs_muted() {
-        // Wednesday 12:30 UTC: 08:30 in New York, 13:30 in London.
-        let at = 1_791_936_000 + 12 * 3600 + 30 * 60;
-        let working = || {
-            let mut w = watch(When::Above, 100.0);
-            w.alert.notify.schedule = Schedule::Named(Hours::Working);
-            w
-        };
-        let london = jiff::tz::TimeZone::get("Europe/London").expect("zone");
-        let fired = trip(&mut working(), 101.0, &[], at, &ny()).expect("fires");
-        assert!(fired.muted, "before 09:00 in New York");
-        let fired = trip(&mut working(), 101.0, &[], at, &london).expect("fires");
-        assert!(!fired.muted, "after 09:00 in London");
-
-        let mut w = watch(When::Above, 100.0);
-        w.alert.repeat = Repeat::Every;
-        // Monday's first minute alone: a Wednesday noon is outside it in every zone.
-        w.alert.notify.schedule =
-            serde_json::from_value(json!({"days": ["mo"], "from": "00:00", "to": "00:01"}))
-                .expect("decodes");
-        let noon_wed = 1_791_936_000 + 12 * 3600;
-        let fired = trip_(&mut w, 101.0, noon_wed).expect("it still fires");
-        assert!(fired.muted, "muted by schedule");
-        assert_eq!(w.fires, [fired], "and the log keeps it");
-        assert_eq!(
-            serde_json::to_value(&w.fires[0]).expect("encodes")["muted"],
-            json!(true)
-        );
-        w.alert.notify.schedule = Schedule::default();
-        let told = trip_(&mut w, 101.0, noon_wed + 60).expect("fires");
-        assert!(!told.muted);
-        assert!(
-            serde_json::to_value(told)
-                .expect("encodes")
-                .get("muted")
-                .is_none(),
-            "a told fire carries no muted"
-        );
     }
 
     mod drawings {
@@ -5085,10 +5120,13 @@ mod tests {
             }
         }
 
+        /// A line gone or moved seeds its alert's side again, firing nothing:
+        /// its chart drawn as bricks and back, or the line dragged across the
+        /// price. The next crossing fires.
         #[test]
-        fn a_drawing_goes_quiet_while_its_chart_is_bricks() {
+        fn a_line_back_from_bricks_or_dragged_re_seeds_rather_than_fires() {
             let line = flat(100.0);
-            let sets = spy(&[&line]);
+            let mut sets = spy(&[&line]);
             let mut w = on(&line, json!({"when": "crosses"}), &sets, FRI_1030).expect("binds");
             assert_eq!(relevel(&mut w, &sets, None, true, FRI_1030), None);
             assert_eq!(trip(&mut w, 99.0, &[], 1, &ny()), None, "seeds below");
@@ -5112,6 +5150,26 @@ mod tests {
             assert!(
                 trip(&mut w, 99.0, &[], 4, &ny()).is_some(),
                 "then a crossing"
+            );
+
+            let mut w = on(&line, json!({"when": "crosses"}), &sets, FRI_1030).expect("binds");
+            relevel(&mut w, &sets, None, true, FRI_1030);
+            assert_eq!(trip(&mut w, 101.0, &[], 1, &ny()), None, "seeds above");
+            change(&mut sets, line.id, |one| {
+                one.set_anchors(&taji_chart_objects::AnnotationAnchors::Horizontal {
+                    anchor: Anchor::PriceOnly { price: 102.0 },
+                });
+            });
+            relevel(&mut w, &sets, None, true, FRI_1030);
+            assert_eq!(
+                trip(&mut w, 101.0, &[], 2, &ny()),
+                None,
+                "dragged over the price"
+            );
+            relevel(&mut w, &sets, None, true, FRI_1030);
+            assert!(
+                trip(&mut w, 102.5, &[], 3, &ny()).is_some(),
+                "the price crosses it"
             );
         }
 
@@ -5148,31 +5206,6 @@ mod tests {
             assert!(
                 trip(&mut w, 101.0, &[], slept, &ny()).is_some(),
                 "up through it"
-            );
-        }
-
-        #[test]
-        fn a_drag_across_the_price_re_seeds_rather_than_fires() {
-            let line = flat(100.0);
-            let mut sets = spy(&[&line]);
-            let mut w = on(&line, json!({"when": "crosses"}), &sets, FRI_1030).expect("binds");
-            relevel(&mut w, &sets, None, true, FRI_1030);
-            assert_eq!(trip(&mut w, 101.0, &[], 1, &ny()), None, "seeds above");
-            change(&mut sets, line.id, |one| {
-                one.set_anchors(&taji_chart_objects::AnnotationAnchors::Horizontal {
-                    anchor: Anchor::PriceOnly { price: 102.0 },
-                });
-            });
-            relevel(&mut w, &sets, None, true, FRI_1030);
-            assert_eq!(
-                trip(&mut w, 101.0, &[], 2, &ny()),
-                None,
-                "dragged over the price"
-            );
-            relevel(&mut w, &sets, None, true, FRI_1030);
-            assert!(
-                trip(&mut w, 102.5, &[], 3, &ny()).is_some(),
-                "the price crosses it"
             );
         }
 
@@ -5617,13 +5650,19 @@ mod tests {
         }
     }
 
-    /// A drain's newest trade is the spot, its quotes' mid only while the feed
+    /// A trade's price, or a two-sided quote's mid, is a spot. Of several, a
+    /// drain's newest trade is the spot, its quotes' mid only while the feed
     /// has taken no trade: a mid beside a last would fire a level between the two
     /// on a price that never traded. Robinhood re-sends the 16:00 close after an
     /// extended print: the older print, in the same drain or a later one, leaves
     /// the extended spot.
     #[test]
     fn the_spot_is_the_newest_trade_and_a_mid_only_before_any() {
+        assert_eq!(spot_from(&Update::Quote(quote(99, 101))), Some(100.into()));
+        assert_eq!(spot_from(&Update::Trade(trade(100))), Some(100.into()));
+        assert_eq!(spot_from(&Update::Quote(quote(0, 101))), None, "no bid");
+        assert_eq!(spot_from(&Update::Trade(trade(0))), None, "no price");
+
         // Every price in cents.
         let cents = |price: i64| rust_decimal::Decimal::new(price, 2);
         let quoted = |bid: i64, ask: i64| {
@@ -5722,53 +5761,37 @@ mod tests {
         }
     }
 
+    /// A level's session is the one it names, regular, extended or 24h. Naming
+    /// none, an add takes its chart's and an edit keeps the row's.
     #[test]
-    fn a_session_is_regular_extended_or_24h() {
+    fn a_levels_session_is_the_one_it_names_else_its_charts() {
+        let held = |trigger: Trigger| match trigger {
+            Trigger::Level { session, .. } => session,
+            Trigger::Instant { .. } => unreachable!("a level"),
+        };
         let session = |word: Value| {
             let body =
                 json!({"symbol": "equity:SPY", "when": "above", "price": 1, "session": word});
-            adding(&body, 0).map(|(trigger, _)| match trigger {
-                Trigger::Level { session, .. } => session,
-                Trigger::Instant { .. } => unreachable!("a level"),
-            })
+            adding(&body, 0).map(|(trigger, _)| held(trigger))
         };
         assert_eq!(session(Value::Null), Ok(BarSession::Regular));
         assert_eq!(session(json!("regular")), Ok(BarSession::Regular));
         assert_eq!(session(json!("extended")), Ok(BarSession::Extended));
         assert_eq!(session(json!("24h")), Ok(BarSession::H24));
         for bad in [json!("overnight"), json!(1)] {
-            assert!(session(bad).is_err());
+            assert!(session(bad.clone()).is_err(), "{bad}");
         }
-        let mut w = new(level("equity:SPY", When::Above, 1.0), Alert::default(), 0);
-        let patch = json!({"session": "extended"});
-        edit(&mut w, patch.as_object().expect("an object"), 0).expect("edits");
-        assert!(matches!(
-            w.trigger,
-            Trigger::Level {
-                session: BarSession::Extended,
-                ..
-            }
-        ));
-        let patch = json!({"price": 2});
-        edit(&mut w, patch.as_object().expect("an object"), 0).expect("edits");
-        assert!(
-            matches!(
-                w.trigger,
-                Trigger::Level {
-                    session: BarSession::Extended,
-                    ..
-                }
-            ),
-            "an edit keeps the row's session"
-        );
-    }
 
-    /// No `session`: the chart's; one named stays.
-    #[test]
-    fn a_level_takes_its_charts_session_when_it_names_none() {
-        let bound = |body: Value, chart: BarSession| {
-            let named = !body["session"].is_null();
-            let (mut trigger, alert) = adding(&body, 0).expect("parses");
+        let mut price = json!({"symbol": "equity:SPY", "when": "above", "price": 1});
+        for (named, chart, want) in [
+            (None, BarSession::Extended, BarSession::Extended),
+            (None, BarSession::Regular, BarSession::Regular),
+            (Some("regular"), BarSession::Extended, BarSession::Regular),
+        ] {
+            if let Some(word) = named {
+                price["session"] = json!(word);
+            }
+            let (mut trigger, alert) = adding(&price, 0).expect("parses");
             bind(
                 &mut trigger,
                 &alert,
@@ -5778,25 +5801,20 @@ mod tests {
                 &IndicatorHost::of(defs::DEFS),
                 DeskId::new(),
                 chart,
-                named,
+                named.is_some(),
             )
             .expect("binds");
-            match trigger {
-                Trigger::Level { session, .. } => session,
-                Trigger::Instant { .. } => unreachable!("a level"),
-            }
-        };
-        let mut price = json!({"symbol": "equity:SPY", "when": "above", "price": 1});
-        assert_eq!(
-            bound(price.clone(), BarSession::Extended),
-            BarSession::Extended
-        );
-        assert_eq!(
-            bound(price.clone(), BarSession::Regular),
-            BarSession::Regular
-        );
-        price["session"] = json!("regular");
-        assert_eq!(bound(price, BarSession::Extended), BarSession::Regular);
+            assert_eq!(held(trigger), want, "{named:?} on a chart in {chart:?}");
+        }
+
+        let mut w = new(level("equity:SPY", When::Above, 1.0), Alert::default(), 0);
+        for (patch, why) in [
+            (json!({"session": "extended"}), "an edit names it"),
+            (json!({"price": 2}), "an edit keeps the row's session"),
+        ] {
+            edit(&mut w, patch.as_object().expect("an object"), 0).expect("edits");
+            assert_eq!(held(w.trigger.clone()), BarSession::Extended, "{why}");
+        }
     }
 
     /// A pane's pick, else the class's default; `24h` reads `24h`, pre and
@@ -5924,14 +5942,6 @@ mod tests {
             let (_, span) = window_of(&watch).expect("a move has a window");
             assert_eq!(span.session, hours(session), "a move's bars");
         }
-    }
-
-    #[test]
-    fn a_spot_is_a_lone_trade_or_a_lone_quotes_mid() {
-        assert_eq!(spot_from(&Update::Quote(quote(99, 101))), Some(100.into()));
-        assert_eq!(spot_from(&Update::Trade(trade(100))), Some(100.into()));
-        assert_eq!(spot_from(&Update::Quote(quote(0, 101))), None);
-        assert_eq!(spot_from(&Update::Trade(trade(0))), None);
     }
 
     mod indicators {
@@ -6136,55 +6146,114 @@ mod tests {
             (a - b).abs() <= 1e-9 * b.abs().max(1.0)
         }
 
+        /// An alert reads its plot's value at the bar now, as its source or as
+        /// its level, and fires on that and not on the price; the fire keeps the
+        /// spot. Each row is one watch and its polls: the bars, the spot, the
+        /// source's value, the level and whether it fires.
         #[test]
-        fn rsi_greater_than_70_fires_on_the_plot_not_the_price() {
-            let body = json!({"symbol": "equity:SPY", "when": "above", "of": ind("rsi", json!({"length": 14}), "rsi"), "price": 70});
-            let mut w = watching(body.clone()).expect("binds");
-            assert_eq!(w.message(), "rsi (14) Greater Than 70.00 on SPY, 1D");
-            let calm = daily(300);
-            let (why, fired) = poll(&mut w, &calm, 101.0, 1);
-            assert_eq!((why, fired), (None, None));
-            let rsi = direct("rsi", json!({"length": 14}), "rsi", &calm);
-            assert!(*rsi.last().unwrap() < 70.0);
-            assert!(close(w.of_value.expect("a value"), *rsi.last().unwrap()));
-            assert_eq!(w.level, Some(Level::Price(70.0)));
-            let hot = then(daily(300), 20, 2.0);
-            let (why, fired) = poll(&mut w, &hot, 150.0, 2);
-            assert_eq!(why, None);
-            let rsi = direct("rsi", json!({"length": 14}), "rsi", &hot);
-            assert!(close(w.of_value.expect("a value"), *rsi.last().unwrap()));
-            assert!(*rsi.last().unwrap() > 70.0);
-            assert_eq!(
-                fired.expect("fires").price,
-                Some(150.0),
-                "the fire keeps the spot"
+        fn an_alert_on_a_plot_judges_its_value_at_the_bar_now() {
+            let last = |name: &str, params: &Value, plot: &str, bars: &[Bar]| {
+                *direct(name, params.clone(), plot, bars).last().unwrap()
+            };
+            let (calm, hot) = (daily(300), then(daily(300), 20, 2.0));
+            let (length, period) = (json!({"length": 14}), json!({"period": 20}));
+            let (cool, heated) = (
+                last("rsi", &length, "rsi", &calm),
+                last("rsi", &length, "rsi", &hot),
             );
-        }
-
-        #[test]
-        fn price_crossing_ema_20_seeds_then_fires() {
-            let ema = ind("ema", json!({"period": 20}), "ema");
-            let mut w = watching(json!({"symbol": "equity:SPY", "when": "crosses", "price": ema}))
-                .expect("binds");
-            assert_eq!(w.message(), "SPY, 1D Crossing ema (20)");
-            let bars = daily(300);
-            let level = *direct("ema", json!({"period": 20}), "ema", &bars)
-                .last()
-                .unwrap();
-            assert_eq!(
-                poll(&mut w, &bars, level - 1.0, 1),
-                (None, None),
-                "seeds below"
+            assert!(cool < 70.0 && heated > 70.0, "{cool}, then {heated}");
+            let ema = last("ema", &period, "ema", &calm);
+            let macd = json!({"fast": 12, "slow": 26, "signal": 9});
+            let risen = then(daily(300), 10, 2.0);
+            let (line, signal) = (
+                last("macd", &macd, "macd", &risen),
+                last("macd", &macd, "signal", &risen),
             );
-            match w.level {
-                Some(Level::Price(at)) => assert!(close(at, level)),
-                other => panic!("{other:?}"),
+            assert!(line > signal, "a rise lifts the line over its signal");
+            // Two sessions of 5m bars: day one at 100, day two at 200 and 210. A
+            // session VWAP restarts: day two's is its own bars' alone.
+            let open = |day: i8| {
+                jiff::civil::date(2024, 3, day)
+                    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                    .expect("a date")
+                    .timestamp()
+                    .as_second()
+                    + 14 * 3600
+                    + 1800
+            };
+            let flat = |time: i64, price: f64, volume: f64| Bar {
+                volume,
+                ..oc(time, price)
+            };
+            let mut two_days: Bars = (0..78)
+                .map(|k| flat(open(4) + k * 300, 100.0, 10.0))
+                .collect();
+            two_days.extend((0..6).map(|k| {
+                let up = k % 2 == 1;
+                flat(
+                    open(5) + k * 300,
+                    if up { 210.0 } else { 200.0 },
+                    if up { 3.0 } else { 1.0 },
+                )
+            }));
+            let second_day = (3.0 * (200.0 + 3.0 * 210.0)) / 12.0;
+            for (body, message, polls) in [
+                (
+                    json!({"symbol": "equity:SPY", "when": "above", "of": ind("rsi", length, "rsi"), "price": 70}),
+                    "rsi (14) Greater Than 70.00 on SPY, 1D",
+                    vec![
+                        (&calm, 101.0, cool, 70.0, false),
+                        (&hot, 150.0, heated, 70.0, true),
+                    ],
+                ),
+                (
+                    json!({"symbol": "equity:SPY", "when": "crosses", "price": ind("ema", period, "ema")}),
+                    "SPY, 1D Crossing ema (20)",
+                    vec![
+                        (&calm, ema - 1.0, ema - 1.0, ema, false),
+                        (&calm, ema + 1.0, ema + 1.0, ema, true),
+                    ],
+                ),
+                // No title: the catalog name and the params' values in key order, as the window's fallback reads them.
+                (
+                    json!({"symbol": "equity:SPY", "when": "above", "of": ind("macd", macd.clone(), "macd"),
+                        "price": ind("macd", macd, "signal")}),
+                    "macd (12, 9, 26) Greater Than macd (12, 9, 26) on SPY, 1D",
+                    vec![(&risen, 100.0, line, signal, true)],
+                ),
+                (
+                    json!({"symbol": "equity:SPY", "when": "crosses", "interval": "5m",
+                        "price": ind("vwap", json!({"anchor": "session"}), "vwap")}),
+                    "SPY, 5m Crossing vwap (session)",
+                    vec![(&two_days, 190.0, 190.0, second_day, false)],
+                ),
+            ] {
+                let mut w = watching(body.clone()).expect("binds");
+                assert_eq!(w.message(), message);
+                for (now, (bars, spot, of, level, fires)) in (1..).zip(polls) {
+                    let (why, fired) = poll(&mut w, bars, spot, now);
+                    assert_eq!(why, None, "{message} at {spot}");
+                    let value = w.of_value.expect("a value");
+                    assert!(close(value, of), "{message}: {value} against {of}");
+                    match w.level {
+                        Some(Level::Price(at)) => {
+                            assert!(close(at, level), "{message}: {at} against {level}");
+                        }
+                        other => panic!("{message}: {other:?}"),
+                    }
+                    if body["of"].is_null() {
+                        assert_eq!(value, spot, "a price source is the spot");
+                    }
+                    if body["price"].is_number() {
+                        assert_eq!(w.level, Some(Level::Price(level)), "a number is itself");
+                    }
+                    assert_eq!(
+                        fired.map(|f| f.price),
+                        fires.then_some(Some(spot)),
+                        "{message} at {spot}: the fire keeps the spot"
+                    );
+                }
             }
-            assert_eq!(w.of_value, Some(level - 1.0), "a price source is the spot");
-            assert!(
-                poll(&mut w, &bars, level + 1.0, 2).1.is_some(),
-                "up through the EMA"
-            );
         }
 
         #[test]
@@ -6207,85 +6276,6 @@ mod tests {
                 .filter(|&n| poll(&mut w, &bars[..=n], 100.0, n as i64 * 60).1.is_some())
                 .collect();
             assert_eq!(fired.first(), Some(&want));
-        }
-
-        #[test]
-        fn macds_plot_against_its_signal() {
-            let macd = json!({"fast": 12, "slow": 26, "signal": 9});
-            let mut w = watching(json!({
-                "symbol": "equity:SPY",
-                "when": "above",
-                "of": ind("macd", macd.clone(), "macd"),
-                "price": ind("macd", macd.clone(), "signal"),
-            }))
-            .expect("binds");
-            // No title: the catalog name and the params' values in key order, as the window's fallback reads them.
-            assert_eq!(
-                w.message(),
-                "macd (12, 9, 26) Greater Than macd (12, 9, 26) on SPY, 1D"
-            );
-            let bars = then(daily(300), 10, 2.0);
-            let (line, signal) = (
-                *direct("macd", macd.clone(), "macd", &bars).last().unwrap(),
-                *direct("macd", macd, "signal", &bars).last().unwrap(),
-            );
-            let (why, fired) = poll(&mut w, &bars, 100.0, 1);
-            assert_eq!(why, None);
-            assert!(close(w.of_value.unwrap(), line));
-            match w.level {
-                Some(Level::Price(at)) => assert!(close(at, signal)),
-                other => panic!("{other:?}"),
-            }
-            assert_eq!(fired.is_some(), line > signal);
-            assert!(line > signal, "a rise lifts the line over its signal");
-        }
-
-        /// Two sessions of 5m bars: day one at 100, day two at 200 and 210.
-        /// A session VWAP restarts: day two's is its own bars' alone.
-        #[test]
-        fn a_session_vwap_starts_again_each_day() {
-            let vwap = json!({"anchor": "session"});
-            let mut w = watching(json!({
-                "symbol": "equity:SPY",
-                "when": "crosses",
-                "price": ind("vwap", vwap, "vwap"),
-                "interval": "5m",
-            }))
-            .expect("binds");
-            let open = |day: i8| {
-                jiff::civil::date(2024, 3, day)
-                    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-                    .expect("a date")
-                    .timestamp()
-                    .as_second()
-                    + 14 * 3600
-                    + 1800
-            };
-            let flat = |time: i64, price: f64, volume: f64| Bar {
-                time,
-                open: price,
-                high: price,
-                low: price,
-                close: price,
-                volume,
-            };
-            let mut bars: Bars = (0..78)
-                .map(|k| flat(open(4) + k * 300, 100.0, 10.0))
-                .collect();
-            bars.extend((0..6).map(|k| {
-                let up = k % 2 == 1;
-                flat(
-                    open(5) + k * 300,
-                    if up { 210.0 } else { 200.0 },
-                    if up { 3.0 } else { 1.0 },
-                )
-            }));
-            let want = (3.0 * (200.0 + 3.0 * 210.0)) / 12.0;
-            assert_eq!(poll(&mut w, &bars, 190.0, 1).0, None);
-            match w.level {
-                Some(Level::Price(at)) => assert!(close(at, want), "{at} against {want}"),
-                other => panic!("{other:?}"),
-            }
         }
 
         #[test]
@@ -6370,6 +6360,9 @@ mod tests {
             assert_eq!(trip(&mut w, 1.0, &[], 2, &ny()), None);
         }
 
+        /// By the built-in's own offset, or one its params choose. A Desk's own
+        /// `ichimoku` draws where its script says, never by the built-in's
+        /// lagging span; another Desk's is the built-in's.
         #[test]
         fn an_alert_reads_an_offset_plot_where_the_chart_draws_it() {
             let read = |plot: Value, bars: &Bars| {
@@ -6395,6 +6388,23 @@ mod tests {
             let value = read(ind("ema", json!({"period": 5, "offset": 3}), "ema"), &bars);
             assert!(close(value, ema[ema.len() - 4]), "an offset chosen");
             assert!(!close(value, ema[ema.len() - 1]), "an offset chosen");
+
+            let (host, desk) = (IndicatorHost::of(defs::DEFS), DeskId::new());
+            host.customs.insert(
+                Some(desk),
+                taji_indicators_host::customs::Version {
+                    name: "ichimoku".into(),
+                    n: 1,
+                    source: "".into(),
+                    manifest: Some(crate::customs::tests::manifest()),
+                    held: None,
+                },
+            );
+            let one: Operand =
+                serde_json::from_value(ind("ichimoku@1", json!({"displacement": 26}), "chikou"))
+                    .expect("an operand");
+            assert_eq!(offset(&one, &host, desk), Some(0), "the Desk's own");
+            assert_eq!(offset(&one, &host, DeskId::new()), Some(-25), "another's");
         }
 
         /// `source` as the Desk's custom `name@n`, its manifest the lane's.
@@ -6410,28 +6420,6 @@ mod tests {
                 manifest: Some(manifest),
                 held: None,
             }
-        }
-
-        /// A Desk's own `ichimoku` draws where its script says, never by the
-        /// built-in's lagging span; another Desk's is the built-in's.
-        #[test]
-        fn an_alert_on_a_desks_own_custom_reads_no_offset_of_the_built_in_of_its_name() {
-            let (host, desk) = (IndicatorHost::of(defs::DEFS), DeskId::new());
-            host.customs.insert(
-                Some(desk),
-                taji_indicators_host::customs::Version {
-                    name: "ichimoku".into(),
-                    n: 1,
-                    source: "".into(),
-                    manifest: Some(crate::customs::tests::manifest()),
-                    held: None,
-                },
-            );
-            let one: Operand =
-                serde_json::from_value(ind("ichimoku@1", json!({"displacement": 26}), "chikou"))
-                    .expect("an operand");
-            assert_eq!(offset(&one, &host, desk), Some(0));
-            assert_eq!(offset(&one, &host, DeskId::new()), Some(-25));
         }
 
         #[test]
@@ -6785,8 +6773,12 @@ mod note {
         json!({"product": {"name": "fake.levels", "column": "call_wall"}})
     }
 
+    /// A fire wears the badge of the study that tested it, else says untested. A
+    /// tool's is the finished study that ranks its table. A plot's is the study
+    /// of the watch's own condition, else one of another condition on the plot,
+    /// its subject's (Amendment 4).
     #[test]
-    fn a_tool_operand_reads_the_lead_of_the_study_that_ranks_its_table_else_untested() {
+    fn a_fire_wears_the_badge_of_the_study_that_tested_its_operand() {
         let (host, desk) = host();
         let dir = tempfile::tempdir().unwrap();
         let watch = watch_on(
@@ -6800,11 +6792,34 @@ mod note {
         );
         let events = json!({"rank": "t1", "top": 5, "each": "week"});
         stored(dir.path(), "s1", 100, "failed", events.clone(), &[]);
-        assert!(text(&watch, &host, desk, dir.path()).ends_with(" · rank: untested"));
+        let said = text(&watch, &host, desk, dir.path());
+        assert!(
+            said.ends_with(" · rank: untested"),
+            "a failed study: {said}"
+        );
         stored(dir.path(), "s2", 100, "done", events, &["6 of 10"]);
-        assert!(text(&watch, &host, desk, dir.path()).ends_with(
-            " · rank: tested on equity:SIMA, top 5 each week: 6 of 10: insufficient: 3 periods"
-        ));
+        let said = text(&watch, &host, desk, dir.path());
+        assert!(
+            said.ends_with(
+                " · rank: tested on equity:SIMA, top 5 each week: 6 of 10: insufficient: 3 periods"
+            ),
+            "{said}"
+        );
+
+        let other = trigger(rsi("rsi@1"));
+        stored(dir.path(), "s3", 200, "done", other, &["2 of 3"]);
+        let watch = watch_on(rsi("rsi@1"), "crosses_up");
+        let fell_back = text(&watch, &host, desk, dir.path());
+        assert!(
+            fell_back.contains("Crossing 30.00: 2 of 3: "),
+            "{fell_back}"
+        );
+        let mut own = trigger(rsi("rsi@1"));
+        own["trigger"]["when"] = json!("crosses_up");
+        stored(dir.path(), "s4", 100, "done", own, &["1 of 3"]);
+        let matched = text(&watch, &host, desk, dir.path());
+        assert!(matched.contains("Crossing Up 30.00: 1 of 3: "), "{matched}");
+        assert!(!matched.contains("2 of 3"), "{matched}");
     }
 
     #[test]
@@ -6941,50 +6956,14 @@ mod note {
     const REACH: &str = "Reaches a.example.com.";
     const SAID: &str = "Read fake@2, written on this machine: untested";
 
-    /// `fake.levels` served by `fake@2`, as `Registry::written` says it.
-    fn fake(product: &str) -> Option<(String, Vec<String>, Vec<String>)> {
-        (product == "fake.levels")
-            .then(|| ("fake@2".into(), vec!["a.example.com".into()], Vec::new()))
-    }
-
+    /// A fire is its note, then a product operand's badge: with the version and
+    /// the hosts of the written plugin that serves it, the version alone where
+    /// it reaches none, the badge alone where no written plugin serves it. A
+    /// number or the spot adds nothing.
     #[test]
     fn a_written_products_operand_carries_its_version_badge_and_hosts() {
         let (host, desk) = host();
         let dir = tempfile::tempdir().unwrap();
-        let watch = watch_on(product(), "crosses");
-        let said = fire_text(&watch, Some(31.0), &host, desk, Some(dir.path()), &fake);
-        assert_eq!(
-            said,
-            format!(
-                "{} · call_wall: {SAID}. Reaches a.example.com",
-                note_text(&watch, Some(31.0))
-            )
-        );
-        // A product no written plugin serves reads its badge alone.
-        assert_eq!(
-            text(&watch, &host, desk, dir.path()),
-            format!("{} · call_wall: untested", note_text(&watch, Some(31.0)))
-        );
-        // A backend reaching no host names its version alone.
-        let backend = |_: &str| Some(("calc@1".to_owned(), Vec::new(), Vec::new()));
-        let said = fire_text(&watch, Some(31.0), &host, desk, Some(dir.path()), &backend);
-        assert!(
-            said.ends_with(" · call_wall: Read calc@1, written on this machine: untested"),
-            "{said}"
-        );
-    }
-
-    #[test]
-    fn a_number_or_the_spot_adds_nothing() {
-        let (host, desk) = host();
-        let dir = tempfile::tempdir().unwrap();
-        for of in [json!("price"), json!(12.5)] {
-            let watch = watch_on(of, "crosses");
-            assert_eq!(
-                text(&watch, &host, desk, dir.path()),
-                note_text(&watch, Some(31.0))
-            );
-        }
         let plain = new(
             serde_json::from_value(
                 json!({"symbol": "equity:SIMA", "when": "crosses", "price": 30,
@@ -6994,32 +6973,40 @@ mod note {
             Alert::default(),
             0,
         );
-        assert_eq!(
-            text(&plain, &host, desk, dir.path()),
-            note_text(&plain, Some(31.0))
-        );
-    }
-
-    /// Amendment 4: a study of another condition on the same plot is the
-    /// subject's badge, and the watch's own condition's study wins over it.
-    #[test]
-    fn the_watchs_own_condition_is_matched_before_the_subject() {
-        let (host, desk) = host();
-        let dir = tempfile::tempdir().unwrap();
-        let other = trigger(rsi("rsi@1"));
-        stored(dir.path(), "s1", 200, "done", other, &["2 of 3"]);
-        let watch = watch_on(rsi("rsi@1"), "crosses_up");
-        let fell_back = text(&watch, &host, desk, dir.path());
-        assert!(
-            fell_back.contains("Crossing 30.00: 2 of 3: "),
-            "{fell_back}"
-        );
-
-        let mut own = trigger(rsi("rsi@1"));
-        own["trigger"]["when"] = json!("crosses_up");
-        stored(dir.path(), "s2", 100, "done", own, &["1 of 3"]);
-        let matched = text(&watch, &host, desk, dir.path());
-        assert!(matched.contains("Crossing Up 30.00: 1 of 3: "), "{matched}");
-        assert!(!matched.contains("2 of 3"), "{matched}");
+        let fake = Some(("fake@2", &["a.example.com"][..]));
+        let nowhere: &[&str] = &[];
+        for (watch, server, added) in [
+            (
+                watch_on(product(), "crosses"),
+                fake,
+                format!(" · call_wall: {SAID}. Reaches a.example.com"),
+            ),
+            (
+                watch_on(product(), "crosses"),
+                Some(("calc@1", nowhere)),
+                " · call_wall: Read calc@1, written on this machine: untested".into(),
+            ),
+            (
+                watch_on(product(), "crosses"),
+                None,
+                " · call_wall: untested".into(),
+            ),
+            (watch_on(json!("price"), "crosses"), None, String::new()),
+            (watch_on(json!(12.5), "crosses"), None, String::new()),
+            (plain, None, String::new()),
+        ] {
+            // The plugin that serves `fake.levels`, as `Registry::written` says it.
+            let written = |product: &str| {
+                let (name, hosts) = server.filter(|_| product == "fake.levels")?;
+                let hosts: Vec<String> = hosts.iter().map(|&host| host.to_owned()).collect();
+                Some((name.to_owned(), hosts, Vec::new()))
+            };
+            let said = fire_text(&watch, Some(31.0), &host, desk, Some(dir.path()), &written);
+            assert_eq!(
+                said,
+                note_text(&watch, Some(31.0)) + &added,
+                "served by {server:?}"
+            );
+        }
     }
 }

@@ -423,8 +423,19 @@ mod tests {
         ] {
             assert_eq!(refusal(&source), sentence, "{case}");
         }
+
+        // Recursion keeps naga's words and names the fix.
+        let error = refusal(&after("fn f(x: f32) -> f32 { return f(x); }"));
+        assert!(error.starts_with("line 4: "), "{error}");
+        assert!(error.ends_with(&format!(": {RECURSION}")), "{error}");
+        let mutual = "fn f(x: f32) -> f32 { return g(x); }\nfn g(x: f32) -> f32 { return f(x); }";
+        let error = refusal(&after(mutual));
+        assert!(error.starts_with("line "), "{error}");
+        assert!(error.ends_with(&format!(": {RECURSION}")), "{error}");
     }
 
+    /// A source past a cap is refused naming it, one long chain among them,
+    /// which overflows no stack.
     #[test]
     fn a_sources_bytes_functions_and_expressions_are_capped() {
         let source = format!("{PLAIN}//{}\n", "x".repeat(MAX_SOURCE));
@@ -465,24 +476,7 @@ mod tests {
             ),
             "{error}"
         );
-    }
 
-    #[test]
-    fn recursion_keeps_nagas_words_and_names_the_fix() {
-        let direct = format!("{PLAIN}fn f(x: f32) -> f32 {{ return f(x); }}\n");
-        let error = refusal(&direct);
-        assert!(error.starts_with("line 4: "), "{error}");
-        assert!(error.ends_with(&format!(": {RECURSION}")), "{error}");
-        let mutual = format!(
-            "{PLAIN}fn f(x: f32) -> f32 {{ return g(x); }}\nfn g(x: f32) -> f32 {{ return f(x); }}\n"
-        );
-        let error = refusal(&mutual);
-        assert!(error.starts_with("line "), "{error}");
-        assert!(error.ends_with(&format!(": {RECURSION}")), "{error}");
-    }
-
-    #[test]
-    fn a_long_chain_is_refused_not_a_stack_overflow() {
         // A default test thread (2 MB) aborts on 700 terms parsed in place.
         let chain = |terms: usize| {
             let sum = vec!["in.t"; terms].join(" + ");

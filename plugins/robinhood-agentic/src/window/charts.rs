@@ -416,14 +416,20 @@ mod tests {
     }
 
     /// A chart with a free slot takes a new bars symbol before a full one evicts; once every chart is full, the first
-    /// that evicts does, on its own comparisons alone.
+    /// that evicts does, on its own comparisons alone. A full chart names its main to a new bars symbol only while
+    /// every chart is full and none evicts; chart 1's main alone refuses another symbol's ticks and book.
     #[test]
-    fn a_free_slot_wins_over_an_eviction_and_eviction_is_per_chart() {
+    fn a_full_chart_evicts_or_refuses_only_when_every_chart_is_full() {
+        use crate::window::refusals::Refusals;
+
         let mut page = Page::default();
         let first = roots(0, 10);
         let steps = page.settle(&bars(&first), 0);
         assert_eq!(steps.len(), 10);
         assert!(steps.iter().all(|(i, _)| *i == 0), "chart 1 takes ten");
+        let r = Refusals::default();
+        r.chart(page.charts.refused());
+        assert_eq!(r.why(DataProduct::Bars, "/G0"), None, "chart 2 has room");
         // Chart 1's comparisons let go and resident past 60 s: evictable, yet chart 2 has room.
         let mut held = vec![first[0].clone()];
         held.extend(roots(10, 1));
@@ -443,24 +449,11 @@ mod tests {
                 (0, Steer::Compare("/F30".into()))
             ]
         );
-    }
-
-    /// A full chart names its main to a new bars symbol only while every chart is full; chart 1's main alone refuses
-    /// another symbol's ticks and book.
-    #[test]
-    fn a_full_chart_refuses_only_when_every_chart_is_full_and_ticks_are_chart_ones() {
-        use crate::window::refusals::Refusals;
-
-        let mut page = Page::default();
-        let mut held = roots(0, 10);
-        page.settle(&bars(&held), 0);
-        let r = Refusals::default();
-        r.chart(page.charts.refused());
-        assert_eq!(r.why(DataProduct::Bars, "/G0"), None, "chart 2 has room");
-        held.extend(roots(10, 20));
+        // Chart 1's comparisons held again: nothing evicts.
+        held.extend(roots(2, 8));
         held.push("BTC/USD:CXBITS".into());
-        let steps = page.settle(&bars(&held), 1_000);
-        assert_eq!(steps.len(), 20, "BTC finds no room: {steps:?}");
+        let steps = page.settle(&bars(&held), 100_000);
+        assert_eq!(steps, [], "BTC finds no room");
         r.chart(page.charts.refused());
         let full = Some("Robinhood Legend's chart is showing /F0 for another pane");
         assert_eq!(r.why(DataProduct::Bars, "BTC/USD:CXBITS").as_deref(), full);
@@ -513,10 +506,11 @@ mod tests {
         assert!(!page.charts.free(), "every chart ridden");
     }
 
-    /// An answered read keeps its chart for the live hold that follows, which so rides another, and asks no step: the
-    /// next read takes the main in one, whatever the chart still compares.
+    /// An answered read's chart stays the reads'. The live hold that follows it rides another chart, and the next read
+    /// takes the main in one step, whatever the chart still compares. A symbol read, then held live, streams from the
+    /// one chart it was placed on: a main left on the reads' chart is no live hold and is not set back to 1m.
     #[test]
-    fn a_read_after_an_answered_one_takes_one_step() {
+    fn an_answered_reads_chart_stays_free_for_the_next_read() {
         let mut page = Page::default();
         let mut holds = bars(&["/MES".into()]);
         page.settle(&holds, 0);
@@ -536,22 +530,15 @@ mod tests {
         holds.reads = set(&["/HG"]);
         let steps = page.settle(&holds, 2_000);
         assert_eq!(steps, [(1, Steer::Main("/HG".into()))]);
-        let half = Some(Interval::HalfHour);
-        let due = page
-            .charts
-            .due(half, &[Some(Interval::OneMinute); 3], |_| true);
+        let (half, minute) = (Some(Interval::HalfHour), Some(Interval::OneMinute));
+        let due = page.charts.due(half, &[minute; 3], |_| true);
         assert_eq!(due, Some((1, "/HG".into(), Interval::HalfHour)));
 
         holds.reads.clear();
         assert_eq!(page.settle(&holds, 60_000), []);
         holds.kept = false;
         assert_eq!(page.settle(&holds, 70_000), []);
-    }
 
-    /// A symbol read, then held live, streams from the one chart it was placed on: the chart it was read on is free for
-    /// each next read, a main left there no live hold, and is not set back to 1m.
-    #[test]
-    fn a_symbol_held_live_leaves_the_chart_it_was_read_on_free() {
         let mut page = Page::default();
         let mut holds = ChartHolds::default();
         for (n, symbol) in ["/NG", "/HG", "/CL", "/ZC"].into_iter().enumerate() {
@@ -568,7 +555,6 @@ mod tests {
             assert_eq!(page.settle(&holds, at + 61_000), [], "{symbol} stays");
             assert!(page.charts.free(), "after {symbol}");
             assert_eq!(page.charts.idle(), 0);
-            let (half, minute) = (Some(Interval::HalfHour), Some(Interval::OneMinute));
             let due = page.charts.due(None, &[half, minute, minute], |_| true);
             assert_eq!(due, None, "after {symbol}");
         }
@@ -601,18 +587,9 @@ mod tests {
         assert!(page.charts.free());
     }
 
-    /// The symbol a chart is set to an interval for is one it streams for a hold: a comparison, where nothing holds the main.
-    #[test]
-    fn a_chart_is_set_to_1m_for_a_comparison_a_live_hold_rides() {
-        let mut page = Page::default();
-        page.charts.adopt(0, vec!["/NQ".into()], 0);
-        assert_eq!(page.settle(&bars(&["/NQ".into()]), 0), []);
-        let due = page.charts.due(None, &[Some(Interval::Daily); 3], |_| true);
-        assert_eq!(due, Some((0, "/NQ".into(), Interval::OneMinute)));
-    }
-
     /// A chart live bars ride is set back to 1m before a lower chart is set to a read's interval, and one that cannot
-    /// draw its symbol is never set.
+    /// draw its symbol is never set. The symbol a chart is set for is one it streams for a hold: a comparison, where
+    /// nothing holds the main.
     #[test]
     fn a_live_charts_interval_is_set_before_a_reads() {
         let mut page = Page::default();
@@ -639,6 +616,13 @@ mod tests {
         assert_eq!(due([minute, minute, None], |_| true), read);
         assert_eq!(due([minute, day, None], |i| i != 1), read);
         assert_eq!(due([day, minute, None], |_| true), None);
+
+        let mut page = Page::default();
+        page.charts.adopt(0, vec!["/NQ".into()], 0);
+        assert_eq!(page.settle(&bars(&["/NQ".into()]), 0), []);
+        let due = page.charts.due(None, &[day; 3], |_| true);
+        let comparison = Some((0, "/NQ".into(), Interval::OneMinute));
+        assert_eq!(due, comparison, "a comparison a live hold rides");
     }
 
     /// A read on chart 1, at D an equity's implied volatility need, refuses no tick or book hold: each moves the read
@@ -687,9 +671,10 @@ mod tests {
         }
     }
 
-    /// A page whose build added no further chart has one: a live hold on it leaves no chart free for a read.
+    /// A page whose build added no further chart has one: a live hold on it leaves none free for a read at another
+    /// interval than 1m, which is refused at once until that hold leaves; one at 1m never is.
     #[test]
-    fn a_one_chart_page_has_no_chart_for_a_read_once_a_live_hold_rides_it() {
+    fn a_read_is_refused_only_while_no_chart_is_free() {
         let mut page = Page {
             charts: Charts::new(1),
             ..Page::default()
@@ -700,20 +685,17 @@ mod tests {
         holds.reads = set(&["BTC/USD:CXBITS"]);
         assert_eq!(page.settle(&holds, 1_000), []);
         assert_eq!(page.charts.wanted(1, Some(Interval::Hour)), None);
-    }
 
-    /// A read at another interval than 1m is refused at once while no chart is free for it; one at 1m never is.
-    #[test]
-    fn a_read_is_refused_only_while_no_chart_is_free() {
         let stream = WindowStream::window(super::super::stream::tests::end());
-        stream.free(false);
+        stream.free(page.charts.free());
         assert_eq!(
             stream.read(Interval::Hour).err().as_deref(),
             Some(crate::window::refusals::LIVE_HELD)
         );
         assert!(stream.read(Interval::OneMinute).is_ok());
         assert_eq!(stream.reading(), None);
-        stream.free(true);
+        page.settle(&ChartHolds::default(), 2_000);
+        stream.free(page.charts.free());
         let reading = stream.read(Interval::Hour);
         assert!(reading.is_ok());
         assert_eq!(stream.reading(), Some(Interval::Hour));

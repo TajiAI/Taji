@@ -175,7 +175,9 @@ The kernel answers `200 {"channel":"imessage"}`, a `ChannelLinked` with no `pair
 | `message` row | `service` | `is_from_me` | handle | chat (style) | Heard |
 |---|---|---|---|---|---|
 | "a stranger's DM" | iMessage | 0 | stranger | DM (45) | no: not an own address |
+| "the owner's text to a stranger" | iMessage | 1 | stranger | DM (45) | no: `is_from_me` |
 | "a stranger in the self-chat" | iMessage | 0 | stranger | self (45) | no |
+| "a group member" | iMessage | 0 | stranger | group (43) | no: style 43 |
 | "the owner in a group" | iMessage | 0 | `p1` | group (43) | no: style 43 |
 | "an SMS" | SMS | 0 | `p1` | self (45) | no: SMS |
 | "a sent receipt" | iMessage | 1 | `p1` | self (45) | no: `is_from_me` |
@@ -218,7 +220,7 @@ Every test is offline. None needs a key, an Apple Account or Messages. The crate
 |---|---|
 | `cargo test -p taji-imessage` | The steps' `yours` flags; link order and hello; `access` and `no_chat`; an SMS self-chat never picked; the `osascript` words; the owner rule's database half; the mark; `attributedBody` with one-, two- and four-byte lengths; the watermark; `run` hearing only later rows, a rerun hearing the gap and a link starting afresh; argv sends |
 | `cargo test -p taji --lib -- channels` | The kernel side with fake arms: the owner rule table, cards, commands, the 120 s rule, Plain rendering and cutting, alerts, and a refusal word kept on its step (`a_standing_step_and_refusal_word_follow_link_run_and_send` uses iMessage's `no_chat` sentence) |
-| `cargo test --locked -p taji-open --test heavy_headless` | `unlinked_channels_and_voice` in `engine/crates/taji-open/tests/headless/surface.rs`: on macOS, `imessage` is among `GET /read/channels`' rows and reads `unlinked` |
+| `cargo test --locked -p taji-open --test heavy_headless` | `nothing_linked_is_unset_and_its_verbs_change_nothing` in `engine/crates/taji-open/tests/headless/surface.rs`: on macOS, `imessage` is among `GET /read/channels`' rows and reads `unlinked` |
 | `cargo test -p taji --lib wire::fixture` | `the_wire_fixture_is_the_kernels`, which holds the `imessage` form in `link-forms.json` |
 
 There is no `tests/live.rs` and no walk script. Today the real round trip is a person on a Mac:

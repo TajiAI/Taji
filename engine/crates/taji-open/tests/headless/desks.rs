@@ -39,8 +39,6 @@ pub const COVERS: &[(&str, fn())] = &[
     ("desk/{desk}/layouts/copy", layout_strip),
     ("desk/{desk}/layouts/remove", layout_strip),
     ("/read/desk/{desk}/layouts", layout_strip),
-    ("/read/routes", route_catalog),
-    ("/read/openapi", route_catalog),
 ];
 
 /// The one Desk opens on the symbol `FAKE` serves, so its panes load.
@@ -101,29 +99,6 @@ fn chart_alone(kernel: &Kernel) -> String {
         }
     }
     desk
-}
-
-/// The catalog lists `/read/desks` as a `GET` the agent may make, and the
-/// OpenAPI document holds its path.
-#[test]
-fn route_catalog() {
-    let kernel = boot();
-    let rows = get(&kernel, "/read/routes")["rows"]
-        .as_array()
-        .unwrap()
-        .clone();
-    let desks = rows
-        .iter()
-        .find(|row| row["method"] == "GET" && row["route"] == "/read/desks")
-        .expect("a /read/desks row");
-    assert!(
-        desks["scopes"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("agent")),
-        "{desks}"
-    );
-    assert!(get(&kernel, "/read/openapi")["paths"]["/read/desks"]["get"].is_object());
 }
 
 /// A new Desk takes the active one's binding and becomes active; switch and

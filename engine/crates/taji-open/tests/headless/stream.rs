@@ -13,14 +13,38 @@ use super::*;
 
 pub const COVERS: &[(&str, fn())] = &[
     ("/ws/live", live_feed),
-    ("/ws/market/bars", bars),
-    ("/held", bars),
-    ("/ws/market/quotes", ticks),
-    ("/ws/market/trades", ticks),
-    ("/ws/market/depth", ticks),
-    ("/ws/market/status", ticks),
-    ("/ws/market/imbalance", ticks),
-    ("/ws/market/statistics", ticks),
+    (
+        "/ws/market/bars",
+        a_market_socket_streams_each_tick_product_then_bars_the_store_keeps,
+    ),
+    (
+        "/held",
+        a_market_socket_streams_each_tick_product_then_bars_the_store_keeps,
+    ),
+    (
+        "/ws/market/quotes",
+        a_market_socket_streams_each_tick_product_then_bars_the_store_keeps,
+    ),
+    (
+        "/ws/market/trades",
+        a_market_socket_streams_each_tick_product_then_bars_the_store_keeps,
+    ),
+    (
+        "/ws/market/depth",
+        a_market_socket_streams_each_tick_product_then_bars_the_store_keeps,
+    ),
+    (
+        "/ws/market/status",
+        a_market_socket_streams_each_tick_product_then_bars_the_store_keeps,
+    ),
+    (
+        "/ws/market/imbalance",
+        a_market_socket_streams_each_tick_product_then_bars_the_store_keeps,
+    ),
+    (
+        "/ws/market/statistics",
+        a_market_socket_streams_each_tick_product_then_bars_the_store_keeps,
+    ),
     ("/ws/market/indicators", indicators),
 ];
 
@@ -157,13 +181,32 @@ fn live_feed() {
     assert!(paths.iter().any(|p| p == path.as_str()), "{hello}");
 }
 
-/// A bars stream of `FAKE`'s 1m loads its history from the fake, each close
-/// 100 plus its minute of the hour plus a cent, and says so in its status;
-/// the store then holds that series.
+/// Each tick product of `FAKE` streams the fake's one row: the quote's bid,
+/// the first print, the book's best bid, a trading status, the imbalance and
+/// the session's open. A bars stream of its 1m, opened after them, loads its
+/// history from the fake, each close 100 plus its minute of the hour plus a
+/// cent, and says so in its status; the store then holds that series.
 #[test]
-fn bars() {
+fn a_market_socket_streams_each_tick_product_then_bars_the_store_keeps() {
     let kernel = boot();
     let mut market = open(&kernel, "/ws/market", json!({}));
+    for (product, column, value) in [
+        ("quotes", "bid", "101.1"),
+        ("trades", "price", "101.15"),
+        ("depth", "price", "101.1"),
+        ("status", "is_trading", "true"),
+        ("imbalance", "imbalance_qty", "100"),
+        ("statistics", "price", "100.3"),
+    ] {
+        send(
+            &mut market,
+            json!({"type": "stream", "id": product, "product": product,
+                "symbols": ["equity:FAKE"], "session": "regular", "provider": "fake"}),
+        );
+        let (_, batch) = until(&mut market, product, rows_of(product));
+        assert_eq!(cell(&batch.unwrap(), column, 0), value, "{product}");
+    }
+
     send(
         &mut market,
         json!({"type": "stream", "id": "b", "product": "bars", "symbols": ["equity:FAKE"],
@@ -208,31 +251,6 @@ fn bars() {
     };
     let series = fake_1m(&held).unwrap();
     assert!(!series["spans"].as_array().unwrap().is_empty(), "{series}");
-}
-
-/// Each tick product of `FAKE` streams the fake's one row: the quote's bid,
-/// the first print, the book's best bid, a trading status, the imbalance and
-/// the session's open.
-#[test]
-fn ticks() {
-    let kernel = boot();
-    let mut market = open(&kernel, "/ws/market", json!({}));
-    for (product, column, value) in [
-        ("quotes", "bid", "101.1"),
-        ("trades", "price", "101.15"),
-        ("depth", "price", "101.1"),
-        ("status", "is_trading", "true"),
-        ("imbalance", "imbalance_qty", "100"),
-        ("statistics", "price", "100.3"),
-    ] {
-        send(
-            &mut market,
-            json!({"type": "stream", "id": product, "product": product,
-                "symbols": ["equity:FAKE"], "session": "regular", "provider": "fake"}),
-        );
-        let (_, batch) = until(&mut market, product, rows_of(product));
-        assert_eq!(cell(&batch.unwrap(), column, 0), value, "{product}");
-    }
 }
 
 /// An indicator bound to the chart on `FAKE`'s 1m bars streams its values,

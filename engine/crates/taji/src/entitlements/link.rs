@@ -1281,15 +1281,15 @@ mod tests {
 
     /// A run with nothing linked: no venue entry, no account row, each
     /// provider seated on its own record `null` rather than absent, and an
-    /// opt-in keyless provider off.
+    /// opt-in keyless provider off. A record held is its venue's entry.
     #[test]
-    fn nothing_linked_is_an_empty_venues_map() {
+    fn nothing_linked_is_an_empty_venues_map_and_a_venue_entry_is_the_records_it_reads() {
         let dir = tempfile::tempdir().unwrap();
-        let link = link(dir.path());
-        assert_eq!(link["venues"], json!({}), "{link}");
-        assert_eq!(link["accounts"], json!([]), "{link}");
+        let none = link(dir.path());
+        assert_eq!(none["venues"], json!({}), "{none}");
+        assert_eq!(none["accounts"], json!([]), "{none}");
         assert_eq!(
-            link["data"],
+            none["data"],
             json!({
                 "databento": null,
                 "fmp": null,
@@ -1297,15 +1297,11 @@ mod tests {
                 "massive": null,
                 "unusual-whales": null
             }),
-            "{link}"
+            "{none}"
         );
-        assert_eq!(link["data_budget"], Value::Null, "{link}");
-        assert_eq!(link["metered"], json!(["databento"]), "{link}");
-    }
+        assert_eq!(none["data_budget"], Value::Null, "{none}");
+        assert_eq!(none["metered"], json!(["databento"]), "{none}");
 
-    #[test]
-    fn a_venue_entry_is_the_records_it_reads() {
-        let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("sources")).unwrap();
         std::fs::write(
             dir.path().join(".env"),
@@ -1329,8 +1325,9 @@ ALPACA_API_SECRET=s
 
     /// Every linked account is a row, and `bound` is the root's own answer
     /// about it: a row whose record is gone keeps its place and binds nothing.
+    /// A row's `approvals` reads in effect: the sim's off, then the user's choice.
     #[test]
-    fn every_account_is_a_row_and_bound_is_the_roots_answer() {
+    fn every_account_is_a_row_its_bound_the_roots_answer_and_its_approvals_in_effect() {
         let dir = tempfile::tempdir().unwrap();
         let sim = accounts::ensure_sim(dir.path()).unwrap();
         let paper = accounts::mint(
@@ -1364,6 +1361,7 @@ ALPACA_API_SECRET=s
         assert_eq!(listed[0]["bound"], true, "{link}");
         assert_eq!(listed[0]["reason"], Value::Null, "{link}");
         assert_eq!(listed[0]["classes"], json!(["equity"]), "{link}");
+        assert_eq!(listed[0]["approvals"], json!(false), "{link}");
         assert_eq!(listed[1]["id"], paper.key(), "{link}");
         assert_eq!(listed[1]["brokerage"], "alpaca", "{link}");
         assert_eq!(listed[1]["tail"], "LE01", "{link}");
@@ -1402,11 +1400,13 @@ ALPACA_API_SECRET=s
             assert_eq!(row["reason"], format!("connecting to {venue}"), "{link}");
         }
 
-        // A row waiting to be retried says so, and when.
+        // A row waiting to be retried says so, and when; the sim's approvals are
+        // now the user's choice.
+        accounts::set_approvals(dir.path(), None, &sim.id, true).unwrap();
         let why = "reconcile: down; retries after 2026-10-27T05:00:00Z";
         let link = linked_at(
             dir.path(),
-            &rows,
+            &accounts::read_all(dir.path()),
             &taji_trading::hub::Vendors::default(),
             Vec::new,
             &BTreeMap::new(),
@@ -1417,6 +1417,7 @@ ALPACA_API_SECRET=s
         assert_eq!(row["state"], "failed", "{link}");
         assert_eq!(row["bound"], false, "{link}");
         assert_eq!(row["reason"], why, "{link}");
+        assert_eq!(link["accounts"][0]["approvals"], json!(true), "{link}");
     }
 
     /// Linked providers read off records, never a key: an empty state dir has
@@ -1870,20 +1871,37 @@ ALPACA_API_SECRET=s
         }
     }
 
-    /// A venue linked by a sign-in has no key record, so the marker is what
-    /// says it is linked, and its tier reads per class off the grants.
+    /// A venue linked by a sign-in or a Gateway has no key record, so the
+    /// marker is what says it is linked and by which `method`, and its tier
+    /// reads per class it serves bars of off the grants, each the probe's word
+    /// or `null`. A Gateway's rows are `ibkr` rows.
     #[test]
-    fn a_signed_in_venue_reads_off_its_marker_and_its_tier_per_class_off_the_grants() {
+    fn a_venue_linked_without_a_key_reads_off_its_marker_and_its_tier_per_class_off_the_grants() {
         let _vendors = crate::wire::fixture::composed();
         let dir = tempfile::tempdir().unwrap();
-        ceremony::write_marker_at(
-            &dir.path()
-                .join("sources")
-                .join(format!("{}.json", taji_tradestation::venue().wire())),
+        for (venue, at, method) in [
+            (taji_tradestation::venue(), "2026-09-13", LinkMethod::Oauth),
+            (taji_ibkr::venue(), "2026-09-28", LinkMethod::Gateway),
+        ] {
+            ceremony::write_marker_at(
+                &dir.path()
+                    .join("sources")
+                    .join(format!("{}.json", venue.wire())),
+                None,
+                Some(at),
+                method,
+                None,
+            )
+            .unwrap();
+        }
+        let row = accounts::mint(
+            dir.path(),
             None,
-            Some("2026-09-13"),
-            LinkMethod::Oauth,
-            None,
+            Brokerage::of(taji_ibkr::venue()),
+            false,
+            "DU0000000",
+            "individual",
+            "ibkr",
         )
         .unwrap();
 
@@ -1905,6 +1923,26 @@ ALPACA_API_SECRET=s
             "{node}"
         );
         assert_eq!(node["venues"].get("alpaca"), None, "{node}");
+
+        let ibkr = &node["venues"]["ibkr"];
+        assert_eq!(ibkr["method"], "gateway", "{node}");
+        let tier = ibkr["tier"].as_object().expect("a tier per class");
+        let served = taji_trading::hub::bars_cap(taji_ibkr::provider())
+            .expect("an ibkr row")
+            .classes
+            .len();
+        assert_eq!(tier.len(), served);
+        assert!(
+            tier.values().all(|word| word.is_null()
+                || ["realtime", "delayed", "refused"].contains(&word.as_str().unwrap_or_default())),
+            "{node}"
+        );
+        let rows = node["accounts"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1, "{node}");
+        assert_eq!(rows[0]["id"], row.key(), "{node}");
+        assert_eq!(rows[0]["id"], "ibkr_paper_0000", "{node}");
+        assert_eq!(rows[0]["brokerage"], "ibkr", "{node}");
+        assert_eq!(rows[0]["alias"], "IBKR paper individual ····0000", "{node}");
 
         std::fs::write(
             dir.path().join("sources").join("grants.json"),
@@ -1965,55 +2003,6 @@ ALPACA_API_SECRET=s
 
         marker(now + 3_600);
         assert_eq!(link(dir.path())["venues"]["schwab"]["relink"], true);
-    }
-
-    /// A linked Gateway reads `method: gateway` and a tier per class it serves
-    /// bars of, each the probe's word or `null`, and its rows are `ibkr` rows.
-    #[test]
-    fn a_gateway_reads_its_method_and_a_tier_per_class() {
-        let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
-        ceremony::write_marker_at(
-            &dir.path()
-                .join("sources")
-                .join(format!("{}.json", taji_ibkr::venue().wire())),
-            None,
-            Some("2026-09-28"),
-            LinkMethod::Gateway,
-            None,
-        )
-        .unwrap();
-        let row = accounts::mint(
-            dir.path(),
-            None,
-            Brokerage::of(taji_ibkr::venue()),
-            false,
-            "DU0000000",
-            "individual",
-            "ibkr",
-        )
-        .unwrap();
-
-        let link = link(dir.path());
-        let ibkr = &link["venues"]["ibkr"];
-        assert_eq!(ibkr["method"], "gateway", "{link}");
-        let tier = ibkr["tier"].as_object().expect("a tier per class");
-        let served = taji_trading::hub::bars_cap(taji_ibkr::provider())
-            .expect("an ibkr row")
-            .classes
-            .len();
-        assert_eq!(tier.len(), served);
-        assert!(
-            tier.values().all(|word| word.is_null()
-                || ["realtime", "delayed", "refused"].contains(&word.as_str().unwrap_or_default())),
-            "{link}"
-        );
-        let rows = link["accounts"].as_array().expect("rows");
-        assert_eq!(rows.len(), 1, "{link}");
-        assert_eq!(rows[0]["id"], row.key(), "{link}");
-        assert_eq!(rows[0]["id"], "ibkr_paper_0000", "{link}");
-        assert_eq!(rows[0]["brokerage"], "ibkr", "{link}");
-        assert_eq!(rows[0]["alias"], "IBKR paper individual ····0000", "{link}");
     }
 
     /// A Tradovate login links against its REST: the ceremony logs in and
@@ -2213,28 +2202,6 @@ ALPACA_API_SECRET=s
         );
     }
 
-    /// A row's `approvals` reads in effect: the sim's off, then the user's choice.
-    #[test]
-    fn a_rows_approvals_read_in_effect() {
-        let dir = tempfile::tempdir().unwrap();
-        let sim = accounts::ensure_sim(dir.path()).unwrap();
-        let approvals = || {
-            linked_at(
-                dir.path(),
-                &accounts::read_all(dir.path()),
-                &taji_trading::hub::Vendors::default(),
-                Vec::new,
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-            )["accounts"][0]["approvals"]
-                .clone()
-        };
-        assert_eq!(approvals(), json!(false));
-        accounts::set_approvals(dir.path(), None, &sim.id, true).unwrap();
-        assert_eq!(approvals(), json!(true));
-    }
-
     /// A strategy of `name` on `account` in `state`, setting `capital` aside.
     pub(crate) fn strategy(
         account: &str,
@@ -2277,9 +2244,13 @@ ALPACA_API_SECRET=s
 
     /// Two linked accounts: each row lists its own strategies alone, in the
     /// order they were listed, a proposal among them, and never the other's.
+    /// `allocated_usd` sums the capital of a row's strategies in force,
+    /// `armed`, alone: a held, expired or proposed one sets nothing aside,
+    /// nor does another account's; the book's total sums the rows'. With no
+    /// strategy a row lists none and both are zero.
     #[test]
-    fn an_accounts_row_lists_its_strategies() {
-        use crate::wire::strategies::RowState::{Armed, Held, Proposed};
+    fn an_accounts_row_lists_its_strategies_and_allocates_its_armed_ones_capital() {
+        use crate::wire::strategies::RowState::{Armed, Expired, Held, Proposed};
         let dir = tempfile::tempdir().unwrap();
         let sim = accounts::ensure_sim(dir.path()).unwrap().id;
         let paper = accounts::mint(
@@ -2294,52 +2265,20 @@ ALPACA_API_SECRET=s
         .unwrap()
         .id;
         let listed = vec![
-            strategy(&sim, "buyer", Armed, 500),
-            strategy(&paper, "seller", Held, 300),
-            strategy(&sim, "later", Proposed, 200),
-        ];
-        let link = linked_at(
-            dir.path(),
-            &accounts::read_all(dir.path()),
-            &taji_trading::hub::Vendors::default(),
-            || listed.clone(),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        let rows = accounts(&link).0;
-        let names = |id: &str| -> Vec<String> {
-            let row = rows.iter().find(|row| row.id == id).expect("its row");
-            row.strategies.iter().map(|a| a.name.clone()).collect()
-        };
-        assert_eq!(names(&sim), ["buyer", "later"]);
-        assert_eq!(names(&paper), ["seller"]);
-        let sim_row = rows.iter().find(|row| row.id == sim).expect("the sim");
-        assert_eq!(sim_row.strategies[0], listed[0], "the list's own row");
-    }
-
-    /// `allocated_usd` sums the capital of a row's strategies in force,
-    /// `armed`, alone: a held, expired or proposed one sets nothing aside,
-    /// nor does another account's; the book's total sums the rows'. With no
-    /// strategy a row lists none and both are zero.
-    #[test]
-    fn allocated_usd_sums_armed_rows_capital() {
-        use crate::wire::strategies::RowState::{Armed, Expired, Held, Proposed};
-        let dir = tempfile::tempdir().unwrap();
-        let sim = accounts::ensure_sim(dir.path()).unwrap().id;
-        let listed = vec![
             strategy(&sim, "one", Armed, 500),
+            strategy(&paper, "seller", Held, 300),
             strategy(&sim, "two", Armed, 250),
             strategy(&sim, "halted", Held, 1000),
             strategy(&sim, "late", Expired, 2000),
             strategy(&sim, "asked", Proposed, 4000),
             strategy("alpaca_paper_0000", "theirs", Armed, 8000),
         ];
-        for (listed, names, allocated) in [
-            (Vec::new(), json!([]), "0"),
+        for (listed, sims, papers, allocated) in [
+            (Vec::new(), json!([]), json!([]), "0"),
             (
                 listed,
                 json!(["one", "two", "halted", "late", "asked"]),
+                json!(["seller"]),
                 "750",
             ),
         ] {
@@ -2352,14 +2291,23 @@ ALPACA_API_SECRET=s
                 &BTreeMap::new(),
                 &BTreeMap::new(),
             );
-            let row = &link["accounts"][0];
-            assert_eq!(row["allocated_usd"], allocated, "{link}");
-            let rows = row["strategies"].as_array().expect("strategies");
-            let named: Value = rows
-                .iter()
-                .map(|strategy| strategy["name"].clone())
-                .collect();
-            assert_eq!(named, names, "{link}");
+            let rows = link["accounts"].as_array().expect("rows");
+            for (id, names, allocated) in [(&sim, sims, allocated), (&paper, papers, "0")] {
+                let row = rows.iter().find(|row| row["id"] == *id).expect("its row");
+                let strategies = row["strategies"].as_array().expect("strategies");
+                let named: Value = (strategies.iter())
+                    .map(|strategy| strategy["name"].clone())
+                    .collect();
+                assert_eq!(named, names, "{link}");
+                assert_eq!(row["allocated_usd"], allocated, "{link}");
+            }
+            let rows = accounts(&link).0;
+            let sim_row = rows.iter().find(|row| row.id == sim).expect("the sim");
+            assert_eq!(
+                sim_row.strategies.first(),
+                listed.first(),
+                "the list's own row"
+            );
             let book = crate::wire::book::read(
                 "trading/book?stage=paper",
                 &link,

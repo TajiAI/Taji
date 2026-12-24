@@ -328,15 +328,20 @@ mod tests {
     /// Type 7 percentiles of `0.0005, 0.0015 .. 0.0395` ten bars out.
     const END: [f64; 5] = [0.0044, 0.01025, 0.02, 0.02975, 0.0356];
 
+    /// A stored study's bands are priced off the entry and dated on the session
+    /// calendar. Another symbol, a study under the floor of events, and no
+    /// study of that id have none.
     #[test]
-    fn a_planted_paths_bands_are_priced_off_the_entry_and_dated_on_the_session_calendar() {
+    fn a_planted_paths_bands_are_priced_off_its_own_symbols_entry_and_dated_on_the_calendar() {
         let dir = tempfile::tempdir().unwrap();
+        let desks = [dir.path().to_owned()];
         let (id, now) = studied(dir.path(), 40);
-        let study = stored(&[dir.path().to_owned()], &id).expect("stored");
+        let study = stored(&desks, &id).expect("stored");
         assert_eq!(study.at_utc, now);
-        let bands = bands(study.card.as_ref().unwrap(), &crate::it("equity:AAPL"));
-        assert_eq!(bands.iter().map(|b| b.ts_utc).collect::<Vec<_>>(), dated());
-        for (k, band) in bands.iter().enumerate() {
+        let card = study.card.as_ref().unwrap();
+        let drawn = bands(card, &crate::it("equity:AAPL"));
+        assert_eq!(drawn.iter().map(|b| b.ts_utc).collect::<Vec<_>>(), dated());
+        for (k, band) in drawn.iter().enumerate() {
             assert_eq!(band.n, 40);
             assert_eq!((band.inside, band.lines.len(), band.near), (20, 40, 0));
             for (i, got) in band.lines.iter().enumerate() {
@@ -351,6 +356,14 @@ mod tests {
                 assert!((got - want).abs() < 1e-9, "offset {k}: {got} for {want}");
             }
         }
+
+        assert_eq!(bands(card, &crate::it("equity:MSFT")), [], "another symbol");
+        let (id, _) = studied(dir.path(), 29);
+        let card = stored(&desks, &id).unwrap().card.unwrap();
+        let under = bands(&card, &crate::it("equity:AAPL"));
+        assert_eq!(under, [], "under the floor");
+        assert!(stored(&desks, &uuid::Uuid::nil().to_string()).is_none());
+        assert!(stored(&desks, "../studies/x").is_none());
     }
 
     /// The `desk-study` fixture's card, forming at its last line: the nearest
@@ -398,20 +411,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn under_the_floor_for_another_symbol_or_no_such_study_there_are_no_bands() {
-        let dir = tempfile::tempdir().unwrap();
-        let desks = [dir.path().to_owned()];
-        let (id, _) = studied(dir.path(), 29);
-        let card = stored(&desks, &id).unwrap().card.unwrap();
-        assert_eq!(bands(&card, &crate::it("equity:AAPL")), []);
-        let (id, _) = studied(dir.path(), 40);
-        let card = stored(&desks, &id).unwrap().card.unwrap();
-        assert_eq!(bands(&card, &crate::it("equity:MSFT")), []);
-        assert!(stored(&desks, &uuid::Uuid::nil().to_string()).is_none());
-        assert!(stored(&desks, "../studies/x").is_none());
     }
 
     #[test]

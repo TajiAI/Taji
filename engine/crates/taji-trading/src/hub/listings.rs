@@ -1005,7 +1005,11 @@ mod tests {
     /// The embedded bake loads into an empty store, and not again over it.
     /// With nothing linked, it answers: the exact symbol first, an ETF its
     /// kind, a crypto pair and a share class in Taji's spelling, and a delisted
-    /// symbol below the listed ones of its tier.
+    /// symbol below the listed ones of its tier. A pair is found by its two
+    /// codes, joined or with either separator, one `listings` lists only against
+    /// other quotes and a forex one among them. AAPL's details are its identity
+    /// and profile, each sourced `listings`; a past `to` gets no listing, so the
+    /// refusal.
     #[tokio::test]
     async fn the_bake_loads_once_and_answers_with_nothing_linked() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1042,6 +1046,48 @@ mod tests {
         let delisted = tw.column_by_name("delisted").unwrap().as_boolean();
         assert!(delisted.value(at("TWTR").unwrap()), "Twitter is delisted");
         assert!(at("TWLO") < at("TWTR"), "{:?}", column(&tw, "symbol"));
+
+        for (text, pair) in [
+            ("btcusd", "BTC/USD"),
+            ("btc-usd", "BTC/USD"),
+            ("btc/usd", "BTC/USD"),
+            ("ethusdt", "ETH/USDT"),
+            ("eth-usdt", "ETH/USDT"),
+            ("eurusd", "EUR/USD"),
+            ("eur/usd", "EUR/USD"),
+            ("ethusd", "ETH/USD"),
+            ("aapl", "AAPL"),
+        ] {
+            assert_eq!(first(&hub, text).await, pair, "{text}");
+        }
+        let tether = searched(&hub, InstrumentClass::Crypto, "ethusdt").await;
+        assert_eq!(column(&tether, "name")[0], "Ethereum USDT");
+
+        let aapl = details_of(&hub, "AAPL", None, None).await.expect("AAPL");
+        for (name, value) in [
+            ("name", "Apple Inc."),
+            ("sector", "Information Technology"),
+            ("industry", "Computers & Hardware"),
+            ("homepage", "http://www.apple.com"),
+            ("headquarters", "Cupertino, CA"),
+        ] {
+            assert_eq!(column(&aapl, name)[0], value, "{name}");
+        }
+        assert!(column(&aapl, "description")[0].starts_with("Apple Inc. designs"));
+        assert_eq!(column(&aapl, "cusip")[0].len(), 9);
+        let sources = sourced(&aapl);
+        for name in [
+            "name",
+            "sector",
+            "industry",
+            "description",
+            "homepage",
+            "cusip",
+        ] {
+            assert_eq!(sources[name], "listings", "{name}: {sources:?}");
+        }
+        let past = taji_types::clock::now().as_second() - 30 * 86_400;
+        assert!(details_of(&hub, "AAPL", Some(past), None).await.is_none());
     }
 
     /// The first symbol of a search of `text` in every class, ranked across them
@@ -1066,31 +1112,6 @@ mod tests {
         let rows = arrow::compute::concat_batches(&schema, &found).unwrap();
         let ranked = column(&rank(&rows, text), "symbol");
         ranked.first().cloned().unwrap_or_default()
-    }
-
-    /// A pair is found by its two codes, joined or with either separator, one
-    /// `listings` lists only against other quotes and a forex one among them.
-    #[tokio::test]
-    async fn a_pair_is_found_first_without_its_separator() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Store::new(tmp.path().to_path_buf());
-        embed(&store).unwrap();
-        let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
-        for (text, pair) in [
-            ("btcusd", "BTC/USD"),
-            ("btc-usd", "BTC/USD"),
-            ("btc/usd", "BTC/USD"),
-            ("ethusdt", "ETH/USDT"),
-            ("eth-usdt", "ETH/USDT"),
-            ("eurusd", "EUR/USD"),
-            ("eur/usd", "EUR/USD"),
-            ("ethusd", "ETH/USD"),
-            ("aapl", "AAPL"),
-        ] {
-            assert_eq!(first(&hub, text).await, pair, "{text}");
-        }
-        let tether = searched(&hub, InstrumentClass::Crypto, "ethusdt").await;
-        assert_eq!(column(&tether, "name")[0], "Ethereum USDT");
     }
 
     /// The linked providers that chart a row's class are its `served_by`:
@@ -1578,41 +1599,6 @@ mod tests {
 
     fn sourced(batch: &RecordBatch) -> BTreeMap<String, String> {
         details::sources_of(batch).into_iter().collect()
-    }
-
-    /// With nothing linked, the bake states AAPL's identity and profile,
-    /// each sourced `listings`; a past `to` gets no listing, so the refusal.
-    #[tokio::test]
-    async fn the_bake_details_a_symbol_with_nothing_linked() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Store::new(tmp.path().to_path_buf());
-        embed(&store).unwrap();
-        let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
-        let aapl = details_of(&hub, "AAPL", None, None).await.expect("AAPL");
-        for (name, value) in [
-            ("name", "Apple Inc."),
-            ("sector", "Information Technology"),
-            ("industry", "Computers & Hardware"),
-            ("homepage", "http://www.apple.com"),
-            ("headquarters", "Cupertino, CA"),
-        ] {
-            assert_eq!(column(&aapl, name)[0], value, "{name}");
-        }
-        assert!(column(&aapl, "description")[0].starts_with("Apple Inc. designs"));
-        assert_eq!(column(&aapl, "cusip")[0].len(), 9);
-        let sources = sourced(&aapl);
-        for name in [
-            "name",
-            "sector",
-            "industry",
-            "description",
-            "homepage",
-            "cusip",
-        ] {
-            assert_eq!(sources[name], "listings", "{name}: {sources:?}");
-        }
-        let past = taji_types::clock::now().as_second() - 30 * 86_400;
-        assert!(details_of(&hub, "AAPL", Some(past), None).await.is_none());
     }
 
     /// A linked vendor stating `name` wins it, the listing fills what it

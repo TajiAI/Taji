@@ -3587,39 +3587,63 @@ mod tests {
         assert_eq!(bid_size("crypto:BTC/USD"), fraction);
     }
 
+    /// A basket is asked in its provider's batches of 100 and answered in the
+    /// asked order; a chunk that panics is its symbols' `Vendor` refusal, the
+    /// read answering the rest.
     #[test]
-    fn a_basket_is_asked_in_the_providers_batches() {
-        let symbols: Vec<String> = (0..250).map(|i| format!("S{i}")).collect();
-        let ask = Get {
-            symbols: symbols
+    fn a_basket_is_asked_in_batches_and_one_that_panics_refuses_its_symbols_alone() {
+        for (count, panics, batches, answered) in [
+            (250, None, &[50, 100, 100][..], 250),
+            (150, Some("S100"), &[100][..], 100),
+        ] {
+            let case = format!("{count} symbols, {panics:?} panicking");
+            let symbols: Vec<String> = (0..count).map(|i| format!("S{i}")).collect();
+            let ask = Get {
+                symbols: symbols
+                    .iter()
+                    .map(|s| format!("equity:{s}").parse().unwrap())
+                    .collect(),
+                ..quotes(&[])
+            };
+            let calls = Mutex::default();
+            let answers = vendor(&[], &[], &calls);
+            let answer = quotes_now(
+                &ask,
+                NOW,
+                &|_, _| Ok(vec![taji_alpaca::provider()]),
+                &|provider, class, chunk: &[String]| {
+                    assert!(Some(chunk[0].as_str()) != panics, "the second chunk panics");
+                    answers(provider, class, chunk)
+                },
+            )
+            .expect("an answer");
+            let mut sizes: Vec<usize> = lock(&calls).iter().map(|(_, n)| *n).collect();
+            sizes.sort_unstable();
+            assert_eq!(sizes, batches, "{case}");
+            assert_eq!(answer.parts.len(), answered, "{case}");
+            let shown: Vec<String> = symbols.iter().map(|s| format!("equity:{s}")).collect();
+            let asked: Vec<_> = answer
+                .parts
                 .iter()
-                .map(|s| format!("equity:{s}").parse().unwrap())
-                .collect(),
-            ..quotes(&[])
-        };
-        let calls = Mutex::default();
-        let answer = quotes_now(
-            &ask,
-            NOW,
-            &|_, _| Ok(vec![taji_alpaca::provider()]),
-            &vendor(&[], &[], &calls),
-        )
-        .expect("an answer");
-        let mut sizes: Vec<usize> = lock(&calls).iter().map(|(_, n)| *n).collect();
-        sizes.sort_unstable();
-        assert_eq!(sizes, [50, 100, 100]);
-        assert_eq!(answer.parts.len(), 250);
-        assert!(answer.missing.is_empty());
-        let asked: Vec<_> = answer
-            .parts
-            .iter()
-            .map(|p| p.symbol.as_ref().unwrap().to_string())
-            .collect();
-        let shown: Vec<String> = symbols.iter().map(|s| format!("equity:{s}")).collect();
-        assert_eq!(asked, shown, "the asked order");
-        let first = &answer.parts[0];
-        assert_eq!((first.source, first.count), (Source::Vendor, 1));
-        assert_eq!(traded(&first.rows).as_deref(), Some("S0"));
+                .map(|p| p.symbol.as_ref().unwrap().to_string())
+                .collect();
+            assert_eq!(asked, shown[..answered], "{case}: the asked order");
+            let first = &answer.parts[0];
+            assert_eq!((first.source, first.count), (Source::Vendor, 1), "{case}");
+            assert_eq!(traded(&first.rows).as_deref(), Some("S0"), "{case}");
+            assert_eq!(answer.missing.len(), symbols.len() - answered, "{case}");
+            for miss in &answer.missing {
+                assert_eq!(
+                    miss.error,
+                    ReadError::Vendor {
+                        tried: Vec::new(),
+                        provider: taji_alpaca::provider(),
+                        reason: "panicked".into()
+                    },
+                    "{case}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3806,42 +3830,6 @@ mod tests {
             .map(|e| e.to_string())
             .collect();
         assert!(errors.is_empty(), "{errors:?}\n{value}");
-    }
-
-    /// A chunk that panics is its symbols' `Vendor` refusal; the read answers
-    /// the rest.
-    #[test]
-    fn a_panicked_chunk_is_its_symbols_refusal() {
-        let symbols: Vec<String> = (0..150).map(|i| format!("S{i}")).collect();
-        let ask = Get {
-            symbols: symbols
-                .iter()
-                .map(|s| format!("equity:{s}").parse().unwrap())
-                .collect(),
-            ..quotes(&[])
-        };
-        let calls = Mutex::default();
-        let answers = vendor(&[], &[], &calls);
-        let answer = quotes_now(
-            &ask,
-            NOW,
-            &|_, _| Ok(vec![taji_alpaca::provider()]),
-            &|provider, class, chunk: &[String]| {
-                assert!(chunk[0] != "S100", "the second chunk panics");
-                answers(provider, class, chunk)
-            },
-        )
-        .expect("the first chunk answered");
-        assert_eq!(answer.parts.len(), 100);
-        assert_eq!(answer.missing.len(), 50);
-        assert_eq!(
-            answer.missing[0].error,
-            ReadError::Vendor {
-                tried: Vec::new(),
-                provider: taji_alpaca::provider(),
-                reason: "panicked".into()
-            }
-        );
     }
 
     /// A bars part holds the bars closed by the read's instant, each knowable
@@ -4375,15 +4363,9 @@ mod tests {
         }
     }
 
-    /// `g` off a hub whose one source is [`Tailed`]: its part's tick seconds,
-    /// and each ask the source saw.
-    async fn tailed(g: Get) -> (Vec<i64>, Vec<Unit>) {
-        let (part, seen) = tailed_on(Store::temp(), g, None).await;
-        (tick_seconds(&part), seen)
-    }
-
-    /// [`tailed`] over `store`, pinned to `pin` where set: its one part.
-    async fn tailed_on(store: Store, g: Get, pin: Option<ProviderId>) -> (Part, Vec<Unit>) {
+    /// `g` off a hub over `store` whose one source is [`Tailed`], pinned to
+    /// `pin` where set: its one part, and each ask the source saw.
+    async fn tailed(store: Store, g: Get, pin: Option<ProviderId>) -> (Part, Vec<Unit>) {
         let asks = Arc::new(Mutex::new(Vec::new()));
         let source = Arc::new(Tailed(asks.clone())) as Arc<dyn super::super::plugin::Source>;
         let hub = Hub::sourced(
@@ -4415,28 +4397,6 @@ mod tests {
             .downcast_ref::<TimestampMicrosecondArray>()
             .expect("micros");
         ts.values().iter().map(|us| us / 1_000_000).collect()
-    }
-
-    /// A quote tail reaches the source with its `limit` and no `from`, and
-    /// answers the newest `limit` quotes at or before `to`, oldest first; a
-    /// span reaches it with no `limit`: the hub pages it, a page ending on a
-    /// whole second.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_quote_tail_carries_its_limit_to_the_source_and_a_span_does_not() {
-        for (case, from, seconds, limit) in [
-            ("a tail", None, vec![TO - 1, TO], Some(2)),
-            ("a span", Some(TO - 10), vec![TO - 3], None),
-        ] {
-            eprintln!("case: {case}");
-            let (answered, seen) = tailed(Get {
-                from,
-                ..tail_get(2)
-            })
-            .await;
-            assert_eq!(answered, seconds, "{case}");
-            let asked: Vec<_> = seen.iter().map(|u| (u.from, u.to, u.limit)).collect();
-            assert_eq!(asked, [(from, Some(TO), limit)], "{case}");
-        }
     }
 
     /// AAPL's quote tail at [`TO`], `limit` deep.
@@ -4494,59 +4454,93 @@ mod tests {
     /// A tail whose `to` the tape holds is the store's, a quote standing across
     /// seconds answered once: the source is not asked and the pull log gains no
     /// row. One whose `to` it lacks, or pinned to a provider whose tape holds
-    /// nothing though another's holds `to`, asks the vendor.
+    /// nothing though another's holds `to`, reaches the vendor with its `limit`
+    /// and no `from`, and answers the newest `limit` quotes at or before `to`,
+    /// oldest first. A span reaches it with no `limit`: the hub pages it, a page
+    /// ending on a whole second.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_quote_tail_is_the_tapes_where_it_holds_to_else_the_vendors() {
+    async fn a_quote_tail_is_the_tapes_where_it_holds_to_else_asked_of_the_vendor_with_its_limit() {
         type Received = fn(i64) -> i64;
         let provider = tailed_provider();
-        for (case, holder, (seconds, received), limit, pin, source, answered) in [
+        let then = (|s: i64| s) as Received;
+        let tail = |limit: usize| vec![(None, Some(TO), Some(limit))];
+        for (case, holder, (seconds, received), (from, limit), pin, asked, answered) in [
             (
                 "a recorded `to`",
-                provider,
-                (TO - 5..TO + 1, (|s: i64| s) as Received),
-                3,
+                Some(provider),
+                (TO - 5..TO + 1, then),
+                (None, 3),
                 None,
-                Source::Store,
+                vec![],
                 vec![TO - 2, TO - 1, TO],
             ),
             (
                 "a quote standing across seconds",
-                provider,
+                Some(provider),
                 (
                     TO - 4..TO + 1,
                     (|s: i64| if s < TO - 1 { TO - 5 } else { TO - 2 }) as Received,
                 ),
-                5,
+                (None, 5),
                 None,
-                Source::Store,
+                vec![],
                 vec![TO - 5, TO - 2],
             ),
             (
                 "an unrecorded `to`",
-                provider,
-                (TO - 5..TO, (|s: i64| s) as Received),
-                2,
+                Some(provider),
+                (TO - 5..TO, then),
+                (None, 2),
                 None,
-                Source::Vendor,
+                tail(2),
                 vec![TO - 1, TO],
             ),
             (
                 "a pin whose tape holds nothing",
-                taji_alpaca::provider(),
-                (TO - 5..TO + 1, (|s: i64| s) as Received),
-                2,
+                Some(taji_alpaca::provider()),
+                (TO - 5..TO + 1, then),
+                (None, 2),
                 Some(provider),
-                Source::Vendor,
+                tail(2),
                 vec![TO - 1, TO],
+            ),
+            (
+                "a tail no tape holds any of",
+                None,
+                (TO..TO, then),
+                (None, 2),
+                None,
+                tail(2),
+                vec![TO - 1, TO],
+            ),
+            (
+                "a span",
+                None,
+                (TO..TO, then),
+                (Some(TO - 10), 2),
+                None,
+                vec![(Some(TO - 10), Some(TO), None)],
+                vec![TO - 3],
             ),
         ] {
             eprintln!("case: {case}");
             let store = Store::temp();
-            taped(&store, holder, seconds, received);
+            if let Some(holder) = holder {
+                taped(&store, holder, seconds, received);
+            }
             let pulls = store.pull_rows().expect("the log").len();
-            let (part, seen) = tailed_on(store.clone(), tail_get(limit), pin).await;
-            let asks = usize::from(source == Source::Vendor);
-            assert_eq!(seen.len(), asks, "{case}: {seen:?}");
+            let get = Get {
+                from,
+                ..tail_get(limit)
+            };
+            let (part, seen) = tailed(store.clone(), get, pin).await;
+            let seen: Vec<_> = seen.iter().map(|u| (u.from, u.to, u.limit)).collect();
+            assert_eq!(seen, asked, "{case}");
+            let source = if asked.is_empty() {
+                Source::Store
+            } else {
+                Source::Vendor
+            };
             assert_eq!(
                 (part.source, part.provider),
                 (source, Some(provider)),
@@ -4554,7 +4548,7 @@ mod tests {
             );
             assert_eq!(tick_seconds(&part), answered, "{case}");
             let logged = store.pull_rows().expect("the log").len();
-            assert_eq!(logged > pulls, asks > 0, "{case}: the pull log");
+            assert_eq!(logged > pulls, !asked.is_empty(), "{case}: the pull log");
         }
     }
 }

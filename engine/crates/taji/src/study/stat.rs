@@ -1237,17 +1237,15 @@ mod tests {
         }
     }
 
+    /// A move just under an edge lands in the bin it names. The base's bars
+    /// past either edge are counted, on the periods' n too.
     #[test]
-    fn a_move_just_under_an_edge_lands_in_the_bin_it_names() {
+    fn a_distribution_bins_the_periods_beside_the_base_on_one_n_from_the_floor_to_the_bin_cap() {
         assert_eq!(bin(0.3, 0.1), 3.0);
         assert_eq!(bin(-0.25, 0.1), -3.0);
         assert_eq!(bin(-0.1, 0.1), -1.0);
         assert_eq!(bin(0.0, 0.1), 0.0);
-    }
 
-    /// The base's bars past either edge are counted, on the periods' n too.
-    #[test]
-    fn a_distribution_bins_the_periods_beside_the_base_on_one_n_from_the_floor_to_the_bin_cap() {
         let calendar = calendar(200);
         let frame = Frame {
             calendar: &calendar,
@@ -1345,27 +1343,25 @@ mod tests {
         assert_eq!(since.lead, "since kept on 1970-01-01: up 1 of 2 times");
     }
 
+    /// Entry is the first bar starting at or after the instant a row is
+    /// knowable (C4). A forward return runs from the entry bar's close; a
+    /// window's from the close before it, a report's from the last close
+    /// before the report.
     #[test]
-    fn entry_is_the_first_bar_starting_at_or_after_the_knowable_instant() {
+    fn entry_is_the_first_bar_from_the_knowable_instant_and_a_window_opens_at_the_close_before() {
         let starts = [100, 200, 300];
         assert_eq!(entry(&starts, 200), Some(1));
         assert_eq!(entry(&starts, 201), Some(2));
         assert_eq!(entry(&starts, 50), Some(0));
         assert_eq!(entry(&starts, 301), None);
-    }
 
-    #[test]
-    fn forward_and_window_returns() {
         let close = [100.0, 110.0, 121.0, 99.0];
         assert_eq!(forward(&close, 1, 2), Some(99.0 / 110.0 - 1.0));
         assert_eq!(forward(&close, 2, 2), None);
         // A row entering at e = 2 measures from e - 1: close[e+h-1] / close[e-1].
         assert_eq!(window(&close, 1, 1), Some(121.0 / 110.0 - 1.0));
         assert_eq!(window(&close, 1, 3), None);
-    }
 
-    #[test]
-    fn an_earnings_window_starts_at_the_last_close_before_the_report() {
         let day = 86_400;
         let starts = [0, day, 2 * day, 3 * day];
         // Reported on day 2: knowable at day 3's midnight, entering bar 3.
@@ -1483,8 +1479,10 @@ mod tests {
         }
     }
 
+    /// Beside the periods, `days` counts the distinct sessions of the counted
+    /// events, or their UTC days where no session holds them.
     #[test]
-    fn overlapping_windows_count_once_per_horizon_on_the_union_calendar_or_per_session() {
+    fn overlapping_windows_count_once_on_the_union_calendar_or_per_session_and_days_once_each() {
         let kept = |scored: &Scored| match &scored.finding {
             Finding::Insufficient { cases } => cases.iter().map(|p| p.at).collect::<Vec<_>>(),
             _ => panic!("under the floor"),
@@ -1525,10 +1523,7 @@ mod tests {
         let events: Vec<Event> = [0, 3, 12, 25, 27].map(|at| event(at, 1.0)).to_vec();
         let scored = one(&events, &base(1, 2), &frame);
         assert_eq!(kept(&scored), [0, 12, 25], "a session");
-    }
 
-    #[test]
-    fn days_counts_the_distinct_sessions_or_utc_days_of_counted_events() {
         let frame = Frame {
             sessions: &[0, 10, 20],
             ..UP
@@ -1545,9 +1540,11 @@ mod tests {
         assert_eq!(one(&daily, &base(1, 2), &UP).days, 3);
     }
 
+    /// Under the floor a horizon lists its cases and no rate; from it, the
+    /// rate reads beside the base's, unthinned and on the same denominator.
     #[test]
-    fn under_the_floor_reads_insufficient_with_its_cases_and_no_rate() {
-        let calendar = calendar(200);
+    fn a_horizon_lists_its_cases_under_the_floor_and_reads_a_rate_beside_the_base_from_it() {
+        let calendar = calendar(300);
         let frame = Frame {
             calendar: &calendar,
             ..UP
@@ -1565,15 +1562,7 @@ mod tests {
         );
         let at_floor = one(&spaced(30, 20, 5), &base(1, 2), &frame);
         assert!(matches!(at_floor.finding, Finding::Rate { .. }));
-    }
 
-    #[test]
-    fn the_base_rate_is_unthinned_and_on_the_same_denominator() {
-        let calendar = calendar(300);
-        let frame = Frame {
-            calendar: &calendar,
-            ..UP
-        };
         let scored = one(&spaced(41, 23, 5), &base(22, 41), &frame);
         let test = scored.all.test.expect("over the floor");
         assert_eq!(test.base_hits, 22);
@@ -1763,34 +1752,8 @@ mod tests {
         assert_eq!(rate, 1.0 / 3.0);
     }
 
-    /// The recent fifth is judged against its own periods' names, not the
-    /// whole's.
     #[test]
-    fn each_tally_takes_its_own_periods_usual_rate() {
-        let calendar = calendar(1000);
-        let frame = Frame {
-            calendar: &calendar,
-            ..UP
-        };
-        let (never, always) = (base(0, 4), base(4, 4));
-        // The last 30 of 150 periods are the second symbol's.
-        let symbols: Vec<usize> = (0..150).map(|i| usize::from(i >= 120)).collect();
-        let [scored] = &score(&spaced(150, 30, 5), &symbols, &[&never, &always], &frame)[..] else {
-            panic!("one horizon")
-        };
-        let usual = |tally: &Tally| tally.test.expect("over the floor").base_hits;
-        assert_eq!(
-            [&scored.all, &scored.recent, &scored.rest].map(usual),
-            [30, 30, 0]
-        );
-        assert_eq!(
-            scored.lead,
-            "up 30 of 150 times; the same names on any five days, 30 of 150"
-        );
-    }
-
-    #[test]
-    fn the_binomial_test_is_exact() {
+    fn a_counts_binomial_test_is_exact_and_its_interval_is_wilsons_95() {
         // Each `want` is R's `binom.test(k, n, p)$p.value`, computed in exact rationals.
         for (k, n, p, want) in [
             (7, 10, 0.5, 0.343_75),
@@ -1807,6 +1770,17 @@ mod tests {
                 "{k} of {n} at {p}: {got}"
             );
         }
+        for (hits, n, want) in [
+            (12, 30, [0.245_906, 0.576_796]),
+            (0, 10, [0.0, 0.277_533]),
+            (10, 10, [0.722_467, 1.0]),
+        ] {
+            let got = wilson(hits, n).expect("periods");
+            for (got, want) in got.iter().zip(want) {
+                assert!((got - want).abs() < 1e-6, "{hits} of {n}: {got} for {want}");
+            }
+        }
+        assert_eq!(wilson(0, 0), None);
     }
 
     #[test]
@@ -1850,8 +1824,10 @@ mod tests {
         assert_eq!(fewer.verdict, "less often than usual");
     }
 
+    /// The recent fifth is judged against its own periods' names, not the
+    /// whole's.
     #[test]
-    fn the_recent_fifth_is_scored_apart_with_its_own_floor() {
+    fn the_recent_fifth_is_scored_apart_with_its_own_floor_and_usual_rate() {
         let calendar = calendar(1000);
         let frame = Frame {
             calendar: &calendar,
@@ -1876,25 +1852,29 @@ mod tests {
             scored.rest.test.expect("120 periods").verdict,
             Verdict::LessOften
         );
+
+        // The last 30 of 150 periods are the second symbol's.
+        let (never, always) = (base(0, 4), base(4, 4));
+        let symbols: Vec<usize> = (0..150).map(|i| usize::from(i >= 120)).collect();
+        let [scored] = &score(&spaced(150, 30, 5), &symbols, &[&never, &always], &frame)[..] else {
+            panic!("one horizon")
+        };
+        let usual = |tally: &Tally| tally.test.expect("over the floor").base_hits;
+        assert_eq!(
+            [&scored.all, &scored.recent, &scored.rest].map(usual),
+            [30, 30, 0]
+        );
+        assert_eq!(
+            scored.lead,
+            "up 30 of 150 times; the same names on any five days, 30 of 150"
+        );
     }
 
+    /// A sample's quantiles are linear (type 7) and its median size is the
+    /// middle one either way, on a card too; highs and lows count by tenth of
+    /// the span, and today's percentile is the share at or below it.
     #[test]
-    fn a_count_carries_its_wilson_95_interval() {
-        for (hits, n, want) in [
-            (12, 30, [0.245_906, 0.576_796]),
-            (0, 10, [0.0, 0.277_533]),
-            (10, 10, [0.722_467, 1.0]),
-        ] {
-            let got = wilson(hits, n).expect("periods");
-            for (got, want) in got.iter().zip(want) {
-                assert!((got - want).abs() < 1e-6, "{hits} of {n}: {got} for {want}");
-            }
-        }
-        assert_eq!(wilson(0, 0), None);
-    }
-
-    #[test]
-    fn quantiles_are_linear_type_7_and_median_abs_is_the_middle_size_either_way() {
+    fn a_samples_quantiles_median_size_tenths_and_percentile_are_exact() {
         let got = quantiles(&[5.0, 1.0, 4.0, 2.0, 3.0]);
         for (got, want) in got.iter().zip([1.4, 2.0, 3.0, 4.0, 4.6]) {
             assert!((got - want).abs() < 1e-12, "{got} for {want}");
@@ -1919,24 +1899,20 @@ mod tests {
             panic!("over the floor")
         };
         assert_eq!((mean, quantiles[2], median_abs), (14.5, 14.5, 14.5));
-    }
 
-    #[test]
-    fn highs_and_lows_count_by_tenth_of_the_span() {
         let mut want = [0; 10];
         want[0] = 2;
         want[4] = 1;
         want[9] = 2;
         assert_eq!(deciles(&[0, 1, 10, 20, 21], 22), want);
-    }
 
-    #[test]
-    fn todays_percentile_is_the_share_at_or_below() {
         assert_eq!(percentile(0.02, &[0.01, 0.02, 0.03, -0.01]), 0.75);
     }
 
+    /// A lead names the hit, the benchmark and the span; a card's other lines
+    /// are fixed, or read off its row and its inputs.
     #[test]
-    fn the_lead_names_the_hit_the_benchmark_and_the_span() {
+    fn a_cards_lead_and_lines_are_worded_off_its_row_and_inputs() {
         let calendar = calendar(400);
         let horizons = [Horizon::Bars(1)];
         let frame = Frame {
@@ -1965,6 +1941,47 @@ mod tests {
             "beyond the threshold relative to SPY"
         );
         assert_eq!(span(Horizon::Session, "day"), "session");
+
+        assert!(FIXED.contains("not advice"));
+        assert!(
+            FIXED.contains("a live alert can fire inside a bar where this study counts nothing")
+        );
+        assert_eq!(costs(false), "Before costs.");
+        assert!(costs(true).starts_with("The edge is also net of half the quoted spread"));
+        assert!(SURVIVORSHIP.contains("delisted"));
+        assert_eq!(LISTED, "Events chosen by your agent.");
+        let net = Net {
+            n: 5,
+            wins: 3,
+            points: Some(1.0),
+            usd: None,
+            ret: 0.004,
+            spread: 0.0002,
+        };
+        assert_eq!(
+            net_line("1 day", Side::Short, &net),
+            "1 day: short, net of the spread quoted at entry: 3 of 5 periods ahead, +0.4% a period after 0.02% a round trip."
+        );
+        assert_eq!(not_point_in_time(&[]), None);
+        assert_eq!(
+            not_point_in_time(&["fundamentals rows from yahoo"]).as_deref(),
+            Some("Not point-in-time: fundamentals rows from yahoo.")
+        );
+        assert_eq!(assumed(&[]), None);
+        assert_eq!(
+            assumed(&[
+                Assumed {
+                    param: "horizons".into(),
+                    value: AssumedValue::Bars(vec![1, 5, 20])
+                },
+                Assumed {
+                    param: "measure".into(),
+                    value: AssumedValue::Word("forward".into())
+                },
+            ])
+            .as_deref(),
+            Some("Assumed: horizons [1,5,20], measure forward.")
+        );
     }
 
     /// An event per move, 5 bars apart, costing `spread` points on a mid of 100.
@@ -1997,8 +2014,10 @@ mod tests {
         one(events, &base(0, 1), &frame).edge.and_then(|e| e.net)
     }
 
+    /// A period with an event no quote was read for has no cost: it is outside
+    /// the net, and an edge of none but those has no net.
     #[test]
-    fn a_net_edge_takes_each_periods_own_spread_off_its_move_its_way() {
+    fn a_net_edge_takes_each_quoted_periods_own_spread_off_its_move_its_way() {
         let calendar = calendar(40);
         let near = |got: f64, want: f64| (got - want).abs() < 1e-12;
         for (case, hit, multiplier, points, wins, net_wins, mean, usd, spread) in [
@@ -2060,10 +2079,7 @@ mod tests {
             // Each outcome's ret is 0, so the net return is the cost's way down.
             assert!(near(net.ret, -net.spread), "{case}: {}", net.ret);
         }
-    }
 
-    #[test]
-    fn a_period_with_an_unquoted_event_is_outside_the_net() {
         let mut events = quoted(&[(3.0, Some(1.0)), (3.0, None), (3.0, Some(1.0))]);
         let net_of = |events: &[Event]| net(Hit::Up, None, events).expect("two quoted");
         assert_eq!(net_of(&events).n, 2);
@@ -2076,49 +2092,5 @@ mod tests {
         events.push(Event { cost: None, ..both });
         assert_eq!(net_of(&events).n, 1);
         assert_eq!(net(Hit::Up, None, &quoted(&[(3.0, None)])), None);
-    }
-
-    #[test]
-    fn a_cards_lines_are_fixed_or_read_off_its_row_and_inputs() {
-        assert!(FIXED.contains("not advice"));
-        assert!(
-            FIXED.contains("a live alert can fire inside a bar where this study counts nothing")
-        );
-        assert_eq!(costs(false), "Before costs.");
-        assert!(costs(true).starts_with("The edge is also net of half the quoted spread"));
-        assert!(SURVIVORSHIP.contains("delisted"));
-        assert_eq!(LISTED, "Events chosen by your agent.");
-        let net = Net {
-            n: 5,
-            wins: 3,
-            points: Some(1.0),
-            usd: None,
-            ret: 0.004,
-            spread: 0.0002,
-        };
-        assert_eq!(
-            net_line("1 day", Side::Short, &net),
-            "1 day: short, net of the spread quoted at entry: 3 of 5 periods ahead, +0.4% a period after 0.02% a round trip."
-        );
-        assert_eq!(not_point_in_time(&[]), None);
-        assert_eq!(
-            not_point_in_time(&["fundamentals rows from yahoo"]).as_deref(),
-            Some("Not point-in-time: fundamentals rows from yahoo.")
-        );
-        assert_eq!(assumed(&[]), None);
-        assert_eq!(
-            assumed(&[
-                Assumed {
-                    param: "horizons".into(),
-                    value: AssumedValue::Bars(vec![1, 5, 20])
-                },
-                Assumed {
-                    param: "measure".into(),
-                    value: AssumedValue::Word("forward".into())
-                },
-            ])
-            .as_deref(),
-            Some("Assumed: horizons [1,5,20], measure forward.")
-        );
     }
 }

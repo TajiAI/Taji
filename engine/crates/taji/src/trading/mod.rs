@@ -4550,64 +4550,41 @@ mod tests {
         }
     }
 
-    /// A seated root and a holder of it the test keeps: the shape of a
-    /// thread or task the reboot does not know of.
-    fn held_through_a_reboot(
-        exit_wait: Duration,
-    ) -> (
-        tempfile::TempDir,
-        tokio::runtime::Runtime,
-        TradingState,
-        std::sync::mpsc::Receiver<Wake>,
-        Arc<taji_trading::TradingRoot>,
-        impl Fn() -> Ground,
-    ) {
+    /// The new root boots only once nothing holds the old one, which is quiet
+    /// meanwhile; the test's own hold is the shape of a thread or task the
+    /// reboot does not know of. A root still held past the wait fails the
+    /// flight closed, never two roots on one journal, and drops the books it
+    /// kept: a frozen book never answers past its flight, nor holds the gate.
+    /// The boot is asked again once the wait has passed once more.
+    #[test]
+    fn a_flight_waits_for_the_old_root_and_fails_closed_while_it_is_held() {
         let dir = tempfile::tempdir().expect("a temp state dir");
-        let sim = taji_trading::accounts::ensure_sim(dir.path()).expect("the sim row");
-        let state_dir = dir.path().to_path_buf();
-        let ground = move || Ground {
-            rows: vec![sim.clone()],
-            state_dir: state_dir.clone(),
-            vault: None,
-            read: Duration::ZERO,
-        };
+        let ground = sim_only(dir.path());
         let rt = runtime();
         let (mut app, rx) = waking();
         seated_with_a_resting_order(&mut app, &rx, &rt, &ground);
-        app.exit_wait = exit_wait;
-        let held = app.bridge.as_ref().expect("the sim root").root.clone();
-        app.flown.lock().unwrap().clear();
-        app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Rebind);
-        (dir, rt, app, rx, held, ground)
-    }
-
-    /// The new root boots only once nothing
-    /// holds the old one, which is quiet meanwhile.
-    #[test]
-    fn the_flight_waits_for_the_old_root_to_release() {
-        let (_dir, rt, mut app, rx, held, ground) = held_through_a_reboot(HANG);
         let flown = app.flown.clone();
+        let reseat = |app: &mut TradingState, exit_wait: Duration| {
+            app.exit_wait = exit_wait;
+            let held = app.bridge.as_ref().expect("the sim root").root.clone();
+            app.flown.lock().unwrap().clear();
+            app.reseat_over(ground(), rt.handle(), |_| {}, Trigger::Rebind);
+            held
+        };
+
+        let held = reseat(&mut app, HANG);
         until("quiesced", || flown.lock().unwrap().contains(&"quiesced"));
         assert!(held.is_quiet(), "quiesced before the barrier");
         render(&mut app, &rx, &rt, &ground);
-
         drop(held);
         settle(&mut app, &rx, &rt, &ground);
         assert_eq!(
-            *app.flown.lock().unwrap(),
+            *flown.lock().unwrap(),
             ["quiesced", "rendered", "released", "booting"]
         );
         assert!(app.bridge.is_some() && app.bound().contains_key("taji_sim"));
-    }
 
-    /// A root still held past the wait fails the flight closed, never two
-    /// roots on one journal, and the boot is asked again once the wait has
-    /// passed once more. The failed flight drops the books it kept: a frozen
-    /// book never answers past its flight, nor holds the gate.
-    #[test]
-    fn a_held_old_root_fails_closed_drops_its_frozen_books_and_rearms() {
-        let (_dir, rt, mut app, rx, held, ground) =
-            held_through_a_reboot(Duration::from_millis(200));
+        let held = reseat(&mut app, Duration::from_millis(200));
         render(&mut app, &rx, &rt, &ground);
         assert!(!app.preserved().is_empty(), "kept through the flight");
         let booted = rx.recv_timeout(HANG).expect("the flight lands");
@@ -4617,7 +4594,7 @@ mod tests {
         );
         app.woke_over(booted, &ground, rt.handle(), |_| {});
         assert!(app.bridge.is_none(), "nothing seated over a held root");
-        assert!(!app.flown.lock().unwrap().contains(&"booting"));
+        assert!(!flown.lock().unwrap().contains(&"booting"));
         assert!(app.preserved().is_empty() && app.carried().is_empty());
         assert!(app.models().is_empty() && app.keeping().is_empty());
         assert!(!app.bound().contains_key("taji_sim"));
@@ -4791,9 +4768,19 @@ mod tests {
     /// answer about an intent no surface knows says nothing: there is no
     /// pane to say it on. A receipt is posted once: a node that changes again
     /// for another reason (the pending line seated by the next drag) must not
-    /// re-post an answer the trader has already read.
+    /// re-post an answer the trader has already read. Only an order node names
+    /// an intent; the account and the plan are not receipts about one line.
     #[test]
     fn the_venue_echo_posts_a_known_intents_answer_once_and_ages_out() {
+        let id = taji_types::ids::mint("intent");
+        assert_eq!(
+            order_id(&format!("trading/alpaca_paper_0000/orders/{id}")),
+            Some(id)
+        );
+        assert_eq!(order_id("trading/alpaca_paper_0000/account"), None);
+        assert_eq!(order_id("trading/alpaca_paper_0000/plans"), None);
+        assert_eq!(order_id("trading/alpaca_paper_0000/orders/not-an-id"), None);
+
         let mut app = state();
         let failed = |intent_id: Uuid| ModelEvent::Failed {
             path: format!("trading/alpaca_paper_0000/orders/{intent_id}"),
@@ -4841,20 +4828,6 @@ mod tests {
         assert_eq!(Some(answered.text), model.answer(id));
         app.on_event(&changed);
         assert!(app.echoed.is_none(), "the same answer is not posted twice");
-    }
-
-    /// Only an order node names an intent; the account and the plan are not
-    /// receipts about one line.
-    #[test]
-    fn only_an_order_node_names_an_intent() {
-        let id = taji_types::ids::mint("intent");
-        assert_eq!(
-            order_id(&format!("trading/alpaca_paper_0000/orders/{id}")),
-            Some(id)
-        );
-        assert_eq!(order_id("trading/alpaca_paper_0000/account"), None);
-        assert_eq!(order_id("trading/alpaca_paper_0000/plans"), None);
-        assert_eq!(order_id("trading/alpaca_paper_0000/orders/not-an-id"), None);
     }
 
     /// The plane forwards `get` and `held_spans` to its seated hub, whose
@@ -5282,148 +5255,136 @@ pub(crate) mod automated {
         answer.contains("Halted")
     }
 
-    /// A hold the vault's index signed is held again by the next build after
-    /// `holds.json` is deleted.
+    /// The vault's index says who is held, and `holds.json` never lifts a hold
+    /// it signed: one signed before the first build is held by it, one signed
+    /// since is held over a `holds.json` put back as it was before, and both
+    /// are held again by the build after the file is deleted.
     #[test]
-    fn a_deleted_holds_file_lifts_no_signed_hold() {
+    fn no_holds_file_lifts_a_signed_hold() {
         let desk = Desk::new();
+        // Named `gone` for a symbol of its own ([`symbol`]).
+        let early = desk.armed("gone", Side::Sim);
         let key = desk.armed("buyer", Side::Sim);
-        let mut index = Index::read(&desk.vault).expect("an index");
-        assert!(index.hold(&key.source(), Holder::Person, "stop"));
-        index.write(&desk.vault).expect("signed");
+        let sign = |key: &Key, holder: Holder| {
+            let mut index = Index::read(&desk.vault).expect("an index");
+            assert!(index.hold(&key.source(), holder, "stop"));
+            index.write(&desk.vault).expect("signed");
+        };
+        let stop = |holder: Holder| BTreeMap::from([(holder, "stop".to_string())]);
+        sign(&early, Holder::Person);
         let (mut state, rx) = desk.seated(desk.strategies(&desk.vault));
-        let stop = BTreeMap::from([(Holder::Person, "stop".to_string())]);
-        assert_eq!(Desk::held(&state, &key), stop);
-
-        std::fs::remove_file(desk.holds_file()).expect("holds.json was there");
-        desk.rebuilt(&mut state, &rx);
-        assert_eq!(Desk::held(&state, &key), stop);
-        let answer = desk.buys(&state, &key);
-        assert!(halted(&answer), "{answer}");
-    }
-
-    /// `holds.json` put back as it was before a signed hold lifts it at no build.
-    #[test]
-    fn a_restored_holds_file_lifts_no_hold() {
-        let desk = Desk::new();
-        let key = desk.armed("buyer", Side::Sim);
-        let (mut state, rx) = desk.seated(desk.strategies(&desk.vault));
+        assert_eq!(Desk::held(&state, &early), stop(Holder::Person));
         let answer = desk.buys(&state, &key);
         assert!(placed(&answer), "{answer}");
         let before = std::fs::read(desk.holds_file()).unwrap_or_else(|_| b"{}".to_vec());
 
-        let mut index = Index::read(&desk.vault).expect("an index");
-        assert!(index.hold(&key.source(), Holder::Agent, "stop"));
-        index.write(&desk.vault).expect("signed");
+        sign(&key, Holder::Agent);
         let applied = state.strategies_changed_over(Some(&desk.vault), desk.tokio());
         desk.done(applied);
-        let stop = BTreeMap::from([(Holder::Agent, "stop".to_string())]);
-        assert_eq!(Desk::held(&state, &key), stop);
+        assert_eq!(Desk::held(&state, &key), stop(Holder::Agent));
 
         std::fs::write(desk.holds_file(), before).expect("put back");
         desk.rebuilt(&mut state, &rx);
-        assert_eq!(Desk::held(&state, &key), stop);
+        assert_eq!(Desk::held(&state, &key), stop(Holder::Agent), "put back");
         let answer = desk.buys(&state, &key);
-        assert!(halted(&answer), "{answer}");
+        assert!(halted(&answer), "put back: {answer}");
+
+        std::fs::remove_file(desk.holds_file()).expect("holds.json was there");
+        desk.rebuilt(&mut state, &rx);
+        for (key, holder) in [(&early, Holder::Person), (&key, Holder::Agent)] {
+            assert_eq!(Desk::held(&state, key), stop(holder), "deleted");
+            let answer = desk.buys(&state, key);
+            assert!(halted(&answer), "deleted: {answer}");
+        }
     }
 
-    /// A live row of a plugin opted in to trade live loads held
-    /// `vault_locked` under a locked vault, and the unlock verifies it and
-    /// lifts that hold; no row on a live account is in force yet (O7), so it
-    /// places nothing still.
+    /// Under a locked vault every row loads held `vault_locked`, and a resume
+    /// lifts nothing. The unlock verifies them: a live row of a plugin opted in
+    /// to trade live is lifted, though no row on a live account is in force yet
+    /// (O7), so it places nothing still; a row that crashed stays held on that
+    /// until a resume under the open vault puts it back in force.
     #[test]
-    fn a_held_live_row_is_verified_at_unlock() {
+    fn an_unlock_verifies_each_held_row_and_a_crashed_one_waits_for_its_resume() {
         let desk = Desk::new();
-        let key = desk.armed("buyer", Side::Live);
+        let live = desk.armed("live", Side::Live);
+        let crashed = desk.armed("crashed", Side::Sim);
         let mut index = Index::read(&desk.vault).expect("an index");
         let grant = crate::strategies::registry::LiveGrant {
             publisher: plugin().publisher,
             sha256: plugin().digest,
             granted_at: taji_types::clock::now(),
         };
-        index.live.insert(key.plugin().to_string(), grant);
-        index.write(&desk.vault).expect("granted");
-        desk.vault.lock();
-        let (mut state, _rx) = desk.seated(desk.strategies(&desk.vault));
-        let locked = BTreeMap::from([(Holder::Kernel, words(KernelWhy::VaultLocked).to_string())]);
-        assert_eq!(Desk::held(&state, &key), locked);
-
-        let applied = state.unlocked_at(desk.path(), Arc::new(minted(desk.path())), desk.tokio());
-        desk.done(applied);
-        assert_eq!(Desk::held(&state, &key), BTreeMap::new());
-        assert_eq!(state.strategies.kernel(), [(key.seat(), None)]);
-        let answer = desk.buys(&state, &key);
-        assert!(rowless(&answer), "{answer}");
-    }
-
-    /// An arm puts its row in force on the seated root: no rebuild.
-    #[test]
-    fn an_arm_changes_rows_without_a_root_rebuild() {
-        let desk = Desk::new();
-        let (mut state, _rx) = desk.seated(desk.strategies(&desk.vault));
-        let root = state.bridge.as_ref().expect("a root").root.clone();
-        let reboots = state.held.len();
-        let key = Key::new("desk", "echo", "buyer").expect("a valid key");
-        let answer = desk.buys(&state, &key);
-        assert!(rowless(&answer), "{answer}");
-
-        desk.armed("buyer", Side::Sim);
-        let applied = state.strategies_changed_over(Some(&desk.vault), desk.tokio());
-        desk.done(applied);
-        let answer = desk.buys(&state, &key);
-        assert!(placed(&answer), "{answer}");
-        let now = state.bridge.as_ref().expect("a root").root.clone();
-        assert!(Arc::ptr_eq(&root, &now), "the same root");
-        assert_eq!(state.held.len(), reboots, "no reboot");
-    }
-
-    /// Resume under a locked vault lifts nothing: the row stays held
-    /// `vault_locked`, and its `crashed` waits for a resume under the open
-    /// vault, which puts it back in force.
-    #[test]
-    fn resume_of_a_crashed_row_keeps_a_vault_locked_hold() {
-        let desk = Desk::new();
-        let key = desk.armed("buyer", Side::Sim);
-        let mut index = Index::read(&desk.vault).expect("an index");
-        let entry = index.rows.get_mut(&key.source()).expect("its entry");
+        index.live.insert(live.plugin().to_string(), grant);
+        let entry = index.rows.get_mut(&crashed.source()).expect("its entry");
         entry.kernel.insert(KernelWhy::Crashed);
-        index.write(&desk.vault).expect("written");
+        index
+            .write(&desk.vault)
+            .expect("granted, and written crashed");
         desk.vault.lock();
         let (mut state, _rx) = desk.seated(desk.strategies(&desk.vault));
         let kernel = |why| BTreeMap::from([(Holder::Kernel, words(why).to_string())]);
-        assert_eq!(Desk::held(&state, &key), kernel(KernelWhy::VaultLocked));
+        assert_eq!(Desk::held(&state, &live), kernel(KernelWhy::VaultLocked));
+        assert_eq!(Desk::held(&state, &crashed), kernel(KernelWhy::VaultLocked));
 
-        let (status, resumed) = state.resumed(&desk.vault, &key, desk.tokio());
+        let (status, resumed) = state.resumed(&desk.vault, &crashed, desk.tokio());
         assert_eq!(
             (status, &resumed["error"]),
             (409, &serde_json::json!("locked"))
         );
-        assert_eq!(Desk::held(&state, &key), kernel(KernelWhy::VaultLocked));
+        assert_eq!(Desk::held(&state, &crashed), kernel(KernelWhy::VaultLocked));
 
         let open = Arc::new(minted(desk.path()));
         let applied = state.unlocked_at(desk.path(), open.clone(), desk.tokio());
         desk.done(applied);
-        assert_eq!(Desk::held(&state, &key), kernel(KernelWhy::Crashed));
-        let answer = desk.buys(&state, &key);
+        assert_eq!(
+            state.strategies.kernel(),
+            [
+                (crashed.seat(), Some(words(KernelWhy::Crashed))),
+                (live.seat(), None)
+            ]
+        );
+        assert_eq!(Desk::held(&state, &live), BTreeMap::new());
+        let answer = desk.buys(&state, &live);
+        assert!(rowless(&answer), "{answer}");
+        assert_eq!(Desk::held(&state, &crashed), kernel(KernelWhy::Crashed));
+        let answer = desk.buys(&state, &crashed);
         assert!(!placed(&answer), "{answer}");
 
-        let (status, resumed) = state.resumed(&open, &key, desk.tokio());
+        let (status, resumed) = state.resumed(&open, &crashed, desk.tokio());
         assert_eq!(status, 200, "{resumed}");
         assert_eq!(resumed["lifted"], serde_json::json!(["crashed"]));
         assert_eq!(resumed["state"], "armed");
-        assert_eq!(Desk::held(&state, &key), BTreeMap::new());
-        let answer = desk.buys(&state, &key);
+        assert_eq!(Desk::held(&state, &crashed), BTreeMap::new());
+        let answer = desk.buys(&state, &crashed);
         assert!(placed(&answer), "{answer}");
     }
 
-    /// A row disarmed in the registry leaves the seated root, and the next
-    /// build puts it in force no more; the row kept stays in force.
+    /// An arm puts its row in force on the seated root, and a disarm takes it
+    /// off: no rebuild. The next build keeps both: the row disarmed is in force
+    /// no more, and the row kept stays in force.
     #[test]
-    fn a_row_removed_by_set_rows_stays_removed_across_a_rebuild() {
+    fn arms_and_disarms_change_rows_without_a_rebuild_and_the_next_build_keeps_them() {
         let desk = Desk::new();
-        let kept = desk.armed("kept", Side::Sim);
-        let gone = desk.armed("gone", Side::Sim);
         let (mut state, rx) = desk.seated(desk.strategies(&desk.vault));
+        let root = state.bridge.as_ref().expect("a root").root.clone();
+        let reboots = state.held.len();
+        let kept = Key::new("desk", "echo", "kept").expect("a valid key");
+        let answer = desk.buys(&state, &kept);
+        assert!(rowless(&answer), "{answer}");
+
+        desk.armed("kept", Side::Sim);
+        let applied = state.strategies_changed_over(Some(&desk.vault), desk.tokio());
+        desk.done(applied);
+        let answer = desk.buys(&state, &kept);
+        assert!(placed(&answer), "{answer}");
+        let now = state.bridge.as_ref().expect("a root").root.clone();
+        assert!(Arc::ptr_eq(&root, &now), "the same root");
+        assert_eq!(state.held.len(), reboots, "no reboot");
+        drop((root, now));
+
+        let gone = desk.armed("gone", Side::Sim);
+        desk.done(state.strategies_changed_over(Some(&desk.vault), desk.tokio()));
+        desk.rebuilt(&mut state, &rx);
         for key in [&kept, &gone] {
             let answer = desk.buys(&state, key);
             assert!(placed(&answer), "{answer}");

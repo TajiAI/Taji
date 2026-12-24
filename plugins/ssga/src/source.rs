@@ -240,10 +240,7 @@ mod tests {
         }
         let error = file_url("https://x", &ask(InstrumentClass::Index, "index:$NDX")).unwrap_err();
         assert!(error.contains("$NDX"), "{error}");
-    }
-
-    #[test]
-    fn a_ticker_past_letters_digits_dot_and_dash_reaches_no_path() {
+        // A ticker past letters, digits, a dot and a dash reaches no path.
         let url = |symbol| crate::url("https://x", InstrumentClass::Equity, symbol);
         assert!(url("AB.C-1").is_some_and(|url| url.ends_with("-ab.c-1.xlsx")));
         for symbol in ["", "../X", "A/B", "A%2F", "A?B", "A#B", "A B", "A\\B", "É"] {

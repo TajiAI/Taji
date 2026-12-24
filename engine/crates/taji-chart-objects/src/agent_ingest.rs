@@ -1707,27 +1707,6 @@ mod tests {
         }
     }
 
-    // ---- routing ------------------------------------------------------------
-
-    #[test]
-    fn unknown_tool_is_unsupported_command() {
-        let rej = ingest_chart_command("chart.frobnicate", &json!({}))
-            .expect_err("unknown tool rejected");
-        let v = only("an unknown tool", &rej);
-        assert_eq!(v.code, ViolationCode::UnsupportedCommand);
-        assert_eq!(v.pointer, "");
-        assert!(
-            rej.command_kind.is_none(),
-            "no command kind for unknown tool"
-        );
-        assert!(
-            v.suggestion
-                .as_deref()
-                .unwrap()
-                .contains("chart.add_annotation")
-        );
-    }
-
     // ---- Layer A: schema gate ----------------------------------------------
 
     #[test]
@@ -1867,7 +1846,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_style_word_lists_every_accepted_one() {
+    fn a_wrong_word_or_kind_is_refused_at_its_field_with_the_accepted_ones() {
         for (field, bad, accepted) in [
             ("width", "bold", ["thin", "medium", "thick"].as_slice()),
             ("width", "ginormous", ["thin", "medium", "thick"].as_slice()),
@@ -1889,10 +1868,7 @@ mod tests {
                 assert!(text.contains(word), "{field}: {word} missing from {text}");
             }
         }
-    }
 
-    #[test]
-    fn a_missing_or_unknown_kind_is_named_at_its_tag() {
         for (case, tool, raw, pointer, offered) in [
             (
                 "an unknown primitive",
@@ -1960,34 +1936,8 @@ mod tests {
         );
     }
 
-    /// The schema admits any string: the decode refuses it.
     #[test]
-    fn an_id_that_is_no_uuid_is_a_type_mismatch_at_id() {
-        for (tool, raw) in [
-            (
-                TOOL_DELETE_OBJECT,
-                json!({ "pane_id": 1, "id": "not-a-uuid" }),
-            ),
-            (
-                TOOL_SET_ANCHORS,
-                but(valid_set_anchors_horizontal(), |r| {
-                    r["id"] = json!("not-a-uuid");
-                }),
-            ),
-            (
-                TOOL_UPDATE_INDICATOR,
-                json!({ "pane_id": 2, "id": "not-a-uuid", "params": {} }),
-            ),
-        ] {
-            let rej = refusal(tool, tool, &raw);
-            let v = only(tool, &rej);
-            assert_eq!(v.code, ViolationCode::TypeMismatch, "{tool}");
-            assert_eq!(v.pointer, "/id", "{tool}");
-        }
-    }
-
-    #[test]
-    fn every_violation_of_a_layer_is_collected_in_one_pass() {
+    fn every_violation_of_a_layer_is_answered_at_once_each_once_up_to_the_cap() {
         for (case, tool, raw, both) in [
             (
                 "a trendline with two negative prices (the schema)",
@@ -2034,6 +1984,24 @@ mod tests {
                 assert!(has(&rej, code, pointer), "{case}: {pointer}: {rej:?}");
             }
         }
+
+        let v = vec![
+            SchemaViolation::new(ViolationCode::OutOfRange, "/p", "a"),
+            SchemaViolation::new(ViolationCode::OutOfRange, "/p", "b (dup)"),
+            SchemaViolation::new(ViolationCode::TypeMismatch, "/p", "c (diff code)"),
+        ];
+        let rej = finalize(Some("t"), v);
+        assert_eq!(
+            rej.violations.len(),
+            2,
+            "dup (pointer,code) collapsed: {rej:?}"
+        );
+
+        let v: Vec<_> = (0..(MAX_VIOLATIONS + 10))
+            .map(|i| SchemaViolation::new(ViolationCode::OutOfRange, format!("/p{i}"), "x"))
+            .collect();
+        let rej = finalize(Some("t"), v);
+        assert_eq!(rej.violations.len(), MAX_VIOLATIONS, "capped");
     }
 
     // ---- Layer B: imperative invariants ------------------------------------
@@ -2287,6 +2255,29 @@ mod tests {
             let rej = refusal(case, tool, &raw);
             assert!(has(&rej, code, pointer), "{case}: {rej:?}");
         }
+
+        // The schema admits any string as an id: the decode refuses it.
+        for (tool, raw) in [
+            (
+                TOOL_DELETE_OBJECT,
+                json!({ "pane_id": 1, "id": "not-a-uuid" }),
+            ),
+            (
+                TOOL_SET_ANCHORS,
+                but(valid_set_anchors_horizontal(), |r| {
+                    r["id"] = json!("not-a-uuid");
+                }),
+            ),
+            (
+                TOOL_UPDATE_INDICATOR,
+                json!({ "pane_id": 2, "id": "not-a-uuid", "params": {} }),
+            ),
+        ] {
+            let rej = refusal(tool, tool, &raw);
+            let v = only(tool, &rej);
+            assert_eq!(v.code, ViolationCode::TypeMismatch, "{tool}");
+            assert_eq!(v.pointer, "/id", "{tool}");
+        }
     }
 
     #[test]
@@ -2402,10 +2393,26 @@ mod tests {
         }
     }
 
-    // ---- envelope caps ------------------------------------------------------
+    // ---- routing and envelope caps ------------------------------------------
 
     #[test]
-    fn an_envelope_past_its_size_or_depth_cap_is_refused() {
+    fn an_unknown_tool_and_an_envelope_past_its_caps_are_refused_before_the_schema() {
+        let rej = ingest_chart_command("chart.frobnicate", &json!({}))
+            .expect_err("unknown tool rejected");
+        let v = only("an unknown tool", &rej);
+        assert_eq!(v.code, ViolationCode::UnsupportedCommand);
+        assert_eq!(v.pointer, "");
+        assert!(
+            rej.command_kind.is_none(),
+            "no command kind for unknown tool"
+        );
+        assert!(
+            v.suggestion
+                .as_deref()
+                .unwrap()
+                .contains("chart.add_annotation")
+        );
+
         let mut nested = json!(1);
         for _ in 0..(MAX_ENVELOPE_DEPTH + 2) {
             nested = json!({ "n": nested });
@@ -2430,28 +2437,5 @@ mod tests {
         ] {
             assert_eq!(within_depth(&raw, budget), within, "{raw} in {budget}");
         }
-    }
-
-    // ---- finalize -----------------------------------------------------------
-
-    #[test]
-    fn finalize_dedups_by_pointer_and_code_and_caps_the_count() {
-        let v = vec![
-            SchemaViolation::new(ViolationCode::OutOfRange, "/p", "a"),
-            SchemaViolation::new(ViolationCode::OutOfRange, "/p", "b (dup)"),
-            SchemaViolation::new(ViolationCode::TypeMismatch, "/p", "c (diff code)"),
-        ];
-        let rej = finalize(Some("t"), v);
-        assert_eq!(
-            rej.violations.len(),
-            2,
-            "dup (pointer,code) collapsed: {rej:?}"
-        );
-
-        let v: Vec<_> = (0..(MAX_VIOLATIONS + 10))
-            .map(|i| SchemaViolation::new(ViolationCode::OutOfRange, format!("/p{i}"), "x"))
-            .collect();
-        let rej = finalize(Some("t"), v);
-        assert_eq!(rej.violations.len(), MAX_VIOLATIONS, "capped");
     }
 }

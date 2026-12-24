@@ -251,8 +251,11 @@ mod tests {
         assert!(refusal("mine").is_none());
     }
 
+    /// A built-in's files are its embedded ones with the id filled in: filled
+    /// with the token they digest to its version, 12 hex, and with an id they
+    /// name it alone and leave half a write's bounds for edits.
     #[test]
-    fn a_built_ins_version_is_12_hex_of_its_embedded_files() {
+    fn a_built_ins_files_are_its_version_filled_with_the_id_and_leave_room_for_edits() {
         let v = version(chain());
         assert_eq!(v.len(), 12);
         assert!(v.bytes().all(|b| b.is_ascii_hexdigit()), "{v}");
@@ -264,10 +267,7 @@ mod tests {
         );
         files[0].text.push(' ');
         assert_ne!(Files::parse(files).unwrap().sha256()[..12], v);
-    }
 
-    #[test]
-    fn a_built_ins_files_fill_the_id_and_leave_room_for_edits() {
         let files = files_for(chain(), "mine");
         let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
         let mut expected = vec![MANIFEST.to_string(), "ui/plugin.tsx".to_string()];

@@ -343,36 +343,84 @@ mod tests {
         assert_eq!(heard.elapsed(), READ_DEADLINE);
     }
 
-    /// A `p-ticket` where the sync answer belongs was not handled.
-    #[tokio::test]
-    async fn a_penalised_sync_answer_is_not_synced() {
-        let rest = MockServer::start().await;
-        let session = session_on(&rest, "t1").await;
+    /// One [`sync`] carrying `ticket`, the venue answering each frame it sends with the next of
+    /// `answers`: how it ended, and every frame but the beat it sent.
+    async fn sync_answered(
+        session: &Arc<Session>,
+        tx: &broadcast::Sender<()>,
+        ticket: Option<Value>,
+        answers: &[&str],
+    ) -> (Ended, Vec<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/v1/websocket", listener.local_addr().unwrap());
-        let (tx, mut rx) = broadcast::channel(8);
-        let client = tokio::spawn(async move { sync(&session, &url, 41, &tx, HANG, None).await });
+        let (session, tx) = (session.clone(), tx.clone());
+        let client = tokio::spawn(async move { sync(&session, &url, 41, &tx, HANG, ticket).await });
         let (tcp, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
         ws.send(Message::text("o")).await.unwrap();
-        read(&mut ws).await;
-        ws.send(Message::text(r#"a[{"s":200,"i":0}]"#))
-            .await
-            .unwrap();
-        read(&mut ws).await;
-        ws.send(Message::text(
-            r#"a[{"s":200,"i":1,"d":{"p-ticket":"tk","p-time":5}}]"#,
-        ))
-        .await
-        .unwrap();
+        let mut sent = Vec::new();
+        for answer in answers {
+            sent.push(read(&mut ws).await);
+            ws.send(Message::text(*answer)).await.unwrap();
+        }
         let ended = client.await.unwrap();
+        while let Some(Ok(frame)) = ws.next().await {
+            if let Message::Text(text) = frame
+                && text.as_str() != "[]"
+            {
+                sent.push(text.to_string());
+            }
+        }
+        (ended, sent)
+    }
+
+    /// A connection that ends before its sync is answered never synced and wakes no one. A
+    /// `p-ticket` where the sync answer belongs was not handled: its wait and its ticket are the
+    /// next connection's. Past the subnet's 300 an hour no `syncrequest` leaves, and a 429 holds
+    /// the session's every call.
+    #[tokio::test]
+    async fn a_sync_penalised_over_its_budget_or_answered_429_is_not_synced() {
+        let rest = MockServer::start().await;
+        let session = session_on(&rest, "t1").await;
+        let (tx, mut rx) = broadcast::channel(8);
+        let authorize = "authorize\n0\n\nt1".to_string();
+        let authorized = r#"a[{"s":200,"i":0}]"#;
+
+        let penalised = r#"a[{"s":200,"i":1,"d":{"p-ticket":"tk","p-time":5}}]"#;
+        let (ended, sent) = sync_answered(&session, &tx, None, &[authorized, penalised]).await;
         assert!(!ended.synced, "{}", ended.why);
         assert!(ended.why.contains("penalised"), "{}", ended.why);
         assert_eq!(
-            (ended.wait, ended.ticket),
+            (ended.wait, ended.ticket.clone()),
             (Duration::from_secs(5), Some("tk".into()))
         );
-        assert!(rx.try_recv().is_err());
+        assert_eq!(sent, [authorize.clone(), synced(None)]);
+        assert!(rx.try_recv().is_err(), "a penalised sync wakes no one");
+
+        crate::session::tests::spend_syncs(&session);
+        for ticket in [ended.ticket, None] {
+            let (ended, sent) = sync_answered(&session, &tx, ticket.clone(), &[authorized]).await;
+            assert!(!ended.synced, "{}", ended.why);
+            assert!(ended.wait > Duration::ZERO, "{}", ended.why);
+            assert_eq!(ended.ticket, ticket, "unsent, it rides on");
+            assert_eq!(
+                sent,
+                std::slice::from_ref(&authorize),
+                "no sync leaves a spent budget"
+            );
+        }
+
+        let limited = r#"a[{"s":429,"i":0}]"#;
+        let (ended, sent) = sync_answered(&session, &tx, None, &[limited]).await;
+        assert!(!ended.synced, "{}", ended.why);
+        assert_eq!(sent, [authorize]);
+        let calls = rest.received_requests().await.unwrap().len();
+        assert!(matches!(
+            session.get("/order/list").await,
+            Err(crate::TradovateError::Held { .. })
+        ));
+        assert_eq!(rest.received_requests().await.unwrap().len(), calls);
+        assert!(rx.try_recv().is_err(), "none of them wakes");
     }
 
     /// A penalised sync is asked again only after its `p-time`, carrying its
@@ -413,33 +461,6 @@ mod tests {
         assert_eq!(read(&mut ws).await, synced(Some("tk")));
     }
 
-    /// No `syncrequest` leaves past the subnet's 300 an hour.
-    #[tokio::test]
-    async fn a_spent_sync_budget_sends_no_sync() {
-        let rest = MockServer::start().await;
-        let session = session_on(&rest, "t1").await;
-        crate::session::tests::spend_syncs(&session);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/v1/websocket", listener.local_addr().unwrap());
-        let (tx, _rx) = broadcast::channel(8);
-        let client = tokio::spawn(async move { sync(&session, &url, 41, &tx, HANG, None).await });
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        ws.send(Message::text("o")).await.unwrap();
-        read(&mut ws).await;
-        ws.send(Message::text(r#"a[{"s":200,"i":0}]"#))
-            .await
-            .unwrap();
-        let ended = client.await.unwrap();
-        assert!(!ended.synced);
-        assert!(ended.wait > Duration::ZERO, "{}", ended.why);
-        while let Some(Ok(frame)) = ws.next().await {
-            if let Message::Text(text) = frame {
-                assert!(!text.starts_with("user/syncrequest"), "{text}");
-            }
-        }
-    }
-
     /// Every redial is a `syncrequest`, 300 an hour on this /24.
     #[tokio::test]
     async fn a_synced_drop_redials_no_sooner_than_the_floor() {
@@ -454,34 +475,6 @@ mod tests {
         let dropped = std::time::Instant::now();
         listener.accept().await.unwrap();
         assert!(dropped.elapsed() >= floor, "{:?}", dropped.elapsed());
-    }
-
-    #[tokio::test]
-    async fn a_ws_429_holds_the_session() {
-        let rest = MockServer::start().await;
-        let session = session_on(&rest, "t1").await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/v1/websocket", listener.local_addr().unwrap());
-        let (tx, _rx) = broadcast::channel(8);
-        let client = {
-            let session = session.clone();
-            tokio::spawn(async move { sync(&session, &url, 41, &tx, HANG, None).await })
-        };
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        ws.send(Message::text("o")).await.unwrap();
-        read(&mut ws).await;
-        ws.send(Message::text(r#"a[{"s":429,"i":0}]"#))
-            .await
-            .unwrap();
-        let ended = client.await.unwrap();
-        assert!(!ended.synced, "{}", ended.why);
-        let calls = rest.received_requests().await.unwrap().len();
-        assert!(matches!(
-            session.get("/order/list").await,
-            Err(crate::TradovateError::Held { .. })
-        ));
-        assert_eq!(rest.received_requests().await.unwrap().len(), calls);
     }
 
     #[tokio::test]

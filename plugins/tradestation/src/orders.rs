@@ -478,8 +478,8 @@ pub fn net_limit_price(net: &NetPrice) -> String {
 /// directly (it asserts 4 bits remain after 16 bytes are emitted, and that
 /// they are zero).
 ///
-/// The neighbouring `tests::order_confirm_id_is_deterministic_and_every_bit_survives`
-/// proves something strictly WEAKER -- Hamming-1 sensitivity, that flipping
+/// That test's bit flips alone would
+/// prove something strictly WEAKER -- Hamming-1 sensitivity, that flipping
 /// any one input bit changes the output. Sensitivity does not imply
 /// injectivity; do not cite it as this bijection's evidence.
 ///
@@ -2984,7 +2984,7 @@ pub enum RouteEcho<'a> {
 /// at exactly `Orders[0].OrderID` and NO `Route` key anywhere: an absent echo
 /// is the EXPECTED success shape, so refusing it would refuse every placement
 /// (see `TsOptionsBroker::check_route_echo`; tested in
-/// `route_echo_on_the_documented_placement_body_is_absent`). It is a third
+/// `a_route_echo_matches_at_every_searched_location_and_is_absent_anywhere_else`). It is a third
 /// party's mock fixture, not a captured wire frame, so absent stays a warning
 /// rather than being relied on as proof.
 #[must_use]
@@ -3122,7 +3122,7 @@ pub fn readback_floor(t_pre: jiff::Timestamp) -> jiff::Timestamp {
 ///   `options_broker::tests::a_foreign_short_sale_row_does_not_poison_the_whole_orders_since_pass`
 ///   is the measured foreign-row shape (a real `SPY` `SellShort` leg) that the
 ///   symbol comparison excludes;
-///   `orders::tests::readback_direction_decodes_all_four_documented_values`
+///   `orders::tests::a_leg_side_is_one_of_the_vendors_four_documented_values_in_any_case`
 ///   pins the decode itself.
 #[must_use]
 pub fn readback_direction(buy_or_sell: &str) -> Option<&'static str> {
@@ -3301,7 +3301,7 @@ mod tests {
 
     /// Golden test against the measured `orderconfirm` Market/IOC/BUY and Limit/DAY/BUY request
     /// bodies, PLUS the `OrderConfirmID` field every placement carries; every OTHER key matches
-    /// the captured body exactly.
+    /// the captured body exactly. The quantity is a whole number of contracts, a fraction refused.
     #[test]
     fn order_request_serializes_to_the_measured_shapes() {
         for (order_type, duration, limit_price, expected) in [
@@ -3340,9 +3340,9 @@ mod tests {
             let req = TsOrderRequest {
                 account_id: "<ACCT>".to_string(),
                 symbol: "MNQU26".to_string(),
-                quantity: "1".to_string(),
+                quantity: whole_contract_quantity(Decimal::ONE).unwrap(),
                 order_type: order_type.to_string(),
-                trade_action: "BUY".to_string(),
+                trade_action: trade_action(Side::Buy).to_string(),
                 time_in_force: serde_json::json!({"Duration": duration}),
                 route: ROUTE.to_string(),
                 limit_price: limit_price.map(str::to_string),
@@ -3356,6 +3356,10 @@ mod tests {
                 "{order_type}/{duration}"
             );
         }
+        assert_eq!(trade_action(Side::Buy), "BUY");
+        assert_eq!(trade_action(Side::Sell), "SELL");
+        assert_eq!(whole_contract_quantity(Decimal::from(3)).unwrap(), "3");
+        assert!(whole_contract_quantity(Decimal::from_str("1.5").unwrap()).is_err());
     }
 
     // ------------------------------------------ OrderConfirmID / dedupe --
@@ -3375,36 +3379,6 @@ mod tests {
             ([0xFB, 0xFF, 0xBF].as_slice(), "-_-_"),
         ] {
             assert_eq!(base64_url_unpadded(bytes), encoded, "{bytes:?}");
-        }
-    }
-
-    /// Determinism, plus HAMMING-1 SENSITIVITY: flipping any ONE of the 128
-    /// input bits changes the output, including the bits most at risk of being
-    /// silently discarded by a naive scheme -- the low bits of the 16th byte,
-    /// which land next to the 4 unused low bits of `base64_url_unpadded`'s
-    /// final character.
-    ///
-    /// Sensitivity is STRICTLY WEAKER than injectivity and must not be cited
-    /// as evidence for it: a map can change its output under every single-bit
-    /// flip and still collide on two inputs that differ in several bits. The
-    /// injectivity (bijection-onto-image) claim in `order_confirm_id`'s doc is
-    /// carried by the round-trip decode test below, not by this one.
-    #[test]
-    fn order_confirm_id_is_deterministic_and_every_bit_survives() {
-        let a = [7u8; 16];
-        assert_eq!(
-            order_confirm_id(a),
-            order_confirm_id(a),
-            "same input -> same output, every time"
-        );
-        for bit in 0..128u32 {
-            let mut b = a;
-            b[(bit / 8) as usize] ^= 1 << (bit % 8);
-            assert_ne!(
-                order_confirm_id(a),
-                order_confirm_id(b),
-                "bit {bit} did not survive the encoding"
-            );
         }
     }
 
@@ -3477,9 +3451,10 @@ mod tests {
     /// seeded RNG would only obscure which inputs were actually covered. The
     /// set spans the degenerate extremes (all-zero, all-ones), the realistic
     /// shape (UUIDv7), bit patterns adversarial to 6-bit regrouping (0xAA/0x55
-    /// alternation, single set bits at each end), and every one of the 256
+    /// alternation, single set bits at each end), every one of the 256
     /// values of byte 15 -- the byte a truncating scheme drops and the only one
-    /// whose bits reach the final, partly-unused character.
+    /// whose bits reach the final, partly-unused character -- and one id with each
+    /// of its 128 bits flipped in turn, every flip changing the output.
     ///
     /// The venue takes 22 characters at most. This encoding is ALWAYS exactly
     /// 22, the information-theoretic minimum for a lossless 128-bit encoding
@@ -3521,6 +3496,22 @@ mod tests {
         for last in 0..=u8::MAX {
             let mut b = [0x5Au8; 16];
             b[15] = last;
+            cases.push(b);
+        }
+        let a = [7u8; 16];
+        assert_eq!(
+            order_confirm_id(a),
+            order_confirm_id(a),
+            "same input -> same output, every time"
+        );
+        for bit in 0..128u32 {
+            let mut b = a;
+            b[(bit / 8) as usize] ^= 1 << (bit % 8);
+            assert_ne!(
+                order_confirm_id(a),
+                order_confirm_id(b),
+                "bit {bit} did not survive the encoding"
+            );
             cases.push(b);
         }
 
@@ -3648,7 +3639,7 @@ mod tests {
     /// A vendor-additive key, on a leg or on a row (`Routing` on the DOCUMENTED equity fixture is
     /// the real instance), must not halt the whole read.
     #[test]
-    fn orders_envelope_parses_the_measured_fixture_whatever_key_the_vendor_adds() {
+    fn orders_envelope_parses_the_measured_and_documented_bodies_whatever_key_the_vendor_adds() {
         let mut leg_key = measured_orders_json();
         leg_key["Orders"][0]["Legs"][0]["VendorAdded"] = serde_json::json!("x");
         let mut row_key = measured_orders_json();
@@ -3681,6 +3672,30 @@ mod tests {
                 "{case}: the Market order has no LimitPrice"
             );
         }
+
+        let env = parse_env(&documented_orders_historical_futures_json()).unwrap();
+        assert_eq!(env.orders.len(), 3);
+        assert_eq!(env.orders[0].order_id, "1000000004");
+        assert_eq!(
+            env.orders[1].legs[0].exec_quantity, "2",
+            "a multi-contract leg, unlike this crate's own 1-or-0 measured evidence"
+        );
+
+        let env = parse_env(&documented_orders_historical_equity_json())
+            .expect("Routing and OpenOrClose are tolerated");
+        assert_eq!(env.orders.len(), 4);
+        assert_eq!(env.orders[1].order_id, "1000000007");
+        assert_eq!(env.orders[1].status, "EXP");
+        // NOT a zero-fill leg -- ExecQuantity is "1000" on this EXPIRED order,
+        // yet it carries no ExecutionPrice key at all. That combination (a
+        // nonzero-quantity leg with no price) is internally inconsistent for a
+        // real order and is exactly what `build_legs`'s "filled leg without a
+        // price" invariant
+        // refuses when this row reaches `TsFuturesBroker::snapshot_from_order`
+        // -- see `documented_equity_orders_end_to_end_through_snapshot_from_order`
+        // in futures_broker.rs's tests for the traced consequence.
+        assert_eq!(env.orders[1].legs[0].exec_quantity, "1000");
+        assert_eq!(env.orders[1].legs[0].execution_price, None);
     }
 
     /// A `NextToken` says the `Orders[]` array is not the complete answer, so
@@ -3692,49 +3707,51 @@ mod tests {
     /// more pages" trailing marker (UNMEASURED -- a captured last page shows
     /// the key ABSENT, never null); following it would ask the vendor for a
     /// page keyed by the literal string `null`.
-    #[test]
-    fn orders_envelope_hands_back_the_next_token_and_reads_null_as_no_more_pages() {
-        for (token, handed_back) in [
-            (
-                serde_json::json!("opaque-page-cursor"),
-                Some("opaque-page-cursor"),
-            ),
-            (serde_json::Value::Null, None),
-        ] {
-            let mut body = measured_orders_json();
-            body["NextToken"] = token.clone();
-            let (env, cursor) = TsOrdersEnvelope::parse_page(&body).unwrap();
-            assert_eq!(cursor.as_deref(), handed_back, "{token}");
-            assert_eq!(
-                env.orders.len(),
-                2,
-                "{token}: the page's own rows still decode"
-            );
-        }
-    }
-
+    ///
     /// A cursor that is present, non-null and NOT a usable string means
     /// the pagination contract changed. Reading it as "no more pages" would
-    /// silently truncate; reading it as a cursor would send garbage.
+    /// silently truncate; reading it as a cursor would send garbage. It is
+    /// refused by its name, as a populated `Errors` is.
     #[test]
-    fn orders_envelope_refuses_an_unusable_next_token_and_a_populated_errors_array() {
-        for (field, value) in [
-            ("NextToken", serde_json::json!(17)),
-            ("NextToken", serde_json::json!("")),
-            ("NextToken", serde_json::json!({"t": "x"})),
-            ("Errors", serde_json::json!(["something went wrong"])),
+    fn orders_envelope_hands_back_its_next_token_and_refuses_one_it_cannot_use() {
+        for (field, value, handed_back) in [
+            (
+                "NextToken",
+                serde_json::json!("opaque-page-cursor"),
+                Ok(Some("opaque-page-cursor")),
+            ),
+            ("NextToken", serde_json::Value::Null, Ok(None)),
+            ("NextToken", serde_json::json!(17), Err(())),
+            ("NextToken", serde_json::json!(""), Err(())),
+            ("NextToken", serde_json::json!({"t": "x"}), Err(())),
+            (
+                "Errors",
+                serde_json::json!(["something went wrong"]),
+                Err(()),
+            ),
         ] {
             let mut body = measured_orders_json();
             body[field] = value.clone();
-            let err = TsOrdersEnvelope::parse_page(&body).unwrap_err();
-            assert!(
-                matches!(err, TsError::UnrecognizedValue(_)),
-                "{field} {value}: {err:?}"
-            );
-            assert!(
-                format!("{err}").contains(field),
-                "the error must name the field: {err} (for {value})"
-            );
+            let parsed = TsOrdersEnvelope::parse_page(&body);
+            if let Ok(token) = handed_back {
+                let (env, cursor) = parsed.unwrap();
+                assert_eq!(cursor.as_deref(), token, "{value}");
+                assert_eq!(
+                    env.orders.len(),
+                    2,
+                    "{value}: the page's own rows still decode"
+                );
+            } else {
+                let err = parsed.unwrap_err();
+                assert!(
+                    matches!(err, TsError::UnrecognizedValue(_)),
+                    "{field} {value}: {err:?}"
+                );
+                assert!(
+                    format!("{err}").contains(field),
+                    "the error must name the field: {err} (for {value})"
+                );
+            }
         }
     }
 
@@ -3786,6 +3803,10 @@ mod tests {
     /// carried as `nextToken`, the measured shape, and REPLACED, never
     /// accumulated.
     ///
+    /// The token is opaque and documented as "encrypted", so it can carry `+`
+    /// and `/` -- ordinary base64 alphabet characters. Raw concatenation would
+    /// hand the server a `+` it decodes as a SPACE, i.e. a different cursor.
+    ///
     /// The cursor memory is scoped to ONE read: the futures broker makes two
     /// order reads per `orders_since`, and either may be handed a cursor value
     /// the other followed. A process-global memory would false-fire on the
@@ -3821,6 +3842,13 @@ mod tests {
                 vec!["cur-A"],
             ),
             (
+                "a cursor of base64 punctuation, percent-encoded",
+                "https://x.test/v3/orders?pageSize=600",
+                vec![page(&["1"], Some("ab+cd/ef=")), page(&["2"], None)],
+                vec!["1", "2"],
+                vec!["ab%2Bcd%2Fef%3D"],
+            ),
+            (
                 "a single page",
                 "https://x.test/v3/orders?pageSize=600",
                 vec![page(&["1"], None)],
@@ -3840,137 +3868,94 @@ mod tests {
         }
     }
 
-    /// The token is opaque and documented as "encrypted", so it can carry `+`
-    /// and `/` -- ordinary base64 alphabet characters. Raw concatenation would
-    /// hand the server a `+` it decodes as a SPACE, i.e. a different cursor.
-    #[test]
-    fn a_cursor_containing_base64_punctuation_is_percent_encoded() {
-        let url = next_page_url("https://x.test/v3/orders?pageSize=600", "ab+cd/ef=").unwrap();
-        assert!(url.ends_with("&nextToken=ab%2Bcd%2Fef%3D"), "got {url}");
-    }
-
-    /// An unbounded loop against a paging endpoint is its own hazard. The bound
-    /// refuses LOUDLY rather than returning the pages it managed to collect --
-    /// a short list that looks whole is the failure the cursor exists to
-    /// prevent, and it has no visible symptom downstream.
+    /// A read that cannot reach its last page refuses LOUDLY and discards the
+    /// rows it collected: a short list that looks whole is the failure the
+    /// cursor exists to prevent, and it has no visible symptom downstream.
     ///
-    /// Every cursor here is DISTINCT, which is what makes this the bound's own
-    /// test: a repeating cursor is a different defect with its own guard and its
-    /// own message, and it never reaches this branch (see
-    /// `a_cursor_that_repeats_refuses_immediately_instead_of_grinding_out_the_bound`).
-    #[tokio::test]
-    async fn the_page_bound_refuses_loudly_rather_than_returning_a_short_list() {
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        // One more page than the bound will take, every one of them cursored,
-        // no cursor repeated.
-        let pages: Vec<serde_json::Value> = (0..=MAX_ORDER_PAGES)
-            .map(|i| page(&[&i.to_string()], Some(&format!("cur-{i}"))))
-            .collect();
-        let err = collect_pages(
-            "https://x.test/v3/orders?pageSize=600",
-            scripted_get(pages, std::rc::Rc::clone(&seen)),
-        )
-        .await
-        .unwrap_err();
-        let msg = format!("{err}");
-        assert!(
-            msg.contains(&format!("after {MAX_ORDER_PAGES} pages")),
-            "the refusal must name the bound: {msg}"
-        );
-        assert!(
-            msg.contains("MAX_ORDER_PAGES"),
-            "and point at its derivation: {msg}"
-        );
-        assert!(
-            msg.contains("every cursor distinct"),
-            "and say which of the two refusals this is: {msg}"
-        );
-        assert_eq!(
-            seen.borrow().len() as u32,
-            MAX_ORDER_PAGES,
-            "it must stop AT the bound, not one past it"
-        );
-    }
-
-    /// Requirement: a `nextToken` that repeats must `Err`, not loop.
+    /// An unbounded loop against a paging endpoint is its own hazard, so
+    /// [`MAX_ORDER_PAGES`] ends one, every cursor DISTINCT. A cursor that
+    /// repeats is a different defect, refused on the page that repeats it:
+    /// leaving it to the bound would take 128 round trips (blowing
+    /// `READ_OP_BUDGET`, whose expiry is RETRYABLE -- so a permanently stuck
+    /// cursor would be retried forever rather than reported) and accumulate
+    /// the same page's rows 128 times. The guard remembers every cursor
+    /// followed on the read, not just the previous one: a `last_token != token`
+    /// check would follow A-B-A-B forever.
     ///
-    /// Leaving this to [`MAX_ORDER_PAGES`] was the weaker design and this test
-    /// pins why: it would take 128 round trips (blowing `READ_OP_BUDGET`, whose
-    /// expiry is RETRYABLE -- so a permanently stuck cursor would be retried
-    /// forever rather than reported), and it would accumulate the same page's
-    /// rows 128 times. Here it costs one request per page up to the repeat, and
-    /// the message names the actual defect.
-    ///
-    /// The guard remembers every cursor followed on the read, not just the
-    /// previous one: a `last_token != token` check would follow A-B-A-B forever.
-    #[tokio::test]
-    async fn a_cursor_that_repeats_refuses_immediately_instead_of_grinding_out_the_bound() {
-        for (case, cursors) in [
-            ("the last cursor again", vec!["cur-A", "cur-A"]),
-            ("a longer cycle", vec!["cur-A", "cur-B", "cur-A"]),
-        ] {
-            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-            let pages: Vec<serde_json::Value> = cursors
-                .iter()
-                .enumerate()
-                .map(|(i, cursor)| page(&[&(i + 1).to_string()], Some(*cursor)))
-                .collect();
-            let err = collect_pages(
-                "https://x.test/v3/orders?pageSize=600",
-                scripted_get(pages, std::rc::Rc::clone(&seen)),
-            )
-            .await
-            .unwrap_err();
-            let msg = format!("{err}");
-            assert!(
-                msg.contains("already followed"),
-                "{case}: the refusal must name the repeat: {msg}"
-            );
-            assert!(
-                msg.contains("not advancing"),
-                "{case}: and the contract it breaks: {msg}"
-            );
-            assert!(
-                !msg.contains(&format!("after {MAX_ORDER_PAGES} pages")),
-                "{case}: this is NOT the bound's refusal: {msg}"
-            );
-            assert_eq!(
-                seen.borrow().len(),
-                cursors.len(),
-                "{case}: caught on the page that repeats, not ground out against the bound"
-            );
-        }
-    }
-
     /// A later page that does not land, or that carries `Errors[]` (every page
-    /// pays the same decode), fails the whole read, and the rows already
-    /// collected are discarded. Returning them would be indistinguishable from
-    /// a complete short list -- the exact silent truncation the cursor exists
-    /// to close.
+    /// pays the same decode), fails the whole read too.
     #[tokio::test]
-    async fn a_failed_later_page_discards_the_rows_already_collected_rather_than_returning_them() {
+    async fn an_order_list_cut_short_refuses_rather_than_returning_the_rows_it_has() {
+        let cursored = |cursors: &[&str]| -> Vec<Result<serde_json::Value, TsError>> {
+            (1..)
+                .zip(cursors)
+                .map(|(i, cursor): (u32, _)| Ok(page(&[&i.to_string()], Some(*cursor))))
+                .collect()
+        };
+        // One more page than the bound will take, no cursor repeated.
+        let distinct: Vec<String> = (0..=MAX_ORDER_PAGES).map(|i| format!("cur-{i}")).collect();
+        let distinct: Vec<&str> = distinct.iter().map(String::as_str).collect();
+        let bound = format!("after {MAX_ORDER_PAGES} pages");
         let mut errored = page(&["2"], None);
         errored["Errors"] = serde_json::json!([{"Message": "boom"}]);
-        for (second, words) in [
+        for (case, answers, words, asked) in [
             (
-                Err(TsError::InvalidRequest("the venue dropped page 2".into())),
-                "dropped page 2",
+                "the page bound",
+                cursored(&distinct),
+                vec![bound.as_str(), "MAX_ORDER_PAGES", "every cursor distinct"],
+                MAX_ORDER_PAGES,
             ),
-            (Ok(errored), "Errors[]"),
+            (
+                "the last cursor again",
+                cursored(&["cur-A", "cur-A"]),
+                vec!["already followed", "not advancing"],
+                2,
+            ),
+            (
+                "a longer cycle",
+                cursored(&["cur-A", "cur-B", "cur-A"]),
+                vec!["already followed", "not advancing"],
+                3,
+            ),
+            (
+                "a later page that does not land",
+                vec![
+                    Ok(page(&["1"], Some("cur-A"))),
+                    Err(TsError::InvalidRequest("the venue dropped page 2".into())),
+                ],
+                vec!["dropped page 2"],
+                2,
+            ),
+            (
+                "a later page of errors",
+                vec![Ok(page(&["1"], Some("cur-A"))), Ok(errored)],
+                vec!["Errors[]"],
+                2,
+            ),
         ] {
-            let mut answers = [Ok(page(&["1"], Some("cur-A"))), second].into_iter();
+            let mut answers = answers.into_iter();
             let mut calls = 0;
-            let err = collect_pages("https://x.test/v3/orders?pageSize=600", |_url| {
+            let msg = collect_pages("https://x.test/v3/orders?pageSize=600", |_url| {
                 calls += 1;
-                std::future::ready(answers.next().expect("a third page was asked for"))
+                std::future::ready(
+                    answers
+                        .next()
+                        .expect("a page past the script was asked for"),
+                )
             })
             .await
-            .expect_err("page 1's row must not come back as if it were the whole list");
-            assert!(
-                format!("{err}").contains(words),
-                "{words}: the underlying failure is surfaced, not swallowed: {err}"
-            );
-            assert_eq!(calls, 2, "{words}");
+            .expect_err(case)
+            .to_string();
+            for word in words {
+                assert!(msg.contains(word), "{case}: must say {word}: {msg}");
+            }
+            if asked != MAX_ORDER_PAGES {
+                assert!(
+                    !msg.contains(&bound),
+                    "{case}: this is NOT the bound's refusal: {msg}"
+                );
+            }
+            assert_eq!(calls, asked, "{case}: pages asked for");
         }
     }
 
@@ -4077,33 +4062,6 @@ mod tests {
           ],
           "Errors": []
         })
-    }
-
-    #[test]
-    fn documented_futures_and_equity_orders_parse_through_the_envelope() {
-        let env = parse_env(&documented_orders_historical_futures_json()).unwrap();
-        assert_eq!(env.orders.len(), 3);
-        assert_eq!(env.orders[0].order_id, "1000000004");
-        assert_eq!(
-            env.orders[1].legs[0].exec_quantity, "2",
-            "a multi-contract leg, unlike this crate's own 1-or-0 measured evidence"
-        );
-
-        let env = parse_env(&documented_orders_historical_equity_json())
-            .expect("Routing and OpenOrClose are tolerated");
-        assert_eq!(env.orders.len(), 4);
-        assert_eq!(env.orders[1].order_id, "1000000007");
-        assert_eq!(env.orders[1].status, "EXP");
-        // NOT a zero-fill leg -- ExecQuantity is "1000" on this EXPIRED order,
-        // yet it carries no ExecutionPrice key at all. That combination (a
-        // nonzero-quantity leg with no price) is internally inconsistent for a
-        // real order and is exactly what `build_legs`'s "filled leg without a
-        // price" invariant
-        // refuses when this row reaches `TsFuturesBroker::snapshot_from_order`
-        // -- see `documented_equity_orders_end_to_end_through_snapshot_from_order`
-        // in futures_broker.rs's tests for the traced consequence.
-        assert_eq!(env.orders[1].legs[0].exec_quantity, "1000");
-        assert_eq!(env.orders[1].legs[0].execution_price, None);
     }
 
     // ------------------------------------------------------- positions --
@@ -4316,14 +4274,36 @@ mod tests {
         }
     }
 
-    /// The sign-convention fact, asserted over the raw fixture rather than over
+    // ------------------------------------------- Short-branch observability --
+
+    /// The acceptance bar: a `"Long"` row -- including the
+    /// one WITH a negative `Quantity`, the contradiction case
+    /// [`parse_position_row`] refuses before ever calling this -- must never
+    /// trigger the sign-observation warning. A `"Short"` row following the vendor's
+    /// documented negative-`Quantity` convention and one that does not are
+    /// told apart by key.
+    ///
+    /// The convention itself is asserted over the raw fixture rather than over
     /// the decode's output, so it pins what the VENUE sent rather than what
-    /// this crate did with it. Every `"Short"` row carries `Quantity: "-1"` and
-    /// every `"Long"` row `"1"` -- which is why
-    /// `short_sign_observation_key`'s `"positive"` branch remains a shape this
-    /// crate has still never seen.
+    /// this crate did with it: every `"Short"` row carries `Quantity: "-1"` and
+    /// every `"Long"` row `"1"` -- which is why the `"positive"` branch remains
+    /// a shape this crate has still never seen.
     #[test]
-    fn every_measured_short_row_carries_the_negative_quantity_the_vendor_documents() {
+    fn short_sign_observation_key_names_the_sign_of_a_short_row_alone() {
+        for (long_short, quantity, key) in [
+            ("Long", 3, None),
+            ("Long", -3, None),
+            ("Sideways", 3, None),
+            ("Short", -3, Some("negative")),
+            ("Short", 3, Some("positive")),
+        ] {
+            assert_eq!(
+                short_sign_observation_key(long_short, Decimal::from(quantity)),
+                key,
+                "{long_short} {quantity}"
+            );
+        }
+
         let body = measured_populated_positions_json();
         let rows = body["Positions"].as_array().unwrap();
         assert_eq!(rows.len(), 8);
@@ -4353,31 +4333,6 @@ mod tests {
         assert_eq!((shorts, longs), (4, 4));
     }
 
-    // ------------------------------------------- Short-branch observability --
-
-    /// The acceptance bar: a `"Long"` row -- including the
-    /// one WITH a negative `Quantity`, the contradiction case
-    /// [`parse_position_row`] refuses before ever calling this -- must never
-    /// trigger the sign-observation warning. A `"Short"` row following the vendor's
-    /// documented negative-`Quantity` convention and one that does not are
-    /// told apart by key.
-    #[test]
-    fn short_sign_observation_key_names_the_sign_of_a_short_row_alone() {
-        for (long_short, quantity, key) in [
-            ("Long", 3, None),
-            ("Long", -3, None),
-            ("Sideways", 3, None),
-            ("Short", -3, Some("negative")),
-            ("Short", 3, Some("positive")),
-        ] {
-            assert_eq!(
-                short_sign_observation_key(long_short, Decimal::from(quantity)),
-                key,
-                "{long_short} {quantity}"
-            );
-        }
-    }
-
     /// The one test that touches the real process-global
     /// [`WARNED_SHORT_SIGN_OBSERVATIONS`] (via
     /// [`warn_once_short_sign_observation`]) -- mirrors
@@ -4398,26 +4353,6 @@ mod tests {
             assert!(
                 seen.contains(&format!("PositionShortSign::{sign}")),
                 "{seen:?}"
-            );
-        }
-    }
-
-    /// End-to-end proof that a `"Short"` row of EITHER sign still decodes
-    /// correctly through [`parse_positions`] while it also triggers the
-    /// observation warning -- the observability must not perturb the decode it
-    /// observes.
-    #[test]
-    fn parse_positions_decodes_short_rows_of_both_signs_unchanged_by_the_new_observation() {
-        for (quantity, expect) in [("3", -3), ("-3", -3)] {
-            let body = serde_json::json!({"Errors": [], "Positions": [{"Symbol": "MNQU26", "Quantity": quantity, "LongShort": "Short"}]});
-            assert_eq!(
-                parse_positions(&body).unwrap(),
-                vec![InstrumentPosition {
-                    instrument_id: "MNQU26".to_string(),
-                    side_quantity: Decimal::from(expect),
-                    avg_entry_price: None,
-                    current_price: None,
-                }]
             );
         }
     }
@@ -4571,7 +4506,9 @@ mod tests {
 
     /// Asserted against the spec's own grouping, not against a hand-copied list
     /// of expected booleans. No two codes may differ only by case, or the
-    /// `eq_ignore_ascii_case` lookup would be ambiguous.
+    /// `eq_ignore_ascii_case` lookup would be ambiguous. A row claims OBSERVED only where the
+    /// live status census saw it: OUT x17, REJ x9, FLL x2, ACK x2 in one 35-frame connect
+    /// snapshot. Nothing else has ever been seen on a v3 wire.
     #[test]
     fn the_status_table_is_the_v3_enum_in_the_vendors_own_categories() {
         assert_eq!(STATUS_TABLE.len(), 37);
@@ -4593,8 +4530,15 @@ mod tests {
                 "{code} is in a v3 terminal category and must be terminal"
             );
         }
+        let observed = ["ACK", "OUT", "REJ", "FLL"];
+        for code in observed {
+            assert!(
+                STATUS_TABLE.iter().any(|(c, _, _)| *c == code),
+                "{code} is in the brokerage-streams census"
+            );
+        }
         let spec: Vec<&str> = [V3_OPEN, V3_CANCELED, V3_REJECTED, V3_FILLED].concat();
-        for (i, (code, _, _)) in STATUS_TABLE.iter().enumerate() {
+        for (i, (code, _, provenance)) in STATUS_TABLE.iter().enumerate() {
             assert!(
                 spec.contains(code),
                 "STATUS_TABLE row {code:?} is not in the v3 enum"
@@ -4605,56 +4549,36 @@ mod tests {
                     "STATUS_TABLE rows {code:?} and {other:?} collide case-insensitively"
                 );
             }
+            let cited = if observed.contains(code) {
+                "OBSERVED"
+            } else {
+                "DOCUMENTED-ONLY"
+            };
+            assert_eq!(*provenance, cited, "{code}'s provenance");
         }
     }
 
-    /// `CSN - Cancel Sent` appears in the v3 DESCRIPTION struck through and
-    /// tagged `**(Deprecated)**`, and is NOT in either schema's `enum` array.
-    /// A row for it would claim this crate can receive a code the vendor's own
-    /// machine-readable contract says it cannot send.
-    #[test]
-    fn a_status_code_outside_the_v3_enum_is_refused_rather_than_defaulted() {
-        for (code, exec_qty) in [("CSN", Decimal::ZERO), ("ZZZ", Decimal::ONE)] {
-            assert_eq!(is_terminal_status(code), None, "{code}");
-            let err = normalize_state(code, exec_qty).unwrap_err();
-            assert!(
-                matches!(err, TsError::UnrecognizedValue(_)),
-                "{code}: {err:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn observed_codes_are_marked_observed_and_every_other_row_is_documented_only() {
-        let get = |code: &str| STATUS_TABLE.iter().find(|(c, _, _)| *c == code).unwrap();
-        // The live status census: OUT x17, REJ x9, FLL x2, ACK x2 in one 35-frame
-        // connect snapshot. Nothing else has ever been seen on a v3 wire.
-        for code in ["ACK", "OUT", "REJ", "FLL"] {
-            assert_eq!(
-                get(code).2,
-                "OBSERVED",
-                "{code} is in the brokerage-streams census"
-            );
-        }
-        let observed = ["ACK", "OUT", "REJ", "FLL"];
-        for (code, _, provenance) in STATUS_TABLE {
-            if !observed.contains(code) {
-                assert_eq!(
-                    *provenance, "DOCUMENTED-ONLY",
-                    "{code} has no citation for OBSERVED and must not claim it"
-                );
-            }
-        }
-    }
-
-    /// The exec_qty rule outranks the code. With nothing executed each end is
+    /// Terminal codes: the exec_qty rule outranks the code. With nothing executed each end is
     /// its own word, one reconcile's `map_broker_terminal` carries: a lowercase
     /// passthrough (`"tsc"`, `"rej"`) reads as working forever, and
     /// `"cancelled"` for an expiry or a venue refusal journals a withdrawal
     /// stadium never made. The v2 swagger's `enum:` spells `EXP` as `Exp`, and
     /// `FLP` at zero is an IOC market order that found nothing on a thin book.
+    ///
+    /// `Open` codes: every one of v3's 27, not a hand-picked subset: one left
+    /// unmapped would fail the entire `orders_since` pass, whether an option
+    /// order carries it (`EXE`, `ASS`) or an unrelated order on the same account
+    /// rests in it (`DIS`, `REC`, `PLA`).
+    ///
+    /// Refused: `FLL` with nothing executed contradicts itself, in any case. An exact `== "FLL"`
+    /// guard between two `eq_ignore_ascii_case` comparisons would let `"Fll"` fall
+    /// through to `"cancelled"`, and mixed case is not hypothetical here: see
+    /// `STATUS_TABLE`'s `EXP` section. So is a code outside the v3 enum: `CSN - Cancel Sent`
+    /// appears in the v3 DESCRIPTION struck through and tagged `**(Deprecated)**`, and is NOT in
+    /// either schema's `enum` array, so a row for it would claim this crate can receive a code
+    /// the vendor's own machine-readable contract says it cannot send.
     #[test]
-    fn a_terminal_code_is_filled_once_anything_executed_and_its_own_end_otherwise() {
+    fn a_status_is_one_word_by_its_code_and_what_executed_or_is_refused() {
         for (code, exec_qty, word) in [
             ("FLL", Decimal::ONE, "filled"),
             ("FLP", Decimal::ONE, "filled"),
@@ -4677,43 +4601,35 @@ mod tests {
                 "{code} with {exec_qty} executed"
             );
         }
-    }
-
-    /// `FLL` with nothing executed contradicts itself. An exact `== "FLL"` guard
-    /// between two `eq_ignore_ascii_case` comparisons would let `"Fll"` fall
-    /// through to `"cancelled"`, and mixed case is not hypothetical here: see
-    /// `STATUS_TABLE`'s `EXP` section.
-    #[test]
-    fn the_fll_zero_quantity_guard_is_case_insensitive_like_its_neighbours() {
-        for spelling in ["FLL", "Fll", "fll", "fLL"] {
-            let err = normalize_state(spelling, Decimal::ZERO).unwrap_err();
+        for code in V3_OPEN {
+            for exec_qty in [Decimal::ZERO, Decimal::from(3)] {
+                assert_eq!(
+                    normalize_state(code, exec_qty).unwrap(),
+                    code.to_ascii_lowercase(),
+                    "{code} non-terminal even mid-partial-fill: {exec_qty} executed"
+                );
+            }
+        }
+        for (code, exec_qty, terminal) in [
+            ("FLL", Decimal::ZERO, Some(true)),
+            ("Fll", Decimal::ZERO, Some(true)),
+            ("fll", Decimal::ZERO, Some(true)),
+            ("fLL", Decimal::ZERO, Some(true)),
+            ("CSN", Decimal::ZERO, None),
+            ("ZZZ", Decimal::ONE, None),
+        ] {
+            assert_eq!(is_terminal_status(code), terminal, "{code}");
+            let err = normalize_state(code, exec_qty).unwrap_err();
             assert!(
                 matches!(err, TsError::UnrecognizedValue(_)),
-                "{spelling} must be refused, not relabeled: {err:?}"
+                "{code} must be refused, not relabeled: {err:?}"
             );
-            assert!(
-                format!("{err}").contains("exec_qty of 0"),
-                "{spelling} must hit the FLL contradiction guard, not some other refusal"
-            );
-        }
-    }
-
-    /// Every one of v3's 27 `Open` codes, not a hand-picked subset: one left
-    /// unmapped would fail the entire `orders_since` pass, whether an option
-    /// order carries it (`EXE`, `ASS`) or an unrelated order on the same account
-    /// rests in it (`DIS`, `REC`, `PLA`).
-    #[test]
-    fn non_terminal_codes_pass_through_lowercase_regardless_of_exec_qty() {
-        for code in V3_OPEN {
-            assert_eq!(
-                normalize_state(code, Decimal::ZERO).unwrap(),
-                code.to_ascii_lowercase()
-            );
-            assert_eq!(
-                normalize_state(code, Decimal::from(3)).unwrap(),
-                code.to_ascii_lowercase(),
-                "{code} non-terminal even mid-partial-fill"
-            );
+            if terminal.is_some() {
+                assert!(
+                    format!("{err}").contains("exec_qty of 0"),
+                    "{code} must hit the FLL contradiction guard, not some other refusal"
+                );
+            }
         }
     }
 
@@ -4869,9 +4785,12 @@ mod tests {
     /// spread alone filled would be journaled as a complete iron condor when it
     /// is really a naked spread. The placement path refuses it, naming the
     /// shortfall, and so does `build_legs`, which every production path calls.
+    ///
+    /// The reconcile path describes the row instead: it is immutable history, and
+    /// refusing it would fail EVERY subsequent `orders_since` pass, forever.
     #[test]
-    fn a_partial_fill_is_refused_on_the_placement_path() {
-        for &(case, status, legs, says, _) in PARTIAL_FILLS {
+    fn a_partial_fill_is_refused_on_the_placement_path_and_described_on_the_reconcile_path() {
+        for &(case, status, legs, says, reconciled) in PARTIAL_FILLS {
             let order = condor(status, legs);
             assert_eq!(
                 normalize_state(&order.status, order_exec_qty(&order).unwrap()).unwrap(),
@@ -4897,15 +4816,7 @@ mod tests {
                 build_legs(&order, ExecutionSynthesis::CompleteFill).is_err(),
                 "{case}: build_legs"
             );
-        }
-    }
 
-    /// The reconcile path describes the row instead: it is immutable history, and
-    /// refusing it would fail EVERY subsequent `orders_since` pass, forever.
-    #[test]
-    fn a_partial_fill_is_described_on_the_reconcile_path() {
-        for &(case, status, legs, _, reconciled) in PARTIAL_FILLS {
-            let order = condor(status, legs);
             assert_eq!(
                 normalize_state_for_reconcile(&order).unwrap(),
                 reconciled,
@@ -4998,6 +4909,10 @@ mod tests {
     /// these, which make its fold a terminal partial. Reporting the terminal while
     /// withholding the executions would journal a zero-fill terminal for an
     /// order that traded.
+    ///
+    /// `refuse_incomplete_fill` must NOT fire on that verdict: it is the
+    /// placement path's guard, and running it on the reconcile path would
+    /// restore the whole-pass refusal that was removed -- an unbootable node.
     #[test]
     fn a_terminal_partial_reconcile_view_carries_the_executions_that_traded() {
         // Put spread filled, call spread did not.
@@ -5028,13 +4943,7 @@ mod tests {
             legs[2].executions.is_empty() && legs[3].executions.is_empty(),
             "the call spread never traded -- synthesizing for it would fabricate a fill"
         );
-    }
 
-    /// `refuse_incomplete_fill` must NOT fire on the terminal-partial verdict.
-    /// It is the placement path's guard, and running it on the reconcile path
-    /// would restore the whole-pass refusal that was removed -- an unbootable node.
-    #[test]
-    fn the_terminal_partial_verdict_does_not_run_the_completeness_guard() {
         let order = condor("FLP", &[("2", "1")]);
         assert!(
             build_legs(&order, ExecutionSynthesis::CompleteFill).is_err(),
@@ -5075,9 +4984,11 @@ mod tests {
     /// The reconcile path must not have gone lenient in general: an OVER-fill
     /// is a wire-shape violation this crate does not understand, not a partial,
     /// so it is refused on BOTH paths (rule 3). Reporting it as
-    /// `partially_filled` would be a false label.
+    /// `partially_filled` would be a false label. A non-numeric `QuantityOrdered`
+    /// is a loud failure too, never a skipped leg that would make an incomplete
+    /// fill look complete.
     #[test]
-    fn an_over_fill_is_refused_on_both_paths_because_it_is_undecodable() {
+    fn an_over_fill_or_an_unreadable_quantity_ordered_is_refused_never_a_partial() {
         let mut order = condor("FLL", &[("1", "1")]);
         order.legs[0].exec_quantity = "2".to_string();
         assert!(matches!(
@@ -5087,12 +4998,7 @@ mod tests {
         let err = normalize_state_for_reconcile(&order).unwrap_err();
         assert!(format!("{err}").contains("MORE than"), "{err}");
         assert!(normalize_order_state(&order).is_err());
-    }
 
-    /// A non-numeric `QuantityOrdered` is a loud failure, never a
-    /// skipped leg that would make an incomplete fill look complete.
-    #[test]
-    fn a_non_numeric_quantity_ordered_fails_loudly_rather_than_skipping_the_leg() {
         let mut order = condor("FLL", &[("1", "1")]);
         order.legs[0].quantity_ordered = "one".to_string();
         let err = refuse_incomplete_fill(&order, Decimal::ONE).unwrap_err();
@@ -5140,44 +5046,55 @@ mod tests {
     ///
     /// The property that matters is not the wording -- it is that the number of
     /// LINES stops tracking the number of ROWS.
+    ///
+    /// `strip_row_context` must remove `row_err`'s decoration and NOTHING else.
+    /// Failing to strip makes every reason unique and the distinct-reason set
+    /// useless; stripping too eagerly would silently merge two genuinely
+    /// different refusals into one reported reason, which is the worse direction
+    /// to be wrong in.
     #[test]
-    fn a_pass_full_of_skipped_rows_collapses_to_one_summary_line_and_an_empty_one_says_nothing() {
+    fn a_pass_full_of_skipped_rows_is_one_line_of_reasons_stripped_of_their_rows() {
+        let direction = "leg BuyOrSell \"Unknown\" is none of the four documented values";
+        let contradiction = "Status \"FLL\" arrived with an aggregate exec_qty of 0";
+        for (reason, stripped) in [
+            // The options adapter's decorated shape. Note `leg(s)` contains a `)`
+            // that must NOT be mistaken for the prefix terminator.
+            (
+                "order 100000024 (Status \"FLL\", 1 leg(s), OpenedDateTime \"2026-06-12T14:12:20Z\"): \
+                 Status \"FLL\" arrived with an aggregate exec_qty of 0",
+                contradiction,
+            ),
+            // The futures adapter decorates nothing, so its message must survive
+            // whole -- including one that happens to contain "): " of its own.
+            (direction, direction),
+            (
+                "something (else): still not a row prefix",
+                "something (else): still not a row prefix",
+            ),
+        ] {
+            assert_eq!(strip_row_context(reason), stripped);
+        }
+
         let mut ledger = SkipLedger::new();
         assert!(ledger.is_empty());
         assert!(ledger.summary().is_none(), "nothing skipped, nothing said");
         // The measured population: 15 OUT + 8 REJ refusing on the undocumented
         // direction, 2 FLL refusing on the exec-quantity contradiction.
-        for i in 0..15 {
-            let mut o = condor("OUT", &[("1", "0")]);
-            o.order_id = format!("9652000{i:02}");
+        let outs = (0..15).map(|i| (format!("9652000{i:02}"), "OUT", "15:02:10", direction));
+        let rejs = (0..8).map(|i| (format!("9652010{i:02}"), "REJ", "15:01:55", direction));
+        let flls =
+            ["100000024", "100000021"].map(|id| (id.to_string(), "FLL", "14:12:20", contradiction));
+        for (id, status, opened, reason) in outs.chain(rejs).chain(flls) {
+            let mut o = condor(status, &[("1", "0")]);
+            o.order_id = id;
             ledger.record(
                 &o,
                 &format!(
-                    "order {} (Status \"OUT\", 1 leg(s), OpenedDateTime \"2026-06-12T15:02:10Z\"): \
-                 leg BuyOrSell \"Unknown\" is none of the four documented values",
+                    "order {} (Status \"{status}\", 1 leg(s), OpenedDateTime \
+                     \"2026-06-12T{opened}Z\"): {reason}",
                     o.order_id
                 ),
             );
-        }
-        for i in 0..8 {
-            let mut o = condor("REJ", &[("1", "0")]);
-            o.order_id = format!("9652010{i:02}");
-            ledger.record(
-                &o,
-                &format!(
-                    "order {} (Status \"REJ\", 1 leg(s), OpenedDateTime \"2026-06-12T15:01:55Z\"): \
-                 leg BuyOrSell \"Unknown\" is none of the four documented values",
-                    o.order_id
-                ),
-            );
-        }
-        for id in ["100000024", "100000021"] {
-            let mut o = condor("FLL", &[("1", "0")]);
-            o.order_id = id.to_string();
-            ledger.record(&o, &format!(
-                "order {id} (Status \"FLL\", 1 leg(s), OpenedDateTime \"2026-06-12T14:12:20Z\"): \
-                 Status \"FLL\" arrived with an aggregate exec_qty of 0"
-            ));
         }
 
         let line = ledger
@@ -5242,74 +5159,55 @@ mod tests {
         assert!(warned.line(&ledger(&["100000024"])).is_some());
     }
 
-    /// `strip_row_context` must remove `row_err`'s decoration and NOTHING else.
-    ///
-    /// Both halves matter. Failing to strip makes every reason unique and the
-    /// distinct-reason set useless; stripping too eagerly would silently merge
-    /// two genuinely different refusals into one reported reason, which is the
-    /// worse direction to be wrong in.
-    #[test]
-    fn strip_row_context_removes_the_row_prefix_and_leaves_everything_else() {
-        // The options adapter's decorated shape. Note `leg(s)` contains a `)`
-        // that must NOT be mistaken for the prefix terminator.
-        assert_eq!(
-            strip_row_context(
-                "order 100000024 (Status \"FLL\", 1 leg(s), OpenedDateTime \"2026-06-12T14:12:20Z\"): \
-                 Status \"FLL\" arrived with an aggregate exec_qty of 0"
-            ),
-            "Status \"FLL\" arrived with an aggregate exec_qty of 0"
-        );
-        // The futures adapter decorates nothing, so its message must survive
-        // whole -- including one that happens to contain "): " of its own.
-        let undecorated = "leg BuyOrSell \"Unknown\" is none of the four documented values";
-        assert_eq!(strip_row_context(undecorated), undecorated);
-        let not_a_row_prefix = "something (else): still not a row prefix";
-        assert_eq!(strip_row_context(not_a_row_prefix), not_a_row_prefix);
-    }
-
     // ---------------------------------------------------------- leg side --
 
     /// The four values `components.schemas.OrderLeg.BuyOrSell` describes (the v3
     /// OpenAPI document, lines 10840-10842, and `OrderLeg1`, :12477-12479), in
-    /// any case, like `options_broker::row_direction`, which reads the same wire
-    /// field on the same rows. `build_legs` calls `to_side` for every leg of
-    /// every row, and `orders_since` turns one leg's error into a whole-pass
-    /// failure on a row that is immutable history: a single `"BUY"` would fail
-    /// every future pass, permanently, over a string's case.
+    /// any case, by both readers of the field: a short sale IS a sell, covering a
+    /// short IS a buy. `build_legs` calls `to_side` for every leg of every row, and
+    /// `orders_since` turns one leg's error into a whole-pass failure on a row that
+    /// is immutable history: a single `"BUY"` would fail every future pass,
+    /// permanently, over a string's case. Any other value `to_side` refuses, and
+    /// [`readback_direction`] reads as a NON-MATCH rather than a refusal.
+    ///
+    /// The table is transcribed from a `description` string, not from an
+    /// `enum` array, so nothing but this test stands between it and a silent
+    /// drift away from the four values the vendor names. No two entries collide
+    /// when compared without case, which is what makes `to_side`'s lookup safe.
     #[test]
-    fn a_leg_side_reads_every_documented_value_in_any_case_and_refuses_any_other() {
-        for (spellings, side) in [
-            (["Buy", "BUY", "buy", "bUy"], Side::Buy),
-            (["Sell", "SELL", "sell", "SeLl"], Side::Sell),
+    fn a_leg_side_is_one_of_the_vendors_four_documented_values_in_any_case() {
+        for (spellings, side, direction) in [
+            (["Buy", "BUY", "buy", "bUy"], Side::Buy, "BUY"),
+            (["Sell", "SELL", "sell", "SeLl"], Side::Sell, "SELL"),
             (
                 ["SellShort", "SELLSHORT", "sellshort", "SellSHORT"],
                 Side::Sell,
+                "SELL",
             ),
             (
                 ["BuyToCover", "BUYTOCOVER", "buytocover", "BuytoCover"],
                 Side::Buy,
+                "BUY",
             ),
         ] {
             for spelling in spellings {
                 assert_eq!(to_side(spelling).unwrap(), side, "{spelling}");
+                assert_eq!(readback_direction(spelling), Some(direction), "{spelling}");
             }
         }
-        for junk in ["", "B", "BUYTOOPEN", "Short"] {
+        for junk in ["", "B", "BUYTOOPEN", "Short", "Buyer", "SellLong"] {
             let err = to_side(junk).unwrap_err();
             assert!(
                 format!("{err}").contains("even case-insensitively"),
                 "{junk}: {err}"
             );
+            assert_eq!(
+                readback_direction(junk),
+                None,
+                "{junk} must be a non-match, not a direction"
+            );
         }
-    }
 
-    /// The table is transcribed from a `description` string, not from an
-    /// `enum` array, so nothing but this test stands between it and a silent
-    /// drift away from the four values the vendor names. Also asserts the
-    /// property that makes `to_side`'s case-insensitive lookup safe: no two
-    /// entries collide when compared that way.
-    #[test]
-    fn the_buy_or_sell_table_is_the_vendors_four_documented_values() {
         assert_eq!(
             BUY_OR_SELL_TABLE
                 .iter()
@@ -5347,8 +5245,25 @@ mod tests {
     /// `Api` arm are the IDENTICAL total-function expression over the whole
     /// `u16` domain, so an exhaustive loop is neither slow nor a change in what
     /// is being asserted.
+    ///
+    /// The half that must never move: a 4xx but 408 and 429 is the venue ANSWERING, and the
+    /// answer was no. Reading it as "may have landed" would send the read-back
+    /// hunting for an order that does not exist, on an adapter whose read-back
+    /// matches by ATTRIBUTE -- which is how an order Taji did not place gets adopted.
     #[test]
-    fn placement_outcome_unknown_partitions_exactly_as_the_recoverable_api_statuses_do() {
+    fn a_placement_is_unknown_on_exactly_the_recoverable_api_statuses_and_no_other_4xx() {
+        for status in [400u16, 401, 403, 404, 409, 422, 428, 430, 499] {
+            assert!(
+                !placement_outcome_unknown(status),
+                "HTTP {status} must stay definite"
+            );
+        }
+        for status in [500u16, 502, 503, 504, 429, 408] {
+            assert!(
+                placement_outcome_unknown(status),
+                "HTTP {status} must stay UNKNOWN"
+            );
+        }
         for status in 0..=u16::MAX {
             let recoverable = TsError::Api {
                 status,
@@ -5360,26 +5275,6 @@ mod tests {
                 recoverable,
                 "HTTP {status}: the placement-unknown class and error.rs's recoverable Api class \
                  have drifted apart"
-            );
-        }
-    }
-
-    /// The half that must never move: a 4xx but 408 and 429 is the venue ANSWERING, and the
-    /// answer was no. Reading it as "may have landed" would send the read-back
-    /// hunting for an order that does not exist, on an adapter whose read-back
-    /// matches by ATTRIBUTE -- which is how an order Taji did not place gets adopted.
-    #[test]
-    fn a_four_xx_placement_is_a_definite_non_placement() {
-        for status in [400u16, 401, 403, 404, 409, 422, 428, 430, 499] {
-            assert!(
-                !placement_outcome_unknown(status),
-                "HTTP {status} must stay definite"
-            );
-        }
-        for status in [500u16, 502, 503, 504, 429, 408] {
-            assert!(
-                placement_outcome_unknown(status),
-                "HTTP {status} must stay UNKNOWN"
             );
         }
     }
@@ -5410,6 +5305,9 @@ mod tests {
     /// brokerage order stream, but the ORDER-LIST endpoints this function is fed
     /// from collapse a spread to one synthetic leg. The keys must still not
     /// collapse legs against the day the endpoints agree.
+    ///
+    /// A fill with no price or no `ClosedDateTime` is refused rather than stamped with an empty
+    /// string, and the refusal is scoped to the fill that would have been stamped.
     #[test]
     fn build_legs_synthesizes_one_execution_per_filled_leg_keyed_by_order_id_and_leg_index() {
         let traded = |order: &TsOrder| -> Vec<(String, Decimal, Decimal)> {
@@ -5427,7 +5325,8 @@ mod tests {
                 })
                 .collect()
         };
-        let mut order = parse_env(&measured_orders_json()).unwrap().orders.remove(0);
+        let measured = || parse_env(&measured_orders_json()).unwrap().orders.remove(0);
+        let mut order = measured();
         let first = (
             "100000013:0".to_string(),
             Decimal::from_str("20000.75").unwrap(),
@@ -5445,6 +5344,22 @@ mod tests {
             Decimal::ONE,
         );
         assert_eq!(traded(&order), [first, second]);
+
+        let mut unpriced = measured();
+        unpriced.legs[0].execution_price = None;
+        let mut undated = measured();
+        undated.closed_date_time = None;
+        for (field, order) in [("ExecutionPrice", &unpriced), ("ClosedDateTime", &undated)] {
+            let err = build_legs(order, ExecutionSynthesis::CompleteFill).unwrap_err();
+            assert!(
+                matches!(err, TsError::UnrecognizedValue(_)),
+                "{field}: {err:?}"
+            );
+            assert!(format!("{err}").contains(field), "{field}: {err}");
+        }
+        undated.legs[0].exec_quantity = "0".to_string();
+        let legs = build_legs(&undated, ExecutionSynthesis::CompleteFill).unwrap();
+        assert!(legs[0].executions.is_empty());
     }
 
     /// A leg states its `ExecQuantity` as the venue's cumulative, at 0 too, and
@@ -5502,32 +5417,19 @@ mod tests {
         );
     }
 
-    /// Refused rather than stamped with an empty string, and scoped to the fill
-    /// that would have been stamped.
-    #[test]
-    fn a_fill_with_no_price_or_no_closed_date_time_is_refused_and_an_unexecuted_leg_is_not() {
-        let measured = || parse_env(&measured_orders_json()).unwrap().orders.remove(0);
-        let mut unpriced = measured();
-        unpriced.legs[0].execution_price = None;
-        let mut undated = measured();
-        undated.closed_date_time = None;
-        for (field, order) in [("ExecutionPrice", &unpriced), ("ClosedDateTime", &undated)] {
-            let err = build_legs(order, ExecutionSynthesis::CompleteFill).unwrap_err();
-            assert!(
-                matches!(err, TsError::UnrecognizedValue(_)),
-                "{field}: {err:?}"
-            );
-            assert!(format!("{err}").contains(field), "{field}: {err}");
-        }
-        undated.legs[0].exec_quantity = "0".to_string();
-        let legs = build_legs(&undated, ExecutionSynthesis::CompleteFill).unwrap();
-        assert!(legs[0].executions.is_empty());
-    }
-
     // ---------------------------------------------- placement-response probing --
 
+    /// The third row is the DOCUMENTED placement success body (`place_order_response.json`),
+    /// its figures made up.
+    ///
+    /// A refusal that arrives as HTTP 200 carries a real OrderID too, so it must never be read as
+    /// an ack: `placement_rejection` has to run before the id is trusted.
     #[test]
     fn find_order_id_reads_the_array_wrapped_and_the_bare_shape_and_no_other() {
+        let refused = serde_json::json!({"Orders":[{
+            "Error": "FAILED",
+            "Message": "Order failed. Reason: Only GTC/GTC+/GTD/GTD+ orders when markets are closed",
+            "OrderID": "100000017"}]});
         for (resp, id) in [
             (
                 serde_json::json!({"Orders": [{"OrderID": "100000013", "Route": "Intelligent"}]}),
@@ -5537,23 +5439,20 @@ mod tests {
                 serde_json::json!({"OrderID": "100000013", "Route": "Intelligent"}),
                 Some("100000013"),
             ),
+            (
+                serde_json::json!({"Orders": [{"Message": "Sent order: Buy 100 PLTR @ 100.00 Limit", "OrderID": "1000000009"}]}),
+                Some("1000000009"),
+            ),
+            (refused.clone(), Some("100000017")),
             (serde_json::json!({"SomethingElse": true}), None),
         ] {
             assert_eq!(find_order_id(&resp), id, "{resp}");
         }
-    }
 
-    /// The DOCUMENTED placement success body (`place_order_response.json`),
-    /// shaped as `{"Orders":[{"Message":"Sent order: Buy 100 PLTR @ 100.00
-    /// Limit","OrderID":"1000000009"}]}`, its figures made up. `find_order_id` handles this shape
-    /// (`Orders[0].OrderID`); the body carries NO `Route` key anywhere, which
-    /// is why an ABSENT route echo is a warning, not a refusal -- see
-    /// `route_echo`'s doc.
-    #[test]
-    fn route_echo_on_the_documented_placement_body_is_absent() {
-        let resp = serde_json::json!({"Orders": [{"Message": "Sent order: Buy 100 PLTR @ 100.00 Limit", "OrderID": "1000000009"}]});
-        assert_eq!(find_order_id(&resp), Some("1000000009"));
-        assert_eq!(route_echo(&resp, ROUTE), RouteEcho::Absent);
+        let (_, reason) = placement_rejection(&refused).expect("a refusal");
+        assert!(reason.contains("FAILED"), "{reason}");
+        let accepted = serde_json::json!({"Orders":[{"OrderID": "1"}]});
+        assert!(placement_rejection(&accepted).is_none());
     }
 
     /// The request field is `Route` and the read-back field `Routing`, so both
@@ -5561,7 +5460,11 @@ mod tests {
     /// Market/IOC/BUY cell's here, trimmed) spell it `Route`, and searching the
     /// other spelling would invent a shape. The resting order is a measured
     /// 4-leg SPXW one, trimmed, bare and as a placement response would nest it.
-    /// Absent is NOT an error: the caller must still capture the OrderID.
+    ///
+    /// Absent is NOT an error: the caller must still capture the OrderID. The DOCUMENTED
+    /// placement success body (`place_order_response.json`, its figures made up) carries NO
+    /// `Route` key anywhere, which is why an ABSENT route echo is a warning, not a refusal --
+    /// see `route_echo`'s doc.
     #[test]
     fn a_route_echo_matches_at_every_searched_location_and_is_absent_anywhere_else() {
         let resting_order = serde_json::json!({
@@ -5601,6 +5504,11 @@ mod tests {
                 RouteEcho::Matches,
             ),
             (
+                serde_json::json!({"Orders": [{"Message": "Sent order: Buy 100 PLTR @ 100.00 Limit", "OrderID": "1000000009"}]}),
+                vec![],
+                RouteEcho::Absent,
+            ),
+            (
                 serde_json::json!({"Confirmations": [{"Routing": "SomewhereElse"}]}),
                 vec![],
                 RouteEcho::Absent,
@@ -5624,9 +5532,11 @@ mod tests {
     /// `Route: "CME"` is silently coerced server-side, so an echo that is not
     /// what was sent is the one thing this machinery exists to catch. Two
     /// locations that DISAGREE are a mismatch too, not a coin flip decided by
-    /// search order.
+    /// search order. The route sent is what an echo is held to: a named one echoed
+    /// matches, though it mismatches the default.
     #[test]
     fn a_route_echo_that_differs_from_the_sent_route_is_a_mismatch_naming_its_location() {
+        let named = serde_json::json!({"Routing": "ARCX"});
         for (resp, location, got) in [
             (
                 serde_json::json!({"Orders": [{"OrderID": "1", "Routing": "SomewhereElse"}]}),
@@ -5648,6 +5558,7 @@ mod tests {
                 "Route",
                 "SomethingElse",
             ),
+            (named.clone(), "Routing", "ARCX"),
         ] {
             assert_eq!(
                 route_echo(&resp, ROUTE),
@@ -5655,13 +5566,18 @@ mod tests {
                 "{resp}"
             );
         }
+        assert_eq!(route_echo(&named, "ARCX"), RouteEcho::Matches);
     }
 
     /// `AdvancedOptions` types per the OpenAPI: booleans for the flags, strings
-    /// for the rest.
+    /// for the rest. Every word but `route` (the order's `Route`) and `trigger` (a rule's
+    /// `TriggerKey`) is one `AdvancedOptions` key, and
+    /// `ts_equity_capabilities` declares every word sent. A peg TradeStation has no `PegValue`
+    /// for is refused naming it.
     #[test]
-    fn peg_display_liquidity_and_discretion_words_are_advanced_options() {
-        use taji_plugin::vendor::brokerage::{Constraints, Peg};
+    fn every_constraint_word_but_route_is_an_advanced_option_and_an_ib_only_peg_is_refused() {
+        use taji_plugin::vendor::brokerage::intent::Rule;
+        use taji_plugin::vendor::brokerage::{Constraints, Join, Peg, Predicate, PriceRule};
         for (constraints, options) in [
             (
                 Constraints {
@@ -5691,58 +5607,20 @@ mod tests {
         ] {
             assert_eq!(advanced_options(&constraints, noon()).unwrap(), options);
         }
-    }
 
-    /// A peg TradeStation has no `PegValue` for is refused naming it.
-    #[test]
-    fn an_ib_only_peg_is_unsent_naming_it() {
-        for (peg, word) in [
-            (taji_plugin::vendor::brokerage::Peg::Market, "peg market"),
-            (
-                taji_plugin::vendor::brokerage::Peg::BestPassive,
-                "peg best_passive",
-            ),
-            (
-                taji_plugin::vendor::brokerage::Peg::Bench {
-                    symbol: "SPY".into(),
-                    start: Decimal::ONE,
-                    reference: Decimal::ONE,
-                    change: Decimal::ONE,
-                    reference_change: Decimal::ONE,
-                    decrease: false,
-                },
-                "peg bench",
-            ),
-        ] {
-            let c = taji_plugin::vendor::brokerage::Constraints {
-                peg: Some(peg),
-                ..Default::default()
-            };
-            let err = advanced_options(&c, noon()).unwrap_err();
-            assert!(err.to_string().ends_with(word), "{err}");
-        }
-    }
-
-    /// Every word but `route` (the order's `Route`) and `trigger` (a rule's
-    /// `TriggerKey`) is one `AdvancedOptions` key, and
-    /// `ts_equity_capabilities` declares every word sent.
-    #[test]
-    fn advanced_options_sends_every_word_but_route() {
-        let c = taji_plugin::vendor::brokerage::Constraints {
+        let every = Constraints {
             all_or_none: true,
-            activate: vec![taji_plugin::vendor::brokerage::intent::Rule::Price(
-                taji_plugin::vendor::brokerage::PriceRule {
-                    symbol: "SPY".into(),
-                    predicate: taji_plugin::vendor::brokerage::Predicate::Gte,
-                    price: Decimal::from(600),
-                    join: taji_plugin::vendor::brokerage::Join::And,
-                    trigger: None,
-                    judge: None,
-                },
-            )],
+            activate: vec![Rule::Price(PriceRule {
+                symbol: "SPY".into(),
+                predicate: Predicate::Gte,
+                price: Decimal::from(600),
+                join: Join::And,
+                trigger: None,
+                judge: None,
+            })],
             activate_at: Some("2026-10-01T14:00:00Z".parse().unwrap()),
             route: Some("ARCX".into()),
-            peg: Some(taji_plugin::vendor::brokerage::Peg::Mid),
+            peg: Some(Peg::Mid),
             show_only: Some(Decimal::from(100)),
             non_display: true,
             add_liquidity: true,
@@ -5750,7 +5628,7 @@ mod tests {
             discretionary_price: Some(Decimal::new(5, 2)),
             ..Default::default()
         };
-        let options = advanced_options(&c, noon()).unwrap();
+        let options = advanced_options(&every, noon()).unwrap();
         let keys: Vec<&String> = options.as_object().unwrap().keys().collect();
         assert_eq!(keys.len(), 9, "{keys:?}");
         assert!(options.get("Route").is_none());
@@ -5761,28 +5639,55 @@ mod tests {
                 .constraints,
             CONSTRAINTS
         );
+
+        for (peg, word) in [
+            (Peg::Market, "peg market"),
+            (Peg::BestPassive, "peg best_passive"),
+            (
+                Peg::Bench {
+                    symbol: "SPY".into(),
+                    start: Decimal::ONE,
+                    reference: Decimal::ONE,
+                    change: Decimal::ONE,
+                    reference_change: Decimal::ONE,
+                    decrease: false,
+                },
+                "peg bench",
+            ),
+        ] {
+            let c = Constraints {
+                peg: Some(peg),
+                ..Default::default()
+            };
+            let err = advanced_options(&c, noon()).unwrap_err();
+            assert!(err.to_string().ends_with(word), "{err}");
+        }
     }
 
     /// A price rule's trigger is its `TriggerKey`, a bid/ask one the same on
     /// either side (the venue reads it per side); the triggers and words
     /// TradeStation has no key for are refused by name.
+    ///
+    /// `LogicOperator` is a rule's relation to the one before it, ignored on the
+    /// first (OpenAPI `MarketActivationRules`); `join` is to the one after.
     #[test]
-    fn advanced_options_sends_a_rule_trigger_as_its_trigger_key() {
+    fn a_price_rule_carries_its_trigger_key_and_the_join_of_the_rule_before_it() {
+        use taji_plugin::vendor::brokerage::Constraints;
+        use taji_plugin::vendor::brokerage::Join::{And, Or};
         use taji_plugin::vendor::brokerage::intent::{Rule, Trigger};
-        let rule = |trigger| taji_plugin::vendor::brokerage::Constraints {
-            activate: vec![Rule::Price(taji_plugin::vendor::brokerage::PriceRule {
+        let price = |join, trigger| {
+            Rule::Price(taji_plugin::vendor::brokerage::PriceRule {
                 symbol: "SPY".into(),
                 predicate: taji_plugin::vendor::brokerage::Predicate::Gte,
                 price: Decimal::from(600),
-                join: taji_plugin::vendor::brokerage::Join::And,
+                join,
                 trigger,
                 judge: None,
-            })],
-            ..Default::default()
+            })
         };
-        let key = |trigger| {
-            advanced_options(&rule(trigger), noon()).unwrap()["MarketActivationRules"][0]["TriggerKey"]
-                .clone()
+        let rule = |trigger| Constraints {
+            activate: vec![price(And, trigger)],
+            ..Default::default()
         };
         for (trigger, want) in [
             (None, "STT"),
@@ -5791,23 +5696,31 @@ mod tests {
             (Some(Trigger::BidAsk), "SBA"),
             (Some(Trigger::DoubleBidAsk), "DBA"),
         ] {
-            assert_eq!(key(trigger), want, "{trigger:?}");
+            let options = advanced_options(&rule(trigger), noon()).unwrap();
+            assert_eq!(
+                options["MarketActivationRules"][0]["TriggerKey"], want,
+                "{trigger:?}"
+            );
         }
-        let refused = |c: &taji_plugin::vendor::brokerage::Constraints| {
-            advanced_options(c, noon()).unwrap_err().to_string()
+
+        let joined = Constraints {
+            activate: [Or, And, Or].map(|join| price(join, None)).into(),
+            ..Default::default()
         };
-        for (trigger, word) in [
-            (Trigger::LastOrBidAsk, "last_or_bid_ask"),
-            (Trigger::Midpoint, "midpoint"),
-        ] {
-            assert!(refused(&rule(Some(trigger))).contains(word));
-        }
-        let own = taji_plugin::vendor::brokerage::Constraints {
+        let options = advanced_options(&joined, noon()).unwrap();
+        let operators: Vec<&serde_json::Value> = options["MarketActivationRules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| &rule["LogicOperator"])
+            .collect();
+        assert_eq!(operators, ["And", "Or", "And"]);
+
+        let own = Constraints {
             trigger: Some(Trigger::Last),
             ..Default::default()
         };
-        assert!(refused(&own).contains("trigger on the order's own stop"));
-        let flags = taji_plugin::vendor::brokerage::Constraints {
+        let flags = Constraints {
             not_held: true,
             min_qty: Some(1),
             activate: serde_json::from_value(serde_json::json!(
@@ -5816,40 +5729,15 @@ mod tests {
             .unwrap(),
             ..Default::default()
         };
-        assert!(refused(&flags).contains("activate_volume, min_qty, not_held"));
-    }
-
-    /// `LogicOperator` is a rule's relation to the one before it, ignored on the
-    /// first (OpenAPI `MarketActivationRules`); `join` is to the one after.
-    #[test]
-    fn a_rules_join_is_the_next_rules_logic_operator() {
-        use taji_plugin::vendor::brokerage::Join::{And, Or};
-        let c = taji_plugin::vendor::brokerage::Constraints {
-            activate: [Or, And, Or]
-                .into_iter()
-                .map(|join| {
-                    taji_plugin::vendor::brokerage::intent::Rule::Price(
-                        taji_plugin::vendor::brokerage::PriceRule {
-                            symbol: "SPY".into(),
-                            predicate: taji_plugin::vendor::brokerage::Predicate::Gte,
-                            price: Decimal::from(600),
-                            join,
-                            trigger: None,
-                            judge: None,
-                        },
-                    )
-                })
-                .collect(),
-            ..Default::default()
-        };
-        let options = advanced_options(&c, noon()).unwrap();
-        let operators: Vec<&serde_json::Value> = options["MarketActivationRules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|rule| &rule["LogicOperator"])
-            .collect();
-        assert_eq!(operators, ["And", "Or", "And"]);
+        for (constraints, words) in [
+            (rule(Some(Trigger::LastOrBidAsk)), "last_or_bid_ask"),
+            (rule(Some(Trigger::Midpoint)), "midpoint"),
+            (own, "trigger on the order's own stop"),
+            (flags, "activate_volume, min_qty, not_held"),
+        ] {
+            let err = advanced_options(&constraints, noon()).unwrap_err();
+            assert!(err.to_string().contains(words), "{words}: {err}");
+        }
     }
 
     /// The venue reads `TimeUtc`'s time of day alone (OpenAPI
@@ -5900,54 +5788,89 @@ mod tests {
         assert!(parse_routes(&serde_json::json!({})).is_err());
     }
 
-    #[test]
-    fn a_named_route_echoed_is_a_match_and_the_default_is_a_mismatch() {
-        let resp = serde_json::json!({"Routing": "ARCX"});
-        assert_eq!(route_echo(&resp, "ARCX"), RouteEcho::Matches);
-        assert!(matches!(
-            route_echo(&resp, ROUTE),
-            RouteEcho::Mismatch { .. }
-        ));
-    }
-
-    // ---------------------------------------------------- quantity/side --
-
-    #[test]
-    fn whole_contract_quantity_formats_an_integer_and_refuses_a_fraction() {
-        assert_eq!(whole_contract_quantity(Decimal::from(3)).unwrap(), "3");
-        assert!(whole_contract_quantity(Decimal::from_str("1.5").unwrap()).is_err());
-    }
-
-    #[test]
-    fn trade_action_matches_the_measured_request_side_casing() {
-        assert_eq!(trade_action(Side::Buy), "BUY");
-        assert_eq!(trade_action(Side::Sell), "SELL");
-    }
-
     // ------------------------------------------------------- read-back --
 
+    /// The direction is read as [`to_side`] reads it, the SAME field on the SAME row, in any
+    /// case: an exact-case `==` disagreeing with it is a false `NoMatch` on this adapter's OWN
+    /// order -- and `NoMatch` asks a person to reconcile something the crate could have resolved.
+    ///
+    /// This adapter's request carries exactly one `Symbol`, so a MULTI-leg row is not the
+    /// placement being hunted no matter which of its legs collides.
+    ///
+    /// The stamp is the LAST check: a row that matches on contract, direction
+    /// and quantity refuses loudly there rather than being silently skipped, and
+    /// one proven foreign on a definitive field is excluded before the stamp is
+    /// ever reached.
     #[test]
     fn matches_readback_requires_opened_at_or_after_the_floor_and_the_exact_triple() {
-        let order = parse_env(&measured_orders_json()).unwrap().orders.remove(0);
+        let measured = || parse_env(&measured_orders_json()).unwrap().orders.remove(0);
+        let row = measured();
+        let mut uppercase = measured();
+        uppercase.legs[0].buy_or_sell = "BUY".to_string();
+        let mut two_legs = measured();
+        let mut extra = two_legs.legs[0].clone();
+        extra.symbol = "ESM25".to_string();
+        two_legs.legs.push(extra);
+        let mut unstamped = measured();
+        unstamped.opened_date_time = "not a timestamp".to_string();
         let floor: jiff::Timestamp = "2025-03-20T23:53:00Z".parse().unwrap();
-        assert!(matches_readback(&order, "NQM25", "Buy", "1", None, None, floor).unwrap());
-        assert!(
-            !matches_readback(&order, "NQM25", "Sell", "1", None, None, floor).unwrap(),
-            "wrong side must not match"
-        );
-        assert!(
-            !matches_readback(&order, "NQZ99", "Buy", "1", None, None, floor).unwrap(),
-            "wrong symbol must not match"
-        );
-        assert!(
-            !matches_readback(&order, "NQM25", "Buy", "2", None, None, floor).unwrap(),
-            "wrong quantity must not match"
-        );
         let too_late: jiff::Timestamp = "2025-03-21T00:00:00Z".parse().unwrap();
-        assert!(
-            !matches_readback(&order, "NQM25", "Buy", "1", None, None, too_late).unwrap(),
-            "opened before the floor must not match"
-        );
+        for (case, order, (symbol, side, quantity), floor, want) in [
+            ("the placement", &row, ("NQM25", "Buy", "1"), floor, true),
+            ("another side", &row, ("NQM25", "Sell", "1"), floor, false),
+            ("another symbol", &row, ("NQZ99", "Buy", "1"), floor, false),
+            (
+                "another quantity",
+                &row,
+                ("NQM25", "Buy", "2"),
+                floor,
+                false,
+            ),
+            (
+                "opened before the floor",
+                &row,
+                ("NQM25", "Buy", "1"),
+                too_late,
+                false,
+            ),
+            (
+                "its side in another case",
+                &uppercase,
+                ("NQM25", "Buy", "1"),
+                floor,
+                true,
+            ),
+            (
+                "another side in another case",
+                &uppercase,
+                ("NQM25", "Sell", "1"),
+                floor,
+                false,
+            ),
+            (
+                "a second leg beside the one that matches",
+                &two_legs,
+                ("NQM25", "Buy", "1"),
+                floor,
+                false,
+            ),
+            (
+                "another symbol, the stamp unreadable",
+                &unstamped,
+                ("ESM25", "Buy", "1"),
+                floor,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                matches_readback(order, symbol, side, quantity, None, None, floor).unwrap(),
+                want,
+                "{case}"
+            );
+        }
+        assert!(parse_opened_at(&unstamped).is_err());
+        let err = matches_readback(&unstamped, "NQM25", "Buy", "1", None, None, floor).unwrap_err();
+        assert!(matches!(err, TsError::UnrecognizedValue(_)), "got {err:?}");
     }
 
     /// The vendor stamps `OpenedDateTime` to whole seconds; `t_pre` is the wall
@@ -5982,24 +5905,6 @@ mod tests {
                 "{case}"
             );
         }
-    }
-
-    /// The stamp is the LAST check: a row that matches on contract, direction
-    /// and quantity refuses loudly there rather than being silently skipped, and
-    /// one proven foreign on a definitive field is excluded before the stamp is
-    /// ever reached.
-    #[test]
-    fn an_unparseable_opened_date_time_is_an_error_only_once_every_other_field_matches() {
-        let mut order = parse_env(&measured_orders_json()).unwrap().orders.remove(0);
-        order.opened_date_time = "not a timestamp".to_string();
-        assert!(parse_opened_at(&order).is_err());
-        let floor: jiff::Timestamp = "2025-03-20T23:53:00Z".parse().unwrap();
-        let err = matches_readback(&order, "NQM25", "Buy", "1", None, None, floor).unwrap_err();
-        assert!(matches!(err, TsError::UnrecognizedValue(_)), "got {err:?}");
-        assert!(
-            !matches_readback(&order, "ESM25", "Buy", "1", None, None, floor).unwrap(),
-            "a foreign contract must be excluded before the unreadable stamp is ever reached"
-        );
     }
 
     // ---------------------------------- the futures matcher's key --
@@ -6075,76 +5980,6 @@ mod tests {
                 matches_readback(&order, "NQM25", "Buy", "1", limit, stop, floor).unwrap(),
                 want,
                 "{case}"
-            );
-        }
-    }
-
-    /// The `any(leg)` looseness: this adapter's request carries exactly one
-    /// `Symbol`, so a MULTI-leg row is not the placement being hunted no
-    /// matter which of its legs collides.
-    #[test]
-    fn the_futures_matcher_refuses_a_multi_leg_row_whose_leg_collides() {
-        let mut order = parse_env(&measured_orders_json()).unwrap().orders.remove(0);
-        let floor: jiff::Timestamp = "2025-03-20T23:53:00Z".parse().unwrap();
-        assert!(matches_readback(&order, "NQM25", "Buy", "1", None, None, floor).unwrap());
-        let mut extra = order.legs[0].clone();
-        extra.symbol = "ESM25".to_string();
-        order.legs.push(extra);
-        assert!(
-            !matches_readback(&order, "NQM25", "Buy", "1", None, None, floor).unwrap(),
-            "a 2-leg row is not a single-leg futures placement even though one leg matches"
-        );
-    }
-
-    /// The matcher and [`to_side`] read the SAME field on the SAME row. An
-    /// exact-case `==` disagreeing with a case-insensitive decoder is a false
-    /// `NoMatch` on this adapter's OWN order -- and `NoMatch` asks a person
-    /// to reconcile something the crate could have resolved.
-    #[test]
-    fn the_futures_matcher_reads_direction_case_insensitively() {
-        let mut order = parse_env(&measured_orders_json()).unwrap().orders.remove(0);
-        let floor: jiff::Timestamp = "2025-03-20T23:53:00Z".parse().unwrap();
-        order.legs[0].buy_or_sell = "BUY".to_string();
-        assert!(
-            matches_readback(&order, "NQM25", "Buy", "1", None, None, floor).unwrap(),
-            "a casing-only difference must not be a non-match"
-        );
-        assert!(
-            !matches_readback(&order, "NQM25", "Sell", "1", None, None, floor).unwrap(),
-            "the direction itself is still binding"
-        );
-    }
-
-    /// [`readback_direction`] decodes all four values `to_side` does, and
-    /// `None` is still a NON-MATCH rather than a refusal for whatever is left
-    /// outside all four. Both halves pinned.
-    #[test]
-    fn readback_direction_decodes_all_four_documented_values() {
-        for spelling in ["Buy", "BUY", "buy", "bUy"] {
-            assert_eq!(readback_direction(spelling), Some("BUY"), "{spelling}");
-        }
-        for spelling in ["Sell", "SELL", "sell"] {
-            assert_eq!(readback_direction(spelling), Some("SELL"), "{spelling}");
-        }
-        for spelling in ["SellShort", "SELLSHORT", "sellshort"] {
-            assert_eq!(
-                readback_direction(spelling),
-                Some("SELL"),
-                "{spelling}: a short sale IS a sell"
-            );
-        }
-        for spelling in ["BuyToCover", "BUYTOCOVER", "buytocover"] {
-            assert_eq!(
-                readback_direction(spelling),
-                Some("BUY"),
-                "{spelling}: covering a short IS a buy"
-            );
-        }
-        for other in ["", "Buyer", "SellLong", "Short"] {
-            assert_eq!(
-                readback_direction(other),
-                None,
-                "{other} must be a non-match, not a direction"
             );
         }
     }

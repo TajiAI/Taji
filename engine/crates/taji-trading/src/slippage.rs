@@ -256,53 +256,17 @@ mod tests {
         Instrument::of_symbol("ESZ26").expect("a future")
     }
 
-    #[tokio::test]
-    async fn the_mean_stop_gap_is_stated_from_20_fills_of_its_own_class() {
-        for (case, fills, class, want) in [
-            (
-                "25 fills",
-                25,
-                InstrumentClass::Future,
-                Sample {
-                    points: Some(Decimal::new(2500, 4)),
-                    fills: 25,
-                    fill_rate: None,
-                    limits: 0,
-                },
-            ),
-            (
-                "19 fills, under the 20",
-                19,
-                InstrumentClass::Future,
-                Sample {
-                    points: None,
-                    fills: 19,
-                    fill_rate: None,
-                    limits: 0,
-                },
-            ),
-            (
-                "25 fills of another class",
-                25,
-                InstrumentClass::Equity,
-                Sample::default(),
-            ),
-        ] {
-            let sample = measure(&view(stopped_out(&future(), fills)).await, class);
-            assert_eq!(sample, want, "{case}");
-        }
-    }
-
-    #[tokio::test]
-    async fn the_fill_rate_of_ended_limits() {
+    /// `n` QQQ buys at a 100 limit, the first `took` of them filled there and
+    /// the rest canceled.
+    fn ended_limits(n: usize, took: usize) -> Vec<Event> {
         let instrument = Instrument::Equity {
             symbol: "QQQ".into(),
         };
-        let events = (0..30)
+        (0..n)
             .flat_map(|i| {
                 let intent = intent(instrument.clone(), Exec::Limit(Decimal::from(100)), vec![]);
                 let id = intent.intent_id;
-                let state = if i < 21 {
+                let state = if i < took {
                     TerminalState::Filled
                 } else {
                     TerminalState::Canceled
@@ -316,7 +280,7 @@ mod tests {
                         native_id: None,
                     }),
                 ];
-                if i < 21 {
+                if i < took {
                     rows.push(filled(id, &instrument, Side::Buy, Decimal::from(100), None));
                 }
                 rows.push(event(EventKind::OrderTerminated {
@@ -329,9 +293,56 @@ mod tests {
                 }));
                 rows
             })
-            .collect();
-        let sample = measure(&view(events).await, InstrumentClass::Equity);
-        assert_eq!(sample.fill_rate, Some(Decimal::new(70, 2)));
-        assert_eq!(sample.limits, 30);
+            .collect()
+    }
+
+    /// A class's sample is its own: the mean gap of its stop fills, stated from
+    /// 20 of them, and the share of its ended limits that filled.
+    #[tokio::test]
+    async fn a_sample_states_its_own_classs_stop_gap_from_20_fills_and_its_limits_fill_rate() {
+        for (case, events, class, want) in [
+            (
+                "25 stop fills",
+                stopped_out(&future(), 25),
+                InstrumentClass::Future,
+                Sample {
+                    points: Some(Decimal::new(2500, 4)),
+                    fills: 25,
+                    fill_rate: None,
+                    limits: 0,
+                },
+            ),
+            (
+                "19 stop fills, under the 20",
+                stopped_out(&future(), 19),
+                InstrumentClass::Future,
+                Sample {
+                    points: None,
+                    fills: 19,
+                    fill_rate: None,
+                    limits: 0,
+                },
+            ),
+            (
+                "25 stop fills of another class",
+                stopped_out(&future(), 25),
+                InstrumentClass::Equity,
+                Sample::default(),
+            ),
+            (
+                "30 ended limits, 21 of them filled",
+                ended_limits(30, 21),
+                InstrumentClass::Equity,
+                Sample {
+                    points: None,
+                    fills: 0,
+                    fill_rate: Some(Decimal::new(70, 2)),
+                    limits: 30,
+                },
+            ),
+        ] {
+            let sample = measure(&view(events).await, class);
+            assert_eq!(sample, want, "{case}");
+        }
     }
 }

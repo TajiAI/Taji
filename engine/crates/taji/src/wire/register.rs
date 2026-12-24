@@ -622,12 +622,25 @@ mod tests {
         }
     }
 
-    /// Done 1: a CSV series from a desk path lands as a dataset with its
-    /// origin, the same bytes answer the same id, and changed bytes are
-    /// version 2.
+    /// Done 1: a CSV series from a desk path lands as a dataset with its origin,
+    /// recognised by the bytes AND the declaration. Both the same answer the same id;
+    /// changed bytes, the same bytes under another availability rule, and the same under
+    /// other value columns are each the next version, listed beside the last with its own
+    /// rule. The file's sha256 is the bytes' own on every row.
     #[test]
-    fn a_registered_csv_lists_with_its_origin_and_a_changed_file_is_version_two() {
+    fn a_changed_file_rule_or_columns_is_a_new_version_beside_the_last() {
         let at = Registered::new();
+        let datasets = || {
+            let listed = super::super::data::datasets_read(&store::Store::new(
+                at.cache.path().to_path_buf(),
+            ));
+            let listed: Value = serde_json::from_slice(&listed.body).expect("JSON");
+            listed["datasets"].as_array().expect("rows").clone()
+        };
+        let version = |rows: &[Value], v: u32| {
+            (rows.iter().find(|row| row["version"] == v).cloned())
+                .unwrap_or_else(|| panic!("version {v} is listed: {rows:?}"))
+        };
         at.wrote(
             "vix1d.csv",
             "ts,value\n2024-01-02T00:00:00Z,13.2\n1704240000,14.1\n",
@@ -653,94 +666,57 @@ mod tests {
         assert_eq!(status, 200, "{changed}");
         assert_eq!(changed["version"], 2, "{changed}");
         assert_eq!(changed["dataset_id"], "series:vix1d@2", "{changed}");
-
-        let listed =
-            super::super::data::datasets_read(&store::Store::new(at.cache.path().to_path_buf()));
-        let listed: Value = serde_json::from_slice(&listed.body).expect("JSON");
-        let rows = listed["datasets"].as_array().expect("rows");
+        let rows = datasets();
         assert_eq!(rows.len(), 2, "both versions stay: a run pins one");
-        let newest = rows
-            .iter()
-            .find(|row| row["version"] == 2)
-            .expect("version 2 is listed");
+        let newest = version(&rows, 2);
         assert_eq!(newest["origin"], "custom", "{newest}");
         assert_eq!(newest["symbol"], "series:vix1d", "{newest}");
         assert_eq!(newest["source"], "CBOE daily file", "{newest}");
-        assert_eq!(
-            newest["available"],
-            json!({"local_time": "20:00", "zone": "America/New_York"}),
-            "{newest}"
-        );
+        let at_eight = json!({"local_time": "20:00", "zone": "America/New_York"});
+        assert_eq!(newest["available"], at_eight, "{newest}");
         assert_eq!(newest["columns"], json!(["value"]), "{newest}");
         assert_eq!(newest["cost_usd"], "0", "{newest}");
         assert_eq!(newest["desk_id"], at.desk_id, "{newest}");
-    }
 
-    /// A registration is recognised by the bytes AND the declaration: one
-    /// file knowable at 20:00 New York is version 1, the same bytes at 16:30
-    /// another id and version 2, the same again the version-2 id, both listed
-    /// with their own rules; the same bytes under other value columns are the
-    /// next version too. The file's sha256 is the bytes' own on every row.
-    #[test]
-    fn the_same_bytes_under_a_changed_rule_are_a_new_version() {
-        let at = Registered::new();
-        at.wrote(
-            "vix1d.csv",
-            "ts,value\n2024-01-02T00:00:00Z,13.2\n1704240000,14.1\n",
-        );
-        let (status, at_eight) = at.post(&at.body(json!({})));
-        assert_eq!(status, 200, "{at_eight}");
-        assert_eq!(at_eight["version"], 1, "{at_eight}");
-
-        let half_four = json!({"available": {"local_time": "16:30", "zone": "America/New_York"}});
-        let (status, at_half_four) = at.post(&at.body(half_four.clone()));
-        assert_eq!(status, 200, "{at_half_four}");
+        let at_half_four = json!({"local_time": "16:30", "zone": "America/New_York"});
+        let half_four = at.body(json!({ "available": at_half_four }));
+        let (status, ruled) = at.post(&half_four);
+        assert_eq!(status, 200, "{ruled}");
         assert_ne!(
-            at_half_four["dataset_id"], at_eight["dataset_id"],
-            "the same bytes under a changed rule are a new id: {at_half_four}"
+            ruled["dataset_id"], changed["dataset_id"],
+            "the same bytes under a changed rule are a new id: {ruled}"
         );
-        assert_eq!(at_half_four["version"], 2, "{at_half_four}");
+        assert_eq!(ruled["version"], 3, "{ruled}");
         assert_eq!(
-            at_half_four["sha256"], at_eight["sha256"],
-            "the file's own hash: {at_half_four}"
+            ruled["sha256"], changed["sha256"],
+            "the file's own hash: {ruled}"
         );
-
-        let (status, again) = at.post(&at.body(half_four));
+        let (status, again) = at.post(&half_four);
         assert_eq!(
             (status, &again),
-            (200, &at_half_four),
+            (200, &ruled),
             "the same bytes under the same rule: the held id and its version"
         );
-
-        let listed =
-            super::super::data::datasets_read(&store::Store::new(at.cache.path().to_path_buf()));
-        let listed: Value = serde_json::from_slice(&listed.body).expect("JSON");
-        let rows = listed["datasets"].as_array().expect("rows");
-        assert_eq!(rows.len(), 2, "{listed}");
-        let by_version = |v: u32| {
-            rows.iter()
-                .find(|row| row["version"] == v)
-                .unwrap_or_else(|| panic!("version {v} is listed: {listed}"))
-        };
-        assert_eq!(
-            by_version(1)["available"],
-            json!({"local_time": "20:00", "zone": "America/New_York"})
-        );
-        assert_eq!(by_version(1)["dataset_id"], at_eight["dataset_id"]);
-        assert_eq!(
-            by_version(2)["available"],
-            json!({"local_time": "16:30", "zone": "America/New_York"})
-        );
-        assert_eq!(by_version(2)["dataset_id"], at_half_four["dataset_id"]);
+        let rows = datasets();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        for (v, rule, posted) in [
+            (1, &at_eight, &first),
+            (2, &at_eight, &changed),
+            (3, &at_half_four, &ruled),
+        ] {
+            let row = version(&rows, v);
+            assert_eq!(&row["available"], rule, "{row}");
+            assert_eq!(row["dataset_id"], posted["dataset_id"], "{row}");
+        }
 
         at.wrote(
             "vix1d.csv",
             "ts,value,other\n2024-01-02T00:00:00Z,13.2,1.0\n1704240000,14.1,2.0\n",
         );
         let (status, value) = at.post(&at.body(json!({"columns": ["value"]})));
-        assert_eq!((status, &value["version"]), (200, &json!(3)), "{value}");
+        assert_eq!((status, &value["version"]), (200, &json!(4)), "{value}");
         let (status, other) = at.post(&at.body(json!({"columns": ["other"]})));
-        assert_eq!((status, &other["version"]), (200, &json!(4)), "{other}");
+        assert_eq!((status, &other["version"]), (200, &json!(5)), "{other}");
         assert_ne!(
             other["dataset_id"], value["dataset_id"],
             "the same bytes under other value columns are a new id"
@@ -782,42 +758,6 @@ mod tests {
         at.wrote("notes.csv", "anything at all\n");
         let (status, own) = filed("notes.csv");
         assert_eq!(status, 200, "{own}");
-    }
-
-    /// Done 2: no `available` is a 400 for rows, and a `file` needs none.
-    #[test]
-    fn rows_need_an_availability_rule_and_a_file_does_not() {
-        let at = Registered::new();
-        at.wrote("vix1d.csv", "ts,value\n1704153600,13.2\n");
-        let mut body = at.body(json!({}));
-        body["available"] = Value::Null;
-        let (status, refused) = at.post(&body);
-        assert_eq!(status, 400, "{refused}");
-        assert_eq!(refused["error"], "bad_ask", "{refused}");
-        for rule in [
-            json!("at_ts"),
-            json!({"lag_seconds": 60}),
-            json!({"local_time": "8pm", "zone": "America/New_York"}),
-            json!({"local_time": "20:00", "zone": "Eastern"}),
-        ] {
-            let (status, refused) = at.post(&at.body(json!({"available": rule})));
-            assert_eq!(
-                (status, &refused["error"]),
-                (400, &json!("bad_ask")),
-                "{rule}: {refused}"
-            );
-        }
-
-        at.wrote("notes.csv", "anything at all\n");
-        let (status, filed) = at.post(&at.body(json!({
-            "name": "cboe_notes",
-            "kind": "file",
-            "path": "notes.csv",
-            "available": Value::Null,
-        })));
-        assert_eq!(status, 200, "{filed}");
-        assert_eq!(filed["rows"], 0, "{filed}");
-        assert_eq!(filed["from_utc"], Value::Null, "{filed}");
     }
 
     /// A rule that reads the row's OWN instant off a column: that column is not
@@ -949,10 +889,10 @@ mod tests {
     }
 
     /// The refusals an agent acts on: a timestamp in no accepted spelling names
-    /// its line, a relative path never leaves the desk, an availability column
-    /// that is not there is refused at registration, and a member the type does
-    /// not name before the file is read. The last row's file, asked for with
-    /// nothing amiss, registers.
+    /// its line, a relative path never leaves the desk, rows need an availability
+    /// rule that reads, a column of it that is not there is refused at registration,
+    /// and a member the type does not name before the file is read. The last row's
+    /// file, asked for with nothing amiss, registers, and a `file` needs no rule.
     #[test]
     fn a_registration_refuses_in_words_that_say_what_to_fix() {
         let at = Registered::new();
@@ -977,6 +917,41 @@ mod tests {
                 "an availability column that is not there",
                 dated,
                 json!({"available": {"column": "knowable"}}),
+                (400, "bad_ask"),
+                None,
+            ),
+            (
+                "rows of no availability rule",
+                dated,
+                json!({"available": Value::Null}),
+                (400, "bad_ask"),
+                None,
+            ),
+            (
+                "a rule of no known word",
+                dated,
+                json!({"available": "at_ts"}),
+                (400, "bad_ask"),
+                None,
+            ),
+            (
+                "a lag for a rule",
+                dated,
+                json!({"available": {"lag_seconds": 60}}),
+                (400, "bad_ask"),
+                None,
+            ),
+            (
+                "an hour that does not read",
+                dated,
+                json!({"available": {"local_time": "8pm", "zone": "America/New_York"}}),
+                (400, "bad_ask"),
+                None,
+            ),
+            (
+                "a zone that is none",
+                dated,
+                json!({"available": {"local_time": "20:00", "zone": "Eastern"}}),
                 (400, "bad_ask"),
                 None,
             ),
@@ -1020,5 +995,16 @@ mod tests {
         }
         let (status, held) = at.post(&at.body(json!({})));
         assert_eq!(status, 200, "{held}");
+
+        at.wrote("notes.csv", "anything at all\n");
+        let (status, filed) = at.post(&at.body(json!({
+            "name": "cboe_notes",
+            "kind": "file",
+            "path": "notes.csv",
+            "available": Value::Null,
+        })));
+        assert_eq!(status, 200, "{filed}");
+        assert_eq!(filed["rows"], 0, "{filed}");
+        assert_eq!(filed["from_utc"], Value::Null, "{filed}");
     }
 }

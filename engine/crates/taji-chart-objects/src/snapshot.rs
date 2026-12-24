@@ -144,25 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_binding_holding_color_restores_without_it() {
-        let stored = serde_json::json!({
-            "definition": "macd@1",
-            "params": { "period": 20 },
-            "color": "#538ae6",
-        });
-        let decoded: IndicatorBindingSnapshot = serde_json::from_value(stored).expect("restores");
-        assert_eq!(decoded.definition, "macd@1");
-        assert_eq!(decoded.params, serde_json::json!({ "period": 20 }));
-        assert!(
-            serde_json::to_value(&decoded)
-                .expect("to_value")
-                .get("color")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn a_snapshot_round_trips_whole_with_its_binding_under_an_indicator_tag() {
+    fn a_snapshot_round_trips_under_an_indicator_tag_and_a_stored_color_is_dropped() {
         let payload = mk_indicator_payload();
         let json = serde_json::to_string(&payload).expect("serialize");
         let decoded: IndicatorBindingSnapshot = serde_json::from_str(&json).expect("deserialize");
@@ -184,5 +166,20 @@ mod tests {
             serde_json::from_value(value).expect("roundtrip from_value");
         let re_encoded = serde_json::to_value(&decoded).expect("re_encode");
         assert_eq!(re_encoded, serde_json::to_value(&snapshot).expect("orig"));
+
+        let stored = serde_json::json!({
+            "definition": "macd@1",
+            "params": { "period": 20 },
+            "color": "#538ae6",
+        });
+        let decoded: IndicatorBindingSnapshot = serde_json::from_value(stored).expect("restores");
+        assert_eq!(decoded.definition, "macd@1");
+        assert_eq!(decoded.params, serde_json::json!({ "period": 20 }));
+        assert!(
+            serde_json::to_value(&decoded)
+                .expect("to_value")
+                .get("color")
+                .is_none()
+        );
     }
 }

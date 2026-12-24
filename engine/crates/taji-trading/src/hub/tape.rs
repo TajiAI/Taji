@@ -1218,7 +1218,8 @@ mod booked {
     }
 
     /// A trades span is its recorded seconds on the tape's schema, held or not, each
-    /// stamped at its second's end; a quiet second's prices null.
+    /// stamped at its second's end; a quiet second's prices null. A page ends on a
+    /// whole second, clamped, its cursor the second after its last row's.
     #[test]
     fn a_trades_tape_is_its_seconds_off_the_store_on_the_tapes_schema() {
         let (_tmp, store) = store();
@@ -1272,20 +1273,7 @@ mod booked {
             .map(|name| dec(name, busy)),
             [10, 12, 9, 11, 6, 3, 2].map(|n| Some(Decimal::from(n)))
         );
-    }
 
-    /// A trades page ends on a whole second, clamped, its cursor the second
-    /// after its last row's.
-    #[test]
-    fn a_trades_tape_page_is_clamped_on_a_second() {
-        let (_tmp, store) = store();
-        kept(
-            &store,
-            taji_alpaca::provider(),
-            DataProduct::Trades,
-            AT..AT + 10,
-            prints,
-        );
         let page = read(&store, DataProduct::Trades, (AT, AT + 10), Some(3));
         assert!(page.clamped);
         let batch = page.rows.batch().expect("a trades batch");

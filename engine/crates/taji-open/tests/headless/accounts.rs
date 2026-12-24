@@ -1,6 +1,6 @@
 //! The credential and account verbs on a booted kernel: the vault ceremony,
-//! and the sim row's alias, approval and preferences, each read back
-//! off `GET /read/link`. No vendor links here (the exclusions name where).
+//! the sim row's alias, approval and preferences and the data budget, each read
+//! back off `GET /read/link`. No vendor links here (the exclusions name where).
 //! Passwords are made per test and never put in a message.
 
 use serde_json::json;
@@ -8,20 +8,27 @@ use serde_json::json;
 use super::*;
 
 pub const COVERS: &[(&str, fn())] = &[
-    ("/read/link", read_link),
-    ("link/vault/mint", vault_session),
-    ("link/vault/lock", vault_session),
-    ("link/vault/unlock", vault_session),
-    ("link/vault/ttl", vault_session),
-    ("link/vault/forget", vault_session),
-    ("link/vault/prove", vault_proof),
-    ("link/vault/rekey", vault_proof),
-    ("link/vault/unlock_device", vault_proof),
-    ("link/vault/enroll_device", vault_proof),
-    ("link/prefer", sim_row),
-    ("link/accounts/{handle}/approve", sim_row),
-    ("link/accounts/{handle}/approvals", sim_row),
-    ("link/account/alias", sim_row),
+    ("/read/link", link_verbs_read_back_off_link),
+    ("link/vault/mint", vault_ceremony),
+    ("link/vault/lock", vault_ceremony),
+    ("link/vault/unlock", vault_ceremony),
+    ("link/vault/ttl", vault_ceremony),
+    ("link/vault/forget", vault_ceremony),
+    ("link/vault/prove", vault_ceremony),
+    ("link/vault/rekey", vault_ceremony),
+    ("link/vault/unlock_device", vault_ceremony),
+    ("link/vault/enroll_device", vault_ceremony),
+    ("link/prefer", link_verbs_read_back_off_link),
+    (
+        "link/accounts/{handle}/approve",
+        link_verbs_read_back_off_link,
+    ),
+    (
+        "link/accounts/{handle}/approvals",
+        link_verbs_read_back_off_link,
+    ),
+    ("link/account/alias", link_verbs_read_back_off_link),
+    ("link/data/budget", link_verbs_read_back_off_link),
     ("/read/approvals", parked_until_answered),
     ("approvals/{id}/approve", parked_until_answered),
     ("approvals/{id}/edit", parked_until_answered),
@@ -72,23 +79,25 @@ fn refused(said: &Value, word: &str) {
     assert_eq!(said["error"], word, "{said}");
 }
 
-/// A fresh vault is unsealed; mint seals and opens it, lock and unlock
-/// (wrong, then right) move it between `locked` and `unlocked`, `ttl` sets
-/// the lock clock, and forget returns it to unsealed.
+/// A fresh vault is unsealed; mint seals and opens it, `ttl` sets the lock
+/// clock, and lock and unlock (wrong, then right) move it between `locked` and
+/// `unlocked`. Prove and rekey judge the backup password, and a rekey changes
+/// which password unlocks; the device verbs refuse where this machine has no
+/// slot or helper, and the vault says so. Forget returns it to unsealed.
 #[test]
-fn vault_session() {
+fn vault_ceremony() {
     let kernel = boot();
-    let pass = password();
+    let (old, new) = (password(), password());
 
     assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));
     let (code, said) = kernel.verb("vault/lock", "");
     assert_eq!(code, 409, "{said}");
     refused(&said, "not_sealed");
 
-    let (code, minted) = kernel.verb("vault/mint", &password_body(&pass));
+    let (code, minted) = kernel.verb("vault/mint", &password_body(&old));
     assert_eq!(code, 200, "mint refused");
     assert!(
-        minted["password"] == json!(pass),
+        minted["password"] == json!(old),
         "mint answered another password"
     );
     assert_eq!(kernel.vault().0, "unlocked");
@@ -112,7 +121,7 @@ fn vault_session() {
     assert_eq!(code, 409, "{said}");
     refused(&said, "wrong_password");
     assert_eq!(kernel.vault().0, "locked");
-    let (code, said) = kernel.verb("vault/unlock", &password_body(&pass));
+    let (code, said) = kernel.verb("vault/unlock", &password_body(&old));
     assert_eq!((code, &said), (200, &json!({ "state": "unlocked" })));
     // The TTL is off, so no clock runs.
     assert_eq!(kernel.vault().0, "unlocked");
@@ -121,21 +130,6 @@ fn vault_session() {
     let (code, said) = kernel.verb("vault/ttl", r#"{"hours":12}"#);
     assert_eq!((code, &said), (200, &json!({ "ttl_hours": 12 })));
     assert_eq!(kernel.vault().1, json!(12));
-
-    let (code, said) = kernel.verb("vault/forget", "");
-    assert_eq!((code, &said), (200, &json!({ "state": "unsealed" })));
-    assert_eq!(kernel.vault().0, "unsealed");
-}
-
-/// On a sealed vault: prove and rekey judge the backup password (a rekey
-/// changes which password unlocks); the device verbs refuse where this
-/// machine has no slot or helper, and the vault says so.
-#[test]
-fn vault_proof() {
-    let kernel = boot();
-    let (old, new) = (password(), password());
-    let (code, _) = kernel.verb("vault/mint", &password_body(&old));
-    assert_eq!(code, 200);
 
     let (code, said) = kernel.verb("vault/prove", &password_body(&old));
     assert_eq!((code, &said), (200, &json!({ "state": "unlocked" })));
@@ -170,15 +164,43 @@ fn vault_proof() {
     let link = kernel.link();
     assert_eq!(link["vault"]["device"]["enrolled"], false, "{link}");
     assert_eq!(link["vault"]["state"], "unlocked", "{link}");
+
+    let (code, said) = kernel.verb("vault/forget", "");
+    assert_eq!((code, &said), (200, &json!({ "state": "unsealed" })));
+    assert_eq!(kernel.vault().0, "unsealed");
 }
 
-/// The sim row: an alias, the approval a paper row keeps (asked on the wire
-/// token, it waits for Taji's window), its approvals, and the `prefer`
-/// choices, each read back; refusals for a handle or word the device does not
+/// A fresh kernel's `/read/link`: the sim row bound and approved, a vault
+/// nothing sealed, no venue, and every data entry with a record null. Then the
+/// row's alias, the approval a paper row keeps (asked on the wire token, it
+/// waits for Taji's window), its approvals, the `prefer` choices and the data
+/// budget, each read back; refusals for a handle or word the device does not
 /// have.
 #[test]
-fn sim_row() {
+fn link_verbs_read_back_off_link() {
     let kernel = boot();
+    let link = kernel.link();
+
+    let row = kernel.sim_row();
+    assert_eq!(row["id"], "taji_sim", "{link}");
+    assert_eq!(row["state"], "bound", "{link}");
+    assert_eq!(row["bound"], true, "{link}");
+    assert_eq!(row["live"], false, "{link}");
+    assert_eq!(row["approved"], true, "{link}");
+    assert_eq!(link["venues"], json!({}), "{link}");
+    assert_eq!(link["vault"]["state"], "unsealed", "{link}");
+    let data = link["data"].as_object().unwrap();
+    assert!(!data.is_empty(), "{link}");
+    // A provider switched off reads `enabled: false`; the others hold no
+    // record, which reads `null`.
+    for (provider, entry) in data {
+        assert!(
+            entry.is_null() || entry["enabled"] == false,
+            "{provider}: {entry}"
+        );
+    }
+    assert!(link["last"]["verb"].is_null(), "{link}");
+
     assert_eq!(kernel.sim_row()["alias"], "sim");
 
     let rename = |id: &str, alias: &str| {
@@ -223,34 +245,17 @@ fn sim_row() {
     assert_eq!(code, 409, "{said}");
     refused(&said, "unlinked");
     assert_eq!(kernel.link()["prefer"]["orders"]["equity"], "taji_sim");
-}
 
-/// A fresh kernel's `/read/link`: the sim row bound and approved, a vault
-/// nothing sealed, no venue, and every data entry with a record null.
-#[test]
-fn read_link() {
-    let kernel = boot();
     let link = kernel.link();
-
-    let row = kernel.sim_row();
-    assert_eq!(row["id"], "taji_sim", "{link}");
-    assert_eq!(row["state"], "bound", "{link}");
-    assert_eq!(row["bound"], true, "{link}");
-    assert_eq!(row["live"], false, "{link}");
-    assert_eq!(row["approved"], true, "{link}");
-    assert_eq!(link["venues"], json!({}), "{link}");
-    assert_eq!(link["vault"]["state"], "unsealed", "{link}");
-    let data = link["data"].as_object().unwrap();
-    assert!(!data.is_empty(), "{link}");
-    // A provider switched off reads `enabled: false`; the others hold no
-    // record, which reads `null`.
-    for (provider, entry) in data {
-        assert!(
-            entry.is_null() || entry["enabled"] == false,
-            "{provider}: {entry}"
-        );
-    }
-    assert!(link["last"]["verb"].is_null(), "{link}");
+    assert_eq!(link["data_budget"], Value::Null, "{link}");
+    let (code, set) = kernel.json(
+        "POST",
+        "/verb/link/data/budget",
+        r#"{"data_budget":"12.5"}"#,
+    );
+    assert_eq!(code, 200, "{set}");
+    let link = kernel.link();
+    assert_eq!(link["data_budget"], "12.5", "{link}");
 }
 
 /// The agent's token is refused the vault's sealing acts, and its asks for the

@@ -2030,122 +2030,119 @@ mod tests {
         }
     }
 
-    /// A `document` ask from a plugin whose `[grants] desks` does not name
-    /// `documents` is `403 not_granted`, and one off its shape `400 bad_ask`,
-    /// neither reaching the kernel; a granted one is answered as the kernel
-    /// answers it, its refusal included.
+    /// Each refusal is made before the kernel is asked; a granted ask is answered as the kernel
+    /// answers it, its refusal included. A `get` is held to the plugin's `needs` too (Data5).
     #[test]
-    fn a_document_read_without_the_grant_is_refused() {
-        let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen = reached.clone();
+    fn an_ask_past_a_plugins_grants_or_off_its_shape_never_reaches_the_kernel() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let reached = Arc::new(AtomicUsize::new(0));
+        let reach = || {
+            let reached = reached.clone();
+            move || reached.fetch_add(1, SeqCst)
+        };
+        let (documents, helds, gets) = (reach(), reach(), reach());
         let asks = Asks {
             document: Arc::new(move |desk, name| {
-                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                documents();
                 Box::pin(async move {
-                    if name == "gone.md" {
-                        let body = json!({ "error": "not_found", "reason": "no gone.md" });
-                        return (
-                            404,
-                            "application/json".into(),
-                            body.to_string().into_bytes(),
-                        );
-                    }
-                    let body = json!({ "name": name, "sha256": desk, "bytes_b64": "QUJD" });
+                    let (status, body) = if name == "gone.md" {
+                        (404, json!({ "error": "not_found", "reason": "no gone.md" }))
+                    } else {
+                        (
+                            200,
+                            json!({ "name": name, "sha256": desk, "bytes_b64": "QUJD" }),
+                        )
+                    };
                     (
-                        200,
+                        status,
                         "application/json".into(),
                         body.to_string().into_bytes(),
                     )
                 })
             }),
-            ..idle()
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let read = |grants: &str, body: Value| {
-            let manifest = Manifest::parse(&format!(
-                "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\n\n[grants]\n{grants}\n"
-            ));
-            runtime.block_on(asked(
-                &manifest,
-                &asks,
-                &Arc::default(),
-                false,
-                "document",
-                &body,
-            ))
-        };
-        let reached = || reached.load(std::sync::atomic::Ordering::SeqCst);
-        let plan = json!({ "desk": "D1", "name": "plan.md" });
-        let granted = "desks = [\"documents\"]";
-        let refused = read("reads = [\"bars\"]", plan.clone()).expect_err("no grant");
-        assert_eq!(
-            (refused.status, refused.error.as_str()),
-            (403, "not_granted")
-        );
-        for body in [
-            json!({ "desk": "D1" }),
-            json!({ "desk": "D1", "name": 7 }),
-            json!({ "desk": "D1", "name": "plan.md", "path": "x" }),
-        ] {
-            let refused = read(granted, body.clone()).expect_err("off its shape");
-            assert_eq!(
-                (refused.status, refused.error.as_str()),
-                (400, "bad_ask"),
-                "{body}"
-            );
-        }
-        assert_eq!(reached(), 0, "a refused document ask reached the kernel");
-        assert_eq!(
-            read(granted, plan).expect("granted"),
-            json!({ "name": "plan.md", "sha256": "D1", "bytes_b64": "QUJD" })
-        );
-        let gone = read(granted, json!({ "desk": "D1", "name": "gone.md" })).expect_err("gone");
-        assert_eq!((gone.status, gone.error.as_str()), (404, "not_found"));
-        assert_eq!(reached(), 2);
-    }
-
-    /// A plugin granted `chains` alone: its `held` of `bars` or `series` is
-    /// `403 not_granted` and of `quotes` `400 bad_ask`, neither reaching the
-    /// kernel; its `held` of `chains` pinning nothing reaches it.
-    #[test]
-    fn held_of_an_ungranted_product_is_refused() {
-        let manifest = Manifest::parse(
-            "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\n\n[grants]\nreads = [\"chains\"]\n",
-        );
-        let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen = reached.clone();
-        let asks = Asks {
             held: Arc::new(move |body| {
-                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                helds();
                 Box::pin(async move { Ok(json!({ "rows": [], "asked": body })) })
+            }),
+            get: Arc::new(move |_, _| {
+                gets();
+                Box::pin(async { (200, "text/plain".into(), Vec::new()) })
             }),
             ..idle()
         };
+        let manifest = |more: &str| {
+            Manifest::parse(&format!(
+                "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\n{more}\n"
+            ))
+        };
+        let bars = manifest("\n[grants]\nreads = [\"bars\"]");
+        let documents = manifest("\n[grants]\ndesks = [\"documents\"]");
+        let chains = manifest("\n[grants]\nreads = [\"chains\"]");
+        let needs_bars = manifest(
+            "taji = \">=0.4, <0.5\"\n\n[process]\nrun = [\"p\"]\n\n[grants]\nreads = [\"bars\"]\n\n[[sources]]\nid = \"p\"\nreads = [{ class = \"equity\", product = \"p.levels\", span = \"history\" }]\n\n[[products]]\nname = \"levels\"\ndescription = \"Levels.\"\nshape = \"values\"\nneeds = [{ product = \"bars\", span = \"history\" }]\ncolumns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"v\", type = \"float\" }]",
+        );
+        let plan = json!({ "desk": "D1", "name": "plan.md" });
+        let read = json!({ "name": "plan.md", "sha256": "D1", "bytes_b64": "QUJD" });
+        let off_shape = json!({ "desk": "D1", "name": "plan.md", "path": "x" });
+        let spy = json!({ "product": "chains", "symbols": ["equity:SPY"] });
+        let get = |product: &str| json!({ "product": product, "query": "symbols=equity:SPY" });
+        let got = json!({ "status": 200, "content_type": "text/plain", "body_b64": "" });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let held = |body: Value| {
-            let answer = asked(&manifest, &asks, &Arc::default(), false, "held", &body);
-            runtime.block_on(answer)
-        };
-        let reached = || reached.load(std::sync::atomic::Ordering::SeqCst);
-        for (product, refusal) in [
-            ("bars", (403, "not_granted")),
-            ("series", (403, "not_granted")),
-            ("quotes", (400, "bad_ask")),
+        for (manifest, kind, asked_of) in [
+            (
+                &bars,
+                "document",
+                vec![(plan.clone(), Err((403, "not_granted")), 0)],
+            ),
+            (
+                &documents,
+                "document",
+                vec![
+                    (json!({ "desk": "D1" }), Err((400, "bad_ask")), 0),
+                    (json!({ "desk": "D1", "name": 7 }), Err((400, "bad_ask")), 0),
+                    (off_shape, Err((400, "bad_ask")), 0),
+                    (plan, Ok(read), 1),
+                    (
+                        json!({ "desk": "D1", "name": "gone.md" }),
+                        Err((404, "not_found")),
+                        1,
+                    ),
+                ],
+            ),
+            (
+                &chains,
+                "held",
+                vec![
+                    (json!({ "product": "bars" }), Err((403, "not_granted")), 0),
+                    (json!({ "product": "series" }), Err((403, "not_granted")), 0),
+                    (json!({ "product": "quotes" }), Err((400, "bad_ask")), 0),
+                    (spy.clone(), Ok(json!({ "rows": [], "asked": spy })), 1),
+                ],
+            ),
+            (
+                &needs_bars,
+                "get",
+                vec![
+                    (get("chains"), Err((403, "not_granted")), 0),
+                    (get("bars"), Ok(got), 1),
+                ],
+            ),
         ] {
-            let refused = held(json!({ "product": product })).expect_err(product);
-            assert_eq!((refused.status, refused.error.as_str()), refusal);
+            for (body, answer, reaches) in asked_of {
+                reached.store(0, SeqCst);
+                let owns = Arc::default();
+                let answered = runtime.block_on(asked(manifest, &asks, &owns, false, kind, &body));
+                let answered = answered.as_ref().map_err(|r| (r.status, r.error.as_str()));
+                assert_eq!(answered, answer.as_ref().map_err(|r| *r), "{kind} {body}");
+                assert_eq!(
+                    reached.load(SeqCst),
+                    reaches,
+                    "{kind} {body}: the kernel's door"
+                );
+            }
         }
-        assert_eq!(reached(), 0, "an ungranted held reached the kernel");
-        let chains = json!({ "product": "chains", "symbols": ["equity:SPY"] });
-        assert_eq!(
-            held(chains.clone()).expect("granted"),
-            json!({ "rows": [], "asked": chains })
-        );
-        assert_eq!(reached(), 1);
     }
 
     /// P4: a sum reads what its text names, so a plugin's `get` of one is
@@ -2187,46 +2184,6 @@ mod tests {
         let reached = || reached.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(reached(), 0, "the door is never called");
         ask("bars", "symbols=equity:SPY").expect("granted");
-        assert_eq!(reached(), 1);
-    }
-
-    /// Data5 at run time: a plugin whose every grant a need names (as the
-    /// kernel admits it) asking `get` for a product outside its needs is
-    /// refused 403 `not_granted`, the kernel's door never reached.
-    #[test]
-    fn a_read_outside_a_plugins_needs_is_refused() {
-        let manifest = Manifest::parse(
-            "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[process]\nrun = [\"p\"]\n\n[grants]\nreads = [\"bars\"]\n\n[[sources]]\nid = \"p\"\nreads = [{ class = \"equity\", product = \"p.levels\", span = \"history\" }]\n\n[[products]]\nname = \"levels\"\ndescription = \"Levels.\"\nshape = \"values\"\nneeds = [{ product = \"bars\", span = \"history\" }]\ncolumns = [{ name = \"ts_utc\", type = \"int\" }, { name = \"v\", type = \"float\" }]\n",
-        );
-        let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen = reached.clone();
-        let get: Get = Arc::new(move |_, _| {
-            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async { (200, "text/plain".into(), Vec::new()) })
-        });
-        let asks = Asks { get, ..idle() };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let get = |product: &str| {
-            let body = json!({ "product": product, "query": "symbols=equity:SPY" });
-            runtime.block_on(asked(
-                &manifest,
-                &asks,
-                &Arc::default(),
-                false,
-                "get",
-                &body,
-            ))
-        };
-        let reached = || reached.load(std::sync::atomic::Ordering::SeqCst);
-        let refused = get("chains").expect_err("outside its needs");
-        assert_eq!(
-            (refused.status, refused.error.as_str()),
-            (403, "not_granted")
-        );
-        assert_eq!(reached(), 0, "the door is never called");
-        get("bars").expect("needed and granted");
         assert_eq!(reached(), 1);
     }
 

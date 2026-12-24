@@ -910,21 +910,11 @@ mod tests {
         )
     }
 
-    /// A one-leg short put is a `spread:` of one leg, priced at a credit; the
-    /// bare contract is no payoff item.
-    #[test]
-    fn a_one_leg_short_spread_prices() {
-        let body = options_read("payoff?symbols=spread:sell:1:SPY261016P00500000");
-        assert_eq!(body["legs"].as_array().unwrap().len(), 1, "{body}");
-        let net: Decimal = body["net"].to_string().trim_matches('"').parse().unwrap();
-        assert!(net < Decimal::ZERO, "a credit: {body}");
-        assert_eq!(body["payoff"]["breakevens"].as_array().unwrap().len(), 1);
-        assert_eq!(status("payoff?symbols=option:SPY261016P00500000").0, 400);
-    }
-
     /// The put vertical at its mid: its payoff, today's curve, the
     /// three what-ifs and the probabilities; a what-if asked replaces them;
-    /// the position's greeks at spot, and a greek asked its curve.
+    /// the position's greeks at spot, and a greek asked its curve. A one-leg
+    /// short put is a `spread:` of one leg, priced at a credit; the bare
+    /// contract is no payoff item.
     #[test]
     fn payoff_answers_the_curves() {
         let body = options_read(&format!("payoff?symbols=spread:{SPY_PUT_VERTICAL}"));
@@ -963,18 +953,6 @@ mod tests {
         assert_eq!(spreads, [json!("5.7142857143"), json!("8")], "{body}");
         // The fixture's rows state no theo, so the legs' summed theo is null.
         assert!(body["quote"]["theo"].is_null() && body["quote"]["mid"] == "-0.5");
-        assert_eq!(
-            status(&format!(
-                "payoff?symbols=spread:{SPY_PUT_VERTICAL}&what_if=x"
-            ))
-            .0,
-            400
-        );
-        assert_eq!(status("payoff?symbols=x").0, 400);
-        let (status_of_legs, legs) = status(&format!("payoff?legs={SPY_PUT_VERTICAL}"));
-        assert_eq!(status_of_legs, 400);
-        assert!(legs.to_string().contains("spread:buy:1:"), "{legs}");
-        assert_eq!(status("payoff?symbols=equity:SPY").0, 400);
         assert!(payoff.get("greek").is_none());
         assert!(payoff["greeks"]["delta"].is_string());
         let delta = options_read(&format!(
@@ -994,14 +972,26 @@ mod tests {
                 .iter()
                 .all(|p| p[1].as_str().unwrap().parse::<f64>().unwrap() >= 0.0)
         );
-        assert_eq!(
-            status(&format!(
-                "payoff?symbols=spread:{SPY_PUT_VERTICAL}&greek=vanna"
-            ))
-            .0,
-            400
-        );
-        assert_eq!(status("payoff?sideways=1").0, 400);
+
+        let short = options_read("payoff?symbols=spread:sell:1:SPY261016P00500000");
+        assert_eq!(short["legs"].as_array().unwrap().len(), 1, "{short}");
+        let net: Decimal = short["net"].to_string().trim_matches('"').parse().unwrap();
+        assert!(net < Decimal::ZERO, "a credit: {short}");
+        assert_eq!(short["payoff"]["breakevens"].as_array().unwrap().len(), 1);
+
+        for tail in [
+            format!("payoff?symbols=spread:{SPY_PUT_VERTICAL}&what_if=x"),
+            format!("payoff?symbols=spread:{SPY_PUT_VERTICAL}&greek=vanna"),
+            "payoff?symbols=x".to_string(),
+            "payoff?symbols=equity:SPY".to_string(),
+            "payoff?symbols=option:SPY261016P00500000".to_string(),
+            "payoff?sideways=1".to_string(),
+        ] {
+            assert_eq!(status(&tail).0, 400, "{tail}");
+        }
+        let (status_of_legs, legs) = status(&format!("payoff?legs={SPY_PUT_VERTICAL}"));
+        assert_eq!(status_of_legs, 400);
+        assert!(legs.to_string().contains("spread:buy:1:"), "{legs}");
     }
 
     /// [`ChainPlane`]'s SPY vertical, whatever legs are asked, as `.0` serves it off its feed `.1`.
@@ -1134,35 +1124,9 @@ mod tests {
         );
     }
 
-    /// A payoff off keyless Yahoo's delayed legs says so with how late, as a quote row does; one
-    /// off a live feed does not.
-    #[test]
-    fn a_payoff_off_delayed_legs_is_marked() {
-        let _vendors = super::super::fixture::composed();
-        let tail = format!("payoff?symbols=spread:{SPY_PUT_VERTICAL}");
-        let live = fed(&Fed(taji_tradestation::provider(), "opra"), &tail);
-        assert_eq!(
-            (&live["delayed"], &live["delay_s"]),
-            (&json!(false), &Value::Null)
-        );
-        let late = fed(&Fed(taji_yahoo::provider(), "delayed"), &tail);
-        assert_eq!(
-            (&late["provider"], &late["delayed"], &late["delay_s"]),
-            (&json!("yahoo"), &json!(true), &json!(900))
-        );
-    }
-
-    /// A payoff names the item its legs are on, an index's weekly root its index.
-    #[test]
-    fn a_payoff_names_what_its_legs_are_on() {
-        let plane = Fed(taji_tradestation::provider(), "opra");
-        for (root, item) in [("SPY", "equity:SPY"), ("SPXW", "index:$SPX")] {
-            let legs = SPY_PUT_VERTICAL.replace("SPY", root);
-            let body = fed(&plane, &format!("payoff?symbols=spread:{legs}"));
-            assert_eq!(body["underlying"], item, "{body}");
-        }
-    }
-
+    /// Listed bare they are ideas; laid on a symbol, each has its legs or says
+    /// why not, on one root of a day: a third Friday lists SPX and SPXW side by
+    /// side, and a setup never mixes them.
     #[test]
     fn presets_list_bare_and_lay_on_a_symbol() {
         let bare = options_read("presets");
@@ -1197,11 +1161,7 @@ mod tests {
             );
         }
         assert!(named("short_iron_condor")["legs"].is_null());
-    }
 
-    /// A third Friday lists SPX and SPXW side by side: a setup never mixes them.
-    #[test]
-    fn a_preset_takes_one_root_of_a_day() {
         let row = |contract: &str| ChainRow::listing("SPX", contract).unwrap();
         let rows = [
             row("SPX270219C06000000"),
@@ -1263,9 +1223,11 @@ mod tests {
 
     /// Every answer names the feed its quotes came off. The finder and the
     /// surface state when their chain read's source answered, its
-    /// `snapshot_dt`; the payoff its legs' quote time.
+    /// `snapshot_dt`; the payoff its legs' quote time, and off keyless Yahoo's
+    /// delayed legs how late, as a quote row does; off a live feed it does not.
+    /// It names the item its legs are on too, an index's weekly root its index.
     #[test]
-    fn every_answer_names_its_feed_and_states_its_as_of() {
+    fn every_answer_names_its_feed_its_as_of_and_how_late_it_runs() {
         let at = jiff::Timestamp::from_second(CHAIN_AT)
             .expect("an instant")
             .to_string();
@@ -1287,6 +1249,40 @@ mod tests {
             if tail == payoff {
                 assert!(body["quote"]["ts"].is_string(), "{body}");
             }
+        }
+
+        let _vendors = super::super::fixture::composed();
+        for (provider, named, feed, delayed, delay_s) in [
+            (
+                taji_tradestation::provider(),
+                "tradestation",
+                "opra",
+                json!(false),
+                Value::Null,
+            ),
+            (
+                taji_yahoo::provider(),
+                "yahoo",
+                "delayed",
+                json!(true),
+                json!(900),
+            ),
+        ] {
+            let body = fed(&Fed(provider, feed), &payoff);
+            assert_eq!(
+                (&body["provider"], &body["delayed"], &body["delay_s"]),
+                (&json!(named), &delayed, &delay_s),
+                "{feed}"
+            );
+        }
+
+        for (root, item) in [("SPY", "equity:SPY"), ("SPXW", "index:$SPX")] {
+            let legs = SPY_PUT_VERTICAL.replace("SPY", root);
+            let body = fed(
+                &Fed(taji_tradestation::provider(), "opra"),
+                &format!("payoff?symbols=spread:{legs}"),
+            );
+            assert_eq!(body["underlying"], item, "{body}");
         }
     }
 

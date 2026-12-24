@@ -522,11 +522,14 @@ mod tests {
 
     /// A link's check and the bind after it are one sign-in: the commit
     /// admits the checked login under the env's record, so the bind's
-    /// admission, off the vault, finds the token the check minted.
+    /// admission, off the vault, finds the token the check minted. A later
+    /// check refused at the sign-in leaves nothing behind: no session in the
+    /// rate limits, and that login of the same name still under its record,
+    /// its session still the one held.
     #[tokio::test]
-    async fn a_link_and_the_bind_after_it_sign_in_once() {
-        let server = tradovate_vendor(false).await;
-        let base = format!("{}/v1", server.uri());
+    async fn a_link_and_the_bind_after_it_sign_in_once_and_a_failed_check_shadows_nothing() {
+        let (good, bad) = (tradovate_vendor(false).await, tradovate_vendor(true).await);
+        let base = format!("{}/v1", good.uri());
         let dir = tempfile::tempdir().unwrap();
         let vault = Arc::new(
             taji_secrets::VaultHandle::open(dir.path())
@@ -534,14 +537,14 @@ mod tests {
                 .unwrap(),
         );
         let egress = taji_brokerage::egress::Egress::new();
-        let record = typed_login("name-test", "pw-test-once");
+        let kept = |record: &str| egress.login(taji_tradovate::venue().wire(), record);
+        let record = typed_login("name-test-qzxw", "pw-test-once");
         let (listed, checked) = tradovate_check(&egress, Env::Paper, &base, &record, dir.path())
             .await
             .expect("listed");
         assert_eq!(listed, [("acct-test".to_string(), "customer".to_string())]);
 
-        let checking = (egress.login(taji_tradovate::venue().wire(), creds::CHECKING))
-            .expect("the check's login")
+        let checking = (kept(creds::CHECKING).expect("the check's login"))
             .id()
             .clone();
         // The commit, as `store_venue_login` runs it, then the check's end.
@@ -573,37 +576,12 @@ mod tests {
         )
         .expect("the bind's admission");
         assert_eq!(login.id(), &checking, "the bind is another login");
-        let session = taji_tradovate::Session::shared(&base, login, None);
-        taji_tradovate::accounts(&session)
+        let held = taji_tradovate::Session::shared(&base, login, None);
+        taji_tradovate::accounts(&held)
             .await
             .expect("listed on the check's token");
-        let requests = server.received_requests().await.unwrap();
+        let requests = good.received_requests().await.unwrap();
         assert_eq!(sign_ins(&requests), 1, "the bind signed in again");
-    }
-
-    /// A check refused at the sign-in leaves nothing behind: no session in
-    /// the rate limits, and the seated login of the same name still under its
-    /// record, its session still the one held.
-    #[tokio::test]
-    async fn a_failed_tradovate_check_shadows_nothing() {
-        let (good, bad) = (tradovate_vendor(false).await, tradovate_vendor(true).await);
-        let dir = tempfile::tempdir().unwrap();
-        let egress = taji_brokerage::egress::Egress::new();
-        let name = crate::config::key_record(Env::Paper, taji_tradovate::venue()).unwrap();
-        let seated = typed_login("name-test-qzxw", "pw-test-seated");
-        let base = format!("{}/v1", good.uri());
-        creds::admit_login_link(
-            &egress,
-            taji_tradovate::venue(),
-            Env::Paper,
-            &seated,
-            &[creds::url_host(&base)],
-        );
-        let login = egress
-            .login(taji_tradovate::venue().wire(), name)
-            .expect("seated");
-        let held = taji_tradovate::Session::shared(&base, login, None);
-        taji_tradovate::accounts(&held).await.expect("seated");
 
         let typo = typed_login("name-test-qzxw", "pw-test-typo");
         let base = format!("{}/v1", bad.uri());
@@ -612,20 +590,13 @@ mod tests {
             matches!(checked, Err(taji_tradovate::link::Refusal::Denied(_))),
             "{checked:?}"
         );
-
         let label = held.login().label().to_string();
         let rows = (taji_tradovate::rate_limits().into_iter())
             .filter(|(at, _)| *at == label)
             .count();
         assert_eq!(rows, 1, "the failed check's session is still listed");
-        assert!(
-            egress
-                .login(taji_tradovate::venue().wire(), creds::CHECKING)
-                .is_none()
-        );
-        let sealed = egress
-            .login(taji_tradovate::venue().wire(), name)
-            .expect("the seated record");
+        assert!(kept(creds::CHECKING).is_none());
+        let sealed = kept(name).expect("the seated record");
         assert_eq!(sealed.id(), held.login().id());
         let of = taji_tradovate::Session::of(&sealed).expect("held");
         assert!(Arc::ptr_eq(&of, &held));
@@ -988,7 +959,7 @@ mod tests {
     /// answers for, not the number, and it refuses before any request leaves
     /// the process. That the URL then carries the venue id is
     /// `taji_tradestation::equity_broker`'s own test, and `futures_broker`'s
-    /// `positions_answers_the_label_and_reads_the_venue_account`.
+    /// `a_read_answers_the_label_alone_and_reads_the_venue_account`.
     #[tokio::test]
     async fn the_tradestation_arm_takes_the_label_and_routes_on_the_venue_id() {
         let cx = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current())
@@ -1308,9 +1279,11 @@ mod tests {
     /// TradeStation keeps futures in their own accounts: a `margin` or `cash`
     /// row declares no future and no future option, and its `classes` say so;
     /// a `futures` one's arm is `TsFuturesBroker`, declaring that adapter's
-    /// futures; any other kind is refused.
+    /// futures; any other kind is refused. Every adapter an arm constructs is
+    /// on its row's host: `taji_tradestation::venue::arm` refuses through
+    /// `assert_ts_env` when any constructor ignores `ts_env`.
     #[tokio::test]
-    async fn a_tradestation_row_arms_its_kinds_adapter() {
+    async fn a_tradestation_row_arms_its_kinds_adapter_on_its_envs_host() {
         let cx = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current())
             .cx_of("tradestation");
         let arm = |env, number, kind| {
@@ -1339,6 +1312,19 @@ mod tests {
             arm(Env::Live, "1234567", "dvp"),
             Err(VendorError::Config(m)) if m == "tradestation dvp accounts are not armed"
         ));
+
+        for (env, host) in [
+            (Env::Paper, "https://sim-api.tradestation.com/"),
+            (Env::Live, "https://api.tradestation.com/"),
+        ] {
+            for kind in ["margin", "futures"] {
+                if let Err(e) = arm(env, "1234567", kind) {
+                    panic!("{env:?} {kind} arm: {e}");
+                }
+            }
+            let accounts = taji_tradestation::venue::ts_accounts_url(env);
+            assert!(accounts.starts_with(host), "{env:?}: {accounts}");
+        }
     }
 
     fn ts_record() -> taji_secrets::oauth::OAuthRecord {
@@ -1359,33 +1345,61 @@ mod tests {
         taji_tradestation::venue::ts_holding(&[])
     }
 
-    /// Two rows off one sign-in are one login, and the arms `taji_tradestation::venue::arm`
-    /// builds for them share its write slot; another sign-in's arm has its own.
+    /// Two rows off one sign-in are one login: the arms `taji_tradestation::venue::arm`
+    /// builds for them hold its one set of budgets and share its write slot;
+    /// another sign-in's arm has its own.
     /// A bound arm writes through its login's slot once.
     /// The logins are granted no host, so nothing the arms start leaves the process.
     #[tokio::test]
-    async fn the_arms_of_one_login_write_through_its_one_slot() {
+    async fn the_arms_of_one_sign_in_share_its_budgets_and_its_write_slot() {
         let cx = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current())
             .cx_of("tradestation");
         let egress = taji_brokerage::egress::Egress::new();
-        let other = taji_secrets::oauth::OAuthRecord {
-            refresh_token: "another-sign-in".to_string(),
-            ..ts_record()
+        let login = |row: &str, refresh: &str| {
+            let record = taji_secrets::oauth::OAuthRecord {
+                refresh_token: refresh.to_string(),
+                ..ts_record()
+            };
+            creds::admit_oauth(&egress, "tradestation", row, &record, &[])
         };
-        let arm = |row: &str, number: &str, record: &taji_secrets::oauth::OAuthRecord| {
-            let login = creds::admit_oauth(&egress, "tradestation", row, record, &[]);
-            let id = login.id().to_string();
-            let bound =
-                taji_tradestation::venue::arm(&cx, login, Env::Paper, row, number, "margin", None)
-                    .expect("the arm builds");
-            (id, write_slot(&bound.login))
+        let arm = |login: Login, row: &str, number: &str| {
+            taji_tradestation::venue::arm(&cx, login, Env::Paper, row, number, "margin", None)
+                .expect("the arm builds")
         };
-        let (id, one) = arm(PAPER_ROW, "1234567", &ts_record());
-        assert!(Arc::ptr_eq(&one, &write_slot(&id)), "keyed on the login id");
-        let (_, two) = arm(LIVE_ROW, "7654321", &ts_record());
-        assert!(Arc::ptr_eq(&one, &two), "one login, one slot");
-        let (_, another) = arm("ts_paper_other", "1234567", &other);
-        assert!(!Arc::ptr_eq(&one, &another), "another login, its own slot");
+        let shared = "two-accounts-share-budgets";
+        let (first, second) = (login(PAPER_ROW, shared), login(LIVE_ROW, shared));
+        let id = first.id().to_string();
+        let limits = taji_tradestation::auth::limits(&first);
+        let held = || Arc::strong_count(&limits);
+        let before = held();
+        let one = arm(first, PAPER_ROW, "1234567");
+        let by_one = held() - before;
+        let two = arm(second, LIVE_ROW, "7654321");
+        assert!(
+            by_one > 0,
+            "the first arm holds none of the sign-in's budgets"
+        );
+        assert_eq!(
+            held() - before,
+            2 * by_one,
+            "the second arm holds the same set as the first"
+        );
+
+        let slot = write_slot(&one.login);
+        assert!(
+            Arc::ptr_eq(&slot, &write_slot(&id)),
+            "keyed on the login id"
+        );
+        assert!(
+            Arc::ptr_eq(&slot, &write_slot(&two.login)),
+            "one login, one slot"
+        );
+        let other = login("ts_paper_other", "another-sign-in");
+        let another = arm(other, "ts_paper_other", "1234567");
+        assert!(
+            !Arc::ptr_eq(&slot, &write_slot(&another.login)),
+            "another login, its own slot"
+        );
 
         let login = "a-bound-arm\nits-own-login";
         let hub = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current());
@@ -1405,56 +1419,6 @@ mod tests {
         assert!(never(TradingError::LivePin("paper".into())));
         assert!(!never(TradingError::Config("down".into())));
         assert!(!never(TradingError::NoStoredCredentials));
-    }
-
-    /// Every arm off one sign-in holds that sign-in's one set of budgets.
-    #[tokio::test]
-    async fn two_accounts_on_one_sign_in_share_its_budgets() {
-        let cx = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current())
-            .cx_of("tradestation");
-        let egress = taji_brokerage::egress::Egress::new();
-        let record = taji_secrets::oauth::OAuthRecord {
-            refresh_token: "two-accounts-share-budgets".to_string(),
-            ..ts_record()
-        };
-        let login = |row| creds::admit_oauth(&egress, "tradestation", row, &record, &[]);
-        let (first, second) = (login(PAPER_ROW), login(LIVE_ROW));
-        let limits = taji_tradestation::auth::limits(&first);
-        let held = || Arc::strong_count(&limits);
-        let before = held();
-        let one = taji_tradestation::venue::arm(
-            &cx,
-            first,
-            Env::Paper,
-            PAPER_ROW,
-            "1234567",
-            "margin",
-            None,
-        )
-        .unwrap()
-        .arm;
-        let by_one = held() - before;
-        let two = taji_tradestation::venue::arm(
-            &cx,
-            second,
-            Env::Paper,
-            LIVE_ROW,
-            "7654321",
-            "margin",
-            None,
-        )
-        .unwrap()
-        .arm;
-        assert!(
-            by_one > 0,
-            "the first arm holds none of the sign-in's budgets"
-        );
-        assert_eq!(
-            held() - before,
-            2 * by_one,
-            "the second arm holds the same set as the first"
-        );
-        drop((one, two));
     }
 
     /// Each Alpaca login once by its key's last four, the declarations' never;
@@ -1545,37 +1509,6 @@ mod tests {
             &one,
             &limits("alpaca_paper_test_3", "key-other")
         ));
-    }
-
-    /// Every adapter an arm constructs is on its row's host: `taji_tradestation::venue::arm`
-    /// refuses through `assert_ts_env` when any constructor ignores `ts_env`.
-    #[tokio::test]
-    async fn ts_env_pins_both_directions() {
-        let cx = crate::hub::Hub::new(Vec::new(), tokio::runtime::Handle::current())
-            .cx_of("tradestation");
-        for env in [Env::Paper, Env::Live] {
-            for kind in ["margin", "futures"] {
-                if let Err(e) = taji_tradestation::venue::arm(
-                    &cx,
-                    declared_login(),
-                    env,
-                    PAPER_ROW,
-                    "1234567",
-                    kind,
-                    None,
-                ) {
-                    panic!("{env:?} {kind} arm: {e}");
-                }
-            }
-        }
-        assert!(
-            taji_tradestation::venue::ts_accounts_url(Env::Live)
-                .starts_with("https://api.tradestation.com/")
-        );
-        assert!(
-            taji_tradestation::venue::ts_accounts_url(Env::Paper)
-                .starts_with("https://sim-api.tradestation.com/")
-        );
     }
 
     #[test]

@@ -282,10 +282,21 @@ mod tests {
         )
     }
 
+    /// The index is its filings, most recent first, one with no accession dropped, each filled as
+    /// `Facts` declares and remembered under its symbol; a frame with none is a shape error.
     #[test]
     fn an_index_frame_is_its_filings_in_the_tools_order_or_a_shape_error() {
+        use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
         check_index(&index()).unwrap();
         let rows = index_rows(&index(), 99);
+        crate::source::tests::holds(InstrumentClass::Equity, DataProduct::Filings, &rows);
+        let known = Known::default();
+        known.note(&index());
+        assert_eq!(
+            known.symbol_of("0009000001-26-000001").as_deref(),
+            Some("SYNA")
+        );
+        assert_eq!(known.symbol_of("nope"), None);
         let accessions: Vec<_> = rows.iter().map(|r| r.accession.as_str()).collect();
         assert_eq!(
             accessions,
@@ -309,9 +320,12 @@ mod tests {
         assert!(index_rows(&without, 1).is_empty(), "no filings");
     }
 
-    /// A mis-decoded id is matched, and markdown kept, as given.
+    /// A filing's sections as `Facts` declares them, the asked one alone with its text: a
+    /// mis-decoded id is matched, and markdown kept, as given. A filing without content, or off
+    /// the index's first page, is refused naming it.
     #[test]
-    fn sections_carry_the_asked_sections_text_alone_as_given() {
+    fn sections_carry_the_asked_sections_text_alone_or_the_filing_is_refused() {
+        use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
         let acc = "0009000001-26-000001";
         let garbled = frame(
             &json!({"table_of_contents": {"filing_id": "f-1", "form_type": "10-K",
@@ -363,6 +377,13 @@ mod tests {
                 .map(|r| (r.id.as_str(), r.title.as_str(), r.level, r.text.as_deref()))
                 .collect();
             assert_eq!(got, want, "{case}");
+            if want.iter().any(|(.., text)| text.is_some()) {
+                crate::source::tests::holds(
+                    InstrumentClass::Equity,
+                    DataProduct::FilingSections,
+                    &rows,
+                );
+            }
             let filed = NaiveDate::from_ymd_opt(2026, 2, 10);
             for row in &rows {
                 assert_eq!(row.accession, acc, "{case}");
@@ -373,10 +394,7 @@ mod tests {
                 );
             }
         }
-    }
 
-    #[test]
-    fn a_filing_without_content_or_off_the_first_page_is_refused_naming_it() {
         for (accession, why) in [
             ("0009000001-25-000002", "no content"),
             ("0009000001-20-000009", "no longer on the first page"),
@@ -385,33 +403,5 @@ mod tests {
             let said = e.to_string();
             assert!(said.contains(accession) && said.contains(why), "{said}");
         }
-    }
-
-    #[test]
-    fn the_rows_fill_what_facts_declares() {
-        use crate::source::tests::holds;
-        use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
-        holds(
-            InstrumentClass::Equity,
-            DataProduct::Filings,
-            &index_rows(&index(), 9),
-        );
-        let both = sections_frame(&[index(), toc(), section()], "0009000001-26-000001").unwrap();
-        holds(
-            InstrumentClass::Equity,
-            DataProduct::FilingSections,
-            &sections_rows(&both, 9),
-        );
-    }
-
-    #[test]
-    fn known_remembers_each_listed_accession_under_its_symbol() {
-        let known = Known::default();
-        known.note(&index());
-        assert_eq!(
-            known.symbol_of("0009000001-26-000001").as_deref(),
-            Some("SYNA")
-        );
-        assert_eq!(known.symbol_of("nope"), None);
     }
 }

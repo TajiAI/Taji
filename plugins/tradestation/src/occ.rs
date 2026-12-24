@@ -233,7 +233,7 @@ mod tests {
     /// ends, its fraction kept (`AAPL 211217C152.5`, the OpenAPI document's own example). Feb 31
     /// passes: the date check is structural.
     #[test]
-    fn an_occ_symbol_is_respelled_with_a_bare_root_and_a_strike_in_dollars() {
+    fn an_occ_symbol_is_respelled_in_dollars_or_refused_by_the_rule_it_breaks() {
         for (case, occ, spelled) in [
             (
                 "a one-letter root",
@@ -268,10 +268,7 @@ mod tests {
         ] {
             assert_eq!(occ_to_tradestation(occ).as_deref(), Ok(spelled), "{case}");
         }
-    }
 
-    #[test]
-    fn every_grammar_rule_has_its_own_refusal() {
         // Not ASCII -- checked before any byte index is taken.
         assert!(matches!(
             occ_to_tradestation("SPXW\u{00e9} 260731C07500000"),

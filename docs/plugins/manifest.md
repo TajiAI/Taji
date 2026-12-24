@@ -287,7 +287,7 @@ Each is read on `GET /read/flows` as a `kind: "do"` step, after the kernel's `va
 |---|---|---|
 | `kind = "key"` | `link/data/link` | `a_plugins_form_posts_its_sign_in_verb` in `engine/crates/taji-open/tests/signs_in.rs` |
 | `kind = "oauth"` | `link/plugin/oauth` | the same test |
-| none | `null` | `a_manifest_form_without_a_seat_serves_null` |
+| none | `null` | `a_manifests_form_is_served_once_and_null_without_a_seat` |
 
 A key is sealed only once your process answers [`check`](protocol.md#sign-in-and-the-relay) with `ok`: a 401 or 403 refusal is `409 rejected` with its `reason`, any other `502 unreachable`, and neither seals it (`check` in `engine/crates/taji-host/src/source.rs`; `a_refused_key_is_never_sealed` in `engine/crates/taji/src/entitlements/data_key.rs`).
 

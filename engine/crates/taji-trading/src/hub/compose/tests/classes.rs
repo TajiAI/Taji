@@ -303,39 +303,28 @@ fn staggered_owner(day: usize) -> usize {
 }
 
 #[tokio::test]
-async fn each_instant_comes_from_the_best_ranked_holder() {
+async fn each_instant_comes_from_the_best_ranked_holder_where_the_joins_agree() {
     for case in cases() {
         let class = case.class;
-        let rig = Rig::new(case, None, NEAR);
-        rig.staggered();
-        assert_eq!(rig.order(), case.members, "{class:?}: members");
-        let part = rig
-            .read(0..5)
-            .await
-            .unwrap_or_else(|e| panic!("{class:?}: {e:?}"));
-        assert_eq!(times(&part), rig.minutes(0..5), "{class:?}");
-        assert_eq!(
-            closes(&part),
-            served_by(&rig, &part, staggered_owner),
-            "{class:?}"
-        );
-        assert_eq!(part.segments, rig.staggered_segments(), "{class:?}");
-        assert_eq!(part.class, Some(class), "the class read");
-    }
-}
-
-#[tokio::test]
-async fn a_join_passes_within_the_seam_price_and_refuses_past_it() {
-    for case in cases() {
-        let class = case.class;
-        // 0.15% apart at each of the two joins, under 0.2%.
-        let rig = Rig::new(case, None, [10_000, 10_015, 10_030]);
-        rig.staggered();
-        let part = rig
-            .read(0..5)
-            .await
-            .unwrap_or_else(|e| panic!("{class:?}: {e:?}"));
-        assert_eq!(part.segments, rig.staggered_segments(), "{class:?}");
+        // The second 0.15% apart at each of the two joins, under 0.2%.
+        for prices in [NEAR, [10_000, 10_015, 10_030]] {
+            let rig = Rig::new(case, None, prices);
+            rig.staggered();
+            assert_eq!(rig.order(), case.members, "{class:?}: members");
+            let part = rig
+                .read(0..5)
+                .await
+                .unwrap_or_else(|e| panic!("{class:?} {prices:?}: {e:?}"));
+            assert_eq!(times(&part), rig.minutes(0..5), "{class:?} {prices:?}");
+            assert_eq!(
+                closes(&part),
+                served_by(&rig, &part, staggered_owner),
+                "{class:?} {prices:?}"
+            );
+            let segments = rig.staggered_segments();
+            assert_eq!(part.segments, segments, "{class:?} {prices:?}");
+            assert_eq!(part.class, Some(class), "the class read");
+        }
 
         // The best ranked 0.3% under the middle at their join; the worst agrees
         // with the middle.

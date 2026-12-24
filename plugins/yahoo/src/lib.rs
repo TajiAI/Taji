@@ -1249,12 +1249,18 @@ class yfinance:
 
     /// The Fed decision's `prior` is the decision before it in the answer, the
     /// same figure as `actual`, else none: Yahoo states the effective rate
-    /// there. Any other release keeps Yahoo's.
+    /// there. Any other release keeps Yahoo's. A level is in ones off the scale
+    /// Yahoo states it in, and says it is a count; another country's of the same
+    /// name and a percent are as stated.
     #[tokio::test]
-    async fn a_fed_decisions_prior_is_the_decision_before_it() {
+    async fn a_fed_decisions_prior_is_the_decision_before_it_and_a_level_is_in_ones() {
         let row = |name: &str, time: i64, actual: Option<&str>, prior: &str| {
             json!({"name": name, "country": "US", "time": time, "period": null, "actual": actual,
                 "estimate": null, "prior": prior, "revised_from": "3.10"})
+        };
+        let level = |name: &str, country: &str, actual: &str| {
+            json!({"name": name, "country": country, "time": 1_000, "period": null,
+                "actual": actual, "estimate": null, "prior": null, "revised_from": null})
         };
         let fed = "FOMC Decision Fed Funds Tgt Rate*";
         let rows = json!([
@@ -1262,6 +1268,11 @@ class yfinance:
             row(fed, 2_000, Some("3.75"), "3.38"),
             row("Chicago PMI", 2_000, Some("50.1"), "49.6"),
             row(fed, 1_000, Some("3.50"), "3.13"),
+            level("Initial Jobless Clm *", "US", "210"),
+            level("Housing Starts Number", "US", "1.31"),
+            level("International Trade $", "US", "-98.7"),
+            level("Housing Starts Number", "CA", "1.31"),
+            level("Unemployment Rate", "US", "4.2"),
         ]);
         let worker = taji_python::Worker::fake(move |_, _, args| {
             let first = args[3] == 0;
@@ -1270,7 +1281,8 @@ class yfinance:
         let events = (Client::stubbed(worker, "").economic("2026-10-01", "2026-12-31", &[]))
             .await
             .expect("the calendar");
-        let priors: Vec<(i64, Option<&str>, Option<&str>)> = (events.iter())
+        let (decisions, levels) = events.split_at(4);
+        let priors: Vec<(i64, Option<&str>, Option<&str>)> = (decisions.iter())
             .map(|e| (e.time, e.prior.as_deref(), e.revised_from.as_deref()))
             .collect();
         assert_eq!(
@@ -1282,34 +1294,7 @@ class yfinance:
                 (1_000, None, None),
             ]
         );
-    }
-
-    /// A level is in ones off the scale Yahoo states it in, and says it is a
-    /// count; another country's of the same name and a percent are as stated.
-    #[tokio::test]
-    async fn a_level_is_in_ones() {
-        let row = |name: &str, country: &str, actual: &str| {
-            json!({"name": name, "country": country, "time": 1_000, "period": null,
-                "actual": actual, "estimate": null, "prior": null, "revised_from": null})
-        };
-        let rows = json!([
-            row("Initial Jobless Clm *", "US", "210"),
-            row("Housing Starts Number", "US", "1.31"),
-            row("International Trade $", "US", "-98.7"),
-            row("Housing Starts Number", "CA", "1.31"),
-            row("Unemployment Rate", "US", "4.2"),
-        ]);
-        let worker = taji_python::Worker::fake(move |_, _, args| {
-            Ok(if args[3] == 0 {
-                rows.clone()
-            } else {
-                json!([])
-            })
-        });
-        let events = (Client::stubbed(worker, "").economic("2026-10-01", "2026-12-31", &[]))
-            .await
-            .expect("the calendar");
-        let stated: Vec<_> = (events.iter())
+        let stated: Vec<_> = (levels.iter())
             .map(|e| (e.actual.as_deref().unwrap_or_default(), e.measure))
             .collect();
         let count = Some(Measure::Count);

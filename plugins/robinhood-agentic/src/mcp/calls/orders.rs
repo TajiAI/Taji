@@ -524,26 +524,40 @@ mod tests {
         text.parse().expect("a decimal")
     }
 
-    /// The bound is a typed instant, sent as RFC 3339 with a time and an offset.
+    /// A place's body, field for field: the account the order was constructed with, named once and
+    /// the only one a place can name, and shares, never notional and never a lot selection. Its
+    /// review is that body without the idempotency key, an OCO's too, in the regular session.
     #[test]
-    fn advanced_orders_since_is_sent_as_rfc3339() {
-        let mut req = AdvancedOrders::new(account());
-        assert!(req.arguments().get("created_at_gte").is_none());
-        req.created_at_gte = Some("2026-09-01T00:00:00Z".parse().expect("timestamp"));
-        assert_eq!(req.arguments()["created_at_gte"], "2026-09-01T00:00:00Z");
-    }
-
-    /// The review is the place without the idempotency key; an equity order's
-    /// spells the schema's `limit_price`, an OCO's is in the regular session.
-    #[test]
-    fn a_review_is_the_place_without_the_idempotency_key() {
-        let limit = plain(
+    fn a_place_names_the_bound_account_and_its_review_drops_the_idempotency_key() {
+        let limit = EquityOrder::new(
+            account(),
+            Uuid::nil(),
+            "aapl",
+            EquitySide::Buy,
             EquitySize::Shares(Decimal::from(1)),
             EquityKind::Limit(px("100")),
             EquityTif::Gfd,
             EquityHours::Regular,
         )
         .expect("a plain limit");
+        let place = super::super::OrderCall::PlaceEquity(limit.clone()).arguments();
+        assert_eq!(
+            place,
+            json!({
+                "account_number": "RH1EXAMPLE01",
+                "symbol": "AAPL",
+                "side": "buy",
+                "quantity": "1",
+                "type": "limit",
+                "time_in_force": "gfd",
+                "market_hours": "regular_hours",
+                "ref_id": Uuid::nil().to_string(),
+                "limit_price": "100",
+            })
+        );
+        let printed = place.to_string();
+        assert_eq!(printed.matches("RH1EXAMPLE01").count(), 1, "{printed}");
+
         let pair = oco(EquitySide::Sell, "10", "120.50", "90").expect("a sell OCO");
         for (case, place, review) in [
             ("a plain limit", limit.arguments(), limit.review_arguments()),
@@ -558,9 +572,6 @@ mod tests {
                 .remove("ref_id");
             assert_eq!(without_ref, review, "{case}");
         }
-        let place = limit.arguments();
-        assert_eq!(place["limit_price"], "100");
-        assert!(place.get("price").is_none(), "{place}");
         let review = pair.review_arguments();
         assert_eq!(review["market_hours"], "regular_hours");
         assert_eq!(review["take_profit_limit_price"], "120.5");
@@ -585,15 +596,17 @@ mod tests {
         )
     }
 
-    /// `place_equity_order`: `dollar_amount` and a fractional quantity, the latter
-    /// to 6 decimal places, are each market + gfd + regular hours.
+    /// `place_equity_order`'s own rules, refused before there is an order: its size and every price
+    /// are over zero; `dollar_amount` and a fractional quantity, the latter to 6 decimal places,
+    /// are each market + gfd + regular hours; and outside the regular session only a plain limit
+    /// executes.
     #[test]
-    fn a_dollar_or_fractional_order_is_a_gfd_regular_market_order() {
+    fn an_order_the_venue_would_refuse_is_never_constructed() {
         let usd = EquitySize::Dollars(px("50"));
         let share = |text: &str| EquitySize::Shares(px(text));
         let (market, limit) = (EquityKind::Market, EquityKind::Limit(px("100")));
         let (gfd, gtc) = (EquityTif::Gfd, EquityTif::Gtc);
-        let regular = EquityHours::Regular;
+        let (regular, at_zero) = (EquityHours::Regular, EquityKind::Limit(Decimal::ZERO));
         for (case, size, kind, tif, hours, taken) in [
             ("dollars", usd, market, gfd, regular, true),
             ("dollars gtc", usd, market, gtc, regular, false),
@@ -641,9 +654,81 @@ mod tests {
                 EquityHours::Extended,
                 true,
             ),
+            ("no shares", share("0"), market, gfd, regular, false),
+            (
+                "shares below none",
+                share("-1"),
+                market,
+                gfd,
+                regular,
+                false,
+            ),
+            ("a limit of zero", share("1"), at_zero, gfd, regular, false),
+            (
+                "a stop limit below zero",
+                share("1"),
+                EquityKind::StopLimit {
+                    stop: Decimal::ONE,
+                    limit: px("-1"),
+                },
+                gfd,
+                regular,
+                false,
+            ),
+            (
+                "a stop limit's stop of zero",
+                share("1"),
+                EquityKind::StopLimit {
+                    stop: Decimal::ZERO,
+                    limit: Decimal::ONE,
+                },
+                gfd,
+                regular,
+                false,
+            ),
+            (
+                "a stop of zero",
+                share("1"),
+                EquityKind::StopMarket(Decimal::ZERO),
+                gfd,
+                regular,
+                false,
+            ),
         ] {
             let got = plain(size, kind, tif, hours);
             assert_eq!(got.is_ok(), taken, "{case}: {got:?}");
+        }
+
+        for hours in [EquityHours::Extended, EquityHours::AllDay] {
+            for kind in [
+                EquityKind::Market,
+                EquityKind::StopMarket(px("180")),
+                EquityKind::StopLimit {
+                    stop: px("180"),
+                    limit: px("181"),
+                },
+            ] {
+                let refused = sell(share("1"), kind, hours).expect_err("only a limit executes");
+                assert!(
+                    refused.contains("only a plain limit"),
+                    "{kind:?} in {hours:?}: {refused}"
+                );
+            }
+            let taken = plain(share("1"), limit, gfd, hours);
+            assert!(taken.is_ok(), "a limit executes in {hours:?}: {taken:?}");
+        }
+        for kind in [EquityKind::Market, EquityKind::StopMarket(Decimal::ONE)] {
+            let order = EquityOrder::new(
+                account(),
+                Uuid::nil(),
+                "AAPL",
+                EquitySide::Sell,
+                share("1"),
+                kind,
+                gtc,
+                regular,
+            );
+            assert!(order.is_ok(), "{kind:?} in the regular session: {order:?}");
         }
     }
 

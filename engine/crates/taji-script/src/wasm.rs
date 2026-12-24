@@ -1360,8 +1360,9 @@ pub(crate) mod heavy_tests {
             .expect("the mark")
     }
 
+    /// A trap that is no panic names the trap, and no line.
     #[test]
-    fn a_panic_in_the_authors_file_is_a_fault_at_its_bar_and_line() {
+    fn a_panic_is_a_fault_at_its_bar_and_line_and_any_other_trap_one_at_its_bar_by_name() {
         let bars = &fixture()[..5];
         for (body, mark, bar, message) in [
             (
@@ -1396,6 +1397,27 @@ pub(crate) mod heavy_tests {
                     line: Some(line),
                     column: Some(column),
                 }
+            );
+        }
+
+        let unreachable = plain("if bar.close > 0.0 { core::arch::wasm32::unreachable(); }");
+        let recursion = script(
+            "out: Plot,",
+            "S { out: d.plot(\"out\", Kind::Line) }",
+            "fn deep(n: f64, s: &mut [f64; 64]) -> f64 {\n            s[0] = n;\n            if n > 1e12 { n } else { deep(n + 1.0, &mut [n; 64]) + core::hint::black_box(s)[63] }\n        }\n        out.set(self.out, deep(bar.close, &mut [0.0; 64]));",
+        );
+        for (source, message) in [
+            (
+                unreachable,
+                "wasm trap: wasm `unreachable` instruction executed",
+            ),
+            (recursion, "wasm trap: "),
+        ] {
+            let f = instance(&source).history(bars, &[], false).unwrap_err();
+            assert!(f.message.starts_with(message), "{f:?}");
+            assert_eq!(
+                (f.kind, f.at, f.line, f.column),
+                (FaultKind::Threw, Some(bars[0].time), None, None)
             );
         }
     }
@@ -1774,8 +1796,9 @@ taji::export!(P);
         json!({"g": [["net", "number"], ["up", "bool"], ["walls", "list"]]})
     }
 
+    /// Each bar's pool rows reach it whether it is a step, or a history run in one call or one call a bar.
     #[test]
-    fn a_products_words_name_inputs_and_its_columns_are_read_by_kind() {
+    fn a_products_words_name_inputs_and_each_bar_reads_its_columns_by_kind() {
         let d = def(WORDS).unwrap_or_else(|d| panic!("{d:?}"));
         let words = json!({"lens": "gamma", "days": 7, "on": true, "fixed": 1.5, "flag": false, "kind": "x"});
         assert_eq!(
@@ -1798,11 +1821,7 @@ taji::export!(P);
         assert_eq!(row.values, [5.0 + 1000.0 + 20.0 + 0.5 + 2.0]);
         let row = i.step(&closing(1.0), &[0.0, 0.0, 2.0], true).unwrap();
         assert_eq!(row.values, [5.0 + 1000.0 + 20.0]);
-    }
 
-    /// Each bar's pool rows reach it whether the history runs in one call or one call a bar.
-    #[test]
-    fn a_historys_pool_is_read_on_from_bar_to_bar_in_one_chunk_or_many() {
         // Each bar pushes one row: (1, false, []), then (5, true, [8, 9]).
         let feeds = vec![
             vec![1.0, 1.0],
@@ -1811,7 +1830,7 @@ taji::export!(P);
             vec![1.0, 0.0, 0.0, 5.0, 1.0, 2.0, 8.0, 9.0],
         ];
         for chunk in [CHUNK, 1] {
-            let mut i = instance(WORDS);
+            let mut i = bound(&d, &Value::Null).unwrap();
             i.columns(&gex_columns()).unwrap();
             let batch = i
                 .chunked(&fixture()[..2], &feeds, false, chunk, Budget::History(2))
@@ -1924,9 +1943,11 @@ taji::export!(Seven);
     }
 
     #[test]
-    fn the_linked_ta_equals_the_substrates_bit_for_bit_over_20480_bars() {
+    fn the_linked_ta_equals_the_substrates_bit_for_bit_and_itself_however_its_history_is_chunked() {
+        let d = def(TA).unwrap_or_else(|d| panic!("{d:?}"));
+        let fresh = || bound(&d, &Value::Null).unwrap();
         let bars = walk(20_480);
-        let batch = instance(TA).history(&bars, &[], false).unwrap();
+        let batch = fresh().history(&bars, &[], false).unwrap();
         let (mut sma, mut ema, mut rma, mut rsi) =
             (Sma::new(14), Ema::new(14), Rma::new(14), Rsi::new(14));
         let (mut change, mut up, mut down) = (Change::new(3), CrossOver::new(), CrossUnder::new());
@@ -1945,23 +1966,13 @@ taji::export!(Seven);
             }
         }
         assert!(batch.values[5].contains(&1.0) && batch.values[6].contains(&1.0));
-    }
 
-    #[test]
-    fn a_history_in_one_chunk_equals_20_chunks_bit_for_bit() {
         let bars = fixture();
-        let one = instance(TA)
-            .chunked(bars, &[], false, bars.len(), Budget::History(bars.len()))
-            .unwrap();
-        let twenty = instance(TA)
-            .chunked(
-                bars,
-                &[],
-                false,
-                bars.len().div_ceil(20),
-                Budget::History(bars.len()),
-            )
-            .unwrap();
+        let [one, twenty] = [bars.len(), bars.len().div_ceil(20)].map(|chunk| {
+            fresh()
+                .chunked(bars, &[], false, chunk, Budget::History(bars.len()))
+                .unwrap()
+        });
         assert_eq!(bits(&one.values), bits(&twenty.values));
         assert_eq!(one.drawings, twenty.drawings);
     }
@@ -2170,29 +2181,26 @@ taji::export!(Forming);
         }
     }
 
+    /// One that allocates nothing, from 20,480 bars to 100,000; one that allocates and frees on each, over the ticks
+    /// and closes after its history.
     #[test]
-    fn a_script_that_allocates_nothing_holds_its_pages_from_20480_bars_to_100000() {
-        let source = plain("");
+    fn a_script_that_keeps_nothing_holds_its_pages_flat() {
         let bars = walk(100_000);
+        let source = plain("");
         let mut short = instance(&source);
         short.history(&bars[..20_480], &[], false).unwrap();
         let mut long = instance(&source);
         long.history(&bars, &[], false).unwrap();
         assert_eq!(pages(&long), pages(&short));
-    }
 
-    /// Per bar, a restored tick and a close that each allocate and free add nothing.
-    #[test]
-    fn allocating_and_freeing_holds_memory_flat_across_ticks_and_closes() {
         let mut i = instance(&script(
             "out: Plot,",
             "S { out: d.plot(\"out\", Kind::Line) }",
             "let a = vec![bar.close; 8];\n        out.set(self.out, a[0]);",
         ));
-        let bars = walk(22_528);
         i.history(&bars[..20_480], &[], false).unwrap();
         let after = pages(&i);
-        for (k, b) in bars[20_480..].iter().enumerate() {
+        for (k, b) in bars[20_480..22_528].iter().enumerate() {
             for t in 0..3 {
                 i.step(&tick(b, t), &[], false).unwrap();
             }
@@ -2354,32 +2362,6 @@ taji::export!(Forming);
             (f.kind, f.message.as_str(), f.at),
             (FaultKind::Memory, MEMORY, Some(bars[2].time))
         );
-    }
-
-    /// A trap that is no panic names the trap, and no line.
-    #[test]
-    fn a_trap_without_a_panic_is_a_fault_named_by_its_trap() {
-        let unreachable = plain("if bar.close > 0.0 { core::arch::wasm32::unreachable(); }");
-        let recursion = script(
-            "out: Plot,",
-            "S { out: d.plot(\"out\", Kind::Line) }",
-            "fn deep(n: f64, s: &mut [f64; 64]) -> f64 {\n            s[0] = n;\n            if n > 1e12 { n } else { deep(n + 1.0, &mut [n; 64]) + core::hint::black_box(s)[63] }\n        }\n        out.set(self.out, deep(bar.close, &mut [0.0; 64]));",
-        );
-        let bars = &fixture()[..5];
-        for (source, message) in [
-            (
-                unreachable,
-                "wasm trap: wasm `unreachable` instruction executed",
-            ),
-            (recursion, "wasm trap: "),
-        ] {
-            let f = instance(&source).history(bars, &[], false).unwrap_err();
-            assert!(f.message.starts_with(message), "{f:?}");
-            assert_eq!(
-                (f.kind, f.at, f.line, f.column),
-                (FaultKind::Threw, Some(bars[0].time), None, None)
-            );
-        }
     }
 
     /// Two plots of a NaN of each sign, made at run time.

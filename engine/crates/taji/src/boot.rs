@@ -86,10 +86,13 @@ mod tests {
 
     use super::*;
 
-    /// A snapshot boot writes nothing: a pre-M12b Desk's flat playbook stays
-    /// where it is, for the stateful boot to move.
+    /// A snapshot boot opens no store and writes nothing: a pre-M12b Desk's flat
+    /// playbook stays where it is, for the stateful boot to move.
     #[test]
-    fn a_snapshot_boot_leaves_a_flat_playbook_in_place() {
+    fn a_snapshot_boot_opens_no_store_and_leaves_a_flat_playbook_in_place() {
+        assert!(!opens_store_at_boot(Some(OsStr::new("/tmp/snap-rklb"))));
+        assert!(opens_store_at_boot(None));
+
         let dir = tempfile::tempdir().expect("a temp desks dir");
         let desk = taji_pane_layout::Desk::new(taji_pane_layout::PaneLayout::create());
         let path = crate::desks_dir::create(dir.path(), &desk).expect("a desk");
@@ -106,12 +109,6 @@ mod tests {
                 .join("swing")
                 .exists()
         );
-    }
-
-    #[test]
-    fn a_snapshot_boot_opens_no_store() {
-        assert!(!opens_store_at_boot(Some(OsStr::new("/tmp/snap-rklb"))));
-        assert!(opens_store_at_boot(None));
     }
 
     #[test]

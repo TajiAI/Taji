@@ -2410,9 +2410,23 @@ mod tests {
         }
     }
 
-    /// Props no reader is served say why, a kind that holds none among them.
+    /// A stock kind's schema, and no other kind has one, takes no field it
+    /// does not name. Props no reader is served say why, a kind that holds
+    /// none among them.
     #[test]
-    fn stored_props_read_or_say_why() {
+    fn stored_props_read_where_their_kinds_schema_takes_them_or_say_why() {
+        for kind in [TABLE, CARD, PROFILE, LEVELS, VIEW, CALENDAR] {
+            let schema = schema(kind).expect("a schema").to_value();
+            assert!(
+                schema
+                    .to_string()
+                    .contains("\"additionalProperties\":false"),
+                "{kind}: {schema}"
+            );
+        }
+        assert!(schema("chart").is_none());
+        assert!(schema("taji-sectors.map").is_none());
+
         let card = PaneKindRecord::Plugin(CARD.into());
         let newer = PaneKindRecord::Plugin("taji.gauge".into());
         // An older build took a view of no such product: boot still loads it.
@@ -2430,6 +2444,7 @@ mod tests {
         assert!(month.expect("why").contains("unknown variant `month`"));
         let why = unread(&newer, &json!({"most": 1}));
         assert_eq!(why.as_deref(), Some("taji.gauge panes hold no props"));
+        assert!(unread(&card, &json!({"nope": 1})).is_some());
     }
 
     #[test]
@@ -2508,9 +2523,10 @@ mod tests {
     }
 
     /// A table or card over a product names it, titled or not; a stored
-    /// table, a study's or an indicator's card and any other kind none.
+    /// table, a study's or an indicator's card and any other kind none. What
+    /// a dock keeps is a card's study or a table pane's stored table.
     #[test]
-    fn a_table_or_card_names_the_product_it_reads() {
+    fn a_table_or_card_names_the_product_it_reads_or_the_file_a_dock_keeps() {
         let read =
             json!({"source": {"product": "mine.levels", "words": {"symbols": "equity:SPY"}}});
         let titled = json!({"source": {"product": "mine.levels"}, "title": "My levels"});
@@ -2530,6 +2546,35 @@ mod tests {
             (TABLE, &Value::Null, None),
         ] {
             assert_eq!(product(kind, props), named, "{kind} {props}");
+        }
+
+        let (study, table) = (
+            taji_types::ids::mint("study").to_string(),
+            taji_types::ids::mint("table").to_string(),
+        );
+        let kind = |word: &str| PaneKindRecord::Plugin(word.to_owned());
+        let cases = [
+            (
+                CARD,
+                json!({"study": study, "table": table}),
+                Some(Kept::Study(study.clone())),
+            ),
+            (
+                TABLE,
+                json!({"source": {"table": table}}),
+                Some(Kept::Table(table.clone())),
+            ),
+            (TABLE, json!({"source": {"product": "taji.sessions"}}), None),
+            (
+                CARD,
+                json!({"product": "taji.sessions", "columns": []}),
+                None,
+            ),
+            (CARD, json!({"study": "../studies/s1"}), None),
+            (CARD, Value::Null, None),
+        ];
+        for (word, props, want) in cases {
+            assert_eq!(kept(&kind(word), &props), want, "{word} {props}");
         }
     }
 
@@ -3620,53 +3665,6 @@ mod tests {
             assert_eq!(answerable(VIEW, &props, &Value::Null), Ok(()), "{symbols}");
         }
         assert_eq!(answerable(VIEW, &held, &held), Ok(()));
-    }
-
-    #[test]
-    fn a_docked_card_keeps_its_study_and_a_table_pane_its_table() {
-        let (study, table) = (
-            taji_types::ids::mint("study").to_string(),
-            taji_types::ids::mint("table").to_string(),
-        );
-        let kind = |word: &str| PaneKindRecord::Plugin(word.to_owned());
-        let cases = [
-            (
-                CARD,
-                json!({"study": study, "table": table}),
-                Some(Kept::Study(study.clone())),
-            ),
-            (
-                TABLE,
-                json!({"source": {"table": table}}),
-                Some(Kept::Table(table.clone())),
-            ),
-            (TABLE, json!({"source": {"product": "taji.sessions"}}), None),
-            (
-                CARD,
-                json!({"product": "taji.sessions", "columns": []}),
-                None,
-            ),
-            (CARD, json!({"study": "../studies/s1"}), None),
-            (CARD, Value::Null, None),
-        ];
-        for (word, props, want) in cases {
-            assert_eq!(kept(&kind(word), &props), want, "{word} {props}");
-        }
-    }
-
-    #[test]
-    fn the_stock_kinds_alone_have_a_schema() {
-        for kind in [TABLE, CARD, PROFILE, LEVELS, VIEW, CALENDAR] {
-            let schema = schema(kind).expect("a schema").to_value();
-            assert!(
-                schema
-                    .to_string()
-                    .contains("\"additionalProperties\":false"),
-                "{kind}: {schema}"
-            );
-        }
-        assert!(schema("chart").is_none());
-        assert!(schema("taji-sectors.map").is_none());
     }
 
     #[test]

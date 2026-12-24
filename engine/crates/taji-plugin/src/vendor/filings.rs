@@ -148,14 +148,6 @@ mod tests {
     }
 
     #[test]
-    fn a_change_in_holdings_is_a_percent_of_what_was_held() {
-        let change = |shares: i64, after: i64| holdings_change(shares.into(), after.into());
-        assert_eq!(change(-25, 75), Some((-25).into()));
-        assert_eq!(change(10, 30), Some(50.into()));
-        assert_eq!(change(10, 10), None);
-    }
-
-    #[test]
     fn a_disclosed_transaction_is_one_of_four_kinds() {
         for (stated, kind) in [
             ("Purchase", "buy"),
@@ -166,17 +158,5 @@ mod tests {
         ] {
             assert_eq!(disclosed_kind(stated), kind, "{stated}");
         }
-    }
-
-    #[test]
-    fn a_name_cell_is_its_person_and_their_title() {
-        let person = |cell| person(cell, None);
-        let named = |name: &str, title: &str| Some((name.to_string(), Some(title.to_string())));
-        assert_eq!(
-            person("Pat Q. Example Chief Executive Officer"),
-            named("Pat Q. Example", "Chief Executive Officer")
-        );
-        assert_eq!(person("Pat Example5"), Some(("Pat Example".into(), None)));
-        assert_eq!(person("Executive Vice"), None);
     }
 }

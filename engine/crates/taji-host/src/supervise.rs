@@ -1203,10 +1203,30 @@ mod heavy_tests {
         }
     }
 
+    /// `anew` clears an off and the exits that made it.
     #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_slot_owes_1_2_4_then_8_s_and_is_off_at_its_fifth_exit_in_ten_minutes() {
+    async fn a_slot_owes_1_2_4_then_8_s_and_is_off_at_its_fifth_exit_in_ten_minutes_until_anew() {
         let dir = tempfile::tempdir().unwrap();
         let slot = slot(dir.path());
+        let exit = async || {
+            let mut running = slot.start(crash(dir.path())).unwrap();
+            let held = ended(&mut running).await.held;
+            if let Some(Held::Owed(until)) = held {
+                tokio::time::advance(until - Instant::now()).await;
+            }
+            held
+        };
+        slot.off("not started: no hello");
+        let off = Held::Off("not started: no hello".into());
+        assert_eq!(held(slot.start(crash(dir.path()))), Some(off));
+        slot.anew();
+        assert_eq!(slot.held(), None);
+        for _ in 0..5 {
+            exit().await;
+        }
+        assert!(matches!(slot.held(), Some(Held::Off(_))));
+        slot.anew();
+        // Owing 1 s at the first: `anew` cleared those five exits too.
         for owed in [1, 2, 4, 8] {
             let mut running = slot.start(crash(dir.path())).unwrap();
             let end = ended(&mut running).await;
@@ -1219,14 +1239,6 @@ mod heavy_tests {
             assert_eq!(held(slot.start(crash(dir.path()))), Some(Held::Owed(until)));
             tokio::time::advance(Duration::from_millis(1)).await;
         }
-        let exit = async || {
-            let mut running = slot.start(crash(dir.path())).unwrap();
-            let held = ended(&mut running).await.held;
-            if let Some(Held::Owed(until)) = held {
-                tokio::time::advance(until - Instant::now()).await;
-            }
-            held
-        };
         // Four exits older than ten minutes no longer count.
         tokio::time::advance(Duration::from_secs(600)).await;
         let first = exit().await;
@@ -1287,7 +1299,7 @@ mod heavy_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn an_asked_stop_and_a_second_starts_kill_are_not_counted() {
+    async fn a_slot_counts_an_exit_its_owner_books_once_and_no_asked_stop_or_second_starts_kill() {
         let dir = tempfile::tempdir().unwrap();
         let slot = slot(dir.path());
         let noted = |running: &Running| {
@@ -1323,23 +1335,7 @@ mod heavy_tests {
         );
         assert!(!dir.path().join("pid").exists());
         assert_eq!(slot.held(), None);
-        slot.start(crash(dir.path())).unwrap();
-    }
 
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_once_slot_books_no_exit() {
-        let dir = tempfile::tempdir().unwrap();
-        let slot = Slot::new(dir.path().join("log"), dir.path().join("pid"), Budget::Once);
-        for _ in 0..6 {
-            let mut running = slot.start(crash(dir.path())).unwrap();
-            assert_eq!(ended(&mut running).await.held, None);
-        }
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn an_exit_counts_once_its_owner_books_it_and_is_answered_again_after() {
-        let dir = tempfile::tempdir().unwrap();
-        let slot = slot(dir.path());
         let mut running = slot.start(crash(dir.path())).unwrap();
         let asked = exit(&mut running).await;
         assert_eq!(slot.held(), None, "an exit its owner has not booked");
@@ -1358,6 +1354,16 @@ mod heavy_tests {
             .unwrap();
         assert_eq!(stopped, end);
         assert_eq!(slot.held(), end.held);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_once_slot_books_no_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let slot = Slot::new(dir.path().join("log"), dir.path().join("pid"), Budget::Once);
+        for _ in 0..6 {
+            let mut running = slot.start(crash(dir.path())).unwrap();
+            assert_eq!(ended(&mut running).await.held, None);
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1564,28 +1570,5 @@ mod heavy_tests {
             of, pid,
             "an unsandboxed start answers to its parent's, as a sandboxed one does"
         );
-    }
-
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn anew_clears_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let slot = slot(dir.path());
-        slot.off("not started: no hello");
-        let off = Held::Off("not started: no hello".into());
-        assert_eq!(held(slot.start(crash(dir.path()))), Some(off));
-        slot.anew();
-        assert_eq!(slot.held(), None);
-        for _ in 0..5 {
-            let mut running = slot.start(crash(dir.path())).unwrap();
-            if let Some(Held::Owed(until)) = ended(&mut running).await.held {
-                tokio::time::advance(until - Instant::now()).await;
-            }
-        }
-        assert!(matches!(slot.held(), Some(Held::Off(_))));
-        slot.anew();
-        let mut running = slot.start(crash(dir.path())).unwrap();
-        let end = ended(&mut running).await;
-        let first = Held::Owed(Instant::now() + Duration::from_secs(1));
-        assert_eq!(end.held, Some(first), "its exits were cleared too");
     }
 }

@@ -5061,11 +5061,51 @@ mod tests {
         assert_eq!(echoed(&moc), [ConstraintWord::ImbalanceOnly]);
     }
 
-    /// IB takes a duration or a date, not both (10273, paper 2026-09-30): a
-    /// duration goes as GTD with no date.
+    /// An order's times go in the form IB takes. `active` goes as `hh:mm:ss` in UTC
+    /// with no date (10315, paper, 2026-09-30), so a window off today's UTC date is
+    /// refused unsent. A duration goes as GTD with no date: IB takes one or the
+    /// other, not both (10273, paper 2026-09-30). A future's GTD goes at its
+    /// contract's session close off its details: CME's 16:00 CT, 17:00 ET.
     #[tokio::test]
-    async fn a_duration_replaces_the_gtd_date() {
+    async fn an_orders_times_take_the_form_ib_takes() {
         let (fake, broker) = broker().await;
+        let midnight = taji_plugin::clock::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .start_of_day()
+            .unwrap()
+            .timestamp();
+        let window = |start: jiff::Timestamp| Constraints {
+            active: Some(taji_plugin::vendor::brokerage::Window {
+                start,
+                end: start + jiff::SignedDuration::from_mins(1),
+            }),
+            ..Constraints::default()
+        };
+        let today = midnight + jiff::SignedDuration::from_secs(60);
+        let order = sent(
+            &broker,
+            &fake,
+            &constrained(Exec::Limit(px(100)), window(today)),
+        )
+        .await;
+        assert_eq!(
+            (
+                order.active_start_time.as_str(),
+                order.active_stop_time.as_str()
+            ),
+            ("00:01:00", "00:02:00")
+        );
+        let tomorrow = today + jiff::SignedDuration::from_hours(24);
+        let err = broker
+            .place_order("", &constrained(Exec::Limit(px(100)), window(tomorrow)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, BrokerageError::Unsupported(why) if why.contains("today")),
+            "{err:?}"
+        );
+        assert_eq!(fake.placed.lock().unwrap().len(), 1);
+
         let mut gtd = constrained(
             Exec::Limit(px(100)),
             Constraints {
@@ -5088,6 +5128,19 @@ mod tests {
         };
         assert!(at >= before + jiff::SignedDuration::from_secs(60));
         assert!(at <= taji_plugin::clock::now() + jiff::SignedDuration::from_secs(60));
+
+        fake.details(vec![ContractDetails {
+            contract: mnq(),
+            time_zone_id: "US/Central".into(),
+            trading_hours: vec![
+                "20261130:1700-20261201:1600".into(),
+                "20261201:1700-20261202:1600".into(),
+            ],
+            ..ContractDetails::default()
+        }]);
+        let gtd = Tif::Gtd(GoodTill::Date(jiff::civil::date(2026, 12, 1)));
+        let order = sent(&broker, &fake, &future(Exec::Stop(px(15_000)), gtd, None)).await;
+        assert_eq!(order.good_till_date, "20261201-22:00:00");
     }
 
     fn bracket() -> OrderIntent {
@@ -5175,25 +5228,6 @@ mod tests {
         broker.place_order("", &order()).await.unwrap();
     }
 
-    /// IB's completed list may leave out an order the stream saw filled: it
-    /// lists off the book, never as one IB has lost.
-    #[tokio::test]
-    async fn an_order_the_stream_filled_lists_where_the_lists_leave_it_out() {
-        let (fake, broker) = broker().await;
-        let now = taji_plugin::clock::now();
-        let intent = intent(Exec::Limit(px(100)), Tif::Day);
-        let placed = broker.place_order("", &intent).await.unwrap();
-        assert!(broker.orders_since("", "", now).await.unwrap().is_empty());
-        let id = fake.placed.lock().unwrap()[0].0;
-        filled_by_stream(&fake, id, &intent);
-        settle().await;
-        let listed = broker.orders_since("", "", now).await.unwrap();
-        let rows: Vec<_> = (listed.iter())
-            .map(|o| (o.order_id.as_str(), o.state.as_str()))
-            .collect();
-        assert_eq!(rows, [(placed.order_id.as_str(), "filled")]);
-    }
-
     /// IB's average cost is per contract, a held contract's basis per unit: an
     /// option's, read as OCC, per share, a future's, read as Taji's spelling,
     /// per point, unread where IB states no multiplier. IB does not say whether
@@ -5263,45 +5297,6 @@ mod tests {
                 (front.id("MNQ"), px(-1), Some(px(21_000))),
                 (next.id("MNQ"), px(2), None),
             ]
-        );
-    }
-
-    /// A held corn call goes to its exercise at the 450 its chain lists: IB takes
-    /// no strike in its details' dollars.
-    #[tokio::test]
-    async fn a_corn_option_is_exercised_at_its_chains_strike() {
-        let (fake, broker) = broker().await;
-        let row = crate::source::fake::corn_call();
-        *fake.by_conid.lock().unwrap() = vec![row.clone()];
-        *fake.positions.lock().unwrap() = Some(Ok(vec![Position {
-            account: ACCOUNT.into(),
-            contract: row.contract,
-            position: 1.0,
-            average_cost: 400.0,
-        }]));
-        let held = broker.positions("", "").await.unwrap();
-        fake.exercise_frames
-            .lock()
-            .unwrap()
-            .push(Ok(SubscriptionItem::Data(
-                ibapi::orders::PlaceOrder::OrderStatus(ibapi::orders::OrderStatus {
-                    order_id: 160,
-                    status: OrderStatusKind::PreSubmitted,
-                    ..ibapi::orders::OrderStatus::default()
-                }),
-            )));
-        let req = ExerciseRequest {
-            account: ACCOUNT.into(),
-            contract: held[0].instrument_id.clone(),
-            qty: None,
-            action: ExerciseAction::Exercise,
-            force: false,
-        };
-        ExecutionOps::exercise(&broker, "", &req).await.unwrap();
-        let asked = fake.exercised.lock().unwrap().clone();
-        assert_eq!(
-            (asked[0].0.contract_id, asked[0].0.strike),
-            (100_007, Some(450.0))
         );
     }
 
@@ -5650,22 +5645,6 @@ mod tests {
             assert_eq!(fake.placed.lock().unwrap().len(), written, "{case}");
             assert!(format!("{err:?}").starts_with(want), "{case}: {err:?}");
         }
-    }
-
-    /// A Gateway that never answers the order ends the call inside the
-    /// stadium's 10 s, as the outcome reconcile settles.
-    #[tokio::test(start_paused = true)]
-    async fn a_place_the_gateway_never_answers_ends_inside_the_stadiums_bound() {
-        let (fake, broker) = broker().await;
-        fake.place_hangs
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let started = tokio::time::Instant::now();
-        let err = broker
-            .place_order("", &intent(Exec::Market, Tif::Day))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, BrokerageError::AckedUnconfirmed(_)), "{err}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     /// A replace re-sends the held order on its own id, transmitted, with the
@@ -6019,9 +5998,12 @@ mod tests {
     /// A relaunched broker's book is empty: it finds the order it placed on
     /// the venue's lists by the `order_ref` it staked. A list may name a child
     /// before (or without) its entry: its key alone names its group, which lists as
-    /// one order.
+    /// one order. An order neither list holds is `NotFound`, never a refusal that
+    /// would end a filled order unbooked: the empty book cannot tell one IB never
+    /// took from one that completed while Taji was down and aged out of IB's lists,
+    /// or one working under another client id.
     #[tokio::test]
-    async fn a_relaunch_finds_its_orders_by_order_ref() {
+    async fn a_relaunch_finds_an_order_on_ibs_lists_by_its_ref_or_not_at_all() {
         for (case, intent) in [
             ("a lone order", intent(Exec::Limit(px(100)), Tif::Day)),
             ("a group, its members in reverse", oco()),
@@ -6044,10 +6026,7 @@ mod tests {
                     },
                 ));
             }
-            let relaunched = IbkrBroker::start(fake.clone(), ACCOUNT.into())
-                .await
-                .unwrap()
-                .at_once();
+            let relaunched = relaunch(&fake).await;
             let listed = relaunched
                 .orders_since("", "", taji_plugin::clock::now())
                 .await
@@ -6077,10 +6056,7 @@ mod tests {
             // A relaunch asked to cancel before it has read a list reads them
             // for it, and the stream's `Cancelled` then names the order.
             fake.cancelled.lock().unwrap().clear();
-            let cold = IbkrBroker::start(fake.clone(), ACCOUNT.into())
-                .await
-                .unwrap()
-                .at_once();
+            let cold = relaunch(&fake).await;
             let cancelled = cold.cancel_order("", &found.order_id).await;
             assert_eq!(*fake.cancelled.lock().unwrap(), ids, "{case}");
             cancelled.unwrap();
@@ -6091,6 +6067,14 @@ mod tests {
             let ended = cold.order_status("", &found.order_id).await.unwrap();
             assert_eq!(ended.state, "canceled", "{case}");
         }
+
+        let (fake, broker) = broker().await;
+        let absent = "01a0f107-8bc0-7020-992d-707300beeee4";
+        let err = broker.cancel_order("", absent).await.unwrap_err();
+        assert!(matches!(err, BrokerageError::NotFound(_)), "{err:?}");
+        let err = broker.order_status("", absent).await.unwrap_err();
+        assert!(matches!(err, BrokerageError::NotFound(_)), "{err:?}");
+        assert!(fake.cancelled.lock().unwrap().is_empty());
     }
 
     /// The money path's rule: a failed positions read is an error, never a
@@ -6326,6 +6310,18 @@ mod tests {
         )))
     }
 
+    fn status_perm(id: i32, status: OrderStatusKind, perm_id: i64) -> OrderEvent {
+        OrderEvent::Update(Box::new(ibapi::orders::OrderUpdate::OrderStatus(
+            ibapi::orders::OrderStatus {
+                order_id: id,
+                status,
+                perm_id,
+                client_id: crate::fake::CLIENT,
+                ..ibapi::orders::OrderStatus::default()
+            },
+        )))
+    }
+
     fn notice(id: i32, code: i32, message: &str) -> OrderEvent {
         OrderEvent::Notice(ibapi::notices::Notice {
             request_id: Some(id),
@@ -6367,42 +6363,66 @@ mod tests {
         )));
     }
 
-    /// A completed order lists with `order_id` -1: after a relaunch the
-    /// venue id the kernel holds still finds it, filled.
-    #[tokio::test]
-    async fn a_relaunch_finds_a_completed_order() {
-        let (fake, broker) = broker().await;
-        let intent = intent(Exec::Limit(px(100)), Tif::Day);
-        let placed = broker.place_order("", &intent).await.unwrap();
-        let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
-        order.filled_quantity = 1.0;
+    /// `order` as IB lists it under `status`.
+    fn listed_as(contract: Contract, order: Order, status: OrderStatusKind) -> OrderData {
         let mut data = OrderData {
             contract,
             order,
             ..OrderData::default()
         };
-        data.order_state.status = OrderStatusKind::Filled;
-        data.order.client_id = 0;
-        let mut theirs = data.clone();
-        theirs.order.order_ref = "theirs-1".into();
-        theirs.order.perm_id = 777;
-        fake.completed.lock().unwrap().extend([data, theirs]);
-        fake.executions.lock().unwrap().extend([
+        data.order_state.status = status;
+        data
+    }
+
+    /// The fill of [`filled_by_stream`] as IB's executions list holds it.
+    fn fill_rows(id: i32, intent: &OrderIntent) -> [Executions; 2] {
+        [
             Executions::ExecutionData(ExecutionData {
                 request_id: 1,
                 contract: Contract::stock("AAPL").build(),
-                execution: execution(id, &intent, "0001.01"),
+                execution: execution(id, intent, "0001.01"),
             }),
             Executions::CommissionAndFeesReport(CommissionAndFeesReport {
                 execution_id: "0001.01".into(),
                 commission_and_fees: 1.0,
                 ..CommissionAndFeesReport::default()
             }),
-        ]);
-        let relaunched = IbkrBroker::start(fake.clone(), ACCOUNT.into())
+        ]
+    }
+
+    /// A fresh process's broker on the same Gateway: its book is empty.
+    async fn relaunch(fake: &Arc<FakeTws>) -> IbkrBroker {
+        IbkrBroker::start(fake.clone(), ACCOUNT.into())
             .await
             .unwrap()
-            .at_once();
+            .at_once()
+    }
+
+    /// A completed order lists with `order_id` -1 and may name client 0: after a
+    /// relaunch the venue id the kernel holds still finds it, filled, and a fresh
+    /// adapter's list names it under that key, never its perm id. A row under client
+    /// 0 with a ref we never staked is not ours.
+    #[tokio::test]
+    async fn a_relaunch_finds_and_lists_a_completed_order_under_its_key() {
+        let (fake, broker) = broker().await;
+        let intent = intent(Exec::Limit(px(100)), Tif::Day);
+        let placed = broker.place_order("", &intent).await.unwrap();
+        let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+        order.filled_quantity = 1.0;
+        order.client_id = 0;
+        let mut ours = listed_as(contract, order, OrderStatusKind::Filled);
+        let mut theirs = ours.clone();
+        theirs.order.order_ref = "theirs-1".into();
+        theirs.order.perm_id = 777;
+        fake.completed
+            .lock()
+            .unwrap()
+            .extend([ours.clone(), theirs]);
+        fake.executions
+            .lock()
+            .unwrap()
+            .extend(fill_rows(id, &intent));
+        let relaunched = relaunch(&fake).await;
         let found = relaunched.order_status("", &placed.order_id).await.unwrap();
         assert_eq!(found.state, "filled");
         assert_eq!(found.legs[0].executions.len(), 1);
@@ -6427,44 +6447,69 @@ mod tests {
                 .any(|o| o.order_id == "perm:777" && o.ref_id.is_none()),
             "a completed row under client 0 with a ref we never staked is not ours: {listed:?}"
         );
+
+        ours.order.perm_id = 888;
+        *fake.completed.lock().unwrap() = vec![ours];
+        fake.executions.lock().unwrap().clear();
+        let fresh = relaunch(&fake).await;
+        let listed = fresh
+            .orders_since("", "", taji_plugin::clock::now())
+            .await
+            .unwrap();
+        let row = listed
+            .iter()
+            .find(|o| o.order_id == placed.order_id)
+            .unwrap_or_else(|| panic!("{listed:?}"));
+        assert_eq!(row.ref_id.as_deref(), Some(placed.order_id.as_str()));
+        assert_eq!(row.native_id.as_deref(), Some("888"));
+        assert!(
+            !listed.iter().any(|o| o.order_id == "perm:888"),
+            "{listed:?}"
+        );
     }
 
-    /// Filled at 15:59, Taji quit before the commission landed, relaunched the
-    /// next day: today's executions no longer hold the fill, so the resync
-    /// reaches back for it once, and the order reads filled with its fee.
+    /// A terminal order short of its executions reaches back for them once: from its
+    /// ack in the book that saw it, not as far as IB keeps them, else from its
+    /// completed day. Filled at 15:59, Taji quit before the commission landed,
+    /// relaunched the next day: today's executions no longer hold the fill, and the
+    /// order reads filled with its fee.
     #[tokio::test]
-    async fn a_relaunch_next_day_reaches_back_for_the_fill() {
+    async fn a_terminal_order_short_of_its_executions_reaches_back_for_them() {
+        let limit = || intent(Exec::Limit(px(100)), Tif::Day);
+        let (fake, acked) = broker().await;
+        let placed = acked.place_order("", &limit()).await.unwrap();
+        let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+        fake.push(status(id, OrderStatusKind::Filled, 1.0));
+        settle().await;
+        order.filled_quantity = 1.0;
+        let data = listed_as(contract, order, OrderStatusKind::Filled);
+        fake.completed.lock().unwrap().push(data);
+        let before = taji_plugin::clock::now() - jiff::SignedDuration::from_mins(5);
+        acked.order_status("", &placed.order_id).await.unwrap();
+        let reached = fake.reached.lock().unwrap().clone();
+        assert_eq!(reached.len(), 1, "{reached:?}");
+        let from = jiff::civil::DateTime::strptime("%Y%m%d-%H:%M:%S", &reached[0])
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
+        assert!(from >= before, "reached back to {from}, before the ack");
+
         let (fake, broker) = broker().await;
-        let intent = intent(Exec::Limit(px(100)), Tif::Day);
+        let intent = limit();
         let placed = broker.place_order("", &intent).await.unwrap();
         let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
         order.filled_quantity = 1.0;
-        let mut data = OrderData {
-            contract,
-            order,
-            ..OrderData::default()
-        };
-        data.order_state.status = OrderStatusKind::Filled;
+        let mut data = listed_as(contract, order, OrderStatusKind::Filled);
         let yesterday = taji_plugin::clock::now() - jiff::SignedDuration::from_hours(24);
         data.order_state.completed_time =
             format!("{} 15:59:58 America/New_York", yesterday.strftime("%Y%m%d"));
         fake.completed.lock().unwrap().push(data);
-        fake.executions_back.lock().unwrap().extend([
-            Executions::ExecutionData(ExecutionData {
-                request_id: 1,
-                contract: Contract::stock("AAPL").build(),
-                execution: execution(id, &intent, "0001.01"),
-            }),
-            Executions::CommissionAndFeesReport(CommissionAndFeesReport {
-                execution_id: "0001.01".into(),
-                commission_and_fees: 1.0,
-                ..CommissionAndFeesReport::default()
-            }),
-        ]);
-        let relaunched = IbkrBroker::start(fake.clone(), ACCOUNT.into())
-            .await
+        fake.executions_back
+            .lock()
             .unwrap()
-            .at_once();
+            .extend(fill_rows(id, &intent));
+        let relaunched = relaunch(&fake).await;
         let found = relaunched.order_status("", &placed.order_id).await.unwrap();
         assert_eq!(found.state, "filled", "{found:?}");
         assert_eq!(found.legs[0].executions[0].fee, Some(Decimal::ONE));
@@ -6535,15 +6580,26 @@ mod tests {
         );
     }
 
-    /// 10148 (cannot cancel: filled) is no rejection, and nothing moves a
-    /// terminal order: its leg states IB's cumulative filled quantity.
+    /// An order the stream filled stays filled. IB's completed list may leave it
+    /// out: it lists off the book, never as one IB has lost. 10148 (cannot cancel:
+    /// filled) is no rejection, and nothing moves a terminal order: its leg states
+    /// IB's cumulative filled quantity.
     #[tokio::test]
-    async fn a_cancel_reject_after_a_fill_leaves_it_filled() {
+    async fn an_order_the_stream_filled_stays_filled_whatever_ib_lists_or_says_next() {
         let (fake, broker) = broker().await;
+        let now = taji_plugin::clock::now();
         let intent = intent(Exec::Limit(px(100)), Tif::Day);
         let placed = broker.place_order("", &intent).await.unwrap();
+        assert!(broker.orders_since("", "", now).await.unwrap().is_empty());
         let id = fake.placed.lock().unwrap()[0].0;
         filled_by_stream(&fake, id, &intent);
+        settle().await;
+        let listed = broker.orders_since("", "", now).await.unwrap();
+        let rows: Vec<_> = (listed.iter())
+            .map(|o| (o.order_id.as_str(), o.state.as_str()))
+            .collect();
+        assert_eq!(rows, [(placed.order_id.as_str(), "filled")]);
+
         fake.push(notice(
             id,
             10148,
@@ -6584,13 +6640,14 @@ mod tests {
         });
     }
 
-    /// IB's error before any ack. What it spoke to a GTX limit on a SMART stock
-    /// (paper, 2026-09-30) was 10052 and nothing after, the order in neither list:
-    /// the place answers IB's words. 10311 is an error IB acks the order after: it
-    /// works, however late the ack comes inside the wait and though no list holds
-    /// it before.
+    /// An error IB never acks after is the order's end. What it spoke to a GTX limit
+    /// on a SMART stock (paper, 2026-09-30) was 10052 and nothing after, the order in
+    /// neither list: the place answers IB's words. Spoken after the place answered, a
+    /// wait ago, on an order no list holds, the next read of the lists ends it in
+    /// them. 10311 is an error IB acks the order after: it works, however late the
+    /// ack comes inside the wait and though no list holds it before.
     #[tokio::test(start_paused = true)]
-    async fn an_error_before_any_ack_refuses_the_place_unless_ib_acks_after_it() {
+    async fn an_error_ib_never_acks_after_refuses_the_place_or_ends_the_order_a_wait_on() {
         let routed = "This order will be directly routed to ISLAND.";
         for (case, tif, said, want) in [
             (
@@ -6630,37 +6687,7 @@ mod tests {
                 }
             }
         }
-    }
 
-    /// An error younger than the place's wait never ends an order on another
-    /// read of the lists, which may predate the order.
-    #[tokio::test]
-    async fn a_later_read_of_the_lists_never_ends_an_unacked_order() {
-        let (fake, mut broker) = broker().await;
-        let placed = broker
-            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
-            .await
-            .unwrap();
-        let id = fake.placed.lock().unwrap()[0].0;
-        fake.push(notice(
-            id,
-            10311,
-            "This order will be directly routed to ISLAND.",
-        ));
-        settle().await;
-        broker.answer_wait = ANSWER_WAIT;
-        broker.resync().await.unwrap();
-        let row = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!(
-            (row.state.as_str(), row.cancelable),
-            ("pendingsubmit", true)
-        );
-    }
-
-    /// An error IB spoke after the place answered, a wait ago, on an order no
-    /// list holds: the next read of the lists ends it in IB's words.
-    #[tokio::test(start_paused = true)]
-    async fn a_late_error_ends_the_order_a_wait_on() {
         let (fake, mut broker) = broker().await;
         broker.answer_wait = std::time::Duration::from_millis(50);
         let placed = broker
@@ -6678,6 +6705,41 @@ mod tests {
             (row.state.as_str(), row.why.as_deref()),
             ("rejected", Some("[10052] Invalid time in force:GTX"))
         );
+    }
+
+    /// The place waits its answer for IB's perm id, the order's native id. A Gateway
+    /// that never answers the order ends the call inside the stadium's 10 s, as the
+    /// outcome reconcile settles.
+    #[tokio::test(start_paused = true)]
+    async fn a_place_waits_for_ibs_perm_id_inside_the_stadiums_bound() {
+        let (fake, mut answered) = broker().await;
+        answered.answer_wait = ANSWER_WAIT;
+        let speaker = Arc::clone(&fake);
+        tokio::spawn(async move {
+            while speaker.placed.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let id = speaker.placed.lock().unwrap()[0].0;
+            speaker.push(status(id, OrderStatusKind::PreSubmitted, 0.0));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            speaker.push(status_perm(id, OrderStatusKind::Submitted, 4242));
+        });
+        let placed = answered
+            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
+            .await
+            .unwrap();
+        assert_eq!(placed.native_id.as_deref(), Some("4242"), "{placed:?}");
+
+        let (fake, broker) = broker().await;
+        fake.place_hangs
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let started = tokio::time::Instant::now();
+        let err = broker
+            .place_order("", &intent(Exec::Market, Tif::Day))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BrokerageError::AckedUnconfirmed(_)), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     /// An order placed `inactive` that IB lists `Inactive` is held, open and
@@ -6849,10 +6911,11 @@ mod tests {
     }
 
     /// An order IB ended carries the words of its refusal alone, off the
-    /// stream's 201 or, the stream missed, off the completed list a working order's
-    /// status re-reads, where IB lists it `Cancelled` with "Rejected by System"
-    /// (paper, 2026-09-30): they replace an error IB spoke before, and an error IB
-    /// acked the order after is not the words of a later end.
+    /// stream's 201, whatever status comes before or after it, or, the stream
+    /// missed, off the completed list a working order's status re-reads, where IB
+    /// lists it `Cancelled` with "Rejected by System" (paper, 2026-09-30): they
+    /// replace an error IB spoke before, and an error IB acked the order after is
+    /// not the words of a later end.
     #[tokio::test]
     async fn an_order_ib_ended_carries_its_refusals_own_words() {
         let routed = "This order will be directly routed to ISLAND.";
@@ -6870,6 +6933,23 @@ mod tests {
                 (
                     "rejected",
                     Some("[201] Order rejected - reason:FOK is invalid"),
+                ),
+            ),
+            // Paper's NYSE route under the precautionary setting (2026-09-30).
+            (
+                "a 201 between two of IB's `Cancelled`",
+                Tif::Day,
+                vec![
+                    notice(id, 10311, "This order will be directly routed to NYSE."),
+                    status(id, OrderStatusKind::Submitted, 0.0),
+                    status(id, OrderStatusKind::Cancelled, 0.0),
+                    notice(id, 201, "Order rejected - reason:Order was discarded."),
+                    status(id, OrderStatusKind::Cancelled, 0.0),
+                ],
+                None,
+                (
+                    "rejected",
+                    Some("[201] Order rejected - reason:Order was discarded."),
                 ),
             ),
             (
@@ -6920,12 +7000,7 @@ mod tests {
             }
             settle().await;
             if let Some(words) = listed {
-                let mut data = OrderData {
-                    contract,
-                    order,
-                    ..OrderData::default()
-                };
-                data.order_state.status = OrderStatusKind::Cancelled;
+                let mut data = listed_as(contract, order, OrderStatusKind::Cancelled);
                 data.order_state.completed_status = words.into();
                 fake.completed.lock().unwrap().push(data);
             }
@@ -6942,12 +7017,7 @@ mod tests {
         settle().await;
         let second = broker.place_order("", &limit()).await.unwrap();
         let (_, contract, order) = fake.placed.lock().unwrap()[1].clone();
-        let mut data = OrderData {
-            contract,
-            order,
-            ..OrderData::default()
-        };
-        data.order_state.status = OrderStatusKind::Cancelled;
+        let mut data = listed_as(contract, order, OrderStatusKind::Cancelled);
         data.order_state.completed_status = "Rejected by System:\nOrder was discarded.".into();
         fake.completed.lock().unwrap().push(data);
         let row = broker.order_status("", &second.order_id).await.unwrap();
@@ -6957,10 +7027,12 @@ mod tests {
         );
     }
 
-    /// A lagged order stream (-6) or a reconnect (-8) re-lists at once and
-    /// wakes, as each folded order event does.
+    /// A lagged order stream (-6) or a reconnect (-8) re-lists at once and wakes, as
+    /// each folded order event does. ibapi's order stream survives a reconnect and
+    /// marks nothing in it: the notice stream's -8, and a 1101, re-read the lists
+    /// too. Each of those wakes, as a 1102 does; a loss or a farm notice does neither.
     #[tokio::test]
-    async fn each_order_event_wakes_and_a_lag_or_reconnect_re_lists_too() {
+    async fn each_order_event_and_restore_wakes_and_what_may_be_lost_is_re_listed() {
         use std::sync::atomic::Ordering;
         let (fake, broker) = broker().await;
         let mut wakes = broker.wakes();
@@ -6971,6 +7043,20 @@ mod tests {
             settle().await;
             assert!(fake.lists.load(Ordering::SeqCst) > before, "{code}");
             assert_eq!(woken(), 1, "{code}");
+        }
+        for (code, reads, heard) in [
+            (crate::tws::RECONNECT_CODE, 1, 1),
+            (1101, 1, 1),
+            (1100, 0, 0),
+            (2104, 0, 0),
+            (1101, 1, 1),
+            (1102, 0, 1),
+        ] {
+            let before = fake.lists.load(Ordering::SeqCst);
+            fake.push_notice(code);
+            settle().await;
+            assert_eq!(fake.lists.load(Ordering::SeqCst), before + reads, "{code}");
+            assert_eq!(woken(), heard, "{code} on the notice stream");
         }
         broker
             .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
@@ -7034,31 +7120,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fake.placed.lock().unwrap().len(), 2);
-    }
-
-    /// ibapi's order stream survives a reconnect and marks nothing in it: the
-    /// notice stream's -8, and a 1101, re-read the lists. Each wakes, as a 1102
-    /// does; a loss or a farm notice does neither.
-    #[tokio::test]
-    async fn a_restore_heard_on_the_notice_stream_wakes_and_rereads_what_was_lost() {
-        use std::sync::atomic::Ordering;
-        let (fake, broker) = broker().await;
-        let mut wakes = broker.wakes();
-        for (code, reads, woken) in [
-            (crate::tws::RECONNECT_CODE, 1, 1),
-            (1101, 1, 1),
-            (1100, 0, 0),
-            (2104, 0, 0),
-            (1101, 1, 1),
-            (1102, 0, 1),
-        ] {
-            let before = fake.lists.load(Ordering::SeqCst);
-            fake.push_notice(code);
-            settle().await;
-            assert_eq!(fake.lists.load(Ordering::SeqCst), before + reads, "{code}");
-            let heard = std::iter::from_fn(|| wakes.try_recv().ok()).count();
-            assert_eq!(heard, woken, "{code}");
-        }
     }
 
     /// The order id is ibapi's local counter, no message: a read budget
@@ -7171,29 +7232,40 @@ mod tests {
         assert_eq!((terms.qty, terms.limit), (Decimal::ONE, None));
     }
 
-    /// An order read as refused off a notice alone, never off IB's status,
-    /// works again once IB's open list names it working.
+    /// A refusal Taji reads off a notice, never off IB's status, is not the last
+    /// word. An error younger than the place's wait ends nothing on another read of
+    /// the lists, which may predate the order; an order read as refused works again
+    /// once IB's open list names it working.
     #[tokio::test]
-    async fn an_inferred_refusal_heals_when_ib_lists_the_order_working() {
+    async fn an_inferred_refusal_waits_out_the_place_and_heals_when_ib_lists_it_working() {
+        let limit = || intent(Exec::Limit(px(100)), Tif::Day);
+        let (fake, mut waiting) = broker().await;
+        let placed = waiting.place_order("", &limit()).await.unwrap();
+        let id = fake.placed.lock().unwrap()[0].0;
+        fake.push(notice(
+            id,
+            10311,
+            "This order will be directly routed to ISLAND.",
+        ));
+        settle().await;
+        waiting.answer_wait = ANSWER_WAIT;
+        waiting.resync().await.unwrap();
+        let row = waiting.order_status("", &placed.order_id).await.unwrap();
+        assert_eq!(
+            (row.state.as_str(), row.cancelable),
+            ("pendingsubmit", true)
+        );
+
         let (fake, broker) = broker().await;
-        let placed = broker
-            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
-            .await
-            .unwrap();
+        let placed = broker.place_order("", &limit()).await.unwrap();
         let (id, contract, order) = fake.placed.lock().unwrap()[0].clone();
         fake.push(status(id, OrderStatusKind::Submitted, 0.0));
         fake.push(notice(id, 201, "Order rejected - reason:Not now."));
         settle().await;
         let row = broker.order_status("", &placed.order_id).await.unwrap();
         assert_eq!(row.state, "rejected");
-        let mut data = OrderData {
-            contract,
-            order,
-            ..OrderData::default()
-        };
-        data.order_state.status = OrderStatusKind::Submitted;
         fake.open.lock().unwrap().push((
-            data,
+            listed_as(contract, order, OrderStatusKind::Submitted),
             ibapi::orders::OrderStatus {
                 order_id: id,
                 client_id: crate::fake::CLIENT,
@@ -7260,53 +7332,13 @@ mod tests {
         )))
     }
 
-    /// A lag dropped the status that said 1 filled, then a 202 cancelled the
-    /// rest: the re-list's filled quantity still counts, and the order is not
-    /// done until that fill lands.
+    /// An order IB ended is not done until every share it filled has landed with its
+    /// commission. A stale status says 0 filled while an execution is known: that
+    /// execution's commission is waited for, and an order IB then calls `Inactive`
+    /// was no rejection. A lag dropped the status that said 1 filled, then a 202
+    /// cancelled the rest: the re-list's filled quantity still counts.
     #[tokio::test]
-    async fn a_cancel_after_a_lagged_fill_waits_for_the_fill() {
-        let (fake, broker) = broker().await;
-        let intent = intent(Exec::Limit(px(100)), Tif::Day);
-        let placed = broker.place_order("", &intent).await.unwrap();
-        let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
-        fake.push(notice(id, 202, "Order Canceled - reason:"));
-        settle().await;
-        order.filled_quantity = 1.0;
-        let mut data = OrderData {
-            contract,
-            order,
-            ..OrderData::default()
-        };
-        data.order_state.status = OrderStatusKind::Cancelled;
-        fake.completed.lock().unwrap().push(data);
-        fake.push(OrderEvent::Notice(crate::tws::synthesized(
-            crate::tws::LAG_CODE,
-        )));
-        settle().await;
-        let held = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!(held.state, "partially_filled", "{held:?}");
-        fake.executions.lock().unwrap().extend([
-            Executions::ExecutionData(ExecutionData {
-                request_id: 1,
-                contract: Contract::stock("AAPL").build(),
-                execution: execution(id, &intent, "0001.01"),
-            }),
-            Executions::CommissionAndFeesReport(CommissionAndFeesReport {
-                execution_id: "0001.01".into(),
-                commission_and_fees: 1.0,
-                ..CommissionAndFeesReport::default()
-            }),
-        ]);
-        let done = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!(done.state, "canceled");
-        assert_eq!(done.legs[0].executions.len(), 1);
-    }
-
-    /// A stale status says 0 filled while an execution is known: the order
-    /// is not done until that execution's commission lands, and one IB then calls
-    /// `Inactive` was no rejection.
-    #[tokio::test]
-    async fn an_execution_without_its_commission_holds_the_terminal_word() {
+    async fn an_ended_order_is_not_done_until_its_fill_lands_with_its_commission() {
         for (end, word) in [
             (OrderStatusKind::Cancelled, "canceled"),
             (OrderStatusKind::Inactive, "terminal_partial"),
@@ -7326,42 +7358,73 @@ mod tests {
             assert_eq!(done.state, word);
             assert_eq!(done.legs[0].executions.len(), 1, "{word}");
         }
-    }
 
-    /// A status under client id 0 names only an order id, which another
-    /// client may share: once the order's perm id is known, it must match.
-    #[tokio::test]
-    async fn a_status_under_client_zero_must_match_the_perm_id() {
         let (fake, broker) = broker().await;
         let intent = intent(Exec::Limit(px(100)), Tif::Day);
         let placed = broker.place_order("", &intent).await.unwrap();
         let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
-        order.perm_id = 111;
-        let mut data = OrderData {
-            contract,
-            order,
-            ..OrderData::default()
-        };
-        data.order_state.status = OrderStatusKind::Submitted;
-        fake.push(open_order(data));
-        fake.push(OrderEvent::Update(Box::new(
-            ibapi::orders::OrderUpdate::OrderStatus(ibapi::orders::OrderStatus {
-                order_id: id,
-                status: OrderStatusKind::Cancelled,
-                perm_id: 222,
-                client_id: 0,
-                ..ibapi::orders::OrderStatus::default()
-            }),
+        fake.push(notice(id, 202, "Order Canceled - reason:"));
+        settle().await;
+        order.filled_quantity = 1.0;
+        let data = listed_as(contract, order, OrderStatusKind::Cancelled);
+        fake.completed.lock().unwrap().push(data);
+        fake.push(OrderEvent::Notice(crate::tws::synthesized(
+            crate::tws::LAG_CODE,
         )));
         settle().await;
-        assert_eq!(
-            broker
-                .order_status("", &placed.order_id)
+        let held = broker.order_status("", &placed.order_id).await.unwrap();
+        assert_eq!(held.state, "partially_filled", "{held:?}");
+        fake.executions
+            .lock()
+            .unwrap()
+            .extend(fill_rows(id, &intent));
+        let done = broker.order_status("", &placed.order_id).await.unwrap();
+        assert_eq!(done.state, "canceled");
+        assert_eq!(done.legs[0].executions.len(), 1);
+    }
+
+    /// IB may name an order's perm id after the place answered: the next read carries
+    /// it. A status under client id 0 names only an order id, which another client
+    /// may share: once the perm id is known, it must match. Our own client's status
+    /// names none once the book knows it: it is still ours, and applied.
+    #[tokio::test]
+    async fn a_perm_id_named_late_is_read_and_a_client_zero_status_must_match_it() {
+        for (named_on, perm_id) in [("an open order", 111), ("a status", 4243)] {
+            let (fake, broker) = broker().await;
+            let placed = broker
+                .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
                 .await
-                .unwrap()
-                .state,
-            "submitted"
-        );
+                .unwrap();
+            assert_eq!(placed.native_id, None, "{named_on}");
+            let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+            order.perm_id = perm_id;
+            fake.push(if named_on == "a status" {
+                status_perm(id, OrderStatusKind::Submitted, perm_id)
+            } else {
+                open_order(listed_as(contract, order, OrderStatusKind::Submitted))
+            });
+            settle().await;
+            let row = broker.order_status("", &placed.order_id).await.unwrap();
+            assert_eq!(row.native_id, Some(perm_id.to_string()), "{named_on}");
+
+            fake.push(OrderEvent::Update(Box::new(
+                ibapi::orders::OrderUpdate::OrderStatus(ibapi::orders::OrderStatus {
+                    order_id: id,
+                    status: OrderStatusKind::Cancelled,
+                    perm_id: 222,
+                    client_id: 0,
+                    ..ibapi::orders::OrderStatus::default()
+                }),
+            )));
+            settle().await;
+            let row = broker.order_status("", &placed.order_id).await.unwrap();
+            assert_eq!(row.state, "submitted", "{named_on}: another client's");
+
+            fake.push(status_perm(id, OrderStatusKind::Cancelled, 0));
+            settle().await;
+            let row = broker.order_status("", &placed.order_id).await.unwrap();
+            assert_eq!(row.state, "canceled", "{named_on}: {row:?}");
+        }
     }
 
     /// The paper walk's sequence after hours: IB holds the order for the open
@@ -8895,24 +8958,27 @@ mod tests {
         }
     }
 
+    /// IB's first frame to the exercise under `order_id`, which takes it.
+    fn taken(order_id: i32) -> crate::Frame<ibapi::orders::PlaceOrder> {
+        Ok(SubscriptionItem::Data(
+            ibapi::orders::PlaceOrder::OrderStatus(ibapi::orders::OrderStatus {
+                order_id,
+                status: OrderStatusKind::PreSubmitted,
+                ..ibapi::orders::OrderStatus::default()
+            }),
+        ))
+    }
+
     /// An exercise sends the contract, IB's action, the quantity and the
     /// override under the id lock; IB's first frame takes it, and its order id
-    /// never lists as another client's row.
+    /// never lists as another client's row. A held corn call goes at the 450 its
+    /// chain lists: IB takes no strike in its details' dollars.
     #[tokio::test]
     async fn an_exercise_sends_its_contract_action_and_override() {
-        let (fake, broker) = option_broker().await;
-        fake.exercise_frames
-            .lock()
-            .unwrap()
-            .push(Ok(SubscriptionItem::Data(
-                ibapi::orders::PlaceOrder::OrderStatus(ibapi::orders::OrderStatus {
-                    order_id: 150,
-                    status: OrderStatusKind::PreSubmitted,
-                    ..ibapi::orders::OrderStatus::default()
-                }),
-            )));
+        let (fake, options) = option_broker().await;
+        fake.exercise_frames.lock().unwrap().push(taken(150));
         ExecutionOps::exercise(
-            &broker,
+            &options,
             "",
             &exercise_of(Some(px(2)), ExerciseAction::DoNotExercise, true),
         )
@@ -8934,11 +9000,36 @@ mod tests {
             .lock()
             .unwrap()
             .push((row, ibapi::orders::OrderStatus::default()));
-        let rows = broker
+        let rows = options
             .orders_since("", ACCOUNT, taji_plugin::clock::now())
             .await
             .unwrap();
         assert!(rows.is_empty(), "{rows:?}");
+
+        let (fake, broker) = broker().await;
+        let row = crate::source::fake::corn_call();
+        *fake.by_conid.lock().unwrap() = vec![row.clone()];
+        *fake.positions.lock().unwrap() = Some(Ok(vec![Position {
+            account: ACCOUNT.into(),
+            contract: row.contract,
+            position: 1.0,
+            average_cost: 400.0,
+        }]));
+        let held = broker.positions("", "").await.unwrap();
+        fake.exercise_frames.lock().unwrap().push(taken(160));
+        let req = ExerciseRequest {
+            account: ACCOUNT.into(),
+            contract: held[0].instrument_id.clone(),
+            qty: None,
+            action: ExerciseAction::Exercise,
+            force: false,
+        };
+        ExecutionOps::exercise(&broker, "", &req).await.unwrap();
+        let asked = fake.exercised.lock().unwrap().clone();
+        assert_eq!(
+            (asked[0].0.contract_id, asked[0].0.strike),
+            (100_007, Some(450.0))
+        );
     }
 
     /// IB's refusal answers in its words, a cancelled or inactive status or
@@ -9139,9 +9230,8 @@ mod tests {
         assert_eq!(fake.exercised.lock().unwrap().len(), sent_before);
     }
 
-    /// `MNQZ26` listed on the fake as CME's FUT under conid 100_050.
-    async fn future_broker() -> (Arc<FakeTws>, IbkrBroker) {
-        let (fake, broker) = broker().await;
+    /// `MNQZ26` as CME lists it, a FUT under conid 100_050.
+    fn mnq() -> Contract {
         let mut contract =
             crate::contract::contract_of(&it("future:MNQZ26"), EquitySession::Regular).unwrap();
         contract.contract_id = 100_050;
@@ -9150,8 +9240,13 @@ mod tests {
         contract.currency = "USD".into();
         contract.multiplier = Some(2.0);
         contract.last_trade_date_or_contract_month = Some("20261218".parse().unwrap());
+        contract
+    }
+
+    async fn future_broker() -> (Arc<FakeTws>, IbkrBroker) {
+        let (fake, broker) = broker().await;
         fake.details(vec![ContractDetails {
-            contract,
+            contract: mnq(),
             ..ContractDetails::default()
         }]);
         (fake, broker)
@@ -9960,16 +10055,7 @@ mod tests {
             ExerciseAction::Exercise,
             ExerciseAction::Exercise,
         ]) {
-            fake.exercise_frames
-                .lock()
-                .unwrap()
-                .push(Ok(SubscriptionItem::Data(
-                    ibapi::orders::PlaceOrder::OrderStatus(ibapi::orders::OrderStatus {
-                        order_id: 160,
-                        status: OrderStatusKind::PreSubmitted,
-                        ..ibapi::orders::OrderStatus::default()
-                    }),
-                )));
+            fake.exercise_frames.lock().unwrap().push(taken(160));
             let req = ExerciseRequest {
                 account: ACCOUNT.into(),
                 contract: (*contract).into(),
@@ -10096,99 +10182,6 @@ mod tests {
         );
     }
 
-    /// A fresh process's empty book cannot tell an order IB never took from
-    /// one that completed while Taji was down and aged out of IB's lists, or
-    /// one working under another client id: neither list holding it is
-    /// `NotFound`, never a refusal that would end a filled order unbooked.
-    #[tokio::test]
-    async fn an_order_no_list_holds_on_a_fresh_book_is_not_found() {
-        let (fake, broker) = broker().await;
-        let absent = "01a0f107-8bc0-7020-992d-707300beeee4";
-        let err = broker.cancel_order("", absent).await.unwrap_err();
-        assert!(matches!(err, BrokerageError::NotFound(_)), "{err:?}");
-        let err = broker.order_status("", absent).await.unwrap_err();
-        assert!(matches!(err, BrokerageError::NotFound(_)), "{err:?}");
-        assert!(fake.cancelled.lock().unwrap().is_empty());
-    }
-
-    /// Paper's NYSE route under the precautionary setting (2026-09-30): 10311,
-    /// an ack, IB's `Cancelled`, then 201 "Order was discarded". The 201 ends
-    /// it rejected in IB's words, and no later status moves it.
-    #[tokio::test]
-    async fn a_refusal_after_the_ack_ends_it_rejected_whatever_status_comes() {
-        let (fake, broker) = broker().await;
-        let placed = broker
-            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
-            .await
-            .unwrap();
-        let id = fake.placed.lock().unwrap()[0].0;
-        fake.push(notice(
-            id,
-            10311,
-            "This order will be directly routed to NYSE.",
-        ));
-        fake.push(status(id, OrderStatusKind::Submitted, 0.0));
-        fake.push(status(id, OrderStatusKind::Cancelled, 0.0));
-        fake.push(notice(
-            id,
-            201,
-            "Order rejected - reason:Order was discarded.",
-        ));
-        fake.push(status(id, OrderStatusKind::Cancelled, 0.0));
-        settle().await;
-        let row = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!(
-            (row.state.as_str(), row.why.as_deref()),
-            (
-                "rejected",
-                Some("[201] Order rejected - reason:Order was discarded.")
-            )
-        );
-    }
-
-    /// `active` goes as IB takes it, `hh:mm:ss` in UTC with no date (10315,
-    /// paper, 2026-09-30), so a window off today's UTC date is refused unsent.
-    #[tokio::test]
-    async fn an_active_window_goes_as_todays_utc_times() {
-        let (fake, broker) = broker().await;
-        let midnight = taji_plugin::clock::now()
-            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-            .start_of_day()
-            .unwrap()
-            .timestamp();
-        let window = |start: jiff::Timestamp| Constraints {
-            active: Some(taji_plugin::vendor::brokerage::Window {
-                start,
-                end: start + jiff::SignedDuration::from_mins(1),
-            }),
-            ..Constraints::default()
-        };
-        let today = midnight + jiff::SignedDuration::from_secs(60);
-        let order = sent(
-            &broker,
-            &fake,
-            &constrained(Exec::Limit(px(100)), window(today)),
-        )
-        .await;
-        assert_eq!(
-            (
-                order.active_start_time.as_str(),
-                order.active_stop_time.as_str()
-            ),
-            ("00:01:00", "00:02:00")
-        );
-        let tomorrow = today + jiff::SignedDuration::from_hours(24);
-        let err = broker
-            .place_order("", &constrained(Exec::Limit(px(100)), window(tomorrow)))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::Unsupported(why) if why.contains("today")),
-            "{err:?}"
-        );
-        assert_eq!(fake.placed.lock().unwrap().len(), 1);
-    }
-
     /// Walk 1's order (paper, 2026-09-30): 10311, the ack, `Cancelled`, a
     /// poll, then 201. The poll between reads it working, not canceled, and
     /// the 201 ends it rejected.
@@ -10228,22 +10221,61 @@ mod tests {
         );
     }
 
-    /// A modify IB refuses fails the reprice in IB's words and leaves the
-    /// order resting at its old price, on an option, on a future and by each
-    /// code IB refuses a change with, 10242 naming order id 0 and never the
-    /// order's.
+    /// A change IB refuses fails the reprice in IB's words and leaves the order as IB
+    /// has it. It rests at its old price, on an option, on a future and by each code
+    /// IB refuses a change with, 10242 naming order id 0 and never the order's. One
+    /// IB finished while its change was in flight stays finished: IB answers the
+    /// change 104, or 201, after the fill.
     #[tokio::test(start_paused = true)]
-    async fn a_refused_modify_leaves_the_order_working() {
+    async fn a_refused_change_leaves_the_order_as_ib_has_it() {
         for code in [104, 105, 10067, 10241, 10242] {
             let (fake, broker) = broker().await;
             let asked = intent(Exec::Limit(px(100)), Tif::Day);
             refused_modify(fake, broker, asked, 100, code).await;
         }
-        let (fake, broker) = option_broker().await;
-        refused_modify(fake, broker, single(Exec::Limit(px(2)), None), 2, 110).await;
-        let (fake, broker) = future_broker().await;
+        let (fake, options) = option_broker().await;
+        refused_modify(fake, options, single(Exec::Limit(px(2)), None), 2, 110).await;
+        let (fake, futures) = future_broker().await;
         let asked = future(Exec::Limit(px(21_000)), Tif::Day, None);
-        refused_modify(fake, broker, asked, 21_000, 110).await;
+        refused_modify(fake, futures, asked, 21_000, 110).await;
+
+        for (code, end, filled) in [
+            (201, OrderStatusKind::Filled, 1.0),
+            (104, OrderStatusKind::Filled, 1.0),
+            (104, OrderStatusKind::Cancelled, 0.0),
+        ] {
+            let (fake, mut broker) = broker().await;
+            broker.answer_wait = std::time::Duration::from_millis(500);
+            let placed = broker
+                .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
+                .await
+                .unwrap();
+            let id = fake.placed.lock().unwrap()[0].0;
+            fake.push(status(id, OrderStatusKind::Submitted, 0.0));
+            settle().await;
+            let reprice = ReplaceRequest {
+                leg: None,
+                tranche: None,
+                limit_price: Some(px(101)),
+                stop_price: None,
+                source: None,
+            };
+            let overtaken = async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                fake.push(status(id, end.clone(), filled));
+                fake.push(notice(id, code, "Cannot modify a filled order."));
+            };
+            let answer = broker.replace_order("", &placed.order_id, &reprice);
+            match tokio::join!(answer, overtaken).0 {
+                Err(BrokerageError::OrderRejected(_)) => {}
+                other => panic!("{code}: {other:?}"),
+            }
+            assert_eq!(
+                lock(&broker.book).orders[&placed.order_id].status,
+                end,
+                "{code}"
+            );
+        }
     }
 
     /// The same refusal after the replace's answer wait: the order still rests
@@ -10288,49 +10320,6 @@ mod tests {
         }
     }
 
-    /// An order IB finished while its change was in flight stays finished: IB
-    /// answers the change 104, or 201, after the fill.
-    #[tokio::test(start_paused = true)]
-    async fn a_change_overtaken_by_the_orders_end_never_reopens_it() {
-        for (code, end, filled) in [
-            (201, OrderStatusKind::Filled, 1.0),
-            (104, OrderStatusKind::Filled, 1.0),
-            (104, OrderStatusKind::Cancelled, 0.0),
-        ] {
-            let (fake, mut broker) = broker().await;
-            broker.answer_wait = std::time::Duration::from_millis(500);
-            let placed = broker
-                .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
-                .await
-                .unwrap();
-            let id = fake.placed.lock().unwrap()[0].0;
-            fake.push(status(id, OrderStatusKind::Submitted, 0.0));
-            settle().await;
-            let reprice = ReplaceRequest {
-                leg: None,
-                tranche: None,
-                limit_price: Some(px(101)),
-                stop_price: None,
-                source: None,
-            };
-            let overtaken = async {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                fake.push(status(id, end.clone(), filled));
-                fake.push(notice(id, code, "Cannot modify a filled order."));
-            };
-            let answer = broker.replace_order("", &placed.order_id, &reprice);
-            match tokio::join!(answer, overtaken).0 {
-                Err(BrokerageError::OrderRejected(_)) => {}
-                other => panic!("{code}: {other:?}"),
-            }
-            assert_eq!(
-                lock(&broker.book).orders[&placed.order_id].status,
-                end,
-                "{code}"
-            );
-        }
-    }
-
     async fn refused_modify(
         fake: Arc<FakeTws>,
         mut broker: IbkrBroker,
@@ -10368,157 +10357,5 @@ mod tests {
         let row = broker.order_status("", &placed.order_id).await.unwrap();
         assert_eq!((row.state.as_str(), row.why), ("submitted", None), "{code}");
         assert_eq!(row.asked.unwrap().limit, Some(px(was)), "{code}");
-    }
-
-    fn status_perm(id: i32, status: OrderStatusKind, perm_id: i64) -> OrderEvent {
-        OrderEvent::Update(Box::new(ibapi::orders::OrderUpdate::OrderStatus(
-            ibapi::orders::OrderStatus {
-                order_id: id,
-                status,
-                perm_id,
-                client_id: crate::fake::CLIENT,
-                ..ibapi::orders::OrderStatus::default()
-            },
-        )))
-    }
-
-    /// The place waits its answer for IB's perm id, the order's native id.
-    #[tokio::test(start_paused = true)]
-    async fn a_placed_orders_snapshot_carries_ibs_perm_id() {
-        let (fake, mut broker) = broker().await;
-        broker.answer_wait = ANSWER_WAIT;
-        let speaker = Arc::clone(&fake);
-        tokio::spawn(async move {
-            while speaker.placed.lock().unwrap().is_empty() {
-                tokio::task::yield_now().await;
-            }
-            let id = speaker.placed.lock().unwrap()[0].0;
-            speaker.push(status(id, OrderStatusKind::PreSubmitted, 0.0));
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            speaker.push(status_perm(id, OrderStatusKind::Submitted, 4242));
-        });
-        let placed = broker
-            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
-            .await
-            .unwrap();
-        assert_eq!(placed.native_id.as_deref(), Some("4242"), "{placed:?}");
-    }
-
-    /// Named after the place answered: the next read carries it. Our own
-    /// client's status names no perm id once the book knows it: it is still
-    /// ours, and applied.
-    #[tokio::test]
-    async fn a_perm_id_named_late_reaches_the_next_read_and_a_status_without_it_applies() {
-        let (fake, broker) = broker().await;
-        let placed = broker
-            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
-            .await
-            .unwrap();
-        assert_eq!(placed.native_id, None);
-        let id = fake.placed.lock().unwrap()[0].0;
-        fake.push(status_perm(id, OrderStatusKind::Submitted, 4243));
-        settle().await;
-        let row = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!(row.native_id.as_deref(), Some("4243"));
-
-        fake.push(status_perm(id, OrderStatusKind::Cancelled, 0));
-        settle().await;
-        let row = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!(row.state, "canceled", "{row:?}");
-    }
-
-    /// A fresh adapter's `orders_since` lists a client-0 completed row whose
-    /// `order_ref` is an intent id under that key, as `status` does.
-    #[tokio::test]
-    async fn a_fresh_adapters_orders_since_lists_our_completed_row_under_its_key() {
-        let (fake, broker) = broker().await;
-        let intent = intent(Exec::Limit(px(100)), Tif::Day);
-        let placed = broker.place_order("", &intent).await.unwrap();
-        let (_, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
-        order.filled_quantity = 1.0;
-        order.client_id = 0;
-        order.perm_id = 888;
-        let mut data = OrderData {
-            contract,
-            order,
-            ..OrderData::default()
-        };
-        data.order_state.status = OrderStatusKind::Filled;
-        fake.completed.lock().unwrap().push(data);
-        let relaunched = IbkrBroker::start(fake.clone(), ACCOUNT.into())
-            .await
-            .unwrap()
-            .at_once();
-        let listed = relaunched
-            .orders_since("", "", taji_plugin::clock::now())
-            .await
-            .unwrap();
-        let row = listed
-            .iter()
-            .find(|o| o.order_id == placed.order_id)
-            .unwrap_or_else(|| panic!("{listed:?}"));
-        assert_eq!(row.ref_id.as_deref(), Some(placed.order_id.as_str()));
-        assert_eq!(row.native_id.as_deref(), Some("888"));
-        assert!(
-            !listed.iter().any(|o| o.order_id == "perm:888"),
-            "{listed:?}"
-        );
-    }
-
-    /// A terminal order short of its executions reaches back from its ack, not
-    /// as far as IB keeps them.
-    #[tokio::test]
-    async fn a_terminal_order_short_of_executions_reaches_back_from_its_ack() {
-        let (fake, broker) = broker().await;
-        let intent = intent(Exec::Limit(px(100)), Tif::Day);
-        let placed = broker.place_order("", &intent).await.unwrap();
-        let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
-        fake.push(status(id, OrderStatusKind::Filled, 1.0));
-        settle().await;
-        order.filled_quantity = 1.0;
-        let mut data = OrderData {
-            contract,
-            order,
-            ..OrderData::default()
-        };
-        data.order_state.status = OrderStatusKind::Filled;
-        fake.completed.lock().unwrap().push(data);
-        let before = taji_plugin::clock::now() - jiff::SignedDuration::from_mins(5);
-        broker.order_status("", &placed.order_id).await.unwrap();
-        let reached = fake.reached.lock().unwrap().clone();
-        assert_eq!(reached.len(), 1, "{reached:?}");
-        let from = jiff::civil::DateTime::strptime("%Y%m%d-%H:%M:%S", &reached[0])
-            .unwrap()
-            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-            .unwrap()
-            .timestamp();
-        assert!(from >= before, "reached back to {from}, before the ack");
-    }
-
-    /// A future's GTD goes at its contract's session close off its details:
-    /// CME's 16:00 CT, 17:00 ET.
-    #[tokio::test]
-    async fn a_future_gtd_goes_at_its_contracts_session_close() {
-        let (fake, broker) = broker().await;
-        let mut contract =
-            crate::contract::contract_of(&it("future:MNQZ26"), EquitySession::Regular).unwrap();
-        contract.contract_id = 100_050;
-        contract.local_symbol = "MNQZ6".into();
-        contract.exchange = "CME".into();
-        contract.currency = "USD".into();
-        contract.multiplier = Some(2.0);
-        contract.last_trade_date_or_contract_month = Some("20261218".parse().unwrap());
-        fake.details(vec![ContractDetails {
-            contract,
-            time_zone_id: "US/Central".into(),
-            trading_hours: vec![
-                "20261130:1700-20261201:1600".into(),
-                "20261201:1700-20261202:1600".into(),
-            ],
-            ..ContractDetails::default()
-        }]);
-        let gtd = Tif::Gtd(GoodTill::Date(jiff::civil::date(2026, 12, 1)));
-        let order = sent(&broker, &fake, &future(Exec::Stop(px(15_000)), gtd, None)).await;
-        assert_eq!(order.good_till_date, "20261201-22:00:00");
     }
 }

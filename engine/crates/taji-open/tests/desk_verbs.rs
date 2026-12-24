@@ -279,8 +279,12 @@ taji::export!(X);
     )
 }
 
+/// A written RSI draws as the built-in past the write's fixture, a second write
+/// redraws its binding and a relaunch brings that version back. A script that
+/// faults past the fixture says why where it draws, the kernel answering
+/// still; one that faults inside it is refused at the write.
 #[test]
-fn a_written_rsi_draws_as_the_builtin_and_survives_a_relaunch() {
+fn a_written_indicator_draws_as_the_builtin_survives_a_relaunch_and_faults_alone() {
     let kernel = boot();
     let (desk, chart) = active_chart(&kernel);
     let (status, body) = kernel.write_indicator(&desk, "rsi_ts", RSI_RS);
@@ -334,12 +338,7 @@ fn a_written_rsi_draws_as_the_builtin_and_survives_a_relaunch() {
         Some("rsi_ts@2")
     );
     assert_eq!(back.values, redrawn.values);
-}
 
-#[test]
-fn a_written_indicator_faults_past_the_fixture_and_inside_it_is_refused() {
-    let kernel = boot();
-    let (desk, chart) = active_chart(&kernel);
     let faulted = |name: &str, body: &str| {
         let (status, answer) = kernel.write_indicator(&desk, name, &script(body));
         assert_eq!(status, 200, "{name}: {answer}");
@@ -365,6 +364,8 @@ fn a_written_indicator_faults_past_the_fixture_and_inside_it_is_refused() {
     );
     assert!(spun.times.is_empty());
     assert!(kernel.get("desks").is_array());
+    let beside = kernel.indicator_when(&chart, &custom, "rsi", |d| !d.times.is_empty());
+    assert_eq!(beside.values, back.values, "rsi_ts still draws");
 
     let threw = faulted(
         "late",
@@ -533,41 +534,17 @@ fn filled(drawn: &Drawn) -> bool {
     drawn.values.iter().flatten().count() > 50
 }
 
+const ANCHORED_VWAP_RS: &str = include_str!("../../taji-script/examples/anchored_vwap.rs");
+
+/// The built-in VWAP and its bands start over at hlc3 on each trade date. A
+/// written anchored VWAP (`d.time` with `confirm`, anchor `time`) is refused at
+/// bind with `start` unset, naming it, and binds headless with it set: NaN
+/// before the first served bar opening at or after it, hlc3 there, then one
+/// period to the last bar.
 #[test]
-fn an_ma_of_obv_is_the_custom_ma_of_its_plot_and_a_stream_over_it() {
+fn a_vwap_starts_over_on_each_trade_date_or_at_the_time_it_is_anchored_to() {
     let kernel = boot();
     let (desk, chart) = active_chart(&kernel);
-    let (symbol, _) = chart_symbol(&kernel, &chart);
-    assert!(kernel.bars(&symbol, "5m").len() >= 300);
-    kernel.takes("obv", &[], &["obv"]);
-    kernel.takes("sma", &["period", "source"], &["sma"]);
-    let obv = kernel.bind(
-        &chart,
-        "obv",
-        &kernel.get("catalog/indicator/obv")["indicator"]["defaults"],
-    );
-    let src = json!({"binding": obv, "plot": "obv"});
-    let builtin = kernel.bind(&chart, "sma", &json!({"period": 9, "source": src}));
-    kernel.write_custom(&desk, "ma_src", MA_SRC_RS, "ma");
-    let custom = kernel.bind(&chart, "ma_src", &json!({"src": src, "length": 9}));
-
-    let obv = kernel.indicator_when(&chart, &obv, "obv", filled);
-    let want = kernel.indicator_when(&chart, &builtin, "sma", filled);
-    let got = kernel.indicator_when(&chart, &custom, "ma", filled);
-    assert!(filled(&want), "{:?}", want.meta);
-    assert_eq!(want.times, obv.times);
-    assert_eq!(got.times, want.times);
-    bitwise(&got.values, &want.values);
-    let src: Vec<f64> = obv.values.iter().map(|v| v.unwrap_or(f64::NAN)).collect();
-    let reference = stream("sma", &json!({"period": 9}), &src);
-    near(&want.values, &reference, 1e-9);
-    near(&got.values, &reference, 1e-9);
-}
-
-#[test]
-fn a_session_vwap_and_its_bands_reset_on_each_trade_date() {
-    let kernel = boot();
-    let (_, chart) = active_chart(&kernel);
     let (symbol, cal) = chart_symbol(&kernel, &chart);
     kernel.takes(
         "vwap",
@@ -618,6 +595,37 @@ fn a_session_vwap_and_its_bands_reset_on_each_trade_date() {
         inside >= 20,
         "{inside} rows inside a session off their hlc3"
     );
+
+    kernel.write_custom(&desk, "anchored_vwap", ANCHORED_VWAP_RS, "vwap");
+    let body = json!({"definition": "anchored_vwap", "params": {}}).to_string();
+    let (status, answer) = kernel.fetch("POST", &format!("/verb/{chart}/add_indicator"), &body);
+    let answer = String::from_utf8_lossy(&answer);
+    assert_ne!(status, 200, "{answer}");
+    assert!(answer.contains("set start: no default"), "{answer}");
+
+    let close = kernel.bind(&chart, "sma", &json!({}));
+    let times = kernel.indicator_when(&chart, &close, "sma", filled).times;
+    let k = times.len() / 2;
+    let start = times[k] / 1000 - 1;
+    let anchored = kernel.bind(&chart, "anchored_vwap", &json!({"start": start}));
+    let drawn = kernel.indicator_when(&chart, &anchored, "vwap", filled);
+    assert_eq!(drawn.times, times);
+    assert!(
+        drawn.values[..k].iter().all(Option::is_none),
+        "values before the anchor"
+    );
+    assert!(
+        drawn.values[k..].iter().all(Option::is_some),
+        "a gap after the anchor"
+    );
+    let bar = kernel
+        .bars(&symbol, "5m")
+        .into_iter()
+        .find(|row| row.time == times[k] / 1_000_000)
+        .expect("the anchor's bar");
+    let hlc3 = (bar.high + bar.low + bar.close) / 3.0;
+    let v = drawn.values[k].unwrap();
+    assert!((v - hlc3).abs() <= 1e-12 * hlc3.abs(), "{v} vs hlc3 {hlc3}");
 }
 
 #[test]
@@ -713,6 +721,69 @@ fn stream_rows(name: &str, params: &Value, rows: &[&Row]) -> Vec<Option<f64>> {
             Some(step.outputs()[0]).filter(|v| !v.is_nan())
         })
         .collect()
+}
+
+/// Each built-in draws its own stream over the served bars: an MA of OBV, which
+/// a written MA of the same plot equals bit for bit, and Parabolic SAR, one
+/// cross column. `params: {}` binds a definition with a required param (`sma`'s
+/// `period`) and draws what its catalog defaults draw, rather than refusing for
+/// the missing one.
+#[test]
+fn a_builtin_draws_its_stream_and_an_empty_params_its_defaults() {
+    let kernel = boot();
+    let (desk, chart) = active_chart(&kernel);
+    let (symbol, _) = chart_symbol(&kernel, &chart);
+    assert!(kernel.bars(&symbol, "5m").len() >= 300);
+    kernel.takes("obv", &[], &["obv"]);
+    kernel.takes("sma", &["period", "source"], &["sma"]);
+    let obv = kernel.bind(
+        &chart,
+        "obv",
+        &kernel.get("catalog/indicator/obv")["indicator"]["defaults"],
+    );
+    let src = json!({"binding": obv, "plot": "obv"});
+    let builtin = kernel.bind(&chart, "sma", &json!({"period": 9, "source": src}));
+    kernel.write_custom(&desk, "ma_src", MA_SRC_RS, "ma");
+    let custom = kernel.bind(&chart, "ma_src", &json!({"src": src, "length": 9}));
+
+    let obv = kernel.indicator_when(&chart, &obv, "obv", filled);
+    let want = kernel.indicator_when(&chart, &builtin, "sma", filled);
+    let got = kernel.indicator_when(&chart, &custom, "ma", filled);
+    assert!(filled(&want), "{:?}", want.meta);
+    assert_eq!(want.times, obv.times);
+    assert_eq!(got.times, want.times);
+    bitwise(&got.values, &want.values);
+    let src: Vec<f64> = obv.values.iter().map(|v| v.unwrap_or(f64::NAN)).collect();
+    let reference = stream("sma", &json!({"period": 9}), &src);
+    near(&want.values, &reference, 1e-9);
+    near(&got.values, &reference, 1e-9);
+
+    let params = kernel.get("catalog/indicator/parabolic_sar")["indicator"]["defaults"].clone();
+    let sar = kernel.bind(&chart, "parabolic_sar", &params);
+    let drawn = kernel.indicator_when(&chart, &sar, "sar", filled);
+    assert!(filled(&drawn), "{:?}", drawn.meta);
+    assert_eq!(drawn.names(), ["start_dt", "sar"]);
+    assert_eq!(drawn.field("sar", "kind"), Some("cross"));
+    let bars = kernel.bars_by_time(&chart);
+    let rows: Vec<&Row> = drawn
+        .times
+        .iter()
+        .map(|t| {
+            bars.get(&(t / 1_000_000))
+                .unwrap_or_else(|| panic!("no bar at {t}"))
+        })
+        .collect();
+    bitwise(&drawn.values, &stream_rows("parabolic_sar", &params, &rows));
+
+    let defaults = kernel.get("catalog/indicator/sma")["indicator"]["defaults"].clone();
+    assert!(defaults["period"].is_number(), "{defaults}");
+    let bare = kernel.bind(&chart, "sma", &json!({}));
+    let explicit = kernel.bind(&chart, "sma", &defaults);
+    let got = kernel.indicator_when(&chart, &bare, "sma", filled);
+    let want = kernel.indicator_when(&chart, &explicit, "sma", filled);
+    assert!(filled(&got), "{:?}", got.meta);
+    assert_eq!(got.times, want.times);
+    bitwise(&got.values, &want.values);
 }
 
 #[test]
@@ -830,71 +901,6 @@ fn a_script_draws_every_kind_and_two_fills_and_aroon_osc_paints_its_line_by_sign
 }
 
 #[test]
-fn a_written_gradient_serves_its_colours_as_rgba_exact_at_the_ends_midway_and_beyond() {
-    let kernel = boot();
-    let (desk, chart) = active_chart(&kernel);
-    let (status, body) = kernel.write_indicator(&desk, "gradient", GRADIENT_RS);
-    assert_eq!(status, 200, "{body}");
-    let gradient = kernel.bind(&chart, "gradient", &json!({}));
-    let drawn = kernel.indicator_when(&chart, &gradient, "pos", filled);
-    assert!(filled(&drawn), "{:?}", drawn.meta);
-    assert_eq!(
-        drawn.names(),
-        [
-            "start_dt",
-            "pos",
-            "move",
-            "pos:color",
-            "move:color",
-            "fill:0"
-        ]
-    );
-    for name in ["pos", "move"] {
-        assert_eq!(drawn.field(name, "computed"), Some("true"), "{name}");
-        assert_eq!(drawn.field(name, "colors"), None, "{name}");
-    }
-    assert_eq!(drawn.field("move", "color"), Some("#2962ff"));
-    let fills = drawn.json("fills");
-    assert_eq!(fills[0]["computed"], json!(true), "{fills}");
-    // The gradient's colour at each `pos`: red at and below 0, midway at 1, half-clear blue at and above 2.
-    let at = |pos: f64| match pos as i64 {
-        -1 | 0 => 0xff00_00ff_u32,
-        1 => 0xa900_55bf,
-        _ => 0x0000_ff80,
-    };
-    let want: Vec<Option<u32>> = drawn.values.iter().map(|v| Some(at(v.unwrap()))).collect();
-    assert_eq!(drawn.column::<UInt32Type>("pos:color"), want);
-    assert_eq!(drawn.column::<UInt32Type>("move:color"), want);
-    let under: Vec<Option<u32>> = want.iter().map(|c| c.map(|c| c & !0xff | 0x33)).collect();
-    assert_eq!(drawn.column::<UInt32Type>("fill:0"), under);
-    for pos in [-1.0, 0.0, 1.0, 2.0, 3.0] {
-        assert!(drawn.values.contains(&Some(pos)), "{pos}");
-    }
-}
-
-#[test]
-fn parabolic_sar_is_one_cross_column_equal_to_its_stream_over_the_served_bars() {
-    let kernel = boot();
-    let (_, chart) = active_chart(&kernel);
-    let params = kernel.get("catalog/indicator/parabolic_sar")["indicator"]["defaults"].clone();
-    let sar = kernel.bind(&chart, "parabolic_sar", &params);
-    let drawn = kernel.indicator_when(&chart, &sar, "sar", filled);
-    assert!(filled(&drawn), "{:?}", drawn.meta);
-    assert_eq!(drawn.names(), ["start_dt", "sar"]);
-    assert_eq!(drawn.field("sar", "kind"), Some("cross"));
-    let bars = kernel.bars_by_time(&chart);
-    let rows: Vec<&Row> = drawn
-        .times
-        .iter()
-        .map(|t| {
-            bars.get(&(t / 1_000_000))
-                .unwrap_or_else(|| panic!("no bar at {t}"))
-        })
-        .collect();
-    bitwise(&drawn.values, &stream_rows("parabolic_sar", &params, &rows));
-}
-
-#[test]
 fn macd_paints_four_colours_by_the_rule_a_script_paints_alike_and_a_style_recomputes_nothing() {
     let kernel = boot();
     let (desk, chart) = active_chart(&kernel);
@@ -978,10 +984,14 @@ fn macd_paints_four_colours_by_the_rule_a_script_paints_alike_and_a_style_recomp
     }
 }
 
+/// Ichimoku shifts its spans by the displacement less one and paints its cloud
+/// one of two slots, by which span is higher. A written gradient paints its
+/// fill, as its plots, with colours it computes, served as RGBA: exact at the
+/// ends, midway and beyond them.
 #[test]
-fn ichimoku_shifts_its_spans_by_displacement_less_one_and_paints_its_cloud_by_the_rule() {
+fn a_fill_is_painted_by_the_rule_of_its_spans_or_by_a_scripts_own_gradient() {
     let kernel = boot();
-    let (_, chart) = active_chart(&kernel);
+    let (desk, chart) = active_chart(&kernel);
     let defaults = kernel.get("catalog/indicator/ichimoku")["indicator"]["defaults"].clone();
     assert_eq!(defaults["displacement"], 26, "{defaults}");
     let ichimoku = kernel.bind(&chart, "ichimoku", &defaults);
@@ -1016,6 +1026,44 @@ fn ichimoku_shifts_its_spans_by_displacement_less_one_and_paints_its_cloud_by_th
         assert_eq!(*slot, want, "row {i}: senkou {:?} {:?}", a[i], b[i]);
     }
     assert!(slots.contains(&Some(0)) && slots.contains(&Some(1)));
+
+    let (status, body) = kernel.write_indicator(&desk, "gradient", GRADIENT_RS);
+    assert_eq!(status, 200, "{body}");
+    let gradient = kernel.bind(&chart, "gradient", &json!({}));
+    let drawn = kernel.indicator_when(&chart, &gradient, "pos", filled);
+    assert!(filled(&drawn), "{:?}", drawn.meta);
+    assert_eq!(
+        drawn.names(),
+        [
+            "start_dt",
+            "pos",
+            "move",
+            "pos:color",
+            "move:color",
+            "fill:0"
+        ]
+    );
+    for name in ["pos", "move"] {
+        assert_eq!(drawn.field(name, "computed"), Some("true"), "{name}");
+        assert_eq!(drawn.field(name, "colors"), None, "{name}");
+    }
+    assert_eq!(drawn.field("move", "color"), Some("#2962ff"));
+    let fills = drawn.json("fills");
+    assert_eq!(fills[0]["computed"], json!(true), "{fills}");
+    // The gradient's colour at each `pos`: red at and below 0, midway at 1, half-clear blue at and above 2.
+    let at = |pos: f64| match pos as i64 {
+        -1 | 0 => 0xff00_00ff_u32,
+        1 => 0xa900_55bf,
+        _ => 0x0000_ff80,
+    };
+    let want: Vec<Option<u32>> = drawn.values.iter().map(|v| Some(at(v.unwrap()))).collect();
+    assert_eq!(drawn.column::<UInt32Type>("pos:color"), want);
+    assert_eq!(drawn.column::<UInt32Type>("move:color"), want);
+    let under: Vec<Option<u32>> = want.iter().map(|c| c.map(|c| c & !0xff | 0x33)).collect();
+    assert_eq!(drawn.column::<UInt32Type>("fill:0"), under);
+    for pos in [-1.0, 0.0, 1.0, 2.0, 3.0] {
+        assert!(drawn.values.contains(&Some(pos)), "{pos}");
+    }
 }
 
 #[test]
@@ -1110,8 +1158,11 @@ fn a_written_zigzag_draws_legs_on_served_bars_through_no_plot_and_is_listed() {
 const DRAWINGS_PROBE_RS: &str = include_str!("../../taji-script/examples/drawings_probe.rs");
 const RSI_MA_CROSS_RS: &str = include_str!("../../taji-script/examples/rsi_ma_cross.rs");
 
+/// A written script's lines, labels, boxes and polylines are served by bar
+/// index, bars ahead of the last included, a marker plot with its shape, and a
+/// dashboard's one table with the built-in RSI's last value in its cell.
 #[test]
-fn a_written_script_serves_every_drawing_kind_by_bar_index_and_a_marker_its_shape() {
+fn a_written_script_serves_every_drawing_kind_a_marker_and_a_table() {
     let kernel = boot();
     let (desk, chart) = active_chart(&kernel);
     let (status, body) = kernel.write_indicator(&desk, "drawings_probe", DRAWINGS_PROBE_RS);
@@ -1178,12 +1229,7 @@ fn a_written_script_serves_every_drawing_kind_by_bar_index_and_a_marker_its_shap
         .map(|k| drawn.field("up", k))
         .collect();
     assert_eq!(up, [Some("marker"), Some("triangle-up"), Some("below")]);
-}
 
-#[test]
-fn a_written_dashboard_draws_one_table_holding_the_builtin_rsi() {
-    let kernel = boot();
-    let (desk, chart) = active_chart(&kernel);
     let (status, body) = kernel.write_indicator(&desk, "dashboard", DASHBOARD_RS);
     assert_eq!(status, 200, "{body}");
     let dashboard = kernel.bind(&chart, "dashboard", &json!({}));
@@ -1243,79 +1289,20 @@ fn days_unticked_on_a_daily_chart_hide_the_interval_and_values_still_serve() {
     bitwise(&hidden.values, &shown.values);
 }
 
-const ANCHORED_VWAP_RS: &str = include_str!("../../taji-script/examples/anchored_vwap.rs");
-
-/// A written anchored VWAP (`d.time` with `confirm`, anchor `time`) is
-/// refused at bind with `start` unset, naming it, and binds headless with it
-/// set: NaN before the first served bar opening at or after it, hlc3 there,
-/// then one period to the last bar.
-#[test]
-fn a_written_anchored_vwap_binds_with_its_time_set_and_is_refused_unset() {
-    let kernel = boot();
-    let (desk, chart) = active_chart(&kernel);
-    let (symbol, _) = chart_symbol(&kernel, &chart);
-    kernel.write_custom(&desk, "anchored_vwap", ANCHORED_VWAP_RS, "vwap");
-    let body = json!({"definition": "anchored_vwap", "params": {}}).to_string();
-    let (status, answer) = kernel.fetch("POST", &format!("/verb/{chart}/add_indicator"), &body);
-    let answer = String::from_utf8_lossy(&answer);
-    assert_ne!(status, 200, "{answer}");
-    assert!(answer.contains("set start: no default"), "{answer}");
-
-    let close = kernel.bind(&chart, "sma", &json!({}));
-    let times = kernel.indicator_when(&chart, &close, "sma", filled).times;
-    let k = times.len() / 2;
-    let start = times[k] / 1000 - 1;
-    let anchored = kernel.bind(&chart, "anchored_vwap", &json!({"start": start}));
-    let drawn = kernel.indicator_when(&chart, &anchored, "vwap", filled);
-    assert_eq!(drawn.times, times);
-    assert!(
-        drawn.values[..k].iter().all(Option::is_none),
-        "values before the anchor"
-    );
-    assert!(
-        drawn.values[k..].iter().all(Option::is_some),
-        "a gap after the anchor"
-    );
-    let bar = kernel
-        .bars(&symbol, "5m")
-        .into_iter()
-        .find(|row| row.time == times[k] / 1_000_000)
-        .expect("the anchor's bar");
-    let hlc3 = (bar.high + bar.low + bar.close) / 3.0;
-    let v = drawn.values[k].unwrap();
-    assert!((v - hlc3).abs() <= 1e-12 * hlc3.abs(), "{v} vs hlc3 {hlc3}");
-}
-
-/// `params: {}` binds a definition with a required param (`sma`'s `period`)
-/// and draws what its catalog defaults draw, rather than refusing for the
-/// missing one.
-#[test]
-fn an_empty_params_binds_the_definition_s_defaults() {
-    let kernel = boot();
-    let (_, chart) = active_chart(&kernel);
-    let (symbol, _) = chart_symbol(&kernel, &chart);
-    assert!(kernel.bars(&symbol, "5m").len() >= 300);
-    let defaults = kernel.get("catalog/indicator/sma")["indicator"]["defaults"].clone();
-    assert!(defaults["period"].is_number(), "{defaults}");
-    let bare = kernel.bind(&chart, "sma", &json!({}));
-    let explicit = kernel.bind(&chart, "sma", &defaults);
-    let got = kernel.indicator_when(&chart, &bare, "sma", filled);
-    let want = kernel.indicator_when(&chart, &explicit, "sma", filled);
-    assert!(filled(&got), "{:?}", got.meta);
-    assert_eq!(got.times, want.times);
-    bitwise(&got.values, &want.values);
-}
-
 /// The window's indicator settings over the wire: a preview applies with no
 /// undo step and opens a lease its window's close (`ui/gone`) reverts; a stale
 /// `expect` is 409 `changed`, nothing applied; Ok over previews is one undo step
-/// back to the params kept at open, and ends the lease.
+/// back to the params kept at open, and ends the lease. A lease never writes
+/// back over a later change: an undo that moves the previewed binding ends it,
+/// so its window's close reverts nothing; and a close passes the lease to the
+/// open connection that previewed last (a reconnect's), whose own close then
+/// reverts it to the base.
 #[test]
-fn an_indicator_preview_reverts_with_its_window_and_ok_is_one_undo_step() {
+fn an_indicator_preview_reverts_with_its_last_window_unless_ok_or_an_undo_ended_it() {
     let kernel = boot();
     let (desk, chart) = active_chart(&kernel);
-    let id = kernel.bind(&chart, "sma", &json!({ "period": 9 }));
-    let params = || kernel.get(&format!("{chart}/indicators/{id}"))["definition"]["params"].clone();
+    let params =
+        |id: &str| kernel.get(&format!("{chart}/indicators/{id}"))["definition"]["params"].clone();
     let post = |body: Value| {
         let (status, body) = kernel.fetch(
             "POST",
@@ -1327,84 +1314,7 @@ fn an_indicator_preview_reverts_with_its_window_and_ok_is_one_undo_step() {
             serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
         )
     };
-    let preview = |period: u32, expect: u32| {
-        post(
-            json!({ "id": id, "params": { "period": period }, "preview": true, "expect": { "period": expect }, "client": "w1" }),
-        )
-    };
-
-    assert_eq!(preview(50, 9).0, 200);
-    assert_eq!(params(), json!({ "period": 50 }));
-    let (status, body) = preview(20, 9);
-    assert_eq!((status, &body["error"]), (409, &json!("changed")), "{body}");
-    assert_eq!(
-        params(),
-        json!({ "period": 50 }),
-        "a stale expect applies nothing"
-    );
-
-    let gone = kernel.verb("ui/gone", &json!({ "client": "w1" }).to_string());
-    assert_eq!(gone["reverted"], 1, "{gone}");
-    assert_eq!(
-        params(),
-        json!({ "period": 9 }),
-        "the closed window's preview reverted"
-    );
-
-    assert_eq!(preview(30, 9).0, 200);
-    let (status, body) = post(
-        json!({ "id": id, "params": { "period": 30 }, "was": { "period": 9 }, "expect": { "period": 30 } }),
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        kernel.verb("ui/gone", &json!({ "client": "w1" }).to_string())["reverted"],
-        0,
-        "Ok ended the lease"
-    );
-    assert_eq!(params(), json!({ "period": 30 }));
-
-    // Undo acts on the focused pane: focus the chart's.
-    let focused = kernel.verb(
-        &format!("desk/{desk}/layout/focus_pane"),
-        r#"{"pane_id":1}"#,
-    );
-    let undone = kernel.verb(&format!("desk/{desk}/chart/undo"), "");
-    assert_eq!(
-        undone["act"], "edit indicator",
-        "{undone} after focus {focused}"
-    );
-    assert_eq!(
-        params(),
-        json!({ "period": 9 }),
-        "one step back to the kept params"
-    );
-    let undone = kernel.verb(&format!("desk/{desk}/chart/undo"), "");
-    assert_eq!(
-        undone["act"], "add indicator",
-        "no preview left a step: {undone}"
-    );
-}
-
-/// A lease never writes back over a later change: an undo that moves the
-/// previewed binding ends it, so its window's close reverts nothing; and a
-/// close passes the lease to the open connection that previewed last (a
-/// reconnect's), whose own close then reverts it to the base.
-#[test]
-fn a_preview_lease_never_reverts_over_an_undo_and_passes_to_the_last_previewer() {
-    let kernel = boot();
-    let (desk, chart) = active_chart(&kernel);
-    let id = kernel.bind(&chart, "sma", &json!({ "period": 5 }));
-    let params = || kernel.get(&format!("{chart}/indicators/{id}"))["definition"]["params"].clone();
-    let post = |body: Value| {
-        kernel
-            .fetch(
-                "POST",
-                &format!("/verb/{chart}/update_indicator"),
-                &body.to_string(),
-            )
-            .0
-    };
-    let preview = |period: u32, expect: u32, client: &str| {
+    let preview = |id: &str, period: u32, expect: u32, client: &str| {
         post(
             json!({ "id": id, "params": { "period": period }, "preview": true, "expect": { "period": expect }, "client": client }),
         )
@@ -1412,42 +1322,85 @@ fn a_preview_lease_never_reverts_over_an_undo_and_passes_to_the_last_previewer()
     let gone = |client: &str| {
         kernel.verb("ui/gone", &json!({ "client": client }).to_string())["reverted"].clone()
     };
+    let undo = || kernel.verb(&format!("desk/{desk}/chart/undo"), "");
 
-    assert_eq!(post(json!({ "id": id, "params": { "period": 9 } })), 200);
-    assert_eq!(preview(50, 9, "w1"), 200);
+    let id = kernel.bind(&chart, "sma", &json!({ "period": 9 }));
+    assert_eq!(preview(&id, 50, 9, "w1").0, 200);
+    assert_eq!(params(&id), json!({ "period": 50 }));
+    let (status, body) = preview(&id, 20, 9, "w1");
+    assert_eq!((status, &body["error"]), (409, &json!("changed")), "{body}");
+    assert_eq!(
+        params(&id),
+        json!({ "period": 50 }),
+        "a stale expect applies nothing"
+    );
+
+    assert_eq!(gone("w1"), 1);
+    assert_eq!(
+        params(&id),
+        json!({ "period": 9 }),
+        "the closed window's preview reverted"
+    );
+
+    assert_eq!(preview(&id, 30, 9, "w1").0, 200);
+    let (status, body) = post(
+        json!({ "id": id, "params": { "period": 30 }, "was": { "period": 9 }, "expect": { "period": 30 } }),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(gone("w1"), 0, "Ok ended the lease");
+    assert_eq!(params(&id), json!({ "period": 30 }));
+
     // Undo acts on the focused pane: focus the chart's.
     let focused = kernel.verb(
         &format!("desk/{desk}/layout/focus_pane"),
         r#"{"pane_id":1}"#,
     );
-    let undone = kernel.verb(&format!("desk/{desk}/chart/undo"), "");
+    let undone = undo();
     assert_eq!(
         undone["act"], "edit indicator",
         "{undone} after focus {focused}"
     );
     assert_eq!(
-        params(),
+        params(&id),
+        json!({ "period": 9 }),
+        "one step back to the kept params"
+    );
+    let undone = undo();
+    assert_eq!(
+        undone["act"], "add indicator",
+        "no preview left a step: {undone}"
+    );
+
+    let id = kernel.bind(&chart, "sma", &json!({ "period": 5 }));
+    assert_eq!(post(json!({ "id": id, "params": { "period": 9 } })).0, 200);
+    assert_eq!(preview(&id, 50, 9, "w2").0, 200);
+    let undone = undo();
+    assert_eq!(undone["act"], "edit indicator", "{undone}");
+    assert_eq!(
+        params(&id),
         json!({ "period": 5 }),
         "the undo of 5 → 9 under the preview"
     );
-    assert_eq!(gone("w1"), 0, "the undo ended the lease");
+    assert_eq!(preview(&id, 40, 5, "w3").0, 200);
+    assert_eq!(gone("w3"), 1, "the undo ended the lease: w3 opened its own");
+    assert_eq!(gone("w2"), 0);
     assert_eq!(
-        params(),
+        params(&id),
         json!({ "period": 5 }),
         "nothing written back over it"
     );
 
-    assert_eq!(preview(50, 5, "old"), 200);
-    assert_eq!(preview(60, 50, "new"), 200);
+    assert_eq!(preview(&id, 50, 5, "old").0, 200);
+    assert_eq!(preview(&id, 60, 50, "new").0, 200);
     assert_eq!(
         gone("old"),
         0,
         "passed to the connection that previewed last"
     );
-    assert_eq!(params(), json!({ "period": 60 }));
+    assert_eq!(params(&id), json!({ "period": 60 }));
     assert_eq!(gone("new"), 1);
     assert_eq!(
-        params(),
+        params(&id),
         json!({ "period": 5 }),
         "its close reverts to the base"
     );

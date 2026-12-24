@@ -1101,13 +1101,6 @@ mod tests {
             .and_then(|r| r.value)
     }
 
-    #[test]
-    fn a_line_is_of_the_statement_its_kind_names() {
-        for (kind, ids, line) in LINES {
-            assert_eq!(line.kind(), *kind, "{line:?} of {ids:?}");
-        }
-    }
-
     /// One serves; of several the strictly most confident, a none below any
     /// number; a tie at the top serves the value its rows all state, else the
     /// listed concept's, else nothing.
@@ -1401,8 +1394,12 @@ mod tests {
     /// (`us-gaap_CommonStockValue`, `standard: null`), by the preferred concept
     /// where two tie, and never by an `UNREAD` concept mapped to a standard that
     /// means something else, while the true concepts under those ids still serve.
+    /// Every line is of the statement its kind names.
     #[test]
     fn a_line_is_served_by_the_concepts_that_mean_it_and_no_other() {
+        for (kind, ids, line) in LINES {
+            assert_eq!(line.kind(), *kind, "{line:?} of {ids:?}");
+        }
         let wmt = [
             (
                 "Revenue",

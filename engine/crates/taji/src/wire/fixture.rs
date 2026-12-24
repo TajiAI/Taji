@@ -2433,39 +2433,13 @@ fn the_wire_fixture_is_the_kernels() {
     );
 }
 
-/// Every core operation is listed by its plain-language title, and every
-/// title names an operation the document holds.
+/// The OpenAPI document is written for API readers. Each operation's one tag is
+/// its area; every core one is listed by its plain-language title, and every
+/// title names one the document holds. The rules every data product shares
+/// appear once (the `Market data` tag), never repeated per `/get/<product>`
+/// operation. No `description` carries a rustdoc intra-doc link (``[`X`]``).
 #[test]
-fn every_core_operation_has_a_title() {
-    let document = super::answers::document(&composed());
-    let mut ops = BTreeSet::new();
-    for (path, methods) in document["paths"].as_object().expect("paths") {
-        for (method, op) in methods.as_object().expect("operations") {
-            if op["x-taji"].get("plugin").is_some() {
-                continue;
-            }
-            let key = format!("{} {path}", method.to_uppercase());
-            let title = super::titles::TITLES.iter().find(|(k, _)| *k == key);
-            assert_eq!(
-                title.map(|(_, t)| json!(t)).as_ref(),
-                Some(&op["summary"]),
-                "{key}: add its title to wire/titles.rs"
-            );
-            ops.insert(key);
-        }
-    }
-    for (key, _) in super::titles::TITLES {
-        assert!(
-            ops.contains(*key),
-            "{key}: titled in wire/titles.rs but not served"
-        );
-    }
-}
-
-/// No `description` in the document carries a rustdoc intra-doc link
-/// (``[`X`]``): a `///` on a served type is written for API readers.
-#[test]
-fn no_description_carries_an_intra_doc_link() {
+fn the_document_is_written_for_api_readers() {
     fn walk(value: &Value, at: &str, found: &mut Vec<String>) {
         match value {
             Value::Object(map) => {
@@ -2486,21 +2460,39 @@ fn no_description_carries_an_intra_doc_link() {
             _ => {}
         }
     }
-    let mut found = Vec::new();
-    walk(&super::answers::document(&composed()), "", &mut found);
-    assert!(
-        found.is_empty(),
-        "descriptions with an intra-doc link (rewrite the `///` in plain words):\n{}",
-        found.join("\n")
-    );
-}
-
-/// The shared data product rules appear once in the OpenAPI document (the
-/// `Market data` tag), never repeated per `/get/<product>` operation, and each
-/// operation's one tag is its area.
-#[test]
-fn the_shared_data_rules_appear_once_in_the_document() {
     let document = super::answers::document(&composed());
+    let areas: Vec<&str> = super::routes::AREAS
+        .iter()
+        .map(|(name, ..)| *name)
+        .collect();
+    let mut ops = BTreeSet::new();
+    for (path, methods) in document["paths"].as_object().expect("paths") {
+        for (method, op) in methods.as_object().expect("operations") {
+            let key = format!("{} {path}", method.to_uppercase());
+            let tags = op["tags"].as_array().expect("tags");
+            assert!(
+                tags.len() == 1 && areas.contains(&tags[0].as_str().unwrap_or_default()),
+                "{key}: its one tag is not an area in `AREAS`: {tags:?}"
+            );
+            if op["x-taji"].get("plugin").is_some() {
+                continue;
+            }
+            let title = super::titles::TITLES.iter().find(|(k, _)| *k == key);
+            assert_eq!(
+                title.map(|(_, t)| json!(t)).as_ref(),
+                Some(&op["summary"]),
+                "{key}: add its title to wire/titles.rs"
+            );
+            ops.insert(key);
+        }
+    }
+    for (key, _) in super::titles::TITLES {
+        assert!(
+            ops.contains(*key),
+            "{key}: titled in wire/titles.rs but not served"
+        );
+    }
+
     let printed = text(&document);
     for needle in [
         "the rules every data product shares",
@@ -2513,38 +2505,28 @@ fn the_shared_data_rules_appear_once_in_the_document() {
             "`{needle}` should occur once in the document"
         );
     }
-    let areas: Vec<&str> = super::routes::AREAS
-        .iter()
-        .map(|(name, ..)| *name)
-        .collect();
-    for (path, ops) in document["paths"].as_object().expect("paths") {
-        for (method, op) in ops.as_object().expect("operations") {
-            let tags = op["tags"].as_array().expect("tags");
-            assert!(
-                tags.len() == 1 && areas.contains(&tags[0].as_str().unwrap_or_default()),
-                "{method} {path}: its one tag is not an area in `AREAS`: {tags:?}"
-            );
-        }
-    }
     for product in taji_brokerage::DataProduct::ALL {
         let route = format!("/get/{}", product.wire());
         let op = &document["paths"][&route]["get"];
         assert_eq!(op["tags"], json!(["Market data"]), "{route}");
-        assert!(
-            !op["description"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("the rules every data product shares"),
-            "{route}: operation description repeats shared rules"
-        );
-        assert!(
-            !op["summary"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("the rules every data product shares"),
-            "{route}: operation summary carries shared rules"
-        );
+        for said in ["description", "summary"] {
+            assert!(
+                !op[said]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("the rules every data product shares"),
+                "{route}: its {said} repeats the shared rules"
+            );
+        }
     }
+
+    let mut found = Vec::new();
+    walk(&document, "", &mut found);
+    assert!(
+        found.is_empty(),
+        "descriptions with an intra-doc link (rewrite the `///` in plain words):\n{}",
+        found.join("\n")
+    );
 }
 
 /// Recorded fixtures that are a typed route's answer, as (fixture name,

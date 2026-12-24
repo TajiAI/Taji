@@ -1062,21 +1062,32 @@ pub(crate) mod tests {
             .map(|l| l.verified.clone())
     }
 
-    /// Turning approvals on holds every row of the account armed by `local`:
-    /// a Kernel `approvals_on`, signed into the vault's index and told once.
-    /// Turning them off, a reload and a restart lift nothing.
+    /// Turning approvals on holds a row of the account armed by `local`: a
+    /// Kernel `approvals_on`, signed into the vault's index and told once.
+    /// No resume lifts it: while the approvals are on it is a by-hand row's
+    /// (O2), closed by hand with arming, and once they are off it lifts
+    /// nothing. Nor does turning them off, a reload or a restart. Proposed
+    /// again the key arms on the by-hand sheet token alone, which lifts it:
+    /// `local` and the plain sheet arm nothing.
     #[test]
-    fn turning_approvals_on_holds_the_accounts_local_armed_rows() {
+    fn a_row_held_approvals_on_is_lifted_by_an_arm_by_hand_alone() {
         let mut bench = Bench::new(as_is);
         armed_locally(&mut bench, "buyer");
         let vault = opened(&bench.desk);
         switch(&mut bench, true, Some(&vault));
         assert!(!bench.in_force("buyer"));
-        let held = bench.conditions("buyer").expect("held");
-        assert!(held.starts_with("approvals_on"), "{held}");
-        let root = bench.state.root();
-        let holder = taji_trading::strategy::Holder::Kernel;
-        assert!(root.held(&key("buyer").seat()).contains_key(&holder));
+        let words = bench.conditions("buyer").expect("held");
+        assert!(words.starts_with("approvals_on"), "{words}");
+        assert!(held(&bench, "buyer").contains_key(&Holder::Kernel));
+
+        for token in [TOKEN, "test-sheet"] {
+            let resumed = bench.asked(token, "buyer", "resume");
+            assert_eq!(resumed, (403, json!("hand")), "a resume by {token}");
+        }
+        let resumed = bench.asked(HAND_SHEET, "buyer", "resume");
+        assert_eq!(resumed, (409, json!("live_closed")));
+        assert!(!bench.in_force("buyer"), "no resume lifts it");
+        assert!(held(&bench, "buyer").contains_key(&Holder::Kernel));
 
         switch(&mut bench, false, Some(&vault));
         bench.loaded();
@@ -1103,36 +1114,33 @@ pub(crate) mod tests {
             .filter(|row| row["strategy"]["conditions"] == json!(["approvals_on"]))
             .collect();
         assert_eq!(told.len(), 1, "{told:?}");
-    }
 
-    /// A key held `approvals_on` arms again on the by-hand sheet token alone,
-    /// whatever its account's approvals are now: `local` and the plain sheet
-    /// arm nothing, and the arm by hand lifts it.
-    #[test]
-    fn a_key_held_approvals_on_arms_again_by_hand_alone() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
-        let vault = opened(&bench.desk);
-        switch(&mut bench, true, Some(&vault));
-        switch(&mut bench, false, Some(&vault));
+        let (status, resumed) = bench.asked(TOKEN, "buyer", "resume");
+        assert_eq!(status, 200, "{resumed}");
+        assert_eq!(resumed["lifted"], json!([]));
+        assert_eq!(resumed["conditions"], json!(["approvals_on"]));
+        assert_eq!(resumed["state"], "held");
+        assert!(!bench.in_force("buyer"), "a resume once they are off");
+        assert!(signed_approvals_on(&bench, "buyer"));
+
         bench.propose("buyer", "child", "");
         let digest = bench.digest("buyer");
         for token in [TOKEN, "test-sheet"] {
             assert_eq!(
                 bench.arm(token, "buyer", &digest),
                 (403, json!("hand")),
-                "{token}"
+                "an arm by {token}"
             );
         }
         assert!(proposed_at(&bench, "buyer"));
         bench.loaded();
-        assert!(!bench.in_force("buyer"));
+        assert!(!bench.in_force("buyer"), "a refused arm lifts nothing");
         assert!(signed_approvals_on(&bench, "buyer"));
 
         assert_eq!(bench.arm(HAND_SHEET, "buyer", &digest).0, 200);
         assert!(!signed_approvals_on(&bench, "buyer"));
         bench.loaded();
-        assert!(bench.in_force("buyer"));
+        assert!(bench.in_force("buyer"), "an arm by hand lifts it");
         assert_eq!(bench.conditions("buyer"), None);
     }
 
@@ -1161,34 +1169,6 @@ pub(crate) mod tests {
         assert!(signed_approvals_on(&bench, "buyer"));
         assert!(!bench.in_force("buyer"));
         assert!(!bench.state.unsigned_approvals_on(&account));
-    }
-
-    /// `resume` never lifts `approvals_on`: while the approvals are on it is
-    /// a by-hand row's (O2), closed by hand with arming, and once they are off
-    /// it lifts nothing it holds.
-    #[test]
-    fn resume_does_not_lift_approvals_on() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
-        let vault = opened(&bench.desk);
-        switch(&mut bench, true, Some(&vault));
-        for token in [TOKEN, "test-sheet"] {
-            let resumed = bench.asked(token, "buyer", "resume");
-            assert_eq!(resumed, (403, json!("hand")), "{token}");
-        }
-        let resumed = bench.asked(HAND_SHEET, "buyer", "resume");
-        assert_eq!(resumed, (409, json!("live_closed")));
-        assert!(!bench.in_force("buyer"));
-        assert!(held(&bench, "buyer").contains_key(&Holder::Kernel));
-
-        switch(&mut bench, false, Some(&vault));
-        let (status, resumed) = bench.asked(TOKEN, "buyer", "resume");
-        assert_eq!(status, 200, "{resumed}");
-        assert_eq!(resumed["lifted"], json!([]));
-        assert_eq!(resumed["conditions"], json!(["approvals_on"]));
-        assert_eq!(resumed["state"], "held");
-        assert!(!bench.in_force("buyer"));
-        assert!(signed_approvals_on(&bench, "buyer"));
     }
 
     #[test]
@@ -1270,13 +1250,22 @@ pub(crate) mod tests {
         }
     }
 
-    /// An armed key proposed anew arms on the new form alone, and the new row
-    /// stands in the old one's place.
+    /// Arming needs the open vault, a sim row's too: nothing moves under a
+    /// locked one. Once armed, a key proposed anew arms on the new form
+    /// alone, and the new row stands in the old one's place.
     #[test]
-    fn an_armed_key_proposed_again_arms_on_its_new_form_alone() {
+    fn an_arm_needs_the_open_vault_and_the_form_its_key_was_last_proposed_with() {
         let mut bench = Bench::new(as_is);
         bench.propose("buyer", "child", "Buys SPY.");
         let first = bench.digest("buyer");
+        let locked = opened(&bench.desk);
+        locked.lock();
+        bench.moved(|now| now.vault = Some(locked));
+        assert_eq!(bench.arm(TOKEN, "buyer", &first), (409, json!("locked")));
+        assert!(!armed_at(&bench, "buyer") && proposed_at(&bench, "buyer"));
+
+        let open = opened(&bench.desk);
+        bench.moved(|now| now.vault = Some(open));
         assert_eq!(bench.arm(TOKEN, "buyer", &first).0, 200);
         bench.loaded();
         let row = |bench: &Bench| {
@@ -1296,20 +1285,6 @@ pub(crate) mod tests {
         assert_ne!(row(&bench), was);
         bench.loaded();
         assert!(bench.in_force("buyer"));
-    }
-
-    /// Arming needs the open vault, a sim row's too: nothing moves under a
-    /// locked one.
-    #[test]
-    fn an_arm_under_a_locked_vault_is_409_locked() {
-        let mut bench = Bench::new(as_is);
-        bench.propose("buyer", "child", "");
-        let digest = bench.digest("buyer");
-        let locked = opened(&bench.desk);
-        locked.lock();
-        bench.moved(|now| now.vault = Some(locked));
-        assert_eq!(bench.arm(TOKEN, "buyer", &digest), (409, json!("locked")));
-        assert!(!armed_at(&bench, "buyer") && proposed_at(&bench, "buyer"));
     }
 
     /// The arm form is the kernel's lines, the plugin's words, their digest,
@@ -1382,11 +1357,15 @@ done
         )
     }
 
-    /// A plugin rebuilt after you armed it proposes its new program: the row
-    /// keeps running the bytes you armed, and the new ones start only once
-    /// you arm them.
+    /// A row runs the bytes you armed. A plugin rebuilt after you armed it
+    /// proposes its new program: the row keeps running the old one, and the
+    /// new one starts only once you arm it. An arm that fails once its
+    /// proposal moved (`registry::arm` replaces `snapshot/` before the row is
+    /// signed) leaves the old row facing new bytes: its next start finds the
+    /// snapshot not as armed, holds the row `program_changed`, and never runs
+    /// them under the old consent.
     #[test]
-    fn a_rebuilt_binary_is_not_started_until_armed_again() {
+    fn a_child_row_runs_the_bytes_you_armed_and_no_others() {
         let clocked = Clocked::new();
         let mut bench = bench(&clocked);
         program(&bench.desk, &marking("first"));
@@ -1418,25 +1397,7 @@ done
         taji_types::testing::until("the rebuild ran once armed", || {
             read().ends_with("rebuilt\n")
         });
-        bench.desk.rt.block_on(bench.state.stop_children());
-    }
-
-    /// An arm that fails once its proposal moved (`registry::arm` replaces
-    /// `snapshot/` before the row is signed) leaves the old row facing new
-    /// bytes: its next start finds the snapshot not as armed, holds the row
-    /// `program_changed`, and never runs them under the old consent.
-    #[test]
-    fn a_snapshot_moved_before_its_row_is_signed_is_held_and_never_runs() {
-        let clocked = Clocked::new();
-        let mut bench = bench(&clocked);
-        program(&bench.desk, &marking("first"));
-        bench.propose("buyer", "child", "");
-        let first = bench.digest("buyer");
-        assert_eq!(bench.arm(TOKEN, "buyer", &first).0, 200);
-        bench.loaded();
-        let ran = home(&bench.desk, &key("buyer")).join("ran");
-        let read = || std::fs::read_to_string(&ran).unwrap_or_default();
-        taji_types::testing::until("the armed program ran", || read() == "first\n");
+        assert!(bench.in_force("buyer"));
 
         program(&bench.desk, &marking("unsigned"));
         bench.propose("buyer", "child", "");
@@ -1465,7 +1426,7 @@ done
         let held = bench.conditions("buyer").expect("held");
         assert_eq!(held, "its program changed after you armed it");
         assert!(!bench.in_force("buyer"));
-        assert_eq!(read(), "first\n", "the unsigned bytes never ran");
+        assert_eq!(read(), "first\nrebuilt\n", "the unsigned bytes never ran");
         bench.desk.rt.block_on(bench.state.stop_children());
     }
 }

@@ -202,7 +202,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_root_is_platform_native() {
+    fn the_default_root_is_platform_native_and_no_test_builds() {
         let root = default_root().expect("a home directory");
         #[cfg(target_os = "macos")]
         assert_eq!(
@@ -216,6 +216,10 @@ mod tests {
             root.ends_with(r"AppData\Local\Taji\store"),
             "Windows default should sit under %LOCALAPPDATA%, got {root:?}"
         );
+
+        let fallback = fallback_root().unwrap();
+        assert!(fallback.starts_with(std::env::temp_dir()));
+        assert_ne!(Some(fallback), default_root());
     }
 
     #[cfg(not(windows))]
@@ -247,12 +251,5 @@ mod tests {
             dataset_id("bars:alpaca:AAPL:1m:split-spinoff"),
             1_636_433_291_353_555_640
         );
-    }
-
-    #[test]
-    fn a_test_build_never_falls_back_to_the_users_store() {
-        let fallback = fallback_root().unwrap();
-        assert!(fallback.starts_with(std::env::temp_dir()));
-        assert_ne!(Some(fallback), default_root());
     }
 }

@@ -183,8 +183,10 @@ mod tests {
         ]
     }
 
+    /// A missing field is none and a malformed body empty. A story the feed lists under two groups is one story: the
+    /// limit counts it once.
     #[test]
-    fn news_maps_every_story_a_missing_field_none_and_a_malformed_body_empty() {
+    fn news_maps_every_story_and_a_limit_keeps_the_newest_one_listed_twice_counted_once() {
         let rows = news_rows(&feed());
         let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["s1", "s2", "s3"]);
@@ -217,11 +219,7 @@ mod tests {
         }
         let wrong = json!({"results": [{"contents": [{"id": 1, "data": {"title": 2, "published_at": 3}}]}]});
         assert!(news_rows(&wrong).is_empty(), "each field of a wrong type");
-    }
 
-    /// A story the feed lists under two groups is one story: the limit counts it once.
-    #[test]
-    fn a_limit_keeps_the_newest_stories_one_listed_twice_counted_once() {
         let kept =
             |feed: &Value| -> Vec<String> { news_rows(feed).into_iter().map(|r| r.id).collect() };
         let mut cut = feed();

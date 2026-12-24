@@ -575,7 +575,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn link_reports_each_step_and_url_then_reaches_and_keeps_serving() {
+    async fn link_reports_each_step_and_url_then_reaches_and_serves_until_stopped() {
         let h = harness(|_| {
             vec![
                 say(&format!(r#"{{"auth":"{AUTH}"}}"#)),
@@ -625,6 +625,11 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(offline).unwrap(), OFFLINE);
         assert!(h.arm.live.lock().await.is_some(), "link keeps its sidecar");
+
+        // The stop returns once the sidecar has exited, its end asked, so uncounted.
+        h.arm.stop().await;
+        assert_eq!(h.log(), ["anew", "start 1", "closed", "exit 0 asked"]);
+        assert!(h.arm.live.lock().await.is_none());
     }
 
     #[tokio::test]
@@ -834,15 +839,6 @@ mod tests {
             task.abort();
             let _ = task.await;
         }
-    }
-
-    #[tokio::test]
-    async fn stop_ends_the_sidecar_uncounted_and_returns_once_it_has_exited() {
-        let h = harness(|_| vec![say(UP)]);
-        h.arm.link(to(), &Report::new(|_| {})).await.unwrap();
-        h.arm.stop().await;
-        assert_eq!(h.log(), ["anew", "start 1", "closed", "exit 0 asked"]);
-        assert!(h.arm.live.lock().await.is_none());
     }
 
     #[tokio::test(start_paused = true)]

@@ -3724,62 +3724,62 @@ pub(crate) mod tests {
         intent
     }
 
-    /// The POST landed, the process died before its answer. Where the venue echoes the ref the
-    /// reboot adopts the order, and nothing is posted again.
+    /// The POST landed, the process died before its answer: nothing is posted
+    /// again. Where the venue echoes the ref the reboot adopts the order.
+    /// Where it echoes none the intent ends unknown, never rejected, and the
+    /// venue's order is on the account's venue-held rows from the first pass on.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_kill_mid_post_is_adopted_off_the_echoed_ref() {
-        let dir = tempfile::tempdir().unwrap();
-        let (sim, ops) = crate::arms::sim_arm(None, None).unwrap();
-        let intent = resting_intent();
-        let placed = sim.place_order("", &intent).await.unwrap();
-        let (root, journal) = booted_after_a_kill(dir.path(), ops, &intent).await;
-        root.sighted(ACCOUNT).await.unwrap();
-        let events = journal.events_since(ACCOUNT, None).await.unwrap();
-        assert!(events.iter().any(|e| matches!(
-            &e.kind,
-            stadium::event::EventKind::OrderAcked { intent_id, order_id, .. }
-                if *intent_id == intent.intent_id && *order_id == placed.order_id
-        )));
-        let listed = sim
-            .orders_since("", ACCOUNT, jiff::Timestamp::UNIX_EPOCH)
-            .await
-            .unwrap();
-        assert_eq!(listed.len(), 1, "posted once: {listed:?}");
-    }
-
-    /// Where it echoes none the intent ends unknown, never rejected, and the venue's order is on
-    /// the account's venue-held rows from the first pass on, posted once.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_kill_mid_post_surfaces_the_venues_order_where_no_ref_echoes() {
-        let dir = tempfile::tempdir().unwrap();
-        let (sim, ops) = crate::arms::sim_arm(None, None).unwrap();
-        let intent = resting_intent();
-        let placed = sim.place_order("", &intent).await.unwrap();
-        let (root, journal) =
-            booted_after_a_kill(dir.path(), Arc::new(Unstaked(ops, None)), &intent).await;
-        for _ in 0..4 {
-            root.sighted(ACCOUNT).await.unwrap();
-            let held = root.read_model().venue_held().orders(ACCOUNT);
-            assert_eq!(held.len(), 1, "{held:?}");
-            assert_eq!(held[0].order_id, placed.order_id);
+    async fn a_kill_mid_post_is_adopted_off_the_echoed_ref_or_surfaced_as_the_venues_order() {
+        use stadium::event::{EventKind, TerminalState};
+        for echoed in [true, false] {
+            eprintln!("case: the ref echoed: {echoed}");
+            let dir = tempfile::tempdir().unwrap();
+            let (sim, ops) = crate::arms::sim_arm(None, None).unwrap();
+            let venue: Arc<dyn ExecutionOps> = if echoed {
+                ops
+            } else {
+                Arc::new(Unstaked(ops, None))
+            };
+            let intent = resting_intent();
+            let placed = sim.place_order("", &intent).await.unwrap();
+            let (root, journal) = booted_after_a_kill(dir.path(), venue, &intent).await;
+            if echoed {
+                root.sighted(ACCOUNT).await.unwrap();
+                let events = journal.events_since(ACCOUNT, None).await.unwrap();
+                assert!(events.iter().any(|e| matches!(
+                    &e.kind,
+                    EventKind::OrderAcked { intent_id, order_id, .. }
+                        if *intent_id == intent.intent_id && *order_id == placed.order_id
+                )));
+            } else {
+                for _ in 0..4 {
+                    root.sighted(ACCOUNT).await.unwrap();
+                    let held = root.read_model().venue_held().orders(ACCOUNT);
+                    assert_eq!(held.len(), 1, "{held:?}");
+                    assert_eq!(held[0].order_id, placed.order_id);
+                }
+                let events = journal.events_since(ACCOUNT, None).await.unwrap();
+                assert!(events.iter().any(|e| matches!(
+                    &e.kind,
+                    EventKind::OrderTerminated { intent_id, state, .. }
+                        if *intent_id == intent.intent_id && *state == TerminalState::Unknown
+                )));
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| matches!(&e.kind, EventKind::IntentRejected { .. }))
+                );
+            }
+            let listed = sim
+                .orders_since("", ACCOUNT, jiff::Timestamp::UNIX_EPOCH)
+                .await
+                .unwrap();
+            assert_eq!(
+                listed.len(),
+                1,
+                "the ref echoed: {echoed}: posted once: {listed:?}"
+            );
         }
-        let events = journal.events_since(ACCOUNT, None).await.unwrap();
-        assert!(events.iter().any(|e| matches!(
-            &e.kind,
-            stadium::event::EventKind::OrderTerminated { intent_id, state, .. }
-                if *intent_id == intent.intent_id
-                    && *state == stadium::event::TerminalState::Unknown
-        )));
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(&e.kind, stadium::event::EventKind::IntentRejected { .. }))
-        );
-        let listed = sim
-            .orders_since("", ACCOUNT, jiff::Timestamp::UNIX_EPOCH)
-            .await
-            .unwrap();
-        assert_eq!(listed.len(), 1, "posted once: {listed:?}");
     }
 
     /// A root replaced while its POST is out, on a venue that echoes no ref:
@@ -3961,39 +3961,43 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// [`booted_filled_while_down`]'s AAPL rows on each of five passes.
-    async fn filled_while_down(
-        wrap: fn(Arc<dyn ExecutionOps>) -> Arc<dyn ExecutionOps>,
-    ) -> Vec<Vec<crate::read_model::BookRow>> {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_filled_while_down(dir.path(), wrap).await;
-        let mut passes = Vec::new();
-        for _ in 0..5 {
-            root.sighted(ACCOUNT).await.unwrap();
-            passes.push(aapl_rows(&root));
-        }
-        passes
-    }
-
     /// The 10 AAPL that filled while Taji was down are on the book once, at every
     /// pass. Where the ref echoes (the sim) the reboot adopts the order and its
     /// fill: they are ours, with no mark. Where none echoes the lost intent claims
     /// the leg as a break, and a staked ref the venue never echoes proves nothing
-    /// by its absence: the row is venue-held and unconfirmed.
+    /// by its absence: the row is venue-held and unconfirmed, until the operator
+    /// adopts the confirmed break and it is the book's own, unmarked, once.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_kill_mid_post_that_filled_is_booked_once_and_ours_only_where_the_ref_echoes() {
+    async fn a_kill_mid_post_that_filled_is_booked_once_ours_by_the_echoed_ref_or_the_adopted_break()
+     {
         type Wrap = fn(Arc<dyn ExecutionOps>) -> Arc<dyn ExecutionOps>;
-        let venues: [(&str, Wrap, bool); 3] = [
-            ("a ref echoed", |ops| ops, true),
-            ("none staked", |ops| Arc::new(Unstaked(ops, None)), false),
+        let claim = |root: &TradingRoot| {
+            root.read_model()
+                .breaks(ACCOUNT)
+                .into_iter()
+                .find(|b| b.kind == crate::read_model::BreakKind::UnconfirmedQuantity)
+        };
+        let venues: [(&str, Wrap, bool, bool); 3] = [
+            ("a ref echoed", |ops| ops, true, false),
+            (
+                "none staked",
+                |ops| Arc::new(Unstaked(ops, None)),
+                false,
+                true,
+            ),
             (
                 "one staked, not echoed",
                 |ops| Arc::new(Unechoed(ops)),
                 false,
+                false,
             ),
         ];
-        for (case, wrap, ours) in venues {
-            for (pass, rows) in filled_while_down(wrap).await.iter().enumerate() {
+        for (case, wrap, ours, adopts) in venues {
+            let dir = tempfile::tempdir().unwrap();
+            let root = booted_filled_while_down(dir.path(), wrap).await;
+            for pass in 0..5 {
+                root.sighted(ACCOUNT).await.unwrap();
+                let rows = aapl_rows(&root);
                 assert_eq!(rows.len(), 1, "{case}, pass {pass}: {rows:?}");
                 assert_eq!(rows[0].net, Decimal::new(10, 0), "{case}, pass {pass}");
                 assert_eq!(
@@ -4002,49 +4006,31 @@ pub(crate) mod tests {
                     "{case}, pass {pass}: {rows:?}"
                 );
             }
-        }
-    }
-
-    /// The operator adopts the confirmed break: the 10 AAPL become the book's own, unmarked, once.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_unconfirmed_row_is_unmarked_once_its_break_is_adopted() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = booted_filled_while_down(dir.path(), |ops| Arc::new(Unstaked(ops, None))).await;
-        let claim = |root: &TradingRoot| {
-            root.read_model()
-                .breaks(ACCOUNT)
-                .into_iter()
-                .find(|b| b.kind == crate::read_model::BreakKind::UnconfirmedQuantity)
-        };
-        let mut confirmed = None;
-        for _ in 0..5 {
-            root.sighted(ACCOUNT).await.unwrap();
-            confirmed = claim(&root).filter(|b| b.confirmed);
-            if confirmed.is_some() {
-                break;
+            if !adopts {
+                continue;
             }
+            let confirmed = claim(&root)
+                .filter(|b| b.confirmed)
+                .expect("the lost intent's claim confirms");
+            root.adopt_break(
+                ACCOUNT,
+                confirmed.break_id,
+                "the fill was ours",
+                Some(InstrumentClass::Equity),
+            )
+            .await
+            .unwrap();
+            root.sighted(ACCOUNT).await.unwrap();
+            assert!(
+                claim(&root).is_none(),
+                "{:?}",
+                root.read_model().breaks(ACCOUNT)
+            );
+            let rows = aapl_rows(&root);
+            assert_eq!(rows.len(), 1, "adopted: {rows:?}");
+            assert_eq!(rows[0].net, Decimal::new(10, 0), "adopted");
+            assert!(!rows[0].venue_held && !rows[0].unconfirmed, "{rows:?}");
         }
-        let confirmed = confirmed.expect("the lost intent's claim confirms");
-        assert!(aapl_rows(&root)[0].unconfirmed);
-
-        root.adopt_break(
-            ACCOUNT,
-            confirmed.break_id,
-            "the fill was ours",
-            Some(InstrumentClass::Equity),
-        )
-        .await
-        .unwrap();
-        root.sighted(ACCOUNT).await.unwrap();
-        assert!(
-            claim(&root).is_none(),
-            "{:?}",
-            root.read_model().breaks(ACCOUNT)
-        );
-        let rows = aapl_rows(&root);
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0].net, Decimal::new(10, 0));
-        assert!(!rows[0].venue_held && !rows[0].unconfirmed, "{rows:?}");
     }
 
     /// A pass whose only news is a venue-held row's `unconfirmed` clearing still wakes the
@@ -5010,24 +4996,53 @@ pub(crate) mod tests {
         (read_model, limited, listings, refresh, wakes, driver)
     }
 
-    /// A refused listing is not asked again before its release, whatever the
-    /// cadence or a refresh says. A release shorter than the cadence still waits
-    /// the cadence: passing at each release held two TradeStation SIM rows' shared
-    /// read budgets at their cap (2026-11-19).
+    /// A rate-limited listing seats `paused_until` and nothing of the venue, and
+    /// is not asked again before its release, whatever the cadence or a refresh
+    /// says; a good pass at its release then clears it. A release shorter than
+    /// the cadence still waits the cadence: passing at each release held two
+    /// TradeStation SIM rows' shared read budgets at their cap (2026-11-19).
     #[tokio::test(start_paused = true)]
-    async fn a_rate_limited_pass_waits_for_its_release_and_its_cadence_before_reading_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_read_model, _limited, listings, refresh, _wakes, driver) =
-            limited_driver(dir.path(), std::time::Duration::from_secs(1), rate_limited);
-        let count = || listings.load(std::sync::atomic::Ordering::SeqCst);
-        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
-        assert_eq!(count(), 1, "the first pass was refused");
-        refresh.notify_one();
-        tokio::time::sleep(std::time::Duration::from_secs(58)).await;
-        assert_eq!(count(), 1, "nothing asked inside the 60 s release");
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        assert_eq!(count(), 2, "asked again once it freed");
-        driver.abort();
+    async fn a_rate_limited_pass_pauses_to_its_release_and_its_cadence_until_a_good_one_clears_it()
+    {
+        for cadence in [1, 3600] {
+            let case = format!("a cadence of {cadence} s");
+            let dir = tempfile::tempdir().unwrap();
+            let (read_model, limited, listings, refresh, _wakes, driver) = limited_driver(
+                dir.path(),
+                std::time::Duration::from_secs(cadence),
+                rate_limited,
+            );
+            let held = read_model.venue_held();
+            let count = || listings.load(std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+            assert_eq!(count(), 1, "{case}: the first pass was refused");
+            assert!(held.paused_until(ACCOUNT).is_some(), "{case}: paused");
+            assert!(
+                held.as_of(ACCOUNT).is_none(),
+                "{case}: the limited pass seated nothing"
+            );
+            refresh.notify_one();
+            tokio::time::sleep(std::time::Duration::from_secs(58)).await;
+            assert_eq!(count(), 1, "{case}: nothing asked inside the 60 s release");
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            assert_eq!(count(), 2, "{case}: asked again once it freed");
+
+            limited.store(false, std::sync::atomic::Ordering::SeqCst);
+            refresh.notify_one();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(61);
+            while held.paused_until(ACCOUNT).is_some() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{case}: still paused"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(
+                held.as_of(ACCOUNT).is_some(),
+                "{case}: the good pass seated the venue"
+            );
+            driver.abort();
+        }
 
         let dir = tempfile::tempdir().unwrap();
         let cadence = std::time::Duration::from_secs(5);
@@ -5040,41 +5055,6 @@ pub(crate) mod tests {
         assert!(
             (1..=10 / 5 + 1).contains(&asked),
             "{asked} listings in 10 s"
-        );
-    }
-
-    /// A venue that rate limits the listing: the pass ends, `paused_until` is
-    /// seated, and a refresh's pass at its release clears it.
-    #[tokio::test(start_paused = true)]
-    async fn a_rate_limited_pass_seats_paused_until_and_a_good_pass_clears_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let (read_model, limited, _listings, refresh, _wakes, _driver) = limited_driver(
-            dir.path(),
-            std::time::Duration::from_secs(3600),
-            rate_limited,
-        );
-        let held = read_model.venue_held();
-        let until = |want: bool| async move {
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(61);
-            while held.paused_until(ACCOUNT).is_some() != want {
-                assert!(tokio::time::Instant::now() < deadline, "paused != {want}");
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        };
-
-        refresh.notify_one();
-        until(true).await;
-        assert!(
-            held.as_of(ACCOUNT).is_none(),
-            "the limited pass seated nothing"
-        );
-
-        limited.store(false, std::sync::atomic::Ordering::SeqCst);
-        refresh.notify_one();
-        until(false).await;
-        assert!(
-            held.as_of(ACCOUNT).is_some(),
-            "the good pass seated the venue"
         );
     }
 
@@ -6034,11 +6014,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// A row set on the running root admits its seat's next order, and one
-    /// removed there refuses it.
+    /// A row set on the running root admits its seat's next order and journals
+    /// its discrepancy table, each refused before; one removed there refuses
+    /// the order.
     #[tokio::test]
-    async fn a_gate_row_added_admits_and_one_removed_refuses_the_next_submit_without_a_rebuild() {
+    async fn a_row_added_admits_its_seats_order_and_policy_and_one_removed_refuses_without_a_rebuild()
+     {
         use stadium::actor::SubmitOutcome;
+        let policy = stadium::discrepancy::HUMAN_POLICY;
         for (case, booted, set) in [
             ("added", Vec::new(), vec![breakout()]),
             ("removed", vec![breakout()], Vec::new()),
@@ -6054,9 +6037,21 @@ pub(crate) mod tests {
             let root = rows_root(dir.path(), booted.clone()).await;
             let before = breakout_buys(&root).await;
             assert!(admits(&booted, &before), "{case}, before: {before:?}");
+            if case == "added" {
+                let refused = root.declare_policy("desk/breakout", ACCOUNT, policy).await;
+                assert!(
+                    matches!(refused, Err(TradingError::Refused(_))),
+                    "{refused:?}"
+                );
+            }
             root.set_rows(set.clone()).await.expect("rows set");
             let after = breakout_buys(&root).await;
             assert!(admits(&set, &after), "{case}, after: {after:?}");
+            if case == "added" {
+                root.declare_policy("desk/breakout", ACCOUNT, policy)
+                    .await
+                    .expect("seated, it journals");
+            }
         }
     }
 
@@ -6268,24 +6263,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A seat's discrepancy table journals once a row set on the running root
-    /// seats it on the account.
-    #[tokio::test]
-    async fn a_row_added_declares_its_policy_without_a_rebuild() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), Vec::new()).await;
-        let policy = stadium::discrepancy::HUMAN_POLICY;
-        let refused = root.declare_policy("desk/breakout", ACCOUNT, policy).await;
-        assert!(
-            matches!(refused, Err(TradingError::Refused(_))),
-            "{refused:?}"
-        );
-        root.set_rows(vec![breakout()]).await.expect("rows set");
-        root.declare_policy("desk/breakout", ACCOUNT, policy)
-            .await
-            .expect("seated, it journals");
-    }
-
     /// A seat whose row was removed while it still holds a position the venue
     /// does not: the break confirmed after the removal halts that seat.
     #[tokio::test(flavor = "multi_thread")]
@@ -6322,9 +6299,10 @@ pub(crate) mod tests {
 
     /// A seat whose row was set on the running root holds an expired spread
     /// the venue still lists: past the next open, the settlement pass halts
-    /// that seat overdue.
+    /// that seat overdue. A row added after that halt latched has its seat
+    /// halted overdue by the next pass too.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_settlement_halt_after_a_row_change_scopes_the_new_source() {
+    async fn a_settlement_halt_reaches_a_row_set_since_the_boot_and_one_added_after_it_latched() {
         let dir = tempfile::tempdir().unwrap();
         let mut condor = breakout();
         condor.source = OrderSource::Seat("desk/condor".into());
@@ -6358,6 +6336,12 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
+        let halted_for = |seat: &OrderSource| {
+            root.read_model()
+                .halt(&HaltScope::Source(source_key(seat)))
+                .blocking
+                .map(|(_, taxonomy)| taxonomy)
+        };
         root.sighted(ACCOUNT).await.expect("a pass");
         root.set_rows(vec![condor.clone()]).await.expect("rows set");
         clock.set("2026-07-07T14:00:00Z".parse().unwrap());
@@ -6365,12 +6349,19 @@ pub(crate) mod tests {
         let scope = HaltScope::Source(source_key(&condor.source));
         held(&root, &scope, true).await;
         assert_eq!(
-            root.read_model()
-                .halt(&scope)
-                .blocking
-                .map(|(_, taxonomy)| taxonomy),
+            halted_for(&condor.source),
             Some(HaltTaxonomy::SettlementOverdue)
         );
+
+        let added = breakout();
+        root.set_rows(vec![condor, added.clone()])
+            .await
+            .expect("rows set");
+        let end = std::time::Instant::now() + taji_types::testing::HANG;
+        while halted_for(&added.source) != Some(HaltTaxonomy::SettlementOverdue) {
+            assert!(std::time::Instant::now() < end, "never halted");
+            root.sighted(ACCOUNT).await.expect("a pass");
+        }
     }
 
     /// A row set after the boot found holds.json unreadable is held by the
@@ -6398,68 +6389,6 @@ pub(crate) mod tests {
             ),
             "{refused:?}"
         );
-    }
-
-    /// A row added after the session's overdue halt latched: the next pass
-    /// halts the new seat overdue too.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_settlement_halt_reaches_a_row_added_after_it_latched() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut condor = breakout();
-        condor.source = OrderSource::Seat("desk/condor".into());
-        let journal = Arc::new(NotifyingJournal::in_memory());
-        expiring_spread(&journal, condor.source.clone()).await;
-        let (sim, ops) = crate::arms::sim_arm(None, None).unwrap();
-        sim.set_positions(
-            ACCOUNT,
-            SPREAD_LEGS
-                .iter()
-                .zip([-1, 1])
-                .map(|(id, qty)| InstrumentPosition {
-                    instrument_id: id.to_string(),
-                    side_quantity: Decimal::from(qty),
-                    avg_entry_price: Some(Decimal::ONE),
-                    current_price: None,
-                })
-                .collect(),
-        );
-        // Past Tuesday's open: overdue on the first pass.
-        let clock = Arc::new(stadium::clock::VirtualClock::new(
-            "2026-07-07T14:00:00Z".parse().unwrap(),
-        ));
-        let root = TradingRoot::boot_clocked(
-            &TradingConfig {
-                reconcile_cadence: std::time::Duration::from_secs(3600),
-                seat_gates: vec![condor.clone()],
-                ..sim_config(dir.path(), ACCOUNT)
-            },
-            BTreeMap::from([(ACCOUNT.to_string(), ops)]),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            journal,
-            Clock::Virtual(clock.clone()),
-        )
-        .await
-        .unwrap();
-        let overdue = |seat: &OrderSource| {
-            root.read_model()
-                .halt(&HaltScope::Source(source_key(seat)))
-                .blocking
-                .map(|(_, taxonomy)| taxonomy)
-                == Some(HaltTaxonomy::SettlementOverdue)
-        };
-        root.sighted(ACCOUNT).await.expect("a pass");
-        assert!(overdue(&condor.source));
-
-        let added = breakout();
-        root.set_rows(vec![condor.clone(), added.clone()])
-            .await
-            .expect("rows set");
-        let end = std::time::Instant::now() + taji_types::testing::HANG;
-        while !overdue(&added.source) {
-            assert!(std::time::Instant::now() < end, "never halted");
-            root.sighted(ACCOUNT).await.expect("a pass");
-        }
     }
 
     /// The sim, but its first order panics its actor.
@@ -6635,59 +6564,49 @@ pub(crate) mod tests {
     }
 
     /// A row change waiting on [`SECOND`]'s actor after [`ACCOUNT`]'s swapped:
-    /// the seat the first now admits is already one a break there halts.
+    /// the seat the first now admits is already one a break there halts, and
+    /// when the second answers the rows are in force, the caller still waiting
+    /// or gone.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_break_while_set_rows_waits_on_another_actor_halts_the_new_source() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = two_account_root(dir.path(), std::time::Duration::from_millis(200)).await;
-        let entry = breakout();
-        let paused = root
-            .handle(SECOND)
-            .unwrap()
-            .pause()
-            .await
-            .expect("the second actor is idle");
-        let setting = tokio::spawn({
-            let (root, rows) = (root.clone(), vec![entry.clone()]);
-            async move { root.set_rows(rows).await }
-        });
-        until_breakout_admitted(&root).await;
-        root.journal()
-            .append_money(&holds_ten(&entry))
-            .await
-            .unwrap();
-        held(&root, &HaltScope::Source(source_key(&entry.source)), true).await;
-        drop(paused);
-        setting.await.unwrap().expect("rows set");
-    }
-
-    /// A row change whose caller is gone once [`ACCOUNT`]'s actor swapped
-    /// still puts its rows in force when [`SECOND`]'s actor answers.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_set_rows_whose_caller_is_dropped_midway_still_puts_its_rows_in_force() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = two_account_root(dir.path(), std::time::Duration::from_secs(3600)).await;
-        let paused = root
-            .handle(SECOND)
-            .unwrap()
-            .pause()
-            .await
-            .expect("the second actor is idle");
-        let setting = tokio::spawn({
-            let root = root.clone();
-            async move { root.set_rows(vec![breakout()]).await }
-        });
-        until_breakout_admitted(&root).await;
-        setting.abort();
-        assert!(setting.await.is_err_and(|e| e.is_cancelled()));
-        drop(paused);
-        let policy = stadium::discrepancy::HUMAN_POLICY;
-        until_holds("in force", || async {
-            root.declare_policy("desk/breakout", ACCOUNT, policy)
+    async fn a_set_rows_waiting_on_an_actor_halts_its_new_source_on_a_break_and_outlives_its_caller()
+     {
+        for dropped in [false, true] {
+            eprintln!("case: the caller dropped: {dropped}");
+            let dir = tempfile::tempdir().unwrap();
+            let root = two_account_root(dir.path(), std::time::Duration::from_millis(200)).await;
+            let entry = breakout();
+            let paused = root
+                .handle(SECOND)
+                .unwrap()
+                .pause()
                 .await
-                .is_ok()
-        })
-        .await;
+                .expect("the second actor is idle");
+            let setting = tokio::spawn({
+                let (root, rows) = (root.clone(), vec![entry.clone()]);
+                async move { root.set_rows(rows).await }
+            });
+            until_breakout_admitted(&root).await;
+            root.journal()
+                .append_money(&holds_ten(&entry))
+                .await
+                .unwrap();
+            held(&root, &HaltScope::Source(source_key(&entry.source)), true).await;
+            if dropped {
+                setting.abort();
+                assert!(setting.await.is_err_and(|e| e.is_cancelled()));
+                drop(paused);
+            } else {
+                drop(paused);
+                setting.await.unwrap().expect("rows set");
+            }
+            let policy = stadium::discrepancy::HUMAN_POLICY;
+            until_holds("in force", || async {
+                root.declare_policy("desk/breakout", ACCOUNT, policy)
+                    .await
+                    .is_ok()
+            })
+            .await;
+        }
     }
 
     /// The id `desk/breakout`'s `order` on [`ACCOUNT`] rests under.
@@ -6832,23 +6751,25 @@ pub(crate) mod tests {
             })
     }
 
-    /// A hold cancels its seat's resting entry by the seat's own cancel, as
-    /// held, and names it, though `cancel_as` refuses a seat.
+    /// Your hold cancels its seat's resting entry by the seat's own cancel, as
+    /// held, and names it, though `cancel_as` refuses a seat. Your release then
+    /// lifts your own hold alone: your agent's and the source's stand, and so
+    /// does their refusal of the source's new orders.
     #[tokio::test]
-    async fn a_hold_cancels_a_seats_unfilled_entry_though_cancel_as_refuses_the_seat() {
+    async fn a_persons_hold_cancels_its_seats_entry_and_its_release_leaves_the_others_holds() {
         use stadium::actor::CancelOutcome;
+        use stadium::halt::Holder;
         let dir = tempfile::tempdir().unwrap();
         let root = rows_root(dir.path(), vec![breakout()]).await;
+        let seat = "desk/breakout";
         let id = breakout_rests(&root, resting(&root, "AMD", Side::Buy)).await;
-        let seat = OrderSource::Seat("desk/breakout".into());
-        let refused = root.cancel_as(&seat, ACCOUNT, id, "cancel").await;
+        let source = OrderSource::Seat(seat.into());
+        let refused = root.cancel_as(&source, ACCOUNT, id, "cancel").await;
         assert!(
             matches!(&refused, Err(TradingError::Refused(why)) if why == "a seat acts through the strategy door"),
             "{refused:?}"
         );
-        let held = (root.hold_as_person("desk/breakout", "stop"))
-            .await
-            .expect("held");
+        let held = root.hold_as_person(seat, "mine").await.expect("held");
         assert_eq!(held.cancelled, [(id, CancelOutcome::Canceled)]);
         assert!(held.left.is_empty(), "{:?}", held.left);
         assert_eq!(held.working, [id]);
@@ -6857,17 +6778,7 @@ pub(crate) mod tests {
             Some(stadium::event::TerminalState::Canceled)
         );
         assert_eq!(cancel_reason(&root, id).await.as_deref(), Some("held"));
-    }
 
-    /// Your release lifts your own hold alone: your agent's and the source's
-    /// stand, and so does its refusal of the source's new orders.
-    #[tokio::test]
-    async fn a_persons_release_leaves_an_agents_and_a_sources_hold() {
-        use stadium::halt::Holder;
-        let dir = tempfile::tempdir().unwrap();
-        let root = rows_root(dir.path(), vec![breakout()]).await;
-        let seat = "desk/breakout";
-        root.hold_as_person(seat, "mine").await.expect("held");
         root.hold_as_agent(seat, "the agent's").await.expect("held");
         root.hold(seat, Holder::Source, "its own")
             .await
@@ -7183,36 +7094,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// A hold made on one root refuses its seat's order on a root booted
-    /// after it on the same state dir, carrying nothing from the first.
+    /// A root being replaced (after its quiesce) changes nothing for the next:
+    /// a hold made late on it is answered unwritten and writes no
+    /// `holds.json`, and a row change is refused. A restart holds the seat the
+    /// root replacing it held, and not the seat held late, whose order its
+    /// config's rows admit.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_fresh_root_on_the_same_state_dir_keeps_a_requested_halt() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = rows_root(dir.path(), vec![breakout()]).await;
-        (first.hold("desk/breakout", stadium::halt::Holder::Person, "stop"))
-            .await
-            .expect("held");
-        drop(first);
-        let second = rows_root(dir.path(), vec![breakout()]).await;
-        let refused = breakout_buys(&second).await;
-        assert!(
-            matches!(
-                &refused,
-                stadium::actor::SubmitOutcome::Rejected(stadium::gate::RejectReason::Halted {
-                    taxonomy: HaltTaxonomy::Requested,
-                    ..
-                })
-            ),
-            "{refused:?}"
-        );
-    }
-
-    /// A hold made late on a root being replaced (after its quiesce) is
-    /// answered unwritten and writes no `holds.json`, so it drops no hold the
-    /// root replacing it made: a restart holds that root's seat, and not the
-    /// seat held late.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_late_hold_on_a_replaced_root_drops_no_hold_of_the_root_replacing_it() {
+    async fn a_late_hold_or_row_change_on_a_replaced_root_is_refused_and_a_restart_keeps_neither() {
         let dir = tempfile::tempdir().unwrap();
         let kept = crate::config::SeatGate {
             source: OrderSource::Seat("desk/kept".into()),
@@ -7234,6 +7122,8 @@ pub(crate) mod tests {
 
         let late = (first.hold("desk/kept", stadium::halt::Holder::Kernel, "late")).await;
         assert!(late.is_err(), "{late:?}");
+        let late = first.set_rows(vec![breakout()]).await;
+        assert!(late.is_err(), "{late:?}");
         drop(first);
         second.quiesce().await;
         drop(second);
@@ -7251,41 +7141,6 @@ pub(crate) mod tests {
             "{refused:?}"
         );
         let placed = seat_buys(&third, "desk/kept").await;
-        assert!(
-            matches!(placed, stadium::actor::SubmitOutcome::Accepted { .. }),
-            "{placed:?}"
-        );
-    }
-
-    /// A row change asked of a root being replaced (after its quiesce) is
-    /// refused, so the root booted next puts in force the rows its config
-    /// names.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_late_row_change_on_a_replaced_root_writes_no_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let kept = crate::config::SeatGate {
-            source: OrderSource::Seat("desk/kept".into()),
-            ..breakout()
-        };
-        let config = |carry: Carry| TradingConfig {
-            carry: Some(carry),
-            seat_gates: vec![breakout(), kept.clone()],
-            ..sim_config(dir.path(), ACCOUNT)
-        };
-        let quiet = || Carry::hub(Hub::quiet(tokio::runtime::Handle::current()));
-        let first = TradingRoot::boot(&config(quiet())).await.unwrap();
-        let reseated = config(first.carry());
-        first.quiesce().await;
-        let second = TradingRoot::boot(&reseated).await.unwrap();
-
-        let late = first.set_rows(vec![kept.clone()]).await;
-        assert!(late.is_err(), "{late:?}");
-        drop(first);
-        second.quiesce().await;
-        drop(second);
-
-        let third = TradingRoot::boot(&config(quiet())).await.unwrap();
-        let placed = breakout_buys(&third).await;
         assert!(
             matches!(placed, stadium::actor::SubmitOutcome::Accepted { .. }),
             "{placed:?}"
@@ -7315,9 +7170,10 @@ pub(crate) mod tests {
     /// An entry still resting when the kernel stopped, its seat held and no cancel
     /// run, or its row since removed, killed or failing its bounds, which is never
     /// in force: the next root on the state dir cancels it as it boots, though no
-    /// row names the seat.
+    /// row names the seat. That root carries nothing from the first, and keeps
+    /// the hold: the held seat's next order is refused.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_boot_cancels_the_entry_of_a_seat_held_or_of_a_row_removed_killed_or_out_of_bounds() {
+    async fn a_boot_keeps_a_hold_and_cancels_the_entry_of_a_seat_held_or_of_a_row_not_in_force() {
         let mut killed = breakout();
         killed.gate.kill = true;
         let mut unlisted = breakout();
@@ -7357,6 +7213,21 @@ pub(crate) mod tests {
                 Some(reason),
                 "{case}"
             );
+            if case == "held" {
+                let refused = breakout_buys(&second).await;
+                assert!(
+                    matches!(
+                        &refused,
+                        stadium::actor::SubmitOutcome::Rejected(
+                            stadium::gate::RejectReason::Halted {
+                                taxonomy: HaltTaxonomy::Requested,
+                                ..
+                            }
+                        )
+                    ),
+                    "{refused:?}"
+                );
+            }
         }
     }
 
@@ -7551,34 +7422,53 @@ pub(crate) mod tests {
 
     /// A boot row's resting entry is cancelled when the root's clock reaches
     /// the row's expiry, which its cancel names; so is an exit pair a flat seat
-    /// placed, which opens a position.
+    /// placed, which opens a position. An expiry that passed while no root ran
+    /// has the next root cancel the entry before its boot returns.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_boot_rows_entry_or_exit_pair_over_no_position_is_cancelled_at_its_expiry() {
-        for pair in [false, true] {
-            eprintln!("case: {}", if pair { "an exit pair" } else { "an entry" });
+    async fn a_boot_rows_order_over_no_position_is_cancelled_at_its_expiry_or_by_the_next_boot() {
+        for (case, pair, down) in [
+            ("an entry", false, false),
+            ("an exit pair", true, false),
+            ("an entry, no root up at its expiry", false, true),
+        ] {
+            eprintln!("case: {case}");
             let dir = tempfile::tempdir().unwrap();
             let clock = Arc::new(stadium::clock::VirtualClock::new(expiry_start()));
             let (_, ops) = crate::arms::sim_arm(None, None).unwrap();
             let journal = Arc::new(NotifyingJournal::in_memory());
-            let root = expiring_root(
-                dir.path(),
-                &clock,
-                ops,
-                journal,
-                vec![breakout_expiring(60)],
-            )
-            .await;
+            let boot = || {
+                expiring_root(
+                    dir.path(),
+                    &clock,
+                    ops.clone(),
+                    journal.clone(),
+                    vec![breakout_expiring(60)],
+                )
+            };
+            let mut root = boot().await;
             let order = if pair {
                 exit_pair(&root, Decimal::ONE)
             } else {
                 resting(&root, "AMD", Side::Buy)
             };
             let id = breakout_rests(&root, order).await;
-            clock.advance(60 * 60);
-            until_canceled(&root, id).await;
+            if down {
+                drop(root);
+                clock.advance(2 * 60 * 60);
+                root = boot().await;
+                assert_eq!(
+                    terminal_of(&root, id).await,
+                    Some(stadium::event::TerminalState::Canceled),
+                    "{case}"
+                );
+            } else {
+                clock.advance(60 * 60);
+                until_canceled(&root, id).await;
+            }
             assert_eq!(
                 cancel_reason(&root, id).await.as_deref(),
-                Some("row expired at 2026-07-06T16:00:00Z")
+                Some("row expired at 2026-07-06T16:00:00Z"),
+                "{case}"
             );
         }
     }
@@ -7645,43 +7535,6 @@ pub(crate) mod tests {
         assert!(
             !armed,
             "the old timer was armed while desk/condor's cancel was out"
-        );
-    }
-
-    /// A row whose expiry passed while no root ran: the next root cancels its
-    /// seat's resting entry before its boot returns, naming the expiry.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_expiry_passed_at_boot_cancels_at_assembly() {
-        let dir = tempfile::tempdir().unwrap();
-        let clock = Arc::new(stadium::clock::VirtualClock::new(expiry_start()));
-        let (_, ops) = crate::arms::sim_arm(None, None).unwrap();
-        let journal = Arc::new(NotifyingJournal::in_memory());
-        let first = expiring_root(
-            dir.path(),
-            &clock,
-            ops.clone(),
-            journal.clone(),
-            vec![breakout_expiring(60)],
-        )
-        .await;
-        let id = breakout_rests(&first, resting(&first, "AMD", Side::Buy)).await;
-        drop(first);
-        clock.advance(2 * 60 * 60);
-        let second = expiring_root(
-            dir.path(),
-            &clock,
-            ops,
-            journal,
-            vec![breakout_expiring(60)],
-        )
-        .await;
-        assert_eq!(
-            terminal_of(&second, id).await,
-            Some(stadium::event::TerminalState::Canceled)
-        );
-        assert_eq!(
-            cancel_reason(&second, id).await.as_deref(),
-            Some("row expired at 2026-07-06T16:00:00Z")
         );
     }
 
@@ -8371,9 +8224,11 @@ pub(crate) mod tests {
 
     /// The sim's book and its ledger outlive the process: a limit resting
     /// before a relaunch is open after it, in the fold and at the venue, and
-    /// the boot reconcile finds the two agreeing.
+    /// the boot reconcile finds the two agreeing. A tail torn off the journal
+    /// costs the next relaunch nothing but the half line; a bad line inside the
+    /// file unbinds that account, named, and the root still boots.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_sim_order_survives_a_relaunch() {
+    async fn a_sim_order_survives_a_relaunch_and_a_torn_tail_and_a_bad_line_unbinds_its_account() {
         use crate::hub::tests::{FakeStream, hub_over};
         let dir = tempfile::tempdir().unwrap();
         let config = TradingConfig {
@@ -8422,6 +8277,26 @@ pub(crate) mod tests {
         assert!(!second.read_model().halt(&HaltScope::Global).is_halted());
         assert!(!second.read_model().halt(&human).is_halted());
         assert!(dir.path().join("journal/taji_sim.jsonl").exists());
+        drop(second);
+
+        let path = config.journal_path("taji_sim");
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str("{\"stream_id\":\"taji_sim\",\"ts\":\"2026-10-09T05:5");
+        std::fs::write(&path, &text).unwrap();
+        let torn = TradingRoot::boot(&config).await.unwrap();
+        assert!(torn.unbound().is_empty(), "{:?}", torn.unbound());
+        assert!(torn.handle("taji_sim").is_some());
+        assert_eq!(torn.read_model().open_orders("taji_sim"), [id]);
+        drop(torn);
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (_, rest) = text.split_once('\n').unwrap();
+        std::fs::write(&path, format!("garbage\n{rest}")).unwrap();
+        let corrupt = TradingRoot::boot(&config).await.unwrap();
+        let why = &corrupt.unbound()["taji_sim"];
+        assert!(why.starts_with("journal: "), "{why}");
+        assert!(why.contains(" line 1: "), "{why}");
+        assert!(corrupt.handle("taji_sim").is_none());
     }
 
     /// The root booted after one that latched `taxonomy` on `scope` on a sim
@@ -8517,41 +8392,17 @@ pub(crate) mod tests {
         );
     }
 
+    /// A halt whose cause stands (a journal that takes no write, a task that
+    /// died) is not resumed until Taji starts again, and the restart keeps it.
+    /// There a resume naming another reason lifts nothing, one naming its own
+    /// lifts it, and the next restart keeps it lifted.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_resume_lifts_a_restored_halt_and_the_next_restart_keeps_it_lifted() {
-        let dir = tempfile::tempdir().unwrap();
-        let taxonomy = HaltTaxonomy::JournalUnavailable;
-        let second = rebooted_after(dir.path(), false, HaltScope::Global, taxonomy).await;
-        assert_eq!(
-            unresumed(&second, "another").await,
-            (
-                Word::Moved,
-                "trading is halted for another reason now: latched".into()
-            )
-        );
-        refused_under_global(&second, taxonomy).await;
-
-        second.resume("latched").await.expect("resumed");
-        assert_eq!(unresumed(&second, "latched").await.0, Word::NotHalted);
-        accepted(&second).await;
-        second.quiesce().await;
-        drop(second);
-
-        let third = TradingRoot::boot(&sim_config(dir.path(), "taji_sim"))
-            .await
-            .unwrap();
-        assert!(!third.read_model().halt(&HaltScope::Global).is_halted());
-        accepted(&third).await;
-    }
-
-    /// A journal that takes no write, and a task that died, each keep the halt until Taji starts
-    /// again.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_resume_is_refused_while_the_cause_stands() {
+    async fn a_halt_is_resumed_once_a_restart_ends_its_cause_and_the_next_keeps_it_lifted() {
         for (taxonomy, says) in [
             (HaltTaxonomy::JournalUnavailable, "journal append"),
             (HaltTaxonomy::ActorTaskDied, "Restart Taji, then resume"),
         ] {
+            eprintln!("case: {taxonomy:?}");
             let dir = tempfile::tempdir().unwrap();
             let config = sim_config(dir.path(), "taji_sim");
             let root = TradingRoot::boot(&config).await.unwrap();
@@ -8569,10 +8420,26 @@ pub(crate) mod tests {
             root.quiesce().await;
             drop(root);
 
-            let next = TradingRoot::boot(&config).await.unwrap();
-            refused_under_global(&next, taxonomy).await;
-            next.resume("the cause").await.expect("resumed");
-            accepted(&next).await;
+            let second = TradingRoot::boot(&config).await.unwrap();
+            refused_under_global(&second, taxonomy).await;
+            assert_eq!(
+                unresumed(&second, "another").await,
+                (
+                    Word::Moved,
+                    "trading is halted for another reason now: the cause".into()
+                )
+            );
+            refused_under_global(&second, taxonomy).await;
+
+            second.resume("the cause").await.expect("resumed");
+            assert_eq!(unresumed(&second, "the cause").await.0, Word::NotHalted);
+            accepted(&second).await;
+            second.quiesce().await;
+            drop(second);
+
+            let third = TradingRoot::boot(&config).await.unwrap();
+            assert!(!third.read_model().halt(&HaltScope::Global).is_halted());
+            accepted(&third).await;
         }
     }
 
@@ -8667,42 +8534,12 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// A halted source's exercise is refused before the venue is asked, as
-    /// admission refuses its order: `halted`, and nothing journaled.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_halted_source_exercises_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = TradingRoot::boot(&sim_config(dir.path(), "taji_sim"))
-            .await
-            .unwrap();
-        root.halt
-            .halt(
-                HaltScope::Source(source_key(&OrderSource::Human)),
-                HaltTaxonomy::ReconcileIrreconcilable,
-                "a confirmed break",
-            )
-            .await;
-        let refused = root
-            .exercise(&exercise_ask("taji_sim"), &OrderSource::Human)
-            .await
-            .expect_err("halted");
-        assert!(
-            matches!(
-                &refused,
-                TradingError::Break {
-                    word: Word::Halted,
-                    ..
-                }
-            ),
-            "{refused:?}"
-        );
-        assert!(exercise_rows(&root, "taji_sim").await.is_empty());
-    }
-
     /// An exercise is journaled before the venue is asked, and its answer
-    /// after: here the sim's refusal, in its words.
+    /// after: here the sim's refusal, in its words. Its source then halted, the
+    /// next is refused before the venue is asked, as admission refuses its
+    /// order: `halted`, and nothing journaled.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_exercise_and_its_answer_are_journaled() {
+    async fn an_exercise_and_its_answer_are_journaled_and_a_halted_sources_neither() {
         use stadium::event::EventKind;
         let dir = tempfile::tempdir().unwrap();
         let root = TradingRoot::boot(&sim_config(dir.path(), "taji_sim"))
@@ -8734,6 +8571,29 @@ pub(crate) mod tests {
         assert_eq!(source, &OrderSource::Human);
         assert_eq!(contract, "AMD261218C00200000");
         assert_eq!(words, &refused.to_string());
+
+        root.halt
+            .halt(
+                HaltScope::Source(source_key(&OrderSource::Human)),
+                HaltTaxonomy::ReconcileIrreconcilable,
+                "a confirmed break",
+            )
+            .await;
+        let refused = root
+            .exercise(&exercise_ask("taji_sim"), &OrderSource::Human)
+            .await
+            .expect_err("halted");
+        assert!(
+            matches!(
+                &refused,
+                TradingError::Break {
+                    word: Word::Halted,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(exercise_rows(&root, "taji_sim").await, rows);
     }
 
     /// An exercise the venue may have taken with its answer lost is journaled
@@ -8754,51 +8614,6 @@ pub(crate) mod tests {
             matches!(rows.as_slice(), [EventKind::ExerciseRequested { .. }]),
             "{rows:?}"
         );
-    }
-
-    /// A torn tail costs nothing but the half line; a bad line inside the
-    /// file unbinds that account, named, and the root still boots.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_corrupt_journal_unbinds_that_account_and_the_root_boots() {
-        use crate::hub::tests::{FakeStream, hub_over};
-        let dir = tempfile::tempdir().unwrap();
-        let config = TradingConfig {
-            carry: Some(crate::config::Carry::hub(hub_over(FakeStream::new()))),
-            ..sim_config(dir.path(), "taji_sim")
-        };
-        let mut intent = human_equity_intent("taji_sim");
-        if let OrderKind::Order { entry, tif, .. } = &mut intent.kind {
-            *entry = Some(taji_brokerage::intent::Exec::Limit(Decimal::ONE));
-            *tif = taji_brokerage::intent::Tif::Gtc;
-        }
-        let id = intent.intent_id;
-        let first = TradingRoot::boot(&config).await.unwrap();
-        first
-            .handle("taji_sim")
-            .unwrap()
-            .submit_working(intent)
-            .await
-            .unwrap();
-        drop(first);
-
-        let path = config.journal_path("taji_sim");
-        let mut text = std::fs::read_to_string(&path).unwrap();
-        text.push_str("{\"stream_id\":\"taji_sim\",\"ts\":\"2026-10-09T05:5");
-        std::fs::write(&path, &text).unwrap();
-        let torn = TradingRoot::boot(&config).await.unwrap();
-        assert!(torn.unbound().is_empty(), "{:?}", torn.unbound());
-        assert!(torn.handle("taji_sim").is_some());
-        assert_eq!(torn.read_model().open_orders("taji_sim"), [id]);
-        drop(torn);
-
-        let text = std::fs::read_to_string(&path).unwrap();
-        let (_, rest) = text.split_once('\n').unwrap();
-        std::fs::write(&path, format!("garbage\n{rest}")).unwrap();
-        let corrupt = TradingRoot::boot(&config).await.unwrap();
-        let why = &corrupt.unbound()["taji_sim"];
-        assert!(why.starts_with("journal: "), "{why}");
-        assert!(why.contains(" line 1: "), "{why}");
-        assert!(corrupt.handle("taji_sim").is_none());
     }
 
     /// A venue that counts its fee reads and answers one fee row.
@@ -9172,53 +8987,6 @@ pub(crate) mod tests {
         )
     }
 
-    /// The venue's groups seat and wake the account; a refusal keeps them;
-    /// an account with no venue reads seats the kernel as holder.
-    #[tokio::test]
-    async fn poll_groups_seats_the_venues_and_keeps_them_through_a_refusal() {
-        let dir = tempfile::tempdir().unwrap();
-        let read_model = groups_read_model(dir.path());
-        let journal = NotifyingJournal::in_memory();
-        let mut woken = journal.subscribe();
-        let reads = Grouping::default();
-        let now: jiff::Timestamp = "2026-12-02T15:00:00Z".parse().unwrap();
-        let mut asked = None;
-        assert_eq!(read_model.groups(ACCOUNT), None);
-
-        poll_groups(
-            ACCOUNT,
-            Some(&reads),
-            &read_model,
-            &journal,
-            now,
-            false,
-            &mut asked,
-        )
-        .await;
-        assert_eq!(read_model.groups(ACCOUNT), Some(vec![vertical()]));
-        assert_eq!(woken.try_recv().unwrap().accounts, [ACCOUNT]);
-
-        reads
-            .refuse
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        poll_groups(
-            ACCOUNT,
-            Some(&reads),
-            &read_model,
-            &journal,
-            now,
-            true,
-            &mut asked,
-        )
-        .await;
-        assert_eq!(reads.asked(), 2);
-        assert_eq!(read_model.groups(ACCOUNT), Some(vec![vertical()]));
-        assert!(woken.try_recv().is_err());
-
-        poll_groups("sim", None, &read_model, &journal, now, false, &mut None).await;
-        assert_eq!(read_model.groups("sim"), Some(vec![]));
-    }
-
     /// The kernel's groups are regrouped and read through the one call, kept
     /// in the account's file and settled by each pass; before the venue's
     /// first answer a regroup is declined; the venue's are checked by the
@@ -9315,21 +9083,28 @@ pub(crate) mod tests {
         );
     }
 
-    /// A burst of passes asks the venue once; a pass whose positions moved,
-    /// or the first after an edit the venue applied, asks at once; else the
-    /// groups are asked again after `GROUPS_CADENCE`. An edit's ask the venue
-    /// refused is asked again on the next pass, not left to the cadence.
+    /// The first pass asks the venue's groups, seats them and wakes the
+    /// account. A burst of passes asks once; a pass whose positions moved, or
+    /// the first after an edit the venue applied, asks at once; else the
+    /// groups are asked again after `GROUPS_CADENCE`. A refusal keeps them and
+    /// wakes nobody, and an edit's ask refused is asked again on the next pass,
+    /// not left to the cadence. An account with no venue reads seats the kernel
+    /// as holder.
     #[tokio::test]
-    async fn poll_groups_asks_on_the_first_pass_a_positions_move_an_edit_and_the_cadence() {
+    async fn poll_groups_asks_on_the_first_pass_a_move_an_edit_and_the_cadence_and_a_refusal_keeps_them()
+     {
         let dir = tempfile::tempdir().unwrap();
         let read_model = groups_read_model(dir.path());
         let journal = NotifyingJournal::in_memory();
+        let mut woken = journal.subscribe();
         let reads = Grouping::default();
         let start: jiff::Timestamp = "2026-12-02T15:00:00Z".parse().unwrap();
         let mut asked = None;
+        assert_eq!(read_model.groups(ACCOUNT), None);
         // A burst, a positions move, inside the cadence after it, past it, an
         // edit the venue applied and the pass after it, an edit whose ask the
-        // venue refused and the two passes after it.
+        // venue refused and the two passes after it, a positions move whose ask
+        // it refused.
         for (secs, held_moved, regrouped, refuse, total) in [
             (0, false, false, false, 1),
             (1, false, false, false, 1),
@@ -9343,6 +9118,7 @@ pub(crate) mod tests {
             (37, false, true, true, 5),
             (38, false, false, false, 6),
             (39, false, false, false, 6),
+            (40, true, false, true, 7),
         ] {
             if regrouped {
                 read_model.money().regrouped(ACCOUNT);
@@ -9360,7 +9136,21 @@ pub(crate) mod tests {
             )
             .await;
             assert_eq!(reads.asked(), total, "at {secs}s");
+            assert_eq!(
+                read_model.groups(ACCOUNT),
+                Some(vec![vertical()]),
+                "at {secs}s"
+            );
+            if secs == 0 {
+                assert_eq!(woken.try_recv().unwrap().accounts, [ACCOUNT]);
+            }
+            if refuse {
+                assert!(woken.try_recv().is_err(), "woken by {secs}s");
+            }
         }
+
+        poll_groups("sim", None, &read_model, &journal, start, false, &mut None).await;
+        assert_eq!(read_model.groups("sim"), Some(vec![]));
     }
 
     mod adopt {

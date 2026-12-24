@@ -303,9 +303,11 @@ mod tests {
 
     /// The caps this crate enforces are per-endpoint FACTS, not one shared
     /// number. This is the pin: if a future edit collapses them into one
-    /// constant, the 50 and the 100 become equal and this fails.
+    /// constant, the 50 and the 100 become equal and this fails. The policy is
+    /// shared: at the cap is fine, one past it refuses, and the refusal names the
+    /// count, the cap, and the endpoint.
     #[test]
-    fn the_market_data_symbol_caps_are_two_different_numbers() {
+    fn a_batch_is_refused_one_past_its_own_endpoints_cap() {
         assert_eq!(
             quotes::MAX_QUOTE_SNAPSHOT_SYMBOLS,
             100,
@@ -324,12 +326,7 @@ mod tests {
             "marketdata/quotes/{{symbols}} takes 100 and marketdata/symbols/{{symbols}} takes 50 -- \
              one path segment apart, identically-shaped comma-joined lists, and NOT the same cap"
         );
-    }
 
-    /// The shared policy: at the cap is fine, one past it refuses, and the
-    /// refusal names the count, the cap, and the endpoint.
-    #[test]
-    fn the_batch_cap_refuses_one_past_and_admits_exactly_the_cap() {
         assert!(enforce_batch_cap(50, 50, "/v3/marketdata/symbols/{symbols}", "symbol").is_ok());
         assert!(enforce_batch_cap(0, 50, "/v3/marketdata/symbols/{symbols}", "symbol").is_ok());
         let err =
@@ -361,10 +358,7 @@ mod tests {
         .expect("a URL");
         assert!(stream.starts_with(API_BASE), "{stream}");
         assert!(v3_url("brokerage/accounts").starts_with(API_BASE));
-    }
 
-    #[test]
-    fn v3_url_builds_under_the_v3_prefix_with_or_without_a_leading_slash() {
         assert_eq!(
             v3_url("marketdata/barcharts/NQU26"),
             "https://api.tradestation.com/v3/marketdata/barcharts/NQU26"
@@ -374,10 +368,7 @@ mod tests {
             v3_url("marketdata/quotes/MNQU26"),
             "a leading slash is not doubled"
         );
-    }
 
-    #[test]
-    fn sim_api_base_is_a_distinct_host_from_the_live_base() {
         // Not a path prefix on API_BASE -- a wholly different host.
         assert_eq!(SIM_API_BASE, "https://sim-api.tradestation.com");
         assert_ne!(SIM_API_BASE, API_BASE);

@@ -107,6 +107,7 @@ fn r(x: u8, y: u8, w: u8, h: u8) -> tree::Rect {
 
 // ── Placing ─────────────────────────────────────────────────────────
 
+/// Focus makes a pane its stack's active tab.
 #[test]
 fn an_added_pane_is_the_root_or_halves_its_anchor_or_joins_its_stack_and_is_focused() {
     let mut layout = PaneLayout::create();
@@ -152,6 +153,13 @@ fn an_added_pane_is_the_root_or_halves_its_anchor_or_joins_its_stack_and_is_focu
     let tree = layout.tree().unwrap();
     assert_eq!(tree.stack(2), Some((&[2, 4][..], 4)));
     assert_eq!(layout.pane_ids(), vec![1, 3, 2, 4]);
+
+    layout.set_active_pane(2).unwrap();
+    assert_eq!(layout.tree().unwrap().stack(4), Some((&[2, 4][..], 2)));
+    assert!(matches!(
+        layout.set_active_pane(9),
+        Err(PaneLayoutError::Tree(TreeError::UnknownPane(9)))
+    ));
 }
 
 #[test]
@@ -289,27 +297,6 @@ fn a_moved_pane_lands_beside_its_anchor_and_onto_its_own_place_changes_nothing()
 // ── Focus and pixels ────────────────────────────────────────────────
 
 #[test]
-fn focus_makes_a_pane_its_stacks_active_tab() {
-    let mut layout = laid(Preset::Single, &[1], stub);
-    layout
-        .add_pane(
-            2,
-            &PaneKindRecord::Notes,
-            Some(1),
-            Position::Tab,
-            counter(9),
-            stub,
-        )
-        .unwrap();
-    layout.set_active_pane(1).unwrap();
-    assert_eq!(layout.tree().unwrap().stack(2), Some((&[1, 2][..], 1)));
-    assert!(matches!(
-        layout.set_active_pane(9),
-        Err(PaneLayoutError::Tree(TreeError::UnknownPane(9)))
-    ));
-}
-
-#[test]
 fn each_pane_is_sized_to_its_share_of_the_window_and_hit_only_when_drawn() {
     let resizes = Arc::new(Mutex::new(Vec::new()));
     let make = |id| -> Box<dyn Pane> {
@@ -356,19 +343,6 @@ fn each_pane_is_sized_to_its_share_of_the_window_and_hit_only_when_drawn() {
 }
 
 #[test]
-fn a_kind_spans_its_least_size_in_lines() {
-    assert_eq!(PaneKindRecord::Chart.least(), (6, 6));
-    assert_eq!(PaneKindRecord::Ladder.least(), (5, 7));
-    assert_eq!(PaneKindRecord::Book.least(), (7, 4));
-    assert_eq!(PaneKindRecord::Chain.least(), (9, 7));
-    assert_eq!(PaneKindRecord::Notes.least(), (tree::MIN, tree::MIN));
-    assert_eq!(
-        PaneKindRecord::Plugin("solo.hello".into()).least(),
-        (tree::MIN, tree::MIN)
-    );
-}
-
-#[test]
 fn an_add_with_no_room_beside_the_focused_pane_takes_the_largest_stack_with_room() {
     let mut layout = laid(Preset::Single, &[1], aapl);
     let chain = &PaneKindRecord::Chain;
@@ -411,7 +385,17 @@ fn an_add_with_no_room_beside_the_focused_pane_takes_the_largest_stack_with_room
 }
 
 #[test]
-fn a_resize_holds_each_side_to_its_kinds_least_size_and_refuses_an_unknown_split() {
+fn a_resize_holds_each_side_to_its_kinds_least_size_in_lines_and_refuses_an_unknown_split() {
+    assert_eq!(PaneKindRecord::Chart.least(), (6, 6));
+    assert_eq!(PaneKindRecord::Ladder.least(), (5, 7));
+    assert_eq!(PaneKindRecord::Book.least(), (7, 4));
+    assert_eq!(PaneKindRecord::Chain.least(), (9, 7));
+    assert_eq!(PaneKindRecord::Notes.least(), (tree::MIN, tree::MIN));
+    assert_eq!(
+        PaneKindRecord::Plugin("solo.hello".into()).least(),
+        (tree::MIN, tree::MIN)
+    );
+
     let mut layout = laid(Preset::TwoCol, &[1, 2], stub);
     layout.resize(100, 23).unwrap();
     assert_eq!(line_rect(&layout, 2).w, tree::MIN, "a pane of no kind");
@@ -544,53 +528,30 @@ fn a_move_with_no_room_beside_the_focused_pane_takes_the_largest_stack_with_room
 
 // ── The popup ───────────────────────────────────────────────────────
 
+/// One popup on the canvas, in no stack: it answers its own kind, before a pane
+/// of it in the tree, and refuses another. With none open a pane of the kind in
+/// the tree is focused instead, nothing built; a move takes the popup into it.
 #[test]
-fn the_popup_opens_answers_refuses_another_kind_reopens_after_a_close_and_moves_into_the_tree() {
-    let mut layout = laid(Preset::Single, &[1], stub);
+fn a_popup_answers_its_kind_or_the_tree_does_and_it_moves_into_the_tree() {
+    let mut layout = laid(Preset::Single, &[1], aapl);
+    let watchlist = &PaneKindRecord::Watchlist;
     let mut mint = counter(1);
     let mut open = |layout: &mut PaneLayout, k: PaneKindRecord| {
         let id = mint();
         layout.popup_pane(&k.clone(), || (id, kind(k)(id)))
     };
-    let watchlist = open(&mut layout, PaneKindRecord::Watchlist).unwrap();
-    assert_eq!(layout.popup(), Some(watchlist));
-    assert!(!layout.pane_ids().contains(&watchlist), "in no stack");
-    assert_eq!(
-        open(&mut layout, PaneKindRecord::Watchlist).unwrap(),
-        watchlist
-    );
+    let popup = open(&mut layout, watchlist.clone()).unwrap();
+    assert_eq!(layout.popup(), Some(popup));
+    assert!(!layout.pane_ids().contains(&popup), "in no stack");
+    assert_eq!(open(&mut layout, watchlist.clone()).unwrap(), popup);
     assert!(matches!(
         open(&mut layout, PaneKindRecord::Ladder),
         Err(PaneLayoutError::PopupOpen)
     ));
-    layout.close_pane(watchlist).unwrap();
-    assert!(layout.pane(watchlist).is_none());
-    let ladder = open(&mut layout, PaneKindRecord::Ladder).unwrap();
-    assert_eq!(layout.popup(), Some(ladder));
 
+    let tab = kind(watchlist.clone());
     layout
-        .move_pane(ladder, None, Position::Right, counter(9))
-        .unwrap();
-    assert_eq!(layout.popup(), None);
-    assert_eq!(layout.pane_ids(), vec![1, ladder]);
-}
-
-#[test]
-fn the_popup_of_a_kind_is_answered_before_a_pane_of_it_in_the_tree() {
-    let mut layout = laid(Preset::Single, &[1], aapl);
-    let watchlist = &PaneKindRecord::Watchlist;
-    let popup = layout
-        .popup_pane(watchlist, || (4, kind(watchlist.clone())(4)))
-        .unwrap();
-    layout
-        .add_pane(
-            5,
-            watchlist,
-            Some(1),
-            Position::Tab,
-            counter(9),
-            kind(watchlist.clone()),
-        )
+        .add_pane(20, watchlist, Some(1), Position::Tab, counter(29), tab)
         .unwrap();
     layout.set_active_pane(1).unwrap();
     assert_eq!(
@@ -604,53 +565,42 @@ fn the_popup_of_a_kind_is_answered_before_a_pane_of_it_in_the_tree() {
         Some(1),
         "the tree's watchlist is not focused"
     );
-}
 
-#[test]
-fn a_popup_of_a_kind_already_in_the_tree_focuses_that_pane() {
-    let mut layout = PaneLayout::create();
-    layout
-        .add_pane(
-            1,
-            &PaneKindRecord::Watchlist,
-            None,
-            Position::Right,
-            counter(9),
-            kind(PaneKindRecord::Watchlist),
-        )
-        .unwrap();
-    layout
-        .add_pane(
-            2,
-            &PaneKindRecord::Chart,
-            Some(1),
-            Position::Right,
-            counter(19),
-            aapl,
-        )
-        .unwrap();
-    assert_eq!(layout.active_pane(), Some(2));
+    layout.close_pane(popup).unwrap();
+    assert!(layout.pane(popup).is_none());
     let answered = layout
-        .popup_pane(&PaneKindRecord::Watchlist, || {
-            unreachable!("nothing is built")
-        })
+        .popup_pane(watchlist, || unreachable!("nothing is built"))
         .unwrap();
     assert_eq!(
         (answered, layout.active_pane(), layout.popup()),
-        (1, Some(1), None)
+        (20, Some(20), None)
     );
+
+    let ladder = open(&mut layout, PaneKindRecord::Ladder).unwrap();
+    assert_eq!(layout.popup(), Some(ladder), "reopened after a close");
+    layout
+        .move_pane(ladder, None, Position::Right, counter(39))
+        .unwrap();
+    assert_eq!(layout.popup(), None);
+    assert_eq!(layout.pane_ids(), vec![1, 20, ladder]);
 }
 
 // ── Desk: Empty, the chart pane, and pane-less verbs ────────────────
 
+/// A desk whose only pane is its popup is not empty.
 #[test]
-fn closing_the_chart_pane_hands_it_on_and_the_last_pane_leaves_empty() {
+fn closing_the_chart_pane_hands_it_on_and_the_last_pane_or_popup_leaves_empty() {
     let mut desk = Desk::new(laid(Preset::TwoCol, &[1, 2], aapl));
     desk.set_primary_chart_pane_id(1);
     desk.close_pane(1).unwrap();
     assert_eq!(desk.primary_chart_pane_id, Some(2));
+    desk.popup(&PaneKindRecord::Book, || (5, kind(PaneKindRecord::Book)(5)))
+        .unwrap();
     desk.close_pane(2).unwrap();
-    assert!(desk.layout.is_empty());
+    let grid = desk.layout.as_grid().expect("the popup holds the desk");
+    assert_eq!((grid.tree(), grid.popup()), (None, Some(5)));
+    desk.close_pane(5).unwrap();
+    assert!(matches!(desk.layout, DeskLayout::Empty));
     assert_eq!(desk.primary_chart_pane_id, None);
 
     desk.add_pane(
@@ -667,18 +617,9 @@ fn closing_the_chart_pane_hands_it_on_and_the_last_pane_leaves_empty() {
         Some(3),
         "a chart on an empty desk is its chart pane"
     );
-}
-
-#[test]
-fn a_desk_whose_only_pane_is_the_popup_is_not_empty() {
-    let mut desk = Desk::new(laid(Preset::Single, &[1], stub));
-    desk.popup(&PaneKindRecord::Book, || (2, kind(PaneKindRecord::Book)(2)))
-        .unwrap();
-    desk.close_pane(1).unwrap();
-    let grid = desk.layout.as_grid().expect("the popup holds the desk");
-    assert_eq!((grid.tree(), grid.popup()), (None, Some(2)));
-    desk.close_pane(2).unwrap();
-    assert!(matches!(desk.layout, DeskLayout::Empty));
+    desk.close_pane(3).unwrap();
+    assert!(desk.layout.is_empty());
+    assert_eq!(desk.primary_chart_pane_id, None);
 }
 
 #[test]

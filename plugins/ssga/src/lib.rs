@@ -232,6 +232,9 @@ mod tests {
 
     #[test]
     fn a_row_whose_ticker_is_a_symbol_is_read_as_a_member_and_no_other_is() {
+        // A listing abroad whose ticker is spelled as a US one's.
+        let mut abroad = member("EXAMPLE PLC", "EXA", Data::Float(3.0));
+        abroad[7] = text("GBP");
         for (case, rows, want) in [
             (
                 "weights as decimals and as a whole number",
@@ -273,6 +276,16 @@ mod tests {
                 ],
                 vec![("AAPL", Some("APPLE INC"), "8")],
             ),
+            (
+                "a future, cash and a foreign listing",
+                vec![
+                    member("EXAMPLE CHIPS INC", "EXCH", Data::Float(9.5)),
+                    abroad,
+                    member("SAMPLE INDEX FUT DEC26", "IXZZ6", Data::Float(0.25)),
+                    member("US DOLLAR", "CASH_USD", Data::Float(0.5)),
+                ],
+                vec![("EXCH", Some("EXAMPLE CHIPS INC"), "9.5")],
+            ),
         ] {
             let held = members(&file(rows)).expect(case);
             let weights: Vec<String> = held.members.iter().map(|m| m.weight.to_string()).collect();
@@ -282,27 +295,8 @@ mod tests {
             assert_eq!(read, want, "{case}");
             assert_eq!(held.as_of, 1_796_083_200, "{case}: 2026-12-01T00:00:00Z");
         }
-    }
 
-    /// A fund's futures and cash rows, and a listing abroad whose ticker is
-    /// spelled as a US one's.
-    #[test]
-    fn a_future_cash_and_a_foreign_listing_are_not_members() {
-        let mut abroad = member("EXAMPLE PLC", "EXA", Data::Float(3.0));
-        abroad[7] = text("GBP");
-        let held = members(&file(vec![
-            member("EXAMPLE CHIPS INC", "EXCH", Data::Float(9.5)),
-            abroad,
-            member("SAMPLE INDEX FUT DEC26", "IXZZ6", Data::Float(0.25)),
-            member("US DOLLAR", "CASH_USD", Data::Float(0.5)),
-        ]))
-        .unwrap();
-        let symbols: Vec<_> = held.members.iter().map(|m| m.symbol.as_str()).collect();
-        assert_eq!(symbols, ["EXCH"]);
-    }
-
-    #[test]
-    fn a_us_ticker_is_letters_and_at_most_a_one_letter_class() {
+        // A US ticker is letters and at most a one-letter class.
         for ticker in ["A", "EXCH", "EXC.B"] {
             assert!(listed(ticker), "{ticker}");
         }
@@ -311,11 +305,7 @@ mod tests {
         ] {
             assert!(!listed(ticker), "{ticker}");
         }
-    }
-
-    /// A bond fund's columns, as JNK's file names them.
-    #[test]
-    fn a_bond_funds_file_has_no_member() {
+        // A bond fund's columns, as JNK's file names them.
         let held = members(&sheet(&[
             vec![text("Holdings:"), text("As of 01-Dec-2026")],
             ["Name", "Identifier", "SEDOL", "Weight", "Coupon"]
@@ -333,8 +323,10 @@ mod tests {
         assert_eq!((held.as_of, held.members), (1_796_083_200, vec![]));
     }
 
+    /// The date is `DD-Mon-YYYY` at 00:00 UTC, a leap day too; any other text is
+    /// refused by name as well.
     #[test]
-    fn a_sheet_without_the_header_the_date_or_a_numeric_weight_is_refused_by_name() {
+    fn a_sheet_without_the_header_the_date_the_currency_or_a_numeric_weight_is_refused_by_name() {
         let columns = ["Name", "Ticker", "Weight"].map(text).to_vec();
         for (case, cells, says) in [
             (
@@ -360,10 +352,7 @@ mod tests {
             let error = members(&cells).expect_err(case);
             assert!(error.contains(says), "{case}: {error}");
         }
-    }
 
-    #[test]
-    fn as_of_reads_the_files_date() {
         assert_eq!(as_of("01-Dec-2026"), Ok(1_796_083_200));
         assert_eq!(as_of("29-Feb-2028"), Ok(1_835_395_200));
         for bad in ["2026-12-01", "01-Dez-2026", "31-Nov-2026", ""] {

@@ -220,32 +220,67 @@ pub(crate) fn meta(id: DeskId) -> DeskMeta {
     }
 }
 
-/// What an external agent wrote on the Desk reads back off the record,
-/// oldest first, and the root body names it.
+/// What an external agent wrote on the Desk reads back off the record, oldest
+/// first, and the root body names it; a Desk nobody wrote on reads as an empty
+/// list, never as no node. The check-in read bounds a month of notes to the
+/// hours being read and to one seat's telemetry, which is what keeps a raw log
+/// readable in one answer. Nothing is summarized — the lines themselves come
+/// back.
 #[test]
-fn the_notes_node_reads_and_describes() {
-    let note = |text: &str| taji_pane_layout::Note {
-        at_utc: 1_788_465_300,
-        author: "claude-code".to_string(),
+fn the_notes_node_reads_whole_or_by_range_and_author() {
+    let note = |at_utc: i64, author: &str, text: &str| taji_pane_layout::Note {
+        at_utc,
+        author: author.to_string(),
         text: text.to_string(),
     };
-    let tree = tree().with_notes(&[note("AAPL held 200 today"), note("the open drove")]);
+    // 2026-09-03, 19:55Z / 20:55Z / 21:55Z.
+    let (t0, t1, t2) = (1_788_465_300, 1_788_468_900, 1_788_472_500);
+    let tree = tree().with_notes(&[
+        note(t0, "claude-code", "the open drove"),
+        note(t1, "seat:breakout", "breakout long 100 AMD"),
+        note(t2, "claude-code", "flat by the bell"),
+    ]);
 
     let notes = tree.read(&node("notes")).expect("the notes node");
     let rows = notes.as_array().expect("a list");
-    assert_eq!(rows.len(), 2, "{notes}");
-    assert_eq!(rows[0]["text"], "AAPL held 200 today", "{notes}");
+    assert_eq!(rows.len(), 3, "{notes}");
+    assert_eq!(rows[0]["text"], "the open drove", "{notes}");
     assert_eq!(rows[0]["author"], "claude-code", "{notes}");
     assert_eq!(rows[0]["at_utc"], 1_788_465_300, "{notes}");
-    assert_eq!(tree.describe(&node("notes")).as_deref(), Some("2 notes"));
-
+    assert_eq!(tree.describe(&node("notes")).as_deref(), Some("3 notes"));
     let root = tree.read(&node("")).expect("the root node");
     assert_eq!(root["notes"], notes, "{root}");
-
-    // A Desk nobody wrote on reads as an empty list, never as no node.
     let bare = self::tree();
     assert_eq!(bare.read(&node("notes")), Some(serde_json::json!([])));
     assert_eq!(bare.describe(&node("notes")).as_deref(), Some("0 notes"));
+
+    let read = |query: &str| {
+        tree.read(&node(&format!("notes?{query}")))
+            .unwrap_or_else(|| panic!("the notes node for {query}"))
+    };
+    let rows = |query: &str| read(query).as_array().expect("a list").len();
+    assert_eq!(
+        notes,
+        read("author="),
+        "an empty word is an absent one, as the wire's other reads take it",
+    );
+    assert_eq!(rows(&format!("from={t1}")), 2);
+    assert_eq!(rows(&format!("to={t1}")), 2, "both ends are inclusive");
+    assert_eq!(rows(&format!("from={t1}&to={t1}")), 1);
+    assert_eq!(
+        rows("from=2026-09-03T20:55:00Z"),
+        2,
+        "RFC 3339 spells the same instant as its seconds",
+    );
+    assert_eq!(rows("author=seat:breakout"), 1);
+    let one = read(&format!("from={t0}&to={t2}&author=seat%3Abreakout"));
+    assert_eq!(one.as_array().expect("a list").len(), 1, "{one}");
+    assert_eq!(one[0]["text"], "breakout long 100 AMD", "{one}");
+    assert_eq!(rows(&format!("from={t2}&author=seat:breakout")), 0);
+    assert!(
+        tree.read(&node("notes?from=yesterday")).is_none(),
+        "a bound that is not an instant is no node, never a wider answer",
+    );
 }
 
 /// The watchlist reads each listed symbol in order, with its class, its
@@ -462,53 +497,6 @@ fn symbol_notes_read_whole_or_by_symbol() {
     );
 }
 
-/// The check-in read: a month of notes bounded to the hours being read and to
-/// one seat's telemetry, which is what keeps a raw log readable in one
-/// answer. Nothing is summarized — the lines themselves come back.
-#[test]
-fn the_notes_node_takes_a_range_and_an_author() {
-    let note = |at_utc: i64, author: &str, text: &str| taji_pane_layout::Note {
-        at_utc,
-        author: author.to_string(),
-        text: text.to_string(),
-    };
-    // 2026-09-03, 19:55Z / 20:55Z / 21:55Z.
-    let (t0, t1, t2) = (1_788_465_300, 1_788_468_900, 1_788_472_500);
-    let tree = tree().with_notes(&[
-        note(t0, "claude-code", "the open drove"),
-        note(t1, "seat:breakout", "breakout long 100 AMD"),
-        note(t2, "claude-code", "flat by the bell"),
-    ]);
-    let read = |query: &str| {
-        tree.read(&node(&format!("notes?{query}")))
-            .unwrap_or_else(|| panic!("the notes node for {query}"))
-    };
-    let rows = |query: &str| read(query).as_array().expect("a list").len();
-
-    assert_eq!(
-        tree.read(&node("notes")).expect("the notes node"),
-        read("author="),
-        "an empty word is an absent one, as the wire's other reads take it",
-    );
-    assert_eq!(rows(&format!("from={t1}")), 2);
-    assert_eq!(rows(&format!("to={t1}")), 2, "both ends are inclusive");
-    assert_eq!(rows(&format!("from={t1}&to={t1}")), 1);
-    assert_eq!(
-        rows("from=2026-09-03T20:55:00Z"),
-        2,
-        "RFC 3339 spells the same instant as its seconds",
-    );
-    assert_eq!(rows("author=seat:breakout"), 1);
-    let one = read(&format!("from={t0}&to={t2}&author=seat%3Abreakout"));
-    assert_eq!(one.as_array().expect("a list").len(), 1, "{one}");
-    assert_eq!(one[0]["text"], "breakout long 100 AMD", "{one}");
-    assert_eq!(rows(&format!("from={t2}&author=seat:breakout")), 0);
-    assert!(
-        tree.read(&node("notes?from=yesterday")).is_none(),
-        "a bound that is not an instant is no node, never a wider answer",
-    );
-}
-
 /// `fills` and `orders` bounded the same way, over a recorded journal: three
 /// executions and three intents at t0 < t1 < t2, and the undated venue-held row
 /// a bound leaves out.
@@ -709,10 +697,13 @@ fn the_trades_and_analytics_nodes_take_a_bound() {
     );
 }
 
-/// A live round trip: the closing fill states the basis it met, and the book
-/// reads one trade.
+/// A live book. A round trip reads one trade, its closing fill stating the
+/// basis it met; with a limit resting beside it, the journal's own stamp dates
+/// each fill, an order is dated by the `IntentReceived` that opened it, and a
+/// bound on either node reads that instant.
 #[tokio::test]
-async fn a_live_round_trip_is_one_trade_and_its_close_states_its_basis() {
+async fn a_live_book_reads_its_round_trip_and_dates_its_fills_and_orders() {
+    let _vendors = crate::wire::fixture::composed();
     let (_dir, model) = sim_model().await;
     model.mark(
         "AMD",
@@ -733,13 +724,12 @@ async fn a_live_round_trip_is_one_trade_and_its_close_states_its_basis() {
             .await
             .expect("the sim fills at market");
     }
-    let trading = TradingNode::live(vec![model], std::collections::BTreeMap::new());
+    let trading = TradingNode::live(vec![model.clone()], std::collections::BTreeMap::new());
     let read = |tail: &str| {
         trading
             .read(&format!("trading/{ACCOUNT}/{tail}"))
             .unwrap_or_else(|| panic!("the {tail} node"))
     };
-
     let fills = read("fills");
     assert_eq!(fills[0]["basis_at_close"], Value::Null, "{fills}");
     assert_eq!(fills[1]["basis_at_close"], "213.1", "{fills}");
@@ -748,30 +738,9 @@ async fn a_live_round_trip_is_one_trade_and_its_close_states_its_basis() {
     assert_eq!(trades["rows"][0]["entry_price"], "213.1", "{trades}");
     assert_eq!(trades["rows"][0]["pnl"], "0", "{trades}");
     assert_eq!(read("analytics")["trades"], 1);
-}
 
-/// The same bound over a live book: the journal's own stamp dates each fill,
-/// and an order is dated by the `IntentReceived` that opened it.
-#[tokio::test]
-async fn a_live_books_fills_and_orders_carry_the_instant_the_bound_reads() {
-    let _vendors = crate::wire::fixture::composed();
-    let (_dir, model) = sim_model().await;
-    model.mark(
-        "AMD",
-        rust_decimal::Decimal::new(21310, 2),
-        taji_types::clock::now(),
-    );
     model.stage(draft(20500)).expect("the draft seats");
     model.place(false).await.expect("the resting limit places");
-    model
-        .place_at_market(
-            &"equity:AMD".parse().unwrap(),
-            taji_brokerage::intent::Side::Buy,
-            rust_decimal::Decimal::new(100, 0),
-            false,
-        )
-        .await
-        .expect("the sim fills at market");
     let trading = TradingNode::live(vec![model], std::collections::BTreeMap::new());
     let rows = |tail: &str| {
         let body = trading
@@ -779,7 +748,6 @@ async fn a_live_books_fills_and_orders_carry_the_instant_the_bound_reads() {
             .unwrap_or_else(|| panic!("the {tail} node"));
         body.get("rows").cloned().unwrap_or(body)
     };
-
     for node in ["fills", "orders"] {
         let whole = rows(node);
         let ats: Vec<i64> = whole
@@ -811,9 +779,14 @@ async fn a_live_books_fills_and_orders_carry_the_instant_the_bound_reads() {
     }
 }
 
+/// `chart/view` is the binding and what is on screen, and the Desk's own line
+/// names its chart. Its price range is the bars' own prices, each its shortest
+/// decimal text and null when not finite; a range that crosses days reads as
+/// dates. A frozen pane's `window` is the span its load reads, before the load
+/// lands; a live pane has none.
 #[test]
 fn the_view_is_the_binding_and_what_is_on_screen() {
-    let tree = tree();
+    let mut tree = tree();
     assert_eq!(
         tree.describe(&node("")).as_deref(),
         Some("RKLB · 5m · 09:30–15:55 ET · 2 indicators"),
@@ -841,6 +814,14 @@ fn the_view_is_the_binding_and_what_is_on_screen() {
         "the bars' own prices as decimal strings, no float tail"
     );
     assert!(super::price_range(&[]).is_none());
+    assert_eq!(
+        super::price(0.1 + 0.2).as_deref(),
+        Some("0.30000000000000004")
+    );
+    assert_eq!(super::price(63.794).as_deref(), Some("63.794"));
+    for gap in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(super::price(gap), None);
+    }
 
     let record = record();
     let mut pane = record
@@ -854,24 +835,26 @@ fn the_view_is_the_binding_and_what_is_on_screen() {
         start_utc: 1_788_442_200,
         end_utc: 1_788_960_600,
     });
-    let tree = Tree::new(desk_id()).with_chart(chart(pane, &record));
+    let ranged = Tree::new(desk_id()).with_chart(chart(pane, &record));
     assert_eq!(
-        tree.describe(&node("chart/view")).as_deref(),
+        ranged.describe(&node("chart/view")).as_deref(),
         Some("RKLB · 5m · 2026-09-03–2026-09-09 ET · 78 bars · 48.64–50.36"),
         "a span that crosses days reads as dates"
     );
-}
 
-#[test]
-fn a_computed_price_is_its_shortest_text_and_null_when_not_finite() {
+    assert_eq!(view["window"], Value::Null, "a live pane has none");
+    let window = taji_types::HistoricalWindow {
+        start_utc: 0,
+        end_utc: 1,
+    };
+    tree.charts[0].pane.window = Some(window);
+    tree.charts[0].bars = Arc::default();
+    let tf = tree.charts[0].pane.timeframe.expect("a timeframe");
+    let (from, to) = crate::frozen::load_span(window, tf);
     assert_eq!(
-        super::price(0.1 + 0.2).as_deref(),
-        Some("0.30000000000000004")
+        tree.read(&node("chart/view")).expect("the view node")["window"],
+        json!({ "from": from, "to": to })
     );
-    assert_eq!(super::price(63.794).as_deref(), Some("63.794"));
-    for gap in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(super::price(gap), None);
-    }
 }
 
 /// A query no node can answer is 400 `bad_ask` before any read: a bound that
@@ -995,31 +978,11 @@ fn pinned_series(tree: &Tree, record: &IndicatorRecord) -> Value {
     tree.snapshot()["values"][pane][record.id.0.to_string()].clone()
 }
 
+/// Several panes answer under their own ids: the short form is a single
+/// chart's alone, and the root lists them in its `charts` form. Written, each
+/// has a `bars/<pane_id>.json`, and that form survives the roundtrip too.
 #[test]
-fn every_object_names_the_node_it_projects() {
-    let tree = tree();
-    let objects = tree.read(&node("chart/objects")).expect("the objects node");
-    let object = &objects.as_array().expect("objects")[0];
-    assert_eq!(object["kind"], "horizontal");
-    assert_eq!(
-        tree.describe(&node("chart/objects")).as_deref(),
-        Some("1 annotations"),
-    );
-
-    let projected = object["node"].as_str().expect("the node it projects");
-    assert_eq!(
-        tree.read(projected).expect("the projected node")["id"],
-        object["id"],
-        "what an object names is readable"
-    );
-    assert_eq!(
-        tree.describe(projected).as_deref(),
-        Some("horizontal · the 63 shelf"),
-    );
-}
-
-#[test]
-fn several_panes_answer_under_their_own_ids() {
+fn several_panes_answer_and_roundtrip_under_their_own_ids() {
     let record = record();
     let mut second = record.panes[0].clone();
     second.pane_id = 4;
@@ -1040,10 +1003,27 @@ fn several_panes_answer_under_their_own_ids() {
     let root = tree.read(&node("")).expect("the root node");
     assert!(root["chart"].is_null(), "several panes list themselves");
     assert_eq!(root["charts"]["4"]["view"]["symbol"], "equity:NVDA");
+
+    let dir = tempfile::tempdir().expect("a temp snapshot dir");
+    tree.write(dir.path(), None)
+        .expect("the two-pane tree writes");
+    let (loaded, _) = Tree::load(dir.path()).expect("the snapshot loads");
+    assert_eq!(
+        serde_json::to_string_pretty(&loaded.snapshot()).expect("printable") + "\n",
+        std::fs::read_to_string(dir.path().join("tree.json")).expect("tree.json"),
+    );
+    assert_eq!(
+        loaded.snapshot()["charts"]["4"]["view"]["symbol"],
+        "equity:NVDA"
+    );
+    assert!(dir.path().join("bars/1.json").exists());
+    assert!(dir.path().join("bars/4.json").exists());
 }
 
 /// The window as data: `layout` carries one object per pane — the record's own
-/// `PaneRecord`s, so a client reads the whole shape without a frame.
+/// `PaneRecord`s, so a client reads the whole shape without a frame. A pane's
+/// link group rides its object, on every kind: a linked chart and a linked
+/// watchlist name theirs, an unlinked pane has none.
 #[test]
 fn the_layout_node_carries_one_object_per_pane() {
     let record = record();
@@ -1051,7 +1031,7 @@ fn the_layout_node_carries_one_object_per_pane() {
     second.pane_id = 4;
     second.symbol = Some(crate::it("equity:NVDA"));
     second.timeframe = Some(Timeframe::Daily);
-    let tree = tree().with_chart(chart(second, &record));
+    let mut tree = tree().with_chart(chart(second, &record));
 
     let layout = tree.read(&node("layout")).expect("the layout node");
     let panes = layout["panes"].as_array().expect("a list of panes").clone();
@@ -1072,13 +1052,7 @@ fn the_layout_node_carries_one_object_per_pane() {
         Some(2),
         "{layout}"
     );
-}
 
-/// A pane's link group rides its layout object, on every kind: a linked
-/// chart and a linked watchlist name theirs, an unlinked pane has none.
-#[test]
-fn the_layout_names_each_panes_link_group() {
-    let mut tree = tree();
     let chart = tree.charts[0].pane.pane_id;
     tree.record
         .panes
@@ -1092,7 +1066,6 @@ fn the_layout_names_each_panes_link_group() {
     ] {
         tree.record.pane_views.entry(pane).or_default().link = Some(link);
     }
-
     let layout = tree.read(&node("layout")).expect("the layout node");
     let link = |id: u32| {
         let panes = layout["panes"].as_array().expect("a list of panes");
@@ -1102,29 +1075,6 @@ fn the_layout_names_each_panes_link_group() {
     assert_eq!(link(chart), Some(json!("leaf")), "{layout}");
     assert_eq!(link(30), Some(json!("rhomb")), "{layout}");
     assert_eq!(link(31), None, "{layout}");
-}
-
-/// A frozen pane's `window` is the span its load reads, before the load lands;
-/// a live pane has none.
-#[test]
-fn a_frozen_views_window_is_its_load_span() {
-    let mut tree = tree();
-    assert_eq!(
-        tree.read(&node("chart/view")).expect("the view node")["window"],
-        Value::Null
-    );
-    let window = taji_types::HistoricalWindow {
-        start_utc: 0,
-        end_utc: 1,
-    };
-    tree.charts[0].pane.window = Some(window);
-    tree.charts[0].bars = Arc::default();
-    let tf = tree.charts[0].pane.timeframe.expect("a timeframe");
-    let (from, to) = crate::frozen::load_span(window, tf);
-    assert_eq!(
-        tree.read(&node("chart/view")).expect("the view node")["window"],
-        json!({ "from": from, "to": to })
-    );
 }
 
 #[test]
@@ -1389,13 +1339,33 @@ fn undo_reads_what_the_app_seats() {
     );
 }
 
-/// The price axis's picks, the chart settings (defaults filled) and
-/// `view.panes` read off the Desk as `set_view` took them, and come back from
-/// its directory on a relaunch, the layout's time and date-range sync too.
+/// What `set_view` took reads off the Desk and comes back from its directory
+/// on a relaunch: the price axis's picks, the chart settings (defaults filled),
+/// `view.panes`, the layout's time and date-range sync, and `view.session`, an
+/// intraday stock's hours. That is its own class's until picked, the pick
+/// after, null where the bars take none, and the pane's subscription carries
+/// it.
 #[test]
-fn a_views_picks_settings_and_panes_survive_a_relaunch() {
+fn a_views_picks_read_off_the_desk_and_survive_a_relaunch() {
+    use taji_brokerage::EquitySession::{Extended, Regular};
+    let read = |stack: &taji_pane_layout::Desks, pane_id: u32| {
+        let tree = Tree::from_desk(stack.active().unwrap());
+        tree.read(&tree.chart_path(pane_id, "view")).unwrap()
+    };
     let (mut stack, pane_id) = stack_with_pane("equity:SPY");
-    let posted = serde_json::json!([
+    let key = |stack: &taji_pane_layout::Desks| {
+        crate::data::SubscriptionKey::for_pane(
+            &crate::it("equity:SPY"),
+            taji_types::Timeframe::FiveMinute,
+            stack.active().unwrap().pane_views.get(&pane_id),
+        )
+    };
+    assert_eq!(
+        (&read(&stack, pane_id)["session"], key(&stack).session),
+        (&json!("regular"), Regular)
+    );
+
+    let posted = json!([
         {"main": true, "indicators": ["vol"], "share": 2.0, "collapsed": false, "maximized": false, "log": false},
         {"main": false, "indicators": ["rsi"], "share": 0.75, "collapsed": true, "maximized": false, "log": true},
     ]);
@@ -1406,122 +1376,49 @@ fn a_views_picks_settings_and_panes_survive_a_relaunch() {
     view.ratio = Some(0.5);
     view.axis = taji_pane_layout::Axis::Left;
     view.adjust_dividends = true;
-    let patch = serde_json::json!({ "grid_v": false, "crosshair_color": "#ff0000", "nav_buttons": "always" });
+    view.session = Some(Extended);
+    let patch = json!({ "grid_v": false, "crosshair_color": "#ff0000", "nav_buttons": "always" });
     view.settings = view.settings.patched(patch.as_object().unwrap()).unwrap();
     view.panes = serde_json::from_value(posted.clone()).expect("the posted stack");
     desk.sync.time = true;
     desk.sync.date_range = true;
 
-    let node = Tree::from_desk(stack.active().unwrap()).chart_path(pane_id, "view");
-    let read = Tree::from_desk(stack.active().unwrap())
-        .read(&node)
-        .unwrap();
-    assert_eq!(
-        (
-            &read["scale"],
-            &read["invert"],
-            &read["ratio"],
-            &read["axis"],
-            &read["adjust_dividends"]
-        ),
-        (
-            &serde_json::json!("indexed"),
-            &serde_json::json!(true),
-            &serde_json::json!(0.5),
-            &serde_json::json!("left"),
-            &serde_json::json!(true)
-        )
-    );
-    let settings = &read["settings"];
-    assert_eq!(
-        (
-            &settings["grid_v"],
-            &settings["crosshair_color"],
-            &settings["nav_buttons"],
-            &settings["grid_h"]
-        ),
-        (
-            &serde_json::json!(false),
-            &serde_json::json!("#ff0000"),
-            &serde_json::json!("always"),
-            &serde_json::json!(true)
-        )
-    );
-    assert_eq!(read["panes"], posted);
+    let picked = read(&stack, pane_id);
+    for (field, value) in [
+        ("scale", json!("indexed")),
+        ("invert", json!(true)),
+        ("ratio", json!(0.5)),
+        ("axis", json!("left")),
+        ("adjust_dividends", json!(true)),
+        ("session", json!("extended")),
+        ("panes", posted.clone()),
+    ] {
+        assert_eq!(picked[field], value, "{field}");
+    }
+    for (setting, value) in [
+        ("grid_v", json!(false)),
+        ("crosshair_color", json!("#ff0000")),
+        ("nav_buttons", json!("always")),
+        ("grid_h", json!(true)),
+    ] {
+        assert_eq!(picked["settings"][setting], value, "{setting}");
+    }
+    assert_eq!(key(&stack).session, Extended);
 
     let home = tempfile::tempdir().expect("a desks dir");
     crate::desks_dir::create(home.path(), stack.active().unwrap()).expect("its dir");
     let relaunched = crate::desks_dir::load(home.path());
     let desk = &relaunched[0].2;
-    assert_eq!(
-        serde_json::to_value(&desk.pane_views[&pane_id].panes).unwrap(),
-        posted
-    );
-    assert_eq!(
-        desk.pane_views[&pane_id],
-        stack.active().unwrap().pane_views[&pane_id]
-    );
+    let kept = &desk.pane_views[&pane_id];
+    assert_eq!(serde_json::to_value(&kept.panes).unwrap(), posted);
+    assert_eq!(kept.session, Some(Extended));
+    assert_eq!(*kept, stack.active().unwrap().pane_views[&pane_id]);
     assert!(desk.sync.time && desk.sync.date_range);
-}
-
-/// `view.session` is an intraday stock's hours: its own class's until picked,
-/// the pick after, null where the bars take none, and the pane's subscription
-/// carries it; the pick comes back from the Desk's directory on a relaunch.
-#[test]
-fn session_is_an_intraday_stocks_pick_and_the_panes_bars_carry_it() {
-    use taji_brokerage::EquitySession::{Extended, Regular};
-    let (mut stack, pane_id) = stack_with_pane("equity:SPY");
-    let read = |stack: &taji_pane_layout::Desks| {
-        let desk = stack.active().unwrap();
-        Tree::from_desk(desk)
-            .read(&Tree::from_desk(desk).chart_path(pane_id, "view"))
-            .unwrap()["session"]
-            .clone()
-    };
-    let key = |stack: &taji_pane_layout::Desks| {
-        crate::data::SubscriptionKey::for_pane(
-            &crate::it("equity:SPY"),
-            taji_types::Timeframe::FiveMinute,
-            stack.active().unwrap().pane_views.get(&pane_id),
-        )
-    };
-    assert_eq!(
-        (read(&stack), key(&stack).session),
-        (serde_json::json!("regular"), Regular)
-    );
-
-    stack
-        .active_mut()
-        .unwrap()
-        .pane_views
-        .entry(pane_id)
-        .or_default()
-        .session = Some(Extended);
-    assert_eq!(
-        (read(&stack), key(&stack).session),
-        (serde_json::json!("extended"), Extended)
-    );
-
-    let home = tempfile::tempdir().expect("a desks dir");
-    crate::desks_dir::create(home.path(), stack.active().unwrap()).expect("its dir");
-    assert_eq!(
-        crate::desks_dir::load(home.path())[0].2.pane_views[&pane_id].session,
-        Some(Extended)
-    );
 
     let (mut crypto, pane_id) = stack_with_pane("crypto:BTC/USD");
-    crypto
-        .active_mut()
-        .unwrap()
-        .pane_views
-        .entry(pane_id)
-        .or_default()
-        .session = Some(Extended);
-    let desk = crypto.active().unwrap();
-    let view = Tree::from_desk(desk)
-        .read(&Tree::from_desk(desk).chart_path(pane_id, "view"))
-        .unwrap();
-    assert_eq!(view["session"], serde_json::Value::Null);
+    let desk = crypto.active_mut().unwrap();
+    desk.pane_views.entry(pane_id).or_default().session = Some(Extended);
+    assert_eq!(read(&crypto, pane_id)["session"], Value::Null);
 }
 
 /// The fixture's EMA as a live binding.
@@ -1768,17 +1665,16 @@ fn a_column_reads_its_series_off_the_store() {
 
 // ── the snapshot on disk ────────────────────────────────────────────────
 
-/// A directory the tree was written to, and the tree read back out of it.
-fn written() -> (tempfile::TempDir, Tree) {
+/// A tree written to a directory loads back as it was, its values read off
+/// `tree.json`; a directory without one is no snapshot. The `TAJI_SNAPSHOT`
+/// boot, headless, is the same call `kernel.rs` makes over that directory: the
+/// booted Desk holds the snapshot's bars — same rows, same sha — with no
+/// pipeline, no vendor and no arm behind it.
+#[test]
+fn a_written_tree_loads_back_whole_and_boots_a_desk_holding_its_bars() {
     let dir = tempfile::tempdir().expect("a temp snapshot dir");
     tree().write(dir.path(), None).expect("the tree writes");
     let (loaded, _) = Tree::load(dir.path()).expect("the snapshot loads");
-    (dir, loaded)
-}
-
-#[test]
-fn a_written_tree_loads_back_as_the_tree_that_was_written() {
-    let (dir, loaded) = written();
     // TEXT, not parsed values: the point of the roundtrip is that every pinned
     // f64 survives a reparse (serde_json's `float_roundtrip`).
     assert_eq!(
@@ -1813,33 +1709,25 @@ fn a_written_tree_loads_back_as_the_tree_that_was_written() {
         Tree::load(empty.path()).is_err(),
         "a directory with no tree.json is no snapshot"
     );
-}
 
-/// Several panes write a `bars/<pane_id>.json` each and read back under their
-/// own ids — the `charts` form of the root node survives a roundtrip too.
-#[test]
-fn several_panes_roundtrip_under_their_own_ids() {
-    let record = record();
-    let mut second = record.panes[0].clone();
-    second.pane_id = 4;
-    second.symbol = Some(crate::it("equity:NVDA"));
-    let tree = tree().with_chart(chart(second, &record));
-
-    let dir = tempfile::tempdir().expect("a temp snapshot dir");
-    tree.write(dir.path(), None)
-        .expect("the two-pane tree writes");
-    let (loaded, _) = Tree::load(dir.path()).expect("the snapshot loads");
-
+    let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
+    let (stack, booted, trading) =
+        super::boot_from_snapshot(dir.path(), &host, 800.0, 600.0).expect("the snapshot boots");
+    let live = Tree::from_desk(stack.active().unwrap());
     assert_eq!(
-        serde_json::to_string_pretty(&loaded.snapshot()).expect("printable") + "\n",
-        std::fs::read_to_string(dir.path().join("tree.json")).expect("tree.json"),
+        bars_sha(&live.charts[0].bars),
+        bars_sha(&loaded.charts[0].bars),
+        "the booted pane holds the bars the snapshot pinned"
     );
     assert_eq!(
-        loaded.snapshot()["charts"]["4"]["view"]["symbol"],
-        "equity:NVDA"
+        booted.snapshot(),
+        loaded.snapshot(),
+        "the tree the boot answers with is the loaded one"
     );
-    assert!(dir.path().join("bars/1.json").exists());
-    assert!(dir.path().join("bars/4.json").exists());
+    assert!(
+        trading.is_none(),
+        "a snapshot with no trading.json seats no trading node"
+    );
 }
 
 /// Two recorded panes on one pair, ADJ off and on, are two subscriptions:
@@ -1865,34 +1753,6 @@ fn a_recording_keeps_each_subscription_on_one_pair() {
     let lens =
         [false, true].map(|dividends| recorded.get(&key.clone().adj(dividends)).map(Vec::len));
     assert_eq!(lens, [Some(bars().len()), Some(3)], "{:?}", recorded.keys());
-}
-
-/// The `TAJI_SNAPSHOT` boot, headless: the same call `kernel.rs` makes, over a
-/// directory this test wrote. The booted Desk holds the snapshot's bars —
-/// same rows, same sha — with no pipeline, no vendor and no arm behind it.
-#[test]
-fn a_snapshot_boots_a_desk_holding_its_own_bars() {
-    let (dir, loaded) = written();
-    let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
-
-    let (stack, booted, trading) =
-        super::boot_from_snapshot(dir.path(), &host, 800.0, 600.0).expect("the snapshot boots");
-
-    let live = Tree::from_desk(stack.active().unwrap());
-    assert_eq!(
-        bars_sha(&live.charts[0].bars),
-        bars_sha(&loaded.charts[0].bars),
-        "the booted pane holds the bars the snapshot pinned"
-    );
-    assert_eq!(
-        booted.snapshot(),
-        loaded.snapshot(),
-        "the tree the boot answers with is the loaded one"
-    );
-    assert!(
-        trading.is_none(),
-        "a snapshot with no trading.json seats no trading node"
-    );
 }
 
 // ── every drawn object names a node ─────────────────────────────────────
@@ -2300,13 +2160,32 @@ fn a_layout_lists_the_panes_it_holds() {
     assert_eq!(read[1]["panes"], json!([second, notes]), "{read}");
 }
 
-/// A drawing reads at `drawings/<oid>` whichever symbol the active layout
-/// shows, naming the layouts whose panes show its symbol; `chart/objects`
-/// follows the active layout and loses it.
+/// `chart/objects` follows the active layout, each object naming the node it
+/// projects. A drawing reads at `drawings/<oid>` whichever symbol that layout
+/// shows, naming the layouts whose panes show its own; `chart/objects` loses
+/// it once the layout shows another.
 #[test]
-fn a_drawing_reads_off_the_active_layout() {
+fn a_drawing_reads_at_the_node_it_names_and_off_the_active_layout() {
     use taji_pane_layout::persist::{DeskLayoutRecord, LayoutSlot, ShelvedLayout};
     let mut tree = tree();
+    let objects = tree.read(&node("chart/objects")).expect("the objects node");
+    let object = &objects.as_array().expect("objects")[0];
+    assert_eq!(object["kind"], "horizontal");
+    assert_eq!(
+        tree.describe(&node("chart/objects")).as_deref(),
+        Some("1 annotations"),
+    );
+    let projected = object["node"].as_str().expect("the node it projects");
+    assert_eq!(
+        tree.read(projected).expect("the projected node")["id"],
+        object["id"],
+        "what an object names is readable"
+    );
+    assert_eq!(
+        tree.describe(projected).as_deref(),
+        Some("horizontal · the 63 shelf"),
+    );
+
     let rklb = tree.charts[0].pane.clone();
     let oid = tree.record.annotations["equity:RKLB"][0].id.0.to_string();
     tree.record.layouts = vec![
@@ -2666,7 +2545,8 @@ mod drawing_values {
     }
 
     /// `anchors` move a stored drawing by its `id`, for that read alone, or
-    /// draw an unsaved one by its `tool`, over the bars they span.
+    /// draw an unsaved one by its `tool`, over the bars they span; a malformed
+    /// query, or one naming both, reads nothing.
     #[test]
     fn anchors_answer_a_stored_drawing_by_its_id_and_an_unsaved_one_by_its_tool() {
         let tree = with_drawings();
@@ -2727,11 +2607,7 @@ mod drawing_values {
             Value::Null,
             "one bar is under a regression's two"
         );
-    }
 
-    #[test]
-    fn a_malformed_query_reads_nothing() {
-        let tree = with_drawings();
         let known = id(1);
         for query in [
             "anchors=abc".to_string(),
@@ -3042,11 +2918,23 @@ fn a_build_shares_the_bars_of_every_pane_whose_engine_held() {
 
 /// A forming tick moves the pane's last bar alone: the build keeps the held
 /// prefix and converts that one bar, reading as a fresh copy; a bar closing
-/// converts it and the new one; a reload the whole pane.
+/// converts it and the new one; a reload the whole pane. A build with no
+/// handles copies every bar, and its cost counts them, the indicator points
+/// and the panes: the counts the handles are sized on.
 #[test]
 fn a_forming_tick_converts_the_last_bar_alone() {
     let (mut stack, ids) = desk_of_charts(1, 50);
     let mut handles = BarHandles::default();
+    assert_eq!(
+        Tree::from_desk(stack.active().unwrap()).cost(),
+        TreeCost {
+            bars: 50,
+            bars_copied: 50,
+            indicator_points: 0,
+            indicator_points_copied: 0,
+            charts: 1,
+        }
+    );
     let first = Tree::from_desk_with(stack.active().unwrap(), &mut handles);
     assert_eq!(first.cost().bars_copied, 50);
     let at = 1_700_000_000 + 49 * 60;
@@ -3134,37 +3022,6 @@ fn tree_build_bench() {
         "tree_build_bench panes=9 bars_per_pane={bars} from_desk p50={:.3} p99={:.3} ms copied={copied} \
          from_desk_with p50={:.3} p99={:.3} ms copied={shared}",
         fresh.0, fresh.1, reused.0, reused.1
-    );
-}
-
-/// What a tree copied, the counts the handles are sized on: each pane's bars,
-/// its indicator points and the panes.
-#[test]
-fn a_trees_cost_counts_what_it_copied() {
-    let (mut stack, pane) = stack_with_pane("equity:AAPL");
-    let bars: Vec<taji_types::OHLCV> = (0..5)
-        .map(|i| taji_types::OHLCV {
-            time: 1_700_000_000 + i * 300,
-            ..taji_types::OHLCV::default()
-        })
-        .collect();
-    stack
-        .active_mut()
-        .and_then(|desk| desk.layout.as_grid_mut())
-        .and_then(|grid| grid.chart_pane_mut(pane))
-        .expect("the pane")
-        .engine_mut(taji_chart::DirtyReasons::DATA)
-        .set_data(bars);
-    let tree = Tree::from_desk(stack.active().unwrap());
-    assert_eq!(
-        tree.cost(),
-        TreeCost {
-            bars: 5,
-            bars_copied: 5,
-            indicator_points: 0,
-            indicator_points_copied: 0,
-            charts: 1,
-        }
     );
 }
 

@@ -147,13 +147,13 @@ async fn a_restart_keeps_tajis_members_off_the_persons_count() {
 }
 
 #[tokio::test]
-async fn a_held_trades_symbol_is_written_observed_and_served() {
+async fn a_held_symbol_is_written_and_served_while_the_pages_row_moves() {
     let server = MockServer::start().await;
     answer(&server, "add_to_watchlist", json!({"data": {}})).await;
     let s = session(&server);
     let stream = stream();
     let aapl = equity("AAPL");
-    let _trades = stream.hold_ticks(&aapl, DataProduct::Trades).unwrap();
+    let trades = stream.hold_ticks(&aapl, DataProduct::Trades).unwrap();
     let _quotes = stream.hold_ticks(&aapl, DataProduct::Quotes).unwrap();
     let at = Facing {
         session: Some(&s),
@@ -177,22 +177,16 @@ async fn a_held_trades_symbol_is_written_observed_and_served() {
     assert!(stream.serves(&aapl), "the page's row serves its quotes");
     r.tick(&at, &quoted(&[]), true, [true, false]).await;
     assert!(!stream.serves(&aapl), "the poll's again once unsubscribed");
-}
 
-#[tokio::test]
-async fn a_served_quote_whose_row_is_quiet_30s_returns_to_the_poll() {
+    // Its quotes alone held, its row already listed.
+    drop(trades);
     let server = MockServer::start().await;
     let s = session(&server);
-    let stream = stream();
-    let aapl = equity("AAPL");
-    let _quotes = stream.hold_ticks(&aapl, DataProduct::Quotes).unwrap();
     let at = Facing {
         session: Some(&s),
-        stream: &stream,
-        refusals: own(),
+        ..at
     };
     let (mut r, _d) = rows("list-1\tE:AAPL\n-\n", 2);
-
     r.tick(&at, &quoted(&["AAPL"]), true, [true, false]).await;
     assert!(stream.serves(&aapl));
     r.page -= Duration::from_secs(30);
@@ -202,7 +196,7 @@ async fn a_served_quote_whose_row_is_quiet_30s_returns_to_the_poll() {
 }
 
 #[tokio::test]
-async fn an_add_the_venue_refuses_is_not_sent_again() {
+async fn a_quote_only_index_is_never_written_and_an_add_the_venue_refuses_is_not_sent_again() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/mcp/trading"))
@@ -215,39 +209,27 @@ async fn an_add_the_venue_refuses_is_not_sent_again() {
         .await;
     let s = session(&server);
     let stream = stream();
-    let _quotes = stream
-        .hold_ticks(&equity("AAPL"), DataProduct::Quotes)
-        .unwrap();
     let at = Facing {
         session: Some(&s),
         stream: &stream,
         refusals: own(),
     };
-    let (mut r, _d) = rows("list-1\n-\n", 2);
 
+    let spx: Subject = "index:$SPX".parse().unwrap();
+    let _index = stream.hold_ticks(&spx, DataProduct::Quotes).unwrap();
+    let (mut r, _d) = rows("list-1\n-\n", 2);
+    r.tick(&at, &quoted(&[]), true, [true, false]).await;
+    assert!(calls(&server).await.is_empty(), "no index id read, no add");
+
+    let _quotes = stream
+        .hold_ticks(&equity("AAPL"), DataProduct::Quotes)
+        .unwrap();
+    let (mut r, _d) = rows("list-1\n-\n", 2);
     for _ in 0..3 {
         r.tick(&at, &quoted(&[]), true, [true, false]).await;
         age(&mut r, 10);
     }
     assert_eq!(sent(&server, "add_to_watchlist").await.len(), 1);
-}
-
-#[tokio::test]
-async fn a_quote_only_index_is_never_written() {
-    let server = MockServer::start().await;
-    let s = session(&server);
-    let stream = stream();
-    let spx: Subject = "index:$SPX".parse().unwrap();
-    let _quotes = stream.hold_ticks(&spx, DataProduct::Quotes).unwrap();
-    let at = Facing {
-        session: Some(&s),
-        stream: &stream,
-        refusals: own(),
-    };
-    let (mut r, _d) = rows("list-1\n-\n", 2);
-
-    r.tick(&at, &quoted(&[]), true, [true, false]).await;
-    assert!(calls(&server).await.is_empty(), "no index id read, no add");
 }
 
 #[tokio::test(start_paused = true)]
@@ -652,7 +634,7 @@ async fn level_two_is_added_where_unlisted_and_confirmed_or_tried_once_more_then
 
 /// `add_legend_indicator` takes a catalog id, never a display name (refused live 2026-12-21: "invalid UUID length: 7").
 #[test]
-fn level_two_is_added_by_its_catalog_id() {
+fn level_two_is_added_by_its_catalog_id_and_read_under_its_chart_alone() {
     let frame = |data: Value| json!({"result": {"structuredContent": {"data": data}}});
     let id = "00000000-0000-4000-8000-000000000002";
     let catalog = frame(json!({"built_in": [
@@ -661,11 +643,7 @@ fn level_two_is_added_by_its_catalog_id() {
     ]}));
     assert_eq!(level_two_id(&catalog).ok().as_deref(), Some(id));
     assert!(level_two_id(&frame(json!({"built_in": [{"id": "x", "name": "RSI"}]}))).is_err());
-}
 
-#[test]
-fn level_two_is_read_under_its_chart_alone() {
-    let frame = |data: Value| json!({"result": {"structuredContent": {"data": data}}});
     let of = |chart: &str, names: &[&str]| json!({"chart_id": chart, "indicators": names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()});
     let both = frame(json!({"charts": [of("chart-1", &["Level 2"]), of("chart-2", &["RSI"])]}));
     assert_eq!(lists_level_two(&both, "chart-1").ok(), Some(true));

@@ -508,8 +508,11 @@ mod tests {
         assert!(standing.iter().all(|d| d.ts_ms == key && d.peak == d.size));
     }
 
+    /// One book through each thing that ends its run: what was watched before
+    /// it is sealed, nothing after it is until a live frame, which starts the
+    /// next run.
     #[test]
-    fn a_stale_frame_ends_the_run() {
+    fn a_stale_frame_a_provider_change_or_a_stall_ends_the_run() {
         let mut recording = Recording::new(DataProduct::Depth, alpaca());
         let mut sealed = feed(&mut recording, M, M + 30_050);
         sealed.extend(recording.apply(&frame_of(M + 30_050, Some("stale"), alpaca())));
@@ -528,44 +531,52 @@ mod tests {
             ],
             "the next run starts on a keyframe"
         );
-    }
 
-    #[test]
-    fn a_provider_change_ends_the_run() {
         let other = taji_tradestation::provider();
-        let mut recording = Recording::new(DataProduct::Depth, alpaca());
-        let mut sealed = feed(&mut recording, M, M + 10_000);
-        sealed.extend(recording.apply(&frame_of(M + 10_000, None, other)));
-        sealed.extend(recording.apply(&frame_of(M + 10_100, None, other)));
+        let mut sealed = feed(&mut recording, M + MINUTE_MS + 50, M + 70_000);
+        sealed.extend(recording.apply(&frame_of(M + 70_000, None, other)));
+        sealed.extend(recording.apply(&frame_of(M + 70_100, None, other)));
         assert_eq!(sealed.len(), 1);
         assert_eq!(sealed[0].0.provider, alpaca());
-        assert_eq!(spans(&sealed)[1], (1_000, M, M + 9_900));
+        assert_eq!(
+            spans(&sealed)[0],
+            (1_000, M + MINUTE_MS, M + 69_900),
+            "the run a provider change ended"
+        );
         let sealed = recording.end();
         assert_eq!(sealed[0].0.provider, other);
-        assert_eq!(spans(&sealed)[1], (1_000, M + 10_000, M + 10_100));
-    }
+        assert_eq!(spans(&sealed)[1], (1_000, M + 70_000, M + 70_100));
 
-    #[test]
-    fn a_stall_writes_no_minute() {
-        let mut recording = Recording::new(DataProduct::Depth, alpaca());
-        let mut sealed = feed(&mut recording, M, M + 10_000);
-        sealed.extend(recording.advance(M + 9_950 + STALL_MS + 1));
-        sealed.extend(feed(&mut recording, M + 70_000, M + 2 * MINUTE_MS + 50));
+        let start = M + 2 * MINUTE_MS;
+        let mut sealed = feed(&mut recording, start, start + 10_000);
+        sealed.extend(recording.advance(start + 9_950 + STALL_MS + 1));
+        sealed.extend(feed(
+            &mut recording,
+            start + 70_000,
+            start + 2 * MINUTE_MS + 50,
+        ));
         let hundreds: Vec<_> = (spans(&sealed).into_iter())
             .filter(|s| s.0 == 100)
             .map(|s| (s.1, s.2))
             .collect();
         assert_eq!(
             hundreds,
-            [(M, M + 9_900), (M + 70_000, M + 2 * MINUTE_MS)],
+            [
+                (start, start + 9_900),
+                (start + 70_000, start + 2 * MINUTE_MS)
+            ],
             "a stall ends the run where it was last watched"
         );
-        let mut recording = Recording::new(DataProduct::Depth, alpaca());
-        let mut sealed = feed(&mut recording, M, M + 10_000);
-        sealed.extend(feed(&mut recording, M + 70_000, M + 2 * MINUTE_MS + 50));
+        let minute = start + 2 * MINUTE_MS;
+        let mut sealed = feed(&mut recording, minute + 50, minute + 10_000);
+        sealed.extend(feed(
+            &mut recording,
+            minute + 70_000,
+            minute + 2 * MINUTE_MS + 50,
+        ));
         assert_eq!(
-            spans(&sealed)[1],
-            (1_000, M, M + 9_900),
+            spans(&sealed)[0],
+            (1_000, minute, minute + 9_900),
             "a frame after a jump"
         );
     }

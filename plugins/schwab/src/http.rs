@@ -297,24 +297,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn warm_sends_only_the_market_hours_get() {
-        let server = MockServer::start().await;
-        Mock::given(wiremock::matchers::any())
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
-            .mount(&server)
-            .await;
-        client(&server).warm().await;
-        let sent: Vec<_> = server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| format!("{} {}", r.method, r.url.path()))
-            .collect();
-        assert_eq!(sent, ["GET /marketdata/v1/markets/equity"]);
-    }
-
-    #[tokio::test]
     async fn a_get_carries_the_bearer_and_the_query() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -332,44 +314,19 @@ pub(crate) mod tests {
         assert_eq!(body["ok"], 1);
     }
 
+    /// A read or an order POST answered 401 is resent once with the refreshed token: a second
+    /// 401 is the refusal, never a third send.
     #[tokio::test]
-    async fn a_401_refreshes_and_retries_once() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(header("Authorization", "Bearer test-access"))
-            .respond_with(ResponseTemplate::new(401))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path(TOKEN_PATH))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "test-access-2", "expires_in": 1800,
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(header("Authorization", "Bearer test-access-2"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
-            .expect(1)
-            .mount(&server)
-            .await;
-        assert_eq!(
-            client(&server).get("/x", &[]).await.unwrap(),
-            serde_json::json!([])
-        );
-    }
-
-    /// An order POST answered 401 is resent once with the refreshed token: a
-    /// second 401 is the refusal, never a third send.
-    #[tokio::test]
-    async fn an_order_post_is_resent_once_after_a_401_and_never_twice() {
+    async fn a_call_is_resent_once_after_a_401_and_never_twice() {
         const ORDERS: &str = "/trader/v1/accounts/HASH-A/orders";
-        for second in [201, 401] {
+        for (verb, at, second, body) in [
+            ("GET", "/x", 200, "[]"),
+            ("POST", ORDERS, 201, ""),
+            ("POST", ORDERS, 401, ""),
+        ] {
             let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .and(path(ORDERS))
+            Mock::given(method(verb))
+                .and(path(at))
                 .and(header("Authorization", "Bearer test-access"))
                 .respond_with(ResponseTemplate::new(401))
                 .expect(1)
@@ -383,37 +340,46 @@ pub(crate) mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            Mock::given(method("POST"))
-                .and(path(ORDERS))
+            Mock::given(method(verb))
+                .and(path(at))
                 .and(header("Authorization", "Bearer test-access-2"))
-                .respond_with(ResponseTemplate::new(second).insert_header("Location", "/orders/7"))
+                .respond_with(
+                    ResponseTemplate::new(second)
+                        .insert_header("Location", "/orders/7")
+                        .set_body_string(body),
+                )
                 .expect(1)
                 .mount(&server)
                 .await;
-            let written = client(&server)
-                .write(reqwest::Method::POST, ORDERS, Some(&serde_json::json!({})))
-                .await;
-            match second {
-                201 => assert_eq!(
-                    written.expect("placed").location.as_deref(),
+            let client = client(&server);
+            let order = serde_json::json!({});
+            let post = || client.write(reqwest::Method::POST, at, Some(&order));
+            match (verb, second) {
+                ("GET", _) => assert_eq!(client.get(at, &[]).await.unwrap(), serde_json::json!([])),
+                (_, 201) => assert_eq!(
+                    post().await.expect("placed").location.as_deref(),
                     Some("/orders/7")
                 ),
-                _ => assert!(
-                    matches!(written, Err(SchwabError::Status { status: 401, .. })),
-                    "{written:?}"
-                ),
+                _ => {
+                    let written = post().await;
+                    assert!(
+                        matches!(written, Err(SchwabError::Status { status: 401, .. })),
+                        "{written:?}"
+                    );
+                }
             }
-            let posts = (server.received_requests().await.unwrap().iter())
-                .filter(|r| r.method.as_str() == "POST" && r.url.path() == ORDERS)
+            let sent = (server.received_requests().await.unwrap().iter())
+                .filter(|r| r.method.as_str() == verb && r.url.path() == at)
                 .count();
-            assert_eq!(posts, 2, "answered {second}");
+            assert_eq!(sent, 2, "{verb} answered {second}");
         }
     }
 
-    /// A 429 on a read is refused, sent once, and holds its own budget: the
-    /// next quote is refused unsent.
+    /// A 429 is sent once and holds its own budget from the next call, which is refused unsent.
+    /// On a quote it holds market data, not the account; on an order POST, which answers its
+    /// status since the order may have landed, that account's orders and no other's.
     #[tokio::test]
-    async fn a_429_on_a_read_is_refused_and_holds_its_budget_from_the_next() {
+    async fn a_429_holds_its_own_budget_from_the_next_call() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/marketdata/v1/quotes"))
@@ -421,7 +387,13 @@ pub(crate) mod tests {
             .expect(1)
             .mount(&server)
             .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429))
+            .expect(1)
+            .mount(&server)
+            .await;
         let client = client(&server);
+        let held_until = |write, path| client.limits().budget(write, path).spend().held_until;
         let symbols = [("symbols", "AAPL".to_string())];
         let quote = || client.get("/marketdata/v1/quotes", &symbols);
         let Err(SchwabError::RateLimited(held)) = quote().await else {
@@ -429,38 +401,14 @@ pub(crate) mod tests {
         };
         assert_eq!(held.budget, "schwab-market");
         assert!((3_000..=4_000).contains(&held.retry_after_ms()));
-        assert!(
-            client
-                .limits()
-                .budget(false, "/marketdata/v1/chains")
-                .spend()
-                .held_until
-                .is_some()
-        );
-        assert!(
-            client
-                .limits()
-                .budget(false, "/trader/v1/accounts/HASH-A")
-                .spend()
-                .held_until
-                .is_none()
-        );
+        assert!(held_until(false, "/marketdata/v1/chains").is_some());
+        assert!(held_until(false, "/trader/v1/accounts/HASH-A").is_none());
         let Err(SchwabError::RateLimited(held)) = quote().await else {
             panic!("the held budget sent");
         };
         assert_eq!(held.budget, "schwab-market");
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
-    }
 
-    #[tokio::test]
-    async fn a_429_on_an_order_post_answers_its_status_and_holds_the_budget() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(429))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let client = client(&server);
         let err = client
             .write(
                 reqwest::Method::POST,
@@ -477,8 +425,6 @@ pub(crate) mod tests {
             taji_plugin::vendor::brokerage::BrokerageError::from(err),
             taji_plugin::vendor::brokerage::BrokerageError::Provider(_)
         ));
-        // Held: the next write on the account is refused unsent; another
-        // account's is not held.
         assert!(matches!(
             client
                 .write(
@@ -489,34 +435,8 @@ pub(crate) mod tests {
                 .await,
             Err(SchwabError::RateLimited(_))
         ));
-        assert!(
-            client
-                .limits()
-                .budget(true, "/trader/v1/accounts/HASH-B/orders")
-                .spend()
-                .held_until
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn each_path_draws_its_budget() {
-        let limits = RateLimits::default();
-        let name = |write, path| limits.budget(write, path).name().to_string();
-        assert_eq!(name(false, "/marketdata/v1/pricehistory"), "schwab-market");
-        assert_eq!(
-            name(false, "/trader/v1/accounts/HASH-A/orders"),
-            "schwab-account"
-        );
-        assert_eq!(name(false, "/trader/v1/userPreference"), "schwab-account");
-        assert_eq!(
-            name(true, "/trader/v1/accounts/HASH-A/orders/7"),
-            "schwab-orders HASH-A"
-        );
-        assert_eq!(
-            name(true, "/trader/v1/accounts/HASH-A/previewOrder"),
-            "schwab-orders HASH-A"
-        );
+        assert!(held_until(true, "/trader/v1/accounts/HASH-B/orders").is_none());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
     #[test]

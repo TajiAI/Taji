@@ -835,17 +835,28 @@ mod tests {
         );
     }
 
+    /// A provider's data is on unless its `data.<p>` is `false`, one whose source has no
+    /// bars row the same.
     #[test]
     fn a_providers_data_is_on_unless_set_false() {
         let _vendors = crate::wire::fixture::composed();
+        taji_trading::hub::Vendors::default()
+            .add(
+                vec![std::sync::Arc::new(|| std::sync::Arc::new(Toy) as _)],
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect("a source no one holds");
+        let toy = ProviderId::from_wire("switch-toy").expect("registered");
+        assert!(taji_trading::hub::capped().iter().all(|(p, _)| *p != toy));
         let dir = tempfile::tempdir().unwrap();
         let changes = Stamper::booted();
         let mut heard = changes.subscribe();
         let settings = Settings::load(dir.path());
         let small = super::super::ws::Carried::default();
         let mut switches = 0;
-        for provider in [taji_yahoo::provider(), taji_alpaca::provider()] {
-            assert!(data_on(dir.path(), provider));
+        for provider in [taji_yahoo::provider(), taji_alpaca::provider(), toy] {
+            assert!(data_on(dir.path(), provider), "{}", provider.wire());
             for (value, on) in [
                 (json!(false), false),
                 (json!(true), true),
@@ -874,26 +885,13 @@ mod tests {
                 assert_eq!(paths, ["ui/settings", "link"]);
             }
         }
-    }
-
-    /// A set's 200 names the `seq` of the last frame it sent: `ui/settings`'s,
-    /// or `link`'s after it for a provider's switch.
-    #[test]
-    fn a_set_answers_the_seq_of_its_last_frame() {
-        let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
-        let changes = Stamper::booted();
-        let mut heard = changes.subscribe();
-        let settings = Settings::load(dir.path());
-        for (key, frames) in [("taji.dock.edge", 1), ("data.yahoo", 2)] {
-            let set = post(json!({"key": key, "value": false}));
-            let reply = body(&intercept(&set, &settings, &changes, &Default::default()).unwrap());
-            let seqs: Vec<u64> = std::iter::from_fn(|| heard.try_recv().ok())
-                .map(|Stamped(seq, _)| seq)
-                .collect();
-            assert_eq!(seqs.len(), frames, "{key}");
-            assert_eq!(reply, json!({"key": key, "seq": seqs.last()}), "{key}");
-        }
+        std::fs::write(
+            dir.path().join(FILE),
+            json!({"data.switch-toy": false, "data.yahoo": false}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(data_off(dir.path()), vec![taji_yahoo::provider(), toy]);
+        assert!(!data_on(dir.path(), toy));
     }
 
     /// A key the kernel reads takes the type it reads, `null` removing it; one
@@ -982,52 +980,73 @@ mod tests {
         assert_eq!(settings.read().0.get("old_key"), None);
     }
 
+    /// A key set is written and framed, and a refused one frames nothing. A set's 200
+    /// names the `seq` of the last frame it sent: `ui/settings`'s, or `link`'s after it
+    /// for a provider's switch. A key the kernel keeps is one push.
     #[test]
-    fn a_bad_key_is_400_an_oversized_value_413_and_a_set_is_framed() {
+    fn a_set_key_is_framed_and_answers_its_last_seq_and_a_refused_one_frames_nothing() {
+        let _vendors = crate::wire::fixture::composed();
         let dir = tempfile::tempdir().unwrap();
         let changes = Stamper::booted();
         let mut heard = changes.subscribe();
         let settings = Settings::load(dir.path());
-        for bad in [
-            json!({"value": 1}),
-            json!({"key": "taji.dock.edge"}),
-            json!({"key": "Taji.Panel", "value": 1}),
-            json!({"key": "", "value": 1}),
-            json!({"key": "a".repeat(129), "value": 1}),
+        for (bad, status) in [
+            (json!({"value": 1}), 400),
+            (json!({"key": "taji.dock.edge"}), 400),
+            (json!({"key": "Taji.Panel", "value": 1}), 400),
+            (json!({"key": "", "value": 1}), 400),
+            (json!({"key": "a".repeat(129), "value": 1}), 400),
+            (
+                json!({"key": "taji.big", "value": "x".repeat(MAX_VALUE)}),
+                413,
+            ),
         ] {
+            let key = bad["key"].clone();
             assert_eq!(
                 intercept(&post(bad), &settings, &changes, &Default::default())
                     .unwrap()
                     .status,
-                400
+                status,
+                "{key}"
             );
+            assert!(heard.try_recv().is_err(), "{key}: a refusal frames nothing");
         }
-        let huge = json!({"key": "taji.big", "value": "x".repeat(MAX_VALUE)});
-        assert_eq!(
-            intercept(&post(huge), &settings, &changes, &Default::default())
-                .unwrap()
-                .status,
-            413
-        );
-        assert!(heard.try_recv().is_err(), "a refusal frames nothing");
+
         let small = super::super::ws::Carried::default();
-        let reply = intercept(
-            &post(json!({"key": "taji.dock.edge", "value": ""})),
-            &settings,
-            &changes,
-            &small,
-        )
-        .unwrap();
-        assert_eq!(body(&reply)["key"], "taji.dock.edge");
+        for (key, value, framed, generation) in [
+            ("taji.dock.edge", json!(""), &["ui/settings"][..], 0),
+            ("taji.dock.edge", json!(false), &["ui/settings"][..], 0),
+            // A data switch stales the `link` held.
+            ("data.yahoo", json!(false), &["ui/settings", "link"][..], 1),
+        ] {
+            let set = post(json!({"key": key, "value": value}));
+            let reply = body(&intercept(&set, &settings, &changes, &small).unwrap());
+            let (seqs, paths): (Vec<u64>, Vec<String>) =
+                std::iter::from_fn(|| heard.try_recv().ok())
+                    .map(|Stamped(seq, event)| match event {
+                        ModelEvent::Changed { path } => (seq, path),
+                        other => panic!("{other:?}"),
+                    })
+                    .unzip();
+            assert_eq!(paths, framed, "{key} {value}");
+            assert_eq!(reply, json!({"key": key, "seq": seqs.last()}), "{key}");
+            assert_eq!(small.lock().unwrap().generation, generation, "{key}");
+        }
+
+        assert!(settings.keep("ui.display_tz", json!("Europe/London"), &changes));
         assert_eq!(
-            small.lock().unwrap().generation,
-            0,
-            "no data switch, `link` holds"
+            Settings::load(dir.path())
+                .string("ui.display_tz")
+                .as_deref(),
+            Some("Europe/London")
         );
         match heard.try_recv() {
             Ok(Stamped(_, ModelEvent::Changed { path })) => assert_eq!(path, "ui/settings"),
             other => panic!("expected changed ui/settings, got {other:?}"),
         }
+        assert!(heard.try_recv().is_err(), "one push");
+        assert!(!settings.keep("Bad Key", json!(1), &changes));
+        assert!(heard.try_recv().is_err(), "a refused key pushes nothing");
     }
 
     #[test]
@@ -1177,29 +1196,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_registered_source_switches_off() {
-        let _vendors = crate::wire::fixture::composed();
-        taji_trading::hub::Vendors::default()
-            .add(
-                vec![std::sync::Arc::new(|| std::sync::Arc::new(Toy) as _)],
-                Vec::new(),
-                Vec::new(),
-            )
-            .expect("a source no one holds");
-        let toy = ProviderId::from_wire("switch-toy").expect("registered");
-        assert!(taji_trading::hub::capped().iter().all(|(p, _)| *p != toy));
-        let dir = tempfile::tempdir().unwrap();
-        assert!(data_on(dir.path(), toy));
-        std::fs::write(
-            dir.path().join(FILE),
-            json!({"data.switch-toy": false, "data.yahoo": false}).to_string(),
-        )
-        .unwrap();
-        assert_eq!(data_off(dir.path()), vec![taji_yahoo::provider(), toy]);
-        assert!(!data_on(dir.path(), toy));
-    }
-
     /// A source that records each option call it is told.
     struct Told(
         &'static taji_plugin::vendor::Facts,
@@ -1315,28 +1311,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_kept_key_is_written_and_pushed() {
-        let dir = tempfile::tempdir().unwrap();
-        let changes = Stamper::booted();
-        let mut heard = changes.subscribe();
-        let settings = Settings::load(dir.path());
-        assert!(settings.keep("ui.display_tz", json!("Europe/London"), &changes));
-        assert_eq!(
-            Settings::load(dir.path())
-                .string("ui.display_tz")
-                .as_deref(),
-            Some("Europe/London")
-        );
-        match heard.try_recv() {
-            Ok(Stamped(_, ModelEvent::Changed { path })) => assert_eq!(path, "ui/settings"),
-            other => panic!("expected changed ui/settings, got {other:?}"),
-        }
-        assert!(heard.try_recv().is_err(), "one push");
-        assert!(!settings.keep("Bad Key", json!(1), &changes));
-        assert!(heard.try_recv().is_err(), "a refused key pushes nothing");
-    }
-
     /// A set the disk refuses changes nothing: `io`, no frame, the old value
     /// served and on disk, the refused one never written after. The disk well
     /// again, the next set lands. What is taken back is the refused value alone:
@@ -1389,6 +1363,7 @@ mod tests {
         settings.put_back("ui.display_tz", kept);
         assert_eq!(settings.read().0["ui.display_tz"], "Asia/Tokyo");
     }
+
     #[cfg(unix)]
     #[test]
     fn an_unreadable_file_is_kept_aside_before_the_first_write() {

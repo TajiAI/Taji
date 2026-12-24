@@ -2484,8 +2484,12 @@ hosts = [{hosts}]
         names
     }
 
+    /// Each store is the next version, read back by its number, but for the
+    /// head's own files, which store nothing. A version is its author's files
+    /// alone, never what the kernel laid beside them, and `500 io` without
+    /// its manifest.
     #[test]
-    fn stores_read_back_by_number_and_the_heads_own_files_store_nothing() {
+    fn stores_read_back_by_number_as_the_authors_files_alone_and_the_heads_own_store_nothing() {
         let state = tempfile::tempdir().unwrap();
         let installed = Installed::idle(state.path());
         let one = files("print(1)\n");
@@ -2525,8 +2529,28 @@ hosts = [{hosts}]
         let r = lock(&reopened.records).get("mine").cloned().unwrap();
         assert_eq!((r.version.as_str(), r.sha256), ("2", two.sha256()));
         assert!(r.enabled);
-
         assert_eq!(reopened.version("mine", 3).unwrap_err().status, 404);
+
+        let home = state.path().join("plugins").join("mine");
+        let dir = home.join("1");
+        for name in ["requirements.lock", "bun.lock", "bun.lockb"] {
+            std::fs::write(dir.join(name), "the kernel's\n").unwrap();
+        }
+        std::fs::create_dir(dir.join("node_modules")).unwrap();
+        std::fs::write(dir.join("node_modules/x.js"), "").unwrap();
+        let read = reopened.version("mine", 1).unwrap();
+        assert_eq!(read, one, "the kernel's laid beside them");
+        assert_eq!(read.sha256(), w.versions[0].sha256);
+
+        let dir = home.join("2");
+        std::fs::remove_file(dir.join(MANIFEST)).unwrap();
+        let refused = reopened.version("mine", 2).unwrap_err();
+        let body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!((refused.status, &body["error"]), (500, &"io".into()));
+        assert_eq!(
+            refused.reason(),
+            format!("{}: holds no {MANIFEST}", dir.display())
+        );
     }
 
     #[test]
@@ -2713,35 +2737,6 @@ hosts = [{hosts}]
             [python(), Declared::Npm(d3)]
         );
         assert_eq!(declared(""), [python()]);
-    }
-
-    #[test]
-    fn a_version_reads_the_authors_files_alone_and_as_io_without_its_manifest() {
-        let state = tempfile::tempdir().unwrap();
-        let installed = Installed::idle(state.path());
-        let one = files("print(1)\n");
-        assert_eq!(store(&installed, &one), 1);
-        assert_eq!(store(&installed, &files("print(2)\n")), 2);
-        let home = state.path().join("plugins").join("mine");
-        let dir = home.join("1");
-        for name in ["requirements.lock", "bun.lock", "bun.lockb"] {
-            std::fs::write(dir.join(name), "the kernel's\n").unwrap();
-        }
-        std::fs::create_dir(dir.join("node_modules")).unwrap();
-        std::fs::write(dir.join("node_modules/x.js"), "").unwrap();
-        let read = installed.version("mine", 1).unwrap();
-        assert_eq!(read, one);
-        assert_eq!(read.sha256(), written(&installed).versions[0].sha256);
-
-        let dir = home.join("2");
-        std::fs::remove_file(dir.join(MANIFEST)).unwrap();
-        let refused = installed.version("mine", 2).unwrap_err();
-        let body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
-        assert_eq!((refused.status, &body["error"]), (500, &"io".into()));
-        assert_eq!(
-            refused.reason(),
-            format!("{}: holds no {MANIFEST}", dir.display())
-        );
     }
 
     #[test]
@@ -3101,8 +3096,11 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             );
         }
 
+        /// A write whose base is not the head is `409 base` naming the head,
+        /// and a write or an edit whose note is past its bound `400`: neither
+        /// stores a version.
         #[test]
-        fn a_base_that_is_not_the_head_is_409_with_the_head_and_stores_nothing() {
+        fn a_write_or_edit_refused_for_its_base_or_its_note_stores_nothing() {
             let rig = Rig::new();
             stored(&rig, "mine", sent("mine", "one"));
             for base in [None, Some(2)] {
@@ -3120,26 +3118,32 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert_eq!((error.as_str(), &body["head"]), ("base", &Value::Null));
             assert_eq!(versions(&rig, "mine")["head"], 1);
             assert!(rig.installed.versions("other").is_err());
-        }
 
-        /// Offline, each write fails its check's `packages` step after its runs started.
-        #[test]
-        fn a_failed_first_write_leaves_no_run_and_a_held_ids_keeps_its_own() {
-            let rig = Rig::new();
-            let home = rig.state().join("plugins/mine");
-            assert_eq!(
-                refused(write(&rig, "mine", None, sent("mine", "one"))).0,
-                503
+            let long = "n".repeat(super::MAX_NOTE + 1);
+            let said = format!(
+                "a note holds at most 1 KiB; this one holds {} bytes",
+                long.len()
             );
-            assert!(!home.exists(), "a failed first write leaves nothing");
-            stored(&rig, "mine", sent("mine", "one"));
-            std::fs::create_dir_all(home.join("run")).unwrap();
-            std::fs::write(home.join("run/tsc.log"), "started pid 41\n").unwrap();
-            assert_eq!(
-                refused(write(&rig, "mine", Some(1), sent("mine", "two"))).0,
-                503
-            );
-            assert!(home.join("1").is_dir() && home.join("run/tsc.log").exists());
+            for answer in [
+                rig.rt.block_on((rig.installed).write(
+                    "mine",
+                    Some(1),
+                    sent("mine", "two"),
+                    &long,
+                    None,
+                )),
+                rig.rt.block_on(rig.installed.edit(
+                    "mine",
+                    1,
+                    vec![edit("notes.md", "one", "two")],
+                    &long,
+                )),
+            ] {
+                let (status, error, body) = refused(answer.map(crate::wire::to_wire));
+                assert_eq!((status, error.as_str()), (400, "bad_args"), "{body}");
+                assert_eq!(body["reason"], said.as_str(), "{body}");
+            }
+            assert_eq!(versions(&rig, "mine")["head"], 1, "nothing stored");
         }
 
         /// Offline, a write or a check not held by `busy` reaches its check
@@ -3539,7 +3543,8 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
         }
 
         /// A write whose checkers must be laid asks the sandbox with a proxy,
-        /// then the registry, and is refused with the sentence of the one it lacks.
+        /// then the registry, and is refused with the sentence of the one it
+        /// lacks. A first one leaves no run; a held id's own stays.
         #[test]
         fn a_write_that_must_lay_with_no_network_sandbox_or_no_network_is_refused_and_stores_nothing()
          {
@@ -3576,6 +3581,17 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                     "{case}: its check began and ended, reseating nothing"
                 );
                 assert_eq!(rig.registry.checks("mine"), None, "{case}");
+                if sandbox.is_none() {
+                    let home = rig.state().join("plugins/mine");
+                    stored(&rig, "mine", sent("mine", "one"));
+                    std::fs::create_dir_all(home.join("run")).unwrap();
+                    std::fs::write(home.join("run/tsc.log"), "started pid 41\n").unwrap();
+                    assert_eq!(
+                        refused(write(&rig, "mine", Some(1), sent("mine", "two"))).0,
+                        503
+                    );
+                    assert!(home.join("1").is_dir() && home.join("run/tsc.log").exists());
+                }
             }
         }
 
@@ -3641,9 +3657,14 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert_eq!(written["seated"], 1);
         }
 
+        /// A manifest the kernel does not admit is `409 manifest` naming why, a
+        /// check's too, and stores nothing; so is a `taji` range this kernel is
+        /// outside, on Windows' process isolation a TypeScript backend or an npm
+        /// package, and a column that starts to count a percent under the name
+        /// the version before gave it.
         #[test]
-        fn a_manifest_admit_refuses_is_409_manifest() {
-            let rig = Rig::new();
+        fn a_manifest_admit_or_windows_container_refuses_is_409_manifest_at_the_write() {
+            let mut rig = Rig::new();
             let (status, error, body) = refused(write(&rig, "mine", None, sent("other", "")));
             assert_eq!((status, error.as_str()), (409, "manifest"));
             assert_eq!(
@@ -3669,6 +3690,20 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 refused(write(&rig, "mine", None, vec![file("a.py", "")])).1,
                 "bad_args"
             );
+            for files in [described("one"), pane()] {
+                let sent = (files.into_iter())
+                    .map(|f| file(&f.path, &earlier(f.text.clone())))
+                    .collect();
+                let (status, error, body) = refused(write(&rig, "mine", None, sent));
+                assert_eq!((status, error.as_str()), (409, "manifest"));
+                assert_eq!(
+                    body["reason"],
+                    format!(
+                        "its taji-plugin.toml asks for taji `>=0.1, <0.2`; this kernel speaks {}",
+                        taji_plugin::API
+                    )
+                );
+            }
             for path in [".npmrc", "tsconfig.json"] {
                 let mut files = sent("mine", "");
                 files.push(file(path, ""));
@@ -3683,6 +3718,31 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert!(!rig.state().join("plugins/mine").exists());
             assert!(rig.installed.versions("mine").is_err(), "nothing stored");
 
+            rig.reboot_on(Arc::new(container));
+            let (status, error, body) = refused(write(&rig, "mine", None, described("one")));
+            assert_eq!((status, error.as_str()), (409, "manifest"));
+            assert_eq!(
+                body["reason"],
+                "[process.bun]: Windows' process isolation runs no TypeScript backend (oven-sh/bun#48581), so write it on Python: `run = [\"main.py\"]` and `[process.python]`"
+            );
+            let pane = "id = \"mine\"\nname = \"Mine\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[[ui.panes]]\nkind = \"mine.board\"\nlabel = \"Board\"\n";
+            let files = vec![
+                file(MANIFEST, pane),
+                file("ui/plugin.tsx", ""),
+                file(
+                    "package.json",
+                    r#"{"dependencies": {"left-pad": "^1.3.0"}}"#,
+                ),
+            ];
+            let (status, error, body) = refused(write(&rig, "mine", None, files));
+            assert_eq!((status, error.as_str()), (409, "manifest"));
+            assert_eq!(
+                body["reason"],
+                "`package.json` declares `left-pad`: Windows' process isolation lays no npm package (oven-sh/bun#48581), so drop its `dependencies`; a pane imports `react` and `@taji/plugin` without them"
+            );
+            assert!(rig.row("mine").is_none());
+
+            let rig = Rig::new();
             let level = |unit: &str| {
                 let text = manifest("mine", "").replace(
                     "name = \"level\", type = \"float\"",
@@ -3714,9 +3774,12 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             plugin("mine", &format!("[grants.net]\nhosts = [{hosts}]\n"))
         }
 
+        /// A written plugin is listed as one, naming its head, its seated version
+        /// and the hosts that seat added: against the version that last started,
+        /// not the last seated, since a disabled plugin's seat starts nothing.
         #[test]
-        fn a_written_plugin_is_listed_as_one_with_the_hosts_its_seat_added() {
-            let rig = Rig::new();
+        fn a_written_plugin_is_listed_as_one_with_the_hosts_added_since_its_last_start() {
+            let mut rig = Rig::new();
             stored(&rig, "mine", reaching(r#""a.example.com""#));
             let row = rig.row("mine").unwrap();
             assert_eq!(
@@ -3765,6 +3828,46 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 row["written"],
                 json!({ "head": 3, "seated": 1, "follow": false, "hosts": ["a.example.com"], "added": [], "upstream": null })
             );
+
+            stored(
+                &rig,
+                "mine",
+                reaching(r#""a.example.com", "b.example.com""#),
+            );
+            let three = r#""a.example.com", "b.example.com", "c.example.com""#;
+            stored(&rig, "mine", reaching(three));
+            assert_eq!(
+                record(&rig).written.unwrap().served,
+                Some(1),
+                "a seat that starts nothing"
+            );
+
+            let row = rig.life("enable", "mine").unwrap();
+            assert_eq!(
+                row["written"]["added"],
+                json!(["b.example.com", "c.example.com"]),
+                "against version 1, the last to start"
+            );
+            assert_eq!(record(&rig).written.unwrap().served, Some(5));
+
+            rig.life("disable", "mine").unwrap();
+            let four = r#""a.example.com", "b.example.com", "c.example.com", "d.example.com""#;
+            stored(&rig, "mine", reaching(four));
+            // Enabled on disk with version 6 seated and never started.
+            (rig.installed)
+                .keep_with(|records| records.get_mut("mine").unwrap().enabled = true)
+                .unwrap();
+            rig.reboot();
+            assert_eq!(
+                rig.row("mine").unwrap()["written"]["added"],
+                json!(["d.example.com"]),
+                "the boot's seat, against version 5"
+            );
+            assert_eq!(
+                record(&rig).written.unwrap().served,
+                Some(5),
+                "the boot's seat starts nothing"
+            );
         }
 
         /// `mine`'s process id while it runs, off its pid file.
@@ -3787,33 +3890,24 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             lock(&rig.installed.records).get("mine").cloned().unwrap()
         }
 
+        /// A plugin written here is never uninstalled, which changes nothing:
+        /// disable stops its process, a seat while disabled starts nothing, and
+        /// enable starts its seated version. A boot seats an enabled one's
+        /// seated version, its head or not, and no disabled one.
         #[test]
-        fn the_boot_seats_an_enabled_written_plugins_seated_version_and_no_disabled_one() {
+        fn a_written_plugin_is_disabled_never_uninstalled_and_enable_or_a_boot_seats_its_version() {
             let mut rig = Rig::new();
             stored(&rig, "mine", described("one"));
-            stored(&rig, "mine", described("two"));
-            seat(&rig, "mine", 1, false).unwrap();
-            rig.reboot();
-            assert_eq!(serving(&rig, "mine").as_deref(), Some("one"));
-            let row = rig.row("mine").unwrap();
+            let (status, error, body) = refused(rig.life("uninstall", "mine"));
+            assert_eq!((status, error.as_str()), (400, "bad_args"));
             assert_eq!(
-                (&row["enabled"], &row["source"], &row["written"]),
-                (
-                    &json!(true),
-                    &json!("written"),
-                    &json!({ "head": 2, "seated": 1, "follow": false, "hosts": [], "added": [], "upstream": null })
-                )
+                body["reason"],
+                "mine is a plugin written on this machine, which uninstall does not remove: disable it to stop it"
             );
-            rig.life("disable", "mine").unwrap();
-            rig.reboot();
-            assert_eq!(serving(&rig, "mine"), None);
-            assert_eq!(rig.row("mine").unwrap()["reason"], "disabled");
-        }
+            assert_eq!(serving(&rig, "mine").as_deref(), Some("one"));
+            assert!(rig.state().join("plugins/mine/1").is_dir());
+            assert_eq!(versions(&rig, "mine")["head"], 1);
 
-        #[test]
-        fn disable_stops_a_written_plugin_and_enable_starts_its_seated_version() {
-            let rig = Rig::new();
-            stored(&rig, "mine", described("one"));
             let first = pid(&rig);
             assert!(alive(&first), "its seat started it");
             let row = rig.life("disable", "mine").unwrap();
@@ -3839,67 +3933,23 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert!(alive(&pid(&rig)), "enable starts it");
             assert_eq!(record(&rig).written.unwrap().served, Some(2));
             assert!(record(&rig).enabled);
-        }
 
-        #[test]
-        fn added_is_against_the_version_that_last_started() {
-            let mut rig = Rig::new();
-            stored(&rig, "mine", reaching(r#""a.example.com""#));
-            rig.life("disable", "mine").unwrap();
-            stored(
-                &rig,
-                "mine",
-                reaching(r#""a.example.com", "b.example.com""#),
-            );
-            let three = r#""a.example.com", "b.example.com", "c.example.com""#;
-            stored(&rig, "mine", reaching(three));
-            assert_eq!(
-                record(&rig).written.unwrap().served,
-                Some(1),
-                "a seat that starts nothing"
-            );
-
-            let row = rig.life("enable", "mine").unwrap();
-            assert_eq!(
-                row["written"]["added"],
-                json!(["b.example.com", "c.example.com"]),
-                "against version 1, the last to start"
-            );
-            assert_eq!(record(&rig).written.unwrap().served, Some(3));
-
-            rig.life("disable", "mine").unwrap();
-            let four = r#""a.example.com", "b.example.com", "c.example.com", "d.example.com""#;
-            stored(&rig, "mine", reaching(four));
-            // Enabled on disk with version 4 seated and never started.
-            (rig.installed)
-                .keep_with(|records| records.get_mut("mine").unwrap().enabled = true)
-                .unwrap();
+            seat(&rig, "mine", 1, false).unwrap();
             rig.reboot();
-            assert_eq!(
-                rig.row("mine").unwrap()["written"]["added"],
-                json!(["d.example.com"]),
-                "the boot's seat, against version 3"
-            );
-            assert_eq!(
-                record(&rig).written.unwrap().served,
-                Some(3),
-                "the boot's seat starts nothing"
-            );
-        }
-
-        #[test]
-        fn uninstall_of_a_written_plugin_is_400_and_changes_nothing() {
-            let rig = Rig::new();
-            stored(&rig, "mine", described("one"));
-            let (status, error, body) = refused(rig.life("uninstall", "mine"));
-            assert_eq!((status, error.as_str()), (400, "bad_args"));
-            assert_eq!(
-                body["reason"],
-                "mine is a plugin written on this machine, which uninstall does not remove: disable it to stop it"
-            );
             assert_eq!(serving(&rig, "mine").as_deref(), Some("one"));
-            assert!(rig.state().join("plugins/mine/1").is_dir());
-            assert_eq!(versions(&rig, "mine")["head"], 1);
+            let row = rig.row("mine").unwrap();
+            assert_eq!(
+                (&row["enabled"], &row["source"], &row["written"]),
+                (
+                    &json!(true),
+                    &json!("written"),
+                    &json!({ "head": 2, "seated": 1, "follow": false, "hosts": [], "added": [], "upstream": null })
+                )
+            );
+            rig.life("disable", "mine").unwrap();
+            rig.reboot();
+            assert_eq!(serving(&rig, "mine"), None);
+            assert_eq!(rig.row("mine").unwrap()["reason"], "disabled");
         }
 
         /// `mine`'s version `n`'s manifest rewritten by `edit` on disk; with
@@ -3940,7 +3990,8 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
         /// A launch holds a seated version to the files its write stored and to
         /// a write's rules, refused with a write's sentence, a grant no need
         /// names (Data5) and a version that no longer loads among them: held,
-        /// not disabled, its version kept.
+        /// not disabled, its version kept. Its `taji` range is asked no more, of
+        /// a backend or a pane.
         #[test]
         fn a_seated_version_changed_on_disk_or_past_a_writes_rules_is_held_stale_at_boot() {
             type Change = fn(String) -> String;
@@ -4020,6 +4071,21 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 assert_eq!(versions(&rig, "mine")["seated"], 1, "{case}");
                 assert!(dir.join(MANIFEST).is_file(), "{case}: its version stays");
             }
+
+            for (case, sent) in [("a backend", described("one")), ("a pane", pane())] {
+                let mut rig = Rig::new();
+                let files = Files::parse(sent).unwrap();
+                let m = Manifest::try_parse(files.manifest()).unwrap();
+                (rig.installed.store("mine", &files, &m, "", None)).unwrap();
+                let dir = rig.state().join("plugins/mine/1/.pane");
+                std::fs::create_dir(&dir).unwrap();
+                std::fs::write(dir.join("plugin.js"), "").unwrap();
+                edited(&rig, 1, earlier, true);
+                seat(&rig, "mine", 1, true).expect("seated on what its write asked");
+                rig.reboot();
+                assert_eq!(serving(&rig, "mine").as_deref(), Some("one"), "{case}");
+                assert_eq!(lock(&rig.installed.refused).get("mine"), None, "{case}");
+            }
         }
 
         #[test]
@@ -4049,44 +4115,15 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             text.replace(">=0.4, <0.5", ">=0.1, <0.2")
         }
 
-        #[test]
-        fn a_stored_version_is_never_asked_its_range_again_and_a_write_is() {
-            let pane = || {
-                vec![
-                    file(
-                        MANIFEST,
-                        "id = \"mine\"\nname = \"Mine\"\nversion = \"0.1.0\"\nabout = \"one\"\ntaji = \">=0.4, <0.5\"\n\n[ui]\n[[ui.panes]]\nkind = \"mine.board\"\nlabel = \"Board\"\n",
-                    ),
-                    file("ui/plugin.tsx", ""),
-                ]
-            };
-            for files in [described("one"), pane()] {
-                let mut rig = Rig::new();
-                let parsed = Files::parse(files.clone()).unwrap();
-                let m = Manifest::try_parse(parsed.manifest()).unwrap();
-                (rig.installed.store("mine", &parsed, &m, "", None)).unwrap();
-                let dir = rig.state().join("plugins/mine/1/.pane");
-                std::fs::create_dir(&dir).unwrap();
-                std::fs::write(dir.join("plugin.js"), "").unwrap();
-                edited(&rig, 1, earlier, true);
-                seat(&rig, "mine", 1, true).expect("seated on what its write asked");
-                rig.reboot();
-                assert_eq!(serving(&rig, "mine").as_deref(), Some("one"), "launched");
-                assert_eq!(lock(&rig.installed.refused).get("mine"), None);
-
-                let sent = (files.into_iter())
-                    .map(|f| file(&f.path, &earlier(f.text.clone())))
-                    .collect();
-                let (status, error, body) = refused(write(&rig, "mine", Some(1), sent));
-                assert_eq!((status, error.as_str()), (409, "manifest"));
-                assert_eq!(
-                    body["reason"],
-                    format!(
-                        "its taji-plugin.toml asks for taji `>=0.1, <0.2`; this kernel speaks {}",
-                        taji_plugin::API
-                    )
-                );
-            }
+        /// `mine` as a pane alone, `about` set to `one`.
+        fn pane() -> Vec<File> {
+            vec![
+                file(
+                    MANIFEST,
+                    "id = \"mine\"\nname = \"Mine\"\nversion = \"0.1.0\"\nabout = \"one\"\ntaji = \">=0.4, <0.5\"\n\n[ui]\n[[ui.panes]]\nkind = \"mine.board\"\nlabel = \"Board\"\n",
+                ),
+                file("ui/plugin.tsx", ""),
+            ]
         }
 
         /// `mine`'s held refusal at boot, which must be [`Held::Refused`]:
@@ -4117,34 +4154,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
         /// Windows' sandbox gate.
         fn container(_: bool) -> taji_host::Gate {
             Ok(taji_host::Backend::ProcessContainer)
-        }
-
-        #[test]
-        fn windows_container_refuses_a_typescript_backend_and_an_npm_package_at_the_write() {
-            let mut rig = Rig::new();
-            rig.reboot_on(Arc::new(container));
-            let (status, error, body) = refused(write(&rig, "mine", None, described("one")));
-            assert_eq!((status, error.as_str()), (409, "manifest"));
-            assert_eq!(
-                body["reason"],
-                "[process.bun]: Windows' process isolation runs no TypeScript backend (oven-sh/bun#48581), so write it on Python: `run = [\"main.py\"]` and `[process.python]`"
-            );
-            let pane = "id = \"mine\"\nname = \"Mine\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[[ui.panes]]\nkind = \"mine.board\"\nlabel = \"Board\"\n";
-            let files = vec![
-                file(MANIFEST, pane),
-                file("ui/plugin.tsx", ""),
-                file(
-                    "package.json",
-                    r#"{"dependencies": {"left-pad": "^1.3.0"}}"#,
-                ),
-            ];
-            let (status, error, body) = refused(write(&rig, "mine", None, files));
-            assert_eq!((status, error.as_str()), (409, "manifest"));
-            assert_eq!(
-                body["reason"],
-                "`package.json` declares `left-pad`: Windows' process isolation lays no npm package (oven-sh/bun#48581), so drop its `dependencies`; a pane imports `react` and `@taji/plugin` without them"
-            );
-            assert!(rig.row("mine").is_none());
         }
 
         /// `mine`'s `files` stored and recorded seated, as by a write on a
@@ -4263,37 +4272,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             (rig.rt
                 .block_on(rig.installed.edit("mine", base, edits, "a note")))
             .map(crate::wire::to_wire)
-        }
-
-        #[test]
-        fn a_note_past_its_bound_is_refused_by_a_write_and_an_edit_storing_nothing() {
-            let rig = Rig::new();
-            stored(&rig, "mine", sent("mine", "one"));
-            let long = "n".repeat(super::MAX_NOTE + 1);
-            let said = format!(
-                "a note holds at most 1 KiB; this one holds {} bytes",
-                long.len()
-            );
-            for answer in [
-                rig.rt.block_on((rig.installed).write(
-                    "mine",
-                    Some(1),
-                    sent("mine", "two"),
-                    &long,
-                    None,
-                )),
-                rig.rt.block_on(rig.installed.edit(
-                    "mine",
-                    1,
-                    vec![edit("notes.md", "one", "two")],
-                    &long,
-                )),
-            ] {
-                let (status, error, body) = refused(answer.map(crate::wire::to_wire));
-                assert_eq!((status, error.as_str()), (400, "bad_args"), "{body}");
-                assert_eq!(body["reason"], said.as_str(), "{body}");
-            }
-            assert_eq!(versions(&rig, "mine")["head"], 1, "nothing stored");
         }
 
         /// The count stops at a second place, overlapping ones each counted: a

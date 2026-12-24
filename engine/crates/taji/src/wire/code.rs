@@ -513,10 +513,18 @@ mod tests {
         );
     }
 
-    /// Every pair a header row names is a code answered with that status,
-    /// and every code is named by a row or answered by every route.
+    /// Every code is one word of its own; every pair a header row names is a
+    /// code answered with that status, and every code is named by a row or
+    /// answered by every route.
     #[test]
     fn the_header_names_the_codes() {
+        let words: BTreeSet<&str> = Code::ALL.iter().map(|code| code.as_str()).collect();
+        assert_eq!(words.len(), Code::ALL.len(), "two codes share a word");
+        assert!(
+            (words.iter()).all(|word| word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')),
+            "{words:?}"
+        );
+
         let mut named = BTreeSet::new();
         let mut wrong = Vec::new();
         for row in documented() {
@@ -547,15 +555,5 @@ mod tests {
         wrong.dedup();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         assert!(unnamed.is_empty(), "codes no row names: {unnamed:?}");
-    }
-
-    #[test]
-    fn every_code_is_one_word() {
-        let words: BTreeSet<&str> = Code::ALL.iter().map(|code| code.as_str()).collect();
-        assert_eq!(words.len(), Code::ALL.len());
-        assert!(
-            (words.iter()).all(|word| word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')),
-            "{words:?}"
-        );
     }
 }

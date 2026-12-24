@@ -519,12 +519,20 @@ mod tests {
         ResponseTemplate::new(200).set_body_json(body)
     }
 
-    /// From Tuesday 2024-01-16, after the Monday holiday: its session opened
-    /// before the Monday, so the look-back reaches past it.
+    /// A contract's snapshot now, a future's settlements and an equity's open
+    /// interest, each refused of another class. The settlements are asked from
+    /// Tuesday 2024-01-16, after the Monday holiday: its session opened before
+    /// the Monday, so the look-back reaches past it. The open interest is the
+    /// docs' `/options/v1/open-interest/underlying` example, and a Basic key's
+    /// refusal of it.
     #[tokio::test]
-    async fn a_futures_settlements_are_its_session_aggregates() {
+    async fn statistics_are_a_contracts_snapshot_a_futures_sessions_or_an_equitys_chain() {
         let tuesday = JAN_2 + 14 * DAY;
         let server = MockServer::start().await;
+        Mock::given(path("/v3/snapshot/options/SPY/O:SPY251219C00650000"))
+            .respond_with(ok(json!({"results": {"open_interest": 1_234, "last_quote": {"last_updated": JAN_2 * 1_000_000_000}}})))
+            .mount(&server)
+            .await;
         Mock::given(path("/futures/v1/aggs/ESZ6"))
             .and(query_param("resolution", "1session"))
             .and(query_param(
@@ -538,38 +546,6 @@ mod tests {
             ]})))
             .mount(&server)
             .await;
-        let client = client(&server);
-        let rows = settlement_rows(
-            &client
-                .settlements_raw(&it("future:ESZ26"), tuesday, tuesday + DAY)
-                .await
-                .expect("sessions")
-                .pages,
-            tuesday,
-            tuesday + DAY,
-        )
-        .expect("sessions");
-        assert_eq!(rows.len(), 1, "the session before from is cut: {rows:?}");
-        assert_eq!(
-            (
-                rows[0]["ts_utc"].clone(),
-                rows[0]["settlement_price"].clone()
-            ),
-            (json!(tuesday), json!(4_810.25))
-        );
-        assert!(matches!(
-            client
-                .settlements_raw(&it("equity:AAPL"), JAN_2, JAN_2 + DAY)
-                .await,
-            Err(BrokerageError::Unsupported(_))
-        ));
-    }
-
-    /// The docs' `/options/v1/open-interest/underlying` example, and a Basic
-    /// key's refusal of it.
-    #[tokio::test]
-    async fn an_equitys_open_interest_is_its_chains_sessions() {
-        let server = MockServer::start().await;
         Mock::given(path("/options/v1/open-interest/underlying"))
             .and(query_param("underlying_ticker", "SPY"))
             .and(query_param("date.gte", "2026-01-23"))
@@ -590,6 +566,38 @@ mod tests {
             .mount(&server)
             .await;
         let client = client(&server);
+        let (equity, future) = (it("equity:AAPL"), it("future:ESZ26"));
+
+        let item = it("option:SPY251219C00650000");
+        let raw = client.statistics_raw(&item).await.expect("a snapshot");
+        let row = statistics_row(&raw.pages, &item).expect("a snapshot");
+        assert_eq!(
+            (row["open_interest"].clone(), row["ts_utc"].clone()),
+            (json!(1_234), json!(JAN_2))
+        );
+        assert!(matches!(
+            client.statistics_raw(&equity).await,
+            Err(BrokerageError::Unsupported(_))
+        ));
+
+        let raw = client
+            .settlements_raw(&future, tuesday, tuesday + DAY)
+            .await
+            .expect("sessions");
+        let rows = settlement_rows(&raw.pages, tuesday, tuesday + DAY).expect("sessions");
+        assert_eq!(rows.len(), 1, "the session before from is cut: {rows:?}");
+        assert_eq!(
+            (
+                rows[0]["ts_utc"].clone(),
+                rows[0]["settlement_price"].clone()
+            ),
+            (json!(tuesday), json!(4_810.25))
+        );
+        assert!(matches!(
+            client.settlements_raw(&equity, JAN_2, JAN_2 + DAY).await,
+            Err(BrokerageError::Unsupported(_))
+        ));
+
         let (from, to) = (1_769_126_400, 1_769_126_400 + DAY);
         let raw = client
             .open_interest_raw(&it("equity:SPY"), from, to)
@@ -614,37 +622,7 @@ mod tests {
                 if words == "massive: You are not entitled to this data."
         ));
         assert!(matches!(
-            client
-                .open_interest_raw(&it("future:ESZ26"), from, to)
-                .await,
-            Err(BrokerageError::Unsupported(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn statistics_now_are_a_contracts_snapshot() {
-        let server = MockServer::start().await;
-        Mock::given(path("/v3/snapshot/options/SPY/O:SPY251219C00650000"))
-            .respond_with(ok(json!({"results": {"open_interest": 1_234, "last_quote": {"last_updated": JAN_2 * 1_000_000_000}}})))
-            .mount(&server)
-            .await;
-        let client = client(&server);
-        let item = it("option:SPY251219C00650000");
-        let row = statistics_row(
-            &client
-                .statistics_raw(&item)
-                .await
-                .expect("a snapshot")
-                .pages,
-            &item,
-        )
-        .expect("a snapshot");
-        assert_eq!(
-            (row["open_interest"].clone(), row["ts_utc"].clone()),
-            (json!(1_234), json!(JAN_2))
-        );
-        assert!(matches!(
-            client.statistics_raw(&it("equity:AAPL")).await,
+            client.open_interest_raw(&future, from, to).await,
             Err(BrokerageError::Unsupported(_))
         ));
     }
@@ -719,8 +697,10 @@ mod tests {
         );
     }
 
+    /// The market's listings in the span, a ticker's stories in published
+    /// order, and its earnings: without the add-on, the plan's refusal.
     #[tokio::test]
-    async fn ipos_are_the_markets_listings_in_the_span() {
+    async fn listings_stories_and_earnings_are_each_stamped_at_their_own_date() {
         let server = MockServer::start().await;
         Mock::given(path("/vX/reference/ipos"))
             .and(query_param("listing_date.gte", "2024-01-02"))
@@ -731,19 +711,6 @@ mod tests {
             ]})))
             .mount(&server)
             .await;
-        let raw = client(&server)
-            .ipos_raw(JAN_2, JAN_2 + 30 * DAY)
-            .await
-            .expect("ipos");
-        let rows = ipo_rows(&raw.pages, JAN_2, JAN_2 + 30 * DAY).expect("ipos");
-        let tickers: Vec<&str> = rows.iter().filter_map(|r| r["ticker"].as_str()).collect();
-        assert_eq!(tickers, ["NEW"], "{rows:?}");
-        assert_eq!(rows[0]["ts_utc"], json!(JAN_2 + 8 * DAY));
-    }
-
-    #[tokio::test]
-    async fn news_is_the_tickers_stories_in_published_order() {
-        let server = MockServer::start().await;
         Mock::given(path("/v2/reference/news"))
             .and(query_param("ticker", "AAPL"))
             .and(query_param("published_utc.gte", "2024-01-02T00:00:00Z"))
@@ -752,13 +719,46 @@ mod tests {
             .respond_with(ok(json!({"results": [{"title": "t", "published_utc": "2024-01-02T14:30:00Z", "insights": [{"ticker": "AAPL", "sentiment": "positive"}]}]})))
             .mount(&server)
             .await;
-        let raw = client(&server)
-            .news_raw(Some(&it("equity:AAPL")), JAN_2, JAN_2 + DAY)
+        Mock::given(path("/benzinga/v1/earnings"))
+            .and(query_param("ticker", "AAPL"))
+            .respond_with(ok(
+                json!({"results": [{"date": "2024-01-02", "actual_eps": 2.18}]}),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(path("/benzinga/v1/earnings"))
+            .and(query_param("ticker", "MSFT"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(
+                json!({"status": "NOT_AUTHORIZED", "message": "You are not entitled to this data."}),
+            ))
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let aapl = it("equity:AAPL");
+
+        let to = JAN_2 + 30 * DAY;
+        let raw = client.ipos_raw(JAN_2, to).await.expect("ipos");
+        let rows = ipo_rows(&raw.pages, JAN_2, to).expect("ipos");
+        let tickers: Vec<&str> = rows.iter().filter_map(|r| r["ticker"].as_str()).collect();
+        assert_eq!(tickers, ["NEW"], "{rows:?}");
+        assert_eq!(rows[0]["ts_utc"], json!(JAN_2 + 8 * DAY));
+
+        let raw = client
+            .news_raw(Some(&aapl), JAN_2, JAN_2 + DAY)
             .await
             .expect("stories");
         let rows = news_rows(&raw.pages).expect("stories");
         assert_eq!(rows[0]["ts_utc"], JAN_2 + 52_200);
         assert_eq!(rows[0]["insights"][0]["sentiment"], "positive");
+
+        let raw = client.earnings_raw(&aapl).await.expect("earnings");
+        let rows = earning_rows(&raw.pages).expect("earnings");
+        assert_eq!(rows[0]["ts_utc"], JAN_2);
+        let refused = client
+            .earnings_raw(&it("equity:MSFT"))
+            .await
+            .expect_err("no add-on");
+        assert!(crate::plan(&refused).is_some(), "{refused:?}");
     }
 
     #[tokio::test]
@@ -816,39 +816,9 @@ mod tests {
         ));
     }
 
+    /// A scan past the page cap is refused, never cut short.
     #[tokio::test]
-    async fn earnings_without_the_add_on_are_the_plans_refusal() {
-        let server = MockServer::start().await;
-        Mock::given(path("/benzinga/v1/earnings"))
-            .and(query_param("ticker", "AAPL"))
-            .respond_with(ok(
-                json!({"results": [{"date": "2024-01-02", "actual_eps": 2.18}]}),
-            ))
-            .mount(&server)
-            .await;
-        Mock::given(path("/benzinga/v1/earnings"))
-            .and(query_param("ticker", "MSFT"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(
-                json!({"status": "NOT_AUTHORIZED", "message": "You are not entitled to this data."}),
-            ))
-            .mount(&server)
-            .await;
-        let client = client(&server);
-        let raw = client
-            .earnings_raw(&it("equity:AAPL"))
-            .await
-            .expect("earnings");
-        let rows = earning_rows(&raw.pages).expect("earnings");
-        assert_eq!(rows[0]["ts_utc"], JAN_2);
-        let refused = client
-            .earnings_raw(&it("equity:MSFT"))
-            .await
-            .expect_err("no add-on");
-        assert!(crate::plan(&refused).is_some(), "{refused:?}");
-    }
-
-    #[tokio::test]
-    async fn each_scan_reads_its_classes_snapshot() {
+    async fn each_scan_reads_its_classes_snapshot_whole_or_is_refused() {
         let server = MockServer::start().await;
         let ns = JAN_2 * 1_000_000_000;
         for at in [
@@ -866,6 +836,7 @@ mod tests {
             .respond_with(ok(
                 json!({"results": [{"ticker": "I:SPX", "last_updated": ns}]}),
             ))
+            .up_to_n_times(1)
             .mount(&server)
             .await;
         Mock::given(path("/futures/v1/snapshot"))
@@ -888,12 +859,8 @@ mod tests {
             client.screener_raw(InstrumentClass::Index, "gainers").await,
             Err(BrokerageError::Unsupported(_))
         ));
-    }
 
-    /// A scan past the page cap is refused, never cut short.
-    #[tokio::test]
-    async fn a_scan_past_the_page_cap_is_refused() {
-        let server = MockServer::start().await;
+        // The index's next answer pages without end.
         let next = |cursor: &str| {
             ok(
                 json!({"results": [{"ticker": "I:X"}], "next_url": format!("{}/v3/snapshot/indices?cursor={cursor}", server.uri())}),
@@ -915,9 +882,7 @@ mod tests {
             .mount(&server)
             .await;
         assert!(matches!(
-            client(&server)
-                .screener_raw(InstrumentClass::Index, "all")
-                .await,
+            client.screener_raw(InstrumentClass::Index, "all").await,
             Err(BrokerageError::Unsupported(words)) if words.contains("pages")
         ));
     }

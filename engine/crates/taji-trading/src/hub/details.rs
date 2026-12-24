@@ -518,7 +518,8 @@ mod tests {
     /// Each column is its first ranked source's that states it, within one
     /// source its first row's, then the listing's in identity and profile alone
     /// (Yahoo last among the vendors, the listing after it), the venue in the
-    /// common word; `sources` names each, and the row is known at the latest.
+    /// common word; `sources` names each, and the row is known at the latest. A
+    /// provider the person lists comes before every ranked one.
     #[test]
     fn a_column_is_its_first_ranked_sources_then_the_listings_and_sources_names_it() {
         let d = |s: &str| s.parse::<rust_decimal::Decimal>().ok();
@@ -727,60 +728,53 @@ mod tests {
             );
             assert_eq!(sources_of(&batch), pairs(sources), "{case}");
         }
-    }
 
-    /// A listed provider leads every column it states, one the build ranks last
-    /// or not at all for the group; what it leaves null is the build's next.
-    #[test]
-    fn a_listed_provider_leads_its_columns_and_the_next_fills_the_rest() {
+        // A provider the person lists leads every column it states, one the
+        // build ranks last or not at all; what it leaves null is the build's next.
         let answers = [
+            (tradestation, row(Some("Apple Inc"), Some("NASDAQ"))),
             (
-                taji_tradestation::provider(),
-                row(Some("Apple Inc"), Some("NASDAQ")),
-            ),
-            (
-                taji_yahoo::provider(),
+                yahoo,
                 Row {
                     sector: Some("Technology".into()),
                     ..row(Some("Apple Inc."), None)
                 },
             ),
         ];
-        let sources = |preferred: &[ProviderId], class| {
-            sources_of(&compose(
-                ties::build(),
-                preferred,
-                class,
-                "AAPL",
-                &answers,
-                None,
-            ))
-        };
         let equity = InstrumentClass::Equity;
-        assert_eq!(
-            sources(&[], equity),
-            pairs(&[
-                ("name", "tradestation"),
-                ("exchange", "tradestation"),
-                ("sector", "yahoo"),
-            ])
-        );
-        let led = pairs(&[
+        let led = &[
             ("name", "yahoo"),
             ("exchange", "tradestation"),
             ("sector", "yahoo"),
-        ]);
-        assert_eq!(sources(&[taji_yahoo::provider()], equity), led);
-        // One listed that answered nothing is passed over.
-        assert_eq!(
-            sources(&[taji_massive::provider(), taji_yahoo::provider()], equity),
-            led
-        );
-        // The build orders no forex details: the listed one states its own.
-        assert_eq!(
-            sources(&[taji_yahoo::provider()], InstrumentClass::Forex),
-            pairs(&[("name", "yahoo"), ("sector", "yahoo")])
-        );
+        ][..];
+        for (case, preferred, class, want) in [
+            (
+                "none listed",
+                &[][..],
+                equity,
+                &[
+                    ("name", "tradestation"),
+                    ("exchange", "tradestation"),
+                    ("sector", "yahoo"),
+                ][..],
+            ),
+            ("one listed", &[yahoo][..], equity, led),
+            (
+                "one listed that answered nothing is passed over",
+                &[massive, yahoo][..],
+                equity,
+                led,
+            ),
+            (
+                "a class the build orders none for",
+                &[yahoo][..],
+                InstrumentClass::Forex,
+                &[("name", "yahoo"), ("sector", "yahoo")][..],
+            ),
+        ] {
+            let batch = compose(ties::build(), preferred, class, "AAPL", &answers, None);
+            assert_eq!(sources_of(&batch), pairs(want), "{case}");
+        }
     }
 
     /// Massive on its fake and Yahoo naming every item `Yahoo's`, linked over
@@ -850,10 +844,18 @@ mod tests {
         assert_eq!(said, [&(yahoo, crate::hub::source::off_words(yahoo))]);
     }
 
-    /// Yahoo is a vendor like Massive, ranked last among them, and `listings`
-    /// after it in identity and profile, for the classes it holds.
+    /// Every provider a class ranks maps its reads. Yahoo is a vendor like
+    /// Massive, ranked last among them, and `listings` after it in identity and
+    /// profile, for the classes it holds.
     #[test]
-    fn yahoo_ranks_last_among_vendors_and_listings_after_it() {
+    fn every_ranked_provider_maps_its_reads_yahoo_last_and_listings_after_it() {
+        for class in InstrumentClass::ALL {
+            for provider in providers(ties::build(), class) {
+                assert!(!reads(provider).is_empty(), "{provider:?}");
+            }
+        }
+        assert!(providers(ties::build(), InstrumentClass::Forex).is_empty());
+
         let equity = ranks(InstrumentClass::Equity);
         let (identity, profile) = (&equity[0], &equity[1]);
         assert_eq!(
@@ -886,15 +888,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn every_ranked_provider_maps_its_reads() {
-        for class in InstrumentClass::ALL {
-            for provider in providers(ties::build(), class) {
-                assert!(!reads(provider).is_empty(), "{provider:?}");
-            }
-        }
-        assert!(providers(ties::build(), InstrumentClass::Forex).is_empty());
     }
 }

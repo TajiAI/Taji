@@ -1878,31 +1878,6 @@ mod tests {
         );
     }
 
-    /// A crypto minute closes on the `bars` channel: it reaches the pair's
-    /// channel as a closed live bar, fractional volume intact.
-    #[tokio::test]
-    async fn a_crypto_bar_frame_is_a_closed_live_bar() {
-        let core =
-            Arc::new(LiveCore::new(crate::test_login(), STREAM_URL.into()).beside(Feed::Crypto));
-        let (bars_tx, mut rx) = broadcast::channel(8);
-        core.symbols
-            .lock()
-            .await
-            .insert("BTC/USD".into(), PerSymbol::new("BTC/USD", bars_tx));
-        let envs: Vec<serde_json::Value> = serde_json::from_str(
-            r#"[{"T":"b","S":"BTC/USD","o":50000.5,"h":50001,"l":50000,"c":50000.5,"v":0.5,"t":"2026-09-23T18:39:00Z","n":1,"vw":50000.25}]"#,
-        )
-        .unwrap();
-        handle_envelopes(&core, envs).await.expect("handled");
-        let Ok(BarEvent::Live(snap)) = rx.try_recv() else {
-            panic!("no closed live bar");
-        };
-        assert!(snap.is_closed);
-        assert_eq!(snap.bar.close, Decimal::new(500_005, 1));
-        assert_eq!(snap.bar.volume, Decimal::new(5, 1));
-        assert_eq!(snap.bar.time, 1_790_188_740);
-    }
-
     /// A pair dials the crypto socket, anything else the equity tape, and each
     /// reports on its own status rail.
     #[tokio::test]
@@ -1934,8 +1909,9 @@ mod tests {
         );
     }
 
+    /// A frame decodes to its envelopes, msgpack or text, each value kept as sent.
     #[test]
-    fn decode_envelopes_msgpack_keeps_each_value_and_a_u64_id() {
+    fn a_frames_envelopes_decode_whole_from_msgpack_and_text() {
         // Build a JSON-equivalent value, encode it as msgpack, decode
         // through the same generic Value carrier the live path uses.
         let original = serde_json::json!([
@@ -1956,18 +1932,20 @@ mod tests {
         let bytes = rmp_serde::to_vec(&original).expect("encode");
         let envs = decode_envelopes_msgpack(&bytes).expect("decode");
         assert_eq!(envs[0].get("i").and_then(|v| v.as_u64()), Some(big_id));
-    }
 
-    #[test]
-    fn decode_envelopes_text_parses_json_array() {
         let body = r#"[{"T":"success","msg":"connected"}]"#;
         let envs = decode_envelopes_text(body).expect("decode");
         assert_eq!(envs.len(), 1);
         assert_eq!(envs[0].get("T").and_then(|v| v.as_str()), Some("success"));
     }
 
+    /// A msgpack Ext-Timestamp reads in each of its three forms, and one on a trade's `t` reaches
+    /// the trade to the nanosecond, through `decode_envelopes_msgpack` (which goes via rmpv) and
+    /// `WsTrade`.
     #[test]
-    fn decode_ext_timestamp_reads_the_4_8_and_12_byte_forms() {
+    fn an_ext_timestamp_reads_in_every_form_and_reaches_a_trade_to_the_nanosecond() {
+        use rmpv::Utf8String;
+        use rmpv::Value as V;
         let secs: u32 = 1_778_702_400; // 2026-05-13T20:00:00Z
         // msgpack Timestamp 64: 30-bit nanos + 34-bit seconds, packed BE.
         let packed: u64 = (123_456_789_u64 << 34) | (u64::from(secs) & 0x0003_FFFF_FFFFu64);
@@ -1990,17 +1968,7 @@ mod tests {
             let rfc3339 = decode_ext_timestamp(&bytes).unwrap_or_else(|e| panic!("{case}: {e}"));
             assert_eq!(rfc3339, want, "{case}");
         }
-    }
 
-    #[test]
-    fn ext_timestamp_via_decode_envelopes_round_trips_through_ws_trade() {
-        // End-to-end: encode an Alpaca-shape trade envelope with the `t`
-        // field as a msgpack Ext-Timestamp, send it through
-        // decode_envelopes_msgpack (which goes via rmpv), then parse the
-        // resulting JSON into WsTrade and check timestamp precision is
-        // preserved.
-        use rmpv::Utf8String;
-        use rmpv::Value as V;
         // 2025-05-13T13:30:00.123456789Z = 1747143000s + 123_456_789ns
         let secs: u64 = 1_747_143_000;
         let nanos: u32 = 123_456_789;
@@ -2078,16 +2046,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn session_error_display_passes_through_message() {
-        assert_eq!(SessionError::Fatal("bad key".into()).to_string(), "bad key");
-        assert_eq!(SessionError::Transient("net".into()).to_string(), "net");
-    }
-
     /// The 409 and the 406 are as the walk captured them 2026-09-17. Every new
     /// user's key is basic, so a 409 asks the feed below; the second dial on one
     /// key gets a 406 while the venue still holds the first socket, a wait the
-    /// reconnect budget bounds. Any other auth error is no feed to retry.
+    /// reconnect budget bounds. Any other auth error is no feed to retry. A 409 mid-session (the
+    /// venue refusing the subscribe rather than the auth) reads the same way, in any frame, and
+    /// an error's words are the venue's own.
     #[tokio::test]
     async fn a_refused_handshake_is_fatal_for_a_wrong_key_not_a_basic_or_a_busy_one() {
         type Is = fn(&SessionError) -> bool;
@@ -2120,19 +2084,9 @@ mod tests {
             assert!(err.to_string().contains(words), "{case}: {err}");
         }
 
-        // One step down, and only one: at the bottom a 409 is a key that
-        // reaches nothing.
-        assert_eq!(Feed::Sip.downgrade(), Some(Feed::DelayedSip));
-        assert_eq!(Feed::DelayedSip.downgrade(), None);
-        assert!(Feed::Sip.path().ends_with("/v2/sip"));
-        assert!(Feed::DelayedSip.path().ends_with("/v2/delayed_sip"));
-        assert_eq!(Feed::Crypto.downgrade(), None);
-    }
+        assert_eq!(SessionError::Fatal("bad key".into()).to_string(), "bad key");
+        assert_eq!(SessionError::Transient("net".into()).to_string(), "net");
 
-    /// The same refusal mid-session (the venue refusing the subscribe rather
-    /// than the auth) reads the same way.
-    #[test]
-    fn a_409_is_found_in_any_frame() {
         let envs: Vec<serde_json::Value> = serde_json::from_str(
             r#"[{"T":"subscription","trades":[]},{"T":"error","code":409,"msg":"insufficient subscription"}]"#,
         )
@@ -2141,6 +2095,14 @@ mod tests {
         let fine: Vec<serde_json::Value> =
             serde_json::from_str(r#"[{"T":"error","code":400,"msg":"invalid syntax"}]"#).unwrap();
         assert!(insufficient(&fine).is_none());
+
+        // One step down, and only one: at the bottom a 409 is a key that
+        // reaches nothing.
+        assert_eq!(Feed::Sip.downgrade(), Some(Feed::DelayedSip));
+        assert_eq!(Feed::DelayedSip.downgrade(), None);
+        assert!(Feed::Sip.path().ends_with("/v2/sip"));
+        assert!(Feed::DelayedSip.path().ends_with("/v2/delayed_sip"));
+        assert_eq!(Feed::Crypto.downgrade(), None);
     }
 
     /// The socket belongs to the client: a client dropped on a re-seat ends its
@@ -2334,11 +2296,27 @@ mod tests {
         assert!(client.ended(&it("equity:TSLA")).is_none());
     }
 
-    /// The frames a session builds: a redial asks one symbol a frame, its
-    /// channels together; a pushed control message is its own frame and moves
-    /// the tracked set.
+    /// The frames a session builds, each one msgpack map with one symbol list per channel: a
+    /// redial asks one symbol a frame, its channels together; a pushed control message is its own
+    /// frame and moves the tracked set.
     #[tokio::test]
     async fn the_sessions_frames_ask_one_symbol_each() {
+        let wants = [
+            (Channel::Trades, "AAPL".to_string()),
+            (Channel::Statuses, "AAPL".to_string()),
+            (Channel::Lulds, "AAPL".to_string()),
+            (Channel::Trades, "MSFT".to_string()),
+        ];
+        let frame = control_frame("subscribe", wants.iter()).expect("encodes");
+        let decoded = rmpv_to_json_value(
+            &rmpv::decode::read_value(&mut std::io::Cursor::new(&frame)).expect("msgpack"),
+        )
+        .expect("json");
+        assert_eq!(
+            decoded,
+            serde_json::json!({"action": "subscribe", "trades": ["AAPL", "MSFT"], "statuses": ["AAPL"], "lulds": ["AAPL"]})
+        );
+
         let (_, _, mut tracked, _, _) = session();
         tracked.extend([
             (Channel::Trades, "AAPL".to_string()),
@@ -2556,29 +2534,10 @@ mod tests {
         assert_eq!(row(&limits), (symbols, 0, Some(30)));
     }
 
-    /// The subscribe frame is one msgpack map, one symbol list per channel.
-    #[test]
-    fn a_control_frame_lists_each_channels_symbols() {
-        let wants = [
-            (Channel::Trades, "AAPL".to_string()),
-            (Channel::Statuses, "AAPL".to_string()),
-            (Channel::Lulds, "AAPL".to_string()),
-            (Channel::Trades, "MSFT".to_string()),
-        ];
-        let frame = control_frame("subscribe", wants.iter()).expect("encodes");
-        let decoded = rmpv_to_json_value(
-            &rmpv::decode::read_value(&mut std::io::Cursor::new(&frame)).expect("msgpack"),
-        )
-        .expect("json");
-        assert_eq!(
-            decoded,
-            serde_json::json!({"action": "subscribe", "trades": ["AAPL", "MSFT"], "statuses": ["AAPL"], "lulds": ["AAPL"]})
-        );
-    }
-
     /// The equity tape's `t`, `q`, `s` and `l` frames, shaped as
     /// docs.alpaca.markets/docs/real-time-stock-pricing-data, reach their
-    /// consumers whole, `feed` added, and a symbol no one holds reaches no one.
+    /// consumers whole, `feed` added, and a symbol no one holds reaches no one. A core that
+    /// ended tells its consumers why and refuses every later holder, of ticks or of bars.
     #[tokio::test]
     async fn equity_tick_frames_reach_their_consumers_with_the_feed() {
         let core = Arc::new(LiveCore::new(crate::test_login(), STREAM_URL.into()));
@@ -2615,6 +2574,10 @@ mod tests {
             Some(TickFrame::Ended("insufficient subscription".into()))
         );
         assert!(core.hold_ticks(Channel::Trades, "AAPL").is_err());
+        assert_eq!(
+            core.hold_bars("AAPL".into()).await.err().as_deref(),
+            Some("insufficient subscription")
+        );
     }
 
     /// A snapshot, one update and one removal fold to the book applied by
@@ -2639,10 +2602,11 @@ mod tests {
         );
     }
 
-    /// A crypto quote reaches its consumer; the trade path's aggregator, an
-    /// equity one, never reads a crypto print.
+    /// The crypto socket's frames reach their consumers: a trade and a book as sent, `feed`
+    /// added, and a minute, which closes on the `bars` channel, as a closed live bar, fractional
+    /// volume intact.
     #[tokio::test]
-    async fn crypto_tick_frames_reach_their_consumers() {
+    async fn crypto_frames_reach_their_consumers() {
         let core =
             Arc::new(LiveCore::new(crate::test_login(), STREAM_URL.into()).beside(Feed::Crypto));
         let mut trades = core.hold_ticks(Channel::Trades, "BTC/USD").expect("held");
@@ -2666,6 +2630,24 @@ mod tests {
             panic!("no book");
         };
         assert_eq!(book["b"][0]["p"], 50000.5);
+
+        let (bars_tx, mut rx) = broadcast::channel(8);
+        core.symbols
+            .lock()
+            .await
+            .insert("BTC/USD".into(), PerSymbol::new("BTC/USD", bars_tx));
+        let envs: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[{"T":"b","S":"BTC/USD","o":50000.5,"h":50001,"l":50000,"c":50000.5,"v":0.5,"t":"2026-09-23T18:39:00Z","n":1,"vw":50000.25}]"#,
+        )
+        .unwrap();
+        handle_envelopes(&core, envs).await.expect("handled");
+        let Ok(BarEvent::Live(snap)) = rx.try_recv() else {
+            panic!("no closed live bar");
+        };
+        assert!(snap.is_closed);
+        assert_eq!(snap.bar.close, Decimal::new(500_005, 1));
+        assert_eq!(snap.bar.volume, Decimal::new(5, 1));
+        assert_eq!(snap.bar.time, 1_790_188_740);
     }
 
     /// The option socket's `t` and `q` frames, shaped as
@@ -2745,8 +2727,10 @@ mod tests {
         assert!(Feed::Indicative.path().ends_with("/v1beta1/indicative"));
     }
 
+    /// The wait before a redial doubles from the base with each attempt and caps at the max, the
+    /// attempts counted from one again after a stable session.
     #[test]
-    fn backoff_doubles_from_the_base_and_caps_at_the_max() {
+    fn the_backoff_doubles_to_its_cap_and_a_stable_session_restarts_it() {
         assert_eq!(backoff(1), BASE_BACKOFF);
         assert_eq!(backoff(2), Duration::from_millis(2000));
         assert_eq!(backoff(3), Duration::from_millis(4000));
@@ -2763,26 +2747,13 @@ mod tests {
                 "attempt {n} produced {d:?} < BASE_BACKOFF"
             );
         }
-    }
 
-    #[test]
-    fn a_stable_session_restarts_the_backoff() {
         assert_eq!(next_attempt(7, STABLE_SESSION), 1);
         assert_eq!(
             next_attempt(7, STABLE_SESSION - Duration::from_millis(1)),
             8
         );
         assert_eq!(next_attempt(u32::MAX, Duration::ZERO), u32::MAX);
-    }
-
-    #[tokio::test]
-    async fn an_ended_core_refuses_bar_holders() {
-        let core = Arc::new(LiveCore::new(crate::test_login(), STREAM_URL.into()));
-        core.end("x".into());
-        assert_eq!(
-            core.hold_bars("AAPL".into()).await.err().as_deref(),
-            Some("x")
-        );
     }
 
     /// Every bar event `rx` holds now, as `(time, o, h, l, c, v, is_closed)`.
@@ -2855,17 +2826,19 @@ mod tests {
 
     /// A stock print moves the minute it lands in, sent forming: the chart's
     /// candle moves between closes instead of once a minute. The overnight
-    /// socket's prints move the same minute, on the one bar channel.
+    /// socket's prints move the same minute, on the one bar channel. The next
+    /// minute's first print seals the last one closed, then forms its own; a
+    /// print for the sealed minute after that moves nothing.
     #[tokio::test(start_paused = true)]
-    async fn a_stock_trade_on_either_tape_moves_the_forming_minute() {
+    async fn a_stock_minute_forms_on_either_tape_until_the_next_ones_print_seals_it() {
         let m = AAPL_MINUTE;
         for (case, prints, want) in [
             (
                 "the day tape's",
                 vec![
-                    (Feed::Sip, "05", 100.0, 100),
-                    (Feed::Sip, "20", 101.0, 200),
-                    (Feed::Sip, "40", 99.5, 50),
+                    (Feed::Sip, 0, stock_trade("05", 100.0, 100)),
+                    (Feed::Sip, 300, stock_trade("20", 101.0, 200)),
+                    (Feed::Sip, 300, stock_trade("40", 99.5, 50)),
                 ],
                 vec![
                     (m, 100.0, 100.0, 100.0, 100.0, 100.0, false),
@@ -2876,48 +2849,44 @@ mod tests {
             (
                 "the overnight tape's, then the day's",
                 vec![
-                    (Feed::Boats, "05", 100.0, 100),
-                    (Feed::Sip, "20", 101.0, 200),
+                    (Feed::Boats, 0, stock_trade("05", 100.0, 100)),
+                    (Feed::Sip, 300, stock_trade("20", 101.0, 200)),
                 ],
                 vec![
                     (m, 100.0, 100.0, 100.0, 100.0, 100.0, false),
                     (m, 100.0, 101.0, 100.0, 101.0, 300.0, false),
                 ],
             ),
+            (
+                "the next minute's, then a late one",
+                vec![
+                    (Feed::Sip, 0, stock_trade("05", 100.0, 100)),
+                    (
+                        Feed::Sip,
+                        0,
+                        r#"[{"T":"t","S":"AAPL","t":"2026-10-20T14:32:01Z","x":"V","p":102.0,"s":10,"c":["@"],"z":"C"}]"#.to_string(),
+                    ),
+                    (Feed::Sip, 300, stock_trade("59", 90.0, 999)),
+                ],
+                vec![
+                    (m, 100.0, 100.0, 100.0, 100.0, 100.0, false),
+                    (m, 100.0, 100.0, 100.0, 100.0, 100.0, true),
+                    (m + 60, 102.0, 102.0, 102.0, 102.0, 10.0, false),
+                ],
+            ),
         ] {
             let core = Arc::new(LiveCore::new(crate::test_login(), STREAM_URL.into()));
             let night = core.night.clone().expect("the equity tape has a night");
             let mut rx = core.hold_bars("AAPL".into()).await.expect("held");
-            for (i, (feed, at, price, size)) in prints.into_iter().enumerate() {
-                if i > 0 {
-                    tokio::time::advance(Duration::from_millis(300)).await;
+            for (feed, after, frame) in prints {
+                if after > 0 {
+                    tokio::time::advance(Duration::from_millis(after)).await;
                 }
                 let tape = if feed == Feed::Boats { &night } else { &core };
-                hear(tape, &stock_trade(at, price, size)).await;
+                hear(tape, &frame).await;
             }
             assert_eq!(drained(&mut rx), want, "{case}");
         }
-    }
-
-    /// The next minute's first print seals the last one closed, then forms its
-    /// own; a print for the sealed minute after that moves nothing.
-    #[tokio::test(start_paused = true)]
-    async fn a_stock_minute_seals_and_a_late_print_is_dropped() {
-        let core = Arc::new(LiveCore::new(crate::test_login(), STREAM_URL.into()));
-        let mut rx = core.hold_bars("AAPL".into()).await.expect("held");
-        hear(&core, &stock_trade("05", 100.0, 100)).await;
-        hear(&core, r#"[{"T":"t","S":"AAPL","t":"2026-10-20T14:32:01Z","x":"V","p":102.0,"s":10,"c":["@"],"z":"C"}]"#).await;
-        tokio::time::advance(Duration::from_millis(300)).await;
-        hear(&core, &stock_trade("59", 90.0, 999)).await;
-        let m = AAPL_MINUTE;
-        assert_eq!(
-            drained(&mut rx),
-            vec![
-                (m, 100.0, 100.0, 100.0, 100.0, 100.0, false),
-                (m, 100.0, 100.0, 100.0, 100.0, 100.0, true),
-                (m + 60, 102.0, 102.0, 102.0, 102.0, 10.0, false),
-            ]
-        );
     }
 
     /// A pair's trades and quote midpoints fold to the same OHLC as the vendor's
@@ -2980,52 +2949,6 @@ mod tests {
                 forming.0, forming.1, forming.2, forming.3, forming.4, forming.5
             ),
             (closed.0, closed.1, closed.2, closed.3, closed.4, closed.5),
-        );
-    }
-
-    /// A pair's trades form its minute on the crypto socket, fractional sizes
-    /// summed as sent; the vendor's bar seals it and is what closes.
-    #[tokio::test(start_paused = true)]
-    async fn a_crypto_trade_forms_the_minute_and_the_vendor_bar_seals_it() {
-        assert!(Feed::Crypto.bar_channels().contains(&Channel::Trades));
-        let (core, mut rx) = seeded().await;
-        hear(&core, &coin_trade(31, "05.5", 100.5, "0.0001")).await;
-        tokio::time::advance(Duration::from_millis(300)).await;
-        hear(&core, &coin_trade(31, "30", 101.25, "0.00025")).await;
-        hear(&core, &coin_bar(31, 101.0)).await;
-        let m = AAPL_MINUTE;
-        assert_eq!(
-            drained(&mut rx),
-            vec![
-                (m, 100.5, 100.5, 100.5, 100.5, 0.0001, false),
-                (m, 100.5, 101.25, 100.5, 101.25, 0.00035, false),
-                (m, 100.0, 102.0, 99.0, 101.0, 0.5, true),
-            ]
-        );
-    }
-
-    /// A trade of the next minute heard before the last one's bar forms that
-    /// minute at once, never held for the bar (2026-10-21: a held bar reads
-    /// as lag); the bar lands after it, closed, and a trade for the sealed
-    /// minute is dropped.
-    #[tokio::test(start_paused = true)]
-    async fn a_crypto_trade_for_a_sealed_minute_is_dropped() {
-        let (core, mut rx) = seeded().await;
-        hear(&core, &coin_trade(31, "05", 100.0, "0.1")).await;
-        hear(&core, &coin_trade(32, "00.2", 103.0, "0.2")).await;
-        hear(&core, &coin_bar(31, 101.0)).await;
-        hear(&core, &coin_trade(31, "59.9", 999.0, "5")).await;
-        tokio::time::advance(Duration::from_millis(300)).await;
-        hear(&core, &coin_trade(32, "10", 104.0, "0.3")).await;
-        let m = AAPL_MINUTE;
-        assert_eq!(
-            drained(&mut rx),
-            vec![
-                (m, 100.0, 100.0, 100.0, 100.0, 0.1, false),
-                (m + 60, 103.0, 103.0, 103.0, 103.0, 0.2, false),
-                (m, 100.0, 102.0, 99.0, 101.0, 0.5, true),
-                (m + 60, 103.0, 104.0, 103.0, 104.0, 0.5, false),
-            ]
         );
     }
 
@@ -3166,20 +3089,54 @@ mod tests {
         );
     }
 
-    /// A pair's print forms its minute at once; the bar of the minute before,
-    /// which may already be on the wire, lands after it, closed.
+    /// A pair's trades form their minute on the crypto socket at once, fractional sizes summed as
+    /// sent, never held for the bar of the minute before (2026-10-21: a held bar reads as lag),
+    /// which may already be on the wire and lands after it. The vendor's bar seals its minute and
+    /// is what closes; a trade for a sealed minute is dropped.
     #[tokio::test(start_paused = true)]
-    async fn a_crypto_minute_forms_before_the_bar_of_the_minute_before_it() {
+    async fn a_crypto_minute_forms_at_its_first_trade_and_the_vendor_bar_seals_it() {
+        assert!(Feed::Crypto.bar_channels().contains(&Channel::Trades));
         let m = AAPL_MINUTE;
         for (case, seed, heard, want) in [
+            (
+                "two trades, then the bar",
+                true,
+                vec![
+                    (0, coin_trade(31, "05.5", 100.5, "0.0001")),
+                    (300, coin_trade(31, "30", 101.25, "0.00025")),
+                    (0, coin_bar(31, 101.0)),
+                ],
+                vec![
+                    (m, 100.5, 100.5, 100.5, 100.5, 0.0001, false),
+                    (m, 100.5, 101.25, 100.5, 101.25, 0.00035, false),
+                    (m, 100.0, 102.0, 99.0, 101.0, 0.5, true),
+                ],
+            ),
+            (
+                "the next minute's trade before the bar, and one for the sealed minute",
+                true,
+                vec![
+                    (0, coin_trade(31, "05", 100.0, "0.1")),
+                    (0, coin_trade(32, "00.2", 103.0, "0.2")),
+                    (0, coin_bar(31, 101.0)),
+                    (0, coin_trade(31, "59.9", 999.0, "5")),
+                    (300, coin_trade(32, "10", 104.0, "0.3")),
+                ],
+                vec![
+                    (m, 100.0, 100.0, 100.0, 100.0, 0.1, false),
+                    (m + 60, 103.0, 103.0, 103.0, 103.0, 0.2, false),
+                    (m, 100.0, 102.0, 99.0, 101.0, 0.5, true),
+                    (m + 60, 103.0, 104.0, 103.0, 104.0, 0.5, false),
+                ],
+            ),
             (
                 "after a quiet minute",
                 true,
                 vec![
-                    coin_trade(31, "05", 100.0, "0.1"),
-                    coin_bar(31, 101.0),
-                    coin_trade(33, "00.5", 103.0, "0.2"),
-                    coin_bar(32, 101.5),
+                    (0, coin_trade(31, "05", 100.0, "0.1")),
+                    (0, coin_bar(31, 101.0)),
+                    (0, coin_trade(33, "00.5", 103.0, "0.2")),
+                    (0, coin_bar(32, 101.5)),
                 ],
                 vec![
                     (m, 100.0, 100.0, 100.0, 100.0, 0.1, false),
@@ -3191,7 +3148,10 @@ mod tests {
             (
                 "the first after subscribing",
                 false,
-                vec![coin_trade(31, "00.2", 100.0, "0.1"), coin_bar(30, 99.5)],
+                vec![
+                    (0, coin_trade(31, "00.2", 100.0, "0.1")),
+                    (0, coin_bar(30, 99.5)),
+                ],
                 vec![
                     (m, 100.0, 100.0, 100.0, 100.0, 0.1, false),
                     (m - 60, 100.0, 102.0, 99.0, 99.5, 0.5, true),
@@ -3207,7 +3167,10 @@ mod tests {
                 let rx = core.hold_bars("BTC/USD".into()).await.expect("held");
                 (core, rx)
             };
-            for frame in &heard {
+            for (after, frame) in &heard {
+                if *after > 0 {
+                    tokio::time::advance(Duration::from_millis(*after)).await;
+                }
                 hear(&core, frame).await;
             }
             assert_eq!(drained(&mut rx), want, "{case}");

@@ -483,38 +483,11 @@ pub(crate) mod tests {
         }
     }
 
+    /// A table never computed judges nothing, its first compute seeds the
+    /// alert, and a restart neither refires what was judged nor misses a
+    /// compute made while down.
     #[test]
-    fn a_restart_neither_refires_nor_misses() {
-        let desk = Desk::new();
-        desk.compute(1_000, 7);
-        let mut watch = desk.watch();
-        watch.alert.repeat = Repeat::Every;
-        desk.compute(2_000, 2);
-        assert!(desk.poll(&mut watch, 2_001).is_some());
-        let restart = |watch: &Watch| -> Watch {
-            serde_json::from_value(serde_json::to_value(watch).unwrap()).unwrap()
-        };
-        // Down with no compute since: the held table is judged already.
-        let mut watch = restart(&watch);
-        let desk = Desk {
-            reach: Reach::default(),
-            ..desk
-        };
-        assert_eq!(desk.poll(&mut watch, 2_500), None, "no refire");
-        desk.compute(3_000, 9);
-        assert_eq!(desk.poll(&mut watch, 3_001), None, "left");
-        // A compute while down that enters is heard at the first poll up.
-        let mut watch = restart(&watch);
-        desk.compute(4_000, 1);
-        let desk = Desk {
-            reach: Reach::default(),
-            ..desk
-        };
-        assert!(desk.poll(&mut watch, 4_500).is_some(), "no miss");
-    }
-
-    #[test]
-    fn a_table_never_computed_seeds_none_and_its_first_compute_fires_nothing() {
+    fn an_alert_judges_each_compute_once_from_the_first_through_a_restart() {
         let desk = Desk::new();
         desk.compute(0, 1);
         let mut watch = desk.watch();
@@ -532,6 +505,7 @@ pub(crate) mod tests {
             "the first compute seeds"
         );
         assert_eq!(watch.tool.map(|judged| judged.held), Some(true));
+        watch.alert.repeat = Repeat::Every;
         desk.compute(2_000, 9);
         desk.poll(&mut watch, 2_001);
         desk.compute(3_000, 3);
@@ -539,6 +513,27 @@ pub(crate) mod tests {
             desk.poll(&mut watch, 3_001).is_some(),
             "an entry after the seed"
         );
+
+        let restart = |watch: &Watch| -> Watch {
+            serde_json::from_value(serde_json::to_value(watch).unwrap()).unwrap()
+        };
+        // Down with no compute since: the held table is judged already.
+        let mut watch = restart(&watch);
+        let desk = Desk {
+            reach: Reach::default(),
+            ..desk
+        };
+        assert_eq!(desk.poll(&mut watch, 3_500), None, "no refire");
+        desk.compute(4_000, 9);
+        assert_eq!(desk.poll(&mut watch, 4_001), None, "left");
+        // A compute while down that enters is heard at the first poll up.
+        let mut watch = restart(&watch);
+        desk.compute(5_000, 1);
+        let desk = Desk {
+            reach: Reach::default(),
+            ..desk
+        };
+        assert!(desk.poll(&mut watch, 5_500).is_some(), "no miss");
     }
 
     #[test]

@@ -599,7 +599,10 @@ impl AlpacaClient {
 mod tests {
     use super::*;
 
-    // AAPL's dividend and split rows' shape, the rates made up.
+    // AAPL's dividend and split rows' shape, the rates made up; a split without its optional
+    // dates; and a live `unit_splits` bucket (AACI unit separation, effective 2026-09-01), which
+    // carries `old_symbol`/`new_symbol`/`alternate_symbol` + `effective_date` and NO
+    // `symbol`/`ex_date`, so is incompatible with `RawSplit`.
     const AAPL_CA_JSON: &str = r#"{
       "corporate_actions": {
         "cash_dividends": [
@@ -610,14 +613,25 @@ mod tests {
         "forward_splits": [
           {"cusip":"000000011","due_bill_redemption_date":"2026-03-03","ex_date":"2026-03-02",
            "id":"00000002","new_rate":4,"old_rate":1,"payable_date":"2026-02-27",
-           "process_date":"2026-03-02","record_date":"2026-02-23","symbol":"AAPL"}
+           "process_date":"2026-03-02","record_date":"2026-02-23","symbol":"AAPL"},
+          {"cusip":"000000011","ex_date":"2026-03-02","id":"00000002","new_rate":4,
+           "old_rate":1,"process_date":"2026-03-02","symbol":"AAPL"}
+        ],
+        "unit_splits": [
+          {"alternate_cusip":"0000020A","alternate_rate":0.5,"alternate_symbol":"AACIW",
+           "effective_date":"2026-09-01","id":"00000003","new_cusip":"00000013A",
+           "new_rate":1,"new_symbol":"AACI","old_cusip":"0000021A","old_rate":1,
+           "old_symbol":"AACIU","process_date":"2026-09-01"}
         ]
       },
       "next_page_token": null
     }"#;
 
+    /// The dividend and the splits are read, and a bucket this decoder does not know is no error:
+    /// asked for, `unit_split` once failed the whole batch's decode, which the retry envelope
+    /// mis-treated as transient, and with it the corporate-actions stage.
     #[test]
-    fn parse_aapl_dividend_and_split() {
+    fn parse_aapl_dividend_and_splits_past_an_unknown_bucket() {
         let raw: RawCaResponse = serde_json::from_str(AAPL_CA_JSON).unwrap();
         let ca = parse_corporate_actions(raw);
 
@@ -633,48 +647,16 @@ mod tests {
         );
         assert_eq!(d.cusip.as_deref(), Some("000000011"));
 
-        assert_eq!(ca.splits.len(), 1);
+        assert_eq!(ca.splits.len(), 2, "the unit separation is excluded");
+        for split in &ca.splits {
+            assert!(matches!(split.kind, SplitKind::Forward));
+            assert_eq!(split.symbol, "AAPL");
+        }
+        assert_eq!(ca.splits[1].record_date, None);
         let s = &ca.splits[0];
         assert_eq!(s.new_rate, 4.0);
         assert_eq!(s.old_rate, 1.0);
-        assert!(matches!(s.kind, SplitKind::Forward));
         assert_eq!(s.ex_date, NaiveDate::from_ymd_opt(2026, 3, 2).unwrap());
-    }
-
-    // Regression: a live `unit_splits` bucket (the shape of the Alpaca
-    // `/v1/corporate-actions` response — AACI unit separation, effective
-    // 2026-09-01) carries `old_symbol`/`new_symbol`/`alternate_symbol` +
-    // `effective_date` and NO `symbol`/`ex_date`. It is incompatible with
-    // `RawSplit`. The whole-batch
-    // decode must still succeed (serde ignores the unknown bucket) and the
-    // unit split must be excluded — only the forward split survives. Before the
-    // fix, requesting `unit_split` made `resp.json::<RawCaResponse>()` fail with
-    // a decode error that the retry envelope mis-treated as transient, failing
-    // the entire corporate-actions stage.
-    #[test]
-    fn ignores_unit_splits_bucket_without_decode_error() {
-        let json = r#"{
-          "corporate_actions": {
-            "forward_splits": [
-              {"cusip":"000000011","ex_date":"2026-03-02","id":"00000002","new_rate":4,
-               "old_rate":1,"process_date":"2026-03-02","symbol":"AAPL"}
-            ],
-            "unit_splits": [
-              {"alternate_cusip":"0000020A","alternate_rate":0.5,"alternate_symbol":"AACIW",
-               "effective_date":"2026-09-01","id":"00000003","new_cusip":"00000013A",
-               "new_rate":1,"new_symbol":"AACI","old_cusip":"0000021A","old_rate":1,
-               "old_symbol":"AACIU","process_date":"2026-09-01"}
-            ]
-          },
-          "next_page_token": null
-        }"#;
-        // The decode itself must not error on the symbol-less unit_splits row.
-        let raw: RawCaResponse = serde_json::from_str(json).unwrap();
-        let ca = parse_corporate_actions(raw);
-        // Only the forward split survives; the unit separation is excluded.
-        assert_eq!(ca.splits.len(), 1);
-        assert!(matches!(ca.splits[0].kind, SplitKind::Forward));
-        assert_eq!(ca.splits[0].symbol, "AAPL");
     }
 
     // The shape of the 2026-06-28 `?types=spin_off` response, the rates made up:

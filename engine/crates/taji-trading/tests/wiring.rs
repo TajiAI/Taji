@@ -72,8 +72,12 @@ async fn await_order(root: &TradingRoot, intent_id: Uuid) -> Option<taji_trading
     view
 }
 
+/// A human's intent reaches the wire and the query interface answers for it;
+/// then an agent's proposal the human approved, on the same root. `AgentOrder`
+/// wraps the ticket's own `HumanOrder`, so the only thing that differs
+/// downstream is the source the journal folds.
 #[tokio::test]
-async fn a_human_intent_reaches_the_sim_wire_and_the_query_interface_answers() {
+async fn a_human_and_an_agent_intent_reach_the_sim_wire_each_queried_as_its_own_source() {
     let dir = tempfile::tempdir().unwrap();
     let root = TradingRoot::boot(&config(dir.path()))
         .await
@@ -114,17 +118,6 @@ async fn a_human_intent_reaches_the_sim_wire_and_the_query_interface_answers() {
         .expect("the account has a folded fill path");
     assert_eq!(fill_path.intents, 1);
     assert_eq!(fill_path.acked, 1);
-}
-
-/// The same wire, for an agent proposal the human approved. `AgentOrder` wraps
-/// the ticket's own `HumanOrder`, so the only thing that differs downstream is
-/// the source the journal folds — and it routes only because `gate_config`
-/// seeds `agent:taji-agent` a row: the gate's `sources` map is deny-by-default,
-/// and a source with no row is refused `NotAllowlisted` before any rule runs.
-#[tokio::test]
-async fn an_agent_sourced_intent_reaches_the_sim_wire_as_agent() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = TradingRoot::boot(&config(dir.path())).await.expect("boot");
 
     let placed = root
         .place_market(

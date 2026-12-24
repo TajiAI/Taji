@@ -2129,13 +2129,15 @@ mod tests {
     }
 
     /// TradeStation, ranked first, silent while day 1 is read: Alpaca wins it
-    /// at the first page. Days 0 and 2 come off TradeStation. A read across
-    /// the three asks TradeStation for day 1 before checking a join and answers
-    /// off it alone, Alpaca asked nothing; the next read asks nobody.
+    /// at the first page, and each read across days 0 and 1 while TradeStation
+    /// stays silent answers off the held rows at once, TradeStation asked
+    /// nothing more. Days 0 and 2 come off TradeStation. A read across the
+    /// three asks TradeStation for day 1 before checking a join and answers off
+    /// it alone, Alpaca asked nothing; the next read asks nobody.
     #[tokio::test(start_paused = true)]
-    async fn a_hedge_won_span_returns_to_the_best_member() {
-        for alpaca_limited in [true, false] {
-            eprintln!("case: Alpaca limited {alpaca_limited}");
+    async fn a_hedge_won_span_waits_on_no_silent_member_and_returns_to_the_best_one() {
+        for (alpaca_limited, silent_reads) in [(true, 0), (false, 0), (false, 3)] {
+            eprintln!("case: Alpaca limited {alpaca_limited}, {silent_reads} reads in the silence");
             let (ts, alpaca) = (Tape::of(&minutes(0..3), 100), Tape::of(&minutes(0..3), 100));
             let (hub, _tmp) = rig(&ts, &alpaca);
             timed(&hub, &ask(day(0), day(1), None)).await;
@@ -2146,6 +2148,13 @@ mod tests {
                 part.segments,
                 [segment(taji_alpaca::provider(), day(1), day(1) + SESSION)]
             );
+            let asked = ts.asked().len();
+            for _ in 0..silent_reads {
+                let (part, took) = timed(&hub, &ask(day(0), day(1) + SESSION, None)).await;
+                assert_eq!(times(&part), minutes(0..2));
+                assert!(took < Duration::from_secs(1), "{took:?}");
+            }
+            assert_eq!(ts.asked().len(), asked, "{:?}", ts.asked());
             ts.held.store(false, Ordering::Relaxed);
             timed(&hub, &ask(day(1) + SESSION, day(2) + SESSION, None)).await;
             alpaca.limited.store(alpaca_limited, Ordering::Relaxed);
@@ -2173,27 +2182,6 @@ mod tests {
                 "a second read asks nobody"
             );
         }
-    }
-
-    /// TradeStation, ranked first, silent from the read of day 1 on: Alpaca
-    /// wins it at the first page, and each of three reads across days 0 and 1
-    /// then answers off the held rows at once, TradeStation asked nothing
-    /// more while it stays silent.
-    #[tokio::test(start_paused = true)]
-    async fn reads_over_a_hedged_span_wait_on_no_silent_member() {
-        let (ts, alpaca) = (Tape::of(&minutes(0..2), 100), Tape::of(&minutes(0..2), 100));
-        let (hub, _tmp) = rig(&ts, &alpaca);
-        timed(&hub, &ask(day(0), day(1), None)).await;
-        ts.held.store(true, Ordering::Relaxed);
-        let (_, took) = timed(&hub, &ask(day(1), day(1) + SESSION, None)).await;
-        assert_eq!(took, Duration::from_secs(5));
-        let asked = ts.asked().len();
-        for _ in 0..3 {
-            let (part, took) = timed(&hub, &ask(day(0), day(1) + SESSION, None)).await;
-            assert_eq!(times(&part), minutes(0..2));
-            assert!(took < Duration::from_secs(1), "{took:?}");
-        }
-        assert_eq!(ts.asked().len(), asked, "{:?}", ts.asked());
     }
 
     /// TradeStation, ranked first, holding the first week and silent from
@@ -2553,39 +2541,60 @@ mod tests {
         assert!(alpaca.asked().is_empty(), "{:?}", alpaca.asked());
     }
 
-    /// Alpaca's plan refuses equities, but the minutes it holds answer
-    /// where TradeStation, ranked first, holds none; TradeStation fills only
-    /// the day nothing holds, and Alpaca is asked nothing.
+    /// Alpaca's plan refuses equities, but the minutes it holds answer where
+    /// TradeStation, ranked first, holds none, and Alpaca is asked nothing.
+    /// Holding a session of Alpaca's, TradeStation fills only the day nothing
+    /// holds; holding none, the window is Alpaca's first session, fetched off
+    /// TradeStation, and the one join passes.
     #[tokio::test]
-    async fn a_refused_members_rows_answer() {
-        let (ts, alpaca) = (Tape::of(&minutes(0..4), 100), Tape::of(&minutes(0..4), 100));
-        let (hub, _tmp) = rig(&ts, &alpaca);
-        refused(&hub, taji_alpaca::provider());
-        stored(
-            &hub,
-            taji_tradestation::provider(),
-            &minutes(1..3),
-            100,
-            day(3),
-        );
-        stored(&hub, taji_alpaca::provider(), &minutes(2..4), 100, day(4));
-        let part = read(&hub, &ask(day(0), day(3) + SESSION, None))
-            .await
-            .expect("composed");
-        assert_eq!(times(&part), minutes(0..4));
-        assert_eq!(
-            part.segments,
-            [
-                segment(taji_tradestation::provider(), day(0), day(2) + SESSION),
-                segment(taji_alpaca::provider(), day(2) + SESSION, day(3) + SESSION),
-            ]
-        );
-        assert!(alpaca.asked().is_empty(), "{:?}", alpaca.asked());
-        assert!(
-            ts.asked().iter().all(|&(from, _)| from < day(1)),
-            "{:?}",
-            ts.asked()
-        );
+    async fn a_refused_members_rows_answer_and_its_side_gives_a_window_the_other_lacks() {
+        for (case, held, join, window) in [
+            ("a session both hold", Some(1..3), day(2) + SESSION, None),
+            (
+                "no session both hold",
+                None,
+                day(2),
+                Some((day(2), day(2) + SESSION)),
+            ),
+        ] {
+            let (ts, alpaca) = (Tape::of(&minutes(0..4), 100), Tape::of(&minutes(0..4), 100));
+            let (hub, _tmp) = rig(&ts, &alpaca);
+            refused(&hub, taji_alpaca::provider());
+            if let Some(days) = held {
+                stored(
+                    &hub,
+                    taji_tradestation::provider(),
+                    &minutes(days),
+                    100,
+                    day(3),
+                );
+            }
+            stored(&hub, taji_alpaca::provider(), &minutes(2..4), 100, day(4));
+            let part = read(&hub, &ask(day(0), day(3) + SESSION, None))
+                .await
+                .unwrap_or_else(|e| panic!("{case}: composed: {e:?}"));
+            assert_eq!(times(&part), minutes(0..4), "{case}");
+            assert_eq!(
+                part.segments,
+                [
+                    segment(taji_tradestation::provider(), day(0), join),
+                    segment(taji_alpaca::provider(), join, day(3) + SESSION),
+                ],
+                "{case}"
+            );
+            assert!(alpaca.asked().is_empty(), "{case}: {:?}", alpaca.asked());
+            let asked = ts.asked();
+            match window {
+                None => assert!(
+                    asked.iter().all(|&(from, _)| from < day(1)),
+                    "{case}: {asked:?}"
+                ),
+                Some((start, end)) => assert!(
+                    (asked.iter()).any(|&(from, to)| from <= start && end <= to),
+                    "{case}: the window fetched: {asked:?}"
+                ),
+            }
+        }
     }
 
     /// Alpaca's minutes are twice TradeStation's at their join, and Alpaca,
@@ -2790,60 +2799,54 @@ mod tests {
         assert!(alpaca.asked().len() <= 2, "{:?}", alpaca.asked());
     }
 
-    /// A hub linking Alpaca alone off `alpaca`, its extended Monday held at
-    /// `price` as one fetch on Monday evening; Monday 04:00 and 20:00 ET.
-    fn alone(alpaca: &Arc<Tape>, price: i64) -> (Arc<Hub>, tempfile::TempDir, (i64, i64)) {
-        let (tmp, store) = store();
-        let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
-        hub.seat(taji_alpaca::provider(), alpaca.clone());
-        *lock(&hub.wanted) = vec![taji_alpaca::provider()];
+    /// Alpaca alone linked, its extended Monday held as one fetch on Monday
+    /// evening: a `24h` read answers every minute on one basis. Of the day, it
+    /// asks Alpaca, in `24h`, the night and the window's first hour (a
+    /// settle). From Monday on, a 4:1 split since the fetch at 400, every
+    /// minute served since at 100, it re-sends the window's last hour and
+    /// finds it restated.
+    #[tokio::test]
+    async fn a_24h_read_widens_a_held_extended_day_and_restates_it_where_split_since() {
+        let (sunday, tuesday) = (day(0) - 48_600, day(1) + 37_800);
+        // Monday 04:00 and 20:00 ET.
         let (four, eight) = (day(0) - 19_800, day(0) + 37_800);
-        let extended: Vec<i64> = (four..eight).step_by(60).collect();
-        stored_on(
-            &hub,
-            taji_alpaca::provider(),
-            &extended,
-            price,
-            eight,
-            (four, eight),
-            Adjustment::SplitSpinoff,
-            EquitySession::Extended,
-        );
-        (hub, tmp, (four, eight))
-    }
-
-    /// Alpaca alone linked, its extended Monday held: a `24h` read of the day
-    /// asks it, in `24h`, the night and the window's first hour (a settle),
-    /// and answers every minute.
-    #[tokio::test]
-    async fn a_single_vendors_extended_day_answers_its_24h_view() {
-        let sunday = day(0) - 48_600;
-        let alpaca = Tape::of(
-            &(sunday..day(0) + 37_800).step_by(60).collect::<Vec<_>>(),
-            100,
-        );
-        let (hub, _tmp, (four, eight)) = alone(&alpaca, 100);
-        let part = read(&hub, &in_session(EquitySession::H24, sunday, eight)).await;
-        let every: Vec<i64> = (sunday..eight).step_by(60).collect();
-        assert_eq!(times(&part.expect("answered")), every);
-        assert_eq!(alpaca.asked(), [(sunday, four + 3_600)]);
-        assert_eq!(alpaca.sessions(), [EquitySession::H24]);
-    }
-
-    /// Alpaca's extended Monday held at 400, then a 4:1 split: every minute it
-    /// serves since is at 100. A `24h` read from Monday re-sends the window's
-    /// last hour, finds it restated, and answers on one basis.
-    #[tokio::test]
-    async fn a_split_between_a_window_and_its_widening_is_restated() {
-        let tuesday = day(1) + 37_800;
-        let every: Vec<i64> = (day(0) - 19_800..tuesday).step_by(60).collect();
-        let alpaca = Tape::of(&every, 100);
-        let (hub, _tmp, (four, _)) = alone(&alpaca, 400);
-        let part = read(&hub, &in_session(EquitySession::H24, four, tuesday)).await;
-        let part = part.expect("answered");
-        assert_eq!(times(&part), every);
-        let bases: BTreeSet<Decimal> = closes(&part).into_iter().collect();
-        assert_eq!(bases, BTreeSet::from([Decimal::from(100)]));
+        for (case, held, (from, to), asked) in [
+            (
+                "the night before",
+                100,
+                (sunday, eight),
+                Some((sunday, four + 3_600)),
+            ),
+            ("split since", 400, (four, tuesday), None),
+        ] {
+            let every: Vec<i64> = (from..to).step_by(60).collect();
+            let alpaca = Tape::of(&every, 100);
+            let (_tmp, store) = store();
+            let hub = Hub::stored(Vec::new(), tokio::runtime::Handle::current(), store);
+            hub.seat(taji_alpaca::provider(), alpaca.clone());
+            *lock(&hub.wanted) = vec![taji_alpaca::provider()];
+            let extended: Vec<i64> = (four..eight).step_by(60).collect();
+            stored_on(
+                &hub,
+                taji_alpaca::provider(),
+                &extended,
+                held,
+                eight,
+                (four, eight),
+                Adjustment::SplitSpinoff,
+                EquitySession::Extended,
+            );
+            let part = read(&hub, &in_session(EquitySession::H24, from, to))
+                .await
+                .unwrap_or_else(|e| panic!("{case}: answered: {e:?}"));
+            assert_eq!(times(&part), every, "{case}");
+            let bases: BTreeSet<Decimal> = closes(&part).into_iter().collect();
+            assert_eq!(bases, BTreeSet::from([Decimal::from(100)]), "{case}");
+            if let Some(asked) = asked {
+                assert_eq!(alpaca.asked(), [asked], "{case}");
+                assert_eq!(alpaca.sessions(), [EquitySession::H24], "{case}");
+            }
+        }
     }
 
     /// `provider`'s `interval` bars over `[from, to)` at 100, stored in
@@ -3076,55 +3079,6 @@ mod tests {
             .iter()
             .map(|bar| bar.close)
             .collect()
-    }
-
-    /// A series refused at a seam starts at it, its gaps state what the seam
-    /// cut off, and a reach or a scroll back before it is refused with it.
-    #[tokio::test]
-    async fn a_seam_floors_the_series_scroll_back() {
-        let (ts, alpaca) = (Tape::of(&[], 100), Tape::of(&minutes(0..4), 200));
-        let (hub, _tmp) = rig(&ts, &alpaca);
-        restated(&hub);
-        let mut series = series_from(&hub, day(0));
-        let SeriesEvent::History { bars, gaps, .. } = series.recv().await else {
-            panic!("a history");
-        };
-        let at = day(1) + SESSION;
-        assert!(bars.iter().all(|bar| bar.time >= at), "{:?}", bars.first());
-        assert!(gaps.contains(&(day(0), at)), "{gaps:?}");
-        let older = series.reach(day(0), |_, _, _| {}).await;
-        assert!(matches!(older, Err(ReadError::Seam { .. })), "{older:?}");
-        assert!(
-            series.extend(&[day(0)], true, |_, _, _| {}).await.is_err(),
-            "refused at the seam"
-        );
-    }
-
-    /// Alpaca, refused, holds from day 2; TradeStation fills before it and
-    /// holds nothing of Alpaca's: the window is Alpaca's first session,
-    /// fetched off TradeStation, and the one join passes.
-    #[tokio::test]
-    async fn a_refused_members_side_gives_the_window() {
-        let (ts, alpaca) = (Tape::of(&minutes(0..4), 100), Tape::of(&minutes(0..4), 100));
-        let (hub, _tmp) = rig(&ts, &alpaca);
-        refused(&hub, taji_alpaca::provider());
-        stored(&hub, taji_alpaca::provider(), &minutes(2..4), 100, day(4));
-        let part = read(&hub, &ask(day(0), day(3) + SESSION, None))
-            .await
-            .expect("composed");
-        assert_eq!(times(&part), minutes(0..4));
-        assert_eq!(
-            part.segments,
-            [
-                segment(taji_tradestation::provider(), day(0), day(2)),
-                segment(taji_alpaca::provider(), day(2), day(3) + SESSION),
-            ]
-        );
-        assert!(
-            (ts.asked().iter()).any(|&(from, to)| from <= day(2) && day(2) + SESSION <= to),
-            "the window fetched: {:?}",
-            ts.asked()
-        );
     }
 
     /// TradeStation's 1h tier holds to 10:30 of day 1, Alpaca's both days:
@@ -3388,38 +3342,58 @@ mod tests {
         }
     }
 
-    /// Alpaca's run starts at TradeStation's close, its first bar a day on:
-    /// its segment starts where its run does, and a page TradeStation's rows
-    /// fill whole, the rest bare, mints no cursor.
+    /// TradeStation's bars are day 0's, its fetch ending at that close or at
+    /// day 1; Alpaca's run starts there, its first bar day 1's. Alpaca's
+    /// segment starts where its run does and TradeStation's ends there, a page
+    /// TradeStation's rows fill whole, the rest bare, mints no cursor, and a
+    /// page clamped in Alpaca's run cuts only the last segment, at its rows,
+    /// and names no series.
     #[tokio::test]
-    async fn segments_follow_the_plans_runs() {
-        let (ts, alpaca) = (Tape::of(&[], 100), Tape::of(&[], 100));
-        let (hub, _tmp) = rig(&ts, &alpaca);
-        stored(
-            &hub,
-            taji_tradestation::provider(),
-            &minutes(0..1),
-            100,
-            day(3),
-        );
-        stored(&hub, taji_alpaca::provider(), &minutes(0..2), 100, day(3));
-        let part = read(&hub, &ask(day(0), day(1) + SESSION, None))
-            .await
-            .expect("composed");
-        assert_eq!(
-            part.segments,
-            [
-                segment(taji_tradestation::provider(), day(0), day(0) + SESSION),
-                segment(taji_alpaca::provider(), day(0) + SESSION, day(1) + SESSION),
-            ]
-        );
-        let now = taji_types::clock::now().as_second();
-        let bare = ask(day(0), day(1), Some(390));
-        let page = super::super::page(&*hub, &bare, &Policy::default(), now)
-            .await
-            .expect("a page")
-            .expect("rows");
-        assert_eq!(page.cursor, None, "{:?}", page.answer.parts[0].segments);
+    async fn segments_follow_the_plans_runs_and_a_clamped_page_cuts_only_the_last() {
+        for end in [day(0) + SESSION, day(1)] {
+            let (ts, alpaca) = (Tape::of(&[], 100), Tape::of(&[], 100));
+            let (hub, _tmp) = rig(&ts, &alpaca);
+            stored_over(
+                &hub,
+                taji_tradestation::provider(),
+                &minutes(0..1),
+                100,
+                day(3),
+                (day(0), end),
+            );
+            stored(&hub, taji_alpaca::provider(), &minutes(0..2), 100, day(3));
+            let runs = |to: i64| {
+                [
+                    segment(taji_tradestation::provider(), day(0), end),
+                    segment(taji_alpaca::provider(), end, to),
+                ]
+            };
+            let part = read(&hub, &ask(day(0), day(1) + SESSION, None))
+                .await
+                .expect("composed");
+            assert_eq!(part.segments, runs(day(1) + SESSION));
+            let now = taji_types::clock::now().as_second();
+            let bare = ask(day(0), day(1), Some(390));
+            let page = super::super::page(&*hub, &bare, &Policy::default(), now)
+                .await
+                .expect("a page")
+                .expect("rows");
+            assert_eq!(page.cursor, None, "{:?}", page.answer.parts[0].segments);
+            let clamped = ask(day(0), day(1) + SESSION, Some(400));
+            let page = super::super::page(&*hub, &clamped, &Policy::default(), now)
+                .await
+                .expect("a page")
+                .expect("rows");
+            let [part] = page.answer.parts.as_slice() else {
+                panic!("{:?}", page.answer);
+            };
+            assert_eq!(part.segments, runs(day(1) + 10 * 60));
+            let batch = part.rows.batch().expect("rows");
+            assert_eq!(
+                taji_brokerage::read::meta::of(batch, taji_brokerage::read::meta::DATASET_ID),
+                None
+            );
+        }
     }
 
     fn series_ask(from: i64) -> SeriesAsk {
@@ -3696,53 +3670,17 @@ mod tests {
         }
     }
 
-    /// TradeStation's fetch spans day 0 to day 1, its bars only day 0's: a
-    /// page clamped in Alpaca's run ends TradeStation's segment where
-    /// Alpaca's starts, only the last at its rows, and names no series.
-    #[tokio::test]
-    async fn a_clamped_page_cuts_only_its_last_segment() {
-        let (ts, alpaca) = (Tape::of(&[], 100), Tape::of(&[], 100));
-        let (hub, _tmp) = rig(&ts, &alpaca);
-        stored_over(
-            &hub,
-            taji_tradestation::provider(),
-            &minutes(0..1),
-            100,
-            day(3),
-            (day(0), day(1)),
-        );
-        stored(&hub, taji_alpaca::provider(), &minutes(0..2), 100, day(3));
-        let now = taji_types::clock::now().as_second();
-        let g = ask(day(0), day(1) + SESSION, Some(400));
-        let page = super::super::page(&*hub, &g, &Policy::default(), now)
-            .await
-            .expect("a page")
-            .expect("rows");
-        let [part] = page.answer.parts.as_slice() else {
-            panic!("{:?}", page.answer);
-        };
-        assert_eq!(
-            part.segments,
-            [
-                segment(taji_tradestation::provider(), day(0), day(1)),
-                segment(taji_alpaca::provider(), day(1), day(1) + 10 * 60),
-            ]
-        );
-        let batch = part.rows.batch().expect("rows");
-        assert_eq!(
-            taji_brokerage::read::meta::of(batch, taji_brokerage::read::meta::DATASET_ID),
-            None
-        );
-    }
-
-    /// A series scrolled back across the restated join with TradeStation, in
-    /// one chunk and in three: nothing before the join is served, the newest of
+    /// A series loaded across the restated join with TradeStation, and one
+    /// scrolled back across it, in one chunk and in three: nothing before the
+    /// join is served and a load's gaps state what it cut off, the newest of
     /// three lands, the middle one stops at the seam and the oldest is dropped
-    /// unsent, and the floor holds.
+    /// unsent, and the floor holds: a reach or a scroll back before it is
+    /// refused with it.
     #[tokio::test]
-    async fn a_scroll_back_stops_at_a_restated_join() {
-        let two_hours = 2 * 3_600;
+    async fn a_series_loaded_or_scrolled_back_across_a_restated_join_starts_at_it() {
+        let (at, two_hours) = (day(1) + SESSION, 2 * 3_600);
         for (case, start, starts, lands) in [
+            ("loaded across it", day(0), vec![], vec![]),
             ("one chunk", day(2), vec![day(0)], vec![]),
             (
                 "three chunks",
@@ -3755,15 +3693,18 @@ mod tests {
             let (hub, _tmp) = rig(&ts, &alpaca);
             restated(&hub);
             let mut series = series_from(&hub, start);
-            let SeriesEvent::History { bars, .. } = series.recv().await else {
+            let SeriesEvent::History { bars, gaps, .. } = series.recv().await else {
                 panic!("{case}: a history");
             };
             assert!(!bars.is_empty(), "{case}");
             assert!(
-                bars.iter().all(|bar| bar.time >= start),
+                bars.iter().all(|bar| bar.time >= start.max(at)),
                 "{case}: {:?}",
                 bars.first()
             );
+            if start < at {
+                assert!(gaps.contains(&(start, at)), "{case}: {gaps:?}");
+            }
             let mut landed = Vec::new();
             let (older, by) = series
                 .extend(&starts, true, |bars, _, _| landed.push(bars.len()))
@@ -3774,11 +3715,14 @@ mod tests {
             if starts.len() == 1 {
                 assert_eq!(by, None, "{case}");
             }
+            let reached = series.reach(day(0), |_, _, _| {}).await;
             let again = series.extend(&[day(0)], true, |_, _, _| {}).await;
-            assert!(
-                matches!(again, Err(ReadError::Seam { at, .. }) if at == day(1) + SESSION),
-                "{case}: the series starts at the seam: {again:?}"
-            );
+            for refused in [reached, again] {
+                assert!(
+                    matches!(refused, Err(ReadError::Seam { at: seam, .. }) if seam == at),
+                    "{case}: the series starts at the seam: {refused:?}"
+                );
+            }
         }
     }
 

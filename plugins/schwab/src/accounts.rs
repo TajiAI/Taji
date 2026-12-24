@@ -1568,40 +1568,38 @@ mod tests {
         })
     }
 
-    /// Margin: the maintenance requirement, the margin balance and the
-    /// closing-only restriction; a cash account the restriction alone.
+    /// The listing maps each number to its hash, the one word a path takes. A hash that moved
+    /// answers 400: the listing is read again and the read retried once under the new hash.
     #[tokio::test]
-    async fn margin_reads_off_the_account() {
+    async fn an_account_is_read_by_the_hash_its_number_maps_to_now() {
         let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        let mut body = margin_account();
-        body["securitiesAccount"]["currentBalances"]["marginBalance"] = json!(-250.5);
-        body["securitiesAccount"]["isClosingOnlyRestricted"] = json!(false);
+        for (hash, reads) in [("HASH-A", 2), ("HASH-NEW", 1)] {
+            Mock::given(method("GET"))
+                .and(path("/trader/v1/accounts/accountNumbers"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                    {"accountNumber": "00001234", "hashValue": hash},
+                    {"accountNumber": "00005678", "hashValue": "HASH-B"},
+                ])))
+                .up_to_n_times(reads)
+                .expect(reads)
+                .mount(&server)
+                .await;
+        }
         Mock::given(method("GET"))
             .and(path("/trader/v1/accounts/HASH-A"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(json!({"message": "Invalid account hash"})),
+            )
+            .expect(1)
             .mount(&server)
             .await;
-        let reads = SchwabReads::new(account(&server).await);
-        let margin = reads.margin("").await.unwrap().expect("a margin account's");
-        assert_eq!(margin.maintenance.as_deref(), Some("1200.0"));
-        assert_eq!(margin.used.as_deref(), Some("-250.5"));
-        assert_eq!(margin.liquidation_only, Some(false));
-        assert_eq!(margin.initial, None);
-        let cash = json!({"securitiesAccount": {"type": "CASH", "isClosingOnlyRestricted": true,
-            "currentBalances": {"cashAvailableForTrading": 10.0}}});
-        let margin = super::margin(&cash).expect("the restriction");
-        assert_eq!(
-            (margin.maintenance, margin.liquidation_only),
-            (None, Some(true))
-        );
-        assert!(super::margin(&json!({"securitiesAccount": {}})).is_none());
-    }
-
-    #[tokio::test]
-    async fn the_listing_maps_each_number_to_its_hash() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
+        Mock::given(method("GET"))
+            .and(path("/trader/v1/accounts/HASH-NEW"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(margin_account()))
+            .expect(1)
+            .mount(&server)
+            .await;
         assert_eq!(
             account_numbers(&client(&server)).await.unwrap(),
             [
@@ -1609,26 +1607,41 @@ mod tests {
                 ("00005678".to_string(), "HASH-B".to_string()),
             ]
         );
+        let account = account(&server).await;
+        assert!(account.read().await.is_ok());
+        assert_eq!(account.hash(), "HASH-NEW");
     }
 
+    /// One account read states the money, the margin (the maintenance requirement, the margin
+    /// balance and the closing-only restriction) and the positions, an option's mark per unit.
+    /// A cash account states its own liquidation value and, of margin, the restriction alone.
     #[tokio::test]
-    async fn money_and_positions_read_off_the_account_by_its_hash() {
+    async fn an_account_read_states_its_money_its_margin_and_its_positions() {
         let server = MockServer::start().await;
         listing(&server, "HASH-A", 1).await;
+        let mut body = margin_account();
+        body["securitiesAccount"]["currentBalances"]["marginBalance"] = json!(-250.5);
+        body["securitiesAccount"]["isClosingOnlyRestricted"] = json!(false);
         Mock::given(method("GET"))
             .and(path("/trader/v1/accounts/HASH-A"))
             .and(query_param("fields", "positions"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(margin_account()))
-            .expect(2)
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(3)
             .mount(&server)
             .await;
         let account = account(&server).await;
-        let money = SchwabReads::new(account.clone()).money("").await.unwrap();
+        let reads = SchwabReads::new(account.clone());
+        let money = reads.money("").await.unwrap();
         assert_eq!(money.equity, "15100.25");
         assert_eq!(money.cash.as_deref(), Some("5000.75"));
         assert_eq!(money.buying_power.as_deref(), Some("20000.5"));
         assert_eq!(money.options_buying_power.as_deref(), Some("9000.25"));
         assert_eq!(money.maintenance_margin.as_deref(), Some("1200.0"));
+        let margin = reads.margin("").await.unwrap().expect("a margin account's");
+        assert_eq!(margin.maintenance.as_deref(), Some("1200.0"));
+        assert_eq!(margin.used.as_deref(), Some("-250.5"));
+        assert_eq!(margin.liquidation_only, Some(false));
+        assert_eq!(margin.initial, None);
         let held = SchwabBroker::new(account).positions("", "").await.unwrap();
         assert_eq!(held.len(), 2);
         assert_eq!(held[0].instrument_id, "AAPL");
@@ -1647,20 +1660,22 @@ mod tests {
             held[1].current_price,
             Some(Decimal::from_str("3.20").unwrap())
         );
-    }
 
-    #[test]
-    fn a_cash_account_reads_its_own_liquidation_value() {
-        let money = money(
-            &json!({"securitiesAccount": {"type": "CASH", "currentBalances": {
-                "liquidationValue": 12.34, "cashAvailableForTrading": 10.5, "totalCash": 12.34,
-            }}}),
-        )
-        .unwrap();
+        let cash = json!({"securitiesAccount": {"type": "CASH", "isClosingOnlyRestricted": true,
+        "currentBalances": {
+            "liquidationValue": 12.34, "cashAvailableForTrading": 10.5, "totalCash": 12.34,
+        }}});
+        let money = super::money(&cash).unwrap();
         assert_eq!(money.equity, "12.34");
         assert_eq!(money.buying_power.as_deref(), Some("10.5"));
         assert_eq!(money.cash.as_deref(), Some("12.34"));
+        let margin = super::margin(&cash).expect("the restriction");
+        assert_eq!(
+            (margin.maintenance, margin.liquidation_only),
+            (None, Some(true))
+        );
         assert!(super::money(&json!({})).is_err());
+        assert!(super::margin(&json!({"securitiesAccount": {}})).is_none());
     }
 
     /// What a positions read holds, the account read answered `answer`.
@@ -1729,52 +1744,18 @@ mod tests {
         assert!(failed.is_err(), "a 500: {failed:?}");
     }
 
+    /// An orders read asks its window in milliseconds UTC, never a year or more: Schwab answered
+    /// a 365-day window whose end carried milliseconds 400 `Invalid date range` (2026-10-08). It
+    /// cuts a listing at `maxResults` without a word, so a full page is asked again in halves,
+    /// and an order both halves list is one.
     #[tokio::test]
-    async fn a_moved_hash_is_read_again_and_retried_once() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/accountNumbers"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"accountNumber": "00001234", "hashValue": "HASH-A"},
-            ])))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/accountNumbers"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"accountNumber": "00001234", "hashValue": "HASH-NEW"},
-            ])))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/HASH-A"))
-            .respond_with(
-                ResponseTemplate::new(400)
-                    .set_body_json(json!({"message": "Invalid account hash"})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/HASH-NEW"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(margin_account()))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let account = account(&server).await;
-        assert!(account.read().await.is_ok());
-        assert_eq!(account.hash(), "HASH-NEW");
-    }
-
-    #[tokio::test]
-    async fn orders_since_read_the_window_in_milliseconds_utc() {
+    async fn an_orders_read_asks_its_window_under_a_year_and_a_full_page_again_in_halves() {
         let at: jiff::Timestamp = "2024-03-29T00:00:00.5Z".parse().unwrap();
         assert_eq!(stamp(at), "2024-03-29T00:00:00.500Z");
         let server = MockServer::start().await;
         listing(&server, "HASH-A", 1).await;
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/HASH-A/orders"))
+        let asked = || Mock::given(method("GET")).and(path("/trader/v1/accounts/HASH-A/orders"));
+        asked()
             .and(query_param("fromEnteredTime", "2026-09-30T13:30:00.000Z"))
             .and(query_param("maxResults", "3000"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
@@ -1790,9 +1771,12 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let broker = SchwabBroker::new(account(&server).await);
+        let account = account(&server).await;
         let since: jiff::Timestamp = "2026-09-30T13:30:00Z".parse().unwrap();
-        let orders = broker.orders_since("", "", since).await.unwrap();
+        let orders = SchwabBroker::new(account.clone())
+            .orders_since("", "", since)
+            .await
+            .unwrap();
         let [order] = orders.as_slice() else {
             panic!("{orders:?}")
         };
@@ -1800,41 +1784,25 @@ mod tests {
         assert_eq!(order.state, "filled");
         assert_eq!(order.legs[0].instrument_id, "BNDX");
         assert_eq!(order.legs[0].side, Side::Buy);
-        assert_eq!(
-            order.legs[0].executions[0].price,
-            Decimal::from_str("50").unwrap()
-        );
-        assert_eq!(
-            order.legs[0].executions[0].execution_id.as_deref(),
-            Some("42-1")
-        );
-        let asked = order.asked.as_ref().expect("one leg");
-        assert_eq!(asked.limit, Some(Decimal::from_str("50").unwrap()));
-        assert_eq!(asked.tif, Some(Tif::Day));
-    }
+        let fill = &order.legs[0].executions[0];
+        assert_eq!(fill.price, Decimal::from_str("50").unwrap());
+        assert_eq!(fill.execution_id.as_deref(), Some("42-1"));
+        let terms = order.asked.as_ref().expect("one leg");
+        assert_eq!(terms.limit, Some(Decimal::from_str("50").unwrap()));
+        assert_eq!(terms.tif, Some(Tif::Day));
 
-    /// A read from long ago is floored under a year: Schwab answered a
-    /// 365-day window whose end carried milliseconds 400 `Invalid date range`
-    /// (2026-10-08).
-    #[tokio::test]
-    async fn an_orders_read_from_long_ago_asks_less_than_a_year() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        Mock::given(method("GET"))
-            .and(path("/trader/v1/accounts/HASH-A/orders"))
+        asked()
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .up_to_n_times(1)
             .expect(1)
             .mount(&server)
             .await;
-        let account = account(&server).await;
         account.orders(jiff::Timestamp::UNIX_EPOCH).await.unwrap();
         let requests = server.received_requests().await.unwrap();
-        let asked = requests
-            .iter()
-            .find(|r| r.url.path().ends_with("/orders"))
-            .expect("the orders read");
+        let long_ago = requests.last().expect("the orders read");
+        assert!(long_ago.url.path().ends_with("/orders"));
         let word = |name: &str| -> jiff::Timestamp {
-            let (_, value) = asked
+            let (_, value) = long_ago
                 .url
                 .query_pairs()
                 .find(|(k, _)| k == name)
@@ -1844,8 +1812,22 @@ mod tests {
         let span = word("toEnteredTime").duration_since(word("fromEnteredTime"));
         assert!(
             span < jiff::SignedDuration::from_hours(365 * 24),
-            "{span:?}"
+            "from long ago: {span:?}"
         );
+
+        for ids in [0..ORDERS_PAGE as u64, 2000..3500, 0..2001] {
+            let page: Vec<Value> = ids.map(|id| json!({"orderId": id})).collect();
+            asked()
+                .respond_with(ResponseTemplate::new(200).set_body_json(page))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        let from = taji_plugin::clock::now() - jiff::SignedDuration::from_hours(48);
+        let rows = account.orders(from).await.unwrap();
+        let mut ids: Vec<u64> = rows.iter().filter_map(|o| o["orderId"].as_u64()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (0..3500).collect::<Vec<_>>(), "a full page");
     }
 
     fn limit_buy(symbol: &str, qty: i64, limit: Decimal) -> OrderIntent {
@@ -1887,14 +1869,17 @@ mod tests {
         })
     }
 
-    /// A working order's fills are reported as it fills: each `FILL`
-    /// activity one execution under its own id and its own quantity, so a
-    /// later read adds a new id and never regrows an old one.
+    /// An order's fills are its `FILL` executions and its end its own word. Working, each fill
+    /// is one execution under its own id and its own quantity, so a later read adds a new id and
+    /// never regrows an old one. Its cancel, listed as an `EXECUTION` activity of type `CANCELED`
+    /// whose leg names the cancelled quantity at price 0, is never a fill. One canceled or
+    /// expired after it filled 2 of 5 keeps its fill too, a terminal partial where it lists no
+    /// execution; one that claims all 5 filled contradicts itself and is unread.
     #[test]
-    fn a_working_partial_reports_each_fill_under_its_own_id() {
-        let fill = |id: u64, qty: f64, price: f64| {
-            json!({"activityType": "EXECUTION", "activityId": id, "executionType": "FILL",
-                "quantity": qty, "orderRemainingQuantity": 0.0,
+    fn an_order_reads_its_fills_off_its_fill_executions_and_its_end_in_its_own_word() {
+        let activity = |id: u64, kind: &str, qty: f64, left: f64, price: f64| {
+            json!({"activityType": "EXECUTION", "activityId": id, "executionType": kind,
+                "quantity": qty, "orderRemainingQuantity": left,
                 "executionLegs": [{"legId": 1, "quantity": qty, "mismarkedQuantity": 0.0,
                     "price": price, "time": "2026-10-01T14:01:00+0000", "instrumentId": 1}]})
         };
@@ -1910,142 +1895,25 @@ mod tests {
                 .collect();
             (snap.state, fills)
         };
+        let first = || activity(7, "FILL", 1.0, 0.0, 120.0);
         assert_eq!(
-            read(vec![fill(7, 1.0, 120.0)]),
+            read(vec![first()]),
             (
                 "working".to_string(),
                 vec![("7-1".to_string(), Decimal::ONE)]
             )
         );
         assert_eq!(
-            read(vec![fill(7, 1.0, 120.0), fill(8, 1.0, 119.5)]).1,
+            read(vec![first(), activity(8, "FILL", 1.0, 0.0, 119.5)]).1,
             [
                 ("7-1".to_string(), Decimal::ONE),
                 ("8-1".to_string(), Decimal::ONE)
             ]
         );
-    }
 
-    /// A one-leg order's leg states the order's `filledQuantity`; a multi-leg
-    /// order's, counted in the order's units, states none.
-    #[test]
-    fn a_one_leg_order_states_its_cumulative() {
-        let mut order = working(1002, 120.0);
-        order["quantity"] = json!(3.0);
-        order["filledQuantity"] = json!(2.0);
-        assert_eq!(
-            snapshot(&order).expect("a snapshot").legs[0].filled,
-            Some(Decimal::TWO)
-        );
-        let mut second = order["orderLegCollection"][0].clone();
-        second["legId"] = json!(2);
-        second["instrument"]["symbol"] = json!("MSFT");
-        order["orderLegCollection"]
-            .as_array_mut()
-            .expect("legs")
-            .push(second);
-        let snap = snapshot(&order).expect("a snapshot");
-        assert_eq!(snap.legs.len(), 2);
-        assert!(snap.legs.iter().all(|leg| leg.filled.is_none()));
-    }
-
-    /// Every member of a TRIGGER bracket is a named leg of its entry: the
-    /// canceled target, the filled stop with its execution; while the stop
-    /// works it reads a word no terminal maps.
-    #[test]
-    fn a_triggers_entry_names_its_take_and_stop() {
-        let filled = |mut order: Value, activity: u64, price: f64| {
-            order["status"] = json!("FILLED");
-            order["cancelable"] = json!(false);
-            order["orderActivityCollection"] = json!([{"activityType": "EXECUTION",
-                "activityId": activity, "executionType": "FILL", "quantity": 1.0,
-                "orderRemainingQuantity": 0.0, "executionLegs": [{"legId": 1, "quantity": 1.0,
-                    "mismarkedQuantity": 0.0, "price": price,
-                    "time": "2026-10-01T15:00:00+0000", "instrumentId": 1}]}]);
-            order
-        };
-        let sell = |mut order: Value| {
-            order["orderLegCollection"][0]["instruction"] = json!("SELL");
-            order
-        };
-        let mut stop = sell(working(2003, 0.0));
-        stop["orderType"] = json!("STOP");
-        stop["stopPrice"] = json!(11.27);
-        let group = |target: Value, stop: Value| {
-            let mut entry = filled(working(999000014, 14.97), 7, 14.97);
-            entry["orderStrategyType"] = json!("TRIGGER");
-            entry["childOrderStrategies"] = json!([{
-                "orderStrategyType": "OCO", "status": "WORKING",
-                "childOrderStrategies": [target, stop],
-            }]);
-            view(&entry).expect("a view")
-        };
-        let named = |snap: &OrderSnapshot| -> Vec<_> {
-            snap.legs
-                .iter()
-                .map(|l| {
-                    (
-                        l.role,
-                        l.order_id.clone(),
-                        l.state.clone(),
-                        l.executions.len(),
-                    )
-                })
-                .collect()
-        };
-        let working_stop = group(sell(working(2002, 15.27)), stop.clone());
-        assert_eq!(
-            named(&working_stop)[2],
-            (
-                Some(LegRole::Stop),
-                Some("2003".into()),
-                Some("working".into()),
-                0
-            )
-        );
-        let mut target = sell(working(2002, 15.27));
-        target["status"] = json!("CANCELED");
-        target["cancelable"] = json!(false);
-        let done = group(target, filled(stop, 9, 11.2));
-        assert_eq!(
-            named(&done),
-            [
-                (Some(LegRole::Entry), None, None, 1),
-                (
-                    Some(LegRole::Take),
-                    Some("2002".into()),
-                    Some("canceled".into()),
-                    0
-                ),
-                (
-                    Some(LegRole::Stop),
-                    Some("2003".into()),
-                    Some("filled".into()),
-                    1
-                ),
-            ]
-        );
-        assert_eq!(
-            done.legs[2].executions[0].execution_id.as_deref(),
-            Some("9-1")
-        );
-    }
-
-    /// A canceled order keeps its own word, and its cancel, listed as an
-    /// `EXECUTION` activity of type `CANCELED` whose leg names the cancelled
-    /// quantity at price 0, is never a fill. One canceled or expired after it
-    /// filled 2 of 5 keeps its fill too, a terminal partial where it lists no
-    /// execution; one that claims all 5 filled contradicts itself and is
-    /// unread.
-    #[test]
-    fn a_canceled_order_keeps_its_word_and_its_fills_and_its_cancel_is_no_fill() {
         let mut order = working(1001, 120.0);
         order["status"] = json!("CANCELED");
-        order["orderActivityCollection"] = json!([{"activityType": "EXECUTION",
-            "activityId": 9, "executionType": "CANCELED", "quantity": 1.0,
-            "orderRemainingQuantity": 0.0, "executionLegs": [{"legId": 1, "quantity": 1.0,
-                "mismarkedQuantity": 0.0, "price": 0.0, "time": "2026-10-01T15:00:00+0000",
-                "instrumentId": 1}]}]);
+        order["orderActivityCollection"] = json!([activity(9, "CANCELED", 1.0, 0.0, 0.0)]);
         let snap = snapshot(&order).expect("a snapshot");
         assert_eq!(snap.state, "canceled");
         assert!(snap.legs[0].executions.is_empty(), "{:?}", snap.legs);
@@ -2056,11 +1924,8 @@ mod tests {
             order["cancelable"] = json!(false);
             order["quantity"] = json!(5.0);
             order["filledQuantity"] = json!(filled);
-            order["orderActivityCollection"] = json!([{"activityType": "EXECUTION",
-                "activityId": 7, "executionType": "FILL", "quantity": filled,
-                "orderRemainingQuantity": 5.0 - filled, "executionLegs": [{"legId": 1,
-                    "quantity": filled, "mismarkedQuantity": 0.0, "price": 120.0,
-                    "time": "2026-10-01T14:01:00+0000", "instrumentId": 1}]}]);
+            order["orderActivityCollection"] =
+                json!([activity(7, "FILL", filled, 5.0 - filled, 120.0)]);
             order
         };
         for status in ["CANCELED", "EXPIRED"] {
@@ -2079,10 +1944,131 @@ mod tests {
         );
     }
 
-    /// A one-leg option order's `OptionInstruction` is its effect; an
-    /// equity's instruction names none, and a spread asks nothing.
+    /// The bracket 999000014 as Schwab lists it, a TRIGGER over an OCO, every member working:
+    /// the entry at 14.97, the take 2002 at 15.27, the stop 2003 at 11.27.
+    fn bracket() -> Value {
+        let mut take = working(2002, 15.27);
+        take["orderLegCollection"][0]["instruction"] = json!("SELL");
+        let mut stop = working(2003, 0.0);
+        stop["orderType"] = json!("STOP");
+        stop["stopPrice"] = json!(11.27);
+        stop.as_object_mut().unwrap().remove("price");
+        stop["orderLegCollection"][0]["instruction"] = json!("SELL");
+        let mut entry = working(999000014, 14.97);
+        entry["orderStrategyType"] = json!("TRIGGER");
+        entry["childOrderStrategies"] = json!([{
+            "orderStrategyType": "OCO", "status": "WORKING",
+            "childOrderStrategies": [take, stop],
+        }]);
+        entry
+    }
+
+    /// Every member of a listed bracket is a named leg of its entry with its `price` (its stop,
+    /// else its limit), an exit's `tranche` and a stop-limit's `limit`, which no other member
+    /// carries, and the group states why Taji does not move it. Each keeps its own state as the
+    /// bracket fills: the stop reads a word no terminal maps while it works, then the canceled
+    /// target and the filled stop with its execution.
     #[test]
-    fn an_option_instruction_reads_as_its_effect() {
+    fn a_listed_bracket_names_and_prices_each_member_as_it_fills() {
+        for (case, limit) in [
+            ("a stop", None),
+            ("a stop-limit", Some(Decimal::new(110, 1))),
+        ] {
+            let mut listed = bracket();
+            if limit.is_some() {
+                let stop = &mut listed["childOrderStrategies"][0]["childOrderStrategies"][1];
+                stop["orderType"] = json!("STOP_LIMIT");
+                stop["price"] = json!(11.0);
+            }
+            let group = view(&listed).expect("a view");
+            let members: Vec<_> = group
+                .legs
+                .iter()
+                .map(|l| (l.role, l.price, l.limit, l.tranche))
+                .collect();
+            let (entry, take, stop) = (
+                Decimal::new(1497, 2),
+                Decimal::new(1527, 2),
+                Decimal::new(1127, 2),
+            );
+            assert_eq!(
+                members,
+                [
+                    (Some(LegRole::Entry), Some(entry), None, None),
+                    (Some(LegRole::Take), Some(take), None, Some(0)),
+                    (Some(LegRole::Stop), Some(stop), limit, Some(0)),
+                ],
+                "{case}"
+            );
+            let fixed = group.asked.unwrap().fixed;
+            assert_eq!(fixed.as_deref(), Some(GROUP_UNPROVEN), "{case}");
+        }
+
+        let fill = |order: &mut Value, activity: u64, price: f64| {
+            order["status"] = json!("FILLED");
+            order["cancelable"] = json!(false);
+            order["orderActivityCollection"] = json!([{"activityType": "EXECUTION",
+                "activityId": activity, "executionType": "FILL", "quantity": 1.0,
+                "orderRemainingQuantity": 0.0, "executionLegs": [{"legId": 1, "quantity": 1.0,
+                    "mismarkedQuantity": 0.0, "price": price,
+                    "time": "2026-10-01T15:00:00+0000", "instrumentId": 1}]}]);
+        };
+        let named = |order: &Value| -> Vec<_> {
+            (view(order).expect("a view").legs.into_iter())
+                .map(|l| (l.role, l.order_id, l.state, l.executions))
+                .collect()
+        };
+        let mut listed = bracket();
+        fill(&mut listed, 7, 14.97);
+        let (role, id, state, fills) = named(&listed).swap_remove(2);
+        assert_eq!(
+            (role, id.as_deref(), state.as_deref(), fills.len()),
+            (Some(LegRole::Stop), Some("2003"), Some("working"), 0),
+            "the entry filled"
+        );
+        let exits = &mut listed["childOrderStrategies"][0]["childOrderStrategies"];
+        exits[0]["status"] = json!("CANCELED");
+        exits[0]["cancelable"] = json!(false);
+        fill(&mut exits[1], 9, 11.2);
+        let done = named(&listed);
+        let shown: Vec<_> = (done.iter())
+            .map(|(role, id, state, fills)| (*role, id.as_deref(), state.as_deref(), fills.len()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Some(LegRole::Entry), None, None, 1),
+                (Some(LegRole::Take), Some("2002"), Some("canceled"), 0),
+                (Some(LegRole::Stop), Some("2003"), Some("filled"), 1),
+            ],
+            "the stop filled"
+        );
+        assert_eq!(done[2].3[0].execution_id.as_deref(), Some("9-1"));
+    }
+
+    /// A one-leg order's leg states the order's `filledQuantity`, and a one-leg option order's
+    /// `OptionInstruction` is its effect; an equity's instruction names none. A multi-leg order
+    /// states neither: its cumulative counts the order's units, and a spread asks nothing.
+    #[test]
+    fn a_one_leg_order_states_its_cumulative_and_effect_and_a_multi_leg_one_neither() {
+        let mut order = working(1002, 120.0);
+        order["quantity"] = json!(3.0);
+        order["filledQuantity"] = json!(2.0);
+        assert_eq!(
+            snapshot(&order).expect("a snapshot").legs[0].filled,
+            Some(Decimal::TWO)
+        );
+        let mut second = order["orderLegCollection"][0].clone();
+        second["legId"] = json!(2);
+        second["instrument"]["symbol"] = json!("MSFT");
+        order["orderLegCollection"]
+            .as_array_mut()
+            .expect("legs")
+            .push(second);
+        let snap = snapshot(&order).expect("a snapshot");
+        assert_eq!(snap.legs.len(), 2);
+        assert!(snap.legs.iter().all(|leg| leg.filled.is_none()));
+
         let option = |instruction: &str| {
             let mut order = working(1001, 1.25);
             order["orderLegCollection"] = json!([{"orderLegType": "OPTION", "legId": 1,
@@ -2145,10 +2131,10 @@ mod tests {
         );
     }
 
-    /// Place posts the body and answers the id off `Location`; replace PUTs
-    /// the order's own request fields at the new price and answers the new
-    /// id; cancel DELETEs; preview reads the commission and
-    /// the warnings. All on wiremock.
+    /// Place posts the body and answers `accepted` under the id off `Location`, reading nothing
+    /// back: Stadium's pass reads it. Replace PUTs the order's own request fields at the new
+    /// price and answers the new id; cancel DELETEs; preview reads the commission and the
+    /// warnings. All on wiremock.
     #[tokio::test]
     async fn place_read_replace_cancel_and_preview_off_wiremock() {
         let server = MockServer::start().await;
@@ -2225,6 +2211,12 @@ mod tests {
         assert!(placed.cancelable);
         // The id `Location` named is the venue's own, in the journal's ack.
         assert_eq!(placed.native_id.as_deref(), Some("1001"));
+        let reads = async || {
+            (server.received_requests().await.unwrap().iter())
+                .filter(|r| r.method.as_str() == "GET" && r.url.path().ends_with("/orders/1001"))
+                .count()
+        };
+        assert_eq!(reads().await, 0, "a place reads nothing back");
         let req = taji_plugin::vendor::brokerage::ReplaceRequest::new(
             None,
             Some(Decimal::new(121, 0)),
@@ -2232,6 +2224,7 @@ mod tests {
         )
         .unwrap();
         let ack = broker.replace_order("", "1001", &req).await.unwrap();
+        assert_eq!(reads().await, 1, "a replace reads the order it moves");
         assert_eq!(
             (
                 ack.replaced_order_id.as_str(),
@@ -2248,40 +2241,6 @@ mod tests {
         assert_eq!(preview.estimated_cost, Some(Decimal::new(120, 0)));
         assert_eq!(preview.commission, Some(Decimal::new(1, 2)));
         assert_eq!(preview.warnings, ["warn: outside the day's range"]);
-    }
-
-    /// A place answers off the POST's `Location`, `accepted` under the
-    /// venue's own id, and reads nothing back: Stadium's pass reads it.
-    #[tokio::test]
-    async fn a_place_answers_off_the_post_with_no_read_back() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        listed(&server, vec![json!([])]).await;
-        let orders = "/trader/v1/accounts/HASH-A/orders";
-        Mock::given(method("POST"))
-            .and(path(orders))
-            .respond_with(
-                ResponseTemplate::new(201)
-                    .insert_header("Location", format!("{orders}/1003").as_str()),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!("{orders}/1003")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(working(1003, 120.0)))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let broker = SchwabBroker::new(account(&server).await);
-        let placed = broker
-            .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
-            .await
-            .unwrap();
-        assert_eq!(
-            (placed.state.as_str(), placed.native_id.as_deref()),
-            ("accepted", Some("1003"))
-        );
     }
 
     /// Whether an orders read asks the window a place reads around its POST:
@@ -2365,29 +2324,6 @@ mod tests {
             .await
     }
 
-    /// A POST the venue never answers ends at the write bound and is read back.
-    #[tokio::test]
-    async fn a_place_the_venue_never_answers_is_read_back() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        Mock::given(method("POST"))
-            .and(path("/trader/v1/accounts/HASH-A/orders"))
-            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)))
-            .mount(&server)
-            .await;
-        listed(&server, vec![json!([]), json!([working(1003, 120.0)])]).await;
-        let mut client = client(&server);
-        client.write_timeout = std::time::Duration::from_millis(100);
-        let account = SchwabAccount::bind(client, |number| number == "00001234")
-            .await
-            .expect("listed")
-            .expect("bound");
-        let placed = SchwabBroker::new(Arc::new(account))
-            .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
-            .await;
-        assert_eq!(placed.unwrap().order_id, "1003");
-    }
-
     /// A broker over `server` whose calls end at 200 ms.
     async fn hurried(server: &MockServer) -> SchwabBroker {
         let mut broker = SchwabBroker::new(account(server).await);
@@ -2432,44 +2368,64 @@ mod tests {
         }
     }
 
-    /// A place's answer that does not say the order is absent (a 429, a 5xx, a
-    /// 2xx naming no order, since Schwab omits `Location` on an instant fill)
-    /// is read back over the window the read before the POST asked, never
-    /// re-POSTed: the one new match, working or filled, is adopted, none is
-    /// unconfirmed. Any other 4xx is a determinate refusal.
+    /// A place whose answer does not say the order is absent (a 429, a 5xx, a
+    /// 2xx naming no order, since Schwab omits `Location` on an instant fill,
+    /// or none inside the write bound) is read back over the window the read
+    /// before the POST asked, never re-POSTed: the one new match, working or
+    /// filled, is adopted, none is unconfirmed. Any other 4xx is a determinate
+    /// refusal.
     #[tokio::test]
     async fn a_place_is_read_back_unless_its_answer_refuses_it() {
         let mut filled = working(1005, 120.0);
         filled["status"] = json!("FILLED");
         let no =
             |status: u16| ResponseTemplate::new(status).set_body_json(json!({"message": "no"}));
-        for (case, answer, rows, want) in [
+        let never = ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60));
+        let bound = crate::http::WRITE_TIMEOUT;
+        for (case, answer, bound, rows, want) in [
             (
                 "a 429, the order listed",
                 ResponseTemplate::new(429),
+                bound,
                 json!([working(1003, 120.0)]),
                 "1003",
             ),
             (
                 "a 429, none listed",
                 ResponseTemplate::new(429),
+                bound,
                 json!([]),
                 "unconfirmed",
             ),
             (
                 "a 201 with no Location, the order filled",
                 ResponseTemplate::new(201),
+                bound,
                 json!([filled]),
                 "1005",
             ),
             (
                 "a 503, the order filled",
                 ResponseTemplate::new(503),
+                bound,
                 json!([filled]),
                 "1005",
             ),
-            ("a 500, none listed", no(500), json!([]), "unconfirmed"),
-            ("a 422", no(422), json!([]), "refused 422"),
+            (
+                "no answer inside the write bound, the order listed",
+                never,
+                std::time::Duration::from_millis(100),
+                json!([working(1003, 120.0)]),
+                "1003",
+            ),
+            (
+                "a 500, none listed",
+                no(500),
+                bound,
+                json!([]),
+                "unconfirmed",
+            ),
+            ("a 422", no(422), bound, json!([]), "refused 422"),
         ] {
             let server = MockServer::start().await;
             listing(&server, "HASH-A", 1).await;
@@ -2481,7 +2437,13 @@ mod tests {
                 .mount(&server)
                 .await;
             listed(&server, vec![json!([]), rows]).await;
-            let placed = SchwabBroker::new(account(&server).await)
+            let mut client = client(&server);
+            client.write_timeout = bound;
+            let account = SchwabAccount::bind(client, |number| number == "00001234")
+                .await
+                .expect("listed")
+                .expect("bound");
+            let placed = SchwabBroker::new(Arc::new(account))
                 .place_order("", &limit_buy("AAPL", 1, Decimal::new(120, 0)))
                 .await;
             let outcome = match placed {
@@ -2492,50 +2454,6 @@ mod tests {
             };
             assert_eq!(outcome, want, "{case}");
             assert_eq!(one_window(&server).await, 1, "{case}");
-        }
-    }
-
-    /// The POST's connection closes unanswered: the one new working AAPL buy
-    /// at 120 is adopted, a twin listed before the POST and a 121 neighbour
-    /// are not; two new ones or none leave the place unconfirmed.
-    #[tokio::test]
-    async fn a_lost_ack_adopts_an_order_only_where_one_new_one_matches() {
-        for (case, before, after, want) in [
-            (
-                "one new match",
-                json!([working(1001, 120.0)]),
-                json!([
-                    working(1001, 120.0),
-                    working(999000015, 121.0),
-                    working(1003, 120.0)
-                ]),
-                Ok(("1003", "accepted")),
-            ),
-            (
-                "two new matches",
-                json!([]),
-                json!([working(1003, 120.0), working(1004, 120.0)]),
-                Err("lists 2 matching AAPL"),
-            ),
-            (
-                "a 121 neighbour alone",
-                json!([]),
-                json!([working(999000015, 121.0)]),
-                Err("lists 0 matching AAPL"),
-            ),
-        ] {
-            let intent = limit_buy("AAPL", 1, Decimal::new(120, 0));
-            match (lost_ack(&intent, before, after).await, want) {
-                (Ok(placed), Ok(want)) => assert_eq!(
-                    (placed.order_id.as_str(), placed.state.as_str()),
-                    want,
-                    "{case}"
-                ),
-                (Err(BrokerageError::AckedUnconfirmed(why)), Err(want)) => {
-                    assert!(why.contains(want), "{case}: {why}");
-                }
-                (other, _) => panic!("{case}: {other:?}"),
-            }
         }
     }
 
@@ -2665,33 +2583,90 @@ mod tests {
         row
     }
 
-    /// A lost ack on a spread or an OCO exit reads its shape back: the one
-    /// new order with the same strategy, types, prices, legs in any order and
-    /// children is adopted; one whose legs differ is not.
+    /// The POST's connection closes unanswered: the one new order listed of the same strategy,
+    /// types, prices, legs in any order and children is adopted. A twin listed before the POST,
+    /// a 121 neighbour, and a spread or an OCO whose legs differ are not; two new ones or none
+    /// leave the place unconfirmed.
     #[tokio::test]
-    async fn a_lost_ack_on_a_spread_or_an_oco_reads_its_shape_back() {
-        for (intent, symbol) in [(spread(), "XYZ   240315P00045000"), (oco_exit(), "AAPL")] {
-            let body = crate::orders::order_body(&intent).unwrap();
-            let row = listed_as(&body, 1003);
-            let placed = lost_ack(&intent, json!([]), json!([row.clone()]))
-                .await
-                .unwrap();
-            assert_eq!(placed.order_id, "1003", "{symbol}");
-            let mut other = row;
+    async fn a_lost_ack_adopts_an_order_only_where_one_new_one_matches() {
+        let listed_with_another = |intent: &OrderIntent| {
+            let row = listed_as(&crate::orders::order_body(intent).unwrap(), 1003);
+            let mut other = row.clone();
             let leg = if other["orderLegCollection"].is_array() {
                 &mut other["orderLegCollection"][0]
             } else {
                 &mut other["childOrderStrategies"][1]["orderLegCollection"][0]
             };
             leg["quantity"] = json!(3.0);
-            let err = lost_ack(&intent, json!([]), json!([other]))
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(&err, BrokerageError::AckedUnconfirmed(why)
-                    if why.contains(&format!("lists 0 matching {symbol} "))),
-                "{err:?}"
-            );
+            (json!([row]), json!([other]))
+        };
+        let (buy, spread, oco) = (
+            limit_buy("AAPL", 1, Decimal::new(120, 0)),
+            spread(),
+            oco_exit(),
+        );
+        let (spread_row, spread_of_three) = listed_with_another(&spread);
+        let (oco_row, oco_of_three) = listed_with_another(&oco);
+        for (case, intent, before, after, want) in [
+            (
+                "one new match",
+                &buy,
+                json!([working(1001, 120.0)]),
+                json!([
+                    working(1001, 120.0),
+                    working(999000015, 121.0),
+                    working(1003, 120.0)
+                ]),
+                Ok(("1003", "accepted")),
+            ),
+            (
+                "two new matches",
+                &buy,
+                json!([]),
+                json!([working(1003, 120.0), working(1004, 120.0)]),
+                Err("lists 2 matching AAPL"),
+            ),
+            (
+                "a 121 neighbour alone",
+                &buy,
+                json!([]),
+                json!([working(999000015, 121.0)]),
+                Err("lists 0 matching AAPL"),
+            ),
+            (
+                "a spread",
+                &spread,
+                json!([]),
+                spread_row,
+                Ok(("1003", "accepted")),
+            ),
+            (
+                "a spread of another quantity",
+                &spread,
+                json!([]),
+                spread_of_three,
+                Err("lists 0 matching XYZ   240315P00045000 "),
+            ),
+            ("an OCO", &oco, json!([]), oco_row, Ok(("1003", "accepted"))),
+            (
+                "an OCO whose stop is of another quantity",
+                &oco,
+                json!([]),
+                oco_of_three,
+                Err("lists 0 matching AAPL "),
+            ),
+        ] {
+            match (lost_ack(intent, before, after).await, want) {
+                (Ok(placed), Ok(want)) => assert_eq!(
+                    (placed.order_id.as_str(), placed.state.as_str()),
+                    want,
+                    "{case}"
+                ),
+                (Err(BrokerageError::AckedUnconfirmed(why)), Err(want)) => {
+                    assert!(why.contains(want), "{case}: {why}");
+                }
+                (other, _) => panic!("{case}: {other:?}"),
+            }
         }
     }
 
@@ -2777,22 +2752,63 @@ mod tests {
             .map(|ack| ack.new_order_id)
     }
 
-    /// A replace answered 2xx with no `Location`, or 429 (which, as on a POST,
-    /// proves nothing), names its replacement on the old order's
-    /// `replacingOrderCollection`: that one is adopted.
+    /// A replace whose answer names no replacement (a 2xx with no `Location`, or a 429 or a 5xx,
+    /// which, as on a POST, prove nothing) adopts the one the old order's
+    /// `replacingOrderCollection` names. Where that names none the orders are read back: the one
+    /// new order at the new terms is adopted, a 120 neighbour is not; with none listed the answer
+    /// is `AckedUnconfirmed`.
     #[tokio::test]
     async fn a_replace_answered_without_its_id_adopts_the_old_orders_replacement() {
-        for status in [201_u16, 429] {
+        let mut replaced = working(1001, 120.0);
+        replaced["status"] = json!("REPLACED");
+        replaced["cancelable"] = json!(false);
+        replaced["replacingOrderCollection"] = json!([working(2002, 121.0)]);
+        let mut canceled = working(1001, 120.0);
+        canceled["status"] = json!("CANCELED");
+        canceled["cancelable"] = json!(false);
+        for (case, status, old, after, want) in [
+            (
+                "a 201, the old order naming it",
+                201_u16,
+                &replaced,
+                json!([working(1001, 120.0)]),
+                Ok("2002"),
+            ),
+            (
+                "a 429, the old order naming it",
+                429,
+                &replaced,
+                json!([working(1001, 120.0)]),
+                Ok("2002"),
+            ),
+            (
+                "a 503, the new order listed",
+                503,
+                &canceled,
+                json!([canceled, working(2002, 121.0), working(2003, 120.0)]),
+                Ok("2002"),
+            ),
+            (
+                "a 503, a neighbour listed alone",
+                503,
+                &canceled,
+                json!([canceled, working(2003, 120.0)]),
+                Err("lists 0 matching AAPL"),
+            ),
+        ] {
             let server = MockServer::start().await;
             listing(&server, "HASH-A", 1).await;
-            listed(&server, vec![json!([working(1001, 120.0)])]).await;
-            let mut replaced = working(1001, 120.0);
-            replaced["status"] = json!("REPLACED");
-            replaced["cancelable"] = json!(false);
-            replaced["replacingOrderCollection"] = json!([working(2002, 121.0)]);
-            read_twice(&server, working(1001, 120.0), replaced).await;
+            listed(&server, vec![json!([working(1001, 120.0)]), after]).await;
+            read_twice(&server, working(1001, 120.0), old.clone()).await;
             let answer = reprice(&server, ResponseTemplate::new(status)).await;
-            assert_eq!(answer.expect("replaced"), "2002", "a {status}");
+            match (answer, want) {
+                (Ok(id), Ok(want)) => assert_eq!(id, want, "{case}"),
+                (Err(BrokerageError::AckedUnconfirmed(why)), Err(want)) => {
+                    assert!(why.contains(want), "{case}: {why}");
+                }
+                (other, _) => panic!("{case}: {other:?}"),
+            }
+            assert_eq!(one_window(&server).await, 1, "{case}");
         }
     }
 
@@ -2806,87 +2822,66 @@ mod tests {
         order
     }
 
-    /// An order replaced outside Taji is over: it reads `canceled`, over a
-    /// part filled with no execution listed its partial word.
+    /// An order replaced outside Taji is over: it reads `canceled`, over a part filled with no
+    /// execution listed its partial word. One this broker's own `PUT` replaced stays unfinished
+    /// to a pass that lists it before the replace is booked, answered or not: a `canceled` there
+    /// would close an intent whose replacement works. One whose `PUT` was refused was not
+    /// replaced here.
     #[tokio::test]
-    async fn an_order_replaced_elsewhere_reads_canceled() {
-        for (filled, state) in [(0, "canceled"), (4, TERMINAL_PARTIAL_STATE)] {
-            let server = MockServer::start().await;
-            listing(&server, "HASH-A", 1).await;
-            listed(&server, vec![json!([retired(filled)])]).await;
-            let broker = SchwabBroker::new(account(&server).await);
-            let orders = broker.orders_since("", "", readback_from()).await.unwrap();
-            assert_eq!(orders[0].state, state, "{filled} filled");
-        }
-    }
-
-    /// An order this broker's own `PUT` replaced stays unfinished to a pass
-    /// that lists it before the replace is booked, answered or not: a
-    /// `canceled` there would close an intent whose replacement works. One
-    /// whose `PUT` was refused was not replaced here.
-    #[tokio::test]
-    async fn an_order_replaced_here_reads_replaced() {
-        for (answer, state) in [
+    async fn a_replaced_order_reads_canceled_unless_this_broker_replaced_it() {
+        for (case, put, filled, state) in [
+            ("elsewhere", None, 0, "canceled"),
+            ("elsewhere, 4 filled", None, 4, TERMINAL_PARTIAL_STATE),
             (
-                ResponseTemplate::new(201)
-                    .insert_header("Location", "/trader/v1/accounts/HASH-A/orders/2002"),
+                "here",
+                Some(
+                    ResponseTemplate::new(201)
+                        .insert_header("Location", "/trader/v1/accounts/HASH-A/orders/2002"),
+                ),
+                0,
                 "replaced",
             ),
-            (ResponseTemplate::new(503), "replaced"),
-            (ResponseTemplate::new(400), "canceled"),
-        ] {
-            let server = MockServer::start().await;
-            listing(&server, "HASH-A", 1).await;
-            listed(&server, vec![json!([]), json!([retired(0)])]).await;
-            read_twice(&server, working(1001, 120.0), retired(0)).await;
-            Mock::given(method("PUT"))
-                .and(path("/trader/v1/accounts/HASH-A/orders/1001"))
-                .respond_with(answer)
-                .expect(1)
-                .mount(&server)
-                .await;
-            let req = taji_plugin::vendor::brokerage::ReplaceRequest::new(
-                None,
-                Some(Decimal::new(121, 0)),
-                None,
-            )
-            .unwrap();
-            let broker = SchwabBroker::new(account(&server).await);
-            let _ = broker.replace_order("", "1001", &req).await;
-            let orders = broker.orders_since("", "", readback_from()).await.unwrap();
-            assert_eq!(orders[0].state, state);
-            assert_eq!(broker.order_status("", "1001").await.unwrap().state, state);
-        }
-    }
-
-    /// A replace answered 503 whose old order names no replacement reads the
-    /// orders back: the one new order at the new terms is adopted, a 120
-    /// neighbour is not; with none listed the answer is `AckedUnconfirmed`.
-    #[tokio::test]
-    async fn a_replace_answered_503_reads_the_orders_back() {
-        let mut canceled = working(1001, 120.0);
-        canceled["status"] = json!("CANCELED");
-        canceled["cancelable"] = json!(false);
-        for (after, adopted) in [
             (
-                json!([canceled.clone(), working(2002, 121.0), working(2003, 120.0)]),
-                true,
+                "here, unanswered",
+                Some(ResponseTemplate::new(503)),
+                0,
+                "replaced",
             ),
-            (json!([canceled.clone(), working(2003, 120.0)]), false),
+            (
+                "the PUT refused",
+                Some(ResponseTemplate::new(400)),
+                0,
+                "canceled",
+            ),
         ] {
             let server = MockServer::start().await;
             listing(&server, "HASH-A", 1).await;
-            listed(&server, vec![json!([working(1001, 120.0)]), after]).await;
-            read_twice(&server, working(1001, 120.0), canceled.clone()).await;
-            let answer = reprice(&server, ResponseTemplate::new(503)).await;
-            assert_eq!(one_window(&server).await, 1);
-            match (answer, adopted) {
-                (Ok(id), true) => assert_eq!(id, "2002"),
-                (Err(BrokerageError::AckedUnconfirmed(why)), false) => {
-                    assert!(why.contains("lists 0 matching AAPL"), "{why}");
-                }
-                (other, _) => panic!("{other:?}"),
+            let broker = SchwabBroker::new(account(&server).await);
+            let now = json!([retired(filled)]);
+            if let Some(answer) = put {
+                listed(&server, vec![json!([]), now]).await;
+                read_twice(&server, working(1001, 120.0), retired(filled)).await;
+                Mock::given(method("PUT"))
+                    .and(path("/trader/v1/accounts/HASH-A/orders/1001"))
+                    .respond_with(answer)
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                let req = taji_plugin::vendor::brokerage::ReplaceRequest::new(
+                    None,
+                    Some(Decimal::new(121, 0)),
+                    None,
+                )
+                .unwrap();
+                let _ = broker.replace_order("", "1001", &req).await;
+            } else {
+                listed(&server, vec![now]).await;
+                read_twice(&server, retired(filled), retired(filled)).await;
             }
+            let orders = broker.orders_since("", "", readback_from()).await.unwrap();
+            assert_eq!(orders[0].state, state, "{case}");
+            let read = broker.order_status("", "1001").await.unwrap();
+            assert_eq!(read.state, state, "{case}");
         }
     }
 
@@ -2930,7 +2925,9 @@ mod tests {
     /// cancel-and-create could send all 10 again; a credit spread, since
     /// `replace_request` signs a 1.15 credit -1.15, which is no `NET_CREDIT`
     /// price; a bracket's entry, since the PUT would re-create its exits too;
-    /// one the venue marks not editable, in the venue's word. A plain one moves.
+    /// one the venue marks not editable, in the venue's word; a trailing stop
+    /// limit read with no `priceOffset`; one whose route is no destination. A
+    /// plain one moves.
     #[tokio::test]
     async fn an_order_not_replaceable_in_place_is_refused_and_nothing_is_put() {
         let mut part = working(1001, 120.0);
@@ -2960,34 +2957,38 @@ mod tests {
         let mut locked = working(5001, 10.0);
         locked["editable"] = json!(false);
 
+        let mut no_offset = every_word_listed();
+        no_offset.as_object_mut().unwrap().remove("priceOffset");
+        let mut elsewhere = every_word_listed();
+        elsewhere["requestedDestination"] = json!("CDRG");
+
+        let dropped =
+            "schwab: the trailing stop limit reads no priceOffset; a replace would drop its limit";
+        let to = |cents: i64| Some(Decimal::new(cents, 2));
         for (case, order, limit, stop, why) in [
-            (
-                "filled in part",
-                part,
-                Some(Decimal::new(121, 0)),
-                None,
-                resent,
-            ),
-            (
-                "a credit spread",
-                spread,
-                Some(Decimal::new(-115, 2)),
-                None,
-                GROUP_UNPROVEN,
-            ),
-            (
-                "a bracket's entry",
-                entry,
-                Some(Decimal::new(1490, 2)),
-                None,
-                GROUP_UNPROVEN,
-            ),
+            ("filled in part", part, to(12100), None, resent),
+            ("a credit spread", spread, to(-115), None, GROUP_UNPROVEN),
+            ("a bracket's entry", entry, to(1490), None, GROUP_UNPROVEN),
             (
                 "marked not editable",
                 locked,
-                Some(Decimal::new(11, 0)),
+                to(1100),
                 None,
                 "schwab: the venue marks order 5001 not editable",
+            ),
+            (
+                "a trailing stop limit with no offset",
+                no_offset,
+                None,
+                to(5100),
+                dropped,
+            ),
+            (
+                "a route that is no destination",
+                elsewhere,
+                None,
+                to(5100),
+                "schwab: the order asked route CDRG, which a replace cannot send",
             ),
         ] {
             let (answer, puts) = reprice_of(order, limit, stop).await;
@@ -2997,8 +2998,7 @@ mod tests {
                 "{case}: {answer:?}"
             );
         }
-        let (answer, puts) =
-            reprice_of(working(1001, 120.0), Some(Decimal::new(121, 0)), None).await;
+        let (answer, puts) = reprice_of(working(1001, 120.0), to(12100), None).await;
         assert_eq!((answer.unwrap().as_str(), puts), ("1002", 1));
     }
 
@@ -3066,45 +3066,49 @@ mod tests {
         }
     }
 
-    /// Schwab cuts a listing at `maxResults` without a word: a full page is asked again in
-    /// halves, and an order both halves list is one.
-    #[tokio::test]
-    async fn a_full_orders_listing_is_read_in_halves() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        let orders = "/trader/v1/accounts/HASH-A/orders";
-        let page = |ids: std::ops::Range<u64>| {
-            ResponseTemplate::new(200)
-                .set_body_json(ids.map(|id| json!({"orderId": id})).collect::<Vec<_>>())
+    /// A trailing stop limit asked with every word beyond the PORTAL's examples.
+    fn every_word() -> OrderIntent {
+        use taji_plugin::vendor::brokerage::intent::{
+            Constraints, GoodTill, LinkBasis, LinkUnit, PriceLink, TaxLot,
         };
-        for ids in [0..ORDERS_PAGE as u64, 2000..3500, 0..2001] {
-            Mock::given(method("GET"))
-                .and(path(orders))
-                .respond_with(page(ids))
-                .up_to_n_times(1)
-                .mount(&server)
-                .await;
-        }
-        let from = taji_plugin::clock::now() - jiff::SignedDuration::from_hours(48);
-        let rows = account(&server).await.orders(from).await.unwrap();
-        let mut ids: Vec<u64> = rows.iter().filter_map(|o| o["orderId"].as_u64()).collect();
-        ids.sort_unstable();
-        assert_eq!(ids, (0..3500).collect::<Vec<_>>());
+        let mut intent = limit_buy("AAPL", 1, Decimal::new(120, 0));
+        intent.kind = taji_plugin::vendor::brokerage::OrderKind::Order {
+            instrument: Instrument::Equity {
+                symbol: "AAPL".into(),
+            },
+            side: Side::Sell,
+            qty: Decimal::ONE,
+            entry: Some(taji_plugin::vendor::brokerage::Exec::TrailingStopLimit {
+                trail: taji_plugin::vendor::brokerage::Trail::Ticks(Decimal::new(4, 0)),
+                limit_offset: Decimal::new(5, 1),
+            }),
+            exits: vec![],
+            tif: Tif::Gtd(GoodTill::At("2027-06-18T20:00:00Z".parse().unwrap())),
+            session: taji_plugin::vendor::brokerage::EquitySession::Pre,
+            notional: None,
+            effect: None,
+            constraints: Some(Constraints {
+                route: Some("NASDAQ".into()),
+                all_or_none: true,
+                do_not_reduce: true,
+                tax_lot: Some(TaxLot::LossHarvester),
+                activate_at: Some("2027-06-18T13:00:00Z".parse().unwrap()),
+                activation_price: Some(Decimal::new(5403, 2)),
+                stop_link: Some(LinkBasis::Mark),
+                limit_link: Some(PriceLink {
+                    basis: LinkBasis::Last,
+                    unit: LinkUnit::Percent,
+                }),
+                ..Constraints::default()
+            }),
+            chase: None,
+        };
+        intent
     }
 
-    /// A replace PUTs every field the order was placed with, as Schwab reads
-    /// it back: the times, the activation price, the lots, the limit's link
-    /// and offset, the leg's quantity type, and the route asked
-    /// (`requestedDestination`), never the link it was routed to. A trailing
-    /// stop limit read with no `priceOffset`, or a route that is no
-    /// destination, is refused, nothing PUT.
-    #[tokio::test]
-    async fn a_replace_carries_every_placed_field_or_refuses() {
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        listed(&server, vec![json!([])]).await;
-        let orders = "/trader/v1/accounts/HASH-A/orders";
-        let read = json!({
+    /// [`every_word`] as Schwab lists it, routed to another link than it asked.
+    fn every_word_listed() -> Value {
+        json!({
             "session": "AM", "duration": "GOOD_TILL_CANCEL",
             "cancelTime": "2027-06-18T20:00:00+0000", "releaseTime": "2027-06-18T13:00:00+0000",
             "orderType": "TRAILING_STOP_LIMIT", "complexOrderStrategyType": "NONE",
@@ -3122,22 +3126,44 @@ mod tests {
                 "instrument": {"assetType": "EQUITY", "cusip": "037833100", "symbol": "AAPL"},
                 "instruction": "SELL", "positionEffect": "CLOSING", "quantity": 1.0,
                 "quantityType": "ALL_SHARES"}],
-        });
-        let mut no_offset = read.clone();
-        no_offset.as_object_mut().unwrap().remove("priceOffset");
-        let mut elsewhere = read.clone();
-        elsewhere["requestedDestination"] = json!("CDRG");
-        for (id, order) in [
-            (999000301, read),
-            (999000303, no_offset),
-            (999000304, elsewhere),
-        ] {
-            Mock::given(method("GET"))
-                .and(path(format!("{orders}/{id}")))
-                .respond_with(ResponseTemplate::new(200).set_body_json(order))
-                .mount(&server)
-                .await;
-        }
+        })
+    }
+
+    /// Every word beyond the PORTAL's examples reaches the venue in its own field: the route,
+    /// both special instructions, the lots, the release and cancel times, the activation price,
+    /// a tick trail and its link, the limit's link and offset, the pre-market. A replace PUTs
+    /// each as Schwab reads it back, the leg's quantity type with them, and the route asked
+    /// (`requestedDestination`), never the link it was routed to. The routes read is the twelve
+    /// destinations.
+    #[tokio::test]
+    async fn every_order_word_is_posted_in_its_field_and_a_replace_carries_it() {
+        let server = MockServer::start().await;
+        listing(&server, "HASH-A", 1).await;
+        listed(&server, vec![json!([])]).await;
+        let orders = "/trader/v1/accounts/HASH-A/orders";
+        let made = |id: &str| {
+            ResponseTemplate::new(201).insert_header("Location", format!("{orders}/{id}").as_str())
+        };
+        Mock::given(method("POST"))
+            .and(path(orders))
+            .and(wiremock::matchers::body_partial_json(json!({
+                "orderType": "TRAILING_STOP_LIMIT", "session": "AM",
+                "duration": "GOOD_TILL_CANCEL", "cancelTime": "2027-06-18T20:00:00Z",
+                "releaseTime": "2027-06-18T13:00:00Z",
+                "destinationLinkName": "NASDAQ", "specialInstruction": "ALL_OR_NONE_DO_NOT_REDUCE",
+                "taxLotMethod": "LOSS_HARVESTER", "activationPrice": 54.03,
+                "stopPriceLinkBasis": "MARK", "stopPriceLinkType": "TICK", "stopPriceOffset": 4,
+                "priceLinkBasis": "LAST", "priceLinkType": "PERCENT", "priceOffset": 0.5,
+            })))
+            .respond_with(made("999000301"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{orders}/999000301")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(every_word_listed()))
+            .mount(&server)
+            .await;
         Mock::given(method("PUT"))
             .and(path(format!("{orders}/999000301")))
             .and(wiremock::matchers::body_json(json!({
@@ -3156,19 +3182,14 @@ mod tests {
                     "quantityType": "ALL_SHARES",
                     "instrument": {"symbol": "AAPL", "assetType": "EQUITY"}}],
             })))
-            .respond_with(
-                ResponseTemplate::new(201)
-                    .insert_header("Location", format!("{orders}/999000302").as_str()),
-            )
+            .respond_with(made("999000302"))
             .expect(1)
             .mount(&server)
             .await;
-        Mock::given(method("PUT"))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let broker = SchwabBroker::new(account(&server).await);
+        let bound = account(&server).await;
+        let broker = SchwabBroker::new(bound.clone());
+        let placed = broker.place_order("", &every_word()).await.unwrap();
+        assert_eq!(placed.order_id, "999000301");
         let req = taji_plugin::vendor::brokerage::ReplaceRequest::new(
             None,
             None,
@@ -3177,13 +3198,10 @@ mod tests {
         .unwrap();
         let ack = broker.replace_order("", "999000301", &req).await.unwrap();
         assert_eq!(ack.new_order_id, "999000302");
-        for id in ["999000303", "999000304"] {
-            let err = broker.replace_order("", id, &req).await.unwrap_err();
-            assert!(
-                matches!(err, BrokerageError::NotInPlace(_)),
-                "{id}: {err:?}"
-            );
-        }
+        let reads = SchwabReads::new(bound);
+        let routes = reads.routes().await.unwrap().unwrap();
+        assert_eq!(routes.len(), 12);
+        assert!(routes.iter().any(|r| r.id == "ECN_ARCA"));
     }
 
     /// A bracket lists as one TRIGGER: the entry's snapshot, its OCO
@@ -3194,21 +3212,9 @@ mod tests {
         let server = MockServer::start().await;
         listing(&server, "HASH-A", 1).await;
         let orders = "/trader/v1/accounts/HASH-A/orders";
-        let mut entry = working(999000014, 14.97);
-        entry["orderStrategyType"] = json!("TRIGGER");
+        let mut entry = bracket();
         entry["status"] = json!("FILLED");
         entry["cancelable"] = json!(false);
-        let mut target = working(2002, 15.27);
-        target["orderLegCollection"][0]["instruction"] = json!("SELL");
-        let mut stop = working(2003, 0.0);
-        stop["orderType"] = json!("STOP");
-        stop["stopPrice"] = json!(11.27);
-        stop.as_object_mut().unwrap().remove("price");
-        stop["orderLegCollection"][0]["instruction"] = json!("SELL");
-        entry["childOrderStrategies"] = json!([{
-            "orderStrategyType": "OCO", "status": "WORKING",
-            "childOrderStrategies": [target, stop],
-        }]);
         Mock::given(method("GET"))
             .and(path(format!("{orders}/999000014")))
             .respond_with(ResponseTemplate::new(200).set_body_json(entry))
@@ -3246,69 +3252,9 @@ mod tests {
         ));
     }
 
-    /// A listed group fills every member's `price` (its stop, else its limit),
-    /// an exit's `tranche` and a stop-limit's `limit`, which no other member
-    /// carries, and states why Taji does not move it; a lone order states
-    /// nothing, or that the venue marks it not editable.
-    #[test]
-    fn a_listed_group_prices_its_members_and_says_it_is_fixed() {
-        let mut target = working(2002, 15.27);
-        target["orderLegCollection"][0]["instruction"] = json!("SELL");
-        let mut stop = working(2003, 0.0);
-        stop["orderType"] = json!("STOP");
-        stop["stopPrice"] = json!(11.27);
-        stop.as_object_mut().unwrap().remove("price");
-        stop["orderLegCollection"][0]["instruction"] = json!("SELL");
-        let mut stop_limit = stop.clone();
-        stop_limit["orderType"] = json!("STOP_LIMIT");
-        stop_limit["price"] = json!(11.0);
-        for (case, stop, limit) in [
-            ("a stop", stop, None),
-            ("a stop-limit", stop_limit, Some(Decimal::new(110, 1))),
-        ] {
-            let mut entry = working(999000014, 14.97);
-            entry["orderStrategyType"] = json!("TRIGGER");
-            entry["childOrderStrategies"] = json!([{
-                "orderStrategyType": "OCO", "status": "WORKING",
-                "childOrderStrategies": [target, stop],
-            }]);
-            let group = view(&entry).expect("a view");
-            let members: Vec<_> = group
-                .legs
-                .iter()
-                .map(|l| (l.role, l.price, l.limit, l.tranche))
-                .collect();
-            let (entry, take, stop) = (
-                Decimal::new(1497, 2),
-                Decimal::new(1527, 2),
-                Decimal::new(1127, 2),
-            );
-            assert_eq!(
-                members,
-                [
-                    (Some(LegRole::Entry), Some(entry), None, None),
-                    (Some(LegRole::Take), Some(take), None, Some(0)),
-                    (Some(LegRole::Stop), Some(stop), limit, Some(0)),
-                ],
-                "{case}"
-            );
-            let fixed = group.asked.unwrap().fixed;
-            assert_eq!(fixed.as_deref(), Some(GROUP_UNPROVEN), "{case}");
-        }
-
-        let lone = view(&working(7, 10.0)).expect("a view");
-        assert_eq!(lone.asked.unwrap().fixed, None);
-        let mut locked = working(8, 10.0);
-        locked["editable"] = json!(false);
-        assert_eq!(
-            view(&locked).unwrap().asked.unwrap().fixed.as_deref(),
-            Some("schwab: the venue marks order 8 not editable")
-        );
-    }
-
-    /// An OCO container's members share one tranche, a TRIGGER's children
-    /// each have their own, and a member the venue marks not editable names
-    /// its own id.
+    /// An OCO container's members share one tranche, a TRIGGER's children each have their own,
+    /// and a member the venue marks not editable names its own id. A lone order states no reason
+    /// not to move it, or that the venue marks it not editable.
     #[test]
     fn an_oco_pair_is_one_tranche_and_a_locked_member_is_named() {
         let mut stop = working(3002, 0.0);
@@ -3335,85 +3281,15 @@ mod tests {
         two["childOrderStrategies"] = json!([working(4001, 12.0), working(4002, 8.0)]);
         let tranches: Vec<_> = view(&two).unwrap().legs.iter().map(|l| l.tranche).collect();
         assert_eq!(tranches, [None, Some(0), Some(1)]);
-    }
 
-    /// Every word beyond the PORTAL's examples reaches the venue in its own
-    /// field: the route, both special instructions, the lots, the release and
-    /// cancel times, the activation price, a tick trail and its link, the
-    /// limit's link and offset, the pre-market. The routes read is the twelve
-    /// destinations.
-    #[tokio::test]
-    async fn every_new_order_word_is_posted_in_its_field() {
-        use taji_plugin::vendor::brokerage::intent::{
-            Constraints, GoodTill, LinkBasis, LinkUnit, PriceLink, TaxLot,
-        };
-        let server = MockServer::start().await;
-        listing(&server, "HASH-A", 1).await;
-        listed(&server, vec![json!([])]).await;
-        let orders = "/trader/v1/accounts/HASH-A/orders";
-        Mock::given(method("POST"))
-            .and(path(orders))
-            .and(wiremock::matchers::body_partial_json(json!({
-                "orderType": "TRAILING_STOP_LIMIT", "session": "AM",
-                "duration": "GOOD_TILL_CANCEL", "cancelTime": "2027-06-18T20:00:00Z",
-                "releaseTime": "2027-06-18T13:00:00Z",
-                "destinationLinkName": "NASDAQ", "specialInstruction": "ALL_OR_NONE_DO_NOT_REDUCE",
-                "taxLotMethod": "LOSS_HARVESTER", "activationPrice": 54.03,
-                "stopPriceLinkBasis": "MARK", "stopPriceLinkType": "TICK", "stopPriceOffset": 4,
-                "priceLinkBasis": "LAST", "priceLinkType": "PERCENT", "priceOffset": 0.5,
-            })))
-            .respond_with(
-                ResponseTemplate::new(201)
-                    .insert_header("Location", format!("{orders}/3001").as_str()),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!("{orders}/3001")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(working(3001, 120.0)))
-            .mount(&server)
-            .await;
-        let bound = account(&server).await;
-        let broker = SchwabBroker::new(bound.clone());
-        let mut intent = limit_buy("AAPL", 1, Decimal::new(120, 0));
-        intent.kind = taji_plugin::vendor::brokerage::OrderKind::Order {
-            instrument: Instrument::Equity {
-                symbol: "AAPL".into(),
-            },
-            side: Side::Sell,
-            qty: Decimal::ONE,
-            entry: Some(taji_plugin::vendor::brokerage::Exec::TrailingStopLimit {
-                trail: taji_plugin::vendor::brokerage::Trail::Ticks(Decimal::new(4, 0)),
-                limit_offset: Decimal::new(5, 1),
-            }),
-            exits: vec![],
-            tif: Tif::Gtd(GoodTill::At("2027-06-18T20:00:00Z".parse().unwrap())),
-            session: taji_plugin::vendor::brokerage::EquitySession::Pre,
-            notional: None,
-            effect: None,
-            constraints: Some(Constraints {
-                route: Some("NASDAQ".into()),
-                all_or_none: true,
-                do_not_reduce: true,
-                tax_lot: Some(TaxLot::LossHarvester),
-                activate_at: Some("2027-06-18T13:00:00Z".parse().unwrap()),
-                activation_price: Some(Decimal::new(5403, 2)),
-                stop_link: Some(LinkBasis::Mark),
-                limit_link: Some(PriceLink {
-                    basis: LinkBasis::Last,
-                    unit: LinkUnit::Percent,
-                }),
-                ..Constraints::default()
-            }),
-            chase: None,
-        };
-        let placed = broker.place_order("", &intent).await.unwrap();
-        assert_eq!(placed.order_id, "3001");
-        let reads = SchwabReads::new(bound);
-        let routes = reads.routes().await.unwrap().unwrap();
-        assert_eq!(routes.len(), 12);
-        assert!(routes.iter().any(|r| r.id == "ECN_ARCA"));
+        let lone = view(&working(7, 10.0)).expect("a view");
+        assert_eq!(lone.asked.unwrap().fixed, None);
+        let mut locked = working(8, 10.0);
+        locked["editable"] = json!(false);
+        assert_eq!(
+            view(&locked).unwrap().asked.unwrap().fixed.as_deref(),
+            Some("schwab: the venue marks order 8 not editable")
+        );
     }
 
     /// A future, a future multibracket and a crypto order never reach the venue.

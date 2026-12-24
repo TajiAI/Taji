@@ -393,21 +393,45 @@ reads = ["/get/screener"]
         );
     }
 
+    /// A plugin is a `[process]`, `[[ui.panes]]` or both: the pane step is none
+    /// of one with no pane, a manifest with neither fails, and panes alone
+    /// compute nothing an expected answer could hold.
     #[test]
-    fn plugin_check_pane_is_no_step_of_a_plugin_with_no_panes() {
+    fn plugin_check_needs_no_pane_beside_a_process_nor_a_process_beside_panes() {
         let m = Manifest::try_parse(
             "id = \"toy\"\nname = \"Toy\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n[process]\nrun = [\"toy\"]\n",
         )
         .unwrap();
         assert_eq!(step(Path::new("."), &m, &With::default(), None), None);
-    }
 
-    #[test]
-    fn plugin_check_manifest_takes_no_process_with_panes_alone() {
         let dir = tempfile::tempdir().unwrap();
         let write = |text: &str| std::fs::write(dir.path().join("taji-plugin.toml"), text).unwrap();
         write(TOY);
         assert!(super::super::manifest(dir.path(), taji_host::Kind::Dev).is_ok());
+
+        let case = dir.path().join("expected/bad");
+        std::fs::create_dir_all(&case).unwrap();
+        let answer = json!({
+            "product": "none",
+            "by": "hand",
+            "said": "not valid on pane",
+            "rows": [{"ts_utc": 1_769_731_200}]
+        });
+        std::fs::write(case.join("answer.json"), answer.to_string()).unwrap();
+        let with = With {
+            strict: true,
+            upto: super::super::Upto::Read,
+            kind: taji_host::Kind::Written { version: 0 },
+            ..With::default()
+        };
+        let said = super::super::report(dir.path(), &with).printed();
+        assert!(
+            said.iter().any(
+                |l| l == "FAIL expected: a pane computes nothing — put the case on its backend"
+            ),
+            "{said:?}"
+        );
+
         write("id = \"toy\"\nname = \"Toy\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n");
         assert_eq!(
             super::super::manifest(dir.path(), taji_host::Kind::Dev).unwrap_err(),

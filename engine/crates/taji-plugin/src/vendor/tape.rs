@@ -398,8 +398,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn order_events_arrive_in_the_order_sent_a_full_channel_waiting_not_dropping() {
+    async fn order_events_reach_the_book_in_order_a_full_one_waited_for_and_err_with_none_attached()
+    {
         let (tx, _rx) = tick_channel(4);
+        assert!(tx.order(event(1)).await.is_err(), "no book attached");
         let (tx, mut orders) = tx.with_orders(4);
         for id in 1..=3 {
             tx.order(event(id)).await.unwrap();
@@ -407,8 +409,11 @@ mod tests {
         for id in 1..=3 {
             assert_eq!(orders.recv().await, Some(event(id)));
         }
+        let upgraded = tx.downgrade().upgrade().unwrap();
+        assert!(upgraded.order(event(1)).await.is_err(), "an upgrade's");
+        drop(orders);
+        assert!(tx.order(event(1)).await.is_err(), "the book gone");
 
-        let (tx, _rx) = tick_channel(4);
         let (tx, mut orders) = tx.with_orders(1);
         tx.order(event(1)).await.unwrap();
         let mut second = Box::pin(tx.order(event(2)));
@@ -417,18 +422,6 @@ mod tests {
         assert_eq!(orders.recv().await, Some(event(1)));
         second.await.unwrap();
         assert_eq!(orders.recv().await, Some(event(2)));
-    }
-
-    #[tokio::test]
-    async fn order_errs_with_no_book_attached_or_one_gone() {
-        let (tx, _rx) = tick_channel(4);
-        assert!(tx.order(event(1)).await.is_err());
-        let (tx, orders) = tx.with_orders(4);
-        drop(orders);
-        assert!(tx.order(event(1)).await.is_err());
-        let weak = tx.downgrade();
-        let (_tx, _orders) = tx.with_orders(4);
-        assert!(weak.upgrade().unwrap().order(event(1)).await.is_err());
     }
 
     #[test]

@@ -245,8 +245,9 @@ mod tests {
             .collect()
     }
 
+    /// The restored desk mints past its answers' ids.
     #[test]
-    fn copy_pick_and_shelve_carry_no_answer() {
+    fn an_answer_is_the_desks_alone_through_a_copy_a_pick_and_a_restore() {
         let (mut desks, id) = desks();
         let answer = add(&mut desks, id, T0);
         let d = desks.get_mut(id).expect("held");
@@ -275,6 +276,13 @@ mod tests {
         assert_eq!(d.answers[0].pane_id, answer);
         let grid = d.layout.as_grid().expect("a grid");
         assert!(!grid.pane_ids().contains(&answer));
+
+        let (meta, record) = capture(d);
+        let restored = Desk::from_record(meta, &record, panes_of(&record.panes), &mut |_| None)
+            .expect("restores");
+        assert_eq!(restored.answers, record.answers);
+        let mut desks = Desks::from_records(vec![restored], Some(id)).expect("one desk");
+        assert!(desks.mint_pane_id() > answer);
     }
 
     /// Within one second the order of focus still decides.
@@ -327,8 +335,9 @@ mod tests {
         }
     }
 
+    /// One whose props cannot be read docks as unread, and why is never written.
     #[test]
-    fn the_sweep_ends_an_answer_a_day_after_its_last_focus_and_not_before() {
+    fn an_answer_ends_a_day_after_its_last_focus_unless_kept_as_a_pane() {
         let (mut desks, id) = desks();
         let answer = add(&mut desks, id, T0);
         let d = desks.get_mut(id).expect("held");
@@ -341,17 +350,22 @@ mod tests {
             [answer]
         );
         assert!(d.answers.is_empty());
-    }
 
-    #[test]
-    fn a_kept_answer_is_a_pane_and_survives_a_thirty_day_sweep() {
-        let (mut desks, id) = desks();
         let answer = add(&mut desks, id, T0);
+        desks.get_mut(id).expect("held").answers[0].unread = Some("a newer part".into());
+        let said = |desks: &Desks| {
+            let record = serde_json::to_string(&capture(desk(desks, id)).1).expect("plain data");
+            (record.contains("s1"), record.contains("a newer part"))
+        };
+        assert_eq!(said(&desks), (true, false));
         let anchor = desk(&desks, id).layout.as_grid().expect("grid").pane_ids()[0];
         let kept = desks
             .answer_keep(id, answer, Some(anchor), Position::Right)
             .expect("docks");
         assert_eq!(kept.pane_id, answer);
+        assert_eq!(said(&desks), (true, false));
+        let unread = desk(&desks, id).unread();
+        assert_eq!(unread, [(answer, "a newer part".to_owned())].into());
         assert!(matches!(
             desks.answer_keep(id, answer, None, Position::Right),
             Err(PaneLayoutError::Tree(TreeError::UnknownPane(p))) if p == answer
@@ -369,38 +383,5 @@ mod tests {
             (&CARD(), &json!({"study": "s1"}))
         );
         assert!(record.answers.is_empty());
-    }
-
-    /// An answer whose props cannot be read docks as unread, and why is never
-    /// written.
-    #[test]
-    fn a_kept_answer_stays_unread_and_no_record_says_why() {
-        let (mut desks, id) = desks();
-        let answer = add(&mut desks, id, T0);
-        desks.get_mut(id).expect("held").answers[0].unread = Some("a newer part".into());
-        let said = |desks: &Desks| {
-            let record = serde_json::to_string(&capture(desk(desks, id)).1).expect("plain data");
-            (record.contains("s1"), record.contains("a newer part"))
-        };
-        assert_eq!(said(&desks), (true, false));
-        desks
-            .answer_keep(id, answer, None, Position::Right)
-            .expect("docks");
-        assert_eq!(said(&desks), (true, false));
-        let unread = desk(&desks, id).unread();
-        assert_eq!(unread, [(answer, "a newer part".to_owned())].into());
-    }
-
-    #[test]
-    fn ids_never_collide_after_restore() {
-        let (mut desks, id) = desks();
-        let answer = add(&mut desks, id, T0);
-        let d = desk(&desks, id);
-        let (meta, record) = capture(d);
-        let restored = Desk::from_record(meta, &record, panes_of(&record.panes), &mut |_| None)
-            .expect("restores");
-        assert_eq!(restored.answers, record.answers);
-        let mut desks = Desks::from_records(vec![restored], Some(id)).expect("one desk");
-        assert!(desks.mint_pane_id() > answer);
     }
 }

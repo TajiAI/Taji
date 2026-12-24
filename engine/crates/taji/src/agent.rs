@@ -7986,8 +7986,10 @@ pub(crate) mod tests {
         );
     }
 
+    /// A plan's card among them, which is never answered unasked: a verdict but a card fails `ids`.
+    /// From an agent whose calls Taji cannot read, any call but a plan's may be such a one.
     #[test]
-    fn a_card_offers_the_agents_own_always_but_for_a_tool_that_reaches_a_venue_or_destroys() {
+    fn a_card_keeps_the_agents_choices_but_a_bypass_or_an_always_that_may_trade_or_destroy() {
         for call in [
             claude("Bash"),
             claude("mcp__other__read"),
@@ -8018,19 +8020,58 @@ pub(crate) mod tests {
                 "{tool}"
             );
         }
+
         let mut bypass = options();
         bypass.insert(
             2,
             json!({ "optionId": "allow-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" }),
         );
-        assert_eq!(
-            ids(verdict("claude", &claude("Bash"), &bypass, None)),
-            ["allow-once", "allow-with-updates", "reject"]
-        );
-    }
+        let exit = json!({ "toolCallId": "p1", "kind": "switch_mode", "title": "Ready to code?", "rawInput": { "plan": "1. Write it" },
+            "_meta": { "claudeCode": { "toolName": "ExitPlanMode" } } });
+        let claudes: Vec<Value> = serde_json::from_value(json!([
+            { "optionId": "exit-plan-clear-auto", "name": "Yes, clear context (12% used) and use auto mode", "kind": "allow_always" },
+            { "optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always" },
+            { "optionId": "exit-plan-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" },
+            { "optionId": "exit-plan-clear-bypass", "name": "Yes, clear context and bypass permissions", "kind": "allow_always" },
+            { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
+            { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" },
+        ]))
+        .unwrap();
+        let review = json!({ "toolCallId": "plan-review:i1", "kind": "switch_mode", "title": "Implement this plan?", "rawInput": { "plan": "1. Write it" } });
+        let codexs: Vec<Value> = serde_json::from_value(json!([
+            { "optionId": "implement_plan", "name": "Yes, implement this plan", "kind": "allow_once" },
+            { "optionId": "revise_plan", "name": "No, and tell Codex what to do differently", "kind": "reject_once" },
+        ]))
+        .unwrap();
+        for (case, call, given, offered) in [
+            (
+                "a tool, a bypass among its choices",
+                claude("Bash"),
+                bypass,
+                &["allow-once", "allow-with-updates", "reject"][..],
+            ),
+            (
+                "Claude Code's plan",
+                exit,
+                claudes,
+                &[
+                    "exit-plan-clear-auto",
+                    "exit-plan-auto",
+                    "exit-plan-default",
+                    "reject",
+                ],
+            ),
+            (
+                "Codex's plan",
+                review,
+                codexs,
+                &["implement_plan", "revise_plan"],
+            ),
+        ] {
+            let kept = ids(verdict("claude", &call, &given, None));
+            assert_eq!(kept, offered, "{case}");
+        }
 
-    #[test]
-    fn an_always_is_offered_only_by_an_agent_whose_calls_taji_can_read() {
         let edit = json!({ "toolCallId": "t1", "kind": "edit", "title": "Edit file" });
         let order = json!({ "toolCallId": "t1", "kind": "other", "title": "order",
             "rawInput": { "route": "verb/trading/taji_sim/account/market" } });
@@ -8074,6 +8115,7 @@ pub(crate) mod tests {
         (root, skill)
     }
 
+    /// Claude's session alone is asked for its raw stream.
     #[test]
     fn a_session_is_claude_codes_preset_tajis_skill_where_there_is_one_and_chrome_on_a_hand_off() {
         let (_root, skill) = skill_tree();
@@ -8100,6 +8142,25 @@ pub(crate) mod tests {
         let bare = &isolation("claude", None, false)["claudeCode"]["options"];
         assert_eq!(bare["plugins"], json!([]));
         assert_eq!(bare["skills"], json!([]));
+
+        for agent in &ADAPTERS {
+            let mut meta = isolation(agent.id, None, false);
+            let raw = meta["claudeCode"]
+                .as_object_mut()
+                .unwrap()
+                .remove("emitRawSDKMessages");
+            assert_eq!(
+                raw,
+                (agent.id == "claude").then(|| json!([{ "type": "stream_event" }])),
+                "{}",
+                agent.id
+            );
+            assert_eq!(
+                meta["claudeCode"].as_object().unwrap().len(),
+                1,
+                "the options alone"
+            );
+        }
     }
 
     #[test]
@@ -8151,28 +8212,6 @@ echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
                 words.is_some_and(|words| words.contains("verb/desk/d1/layout/add_pane")),
                 told,
                 "{new}"
-            );
-        }
-    }
-
-    #[test]
-    fn claudes_session_alone_is_asked_for_its_raw_stream() {
-        for agent in &ADAPTERS {
-            let mut meta = isolation(agent.id, None, false);
-            let raw = meta["claudeCode"]
-                .as_object_mut()
-                .unwrap()
-                .remove("emitRawSDKMessages");
-            assert_eq!(
-                raw,
-                (agent.id == "claude").then(|| json!([{ "type": "stream_event" }])),
-                "{}",
-                agent.id
-            );
-            assert_eq!(
-                meta["claudeCode"].as_object().unwrap().len(),
-                1,
-                "the options alone"
             );
         }
     }
@@ -8280,7 +8319,8 @@ echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
     /// Taji's gate asks again after this card for an order on an account whose
     /// approvals are on, an order that names no account and a commit it holds
     /// always; for any other act the card says nothing of the kind: this click
-    /// sends it. A card states what its act puts at stake.
+    /// sends it. A card states what its act puts at stake, and what its order does to the
+    /// position: a draft's as its build answered, a door's as the kernel is asked.
     #[test]
     fn a_card_says_taji_asks_again_only_where_its_gate_surely_does() {
         let link = acts(
@@ -8352,12 +8392,7 @@ echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
                 &json!("Link an Alpaca paper account")
             )
         );
-    }
 
-    /// The chat's card, as the window's, says what the order does to the position:
-    /// a draft's as its build answered, a door's as the kernel is asked.
-    #[test]
-    fn an_order_card_says_what_the_order_does_to_the_position() {
         let order = draft("AAPL", Side::Sell, 60, 185);
         let kind = order.kind();
         let mut build = built(order);
@@ -9506,8 +9541,9 @@ cat >> '{log}'"#,
         );
     }
 
+    /// A mode is confirmed as the agent reports it, a clamped auto as its clamped mode.
     #[test]
-    fn each_agent_has_its_auto_mode_and_never_a_bypass() {
+    fn each_agent_has_its_auto_mode_confirmed_as_it_reports_it_and_never_a_bypass() {
         let table: Vec<_> = ADAPTERS
             .iter()
             .filter_map(|agent| {
@@ -9557,31 +9593,52 @@ cat >> '{log}'"#,
         let options = &isolation("claude", None, false)["claudeCode"]["options"];
         assert_eq!(options["allowDangerouslySkipPermissions"], false);
         assert_eq!(options["settings"]["permissions"]["defaultMode"], "default");
+
+        for (modes, wanted, said, is) in [
+            (&CLAUDE_MODES, "auto", "auto", true),
+            (&CLAUDE_MODES, "auto", "acceptEdits", true),
+            (&CLAUDE_MODES, "plan", "plan", true),
+            (&CLAUDE_MODES, "auto", "default", false),
+            (&CLAUDE_MODES, "default", "acceptEdits", false),
+            (&CLAUDE_MODES, "auto", "bypassPermissions", false),
+            (&CODEX_MODES, "agent", "agent", true),
+            (&CODEX_MODES, "agent", "workspace-write", false),
+            (&CODEX_MODES, "agent", "agent-full-access", false),
+        ] {
+            assert_eq!(confirmed(modes, wanted, said), is, "{wanted}: {said}");
+        }
     }
 
+    /// Claude Code runs with its todo tools; Antigravity, its own server and no package of
+    /// Taji's, on an empty Gemini dir of Taji's.
     #[test]
-    fn claude_code_runs_with_its_todo_tools() {
-        let launch = (ADAPTERS[0].launch)(Path::new("unused")).unwrap();
+    fn a_launch_adds_the_env_and_args_its_agent_needs_and_nothing_of_the_users() {
+        let state = tempfile::tempdir().unwrap();
+        let dir = state.path().join("antigravity");
+        for (agent, env, args) in [
+            (
+                &ADAPTERS[0],
+                vec![("CLAUDE_CODE_ENABLE_TODO_TOOLS", OsString::from("1"))],
+                vec![],
+            ),
+            (
+                &ADAPTERS[2],
+                vec![],
+                vec![OsString::from("--gemini-dir"), dir.clone().into_os_string()],
+            ),
+        ] {
+            let launch = (agent.launch)(state.path()).unwrap();
+            assert_eq!(launch.env, env, "{}", agent.id);
+            assert_eq!(launch.args, args, "{}", agent.id);
+        }
+        let antigravity = &ADAPTERS[2];
+        assert_eq!(antigravity.command, ["agy", "acp"]);
+        assert!(antigravity.package.is_none() && pinned(antigravity).is_none());
         assert_eq!(
-            launch.env,
-            [("CLAUDE_CODE_ENABLE_TODO_TOOLS", OsString::from("1"))]
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "nothing of the user's"
         );
-        assert!(launch.args.is_empty());
-    }
-
-    #[test]
-    fn a_mode_is_confirmed_as_the_agent_reports_it_and_a_clamped_auto_as_its_clamped_mode() {
-        let claude = &CLAUDE_MODES;
-        assert!(confirmed(claude, "auto", "auto"));
-        assert!(confirmed(claude, "auto", "acceptEdits"));
-        assert!(confirmed(claude, "plan", "plan"));
-        assert!(!confirmed(claude, "auto", "default"));
-        assert!(!confirmed(claude, "default", "acceptEdits"));
-        assert!(!confirmed(claude, "auto", "bypassPermissions"));
-        let codex = &CODEX_MODES;
-        assert!(confirmed(codex, "agent", "agent"));
-        assert!(!confirmed(codex, "agent", "workspace-write"));
-        assert!(!confirmed(codex, "agent", "agent-full-access"));
     }
 
     fn values(option: &Value) -> Vec<&str> {
@@ -9646,40 +9703,6 @@ cat >> '{log}'"#,
             { "value": "read-only" }, { "value": "agent" }, { "value": "agent-full-access" } ] }]),
         );
         assert_eq!(values(&codex.config()[0]), ["read-only", "agent"]);
-    }
-
-    #[test]
-    fn a_plan_card_keeps_the_adapters_choices_but_a_bypass_and_is_never_answered_unasked() {
-        let exit = json!({ "toolCallId": "p1", "kind": "switch_mode", "title": "Ready to code?", "rawInput": { "plan": "1. Write it" },
-            "_meta": { "claudeCode": { "toolName": "ExitPlanMode" } } });
-        let claude: Vec<Value> = serde_json::from_value(json!([
-            { "optionId": "exit-plan-clear-auto", "name": "Yes, clear context (12% used) and use auto mode", "kind": "allow_always" },
-            { "optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always" },
-            { "optionId": "exit-plan-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" },
-            { "optionId": "exit-plan-clear-bypass", "name": "Yes, clear context and bypass permissions", "kind": "allow_always" },
-            { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
-            { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" },
-        ]))
-        .unwrap();
-        assert_eq!(
-            ids(verdict("claude", &exit, &claude, None)),
-            [
-                "exit-plan-clear-auto",
-                "exit-plan-auto",
-                "exit-plan-default",
-                "reject"
-            ]
-        );
-        let review = json!({ "toolCallId": "plan-review:i1", "kind": "switch_mode", "title": "Implement this plan?", "rawInput": { "plan": "1. Write it" } });
-        let codex: Vec<Value> = serde_json::from_value(json!([
-            { "optionId": "implement_plan", "name": "Yes, implement this plan", "kind": "allow_once" },
-            { "optionId": "revise_plan", "name": "No, and tell Codex what to do differently", "kind": "reject_once" },
-        ]))
-        .unwrap();
-        assert_eq!(
-            ids(verdict("claude", &review, &codex, None)),
-            ["implement_plan", "revise_plan"]
-        );
     }
 
     #[test]
@@ -9788,26 +9811,6 @@ cat >> '{log}'"#,
         assert!(
             config.get("hooks").is_none(),
             "a top-level `hooks` would start the app server with them"
-        );
-    }
-
-    #[test]
-    fn antigravity_runs_its_own_server_on_an_empty_gemini_dir_of_tajis() {
-        let antigravity = &ADAPTERS[2];
-        assert_eq!(antigravity.command, ["agy", "acp"]);
-        assert!(antigravity.package.is_none() && pinned(antigravity).is_none());
-        let state = tempfile::tempdir().unwrap();
-        let launch = (antigravity.launch)(state.path()).unwrap();
-        let dir = state.path().join("antigravity");
-        assert_eq!(
-            launch.args,
-            [OsString::from("--gemini-dir"), dir.clone().into_os_string()]
-        );
-        assert!(launch.env.is_empty());
-        assert_eq!(
-            std::fs::read_dir(&dir).unwrap().count(),
-            0,
-            "nothing of the user's"
         );
     }
 
@@ -10293,15 +10296,24 @@ exec cat >/dev/null"#
         agent
     }
 
+    /// Antigravity, whose modes Taji names none of: its chat opens with none set, refuses an
+    /// image and an edit it cannot take, and frames once a prompt it echoes. The `mode` option
+    /// agy 1.5.12 serves is set and confirmed as any other, on the person's pick alone.
     #[cfg(unix)]
     #[test]
-    fn an_agent_with_no_modes_opens_with_none_set_takes_no_image_and_edits_nothing() {
-        // Any request but the new session, then the prompt, ends the adapter: no mode is set.
+    fn an_agent_with_no_modes_sets_none_unasked_and_is_asked_only_what_it_takes() {
+        // Any request but the four below ends the adapter.
         let agent = on_antigravity(
             r#"read l; case "$l" in *session/new*) ;; *) exit 1;; esac
 echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"g1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-4-argon","options":[{"value":"gemini-4-argon","name":"Gemini 4 Argon"}]},{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"medium","name":"Medium"}]}]}}'
 read l; case "$l" in *session/prompt*) ;; *) exit 1;; esac
-echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'"#,
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}'
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}}}'
+echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'
+read l; case "$l" in *session/new*) ;; *) exit 1;; esac
+echo '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"g2","configOptions":[{"id":"mode","name":"Mode","currentValue":"default","options":[{"value":"default"},{"value":"plan"}]}]}}'
+read l; case "$l" in *session/set_config_option*plan*) ;; *) exit 1;; esac
+echo '{"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"mode","name":"Mode","currentValue":"plan","options":[{"value":"default"},{"value":"plan"}]}]}}'"#,
         );
         let reply = agent.start(asked!({ "agent": "antigravity", "desk": "d1" }));
         assert_eq!(
@@ -10327,34 +10339,25 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'"#,
         let refused = agent.prompt(asked!({ "session": "g1", "text": "which?", "images": png }));
         assert_eq!(refused.status, 400);
         assert!(String::from_utf8_lossy(&refused.body).contains("Antigravity takes no images."));
+
         let (_, mut frames) = agent.frames("g1").unwrap();
         turn(&agent, "g1", "hi");
         events_to(&mut frames, "event: done");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_prompt_the_agent_echoes_during_its_turn_is_framed_once() {
-        let agent = on_antigravity(
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"g1","configOptions":[]}}'
-read l; echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}'
-echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"g1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}}}'
-echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'"#,
-        );
-        let reply = agent.start(asked!({ "agent": "antigravity", "desk": "d1" }));
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        turn(&agent, "g1", "hi");
         let kinds: Vec<_> = kept_of(&agent, "g1", "update")
             .iter()
             .map(|update| update["update"]["sessionUpdate"].clone())
             .collect();
-        assert_eq!(kinds, [json!("agent_message_chunk")]);
+        assert_eq!(kinds, [json!("agent_message_chunk")], "the echo is dropped");
         assert_eq!(kept_of(&agent, "g1", "prompt")[0]["text"], "hi");
+
+        let served = started(&agent, &json!({ "agent": "antigravity", "desk": "d2" }));
+        let set = verb(
+            "config",
+            json!({ "session": served, "id": "mode", "value": "plan" }),
+            |body| agent.config(body),
+        );
+        assert_eq!(set.status, 200, "{}", String::from_utf8_lossy(&set.body));
+        assert!(agent.frames("g2").is_some(), "the chat was ended");
     }
 
     #[cfg(unix)]
@@ -10414,25 +10417,6 @@ echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'"#,
             assert_eq!(prompts[1]["text"], steer);
             assert_eq!(prompts[1]["steer"], true);
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn antigravitys_own_mode_option_is_set_and_confirmed_as_any_other() {
-        // agy 1.5.12 serves `mode`, though Taji names none of its modes.
-        let agent = on_antigravity(
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"g1","configOptions":[{"id":"mode","name":"Mode","currentValue":"default","options":[{"value":"default"},{"value":"plan"}]}]}}'
-read l; case "$l" in *session/set_config_option*plan*) ;; *) exit 1;; esac
-echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","name":"Mode","currentValue":"plan","options":[{"value":"default"},{"value":"plan"}]}]}}'"#,
-        );
-        started(&agent, &json!({ "agent": "antigravity", "desk": "d1" }));
-        let set = verb(
-            "config",
-            json!({ "session": "g1", "id": "mode", "value": "plan" }),
-            |body| agent.config(body),
-        );
-        assert_eq!(set.status, 200, "{}", String::from_utf8_lossy(&set.body));
-        assert!(agent.frames("g1").is_some(), "the chat was ended");
     }
 
     /// codex-acp ran `@openai/codex`'s `codex.js` on its own runtime, a second Bun without Taji's guards.
@@ -10559,29 +10543,11 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","name":"Mo
         }
     }
 
+    /// A session left in another mode, or offering none, is closed and held nowhere; a requested
+    /// auto the agent clamps starts in its clamped mode.
     #[cfg(unix)]
     #[test]
-    fn a_requested_auto_the_agent_clamps_starts_in_its_clamped_mode() {
-        let modes = r#"[{"value":"default"},{"value":"acceptEdits"},{"value":"auto"}]"#;
-        let agent = on(&format!(
-            r#"read l; echo '{{"jsonrpc":"2.0","id":1,"result":{{"sessionId":"s","configOptions":[{{"id":"mode","currentValue":"default","options":{modes}}}]}}}}'
-read l; case "$l" in *'"configId":"mode"'*'"value":"auto"'*) ;; *) exit 1;; esac
-echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}}}}}}'
-echo '{{"jsonrpc":"2.0","id":2,"result":{{"configOptions":[{{"id":"mode","currentValue":"acceptEdits","options":{modes}}}]}}}}'"#
-        ));
-        let reply = agent.start(asked!({ "agent": "claude", "desk": "d1" }));
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        assert_eq!(current(&reply)["mode"], "acceptEdits");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_mode_the_session_does_not_offer_or_confirm_is_not_run() {
+    fn a_chat_runs_only_in_the_mode_its_session_offers_and_confirms_or_clamps_auto_to() {
         // The last `read` keeps stdout open: past the script `adapter_of` execs `cat >/dev/null`, whose EOF-ed stdout makes the adapter dead, and a refused open on a dead adapter drops `conn`.
         let agent = on(
             r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
@@ -10589,14 +10555,19 @@ read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","c
 read l; case "$l" in *session/close*) ;; *) exit 1;; esac; echo '{"jsonrpc":"2.0","id":3,"result":{}}'
 read l; echo '{"jsonrpc":"2.0","id":4,"result":{"sessionId":"t"}}'
 read l; case "$l" in *session/close*) ;; *) exit 1;; esac; echo '{"jsonrpc":"2.0","id":5,"result":{}}'
+modes='[{"value":"default"},{"value":"acceptEdits"},{"value":"auto"}]'
+read l; echo '{"jsonrpc":"2.0","id":6,"result":{"sessionId":"u","configOptions":[{"id":"mode","currentValue":"default","options":'"$modes"'}]}}'
+read l; case "$l" in *'"configId":"mode"'*'"value":"auto"'*) ;; *) exit 1;; esac
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"u","update":{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}}}'
+echo '{"jsonrpc":"2.0","id":7,"result":{"configOptions":[{"id":"mode","currentValue":"acceptEdits","options":'"$modes"'}]}}'
 read l"#,
         );
-        for _ in 0..2 {
+        for case in ["not confirmed", "not offered"] {
             let refused = agent.start(asked!({ "agent": "claude", "desk": "d1", "new": true }));
             assert_eq!(
                 (refused.status, code(&refused).as_deref()),
                 (502, Some("mode")),
-                "{}",
+                "{case}: {}",
                 String::from_utf8_lossy(&refused.body)
             );
         }
@@ -10612,57 +10583,23 @@ read l"#,
                 .unwrap()
                 .is_empty()
         );
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn an_option_is_set_confirmed_and_framed_config_mid_turn_too() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        let (_, mut frames) = agent.frames(&s1).unwrap();
-        let set = agent.config(asked!({ "session": s1, "id": "model", "value": "sonnet" }));
-        assert_eq!(set.status, 200, "{}", String::from_utf8_lossy(&set.body));
-        assert_eq!(current(&set)["model"], "sonnet");
-        assert!(heard(&log).contains(&format!(
-            r#""params":{{"configId":"model","sessionId":"{s1}","value":"sonnet"}}"#
-        )));
-        assert_eq!(events(&mut frames, 1), ["event: config"]);
-        let again = agent.config(asked!({ "session": s1, "id": "model", "value": "sonnet" }));
+        let reply = agent.start(asked!({ "agent": "claude", "desk": "d1" }));
         assert_eq!(
-            (again.status, sets(&log).len()),
-            (200, 2),
-            "no change, no request"
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
         );
-        hold(&agent, &s1, "hang");
-        for (id, value) in [
-            ("effort", json!("high")),
-            ("fast", json!(true)),
-            ("mode", json!("plan")),
-        ] {
-            let mid = agent.config(asked!({ "session": s1, "id": id, "value": value }));
-            assert_eq!(
-                mid.status,
-                200,
-                "{id}: {}",
-                String::from_utf8_lossy(&mid.body)
-            );
-            assert_eq!(current(&mid)[id], value);
-        }
-        assert!(
-            heard(&log).contains(&format!(
-                r#""params":{{"configId":"fast","sessionId":"{s1}","type":"boolean","value":true}}"#
-            )),
-            "a boolean goes as ACP's boolean"
-        );
-        assert!(
-            agent.open(&s1).unwrap().1.held.busy.load(Ordering::SeqCst),
-            "the turn still runs"
-        );
+        assert_eq!(current(&reply)["mode"], "acceptEdits");
     }
 
+    /// An option the chat does not offer is 400 and never sent, one the adapter refuses 502, and
+    /// the chat runs on as it was; one it takes is set once, confirmed and framed `config`, mid
+    /// turn too.
     #[cfg(unix)]
     #[test]
-    fn an_option_not_offered_is_400_and_unsent_one_the_adapter_refuses_502_and_the_chat_runs_on() {
+    fn an_option_is_set_and_framed_once_confirmed_and_one_refused_changes_nothing() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         for given in [
@@ -10700,6 +10637,48 @@ read l"#,
         );
         let (_, chat) = agent.open(&s1).expect("still open");
         assert_eq!(chat.current()["model"], "opus");
+
+        let (_, mut frames) = agent.frames(&s1).unwrap();
+        let set = agent.config(asked!({ "session": s1, "id": "model", "value": "sonnet" }));
+        assert_eq!(set.status, 200, "{}", String::from_utf8_lossy(&set.body));
+        assert_eq!(current(&set)["model"], "sonnet");
+        assert!(heard(&log).contains(&format!(
+            r#""params":{{"configId":"model","sessionId":"{s1}","value":"sonnet"}}"#
+        )));
+        assert_eq!(events(&mut frames, 1), ["event: config"]);
+        let again = agent.config(asked!({ "session": s1, "id": "model", "value": "sonnet" }));
+        assert_eq!(again.status, 200);
+        assert_eq!(
+            sets(&log),
+            ["mode=auto", "model=broken", "model=sonnet"],
+            "no change, no request"
+        );
+
+        hold(&agent, &s1, "hang");
+        for (id, value) in [
+            ("effort", json!("high")),
+            ("fast", json!(true)),
+            ("mode", json!("plan")),
+        ] {
+            let mid = agent.config(asked!({ "session": s1, "id": id, "value": value }));
+            assert_eq!(
+                mid.status,
+                200,
+                "{id}: {}",
+                String::from_utf8_lossy(&mid.body)
+            );
+            assert_eq!(current(&mid)[id], value);
+        }
+        assert!(
+            heard(&log).contains(&format!(
+                r#""params":{{"configId":"fast","sessionId":"{s1}","type":"boolean","value":true}}"#
+            )),
+            "a boolean goes as ACP's boolean"
+        );
+        assert!(
+            agent.open(&s1).unwrap().1.held.busy.load(Ordering::SeqCst),
+            "the turn still runs"
+        );
     }
 
     #[cfg(unix)]
@@ -10825,9 +10804,10 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
     }
 
     /// Codex's sign-in opened a console on Windows showing a link to copy; it
-    /// is a browser sign-in now, and no other agent's is.
+    /// is a browser sign-in now, on the first `https` word its CLI prints, and
+    /// no other agent's is.
     #[test]
-    fn codexs_sign_in_alone_opens_in_the_browser() {
+    fn codexs_sign_in_alone_opens_in_the_browser_and_a_run_in_flight_keeps_its_page() {
         let browser: Vec<&str> = (ADAPTERS.iter())
             .filter(|agent| agent.browser_login)
             .map(|agent| agent.id)
@@ -10845,10 +10825,19 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
         );
         assert_eq!(runs.lock().unwrap()["codex"].state, SignInState::Asked);
         assert_eq!(changed_paths(&mut said), ["agent/adapters"]);
-        // A run in flight keeps its page.
+
+        assert_eq!(
+            sign_in_url("Starting local login server on http://localhost:1455."),
+            None
+        );
+        let page = sign_in_url("  https://auth.openai.com/oauth/authorize?a=1&b=2");
+        assert_eq!(
+            page,
+            Some("https://auth.openai.com/oauth/authorize?a=1&b=2")
+        );
         let open = SignIn {
             state: SignInState::Open,
-            url: Some("https://auth.example/a".into()),
+            url: page.map(str::to_string),
             why: None,
         };
         runs.lock().unwrap().insert("codex", open.clone());
@@ -10864,18 +10853,6 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
                 other => format!("{other:?}"),
             })
             .collect()
-    }
-
-    #[test]
-    fn a_sign_in_page_is_the_first_https_word() {
-        assert_eq!(
-            sign_in_url("Starting local login server on http://localhost:1455."),
-            None
-        );
-        assert_eq!(
-            sign_in_url("  https://auth.openai.com/oauth/authorize?a=1&b=2"),
-            Some("https://auth.openai.com/oauth/authorize?a=1&b=2")
-        );
     }
 
     /// codex 0.165.0's `login` output on stderr, as `print_login_server_start` writes it, then its success line.
@@ -11507,35 +11484,6 @@ exec cat >/dev/null"#
 
     #[cfg(unix)]
     #[test]
-    fn a_forks_first_question_id_exceeds_every_id_it_copied() {
-        let (agent, _) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &s1, "one");
-        let (_, original) = agent.open(&s1).unwrap();
-        let copied = next_question(&agent, &original);
-        turn(&agent, &s1, "two");
-        let edited = agent.edit(asked!({ "session": s1, "at": 1, "text": "TWO" }));
-        assert_eq!(
-            edited.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&edited.body)
-        );
-        let (_, fork) = agent.open("f1").unwrap();
-        assert!(
-            fork.frames
-                .kept
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|frame| frame.starts_with("event: question\n")),
-            "the fork copied the question"
-        );
-        assert!(next_question(&agent, &fork) > copied);
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn a_held_chat_the_agent_cannot_resume_is_loaded_its_next_question_id_above_every_one_before() {
         let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
         cursor_of(
@@ -11757,40 +11705,11 @@ read l; exit 1"#
         }
     }
 
+    /// A new chat is kept once asked, beside those the agent itself lists; the kept ones are
+    /// listed the same after a relaunch, with no agent running.
     #[cfg(unix)]
     #[test]
-    fn after_a_relaunch_with_no_agent_running_the_kept_chats_are_listed_newest_first() {
-        let agent = on(
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
-read l; echo '{"jsonrpc":"2.0","id":4,"result":{"sessions":[{"sessionId":"a","cwd":"x","title":"first","updatedAt":"2026-10-14T01:00:00Z"}]}}'"#,
-        );
-        let session = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &session, "hi");
-        let listed: Value = serde_json::from_slice(&agent.chats("d1").body).unwrap();
-        agent.drop_conn();
-        let relaunched = Agent::new(agent.state.clone(), 0);
-        let rows: Value = serde_json::from_slice(&relaunched.chats("d1").body).unwrap();
-        assert_eq!(rows, listed);
-        assert_eq!(
-            (&rows[0]["session"], &rows[0]["title"], &rows[0]["agent"]),
-            (&json!("s"), &Value::Null, &json!("claude")),
-            "the kernel's new chat, newest"
-        );
-        assert_eq!(
-            rows[1],
-            json!({ "session": "a", "agent": "claude", "title": "first", "at": "2026-10-14T01:00:00Z", "pinned": false })
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&relaunched.chats("d2").body).unwrap(),
-            json!([])
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_new_chat_is_kept_only_once_asked() {
+    fn a_new_chat_is_kept_once_asked_and_the_kept_ones_are_listed_newest_first_past_a_relaunch() {
         let (agent, _) = answering();
         let fresh = json!({ "agent": "claude", "desk": "d1", "new": true });
         started(&agent, &fresh);
@@ -11807,6 +11726,29 @@ read l; echo '{"jsonrpc":"2.0","id":4,"result":{"sessions":[{"sessionId":"a","cw
         assert_eq!(sessions(&agent), Vec::<Value>::new());
         turn(&agent, &asked, "hi");
         assert_eq!(sessions(&agent), [json!(asked)]);
+
+        adapter(
+            &agent,
+            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"a","cwd":"x","title":"first","updatedAt":"2026-10-14T01:00:00Z"}]}}'"#,
+        );
+        let listed: Value = serde_json::from_slice(&agent.chats("d1").body).unwrap();
+        agent.drop_conn();
+        let relaunched = Agent::new(agent.state.clone(), 0);
+        let rows: Value = serde_json::from_slice(&relaunched.chats("d1").body).unwrap();
+        assert_eq!(rows, listed);
+        assert_eq!(
+            (&rows[0]["session"], &rows[0]["title"], &rows[0]["agent"]),
+            (&json!(asked), &Value::Null, &json!("claude")),
+            "the kernel's new chat, newest"
+        );
+        assert_eq!(
+            rows[1],
+            json!({ "session": "a", "agent": "claude", "title": "first", "at": "2026-10-14T01:00:00Z", "pinned": false })
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&relaunched.chats("d2").body).unwrap(),
+            json!([])
+        );
     }
 
     #[cfg(unix)]
@@ -11994,19 +11936,35 @@ echo '{{"jsonrpc":"2.0","id":1,"result":{{"sessions":[{listed}]}}}}'"#
         );
     }
 
+    /// A moved chat is the agent's in its home's cwd, whichever Desk files it: started from its
+    /// new Desk it is loaded there, and deleted it is the agent's `session/delete` once its
+    /// home's listing holds it.
     #[cfg(unix)]
     #[test]
-    fn a_moved_chat_started_from_its_new_desk_is_loaded_in_its_homes_cwd() {
+    fn a_moved_chat_is_loaded_and_deleted_from_its_new_desk_in_its_homes_cwd() {
         let agent = booked(
             r#"{"chats":{"d2":[{"session":"old","agent":"claude","title":null,"at":null,"home":"d1"}]}}"#,
         );
         let log = agent.state.join("heard");
+        let cwd = |desk: &str| {
+            let cwd = json!(desk_dir(&agent.state, desk).unwrap()).to_string();
+            format!("*session/list*{}", &cwd[1..cwd.len() - 1])
+        };
+        // Past the load and its mode, the listings of d2's cwd then d1's, then the delete: any other request quits the adapter.
         adapter(
             &agent,
-            &r#"read l; printf '%s\n' "$l" >> 'LOG'; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"old","cwd":"x"}]}}'
-read l; printf '%s\n' "$l" >> 'LOG'; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
-read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#
-                .replace("LOG", &log.display().to_string()),
+            &format!(
+                r#"read l; printf '%s\n' "$l" >> '{log}'; echo '{{"jsonrpc":"2.0","id":1,"result":{{"sessions":[{{"sessionId":"old","cwd":"x"}}]}}}}'
+read l; printf '%s\n' "$l" >> '{log}'; echo '{{"jsonrpc":"2.0","id":2,"result":{{"configOptions":[{{"id":"mode","currentValue":"default","options":[{{"value":"default"}},{{"value":"auto"}}]}}]}}}}'
+read l; echo '{{"jsonrpc":"2.0","id":3,"result":{{"configOptions":[{{"id":"mode","currentValue":"auto","options":[{{"value":"default"}},{{"value":"auto"}}]}}]}}}}'
+read l; case "$l" in {}'"'*) ;; *) exit 1;; esac; echo '{{"jsonrpc":"2.0","id":4,"result":{{"sessions":[]}}}}'
+read l; case "$l" in {}'"'*) ;; *) exit 1;; esac; echo '{{"jsonrpc":"2.0","id":5,"result":{{"sessions":[{{"sessionId":"old","cwd":"x"}}]}}}}'
+read l; case "$l" in *session/delete*'"sessionId":"old"'*) ;; *) exit 1;; esac; echo '{{"jsonrpc":"2.0","id":6,"result":{{}}}}'
+read l"#,
+                cwd("d2"),
+                cwd("d1"),
+                log = log.display(),
+            ),
         );
         let started = started(
             &agent,
@@ -12030,6 +11988,10 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","c
         assert_eq!(book["chats"]["d2"].as_array().unwrap().len(), 1, "{book}");
         assert!(book["chats"].get("d1").is_none(), "{book}");
         assert_eq!(agent.held.lock().unwrap()["old"].home, "d1");
+
+        let deleted = agent.delete(asked!({ "desk": "d2", "session": "old" }));
+        assert_eq!(body(&deleted), json!({ "session": "old", "desk": "d2" }));
+        assert_eq!(saved(&agent)["chats"], json!({ "d2": [] }));
     }
 
     #[cfg(unix)]
@@ -12098,33 +12060,6 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","c
         );
         assert_eq!(refused("d1", "b", "d2"), said(404, "chat", "no such chat"));
         assert_eq!(agent.book.lock().unwrap().chats["d1"].len(), 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_moved_chats_delete_is_the_agents_session_delete_of_its_homes_listing() {
-        let agent = booked(
-            r#"{"chats":{"d2":[{"session":"s","agent":"claude","title":null,"at":null,"home":"d1"}]}}"#,
-        );
-        let cwd = |desk: &str| {
-            let cwd = json!(desk_dir(&agent.state, desk).unwrap()).to_string();
-            format!("*session/list*{}", &cwd[1..cwd.len() - 1])
-        };
-        // The listings of d2's cwd then d1's, then the delete: any other request quits the adapter.
-        adapter(
-            &agent,
-            &format!(
-                r#"read l; case "$l" in {}'"'*) ;; *) exit 1;; esac; echo '{{"jsonrpc":"2.0","id":1,"result":{{"sessions":[]}}}}'
-read l; case "$l" in {}'"'*) ;; *) exit 1;; esac; echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessions":[{{"sessionId":"s","cwd":"x"}}]}}}}'
-read l; case "$l" in *session/delete*'"sessionId":"s"'*) ;; *) exit 1;; esac; echo '{{"jsonrpc":"2.0","id":3,"result":{{}}}}'
-read l; exit 1"#,
-                cwd("d2"),
-                cwd("d1")
-            ),
-        );
-        let deleted = agent.delete(asked!({ "desk": "d2", "session": "s" }));
-        assert_eq!(body(&deleted), json!({ "session": "s", "desk": "d2" }));
-        assert_eq!(saved(&agent)["chats"], json!({ "d2": [] }));
     }
 
     #[cfg(unix)]
@@ -12248,51 +12183,39 @@ read l; exit 1"#,
         assert_eq!(listed(&agent, "d1"), [(s1, false)], "one row, under d1");
     }
 
+    /// The chat still loading on a Desk as it is forgotten is closed and never indexed, and
+    /// nothing after is filed under it: a chat asked there late, or one its agent lists.
     #[cfg(unix)]
     #[test]
-    fn a_chat_still_loading_on_a_forgotten_desk_is_closed_and_never_indexed() {
-        let (agent, _) = answering();
+    fn a_forgotten_desk_closes_its_loading_chat_and_files_nothing_after() {
+        let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
+        loading(&agent, &agent.state.join("gate"));
+        let chat = |id: &str, text: Option<PathBuf>| {
+            Chat::new(
+                id,
+                "d1",
+                "d1",
+                &ADAPTERS[0],
+                &Stamper::booted(),
+                Arc::default(),
+                text,
+            )
+        };
         let path = text_path(&agent.state, "c1").unwrap();
-        let chat = Chat::new(
-            "c1",
-            "d1",
-            "d1",
-            &ADAPTERS[0],
-            &Stamper::booted(),
-            Arc::default(),
-            Some(path.clone()),
-        );
-        chat.frames.send("prompt", &json!({ "text": "hi" }));
+        let open = chat("c1", Some(path.clone()));
+        open.frames.send("prompt", &json!({ "text": "hi" }));
         let conn = agent.conn.lock().unwrap().clone().unwrap();
-        conn.chats.lock().unwrap().insert("c1".into(), chat.clone());
+        conn.chats.lock().unwrap().insert("c1".into(), open.clone());
         agent.forget_desk("d1");
-        chat.frames.index();
+        open.frames.index();
         assert!(!path.exists());
         assert!(conn.chats.lock().unwrap().is_empty());
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn nothing_is_filed_under_a_forgotten_desk() {
-        let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
-        adapter(
-            &agent,
-            r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessions":[{"sessionId":"x","cwd":"x"}]}}'"#,
-        );
-        agent.forget_desk("d1");
-        let chat = Chat::new(
-            "c",
-            "d1",
-            "d1",
-            &ADAPTERS[0],
-            &Stamper::booted(),
-            Arc::default(),
-            None,
-        );
-        chat.asked.store(true, Ordering::SeqCst);
-        assert!(!agent.book.lock().unwrap().keep(&chat));
-        agent.point(&chat);
-        agent.used(&ADAPTERS[0], &chat);
+        let late = chat("c", None);
+        late.asked.store(true, Ordering::SeqCst);
+        assert!(!agent.book.lock().unwrap().keep(&late));
+        agent.point(&late);
+        agent.used(&ADAPTERS[0], &late);
         assert_eq!(listed(&agent, "d1"), Vec::<(String, bool)>::new());
         let book = agent.book.lock().unwrap();
         assert!(book.chats.is_empty() && book.desks.is_empty() && book.used.is_empty());
@@ -12550,33 +12473,53 @@ esac; done"#,
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n\ntwo\n\na");
     }
 
+    /// While an edit forks, no prompt lands on the original; a desk deleted meanwhile leaves the
+    /// fork held nowhere.
     #[cfg(unix)]
     #[test]
-    fn an_edit_whose_desk_is_deleted_while_it_forks_is_404_desk_and_held_nowhere() {
-        let gate = tempfile::tempdir().unwrap().keep().join("gate");
-        let pause = format!("while [ ! -f '{}' ]; do sleep 0.05; done", gate.display());
-        let (agent, log) = answering_as(pinned(&ADAPTERS[0]).unwrap(), &pause, "auto");
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &s1, "one");
-        turn(&agent, &s1, "two");
-        std::thread::scope(|scope| {
-            let edit =
-                scope.spawn(|| agent.edit(asked!({ "session": s1, "at": 1, "text": "TWO" })));
-            until("the fork asked", || heard(&log).contains("session/fork"));
-            agent.forget_desk("d1");
-            std::fs::write(&gate, "").unwrap();
-            let refused = edit.join().unwrap();
-            assert_eq!(
-                (refused.status, code(&refused), reason(&refused)),
-                (
-                    404,
-                    Some("desk".into()),
-                    Some("the desk was deleted".into())
-                )
-            );
-        });
-        let conn = agent.conn.lock().unwrap().clone().unwrap();
-        assert!(agent.held.lock().unwrap().is_empty() && conn.chats.lock().unwrap().is_empty());
+    fn an_edit_forking_takes_no_prompt_on_the_original_and_is_404_once_its_desk_is_deleted() {
+        for (case, deleted, answer) in [
+            ("the desk stays", false, (200, None, None)),
+            (
+                "the desk deleted",
+                true,
+                (404, Some("desk"), Some("the desk was deleted")),
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let gate = tempfile::tempdir().unwrap().keep().join("gate");
+            let pause = format!("while [ ! -f '{}' ]; do sleep 0.05; done", gate.display());
+            let (agent, log) = answering_as(pinned(&ADAPTERS[0]).unwrap(), &pause, "auto");
+            let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+            turn(&agent, &s1, "one");
+            turn(&agent, &s1, "two");
+            std::thread::scope(|scope| {
+                let edit =
+                    scope.spawn(|| agent.edit(asked!({ "session": s1, "at": 1, "text": "TWO" })));
+                until("the fork asked", || heard(&log).contains("session/fork"));
+                let prompt = agent.prompt(asked!({ "session": s1, "text": "x" }));
+                if deleted {
+                    agent.forget_desk("d1");
+                }
+                // Before any assertion: one that failed with the gate shut would wait on the edit.
+                std::fs::write(&gate, "").unwrap();
+                let edited = edit.join().unwrap();
+                assert_eq!(prompt.status, 409, "{case}: the edit claims the original");
+                assert_eq!(
+                    (
+                        edited.status,
+                        code(&edited).as_deref(),
+                        reason(&edited).as_deref()
+                    ),
+                    answer,
+                    "{case}"
+                );
+            });
+            let conn = agent.conn.lock().unwrap().clone().unwrap();
+            let nowhere =
+                agent.held.lock().unwrap().is_empty() && conn.chats.lock().unwrap().is_empty();
+            assert_eq!(nowhere, deleted, "{case}: the fork held nowhere");
+        }
     }
 
     /// The race held in its one losing order: a move into a desk ends before
@@ -13151,9 +13094,11 @@ esac; done"#,
         assert_eq!(agent.book.lock().unwrap().desks["d1"], "f1");
     }
 
+    /// The fork holds the turns before the cut, a question among them, whose id its own first
+    /// exceeds; the acts of the turns dropped, which stand, are noted to the user and the fork.
     #[cfg(unix)]
     #[test]
-    fn an_edit_notes_the_acts_of_the_dropped_turns_to_the_user_and_the_fork() {
+    fn an_edits_fork_asks_past_the_ids_it_copied_and_is_noted_the_acts_of_the_dropped_turns() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         let (_, original) = agent.open(&s1).unwrap();
@@ -13167,6 +13112,7 @@ esac; done"#,
         };
         turn(&agent, &s1, "one");
         acted("kept", "desk/d1/chart/annotate");
+        let copied = next_question(&agent, &original);
         turn(&agent, &s1, "two");
         acted("dropped", "trading/taji_sim/account/market");
         turn(&agent, &s1, "three");
@@ -13197,6 +13143,14 @@ esac; done"#,
             prompted(&log, "session/prompt").last().unwrap(),
             &format!("{note}\n\nTWO")
         );
+
+        assert_eq!(
+            kept_of(&agent, "f1", "question").len(),
+            1,
+            "the fork copied the question"
+        );
+        let (_, fork) = agent.open("f1").unwrap();
+        assert!(next_question(&agent, &fork) > copied);
     }
 
     #[cfg(unix)]
@@ -13400,9 +13354,12 @@ esac; done"#,
             .count()
     }
 
+    /// The last aside alone rides, once, the next question accepted. A call that ends while its
+    /// send's blocking task has not yet put it leaves its aside first: the aside, said after
+    /// that request, waits for the question after.
     #[cfg(unix)]
     #[test]
-    fn an_aside_rides_the_next_accepted_prompt_once_as_the_voice_call_mention() {
+    fn an_aside_rides_the_next_accepted_question_asked_after_it_as_the_voice_call_mention() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         let chart = json!({ "uri": "taji://x", "name": "X", "text": "x" });
@@ -13435,15 +13392,7 @@ esac; done"#,
             "{kept:?}"
         );
         assert!(!kept[1].contains("Voice call"), "{kept:?}");
-    }
 
-    /// A call that ends while its send's blocking task has not yet put it leaves
-    /// its aside first: the aside, said after that request, waits for the next question.
-    #[cfg(unix)]
-    #[test]
-    fn a_hand_off_tagged_before_an_aside_leaves_it_for_the_next_question() {
-        let (agent, log) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         let (_, tag, _, _frames) = agent.listen("d1").unwrap_or_else(|_| panic!("listen"));
         agent.aside(&s1, "call text".into());
         let handed = agent.hand_off(&s1, tag, "Buy 1 AAPL", "", false, false);
@@ -13470,79 +13419,62 @@ esac; done"#,
         );
     }
 
+    /// An edit needs the adapter Taji pins, which its chat's start says, and a fork confirmed
+    /// ask-first, deleted if not: refused, the original stays the desk's.
     #[cfg(unix)]
     #[test]
-    fn an_edit_needs_the_adapter_taji_pins() {
-        let (agent, log) = answering_as("0.0.1", "", "auto");
-        let reply = agent.start(asked!({ "agent": "claude", "desk": "d1" }));
-        let body: Value = serde_json::from_slice(&reply.body).unwrap();
-        assert!(
-            body["edit"]
-                .as_str()
-                .is_some_and(|why| why.contains(pinned(&ADAPTERS[0]).unwrap())),
-            "{body}"
-        );
-        let s1 = body["session"].as_str().unwrap().to_string();
-        turn(&agent, &s1, "one");
-        turn(&agent, &s1, "two");
-        let refused = agent.edit(asked!({ "session": s1, "at": 1, "text": "TWO" }));
-        assert_eq!(refused.status, 502);
-        assert!(String::from_utf8_lossy(&refused.body).contains(pinned(&ADAPTERS[0]).unwrap()));
-        assert!(!heard(&log).contains("session/fork"));
-        let (agent, _) = answering();
-        let shown = agent.start(asked!({ "agent": "claude", "desk": "d1" }));
-        assert_eq!(
-            serde_json::from_slice::<Value>(&shown.body).unwrap()["edit"],
-            Value::Null
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn no_prompt_lands_on_the_original_while_its_edit_forks() {
-        let (agent, _) = answering_as(pinned(&ADAPTERS[0]).unwrap(), "sleep 1", "auto");
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &s1, "one");
-        turn(&agent, &s1, "two");
-        std::thread::scope(|scope| {
-            let edit =
-                scope.spawn(|| agent.edit(asked!({ "session": s1, "at": 1, "text": "TWO" })));
-            let (_, original) = agent.open(&s1).unwrap();
-            until("the edit claims the original", || {
-                original.held.editing.load(Ordering::SeqCst)
-            });
+    fn an_edit_refused_leaves_no_fork_and_the_original_the_desks() {
+        let pin = pinned(&ADAPTERS[0]).unwrap();
+        for (case, version, mode, word, forked) in [
+            ("another adapter", "0.0.1", "auto", "agent", false),
+            (
+                "a fork offering no ask-first mode",
+                pin,
+                "bypassPermissions",
+                "mode",
+                true,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (agent, log) = answering_as(version, "", mode);
+            let shown = body(&agent.start(asked!({ "agent": "claude", "desk": "d1" })));
+            let names_the_pin = |text: &str| text.contains(pin);
+            if forked {
+                assert_eq!(shown["edit"], Value::Null, "{case}");
+            } else {
+                assert!(
+                    shown["edit"].as_str().is_some_and(names_the_pin),
+                    "{case}: {shown}"
+                );
+            }
+            let s1 = shown["session"].as_str().unwrap().to_string();
+            turn(&agent, &s1, "one");
+            turn(&agent, &s1, "two");
+            let refused = agent.edit(asked!({ "session": s1, "at": 1, "text": "TWO" }));
             assert_eq!(
-                agent.prompt(asked!({ "session": s1, "text": "x" })).status,
-                409
+                (refused.status, code(&refused).as_deref()),
+                (502, Some(word)),
+                "{case}"
             );
-            assert_eq!(edit.join().unwrap().status, 200);
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_fork_not_confirmed_ask_first_is_deleted() {
-        let (agent, log) = answering_as(pinned(&ADAPTERS[0]).unwrap(), "", "bypassPermissions");
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        turn(&agent, &s1, "one");
-        turn(&agent, &s1, "two");
-        let refused = agent.edit(asked!({ "session": s1, "at": 1, "text": "TWO" }));
-        assert_eq!(refused.status, 502);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&refused.body).unwrap()["error"],
-            "mode"
-        );
-        let heard = heard(&log);
-        assert!(
-            heard.contains(r#""method":"session/delete","params":{"sessionId":"f1"}"#),
-            "{heard}"
-        );
-        assert!(!heard.contains(r#""method":"session/close","params":{"sessionId":"f1"}"#));
-        assert_eq!(
-            agent.book.lock().unwrap().desks["d1"],
-            s1,
-            "the original stays the desk's"
-        );
+            assert_eq!(
+                names_the_pin(&String::from_utf8_lossy(&refused.body)),
+                !forked,
+                "{case}"
+            );
+            let heard = heard(&log);
+            assert_eq!(heard.contains("session/fork"), forked, "{case}: {heard}");
+            assert_eq!(
+                heard.contains(r#""method":"session/delete","params":{"sessionId":"f1"}"#),
+                forked,
+                "{case}: {heard}"
+            );
+            assert!(!heard.contains(r#""method":"session/close","params":{"sessionId":"f1"}"#));
+            assert_eq!(
+                agent.book.lock().unwrap().desks["d1"],
+                s1,
+                "{case}: the original stays the desk's"
+            );
+        }
     }
 
     fn png(bytes: usize) -> Value {
@@ -13840,23 +13772,10 @@ esac; done"#,
         assert_eq!(kept_of(&agent, &s1, "queue"), [json!({ "queue": [] })]);
     }
 
+    /// Behind a turn that runs.
     #[cfg(unix)]
     #[test]
-    fn a_task_cancel_leaves_the_queue_and_hands_back_none() {
-        let (agent, _) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
-        hold(&agent, &s1, "hold");
-        agent.prompt(asked!({ "session": s1, "text": "one", "when": "next" }));
-        let (_, chat) = agent.open(&s1).unwrap();
-        chat.subagents.lock().unwrap().insert("t1".into());
-        let cancelled = body(&agent.cancel(asked!({ "session": s1, "task": "t1" })));
-        assert_eq!(cancelled["queued"], json!([]));
-        assert_eq!(kept_of(&agent, &s1, "queue")[0]["queue"][0]["text"], "one");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unqueue_removes_a_queued_message_and_eight_wait_at_most() {
+    fn eight_messages_wait_at_most_an_unqueue_takes_one_out_and_a_task_cancel_none() {
         let (agent, _) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         hold(&agent, &s1, "hold");
@@ -13892,6 +13811,12 @@ esac; done"#,
             (other.status, code(&other).as_deref()),
             (404, Some("session"))
         );
+
+        let (_, chat) = agent.open(&s1).unwrap();
+        chat.subagents.lock().unwrap().insert("t1".into());
+        let cancelled = body(&agent.cancel(asked!({ "session": s1, "task": "t1" })));
+        assert_eq!(cancelled["queued"], json!([]));
+        assert_eq!(kept_of(&agent, &s1, "queue")[0]["queue"], *queue);
     }
 
     #[test]
@@ -13946,19 +13871,15 @@ esac; done"#,
     }
 
     /// Only Windows' missing symlink privilege leaves `auth.json` absent; any
-    /// other failure refuses the launch.
+    /// other failure refuses the launch. With no link (Windows without
+    /// Developer Mode) a sign-in writes the user's own file, which nothing
+    /// reaches: the refusal says what does.
     #[test]
-    fn an_unprivileged_link_is_the_only_one_left_absent() {
+    fn only_an_unprivileged_link_is_left_absent_and_its_sign_in_asks_for_developer_mode() {
         assert!(unprivileged(&std::io::Error::from_raw_os_error(1314)));
         assert!(!unprivileged(&std::io::Error::from_raw_os_error(5)));
         assert!(!unprivileged(&std::io::Error::other("x")));
-    }
 
-    /// With no `auth.json` link (Windows without Developer Mode) a sign-in
-    /// writes the user's own file, which nothing reaches: the refusal says
-    /// what does.
-    #[test]
-    fn an_unlinked_sign_in_asks_for_developer_mode() {
         let reply = unlinked(&ADAPTERS[1]);
         assert_eq!(reply.status, 401);
         let body: Value = serde_json::from_slice(&reply.body).unwrap();
@@ -14025,10 +13946,12 @@ esac; done"#,
         );
     }
 
-    /// A tool installed after the kernel read `PATH` is seen after a restart,
-    /// which the refusals that name a missing tool say.
+    /// An agent with no package needs its CLI: one installed after the kernel
+    /// read `PATH` is seen after a restart, which the refusal says. Claude Code
+    /// and Codex needed Node 22 and their CLI on `PATH`, which a Finder-launched
+    /// Taji does not see: they need Taji's Bun alone.
     #[test]
-    fn a_missing_tool_refusal_says_to_restart_taji() {
+    fn an_agent_missing_its_cli_says_to_restart_taji_and_a_packaged_one_needs_its_bun_alone() {
         assert_eq!(
             restart_for_path("windows"),
             " If you just installed it, quit Taji from its tray icon (Quit) and open it again so it sees the new PATH."
@@ -14048,14 +13971,7 @@ esac; done"#,
             unavailable(&ADAPTERS[4], path),
             Some(format!("Cursor is not installed on this device.{here}"))
         );
-    }
 
-    /// Claude Code and Codex needed Node 22 and their CLI on `PATH`, which a Finder-launched Taji does not see:
-    /// they need Taji's Bun alone.
-    #[test]
-    fn a_packaged_adapter_needs_tajis_bun_alone() {
-        let empty = tempfile::tempdir().unwrap();
-        let path = Some(empty.path().as_os_str());
         let why = taji_bun::tool_in("bun", path).unwrap_err();
         let missing =
             format!("Agent needs the Bun Taji ships beside its kernel: reinstall Taji ({why}).");
@@ -14084,43 +14000,26 @@ esac; done"#,
         }
     }
 
+    /// A line that is not UTF-8 is passed over: the reader goes on to the answer after it. Once
+    /// the adapter's stdout closes, though it lives on, a request is answered that it quit.
     #[cfg(unix)]
     #[test]
-    fn a_request_after_the_reader_ended_answers_that_the_agent_quit() {
-        // The adapter closes its stdout and lives on: the reader ends at once.
-        let (mut child, _group) = fake("exec sleep 30 >&-");
-        let rpc = Arc::new(Rpc {
-            stdin: Mutex::new(child.stdin.take().unwrap()),
-            next: AtomicU64::new(0),
-            waiting: Mutex::new(Some(HashMap::new())),
-        });
-        read(
-            child.stdout.take().unwrap(),
-            &rpc,
-            &Mutex::default(),
-            None,
-            &untitled(),
+    fn the_reader_passes_over_a_line_not_utf8_and_past_its_end_answers_that_the_agent_quit() {
+        let (mut child, _group) = fake(
+            r#"read l; printf '\377\n'; echo '{"jsonrpc":"2.0","id":0,"result":"read on"}'; exec sleep 30 >&-"#,
         );
-        let (answer, answered) = mpsc::channel();
-        std::thread::spawn(move || answer.send(rpc.request("session/prompt", json!({}))));
-        let answer = answered.recv_timeout(HANG).expect("answered, not hung");
-        assert_eq!(answer, Err(quit_error()));
-    }
-
-    /// A line that is not UTF-8 is passed over: the reader goes on to the answer after it.
-    #[cfg(unix)]
-    #[test]
-    fn a_line_that_is_not_utf8_is_passed_over() {
-        let (mut child, _group) =
-            fake(r#"read l; printf '\377\n'; echo '{"jsonrpc":"2.0","id":0,"result":"read on"}'"#);
         let rpc = Arc::new(Rpc {
             stdin: Mutex::new(child.stdin.take().unwrap()),
             next: AtomicU64::new(0),
             waiting: Mutex::new(Some(HashMap::new())),
         });
-        let (answer, answered) = mpsc::channel();
-        let asking = rpc.clone();
-        std::thread::spawn(move || answer.send(asking.request("session/prompt", json!({}))));
+        let ask = || {
+            let (answer, answered) = mpsc::channel();
+            let asking = rpc.clone();
+            std::thread::spawn(move || answer.send(asking.request("session/prompt", json!({}))));
+            answered
+        };
+        let answered = ask();
         read(
             child.stdout.take().unwrap(),
             &rpc,
@@ -14129,6 +14028,9 @@ esac; done"#,
             &untitled(),
         );
         assert_eq!(answered.recv().unwrap(), Ok(json!("read on")));
+
+        let answer = ask().recv_timeout(HANG).expect("answered, not hung");
+        assert_eq!(answer, Err(quit_error()));
     }
 
     /// A wait that runs out as the reader takes the answer gets that answer, so
@@ -14418,42 +14320,40 @@ exec sleep 30"#,
 
     #[cfg(unix)]
     #[test]
-    fn warm_is_a_no_op_when_another_adapter_is_already_connected() {
-        let host = Host::new(true, true, &serving());
-        let agent = warmed(&host);
-        let (child, group) = fake(&format!(
-            "{}\nexec sleep 30",
-            init(pinned(&ADAPTERS[1]).unwrap())
-        ));
-        let conn = Conn::open(
-            &ADAPTERS[1],
-            child,
-            group,
-            agent.changes.clone(),
-            agent.reader(),
-        )
-        .expect("initialized");
-        *agent.conn.lock().unwrap() = Some(Arc::new(conn));
-        assert!(running(&agent));
-
-        agent.warming().join().unwrap();
-        assert_eq!(host.spawned(), 0);
-        let held = agent.conn.lock().unwrap();
-        let conn = held.as_ref().expect("still connected");
-        assert_eq!(conn.agent.id, "codex");
-        assert!(conn.alive());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_warm_spawns_nothing_without_bun_nor_installs_unasked_without_the_vendors_cli() {
-        for (bun, cli) in [(false, true), (true, false)] {
+    fn a_warm_spawns_nothing_without_bun_or_the_vendors_cli_or_over_another_adapter() {
+        for (case, bun, cli, connected) in [
+            ("no Bun", false, true, false),
+            ("no CLI, which installs nothing unasked", true, false, false),
+            ("Codex already connected", true, true, true),
+        ] {
+            eprintln!("case: {case}");
             let host = Host::new(bun, cli, &serving());
             let agent = warmed(&host);
+            if connected {
+                let (child, group) = fake(&format!(
+                    "{}\nexec sleep 30",
+                    init(pinned(&ADAPTERS[1]).unwrap())
+                ));
+                let conn = Conn::open(
+                    &ADAPTERS[1],
+                    child,
+                    group,
+                    agent.changes.clone(),
+                    agent.reader(),
+                )
+                .expect("initialized");
+                *agent.conn.lock().unwrap() = Some(Arc::new(conn));
+                assert!(running(&agent), "{case}");
+            }
             agent.warming().join().unwrap();
-            assert_eq!(host.spawned(), 0, "{bun} {cli}");
-            assert!(host.logged("installed").is_empty(), "{bun} {cli}");
-            assert!(agent.conn.lock().unwrap().is_none());
+            assert_eq!(host.spawned(), 0, "{case}");
+            assert!(host.logged("installed").is_empty(), "{case}");
+            let held = agent.conn.lock().unwrap();
+            assert_eq!(
+                held.as_ref().map(|conn| (conn.agent.id, conn.alive())),
+                connected.then_some(("codex", true)),
+                "{case}"
+            );
         }
         let host = Host::new(true, false, &serving());
         let agent = warmed(&host);
@@ -15366,9 +15266,10 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
         }
     }
 
+    /// It says its turn's end, and runs on the running adapter whatever the desk last used.
     #[cfg(unix)]
     #[test]
-    fn a_wake_opens_a_chat_of_its_own_asks_it_once_says_its_end_and_leaves_the_desks_chat() {
+    fn a_wake_asks_once_in_a_chat_of_its_own_and_leaves_the_desks_chat_and_what_it_used() {
         let (agent, log) = answering();
         let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         let (_, mut left) = agent.frames(&s1).unwrap();
@@ -15376,9 +15277,12 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
             let book = agent.book.lock().unwrap();
             (book.last.clone(), book.used.clone())
         };
-        let (s2, said) = agent
-            .wake("d1", &woken())
-            .unwrap_or_else(|reply| panic!("{}", String::from_utf8_lossy(&reply.body)));
+        let wake = || {
+            agent
+                .wake("d1", &woken())
+                .unwrap_or_else(|reply| panic!("{}", String::from_utf8_lossy(&reply.body)))
+        };
+        let (s2, said) = wake();
         assert_ne!(s2, s1);
         until("the prompt", || {
             !prompted(&log, "session/prompt").is_empty()
@@ -15424,28 +15328,15 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
             assert!(!frame.starts_with("event: moved\n"), "{frame}");
         }
         assert_eq!(next_said(&said), "answer a", "the turn's end is said");
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_wake_runs_on_the_running_adapter_whatever_the_desk_last_used() {
-        let (agent, _) = answering();
-        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
         let codex = Used {
             agent: "codex".into(),
             config: serde_json::Map::new(),
         };
-        agent
-            .book
-            .lock()
-            .unwrap()
-            .used
-            .insert("d1".into(), codex.clone());
-        let (s2, _) = agent
-            .wake("d1", &woken())
-            .unwrap_or_else(|reply| panic!("{}", String::from_utf8_lossy(&reply.body)));
-        assert_ne!(s2, s1);
-        assert_eq!(agent.open(&s2).unwrap().1.agent, "claude");
+        (agent.book.lock().unwrap().used).insert("d1".into(), codex.clone());
+        let (s3, _) = wake();
+        assert!(s3 != s1 && s3 != s2, "{s3}");
+        assert_eq!(agent.open(&s3).unwrap().1.agent, "claude");
         assert!(running(&agent));
         assert!(agent.book.lock().unwrap().used["d1"] == codex, "used stays");
     }
@@ -15485,49 +15376,62 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
         }
     }
 
+    /// With Claude Code and Codex installed; Chrome is Claude Code's alone.
     #[cfg(unix)]
     #[test]
-    fn a_hand_with_no_last_desk_opens_claude_in_chrome() {
-        let host = Host::new(true, true, "exit 1").with_cli("codex");
-        let (mut agent, log) = answering();
-        agent.path = Some(host.path.clone());
-        let handed = agent.hand("d1", "Link Discord.", None);
-        assert_eq!(
-            handed.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&handed.body)
-        );
-        let news = news(&log);
-        assert!(
-            news.len() == 1 && news[0].contains(r#""extraArgs":{"chrome":null}"#),
-            "{news:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_hand_opens_codex_without_chrome_for_the_last_desk_on_it_or_a_pick_of_it() {
-        for (case, last, pick) in [
-            ("the last Desk on Codex", true, None),
+    fn a_hand_opens_the_agent_picked_or_the_last_desks_else_claude_in_chrome() {
+        for (case, last, pick, opens, chrome) in [
+            ("no last Desk", false, None, "claude", true),
+            ("the last Desk on Codex", true, None, "codex", false),
             (
                 "picked over Claude Code, installed first",
                 false,
                 Some("codex"),
+                "codex",
+                false,
             ),
         ] {
             eprintln!("case: {case}");
-            hand_opens_codex(last, pick);
+            let host = Host::new(true, true, "exit 1").with_cli("codex");
+            let (mut agent, log) = if opens == "codex" {
+                on_codex()
+            } else {
+                answering()
+            };
+            agent.path = Some(host.path.clone());
+            if last {
+                let mut book = agent.book.lock().unwrap();
+                book.last = Some("d0".into());
+                book.used.insert(
+                    "d0".into(),
+                    Used {
+                        agent: "codex".into(),
+                        config: serde_json::Map::new(),
+                    },
+                );
+            }
+            let handed = agent.hand("d1", "Link Discord.", pick);
+            assert_eq!(
+                handed.status,
+                200,
+                "{case}: {}",
+                String::from_utf8_lossy(&handed.body)
+            );
+            let news = news(&log);
+            assert_eq!(news.len(), 1, "{case}: {news:?}");
+            for args in ["extraArgs", r#""extraArgs":{"chrome":null}"#] {
+                assert_eq!(news[0].contains(args), chrome, "{case}: {news:?}");
+            }
+            assert_eq!(agent.book.lock().unwrap().used["d1"].agent, opens, "{case}");
         }
     }
 
-    /// Claude Code and Codex installed; a hand opens Codex, without Chrome,
-    /// by the last Desk's agent (`last`) or by `pick`.
+    /// A Agent on a fake Codex that answers by method, logging each line it hears to the
+    /// returned file.
     #[cfg(unix)]
-    fn hand_opens_codex(last: bool, pick: Option<&str>) {
-        let host = Host::new(true, true, "exit 1").with_cli("codex");
+    fn on_codex() -> (Agent, PathBuf) {
         let codex = &ADAPTERS[1];
-        let agent = host.agent(tempfile::tempdir().unwrap().keep());
+        let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
         let log = agent.state.join("heard");
         let script = format!(
             r#"while read -r l; do printf '%s\n' "$l" >> '{log}'
@@ -15549,30 +15453,7 @@ esac; done"#,
         let conn =
             Conn::open(codex, child, group, Stamper::booted(), untitled()).expect("initialized");
         *agent.conn.lock().unwrap() = Some(Arc::new(conn));
-        if last {
-            let mut book = agent.book.lock().unwrap();
-            book.last = Some("d0".into());
-            book.used.insert(
-                "d0".into(),
-                Used {
-                    agent: "codex".into(),
-                    config: serde_json::Map::new(),
-                },
-            );
-        }
-        let handed = agent.hand("d1", "Link Discord.", pick);
-        assert_eq!(
-            handed.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&handed.body)
-        );
-        let news = news(&log);
-        assert!(
-            news.len() == 1 && !news[0].contains("extraArgs"),
-            "codex gets no extraArgs: {news:?}"
-        );
-        assert_eq!(agent.book.lock().unwrap().used["d1"].agent, "codex");
+        (agent, log)
     }
 
     #[cfg(unix)]
@@ -15970,33 +15851,17 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"s1","c
         );
     }
 
-    #[test]
-    fn a_finished_call_is_forgotten_unless_an_act_was_tagged_to_it() {
-        let (agent, feed) = acting();
-        feed("c1", open_call("t1", &json!({ "price": 1 })));
-        assert_eq!(
-            agent.call_of("c1", ANNOTATE, &json!({ "price": 1 })),
-            Some("t1".into())
-        );
-        feed("c1", open_call("t2", &json!({ "price": 2 })));
-        feed("c1", open_call("t3", &json!({ "price": 3 })));
-        feed("c1", open_call("t4", &json!({ "price": 4 })));
-        for (id, status) in [("t1", "completed"), ("t2", "completed"), ("t3", "failed")] {
-            feed(
-                "c1",
-                json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": status }),
-            );
-        }
-        let chat = agent.held.lock().unwrap().get("c1").cloned().unwrap();
-        let mut kept: Vec<String> = chat.calls.lock().unwrap().keys().cloned().collect();
-        kept.sort_unstable();
-        assert_eq!(kept, ["t1", "t4"], "the tagged act's call and the open one");
-    }
-
+    /// Once finished, a call is forgotten unless an act was tagged to it.
     #[test]
     fn an_act_is_tagged_to_the_one_open_unclaimed_call_of_its_chat_route_and_body() {
         let body = json!({ "price": 1 });
         let (agent, feed) = acting();
+        let end = |id: &str, status: &str| {
+            feed(
+                "c1",
+                json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": status }),
+            );
+        };
         feed("c1", open_call("t1", &body));
         for (case, chat, route, body) in [
             (
@@ -16020,28 +15885,31 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"s1","c
         feed("c1", open_call("t2", &body));
         assert_eq!(agent.call_of("c1", ANNOTATE, &body), Some("t2".into()));
 
-        for status in ["completed", "failed"] {
-            let (agent, feed) = acting();
-            feed("c1", open_call("t1", &body));
-            feed(
-                "c1",
-                json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": status }),
-            );
+        for (id, status) in [("t3", "completed"), ("t4", "failed")] {
+            feed("c1", open_call(id, &body));
+            end(id, status);
             assert_eq!(agent.call_of("c1", ANNOTATE, &body), None, "{status}");
         }
 
-        let (agent, feed) = acting();
-        feed("c1", open_call("t1", &body));
-        feed("c1", open_call("t2", &body));
+        feed("c1", open_call("t5", &body));
+        feed("c1", open_call("t6", &body));
         assert_eq!(agent.call_of("c1", ANNOTATE, &body), None, "two open");
-        feed(
-            "c1",
-            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" }),
-        );
+        end("t5", "completed");
         assert_eq!(
             agent.call_of("c1", ANNOTATE, &body),
-            Some("t2".into()),
+            Some("t6".into()),
             "neither was claimed"
+        );
+
+        feed("c1", open_call("t7", &json!({ "price": 4 })));
+        end("t1", "completed");
+        let chat = agent.held.lock().unwrap().get("c1").cloned().unwrap();
+        let mut kept: Vec<String> = chat.calls.lock().unwrap().keys().cloned().collect();
+        kept.sort_unstable();
+        assert_eq!(
+            kept,
+            ["t1", "t2", "t6", "t7"],
+            "each tagged act's call, finished or not, and the open one"
         );
     }
 

@@ -1461,10 +1461,10 @@ mod tests {
         assert_eq!(trade.conditions, vec!["@", "T"]);
     }
 
+    /// Taji's price bases and timeframes in Alpaca's words. `SplitSpinoff` MUST stay
+    /// `split,spin-off`: a change silently re-bases every stored daily bar.
     #[test]
-    fn alpaca_adjustment_maps_bases() {
-        // SplitSpinoff MUST stay `split,spin-off`: a change silently re-bases every
-        // stored daily bar.
+    fn each_basis_and_timeframe_has_alpacas_word() {
         for (adj, want) in [
             (Adjustment::SplitSpinoff, "split,spin-off"),
             (Adjustment::Split, "split"),
@@ -1473,15 +1473,15 @@ mod tests {
         ] {
             assert_eq!(alpaca_adjustment(adj), want, "{adj:?}");
         }
-    }
-
-    #[test]
-    fn alpaca_interval_maps_known_timeframes() {
-        assert_eq!(alpaca_interval(Timeframe::OneMinute), Some("1Min"));
-        assert_eq!(alpaca_interval(Timeframe::FifteenMinute), Some("15Min"));
-        assert_eq!(alpaca_interval(Timeframe::OneHour), Some("1Hour"));
-        assert_eq!(alpaca_interval(Timeframe::Daily), Some("1Day"));
-        assert_eq!(alpaca_interval(Timeframe::Weekly), Some("1Week"));
+        for (tf, want) in [
+            (Timeframe::OneMinute, "1Min"),
+            (Timeframe::FifteenMinute, "15Min"),
+            (Timeframe::OneHour, "1Hour"),
+            (Timeframe::Daily, "1Day"),
+            (Timeframe::Weekly, "1Week"),
+        ] {
+            assert_eq!(alpaca_interval(tf), Some(want), "{tf:?}");
+        }
     }
 
     /// A loopback vendor answering `body` to each of `n` requests, sending
@@ -1522,16 +1522,18 @@ mod tests {
     }
 
     /// A pair's bars, snapshot, trades and quotes are asked of `us-1`, the
-    /// location that prints (its stream: `live`'s `a_pair_streams_on_the_crypto_socket`).
+    /// location that prints (its stream: `live`'s `a_pair_streams_on_the_crypto_socket`), and its
+    /// asset row on the trading host, the slash encoded.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_pairs_data_reads_us_1() {
+    async fn a_pairs_data_reads_us_1_and_its_asset_the_trading_host() {
         let (base, lines) = stub(
             4,
             r#"{"bars":{},"snapshots":{},"trades":{},"quotes":{},"next_page_token":null}"#,
         );
+        let (trading, assets) = stub(1, r#"{"symbol":"BTC/USD","price_increment":"1"}"#);
         let c = AlpacaClient::new(
             crate::test_login(),
-            PAPER_TRADING_URL,
+            &trading,
             Arc::new(ratelimit::RateLimits::new()),
         )
         .with_data_url(&base);
@@ -1560,20 +1562,9 @@ mod tests {
             let path = format!("GET /v1beta3/crypto/us-1/{read}?");
             assert!(line.starts_with(&path), "{asked:?}");
         }
-    }
-
-    /// A pair's asset row is asked on the trading host with its slash encoded.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_pair_asks_its_asset_with_the_slash_encoded() {
-        let (base, lines) = stub(1, r#"{"symbol":"BTC/USD","price_increment":"1"}"#);
-        let c = AlpacaClient::new(
-            crate::test_login(),
-            &base,
-            Arc::new(ratelimit::RateLimits::new()),
-        );
         let row = c.get_asset(&it("crypto:BTC/USD")).await.unwrap();
         assert_eq!(row["price_increment"], "1");
-        assert_eq!(lines.recv().unwrap(), "GET /v2/assets/BTC%2FUSD HTTP/1.1");
+        assert_eq!(assets.recv().unwrap(), "GET /v2/assets/BTC%2FUSD HTTP/1.1");
     }
 
     /// The night's tape is Blue Ocean ATS, `feed=boats` on the equity bars
@@ -1678,6 +1669,9 @@ mod tests {
         assert!(asked[1].contains("timeframe=1Hour") && asked[1].contains("&feed=sip&"));
         assert!(asked[2].contains("timeframe=1Hour") && asked[2].contains("&feed=boats&"));
         assert!(asked[3].contains("/crypto/") && asked[3].contains("timeframe=4Hour"));
+        for stock in &asked[..3] {
+            assert!(stock.contains("&adjustment=split,spin-off"), "{stock}");
+        }
     }
 
     /// A `24h` read is SIP's minutes from 04:00 to 20:00 ET and Blue Ocean's
@@ -1761,7 +1755,8 @@ mod tests {
         let asked: Vec<String> = lines.try_iter().collect();
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert!(
-            asked[0].starts_with("GET /v2/stocks/bars?symbols=A,B&"),
+            asked[0].starts_with("GET /v2/stocks/bars?symbols=A,B&")
+                && asked[0].contains("&adjustment=split,spin-off"),
             "{asked:?}"
         );
     }

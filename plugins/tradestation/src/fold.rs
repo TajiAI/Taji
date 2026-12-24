@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn a_leg_with_no_price_is_distinguishable_from_one_that_is_merely_unchanged() {
+    fn a_leg_has_no_book_until_a_price_arrives_and_none_again_after_a_reconnect() {
         let mut s = FoldState::new();
         let b = s.fold(
             "WING",
@@ -291,19 +291,48 @@ mod tests {
         assert!(b.has_never_priced(), "sizes and times are not a book");
         let b = s.fold("WING", &json!({"Bid":0.05}));
         assert!(!b.has_never_priced());
+
+        s.fold(
+            "WING",
+            &json!({"Bid":1.20,"BidSize":10,"MarketFlags":{"IsDelayed":false}}),
+        );
+        s.reset();
+        assert!(
+            s.book("WING").is_none(),
+            "held state must not survive a reconnect"
+        );
+
+        // And the post-reconnect state starts clean: no pre-outage field can leak
+        // through as though it were still current. A size-only first frame is the
+        // sharpest case -- it proves the old Bid is gone rather than merely
+        // overwritten, and that the leg is correctly reported as having no book.
+        let b = s.fold("WING", &json!({"BidSize":40}));
+        assert_eq!(b.get("Bid"), None, "the pre-outage bid must not survive");
+        assert_eq!(
+            b.get("MarketFlags"),
+            None,
+            "not even sticky fields survive a reset"
+        );
+        assert!(b.has_never_priced(), "a size is not a book");
     }
 
-    /// The folded snapshot pairs a fresh size with a stale price.
+    /// After a size-only delta the folded snapshot pairs a fresh size with a stale
+    /// price and still reads `Bid 1.20`: the skew says so, and only `observed_now`
+    /// can say which fields the venue restated, a null included.
     #[test]
-    fn a_price_less_frame_skews_the_pair_and_a_coherent_update_does_not() {
+    fn a_price_a_frame_did_not_state_is_unobserved_and_skewed_from_its_fresh_size() {
         let mut s = FoldState::new();
-        s.fold(
+        let b = s.fold(
             "W",
             &json!({"Bid":1.20,"BidSize":10,"Ask":1.30,"AskSize":9}),
         );
         assert!(
-            s.book("W").unwrap().price_size_skew().is_empty(),
+            b.price_size_skew().is_empty(),
             "a full snapshot is coherent"
+        );
+        assert!(
+            b.observed_now("Bid") && b.observed_now("Ask"),
+            "a snapshot states both"
         );
 
         // The representative observed late frame: sizes, no prices.
@@ -312,35 +341,10 @@ mod tests {
             b.price_size_skew(),
             [("Bid", "BidSize", 1), ("Ask", "AskSize", 1)]
         );
-        // The book now says "bid 1.20 x 25" -- a pairing that never existed.
+        // The book now says "bid 1.20 x 25" -- a pairing that never existed, and it
+        // reads identically to a restated one. That is the whole point.
         assert_eq!(b.get("Bid"), Some(&json!(1.20)));
         assert_eq!(b.get("BidSize"), Some(&json!(25)));
-
-        let mut s = FoldState::new();
-        s.fold("W", &json!({"Bid":1.20,"BidSize":10}));
-        let b = s.fold("W", &json!({"Bid":1.25,"BidSize":11}));
-        assert!(
-            b.price_size_skew().is_empty(),
-            "both halves updated together"
-        );
-    }
-
-    /// The provenance folding destroys: after a size-only delta the book still
-    /// reads `Bid 1.20`, and only `observed_now` can say the venue did not
-    /// restate it.
-    #[test]
-    fn observed_now_is_what_the_last_frame_stated_a_null_included() {
-        let mut s = FoldState::new();
-        let b = s.fold(
-            "W",
-            &json!({"Bid":1.20,"BidSize":10,"Ask":1.30,"AskSize":9}),
-        );
-        assert!(
-            b.observed_now("Bid") && b.observed_now("Ask"),
-            "a snapshot states both"
-        );
-
-        let b = s.fold("W", &json!({"BidSize":25,"AskSize":40}));
         assert!(
             !b.observed_now("Bid"),
             "a size tick is not evidence about the price"
@@ -350,14 +354,20 @@ mod tests {
             b.observed_now("BidSize"),
             "what the frame DID say is still observed"
         );
-        // The book reads identically to a restated one. That is the whole point.
-        assert_eq!(b.get("Bid"), Some(&json!(1.20)));
 
         // One side restated is one side observed -- a pinned ask on a deep-OTM
         // wing while the bid moves is normal under a delta encoding, not a fault.
         let b = s.fold("W", &json!({"Bid":1.22}));
         assert!(b.observed_now("Bid"));
         assert!(!b.observed_now("Ask"));
+
+        let mut s = FoldState::new();
+        s.fold("W", &json!({"Bid":1.20,"BidSize":10}));
+        let b = s.fold("W", &json!({"Bid":1.25,"BidSize":11}));
+        assert!(
+            b.price_size_skew().is_empty(),
+            "both halves updated together"
+        );
 
         // A field the book never carried is absent from the stale set too, so reading
         // that set by absence would call it fresh.
@@ -377,33 +387,6 @@ mod tests {
         let b = s.fold("W", &json!({"Bid":null}));
         assert_eq!(b.get("Bid"), Some(&Value::Null));
         assert!(b.observed_now("Bid"));
-    }
-
-    #[test]
-    fn reconnect_resets_rather_than_merges() {
-        let mut s = FoldState::new();
-        s.fold(
-            "W",
-            &json!({"Bid":1.20,"BidSize":10,"MarketFlags":{"IsDelayed":false}}),
-        );
-        s.reset();
-        assert!(
-            s.book("W").is_none(),
-            "held state must not survive a reconnect"
-        );
-
-        // And the post-reconnect state starts clean: no pre-outage field can leak
-        // through as though it were still current. A size-only first frame is the
-        // sharpest case -- it proves the old Bid is gone rather than merely
-        // overwritten, and that the leg is correctly reported as having no book.
-        let b = s.fold("W", &json!({"BidSize":40}));
-        assert_eq!(b.get("Bid"), None, "the pre-outage bid must not survive");
-        assert_eq!(
-            b.get("MarketFlags"),
-            None,
-            "not even sticky fields survive a reset"
-        );
-        assert!(b.has_never_priced(), "a size is not a book");
     }
 
     #[test]

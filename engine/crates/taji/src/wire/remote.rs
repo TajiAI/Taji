@@ -1974,9 +1974,18 @@ pub(crate) mod tests {
         assert!(sign_in(&mut remote, &mut soft, &paired, T0).is_ok());
     }
 
+    /// A pairing code opens to itself alone, for ten minutes, until it is closed, replaced
+    /// or paired with: another is refused while one is live, and none is live otherwise.
     #[test]
-    fn a_code_lapses_after_ten_minutes() {
+    fn a_code_pairs_one_phone_within_ten_minutes_and_a_wrong_one_none() {
         let mut remote = remote();
+        assert_eq!(
+            remote.pair_options("abcdefgh", "iPhone", T0),
+            Err(Refused::NoCode),
+            "none minted"
+        );
+        assert_eq!(Refused::NoCode.wire(), Code::NoCode);
+
         let code = remote.mint(T0);
         assert_eq!(code.len(), CODE_LEN);
         assert!(code.bytes().all(|b| b.is_ascii_lowercase() && b != b'l'));
@@ -1985,59 +1994,49 @@ pub(crate) mod tests {
             remote.pair_options(&code, "iPhone", T0 + 600),
             Err(Refused::Lapsed)
         );
+        assert_eq!(Refused::Lapsed.wire().status(), 410);
 
         let code = remote.mint(T0);
         remote.close();
         assert_eq!(
             remote.pair_options(&code, "iPhone", T0),
-            Err(Refused::Lapsed)
+            Err(Refused::Lapsed),
+            "closed"
         );
 
         let old = remote.mint(T0);
-        let new = remote.mint(T0);
+        let code = remote.mint(T0);
         assert_eq!(
             remote.pair_options(&old, "iPhone", T0),
             Err(Refused::Code),
             "a new mint replaces the old"
         );
-        assert!(remote.pair_options(&new, "iPhone", T0).is_ok());
-    }
+        assert_eq!(Refused::Code.wire(), Code::Code);
+        assert!(remote.pair_options(&code, "iPhone", T0).is_ok());
 
-    #[test]
-    fn a_wrong_code_is_401_and_no_code_404() {
-        let mut remote = remote();
-        assert_eq!(
-            remote.pair_options("abcdefgh", "iPhone", T0),
-            Err(Refused::NoCode)
-        );
-        assert_eq!(Refused::NoCode.wire(), Code::NoCode);
-        let code = remote.mint(T0);
         let wrong = if code == "abcdefgh" {
             "abcdefgk"
         } else {
             "abcdefgh"
         };
-        assert_eq!(remote.pair_options(wrong, "iPhone", T0), Err(Refused::Code));
-        assert_eq!(
-            remote.pair_options(&code[..CODE_LEN - 1], "iPhone", T0),
-            Err(Refused::Code)
-        );
-        assert_eq!(
-            remote.pair_options(&format!("{code}a"), "iPhone", T0),
-            Err(Refused::Code)
-        );
         let mut flipped = code.clone().into_bytes();
         flipped[CODE_LEN - 1] = if flipped[CODE_LEN - 1] == b'a' {
             b'b'
         } else {
             b'a'
         };
-        assert_eq!(
-            remote.pair_options(std::str::from_utf8(&flipped).unwrap(), "iPhone", T0),
-            Err(Refused::Code)
-        );
-        assert_eq!(Refused::Code.wire(), Code::Code);
-        assert_eq!(Refused::Lapsed.wire().status(), 410);
+        for guess in [
+            wrong,
+            &code[..CODE_LEN - 1],
+            &format!("{code}a"),
+            std::str::from_utf8(&flipped).unwrap(),
+        ] {
+            assert_eq!(
+                remote.pair_options(guess, "iPhone", T0),
+                Err(Refused::Code),
+                "{guess} for {code}"
+            );
+        }
 
         let mut soft = SoftPasskey::new(true);
         let (id, options) = remote.pair_options(&code, "iPhone", T0).unwrap();
@@ -2054,8 +2053,10 @@ pub(crate) mod tests {
         );
     }
 
+    /// A token is by hand for 300 seconds. A step-up buys one by hand again, which
+    /// revokes the token it replaces, and no other, when it is first heard.
     #[test]
-    fn a_device_token_is_by_hand_for_300s() {
+    fn a_step_up_renews_the_300s_by_hand_and_its_first_use_revokes_the_token_it_replaces_alone() {
         let mut remote = remote();
         let mut soft = SoftPasskey::new(true);
         let paired = paired(&mut remote, &mut soft, T0);
@@ -2069,69 +2070,49 @@ pub(crate) mod tests {
             Some((device.clone(), false))
         );
 
+        let now = T0 + 400;
+        let other = sign_in(&mut remote, &mut soft, &paired, now).unwrap();
         let by = Some((device.as_str(), paired.token.as_str()));
-        let (id, options) = remote.challenge(by, T0 + 400).unwrap();
-        assert_eq!(options["allowCredentials"][0]["id"], paired.accepted[0]);
-        let assertion = get(&mut soft, options, origin(), &paired);
-        let stepped = remote
-            .token(&id, &assertion, false, &NOWHERE, T0 + 400)
-            .unwrap();
-        assert_eq!(
-            remote.device_of(&stepped.token, T0 + 400),
-            Some((device.clone(), true))
-        );
-        assert_eq!(
-            remote.device_of(&paired.token, T0 + 400),
-            Some((device.clone(), false)),
-            "live until the new token is first heard"
-        );
-        assert_eq!(
-            remote.hear(&stepped.token, &NOWHERE, T0 + 400),
-            Some((device, true))
-        );
-        assert_eq!(remote.device_of(&paired.token, T0 + 400), None);
-    }
-
-    #[test]
-    fn a_step_up_revokes_the_token_it_replaces_alone_at_the_new_ones_first_use() {
-        let mut remote = remote();
-        let mut soft = SoftPasskey::new(true);
-        let paired = paired(&mut remote, &mut soft, T0);
-        let other = sign_in(&mut remote, &mut soft, &paired, T0).unwrap();
-        let device = remote.devices()[0].id.clone();
-        let by = Some((device.as_str(), paired.token.as_str()));
-
-        let (id, options) = remote.challenge(by, T0).unwrap();
+        let (id, options) = remote.challenge(by, now).unwrap();
         let mut forged = get(&mut soft, options, origin(), &paired);
         forged["response"]["signature"] = paired.user_id.clone().into();
         assert_eq!(
-            remote.token(&id, &forged, false, &NOWHERE, T0).err(),
+            remote.token(&id, &forged, false, &NOWHERE, now).err(),
             Some(Refused::Passkey)
         );
-        assert!(
-            remote.device_of(&paired.token, T0).is_some(),
+        assert_eq!(
+            remote.device_of(&paired.token, now),
+            Some((device.clone(), false)),
             "a failed step-up revokes nothing"
         );
 
-        let (id, options) = remote.challenge(by, T0).unwrap();
+        let (id, options) = remote.challenge(by, now).unwrap();
+        assert_eq!(options["allowCredentials"][0]["id"], paired.accepted[0]);
         let assertion = get(&mut soft, options, origin(), &paired);
-        let stepped = remote.token(&id, &assertion, false, &NOWHERE, T0).unwrap();
-        assert!(remote.hear(&paired.token, &NOWHERE, T0).is_some());
-        assert!(remote.hear(&other.token, &NOWHERE, T0).is_some());
-        assert!(
-            remote.device_of(&paired.token, T0).is_some(),
-            "a new token never presented revokes nothing"
-        );
+        let stepped = remote.token(&id, &assertion, false, &NOWHERE, now).unwrap();
         assert_eq!(
-            remote.hear(&stepped.token, &NOWHERE, T0),
+            remote.device_of(&stepped.token, now),
             Some((device.clone(), true))
         );
-        assert_eq!(remote.device_of(&paired.token, T0), None);
+        assert!(remote.hear(&paired.token, &NOWHERE, now).is_some());
+        assert!(remote.hear(&other.token, &NOWHERE, now).is_some());
         assert_eq!(
-            remote.device_of(&other.token, T0),
+            remote.device_of(&paired.token, now),
+            Some((device.clone(), false)),
+            "live until the new token is first heard"
+        );
+
+        assert_eq!(
+            remote.hear(&stepped.token, &NOWHERE, now),
             Some((device.clone(), true))
         );
-        assert_eq!(remote.device_of(&stepped.token, T0), Some((device, true)));
+        assert_eq!(remote.device_of(&paired.token, now), None);
+        assert_eq!(
+            remote.device_of(&other.token, now),
+            Some((device.clone(), true)),
+            "another sign-in's token is not the one replaced"
+        );
+        assert_eq!(remote.device_of(&stepped.token, now), Some((device, true)));
     }
 
     #[test]
@@ -2201,8 +2182,11 @@ pub(crate) mod tests {
         remote.token(&id, &assertion, false, &NOWHERE, T0).unwrap()
     }
 
+    /// A device's sessions, newest sign-in first: a sign-in opens one, a step-up keeps
+    /// it, a token heard moves its own's seen and where from, and one whose tokens
+    /// lapsed is not listed.
     #[test]
-    fn a_sign_in_opens_a_session_and_a_step_up_keeps_it() {
+    fn a_session_is_listed_from_its_sign_in_to_its_last_tokens_lapse() {
         let mut remote = remote();
         let mut soft = SoftPasskey::new(true);
         let paired = paired(&mut remote, &mut soft, T0);
@@ -2251,8 +2235,39 @@ pub(crate) mod tests {
         let stepped = step_up(&mut remote, &mut soft, &signed, &paired);
         remote.hear(&stepped.token, &NOWHERE, T0 + 20);
         let sessions = remote.sessions(&device, Some(&stepped.token), T0 + 20);
-        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions.len(), 2, "a step-up opens none");
         assert_eq!((&sessions[0].id, sessions[0].current), (&opened, true));
+
+        let caller = from("203.0.113.9", RemoteVia::Internet);
+        assert!(remote.hear(&paired.token, &caller, T0 + 60).is_some());
+        let session = &remote.sessions(&device, None, T0 + 60)[1];
+        assert_eq!(
+            (
+                session.signed_in_utc,
+                session.seen_utc,
+                session.ip.as_deref(),
+                session.via,
+                session.current
+            ),
+            (
+                T0,
+                T0 + 60,
+                Some("203.0.113.9"),
+                Some(RemoteVia::Internet),
+                false
+            )
+        );
+        assert!(remote.hear(&paired.token, &NOWHERE, T0 + 70).is_some());
+        let session = &remote.sessions(&device, None, T0 + 70)[1];
+        assert_eq!(
+            (session.ip.as_deref(), session.via),
+            (None, None),
+            "the last request's"
+        );
+
+        // The pairing's token and the step-up's are both minted at `T0`.
+        assert_eq!(remote.sessions(&device, None, T0 + TOKEN_SECS - 1).len(), 2);
+        assert!(remote.sessions(&device, None, T0 + TOKEN_SECS).is_empty());
     }
 
     #[test]
@@ -2294,40 +2309,6 @@ pub(crate) mod tests {
         remote.forget(&device).unwrap();
         assert!(!remote.frames(&other.frames, T0));
         assert!(!self::remote().frames(&signed.frames, T0), "a relaunch");
-    }
-
-    #[test]
-    fn hearing_a_token_moves_its_sessions_seen_and_where_from() {
-        let mut remote = remote();
-        let mut soft = SoftPasskey::new(true);
-        let paired = paired(&mut remote, &mut soft, T0);
-        let device = remote.devices()[0].id.clone();
-        let caller = from("203.0.113.9", RemoteVia::Internet);
-        assert!(remote.hear(&paired.token, &caller, T0 + 60).is_some());
-        let session = &remote.sessions(&device, None, T0 + 60)[0];
-        assert_eq!(
-            (
-                session.signed_in_utc,
-                session.seen_utc,
-                session.ip.as_deref(),
-                session.via,
-                session.current
-            ),
-            (
-                T0,
-                T0 + 60,
-                Some("203.0.113.9"),
-                Some(RemoteVia::Internet),
-                false
-            )
-        );
-        assert!(remote.hear(&paired.token, &NOWHERE, T0 + 70).is_some());
-        let session = &remote.sessions(&device, None, T0 + 70)[0];
-        assert_eq!(
-            (session.ip.as_deref(), session.via),
-            (None, None),
-            "the last request's"
-        );
     }
 
     #[test]
@@ -2387,16 +2368,6 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(Refused::Token.wire(), Code::Token);
-    }
-
-    #[test]
-    fn a_session_whose_tokens_lapsed_is_not_listed() {
-        let mut remote = remote();
-        let mut soft = SoftPasskey::new(true);
-        paired(&mut remote, &mut soft, T0);
-        let device = remote.devices()[0].id.clone();
-        assert_eq!(remote.sessions(&device, None, T0 + TOKEN_SECS - 1).len(), 1);
-        assert!(remote.sessions(&device, None, T0 + TOKEN_SECS).is_empty());
     }
 
     /// A [`Remote`] on [`HOST`] kept in `file`, serving.

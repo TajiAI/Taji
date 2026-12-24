@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use taji_gex::model::{self, Contract, Opts, Right};
 use taji_gex::{
     Day, Priced, UNQUOTED, UNSTATED, clock, curve, expiries, history, levels, live_close, opts,
-    price_batch, price_day, prior_close, read_now, strikes, unheld,
+    price_batch, price_day, prior_close, read_now, strikes,
 };
 use taji_sdk::hub::{Bars, Batch, Chain, Chains};
 use taji_sdk::{Decimal, Missing, Refusal, ScanFrame, Scanned};
@@ -216,13 +216,42 @@ fn a_batch_makes_each_products_row_from_the_models_figures() {
     );
 }
 
+/// Overnight a stock's options have no quotes but for a few far contracts, whose exposure alone is not
+/// the chain's: its wall would be a strike nobody trades near. An expired contract has no quote and no
+/// exposure: it is not counted against those that do.
 #[test]
-fn no_spot_is_no_row() {
+fn a_chain_of_no_spot_or_less_than_half_its_open_interest_quoted_is_no_row() {
     let fixture = fixture();
     let now_utc = fixture["now_utc"].as_i64().unwrap();
-    let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
-    let b = batch(chain_rows(&fixture, now_utc, None), now_utc, None);
-    assert!(first_batch(&b, &o).is_none());
+    // Open interest of 1,000 and 2,000 at the 4 December expiry, 3,000 at the 18 December one.
+    let [whole, _] = a_whole_read_then_one_expiry();
+    let unquoted = |n: usize| {
+        let mut rows = whole.clone();
+        rows[..n].iter_mut().for_each(|c| c.iv = None);
+        rows
+    };
+    let mut under_half = unquoted(2);
+    under_half[2].open_interest = Some(price(2_999.0));
+    let mut expired = whole.clone();
+    for c in &mut expired[..2] {
+        (c.expiry, c.iv, c.open_interest) = ("2026-11-27".into(), None, Some(price(9_000.0)));
+    }
+    let wall = Some(Some(price(6100.0)));
+    for (case, rows, at, want) in [
+        (
+            "no spot",
+            chain_rows(&fixture, now_utc, None),
+            now_utc,
+            None,
+        ),
+        ("5,000 of 6,000", unquoted(1), TEN, wall),
+        ("3,000 of 6,000", unquoted(2), TEN, wall),
+        ("2,999 of 5,999", under_half, TEN, None),
+        ("two contracts expired", expired, TEN, wall),
+    ] {
+        let priced = first_batch(&batch(rows, at, None), &gamma());
+        assert_eq!(priced.map(|p| levels(&p).call_wall), want, "{case}");
+    }
 }
 
 /// Each product's row off a delayed live batch says how late it runs; a held day's, read off the
@@ -256,30 +285,44 @@ fn a_delayed_live_batchs_rows_are_marked_a_held_days_are_not() {
     assert_eq!(marks(&live), [(None, None); 4]);
 }
 
+/// A frame ends anywhere, so a snapshot may span two.
 #[test]
 fn each_held_snapshot_is_a_row_at_its_own_time_and_spot() {
     let fixture = fixture();
     let now_utc = fixture["now_utc"].as_i64().unwrap();
-    let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
-    for (case, earlier, [spot, later_spot], later_us) in [
+    for (case, earlier, [spot, later_spot], later_us, cut) in [
         (
             "an hour apart at one spot",
             now_utc - 3_600,
             [6000.0, 6000.0],
             0,
+            None,
         ),
-        ("in one second", now_utc, [6000.0, 6100.0], 500_000),
-        ("a minute apart", now_utc - 60, [5950.0, 6050.0], 0),
+        ("in one second", now_utc, [6000.0, 6100.0], 500_000, None),
+        ("a minute apart", now_utc - 60, [5950.0, 6050.0], 0, None),
+        (
+            "a snapshot of two frames",
+            now_utc - 60,
+            [6000.0, 6000.0],
+            0,
+            Some(3),
+        ),
     ] {
         let mut rows = chain_rows(&fixture, earlier, Some(&spot.to_string()));
         let mut later = chain_rows(&fixture, now_utc, Some(&later_spot.to_string()));
         later.iter_mut().for_each(|c| c.snapshot_dt += later_us);
-        rows.extend(later);
+        let frames = match cut {
+            Some(at) => {
+                let rest = rows.split_off(at);
+                vec![rows, rest, later]
+            }
+            None => vec![[rows, later].concat()],
+        };
 
         let priced = price_day(
-            scanned([rows]),
+            scanned(frames),
             |_| unreachable!("every row states its spot"),
-            &o,
+            &gamma(),
         )
         .unwrap();
         assert_eq!(
@@ -306,51 +349,6 @@ fn each_held_snapshot_is_a_row_at_its_own_time_and_spot() {
 fn snapshot_at(fixture: &Value, spot: f64, ts: i64) -> model::Snapshot {
     let o = opts("gamma", "all", "usd", 4.0, 15.0, false);
     model::snapshot(&contracts(fixture), spot, ts, &o).unwrap()
-}
-
-/// A frame ends anywhere, so a snapshot may span two.
-#[test]
-fn a_snapshot_of_two_frames_is_one_row() {
-    let fixture = fixture();
-    let now_utc = fixture["now_utc"].as_i64().unwrap();
-    let mut first = chain_rows(&fixture, now_utc - 60, Some("6000"));
-    let rest = first.split_off(3);
-    let priced = price_day(
-        scanned([first, rest, chain_rows(&fixture, now_utc, Some("6000"))]),
-        |_| unreachable!("every row states its spot"),
-        &gamma(),
-    )
-    .unwrap();
-    assert_eq!(
-        priced.iter().map(|p| p.ts_utc).collect::<Vec<_>>(),
-        [now_utc - 60, now_utc]
-    );
-    assert_eq!(
-        priced[0].snapshot,
-        snapshot_at(&fixture, 6000.0, now_utc - 60)
-    );
-}
-
-#[test]
-fn a_day_the_store_lacks_is_the_scans_refusal() {
-    let error = json!({ "error": "fetch_first", "reason": "fetch the span first" });
-    let lacking = Missing {
-        product: "chains".into(),
-        symbol: "index:$SPX".into(),
-        timeframe: None,
-        error: error.as_object().unwrap().clone(),
-        status: 409,
-    };
-    let r = price_day(
-        [Scanned::Missing(vec![lacking])].into_iter(),
-        |_| unreachable!("no snapshot"),
-        &gamma(),
-    )
-    .map(|_| ());
-    assert_eq!(
-        r.unwrap_err(),
-        Refusal::new(409, "fetch_first", "fetch the span first")
-    );
 }
 
 /// 10:00 in New York on Monday 2026-11-30.
@@ -696,34 +694,71 @@ fn a_refused_history_bars_read_refuses_the_ask() {
     assert_eq!(r.unwrap_err().status, 429);
 }
 
-/// A span holding no chain day answers why, not an empty table, unless its item holds others: the
-/// kernel asks a product's uncovered head alone, which may end before the item's first held day.
+/// A span holding no chain day answers why, not an empty table, a shut day's empty answer being no held
+/// one, unless its item was held: while its options had no quote, or on another day, since the kernel
+/// asks a product's uncovered head alone, which may end before the item's first held day.
 #[test]
 fn a_history_of_no_held_chain_day_is_refused_unless_the_item_holds_another() {
+    let error = json!({ "error": "fetch_first", "reason": "fetch the span first" });
+    let lacking = || {
+        let missing = Missing {
+            product: "chains".into(),
+            symbol: "index:$SPX".into(),
+            timeframe: None,
+            error: error.as_object().unwrap().clone(),
+            status: 409,
+        };
+        price_day(
+            [Scanned::Missing(vec![missing])].into_iter(),
+            |_| unreachable!("no snapshot"),
+            &gamma(),
+        )
+    };
+    let refused = lacking().map(|_| ()).unwrap_err();
+    assert_eq!(
+        refused,
+        Refusal::new(409, "fetch_first", "fetch the span first"),
+        "the scan's own"
+    );
+
     let t = et(Date::constant(2026, 12, 8), 10);
-    let read = |holds| {
-        let unheld = |_| Err(Refusal::new(409, "fetch_first", "fetch the span first"));
-        let bars = |_, _| -> Result<Batch<Bars>, Refusal> { panic!("no snapshot, no bars read") };
+    let monday = Date::constant(2026, 12, 7);
+    let saturday = et(Date::constant(2026, 12, 5), 0);
+    let open = et(monday, 0);
+    let bars = |_, _| -> Result<Batch<Bars>, Refusal> { panic!("no snapshot, no bars read") };
+    // Its days before `shut` answer empty.
+    let read = |(from, to): (i64, i64), shut: i64, held: Option<bool>| {
+        let day = |at: i64| match at < shut {
+            true => Ok(Vec::new()),
+            false => lacking(),
+        };
         // The next New York day: the span is past.
-        let now = |held| {
-            assert_ne!(holds, Some(true), "a priced day is held");
+        let now = |read| {
+            assert_ne!(held, Some(true), "held and quoted, so nothing is read now");
             read_now(
-                (t, t + 86_400),
-                held,
+                (to, to + 86_400),
+                read,
                 || panic!("a past span reads no chain now"),
                 &gamma(),
             )
         };
-        history(t - 86_400, t, usize::MAX, unheld, bars, || Ok(holds), now)
+        history(from, to, usize::MAX, day, bars, || Ok(held), now)
     };
-    let r = read(None).map(|_| ()).unwrap_err();
-    assert_eq!((r.status, r.error.as_str()), (409, "not_held"));
-    plain(&r.reason);
-    for (case, holds) in [
-        ("held while its options had no quote", Some(false)),
-        ("holds another", Some(true)),
+    for (case, span, shut) in [
+        ("a lacking day", (t - 86_400, t), 0),
+        (
+            "a shut weekend, then a lacking day",
+            (saturday, et(monday, 10)),
+            open,
+        ),
     ] {
-        assert!(read(holds).unwrap().is_empty(), "{case}");
+        let r = read(span, shut, None).map(|_| ()).unwrap_err();
+        assert_eq!((r.status, r.error.as_str()), (409, "not_held"), "{case}");
+        plain(&r.reason);
+    }
+    for held in [false, true] {
+        let rows = read((t - 86_400, t), 0, Some(held)).unwrap();
+        assert!(rows.is_empty(), "quoted when held: {held}");
     }
 }
 
@@ -782,32 +817,6 @@ fn a_history_through_today_of_no_held_day_is_the_chain_now() {
     assert_eq!(r.unwrap_err().error, "not_held");
 }
 
-/// Overnight a stock's options have no quotes but for a few far contracts, whose exposure alone is not
-/// the chain's: its wall would be a strike nobody trades near.
-#[test]
-fn a_chain_with_less_than_half_its_open_interest_quoted_is_no_row() {
-    let [mut rows, _] = a_whole_read_then_one_expiry();
-    // Open interest of 1,000 and 2,000 at the 4 December expiry, 3,000 at the 18 December one.
-    let priced = |rows: &[Chain]| first_batch(&batch(rows.to_vec(), TEN, None), &gamma()).is_some();
-    rows[0].iv = None;
-    assert!(priced(&rows), "5,000 of 6,000");
-    rows[1].iv = None;
-    assert!(priced(&rows), "3,000 of 6,000");
-    rows[2].open_interest = Some(price(2_999.0));
-    assert!(!priced(&rows), "2,999 of 5,999");
-}
-
-/// An expired contract has no quote and no exposure: it is not counted against those that do.
-#[test]
-fn a_chain_after_an_expiry_is_priced_by_what_still_trades() {
-    let [mut rows, _] = a_whole_read_then_one_expiry();
-    for c in &mut rows[..2] {
-        (c.expiry, c.iv, c.open_interest) = ("2026-11-27".into(), None, Some(price(9_000.0)));
-    }
-    let priced = first_batch(&batch(rows, TEN, None), &gamma()).expect("a priced batch");
-    assert_eq!(levels(&priced).call_wall, Some(price(6100.0)));
-}
-
 #[test]
 fn the_clock_is_the_kernels_pin_where_it_has_one() {
     let at = 1_797_440_400;
@@ -822,29 +831,6 @@ fn gamma() -> Opts {
 
 fn no_now(_: bool) -> Result<Option<Priced>, Refusal> {
     panic!("a held chain day, so the chain now is not read")
-}
-
-/// A shut day answers no rows and no refusal: it is not a held one.
-#[test]
-fn a_history_whose_shut_days_alone_answer_is_not_held() {
-    let monday = Date::constant(2026, 12, 7);
-    let day = |at: i64| match at < et(monday, 0) {
-        true => Ok(Vec::new()),
-        false => Err(Refusal::new(409, "fetch_first", "fetch the span first")),
-    };
-    let bars = |_, _| -> Result<Batch<Bars>, Refusal> { panic!("no snapshot, no bars read") };
-    let saturday = et(Date::constant(2026, 12, 5), 0);
-    let r = history(
-        saturday,
-        et(monday, 10),
-        usize::MAX,
-        day,
-        bars,
-        || Ok(None),
-        |_| Err(unheld()),
-    )
-    .map(|_| ());
-    assert_eq!(r.unwrap_err().error, "not_held");
 }
 
 /// A read asking no row answers none, held days or not.

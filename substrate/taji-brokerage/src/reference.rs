@@ -1987,99 +1987,8 @@ mod tests {
         );
     }
 
-    /// An estimate names its period, that period's end and its line; its unit,
-    /// a bare target's action and a listed call's turn may be null.
     #[test]
-    fn analysts_rows_are_refused_without_their_keys_and_null_elsewhere() {
-        let estimate = estimates::Row {
-            symbol: "SYNA".into(),
-            knowable_utc: 1,
-            period: Some(Period::Quarterly),
-            period_end_date: Some(ymd(2027, 3, 31)),
-            line: Some(EstimateLine::Eps),
-            mean: Some(dec("1.25")),
-            ..Default::default()
-        };
-        let batch = estimates::to_batch(std::slice::from_ref(&estimate)).unwrap();
-        round_trip(&batch, &estimates::schema(), 1);
-        assert_eq!(batch.column_by_name("unit").unwrap().null_count(), 1);
-        for unkeyed in [
-            estimates::Row {
-                period: None,
-                ..estimate.clone()
-            },
-            estimates::Row {
-                period_end_date: None,
-                ..estimate.clone()
-            },
-            estimates::Row {
-                line: None,
-                ..estimate
-            },
-        ] {
-            assert!(
-                estimates::to_batch(std::slice::from_ref(&unkeyed)).is_err(),
-                "{unkeyed:?}"
-            );
-        }
-        let rating = ratings::Row {
-            symbol: "SYNA".into(),
-            knowable_utc: 1,
-            firm: "Example Securities".into(),
-            target_to: Some(dec("120")),
-            ..Default::default()
-        };
-        let batch = ratings::to_batch(std::slice::from_ref(&rating)).unwrap();
-        round_trip(&batch, &ratings::schema(), 1);
-        assert_eq!(batch.column_by_name("action").unwrap().null_count(), 1);
-        assert!(
-            ratings::to_batch(&[ratings::Row {
-                firm: String::new(),
-                ..rating
-            }])
-            .is_err()
-        );
-        let call = transcripts::Row {
-            symbol: "SYNA".into(),
-            knowable_utc: 1,
-            fiscal_year: Some(2026),
-            fiscal_quarter: Some(3),
-            ..Default::default()
-        };
-        round_trip(
-            &transcripts::to_batch(&[call]).unwrap(),
-            &transcripts::schema(),
-            1,
-        );
-    }
-
-    /// A key column that refuses a null is not nullable, nor a column a
-    /// provider declares it fills; the same type outside the keys is both.
-    #[test]
-    fn a_key_column_is_not_nullable_and_no_fill() {
-        let nullable = |schema: SchemaRef, name: &str| {
-            let field = schema.field_with_name(name).expect("a column");
-            field.is_nullable()
-        };
-        for key in ["kind", "period", "unit", "line"] {
-            assert!(!nullable(fundamentals::schema(), key), "{key}");
-            assert!(!fundamentals::FILLS.contains(&key), "{key}");
-        }
-        for key in ["period", "period_end_date", "line"] {
-            assert!(!nullable(estimates::schema(), key), "{key}");
-            assert!(!estimates::FILLS.contains(&key), "{key}");
-        }
-        assert!(nullable(estimates::schema(), "unit") && estimates::FILLS.contains(&"unit"));
-        assert!(nullable(ratings::schema(), "action") && ratings::FILLS.contains(&"action"));
-        let filled = crate::read::Filled::filled(&ratings::Row {
-            action: Some(RatingAction::Upgrade),
-            ..Default::default()
-        });
-        assert_eq!(filled, ["action"]);
-    }
-
-    #[test]
-    fn a_row_without_its_key_is_refused() {
+    fn a_row_without_its_key_is_refused_and_a_key_is_not_nullable_and_no_fill() {
         let ok = |r: Result<RecordBatch, ArrowError>| assert!(r.is_ok());
         let no = |r: Result<RecordBatch, ArrowError>| assert!(r.is_err());
         let i = instrument::Row {
@@ -2217,6 +2126,85 @@ mod tests {
             symbol: String::new(),
             ..e
         }]));
+
+        // An estimate names its period, that period's end and its line; its unit,
+        // a bare target's action and a listed call's turn may be null.
+        let estimate = estimates::Row {
+            symbol: "SYNA".into(),
+            knowable_utc: 1,
+            period: Some(Period::Quarterly),
+            period_end_date: Some(ymd(2027, 3, 31)),
+            line: Some(EstimateLine::Eps),
+            mean: Some(dec("1.25")),
+            ..Default::default()
+        };
+        let batch = estimates::to_batch(std::slice::from_ref(&estimate)).unwrap();
+        round_trip(&batch, &estimates::schema(), 1);
+        assert_eq!(batch.column_by_name("unit").unwrap().null_count(), 1);
+        for unkeyed in [
+            estimates::Row {
+                period: None,
+                ..estimate.clone()
+            },
+            estimates::Row {
+                period_end_date: None,
+                ..estimate.clone()
+            },
+            estimates::Row {
+                line: None,
+                ..estimate
+            },
+        ] {
+            assert!(
+                estimates::to_batch(std::slice::from_ref(&unkeyed)).is_err(),
+                "{unkeyed:?}"
+            );
+        }
+        let rating = ratings::Row {
+            symbol: "SYNA".into(),
+            knowable_utc: 1,
+            firm: "Example Securities".into(),
+            target_to: Some(dec("120")),
+            ..Default::default()
+        };
+        let batch = ratings::to_batch(std::slice::from_ref(&rating)).unwrap();
+        round_trip(&batch, &ratings::schema(), 1);
+        assert_eq!(batch.column_by_name("action").unwrap().null_count(), 1);
+        no(ratings::to_batch(&[ratings::Row {
+            firm: String::new(),
+            ..rating
+        }]));
+        let call = transcripts::Row {
+            symbol: "SYNA".into(),
+            knowable_utc: 1,
+            fiscal_year: Some(2026),
+            fiscal_quarter: Some(3),
+            ..Default::default()
+        };
+        let batch = transcripts::to_batch(&[call]).unwrap();
+        round_trip(&batch, &transcripts::schema(), 1);
+
+        // Nor is a key column nullable, or one a provider declares it fills; the
+        // same type outside the keys is both.
+        let nullable = |schema: SchemaRef, name: &str| {
+            let field = schema.field_with_name(name).expect("a column");
+            field.is_nullable()
+        };
+        for key in ["kind", "period", "unit", "line"] {
+            assert!(!nullable(fundamentals::schema(), key), "{key}");
+            assert!(!fundamentals::FILLS.contains(&key), "{key}");
+        }
+        for key in ["period", "period_end_date", "line"] {
+            assert!(!nullable(estimates::schema(), key), "{key}");
+            assert!(!estimates::FILLS.contains(&key), "{key}");
+        }
+        assert!(nullable(estimates::schema(), "unit") && estimates::FILLS.contains(&"unit"));
+        assert!(nullable(ratings::schema(), "action") && ratings::FILLS.contains(&"action"));
+        let filled = crate::read::Filled::filled(&ratings::Row {
+            action: Some(RatingAction::Upgrade),
+            ..Default::default()
+        });
+        assert_eq!(filled, ["action"]);
     }
 
     /// Every numeric column of every core product: what it counts, or why it

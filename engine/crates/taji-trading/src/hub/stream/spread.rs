@@ -462,28 +462,40 @@ mod tests {
         task.abort();
     }
 
+    /// A composed spread nets each leg's tick once every leg is priced, on one
+    /// upstream per leg however many hold it: a plain leg beside two consumers
+    /// of the spread.
     #[tokio::test]
-    async fn a_composed_spread_nets_each_leg_tick_once_every_leg_is_priced() {
+    async fn a_composed_spread_nets_each_leg_tick_over_one_upstream_per_leg() {
         let (hub, opens) = faked(&[taji_ibkr::provider()]);
-        let mut feed = composed(&hub, &opens).await;
+        let mut leg = open(&hub, &format!("option:{LONG}")).expect("served");
+        let mut first = open(&hub, &spread()).expect("served");
+        settle("the short leg opened", || keys(&opens).len() == 2).await;
         assert_eq!(keys(&opens), [LONG, SHORT]);
-        assert_eq!(feed.native(&spread().parse().unwrap()), Some(false));
-        send(&opens, LONG, book(LONG, Some(500), Some(520), 10));
-        send(&opens, SHORT, book(SHORT, Some(200), Some(210), 20));
+        assert_eq!(first.native(&spread().parse().unwrap()), Some(false));
+        let mut second = open(&hub, &spread()).expect("served");
+        priced(&opens);
         let d = |cents| Decimal::new(cents, 2);
-        // At the older leg's time, and no row before it: the leg unquoted.
-        assert_eq!(
-            nets(&drained(&mut feed, nets_of(1)).await),
-            [(d(290), d(320), Some(10))]
-        );
+        // The spread's at the older leg's time, and no row before it: the leg unquoted.
+        let net = (d(290), d(320), Some(10));
+        for (who, feed, row) in [
+            ("the leg", &mut leg, (d(500), d(520), Some(10))),
+            ("the first", &mut first, net),
+            ("the second", &mut second, net),
+        ] {
+            eprintln!("case: {who}");
+            assert_eq!(nets(&drained(feed, nets_of(1)).await), [row], "{who}");
+        }
+
         send(&opens, LONG, book(LONG, Some(510), Some(520), 30));
-        let updates = drained(&mut feed, nets_of(1)).await;
+        let updates = drained(&mut first, nets_of(1)).await;
         assert_eq!(nets(&updates), [(d(300), d(320), Some(20))]);
         let Update::Quote(row) = &updates[0] else {
             panic!("{updates:?}")
         };
         assert_eq!(row.symbol, spread().trim_start_matches("spread:"));
         assert_eq!(row.class, InstrumentClass::Option);
+        assert_eq!(keys(&opens), [LONG, SHORT], "one upstream per leg");
     }
 
     /// No vendor prints a complex order: a leg's trade is never the spread's,
@@ -541,26 +553,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_plain_leg_and_two_consumers_of_the_spread_share_one_upstream_per_leg() {
-        let (hub, opens) = faked(&[taji_ibkr::provider()]);
-        let mut leg = open(&hub, &format!("option:{LONG}")).expect("served");
-        let mut first = open(&hub, &spread()).expect("served");
-        settle("the short leg opened", || keys(&opens).len() == 2).await;
-        assert_eq!(keys(&opens), [LONG, SHORT]);
-        let mut second = open(&hub, &spread()).expect("served");
-        priced(&opens);
-        for (who, feed) in [
-            ("the leg", &mut leg),
-            ("the first", &mut first),
-            ("the second", &mut second),
-        ] {
-            eprintln!("case: {who}");
-            assert_eq!(nets(&drained(feed, nets_of(1)).await).len(), 1, "{who}");
-        }
-        assert_eq!(keys(&opens), [LONG, SHORT], "one upstream per leg");
-    }
-
     /// A leg with no ask, or crossed, shuts the spread naming the leg, before
     /// a row or after one; live again once re-priced.
     #[tokio::test]
@@ -589,49 +581,14 @@ mod tests {
         assert_eq!(nets.len(), 1, "live again");
     }
 
-    /// A leg that cannot price is said once per reason, not on every tick.
+    /// Each leg's quote makes the spread's row, or says why not once per
+    /// reason, not on every tick. A leg asked with no bid nets at a 0.00 bid,
+    /// as TradeStation's own net does: an iron condor whose long call wing bids
+    /// none and asks 0.05 is `1.25 - 0.40 + 0.20 - 0.00` on its credit side
+    /// (its native fixture, `taji_tradestation::quotes`); a leg with no ask
+    /// holds the row, said.
     #[test]
-    fn an_unpriced_leg_is_said_once_per_reason() {
-        let Ok(taji_brokerage::Subject::Spread(legs)) = spread().parse() else {
-            panic!("a spread")
-        };
-        let mut spread = super::Composed::new(&legs, taji_ibkr::provider());
-        let mut on = |key, bid, ask| match book(key, bid, ask, 1) {
-            TickEvent::Quote(quote) => spread.on(Update::Quote(quote)),
-            _ => unreachable!(),
-        };
-        let said = |event: Option<TickEvent>| match event {
-            Some(TickEvent::Shut(why)) => Some(why),
-            Some(TickEvent::Quote(_)) => Some("a row".into()),
-            _ => None,
-        };
-        assert_eq!(
-            said(on(LONG, Some(500), None)),
-            Some(format!("{LONG}: no ask"))
-        );
-        assert_eq!(said(on(LONG, Some(510), None)), None, "the same reason");
-        assert_eq!(
-            said(on(LONG, Some(530), Some(520))),
-            Some(format!("{LONG}: crossed"))
-        );
-        assert_eq!(
-            said(on(LONG, Some(500), Some(520))),
-            None,
-            "the short unquoted"
-        );
-        assert_eq!(said(on(SHORT, Some(200), Some(210))), Some("a row".into()));
-        assert_eq!(
-            said(on(SHORT, Some(220), Some(210))),
-            Some(format!("{SHORT}: crossed"))
-        );
-    }
-
-    /// A leg asked with no bid nets at a 0.00 bid, as TradeStation's own net
-    /// does: an iron condor whose long call wing bids none and asks 0.05 is
-    /// `1.25 - 0.40 + 0.20 - 0.00` on its credit side (its native fixture,
-    /// `taji_tradestation::quotes`); a leg with no ask holds the row, said.
-    #[test]
-    fn a_leg_asked_with_no_bid_nets_at_zero() {
+    fn a_legs_quote_makes_the_spreads_row_or_says_why_not_once() {
         let [p7560, p7510, c7620, c7670] = [
             "SPXW261218P07560000",
             "SPXW261218P07510000",
@@ -639,28 +596,52 @@ mod tests {
             "SPXW261218C07670000",
         ];
         let condor = format!("spread:sell:1:{p7560},buy:1:{p7510},sell:1:{c7620},buy:1:{c7670}");
-        let Ok(taji_brokerage::Subject::Spread(legs)) = condor.parse() else {
-            panic!("a spread")
+        let row = |bid, ask| {
+            let price = |cents| Some(Decimal::new(cents, 2));
+            Some(Ok((price(bid), price(ask))))
         };
-        let mut spread = super::Composed::new(&legs, taji_ibkr::provider());
-        let mut on = |key, bid, ask| match book(key, bid, ask, 1) {
-            TickEvent::Quote(quote) => spread.on(Update::Quote(quote)),
-            _ => unreachable!(),
-        };
-        on(p7560, Some(120), Some(125));
-        on(p7510, Some(40), Some(45));
-        on(c7620, Some(15), Some(20));
-        let net = |event: Option<TickEvent>| match event {
-            Some(TickEvent::Quote(row)) => (row.bid_price, row.ask_price),
-            other => panic!("a row: {other:?}"),
-        };
-        assert_eq!(
-            net(on(c7670, None, Some(5))),
-            (Some(Decimal::new(-105, 2)), Some(Decimal::new(-85, 2)))
-        );
-        assert!(
-            matches!(on(c7670, Some(0), None), Some(TickEvent::Shut(why)) if why == format!("{c7670}: no ask"))
-        );
+        let shut = |leg: &str, why: &str| Some(Err(format!("{leg}: {why}")));
+        for (spread, steps) in [
+            (
+                spread(),
+                vec![
+                    (LONG, Some(500), None, shut(LONG, "no ask")),
+                    // The same reason.
+                    (LONG, Some(510), None, None),
+                    (LONG, Some(530), Some(520), shut(LONG, "crossed")),
+                    // The short unquoted.
+                    (LONG, Some(500), Some(520), None),
+                    (SHORT, Some(200), Some(210), row(290, 320)),
+                    (SHORT, Some(220), Some(210), shut(SHORT, "crossed")),
+                ],
+            ),
+            (
+                condor,
+                vec![
+                    (p7560, Some(120), Some(125), None),
+                    (p7510, Some(40), Some(45), None),
+                    (c7620, Some(15), Some(20), None),
+                    (c7670, None, Some(5), row(-105, -85)),
+                    (c7670, Some(0), None, shut(c7670, "no ask")),
+                ],
+            ),
+        ] {
+            let Ok(taji_brokerage::Subject::Spread(legs)) = spread.parse() else {
+                panic!("a spread")
+            };
+            let mut composed = super::Composed::new(&legs, taji_ibkr::provider());
+            for (n, (leg, bid, ask, want)) in steps.into_iter().enumerate() {
+                let TickEvent::Quote(quote) = book(leg, bid, ask, 1) else {
+                    unreachable!()
+                };
+                let said = composed.on(Update::Quote(quote)).map(|event| match event {
+                    TickEvent::Quote(row) => Ok((row.bid_price, row.ask_price)),
+                    TickEvent::Shut(why) => Err(why),
+                    other => panic!("a row or a shut: {other:?}"),
+                });
+                assert_eq!(said, want, "{spread}: step {n}, {leg}");
+            }
+        }
     }
 
     /// A leg the spread's provider refuses moves the whole spread to the

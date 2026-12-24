@@ -381,6 +381,8 @@ mod tests {
     /// A second's row is the quote standing at it, repeated with its own
     /// `ts_init` while it is quiet: an update stamped on a whole second is
     /// part of that second's sample; one a nanosecond past it, of the next.
+    /// A reroute's rows are kept under the new provider, and a print is no
+    /// update of a quotes stream.
     #[test]
     fn each_second_holds_the_quote_standing_at_it() {
         assert_eq!(sample_second(100 * NS), 100);
@@ -397,6 +399,18 @@ mod tests {
             json!("2"),
             "the quote at 101 is 101's"
         );
+        let other = taji_tradestation::provider();
+        let rows = fold.apply(&Update::Quote(quote_at(105 * NS - 3, 2, other)));
+        assert_eq!(
+            rows,
+            [
+                (alpaca(), 103, rows[0].2.clone()),
+                (alpaca(), 104, rows[0].2.clone())
+            ],
+            "the seconds before a reroute"
+        );
+        let rows = fold.advance(106);
+        assert_eq!((rows[0].0, rows[0].1), (other, 105), "the seconds after it");
         let mut fold = self::fold(DataProduct::Quotes);
         fold.apply(&quote(100 * NS, 1));
         let rows = fold.apply(&quote(101 * NS + 1, 2));
@@ -408,6 +422,8 @@ mod tests {
         );
         let mut fold = self::fold(DataProduct::Quotes);
         fold.apply(&quote(100 * NS - 5, 1));
+        // Read, it would write the seconds before its own.
+        assert_eq!(fold.apply(&print(103 * NS, 1, 1, 1)).len(), 0);
         let rows = fold.advance(104);
         assert_eq!(seconds(&rows), [100, 101, 102, 103], "quiet seconds");
         assert!(rows.iter().all(|row| row.2 == rows[0].2));
@@ -458,26 +474,9 @@ mod tests {
         assert_eq!(seconds(&fold.advance(201)), [200]);
     }
 
-    /// A reroute's rows are kept under the new provider.
-    #[test]
-    fn rows_after_a_switch_are_the_new_providers() {
-        let mut fold = fold(DataProduct::Quotes);
-        let other = taji_tradestation::provider();
-        fold.apply(&quote(100 * NS - 3, 1));
-        let rows = fold.apply(&Update::Quote(quote_at(102 * NS - 3, 2, other)));
-        assert_eq!(
-            rows,
-            [
-                (alpaca(), 100, rows[0].2.clone()),
-                (alpaca(), 101, rows[0].2.clone())
-            ]
-        );
-        let rows = fold.advance(103);
-        assert_eq!((rows[0].0, rows[0].1), (other, 102));
-    }
-
     /// A second's prints fold to one row, sided; a quiet one is `n: 0`; the
-    /// open's second and a revival's are partial and unwritten.
+    /// open's second and a revival's are partial and unwritten; a quote is no
+    /// update of a trades stream.
     #[test]
     fn trades_fold_a_second() {
         let mut fold = fold(DataProduct::Trades);
@@ -486,7 +485,11 @@ mod tests {
             fold.advance(102).is_empty(),
             "100 and 101 may predate the open"
         );
-        assert_eq!(seconds(&fold.advance(103)), [102]);
+        // Read, it would write the seconds before its own.
+        assert_eq!(fold.apply(&quote(103 * NS - 3, 1)).len(), 0);
+        let rows = fold.advance(103);
+        assert_eq!(seconds(&rows), [102]);
+        assert_eq!(json(&rows[0]), json!({"n": 0}));
         fold.apply(&print(103 * NS - 900, 10, 3, 1));
         fold.apply(&print(103 * NS - 500, 12, 2, -1));
         fold.apply(&print(103 * NS, 9, 1, 0));
@@ -545,24 +548,6 @@ mod tests {
         assert_eq!(json(&sized(alpaca())[0])["volume"], json!("3"));
     }
 
-    /// A quote on a trades stream, a print on a quotes stream, are not read.
-    #[test]
-    fn another_products_update_is_ignored() {
-        let mut fold = fold(DataProduct::Trades);
-        fold.advance(100);
-        // Read, it would write the seconds before its own.
-        assert_eq!(fold.apply(&quote(103 * NS - 3, 1)).len(), 0);
-        assert!(
-            fold.advance(103)
-                .iter()
-                .all(|row| json(row) == json!({"n": 0}))
-        );
-        let mut fold = self::fold(DataProduct::Quotes);
-        fold.apply(&quote(100 * NS, 1));
-        assert_eq!(fold.apply(&print(103 * NS, 1, 1, 1)).len(), 0);
-        assert_eq!(fold.advance(103).len(), 3, "the standing quote's seconds");
-    }
-
     fn fed(product: DataProduct, provider: ProviderId) -> (taji_plugin::vendor::TickTx, Feed) {
         Feed::fed(product, &spy(), EquitySession::H24, provider)
     }
@@ -607,27 +592,50 @@ mod tests {
         task.abort();
     }
 
-    /// A lapse ends the task with what it buffered kept.
+    /// A lapse, or an update from a provider that bills for its stream, ends
+    /// the task with what it buffered kept and nothing of the update.
     #[tokio::test]
-    async fn a_lapse_keeps_the_buffer_and_ends() {
-        let store = Store::temp();
-        let (tx, feed) = fed(DataProduct::Quotes, alpaca());
-        let task = tokio::spawn(run(feed, store.clone(), fold(DataProduct::Quotes), None));
+    async fn a_lapse_or_a_billing_provider_ends_the_task_its_buffer_kept() {
+        taji_trading::hub::Vendors::default()
+            .add(
+                vec![std::sync::Arc::new(|| {
+                    std::sync::Arc::new(taji_databento::source::Databento::default())
+                })],
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+        let billing = taji_databento::provider();
+        assert!(metered(billing), "the premise: databento bills");
         let base = ahead();
-        for s in base..base + 4 {
-            tx.send(TickEvent::Quote(quote_at(s * NS, 1, alpaca())))
-                .expect("held");
+        for (case, quotes, ending, kept) in [
+            ("a lapse", 4, TickEvent::Lapsed("gone".into()), 3),
+            (
+                "a billing provider",
+                2,
+                TickEvent::Quote(quote_at((base + 2) * NS, 1, billing)),
+                1,
+            ),
+        ] {
+            let store = Store::temp();
+            let (tx, feed) = fed(DataProduct::Quotes, alpaca());
+            let task = tokio::spawn(run(feed, store.clone(), fold(DataProduct::Quotes), None));
+            for s in base..base + quotes {
+                tx.send(TickEvent::Quote(quote_at(s * NS, 1, alpaca())))
+                    .expect("held");
+            }
+            tx.send(ending).expect("held");
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap_or_else(|_| panic!("{case}: not ended"))
+                .expect("ran");
+            let got: Vec<_> = held(&store, alpaca())
+                .into_iter()
+                .map(|row| row.0)
+                .collect();
+            assert_eq!(got, (base..base + kept).collect::<Vec<_>>(), "{case}");
+            assert!(held(&store, billing).is_empty(), "{case}");
         }
-        tx.send(TickEvent::Lapsed("gone".into())).expect("held");
-        tokio::time::timeout(Duration::from_secs(5), task)
-            .await
-            .expect("ended")
-            .expect("ran");
-        let got: Vec<_> = held(&store, alpaca())
-            .into_iter()
-            .map(|row| row.0)
-            .collect();
-        assert_eq!(got, (base..base + 3).collect::<Vec<_>>());
     }
 
     /// A trades tape keeps its row a second as before and seals its prints
@@ -691,38 +699,5 @@ mod tests {
             })
             .sum();
         assert_eq!(kept, 3);
-    }
-
-    /// An update from a provider that bills for its stream ends the task,
-    /// nothing of it kept.
-    #[tokio::test]
-    async fn a_billing_provider_ends_the_task() {
-        taji_trading::hub::Vendors::default()
-            .add(
-                vec![std::sync::Arc::new(|| {
-                    std::sync::Arc::new(taji_databento::source::Databento::default())
-                })],
-                Vec::new(),
-                Vec::new(),
-            )
-            .unwrap();
-        let billing = taji_databento::provider();
-        assert!(metered(billing), "the premise: databento bills");
-        let store = Store::temp();
-        let (tx, feed) = fed(DataProduct::Quotes, alpaca());
-        let task = tokio::spawn(run(feed, store.clone(), fold(DataProduct::Quotes), None));
-        let base = ahead();
-        tx.send(TickEvent::Quote(quote_at(base * NS, 1, alpaca())))
-            .expect("held");
-        tx.send(TickEvent::Quote(quote_at((base + 1) * NS, 1, alpaca())))
-            .expect("held");
-        tx.send(TickEvent::Quote(quote_at((base + 2) * NS, 1, billing)))
-            .expect("held");
-        tokio::time::timeout(Duration::from_secs(5), task)
-            .await
-            .expect("ended")
-            .expect("ran");
-        assert_eq!(held(&store, alpaca()).len(), 1);
-        assert!(held(&store, billing).is_empty());
     }
 }

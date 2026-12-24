@@ -1328,9 +1328,12 @@ mod tests {
     }
 
     /// Each root is `{"type":"object"}` with NO top-level `oneOf` (the
-    /// un-registerable shape the Messages API rejects with HTTP 400).
+    /// un-registerable shape the Messages API rejects with HTTP 400). The
+    /// routing `pane_id` carries the `u32` max bound, so an out-of-`u32` value
+    /// is a clean `/pane_id` schema rejection, not an unlocatable decode
+    /// failure (the same bound `AnnotationScope::Pane` carries).
     #[test]
-    fn every_tool_has_a_stable_name_and_an_object_rooted_schema() {
+    fn every_tool_has_a_stable_name_an_object_root_and_a_required_pane_id() {
         let schemas = agent_tool_schemas();
         let names: Vec<&str> = schemas.iter().map(|(n, _)| *n).collect();
         assert_eq!(
@@ -1367,6 +1370,36 @@ mod tests {
                     "{name} root must NOT carry `{word}` (un-registerable as a tool): {schema:?}"
                 );
             }
+
+            // `set_layout`, `resize` and `popup` target the layout (no pane
+            // routing key); `add_pane`'s anchor defaults to the focused pane.
+            // Every other tool requires `pane_id`.
+            let key = match name {
+                TOOL_SET_LAYOUT | TOOL_RESIZE | TOOL_POPUP | TOOL_ADD_PANE => continue,
+                _ => "pane_id",
+            };
+            let props = schema
+                .get("properties")
+                .and_then(|p| p.as_object())
+                .unwrap_or_else(|| panic!("{name} has properties"));
+            assert!(
+                props.contains_key(key),
+                "{name} must expose {key}: {props:?}"
+            );
+            let required = schema
+                .get("required")
+                .and_then(|r| r.as_array())
+                .unwrap_or_else(|| panic!("{name} has a required[] list"));
+            assert!(
+                required.iter().any(|v| v == key),
+                "{name} must REQUIRE {key} (explicit routing key, not defaulted): {required:?}"
+            );
+            assert_eq!(
+                props[key].get("maximum").and_then(|m| m.as_f64()),
+                Some(4_294_967_295.0),
+                "{name} {key} must carry the u32 max bound: {:?}",
+                props[key]
+            );
         }
     }
 
@@ -1541,10 +1574,21 @@ mod tests {
 
     /// The engine mints an `id` and stamps the `source`; structural absence is
     /// stronger than "overwrite". `set_anchors` names an existing object, so it
-    /// does carry an `id`.
+    /// does carry an `id`. Opacity's `[0, 1]` range lives on the nested
+    /// `AgentStyle`; the symbol carries length bounds and no pattern (the seam's
+    /// parse names the item bare text meant); the timeframe's is the interval
+    /// pattern; the range fields are non-negative int64s.
     #[test]
-    fn a_schema_exposes_the_commands_fields_and_not_what_the_engine_stamps() {
+    fn a_schema_bounds_the_commands_fields_and_hides_what_the_engine_stamps() {
         let schemas = agent_tool_schemas();
+        let props = |index: usize, tool: &str| {
+            let (name, schema) = &schemas[index];
+            assert_eq!(*name, tool);
+            schema
+                .get("properties")
+                .and_then(|p| p.as_object())
+                .unwrap_or_else(|| panic!("{tool} schema has properties"))
+        };
         for (index, tool, exposed, hidden) in [
             (
                 0,
@@ -1565,12 +1609,7 @@ mod tests {
                 &["id", "source"],
             ),
         ] {
-            let (name, schema) = &schemas[index];
-            assert_eq!(*name, tool);
-            let props = schema
-                .get("properties")
-                .and_then(|p| p.as_object())
-                .unwrap_or_else(|| panic!("{tool} schema has properties"));
+            let props = props(index, tool);
             for k in hidden {
                 assert!(
                     !props.contains_key(*k),
@@ -1583,6 +1622,33 @@ mod tests {
                     "{tool} must expose `{k}`: {props:?}"
                 );
             }
+        }
+
+        let blob = serde_json::to_string(&schemas[0].1).expect("schema serializes");
+        assert!(
+            blob.contains("\"maximum\":1.0"),
+            "opacity max in schema: {blob}"
+        );
+
+        let symbol = &props(7, "chart.set_symbol")["symbol"];
+        assert_eq!(symbol.get("pattern"), None);
+        assert_eq!(symbol.get("maxLength").and_then(|m| m.as_u64()), Some(160));
+
+        let pattern = props(8, "chart.set_timeframe")["timeframe"]["pattern"]
+            .as_str()
+            .expect("the timeframe is a patterned string");
+        assert_eq!(
+            pattern,
+            "^(1[smh]|([2-9]|[1-5][0-9])s|([2-9]|[1-9][0-9]{1,3})[mhDWM]|[DWMY])$"
+        );
+
+        let range = props(9, "chart.set_visible_range");
+        for k in ["from", "to"] {
+            assert_eq!(
+                range[k].get("minimum").and_then(|m| m.as_i64()),
+                Some(0),
+                "{k} carries the non-negative bound"
+            );
         }
     }
 
@@ -1632,46 +1698,7 @@ mod tests {
         }
     }
 
-    // ---- contract: the routing `pane_id` ----------------------------------
-
-    /// Every per-tool schema exposes a REQUIRED `pane_id` carrying the `u32` max
-    /// bound — so an out-of-`u32` value is a clean `/pane_id` schema rejection,
-    /// not an unlocatable decode failure (the same bound `AnnotationScope::Pane`
-    /// carries).
-    #[test]
-    fn pane_id_is_required_routing_key_on_every_command() {
-        for (name, schema) in agent_tool_schemas() {
-            // `set_layout`, `resize` and `popup` target the layout (no pane
-            // routing key); `add_pane`'s anchor defaults to the focused pane.
-            // Every other tool requires `pane_id`.
-            let key = match name {
-                TOOL_SET_LAYOUT | TOOL_RESIZE | TOOL_POPUP | TOOL_ADD_PANE => continue,
-                _ => "pane_id",
-            };
-            let props = schema
-                .get("properties")
-                .and_then(|p| p.as_object())
-                .unwrap_or_else(|| panic!("{name} has properties"));
-            assert!(
-                props.contains_key(key),
-                "{name} must expose {key}: {props:?}"
-            );
-            let required = schema
-                .get("required")
-                .and_then(|r| r.as_array())
-                .unwrap_or_else(|| panic!("{name} has a required[] list"));
-            assert!(
-                required.iter().any(|v| v == key),
-                "{name} must REQUIRE {key} (explicit routing key, not defaulted): {required:?}"
-            );
-            assert_eq!(
-                props[key].get("maximum").and_then(|m| m.as_f64()),
-                Some(4_294_967_295.0),
-                "{name} {key} must carry the u32 max bound: {:?}",
-                props[key]
-            );
-        }
-    }
+    // ---- accessors --------------------------------------------------------
 
     /// What the dispatcher peeks: the routing pane, the originating tool name,
     /// and the referenced id (`None` for an add, which mints one).
@@ -1737,14 +1764,13 @@ mod tests {
 
     // ---- mapping: into_chart_command --------------------------------------
 
-    /// `add` lowers to `ChartCommand::AddAnnotation` with the engine-stamped
-    /// `source` embedded verbatim, the label carried, and the `AgentStyle`
-    /// color string parsed to the packed-`u32` internal color. A color that does
-    /// not parse is a structured [`DtoConversionError`] (folded to an
-    /// `IngestRejection` by the dispatcher), never a panic: defense-in-depth, for
-    /// a programmatically-built command that skipped the gate.
+    /// An annotation's `AgentStyle` color string is parsed to the packed-`u32`
+    /// internal color. A color that does not parse is a structured
+    /// [`DtoConversionError`] (folded to an `IngestRejection` by the
+    /// dispatcher), never a panic: defense-in-depth, for a programmatically-built
+    /// command that skipped the gate.
     #[test]
-    fn add_annotation_lowers_with_its_source_label_and_parsed_color_and_refuses_a_bad_color() {
+    fn an_add_lowers_with_its_fields_and_the_engines_source_or_is_refused_at_a_bad_color() {
         let src = test_source();
         let internal = add_at(1, 42.0, Some("resistance"))
             .into_chart_command(src.clone())
@@ -1787,6 +1813,34 @@ mod tests {
             .expect_err("bad color → DtoConversionError");
         assert_eq!(err.0.code, ViolationCode::TypeMismatch);
         assert_eq!(err.0.pointer, "/style/color");
+
+        let cmd: AddIndicatorCmd = serde_json::from_value(json!({
+            "pane_id": 3,
+            "definition": "macd@1",
+            "params": { "period": 20 }
+        }))
+        .expect("valid add_indicator deserializes");
+        assert_eq!(cmd.pane_id, 3);
+        let agent_cmd: AgentCommand = cmd.into();
+        assert_eq!(agent_cmd.command_kind(), "chart.add_indicator");
+        assert_eq!(agent_cmd.target_object_id(), None, "add mints, never refs");
+        match agent_cmd
+            .into_chart_command(src.clone())
+            .expect("valid add_indicator lowers")
+        {
+            ChartCommand::AddIndicator {
+                id,
+                definition,
+                params,
+                source,
+            } => {
+                assert_ne!(id, ObjectId(uuid::Uuid::nil()), "engine minted a fresh id");
+                assert_eq!(definition, "macd@1");
+                assert_eq!(params, json!({ "period": 20 }));
+                assert_eq!(source, src, "engine-stamped source embedded verbatim");
+            }
+            other => panic!("expected AddIndicator, got {other:?}"),
+        }
     }
 
     /// An annotation patch maps style+label only (the undo-diff fields stay
@@ -1881,59 +1935,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn add_indicator_deserializes_and_lowers_with_minted_id_and_source() {
-        let value = json!({
-            "pane_id": 3,
-            "definition": "macd@1",
-            "params": { "period": 20 }
-        });
-        let cmd: AddIndicatorCmd =
-            serde_json::from_value(value).expect("valid add_indicator deserializes");
-        assert_eq!(cmd.pane_id, 3);
-        let agent_cmd: AgentCommand = cmd.into();
-        assert_eq!(agent_cmd.command_kind(), "chart.add_indicator");
-        assert_eq!(agent_cmd.target_object_id(), None, "add mints, never refs");
-
-        let src = test_source();
-        match agent_cmd
-            .into_chart_command(src.clone())
-            .expect("valid add_indicator lowers")
-        {
-            ChartCommand::AddIndicator {
-                id,
-                definition,
-                params,
-                source,
-            } => {
-                assert_ne!(id, ObjectId(uuid::Uuid::nil()), "engine minted a fresh id");
-                assert_eq!(definition, "macd@1");
-                assert_eq!(params, json!({ "period": 20 }));
-                assert_eq!(source, src, "engine-stamped source embedded verbatim");
-            }
-            other => panic!("expected AddIndicator, got {other:?}"),
-        }
-    }
-
     // ---- Navigation track ---------------------------------------------
 
+    /// Nav commands are view state: they must NEVER lower to a
+    /// `ChartCommand`. The lowering answers structurally — a routing bug
+    /// surfaces as an `unsupported_command` violation, not a mutation.
     #[test]
-    fn nav_commands_deserialize_with_accessors() {
+    fn nav_commands_decode_and_answer_their_tool_and_never_lower_to_chart_commands() {
         let sym: SetSymbolCmd = serde_json::from_value(json!({ "pane_id": 2, "symbol": "nvda" }))
             .expect("set_symbol deserializes");
         assert_eq!(sym.symbol, "nvda", "normalization is the seam's job");
-        let cmd = AgentCommand::from(sym);
-        assert_eq!(cmd.command_kind(), "chart.set_symbol");
-        assert_eq!(cmd.pane_id(), Some(2));
-        assert_eq!(cmd.target_object_id(), None, "nav references no object");
+        let sym = AgentCommand::from(sym);
+        assert_eq!(sym.pane_id(), Some(2));
 
         let tf: SetTimeframeCmd =
             serde_json::from_value(json!({ "pane_id": 3, "timeframe": "5m" }))
                 .expect("set_timeframe deserializes");
         assert_eq!(tf.timeframe, taji_types::Timeframe::FiveMinute);
-        let cmd = AgentCommand::from(tf);
-        assert_eq!(cmd.command_kind(), "chart.set_timeframe");
-        assert_eq!(cmd.target_object_id(), None);
 
         let range: SetVisibleRangeCmd = serde_json::from_value(
             json!({ "pane_id": 1, "from": 1_700_000_000, "to": 1_700_086_400 }),
@@ -1948,91 +1966,18 @@ mod tests {
                 .unwrap()
                 .contains_key("pan")
         );
-        let cmd = AgentCommand::from(range);
-        assert_eq!(cmd.command_kind(), "chart.set_visible_range");
-        assert_eq!(cmd.target_object_id(), None);
-    }
 
-    /// Nav commands are view state: they must NEVER lower to a
-    /// `ChartCommand`. The lowering answers structurally — a routing bug
-    /// surfaces as an `unsupported_command` violation, not a mutation.
-    #[test]
-    fn nav_commands_never_lower_to_chart_commands() {
-        let nav: [AgentCommand; 3] = [
-            SetSymbolCmd {
-                pane_id: 1,
-                symbol: "AAPL".to_string(),
-            }
-            .into(),
-            SetTimeframeCmd {
-                pane_id: 1,
-                timeframe: taji_types::Timeframe::Daily,
-            }
-            .into(),
-            SetVisibleRangeCmd {
-                pane_id: 1,
-                from: 0,
-                to: 1,
-                pan: false,
-            }
-            .into(),
-        ];
-        for cmd in nav {
-            let kind = cmd.command_kind();
+        for (kind, cmd) in [
+            ("chart.set_symbol", sym),
+            ("chart.set_timeframe", tf.into()),
+            ("chart.set_visible_range", range.into()),
+        ] {
+            assert_eq!(cmd.command_kind(), kind);
+            assert_eq!(cmd.target_object_id(), None, "nav references no object");
             let err = cmd
                 .into_chart_command(test_source())
                 .expect_err("nav never lowers");
             assert_eq!(err.0.code, ViolationCode::UnsupportedCommand, "{kind}");
-        }
-    }
-
-    /// Opacity's `[0, 1]` range lives on the nested `AgentStyle`; the symbol
-    /// carries length bounds and no pattern (the seam's parse names the item
-    /// bare text meant); the timeframe's is the interval pattern; the range
-    /// fields are non-negative int64s.
-    #[test]
-    fn the_schemas_carry_the_bounds_of_opacity_symbol_timeframe_and_range() {
-        let schemas = agent_tool_schemas();
-        let blob = serde_json::to_string(&schemas[0].1).expect("schema serializes");
-        assert!(
-            blob.contains("\"maximum\":1.0"),
-            "opacity max in schema: {blob}"
-        );
-
-        let (name, symbol_schema) = &schemas[7];
-        assert_eq!(*name, "chart.set_symbol");
-        let props = symbol_schema
-            .get("properties")
-            .and_then(|p| p.as_object())
-            .expect("set_symbol has properties");
-        assert_eq!(props["symbol"].get("pattern"), None);
-        assert_eq!(
-            props["symbol"].get("maxLength").and_then(|m| m.as_u64()),
-            Some(160)
-        );
-
-        let (name, tf_schema) = &schemas[8];
-        assert_eq!(*name, "chart.set_timeframe");
-        let pattern = tf_schema.as_value()["properties"]["timeframe"]["pattern"]
-            .as_str()
-            .expect("the timeframe is a patterned string");
-        assert_eq!(
-            pattern,
-            "^(1[smh]|([2-9]|[1-5][0-9])s|([2-9]|[1-9][0-9]{1,3})[mhDWM]|[DWMY])$"
-        );
-
-        let (name, range_schema) = &schemas[9];
-        assert_eq!(*name, "chart.set_visible_range");
-        let props = range_schema
-            .get("properties")
-            .and_then(|p| p.as_object())
-            .expect("set_visible_range has properties");
-        for k in ["from", "to"] {
-            assert_eq!(
-                props[k].get("minimum").and_then(|m| m.as_i64()),
-                Some(0),
-                "{k} carries the non-negative bound"
-            );
         }
     }
 }

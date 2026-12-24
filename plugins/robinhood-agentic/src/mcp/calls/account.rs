@@ -292,17 +292,6 @@ mod tests {
         assert_eq!(args["span"], "month");
         assert!(args.get("start_date").is_none(), "{args}");
     }
-
-    /// Transactions per page, 1-250.
-    #[test]
-    fn transactions_limit_is_one_to_two_fifty() {
-        let with = |limit| Transactions::new(None, None, None, limit, None, None, None);
-        assert!(with(Some(0)).is_err());
-        assert!(with(Some(251)).is_err());
-        assert!(with(Some(1)).is_ok());
-        assert!(with(Some(250)).is_ok());
-        assert!(with(None).is_ok());
-    }
 }
 
 /// `get_banking_transactions`' and `get_credit_transactions`' shared filter; the

@@ -192,8 +192,8 @@ mod tests {
 
     /// A row of Sam Example in its 2024 and 2025 proxies, the
     /// cell split two ways, and a footnote mark on a name: each row names the
-    /// person, the title the rest of the cell, the cell kept as filed; a cell
-    /// naming no one is no row.
+    /// person, the title the rest of the cell, none where no title is stated, the
+    /// cell kept as filed; a cell naming no one is no row.
     #[test]
     fn a_row_names_the_person_however_the_cell_splits() {
         let pay = |accession: &str, name: &str, title: &str| {
@@ -206,6 +206,9 @@ mod tests {
             pay("a-23", "Chris D. Sample5 Executive Vice", "President, Business Development"),
             pay("a-26", "Pat Example", "Chief Executive Officer"),
             pay("a-22", "Executive Vice", "President, Business Development"),
+            pay("a-27", "Pat Q. Example Chief Executive Officer", ""),
+            pay("a-28", "Pat Example5", ""),
+            pay("a-29", "Executive Vice", ""),
         ]});
         let rows = comp_rows(&raw, 1);
         let named: Vec<(&str, Option<&str>)> = rows
@@ -228,6 +231,8 @@ mod tests {
                     Some("Executive Vice President, Business Development")
                 ),
                 ("Pat Example", Some("Chief Executive Officer")),
+                ("Pat Q. Example", Some("Chief Executive Officer")),
+                ("Pat Example", None),
             ]
         );
     }

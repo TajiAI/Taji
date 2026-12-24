@@ -417,9 +417,11 @@ mod tests {
     /// Schedules of both eras are read, a 10-K and the company's own filing on
     /// another issuer are not; an amendment names its chain's earliest original
     /// within the read, null where that was cut away; a header-only filing is
-    /// one unstructured row.
+    /// one unstructured row. `forms=13D` keeps both eras' 13Ds and no 13G;
+    /// `limit` stops the read at the filing that fills it; `from` leaves an
+    /// amendment's original out of the read.
     #[tokio::test]
-    async fn a_symbols_schedules_link_each_amendment_to_its_original() {
+    async fn a_symbols_schedules_link_each_amendment_to_its_original_in_the_read() {
         let (hub, edgar) = seated();
         let cx = hub.cx(crate::provider());
         let body = read(&edgar, &cx, &ask(&[]), Some("AAPL"))
@@ -455,14 +457,7 @@ mod tests {
         );
         assert_eq!(batch[0].knowable_utc, 1_740_862_800);
         assert_eq!(batch[7].filer_cik.as_deref(), Some("1000002"));
-    }
 
-    /// `forms=13D` keeps both eras' 13Ds and no 13G; `limit` stops the read
-    /// at the filing that fills it; `from` leaves an amendment's original out of the read.
-    #[tokio::test]
-    async fn forms_limit_and_from_cut_the_filings_read() {
-        let (hub, edgar) = seated();
-        let cx = hub.cx(crate::provider());
         let only_d = read(&edgar, &cx, &ask(&[("forms", "13d")]), Some("AAPL"))
             .await
             .expect("read");

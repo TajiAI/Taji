@@ -22432,11 +22432,13 @@ mod tests {
 
     /// A placed draft is priced at the kernel's mark and dated at its
     /// instant, never at the sender's spot: a market buy of BTC sent with
-    /// spot 1 filled at 1 on the sim.
+    /// spot 1 filled at 1 on the sim. One nothing prices goes out on a venue
+    /// gated at the price it rests at, never at the last trade its sender
+    /// states; one that rests at none has only that.
     #[tokio::test]
-    async fn a_placed_draft_is_priced_at_the_kernels_mark_not_the_senders_spot() {
+    async fn a_placed_draft_is_priced_at_the_kernels_mark_else_where_it_rests_else_at_its_spot() {
         let dir = tempfile::tempdir().expect("a temp state dir");
-        let model = model(dir.path()).await;
+        let mut model = model(dir.path()).await;
         let marked =
             jiff::Timestamp::from_second(taji_types::clock::now().as_second() - 7).unwrap();
         model.mark("BTC/USD", d(60_000, 0), marked);
@@ -22451,6 +22453,29 @@ mod tests {
             (intent.ref_price, intent.ref_price_asof),
             (d(60_000, 0), marked)
         );
+
+        model.arm = Arm::Venue {
+            venue: taji_alpaca::venue(),
+            env: crate::config::Env::Paper,
+        };
+        model.quotes = Quoting::nothing();
+        let (own, stated) = (d(3000, 2), d(1, 2));
+        for (symbol, exec, gated) in [
+            ("equity:PFE", Exec::Lmt, own),
+            ("equity:T", Exec::Stp, own),
+            ("equity:F", Exec::StpLmt, own),
+            ("equity:KO", Exec::Mkt, stated),
+        ] {
+            let mut order = Draft::human(item(symbol), own, stated, Side::Buy);
+            (order.inferred.exec, order.qty) = (exec, d(1, 0));
+            let id = taji_types::ids::mint("intent");
+            (model
+                .place_built(order, false, Actor::Human, id, None, &Shown::default())
+                .await)
+                .expect("it goes out");
+            let sent = model.order_view(id).expect("sent").intent.ref_price;
+            assert_eq!(sent, gated, "{exec:?}");
+        }
     }
 
     #[test]
@@ -29120,35 +29145,6 @@ mod tests {
         }
     }
 
-    /// An entry the venue took and ended at once, an IOC with nothing to fill it,
-    /// was placed and cancelled, never refused.
-    #[tokio::test]
-    async fn a_bracket_its_venue_ends_at_once_was_placed() {
-        let dir = tempfile::tempdir().unwrap();
-        let market = Arc::new(Trading::default());
-        *market.0.lock().unwrap() = Some(d(20900, 2));
-        let sim = Arc::new(stadium::sim::SimBroker::with_marks(Clock::Wall, market));
-        let (_gate, ops) = crate::arms::Refusing::gated_on(sim, crate::arms::Refuses::NoPairs);
-        let (model, _) = launch_on(&ops, config(dir.path())).await;
-        let mut bracket = built(vec![pair(d(21500, 2), d(20000, 2))]);
-        bracket.tif = Tif::Ioc;
-        let id = taji_types::ids::mint("intent");
-        let placed =
-            (model.place_built(bracket, false, Actor::Human, id, None, &Shown::default())).await;
-        model.settle().await;
-        assert_eq!(
-            model.read_tail(&format!("orders/{id}")).unwrap()["state"],
-            "Canceled"
-        );
-        let kinds: Vec<_> = (said_in_words(&model).into_iter())
-            .map(|said| said.0)
-            .collect();
-        assert_eq!(
-            (placed.map_err(|e| e.to_string()), kinds),
-            (Ok(id), vec!["cancelled".to_string()])
-        );
-    }
-
     /// An auction order its session's cutoff has passed is refused before it is
     /// on file, so its place answers why and never that it was sent. A place that
     /// ends refused with its order on file is no refusal: the venue may hold it.
@@ -30411,6 +30407,7 @@ mod tests {
         enum Door {
             Ticket,
             Bracket,
+            Built,
             Arm,
         }
         #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30419,7 +30416,7 @@ mod tests {
             Refusal(&'static str),
             NoFill,
         }
-        use Door::{Arm, Bracket, Ticket};
+        use Door::{Arm, Bracket, Built, Ticket};
         let halted = Err("trading is halted");
         let (poor, said_so) = (
             Met::Refusal("insufficient buying power"),
@@ -30437,6 +30434,7 @@ mod tests {
             (Arm, Met::Refusal(""), no_reason),
             (Ticket, Met::NoFill, Ok(())),
             (Bracket, Met::NoFill, Ok(())),
+            (Built, Met::NoFill, Ok(())),
             (Arm, Met::NoFill, Ok(())),
         ] {
             let row = format!("{door:?}, {met:?}");
@@ -30473,6 +30471,10 @@ mod tests {
 
             let answer = match door {
                 Arm => model.arm_plan("AMD", false, true).await,
+                Built => (model
+                    .place_built(entry, false, Actor::Human, id, None, &Shown::default())
+                    .await)
+                    .map(|placed| assert_eq!(placed, id, "{row}")),
                 _ => (model
                     .place_staged(entry, false, Actor::Human, id, &Shown::default())
                     .await)
@@ -30480,6 +30482,10 @@ mod tests {
             }
             .map_err(|err| err.to_string());
             model.settle().await;
+            if door == Built {
+                let node = model.read_tail(&format!("orders/{id}")).unwrap();
+                assert_eq!(node["state"], "Canceled", "{row}");
+            }
 
             let said: Vec<_> = (said_in_words(&model).into_iter())
                 .filter(|(kind, ..)| kind != "trading_halted")
@@ -35912,33 +35918,6 @@ mod tests {
                 assert_eq!((sent.ref_price, sent.ref_price_asof), (fill.price, at));
             }
         }
-    }
-
-    /// A draft nothing prices goes out on a venue gated at the price it rests at,
-    /// never at the last trade its sender states; one that rests at none has only that.
-    #[tokio::test]
-    async fn a_draft_nothing_prices_is_gated_at_its_own_price() {
-        let mut gated = Vec::new();
-        let shapes = [Exec::Lmt, Exec::Stp, Exec::StpLmt, Exec::Mkt];
-        for exec in shapes {
-            let dir = tempfile::tempdir().unwrap();
-            let mut model = model(dir.path()).await;
-            model.arm = Arm::Venue {
-                venue: taji_alpaca::venue(),
-                env: crate::config::Env::Paper,
-            };
-            model.quotes = Quoting::nothing();
-            let mut order = Draft::human(item("equity:PFE"), d(3000, 2), d(1, 2), Side::Buy);
-            (order.inferred.exec, order.qty) = (exec, d(1, 0));
-            let id = taji_types::ids::mint("intent");
-            (model
-                .place_built(order, false, Actor::Human, id, None, &Shown::default())
-                .await)
-                .expect("it goes out");
-            gated.push(model.order_view(id).expect("sent").intent.ref_price);
-        }
-        let (own, stated) = (d(3000, 2), d(1, 2));
-        assert_eq!(gated, [own, own, own, stated], "{shapes:?}");
     }
 
     /// `symbol` bought at `exec`, one unit, or `dollars` of it.
@@ -42480,7 +42459,8 @@ mod tests {
 
     /// A draft with legs is one spread at its net, sized a combo, refusing
     /// what only a single order carries, and places as one spread with its
-    /// chase.
+    /// chase. A leg on another underlying than the draft's symbol is refused,
+    /// an index's contracts under an equity of its name included.
     #[tokio::test]
     async fn a_spread_draft_places_one_spread_with_its_chase() {
         let dir = tempfile::tempdir().unwrap();
@@ -42491,6 +42471,26 @@ mod tests {
             ratio: 1,
             effect: None,
         };
+        for (symbol, legs) in [
+            ("index:$SPX", ["SPXW270115C06000000", "XSP270115C00605000"]),
+            ("index:$SPX", ["SPXW270115C06000000", "SPY270115C00605000"]),
+            ("index:$SPX", ["NDX270115C21000000", "NDX270115C21100000"]),
+            ("equity:SPX", ["SPXW270115C06000000", "SPXW270115C06050000"]),
+            ("equity:SPY", ["SPXW270115C06000000", "SPXW270115C06050000"]),
+            ("equity:SPY", ["SPY270115C00600000", "QQQ270115C00605000"]),
+        ] {
+            let mut spread = Draft::human(item(symbol), Decimal::ZERO, d(100, 0), Side::Buy);
+            spread.legs = vec![leg(legs[0], Side::Buy), leg(legs[1], Side::Sell)];
+            spread.net = Some(NetPrice::Debit(d(100, 2)));
+            let refused = model.stage(spread).expect_err(symbol);
+            assert_eq!(
+                refused.to_string(),
+                "a spread is 1 to 4 option legs on its symbol",
+                "{symbol} {legs:?}"
+            );
+        }
+        assert!(model.draft().is_none());
+
         let chase = intent::Chase {
             every_secs: 15,
             step: d(1, 2),
@@ -42941,33 +42941,6 @@ mod tests {
         ] {
             staged_edited_filled_and_closed(symbol, staged, edited).await;
         }
-    }
-
-    /// A leg on another underlying than the draft's symbol is refused, an
-    /// index's contracts under an equity of its name included.
-    #[tokio::test]
-    async fn a_leg_off_the_drafts_underlying_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        for (symbol, legs) in [
-            ("index:$SPX", ["SPXW270115C06000000", "XSP270115C00605000"]),
-            ("index:$SPX", ["SPXW270115C06000000", "SPY270115C00605000"]),
-            ("index:$SPX", ["NDX270115C21000000", "NDX270115C21100000"]),
-            ("equity:SPX", ["SPXW270115C06000000", "SPXW270115C06050000"]),
-            ("equity:SPY", ["SPXW270115C06000000", "SPXW270115C06050000"]),
-            ("equity:SPY", ["SPY270115C00600000", "QQQ270115C00605000"]),
-        ] {
-            let mut spread = Draft::human(item(symbol), Decimal::ZERO, d(100, 0), Side::Buy);
-            spread.legs = vec![call_leg(legs[0], Side::Buy), call_leg(legs[1], Side::Sell)];
-            spread.net = Some(NetPrice::Debit(d(100, 2)));
-            let refused = model.stage(spread).expect_err(symbol);
-            assert_eq!(
-                refused.to_string(),
-                "a spread is 1 to 4 option legs on its symbol",
-                "{symbol} {legs:?}"
-            );
-        }
-        assert!(model.draft().is_none());
     }
 
     /// A draft leaving legs only Taji would hold places only with the opt-in:

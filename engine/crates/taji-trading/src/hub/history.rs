@@ -595,6 +595,8 @@ mod tests {
         std::iter::from_fn(|| read.next().block()).collect()
     }
 
+    /// No symbol's row is knowable past the read's instant; one knowable at it is
+    /// read, as the wire's `?at=` reads it.
     #[test]
     fn a_history_read_cuts_every_symbol_at_its_instant() {
         let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -602,6 +604,7 @@ mod tests {
         seed_aapl(&store);
         hold(&store, "MSFT", D0, 20);
         hold(&store, "NVDA", D0, 20);
+        edge_series(&store);
         let hub = stored_hub(&runtime, &store);
         // A second before 2024-01-11's 21:00Z close: the read runs through
         // that close, so only `at` leaves the session's bar out.
@@ -624,16 +627,8 @@ mod tests {
             read_symbols.push(part.symbol.expect("a symbol").key());
         }
         assert_eq!(read_symbols, ["AAPL", "MSFT", "NVDA"]);
-    }
 
-    /// Two `edge` rows are knowable at 08:00 on D0+3d, the read's instant: a
-    /// row knowable at `at` is read, as the wire's `?at=` reads it.
-    #[test]
-    fn a_history_read_keeps_a_row_knowable_at_its_instant() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        edge_series(&store);
-        let hub = stored_hub(&runtime, &store);
+        // Two `edge` rows are knowable at 08:00 on D0+3d, the read's instant.
         let ask = ask_of(
             DataProduct::Series,
             &["series:edge"],
@@ -888,34 +883,28 @@ mod tests {
         assert_eq!(next_seq(&store), before + 1, "the read queued a write");
     }
 
+    /// Each part names the version of every dataset it was read off: a symbol's
+    /// own series, each series a composed part joins, a chain's, a pinned
+    /// product's.
     #[test]
     fn a_history_part_names_each_dataset_version_it_read() {
+        /// A regular session's length.
+        const SESSION: i64 = 390 * 60;
+        /// 2026-10-08 14:30 UTC.
+        const SNAPSHOT: i64 = 1_791_469_800;
         let runtime = tokio::runtime::Runtime::new().expect("a runtime");
         let (_tmp, store) = store();
         seed_aapl(&store);
         hold(&store, "MSFT", D0, 20);
-        let hub = stored_hub(&runtime, &store);
-        let mut read = hub.history(daily_ask(&["AAPL", "MSFT"], D0, THROUGH, None));
-        let read: Vec<_> = all(&mut read)
-            .into_iter()
-            .map(|page| page.expect("a page").read)
-            .collect();
-        let msft = "bars:alpaca:MSFT:D:split-spinoff";
-        assert_eq!(read, [[stamp(&store, AAPL_D)], [stamp(&store, msft)]]);
-    }
-
-    /// TradeStation's minutes of days 0 and 1 and Alpaca's of days 1 and 2,
-    /// one price, read unpinned: one part composed of both series.
-    #[test]
-    fn a_composed_part_names_each_segments_dataset() {
-        /// 09:30 ET Monday 2026-09-14 and its regular session's length.
-        const OPEN: i64 = 1_789_392_600;
-        const SESSION: i64 = 390 * 60;
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        let held = |provider, days: std::ops::Range<i64>| {
+        // TradeStation's minutes of days 0 and 1 and Alpaca's of days 1 and 2,
+        // one price: read unpinned, one part composed of both series.
+        for (provider, days) in [
+            (taji_tradestation::provider(), 0..2),
+            (taji_alpaca::provider(), 1..3),
+        ] {
             let rows: Vec<OHLCV> = days
-                .flat_map(|n| (OPEN + n * DAY..OPEN + n * DAY + SESSION).step_by(60))
+                .map(|n| MONDAY_OPEN + n * DAY)
+                .flat_map(|open| (open..open + SESSION).step_by(60))
                 .map(|t| minute_at(t, 100.0))
                 .collect();
             let to = rows[rows.len() - 1].time + 60;
@@ -927,34 +916,59 @@ mod tests {
                 &rows,
                 (to, EquitySession::Regular),
             );
-        };
-        held(taji_tradestation::provider(), 0..2);
-        held(taji_alpaca::provider(), 1..3);
+        }
+        hold_snapshot_of(&store, taji_alpaca::provider(), SNAPSHOT * 1_000_000);
+        hold_aapl_news(&store);
         let hub = stored_hub(&runtime, &store);
-        let ask = HistoryAsk {
+        let read = |ask| -> Vec<HistoryPart> {
+            let pages = all(&mut hub.history(ask)).into_iter();
+            pages.map(|page| page.expect("a page")).collect()
+        };
+        let named =
+            |pages: &[HistoryPart]| pages.iter().map(|p| p.read.clone()).collect::<Vec<_>>();
+
+        let bars = read(daily_ask(&["AAPL", "MSFT"], D0, THROUGH, None));
+        let msft = "bars:alpaca:MSFT:D:split-spinoff";
+        assert_eq!(
+            named(&bars),
+            [[stamp(&store, AAPL_D)], [stamp(&store, msft)]]
+        );
+
+        let composed = read(HistoryAsk {
             timeframe: Some(Timeframe::OneMinute),
             adjustment: Some(Adjustment::SplitSpinoff),
             ..ask_of(
                 DataProduct::Bars,
                 &["equity:AAPL"],
-                (OPEN, OPEN + 2 * DAY + SESSION),
+                (MONDAY_OPEN, MONDAY_OPEN + 2 * DAY + SESSION - 1),
                 None,
             )
-        };
-        let mut read = hub.history(ask);
-        let page = read.next().block().expect("a page").expect("composed");
-        let providers: Vec<_> = page.part.segments.iter().map(|s| s.provider).collect();
+        });
+        let segments = composed[0].part.segments.iter();
         assert_eq!(
-            providers,
+            segments.map(|s| s.provider).collect::<Vec<_>>(),
             [taji_tradestation::provider(), taji_alpaca::provider()]
         );
         assert_eq!(
-            page.read,
-            [
+            named(&composed),
+            [[
                 stamp(&store, "bars:tradestation:AAPL:1m:split-spinoff"),
                 stamp(&store, "bars:alpaca:AAPL:1m:split-spinoff"),
-            ]
+            ]]
         );
+
+        let chain = read(ask_of(
+            DataProduct::Chains,
+            &["equity:SPY"],
+            (SNAPSHOT - 10, SNAPSHOT + 600),
+            Some(taji_alpaca::provider()),
+        ));
+        assert_eq!(named(&chain), [[stamp(&store, "chains:alpaca:equity:SPY")]]);
+
+        let news = read(aapl_news());
+        assert_eq!(news[0].part.count, 2);
+        let dataset = "news:alpaca:equity:AAPL:regular";
+        assert_eq!(named(&news), [[stamp(&store, dataset)]]);
     }
 
     /// 09:30 ET Monday 2026-09-14.
@@ -1163,28 +1177,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_chain_part_names_its_chain_dataset() {
-        /// 2026-10-08 14:30 UTC.
-        const SNAPSHOT: i64 = 1_791_469_800;
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        hold_snapshot_of(&store, taji_alpaca::provider(), SNAPSHOT * 1_000_000);
-        let hub = stored_hub(&runtime, &store);
-        let ask = ask_of(
-            DataProduct::Chains,
-            &["equity:SPY"],
-            (SNAPSHOT - 10, SNAPSHOT + 600),
-            Some(taji_alpaca::provider()),
-        );
-        let mut read = hub.history(ask);
-        let read: Vec<_> = all(&mut read)
-            .into_iter()
-            .map(|page| page.expect("a snapshot").read)
-            .collect();
-        assert_eq!(read, [[stamp(&store, "chains:alpaca:equity:SPY")]]);
-    }
-
     /// Two Alpaca stories about AAPL, held over D0's ten days.
     fn hold_aapl_news(store: &super::super::Store) {
         hold_product(
@@ -1204,21 +1196,6 @@ mod tests {
             (D0, D0 + 10 * DAY),
             Some(taji_alpaca::provider()),
         )
-    }
-
-    #[test]
-    fn a_pinned_news_part_names_its_product_dataset() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        hold_aapl_news(&store);
-        let hub = stored_hub(&runtime, &store);
-        let mut read = hub.history(aapl_news());
-        let page = read.next().block().expect("a page").expect("the stories");
-        assert_eq!(page.part.count, 2);
-        assert_eq!(
-            page.read,
-            [stamp(&store, "news:alpaca:equity:AAPL:regular")]
-        );
     }
 
     /// A restatement of AAPL whose rows committed before the read, its
@@ -1264,10 +1241,12 @@ mod tests {
         assert_eq!(closes(&page.part)[0], restated[0].close);
     }
 
-    /// A trim of a provider's own products, a write that declares nothing,
-    /// landing between the read's rows and its check.
+    /// A write landing between a read's rows and its check: one to another
+    /// dataset leaves the read as it was; a trim of a provider's own products,
+    /// which declares nothing, has it made again; one to its own dataset during
+    /// each of its three reads is `Moving`, and the read goes on to MSFT.
     #[test]
-    fn a_trim_landing_mid_read_is_read_again() {
+    fn a_write_landing_mid_read_is_read_again_three_times_at_most() {
         let runtime = tokio::runtime::Runtime::new().expect("a runtime");
         let (_tmp, store) = store();
         seed_aapl(&store);
@@ -1296,17 +1275,48 @@ mod tests {
             .expect("written");
         store.settled().expect("landed");
         let hub = stored_hub(&runtime, &store);
-        let mut read = hub.history(daily_ask(&["AAPL"], D0, THROUGH, None));
+        let aapl = || daily_ask(&["AAPL"], D0, THROUGH, None);
+
+        let mut read = hub.history(aapl());
+        let writing = store.clone();
+        let tried_on = tries(&mut read, move |_| hold(&writing, "MSFT", D0, 20));
+        let page = read.next().block().expect("a page").expect("read");
+        assert_eq!(tried(&tried_on), [1], "another dataset's");
+        assert_eq!(page.read, [stamp(&store, AAPL_D)]);
+
+        let mut read = hub.history(aapl());
         let trimming = store.clone();
-        let tries = tries(&mut read, move |n| {
+        let tried_on = tries(&mut read, move |n| {
             if n == 1 {
                 trimming.trim(provider, 0).expect("queued");
             }
         });
         let page = read.next().block().expect("a page").expect("read");
-        assert_eq!(tried(&tries), [1, 2]);
+        assert_eq!(tried(&tried_on), [1, 2], "a trim's");
         assert_eq!(page.read, [stamp(&store, AAPL_D)]);
         assert_eq!(store.load(&toy, 0, 100).expect("loaded"), []);
+
+        let mut read = hub.history(daily_ask(&["AAPL", "MSFT"], D0, THROUGH, None));
+        let writing = store.clone();
+        let mut calls = 0;
+        let tried_on = tries(&mut read, move |_| {
+            calls += 1;
+            if calls <= 3 {
+                seed_aapl(&writing);
+            }
+        });
+        let read = all(&mut read);
+        assert_eq!(tried(&tried_on), [1, 2, 3, 1], "its own, every time");
+        assert_eq!(
+            read[0],
+            Err(HistoryError::Moving {
+                datasets: vec![AAPL_D.to_string()],
+                reads: 3,
+            })
+        );
+        let msft = read[1].as_ref().expect("MSFT read");
+        assert_eq!(msft.part.symbol, Some(item("MSFT")));
+        assert_eq!(read.len(), 2, "{read:?}");
     }
 
     /// AAPL's stories forgotten between the read's rows and its check: the
@@ -1343,52 +1353,6 @@ mod tests {
             ),
             "{page:?}"
         );
-    }
-
-    #[test]
-    fn a_write_to_another_dataset_mid_read_reads_once() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        seed_aapl(&store);
-        let hub = stored_hub(&runtime, &store);
-        let mut read = hub.history(daily_ask(&["AAPL"], D0, THROUGH, None));
-        let writing = store.clone();
-        let tries = tries(&mut read, move |_| hold(&writing, "MSFT", D0, 20));
-        let page = read.next().block().expect("a page").expect("read");
-        assert_eq!(tried(&tries), [1]);
-        assert_eq!(page.read, [stamp(&store, AAPL_D)]);
-    }
-
-    /// AAPL written again during each of its three reads is `Moving`; the
-    /// read goes on to MSFT.
-    #[test]
-    fn a_dataset_written_through_every_read_is_moving_after_three() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        seed_aapl(&store);
-        hold(&store, "MSFT", D0, 20);
-        let hub = stored_hub(&runtime, &store);
-        let mut read = hub.history(daily_ask(&["AAPL", "MSFT"], D0, THROUGH, None));
-        let writing = store.clone();
-        let mut calls = 0;
-        let tries = tries(&mut read, move |_| {
-            calls += 1;
-            if calls <= 3 {
-                seed_aapl(&writing);
-            }
-        });
-        let read = all(&mut read);
-        assert_eq!(tried(&tries), [1, 2, 3, 1]);
-        assert_eq!(
-            read[0],
-            Err(HistoryError::Moving {
-                datasets: vec![AAPL_D.to_string()],
-                reads: 3,
-            })
-        );
-        let msft = read[1].as_ref().expect("MSFT read");
-        assert_eq!(msft.part.symbol, Some(item("MSFT")));
-        assert_eq!(read.len(), 2, "{read:?}");
     }
 
     /// A restatement of AAPL queued behind a held writer while the caller
@@ -1461,9 +1425,12 @@ mod tests {
         assert_eq!(rows, 12, "edge@1's rows, each once");
     }
 
+    /// Each read's seconds are printed under `--nocapture`.
     #[test]
     fn a_history_read_pages_a_symbol_past_its_limit_or_the_default() {
         let long = PAGE_ROWS as i64 + 50;
+        let twenty: Vec<String> = (b'A'..b'U').map(|c| format!("TKR{}", c as char)).collect();
+        let twenty: Vec<&str> = twenty.iter().map(String::as_str).collect();
         for (case, symbols, (from, days), limit, counts) in [
             (
                 "a limit of 7",
@@ -1479,6 +1446,13 @@ mod tests {
                 None,
                 &[(PAGE_ROWS, true), (50, false)][..],
             ),
+            (
+                "twenty symbols, a page each",
+                &twenty[..],
+                (D0 - 2_000 * DAY, 2_000),
+                None,
+                &[(2_000, false)][..],
+            ),
         ] {
             let runtime = tokio::runtime::Runtime::new().expect("a runtime");
             let (_tmp, store) = store();
@@ -1486,10 +1460,13 @@ mod tests {
                 hold(&store, symbol, from, days);
             }
             let hub = stored_hub(&runtime, &store);
-            let mut read = hub.history(daily_ask(symbols, from, from + days * DAY, limit));
+            let started = Instant::now();
+            let read = all(&mut hub.history(daily_ask(symbols, from, from + days * DAY, limit)));
+            let seconds = started.elapsed().as_secs_f64();
+            println!("{case}: {days} daily bars each, read in {seconds:.3} s");
             let mut seen = Vec::new();
             let mut times = BTreeMap::<String, Vec<i64>>::new();
-            while let Some(page) = read.next().block() {
+            for page in read {
                 let part = page.expect("a page").part;
                 let symbol = part.symbol.as_ref().expect("a symbol").key();
                 (times.entry(symbol.clone()).or_default())
@@ -1508,30 +1485,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// The read's seconds, printed under `--nocapture`: 20 symbols of 2 000
-    /// daily bars, a page each.
-    #[test]
-    fn a_twenty_symbol_read_prints_its_seconds() {
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-        let (_tmp, store) = store();
-        let days = 2_000;
-        let from = D0 - days * DAY;
-        let symbols: Vec<String> = (b'A'..b'U').map(|c| format!("TKR{}", c as char)).collect();
-        for symbol in &symbols {
-            hold(&store, symbol, from, days);
-        }
-        let hub = stored_hub(&runtime, &store);
-        let symbols: Vec<&str> = symbols.iter().map(String::as_str).collect();
-        let started = Instant::now();
-        let read = pages(&hub, daily_ask(&symbols, from, D0, None));
-        let seconds = started.elapsed().as_secs_f64();
-        println!("20 symbols, {days} daily bars each, read in {seconds:.3} s");
-        let whole: Vec<_> = symbols
-            .iter()
-            .map(|symbol| Ok((symbol.to_string(), days as usize)))
-            .collect();
-        assert_eq!(read, whole);
     }
 }

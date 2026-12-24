@@ -1597,29 +1597,6 @@ mod tests {
         rows
     }
 
-    /// A calendar's figures are the headline event's own unit whatever scale it
-    /// states them in, so its estimate and FRED's actual compare: claims of
-    /// 220,000 on an estimate of 230 thousand are a beat.
-    #[tokio::test]
-    async fn an_estimate_is_judged_in_the_values_sources_unit() {
-        let s = stage(dates(&[])).await;
-        let claims = releases::Event {
-            estimate: Some("230".into()),
-            ..yahoo("Initial Jobless Clm *", "US", CLAIMS_AT, "Oct/10")
-        }
-        .counted(Decimal::ONE_THOUSAND);
-        let a = ask("2026-10-12", "2026-10-19", &[("releases", "claims")]);
-        let rows = rows_of(Some(&s.fred), &[claims], &a).await;
-        let row = (rows.iter())
-            .find(|row| row.event == "claims.initial")
-            .unwrap();
-        assert_eq!(
-            (row.actual, row.estimate),
-            (Some(dec("220000")), Some(dec("230000")))
-        );
-        assert_eq!(row.verdict.as_deref(), Some("beat"));
-    }
-
     #[tokio::test]
     async fn a_calendar_figure_is_in_its_headline_events_unit_or_names_its_own() {
         let stated = |name: &str, actual: &str, measure| releases::Event {
@@ -1792,7 +1769,7 @@ mod tests {
     #[tokio::test]
     async fn fred_linked_a_headline_row_takes_freds_values_and_yahoos_estimate() {
         // FRED also dates the CPI on Yahoo's day: no second row.
-        let s = stage(dates(&[(10, "2026-10-14")])).await;
+        let s = stage(dates(&[(10, "2026-10-14"), (180, "2026-10-14")])).await;
         let a = ask("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
         let events = [cpi(), yahoo("Chicago PMI", "US", CPI_AT, "Oct")];
         let answer = answer_with(
@@ -1833,6 +1810,41 @@ mod tests {
             Some(dec("6")),
             "106 over the level a year before"
         );
+
+        // Rows stand by when they were knowable, then in the table's order.
+        let both = ask("2026-10-14", "2026-10-15", &[("releases", "claims,cpi")]);
+        let rows = rows_of(Some(&s.fred), &[cpi()], &both).await;
+        let order: Vec<&str> = rows.iter().map(|r| r.event.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "cpi.mom",
+                "cpi.yoy",
+                "cpi.core_mom",
+                "cpi.core_yoy",
+                "claims.initial",
+                "claims.continuing"
+            ]
+        );
+
+        // A calendar's figures are the headline event's own unit whatever scale
+        // it states them in: 220,000 claims on an estimate of 230 thousand.
+        let claims = releases::Event {
+            estimate: Some("230".into()),
+            ..yahoo("Initial Jobless Clm *", "US", CLAIMS_AT, "Oct/10")
+        }
+        .counted(Decimal::ONE_THOUSAND);
+        let s = stage(dates(&[])).await;
+        let a = ask("2026-10-12", "2026-10-19", &[("releases", "claims")]);
+        let rows = rows_of(Some(&s.fred), &[claims], &a).await;
+        let row = (rows.iter())
+            .find(|row| row.event == "claims.initial")
+            .unwrap();
+        assert_eq!(
+            (row.actual, row.estimate),
+            (Some(dec("220000")), Some(dec("230000")))
+        );
+        assert_eq!(row.verdict.as_deref(), Some("beat"));
     }
 
     #[tokio::test]
@@ -1953,27 +1965,10 @@ mod tests {
         );
     }
 
+    /// `releases` keeps the headline rows it names, `countries` Yahoo's; a span
+    /// over 31 days, an unknown release and a bad country are refused.
     #[tokio::test]
-    async fn rows_are_ordered_by_knowable_then_table_order() {
-        let s = stage(dates(&[(180, "2026-10-14")])).await;
-        let a = ask("2026-10-14", "2026-10-15", &[("releases", "claims,cpi")]);
-        let rows = rows_of(Some(&s.fred), &[cpi()], &a).await;
-        let order: Vec<&str> = rows.iter().map(|r| r.event.as_str()).collect();
-        assert_eq!(
-            order,
-            [
-                "cpi.mom",
-                "cpi.yoy",
-                "cpi.core_mom",
-                "cpi.core_yoy",
-                "claims.initial",
-                "claims.continuing"
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn releases_keep_the_headline_rows_and_countries_filter_yahoos() {
+    async fn an_asks_words_keep_their_rows_or_are_refused() {
         let events = [cpi(), yahoo("Chicago PMI", "US", CPI_AT, "Oct")];
         let named = ask("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
         let rows = rows_of(None, &events, &named).await;
@@ -1996,6 +1991,23 @@ mod tests {
         .unwrap();
         assert_eq!(answer.parts.len(), 1);
         assert_eq!(answer.parts[0].count, 0);
+
+        let refused = |g: Get| matches!(Ask::of(&g, &[]), Err(ReadError::BadAsk { .. }));
+        assert!(refused(get("2026-10-01", "2026-11-02", &[])));
+        assert!(!refused(get("2026-10-01", "2026-10-31", &[])));
+        assert!(refused(get(
+            "2026-10-01",
+            "2026-10-31",
+            &[("releases", "all")]
+        )));
+        assert!(refused(get(
+            "2026-10-01",
+            "2026-10-31",
+            &[("countries", "USA")]
+        )));
+        let err = check(Some("cpi,gdpp"), None).unwrap_err();
+        assert!(err.contains("gdpp") && err.contains("nfp"), "{err}");
+        assert!(check(None, Some("us,eu")).is_ok());
     }
 
     /// A read neither half answers names each one's own state: off is not
@@ -2049,21 +2061,29 @@ mod tests {
 
     /// The calendar failing: the values source's dates stand in, an empty
     /// answer naming the calendar and why; without that source its failure is
-    /// the read's.
+    /// the read's, naming each calendar asked before it.
     #[tokio::test]
     async fn yahoo_failing_leaves_freds_dates_else_its_refusal() {
         let a = ask("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
         let failing = || Ok(Err(TradingError::Vendor("no answer".into())));
-        let refused = answer_with(None, failing(), Vec::new(), &a, NOW, &[])
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(
-                refused,
-                ReadError::Vendor { provider, .. } if provider == taji_yahoo::provider()
-            ),
-            "{refused:?}"
-        );
+        let passed = vec![Tried {
+            provider: taji_fmp::provider(),
+            why: "fmp: out of requests".into(),
+        }];
+        for (case, before) in [("Yahoo alone", vec![]), ("FMP before it", passed)] {
+            let refused = answer_with(None, failing(), before.clone(), &a, NOW, &[]).await;
+            let ReadError::Vendor {
+                provider, tried, ..
+            } = refused.unwrap_err()
+            else {
+                panic!("{case}: a vendor's refusal");
+            };
+            assert_eq!(
+                (provider, tried),
+                (taji_yahoo::provider(), before),
+                "{case}"
+            );
+        }
         let failed = Tried {
             provider: taji_yahoo::provider(),
             why: "no answer".into(),
@@ -2085,26 +2105,6 @@ mod tests {
             assert_eq!(answer.parts[0].count, count, "{case}");
             assert_eq!(answer.parts[0].tried, tried, "{case}");
         }
-    }
-
-    #[tokio::test]
-    async fn a_span_over_31_days_an_unknown_release_and_a_bad_country_are_refused() {
-        let refused = |g: Get| matches!(Ask::of(&g, &[]), Err(ReadError::BadAsk { .. }));
-        assert!(refused(get("2026-10-01", "2026-11-02", &[])));
-        assert!(!refused(get("2026-10-01", "2026-10-31", &[])));
-        assert!(refused(get(
-            "2026-10-01",
-            "2026-10-31",
-            &[("releases", "all")]
-        )));
-        assert!(refused(get(
-            "2026-10-01",
-            "2026-10-31",
-            &[("countries", "USA")]
-        )));
-        let err = check(Some("cpi,gdpp"), None).unwrap_err();
-        assert!(err.contains("gdpp") && err.contains("nfp"), "{err}");
-        assert!(check(None, Some("us,eu")).is_ok());
     }
 
     #[tokio::test]
@@ -2210,53 +2210,14 @@ mod tests {
         );
     }
 
-    /// A hub seating nothing; [`Hub::seat_asked`] seats Yahoo on an unasked client.
-    fn bare_hub(dir: &std::path::Path, rt: &tokio::runtime::Runtime) -> std::sync::Arc<Hub> {
-        let hub = Hub::sourced(
-            Vec::new(),
-            yahoo_seats(),
-            rt.handle().clone(),
-            crate::hub::store::Store::new(dir.to_path_buf()),
-        );
-        crate::hub::tests::kept_at(hub, dir, None)
-    }
-
     /// The built-in sources, Yahoo's over an unasked client.
     fn yahoo_seats() -> Vec<Arc<dyn crate::hub::plugin::Source>> {
         let seats = crate::hub::Vendors::builtin().seat().0;
         crate::hub::tests::yahoo_over(seats, crate::hub::tests::unasked_yahoo())
     }
 
-    #[test]
-    fn yahoo_linked_alone_answers_and_switched_off_fred_is_not_linked() {
-        let dir = tempfile::tempdir().unwrap();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let hub = bare_hub(dir.path(), &rt);
-        hub.seat_asked();
-        assert_eq!(hub.linked(), [taji_yahoo::provider()]);
-        let policy = taji_brokerage::Policy::default();
-        // The route shows without a vendor call.
-        let answer = rt
-            .block_on(hub.get(&no_day(None), &policy, NOW))
-            .unwrap()
-            .unwrap();
-        assert_eq!(providers(&answer), [Some(taji_yahoo::provider())]);
-
-        hub.data_off(vec![taji_yahoo::provider()]);
-        let g = get("2026-10-12", "2026-10-19", &[]);
-        let refused = rt.block_on(hub.get(&g, &policy, NOW)).unwrap_err();
-        assert!(
-            matches!(
-                refused,
-                ReadError::NotLinked { provider, .. } if provider == taji_fmp::provider()
-            ),
-            "{refused:?}"
-        );
-        assert_eq!(refused.code(), "not_linked");
-    }
-
-    /// A hub on this runtime with FRED seated on `fred` (when given), the
-    /// way `bare_hub` seats nothing.
+    /// A hub on this runtime with FRED seated on `fred`, or seating nothing;
+    /// [`Hub::seat_asked`] seats Yahoo on an unasked client.
     fn hub_with(dir: &std::path::Path, fred: Option<Client>) -> std::sync::Arc<Hub> {
         let store = crate::hub::store::Store::new(dir.to_path_buf());
         let runtime = tokio::runtime::Handle::current();
@@ -2364,27 +2325,6 @@ mod tests {
         assert!(refused.contains("yahoo.economic was asked"), "{refused}");
     }
 
-    /// Every calendar refusing with no values source is the last one's refusal,
-    /// naming each asked before it.
-    #[tokio::test]
-    async fn calendars_that_all_refuse_are_each_named() {
-        let mut ask = ask("2026-10-12", "2026-10-19", &[]);
-        ask.values = None;
-        let passed = vec![Tried {
-            provider: taji_fmp::provider(),
-            why: "fmp: out of requests".into(),
-        }];
-        let down = Ok(Err(TradingError::Vendor("yahoo is down".into())));
-        let refused = answer_with(None, down, passed.clone(), &ask, NOW, &[]).await;
-        let ReadError::Vendor {
-            provider, tried, ..
-        } = refused.unwrap_err()
-        else {
-            panic!("a vendor's refusal");
-        };
-        assert_eq!((provider, tried), (taji_yahoo::provider(), passed));
-    }
-
     fn pinned(provider: ProviderId, words: &[(&str, &str)]) -> Get {
         let mut g = get("2026-10-12", "2026-10-19", words);
         g.provider = Some(provider);
@@ -2444,35 +2384,44 @@ mod tests {
         assert_eq!(answer.parts[0].count, 4, "the CPI's four events");
     }
 
+    /// A pin is refused in the words of every read: unlinked, off, not serving.
+    /// Yahoo alone answers the unpinned read, which names FMP unlinked once
+    /// Yahoo is off.
     #[tokio::test]
-    async fn a_pin_unlinked_off_or_not_serving_is_refused_in_the_words_of_every_read() {
+    async fn yahoo_alone_answers_until_it_is_off_and_a_pin_says_why_it_does_not() {
         let dir = tempfile::tempdir().unwrap();
         let hub = hub_with(dir.path(), None);
         let policy = taji_brokerage::Policy::default();
-        let refused = async |g: Get| hub.get(&g, &policy, NOW).await;
-        let fred = refused(pinned(taji_fred::provider(), &[]))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&fred, ReadError::NotLinked { provider, reason } if *provider == taji_fred::provider() && reason.contains("not linked")),
-            "{fred:?}"
-        );
-        let yahoo = refused(pinned(taji_yahoo::provider(), &[]))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&yahoo, ReadError::NotLinked { provider, reason } if *provider == taji_yahoo::provider() && reason.contains("not linked")),
-            "{yahoo:?}"
-        );
+        let refused = async |g: Get| hub.get(&g, &policy, NOW).await.unwrap_err();
+        for p in [taji_fred::provider(), taji_yahoo::provider()] {
+            let unlinked = refused(pinned(p, &[])).await;
+            assert!(
+                matches!(&unlinked, ReadError::NotLinked { provider, reason } if *provider == p && reason.contains("not linked")),
+                "{unlinked:?}"
+            );
+        }
+
         hub.seat_asked();
+        assert_eq!(hub.linked(), [taji_yahoo::provider()]);
+        // The route shows without a vendor call.
+        let answer = hub.get(&no_day(None), &policy, NOW).await.unwrap().unwrap();
+        assert_eq!(providers(&answer), [Some(taji_yahoo::provider())]);
+
         hub.data_off(vec![taji_yahoo::provider()]);
-        let off = refused(pinned(taji_yahoo::provider(), &[]))
-            .await
-            .unwrap_err();
-        assert_eq!(off, crate::hub::source::off(taji_yahoo::provider()));
-        let alpaca = refused(pinned(taji_alpaca::provider(), &[]))
-            .await
-            .unwrap_err();
+        assert_eq!(
+            refused(pinned(taji_yahoo::provider(), &[])).await,
+            crate::hub::source::off(taji_yahoo::provider())
+        );
+        let unpinned = refused(get("2026-10-12", "2026-10-19", &[])).await;
+        assert!(
+            matches!(
+                unpinned,
+                ReadError::NotLinked { provider, .. } if provider == taji_fmp::provider()
+            ),
+            "{unpinned:?}"
+        );
+        assert_eq!(unpinned.code(), "not_linked");
+        let alpaca = refused(pinned(taji_alpaca::provider(), &[])).await;
         assert!(
             matches!(
                 alpaca,

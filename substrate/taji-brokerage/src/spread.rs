@@ -956,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn a_calendar_has_no_payoff_at_one_expiry() {
+    fn a_calendar_and_legs_that_settle_apart_on_one_day_have_no_payoff() {
         let legs = [
             opt("SPY261016C00100000", Side::Sell),
             opt("SPY261120C00100000", Side::Buy),
@@ -970,12 +970,9 @@ mod tests {
             ),
             None
         );
-    }
 
-    /// Sold SPXW 6000, bought SPX 6050: the hedge ends at the open, so an open
-    /// at 6010 and a close at 6200 loses 180 points past the width.
-    #[test]
-    fn legs_that_settle_apart_on_one_day_have_no_payoff() {
+        // Sold SPXW 6000, bought SPX 6050: the hedge ends at the open, so an open
+        // at 6010 and a close at 6200 loses 180 points past the width.
         let of = |bought: &str| {
             let legs = [
                 opt("SPXW270219C06000000", Side::Sell),

@@ -459,25 +459,47 @@ pub(crate) mod tests {
         echo.headers[AUTHORIZATION].to_str().unwrap().to_owned()
     }
 
+    /// Two stores on one login that need a token at once mint it once, both on it. A 401 on it
+    /// mints the next though it has not lapsed, and a second caller rejected on the old one
+    /// takes that. An answer with another refresh token replaces the one held, so the mint
+    /// after sends the new one.
     #[tokio::test]
-    async fn a_refresh_mints_once_for_every_store_on_a_login() {
+    async fn a_token_is_minted_once_for_every_store_and_once_when_rejected() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path(TOKEN_PATH))
-            .and(header("Authorization", BASIC))
-            .and(body_string(
-                "grant_type=refresh_token&refresh_token=test-refresh",
-            ))
-            .respond_with(tokens("test-access-2", "test-refresh"))
-            .expect(1)
-            .mount(&server)
-            .await;
+        for (held, access, refresh) in [
+            ("test-refresh", "test-access-2", "test-refresh"),
+            ("test-refresh", "test-access-3", "test-refresh-2"),
+            ("test-refresh-2", "test-access-4", "test-refresh-2"),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(TOKEN_PATH))
+                .and(header("Authorization", BASIC))
+                .and(body_string(format!(
+                    "grant_type=refresh_token&refresh_token={held}"
+                )))
+                .respond_with(tokens(access, refresh))
+                .up_to_n_times(1)
+                .expect(1)
+                .named(access)
+                .mount(&server)
+                .await;
+        }
         let a = store(&server);
         let b = TokenStore::new(a.login().clone(), &server.uri());
+        assert!(!a.rotated());
         let (one, two) = tokio::join!(a.token(), b.token());
         assert_eq!((one.unwrap(), two.unwrap()), (1, 1));
         assert!(!a.rotated(), "the same refresh token is no rotation");
         assert_eq!(bearer_sent(&b, &server).await, "Bearer test-access-2");
+
+        assert_eq!(a.refresh_if_still(1).await.unwrap(), 2);
+        // A second caller rejected on the old token takes the new one.
+        assert_eq!(b.refresh_if_still(1).await.unwrap(), 2);
+        assert!(a.rotated());
+        assert_eq!(bearer_sent(&a, &server).await, "Bearer test-access-3");
+
+        assert_eq!(a.refresh_if_still(2).await.unwrap(), 3);
+        assert_eq!(bearer_sent(&a, &server).await, "Bearer test-access-4");
     }
 
     #[tokio::test]
@@ -497,53 +519,9 @@ pub(crate) mod tests {
         assert_eq!(bearer_sent(&dying, &server).await, "Bearer test-access-2");
     }
 
-    #[tokio::test]
-    async fn a_rotated_refresh_token_replaces_the_held_one() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path(TOKEN_PATH))
-            .and(body_string(
-                "grant_type=refresh_token&refresh_token=test-refresh-2",
-            ))
-            .respond_with(tokens("test-access-3", "test-refresh-2"))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path(TOKEN_PATH))
-            .and(body_string(
-                "grant_type=refresh_token&refresh_token=test-refresh",
-            ))
-            .respond_with(tokens("test-access-2", "test-refresh-2"))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let store = store(&server);
-        assert!(!store.rotated());
-        assert_eq!(store.token().await.unwrap(), 1);
-        assert!(store.rotated());
-        assert_eq!(store.refresh_if_still(1).await.unwrap(), 2);
-        assert_eq!(bearer_sent(&store, &server).await, "Bearer test-access-3");
-    }
-
-    #[tokio::test]
-    async fn a_401_refreshes_once_for_the_token_it_rejected() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path(TOKEN_PATH))
-            .respond_with(tokens("test-access-2", "test-refresh"))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let store = seeded(&server, now_unix() + 1200);
-        assert_eq!(store.refresh_if_still(1).await.unwrap(), 2);
-        // A second caller rejected on the old token takes the new one.
-        assert_eq!(store.refresh_if_still(1).await.unwrap(), 2);
-        assert_eq!(bearer_sent(&store, &server).await, "Bearer test-access-2");
-    }
-
     /// schwaby's measured answer to a dead refresh token, Schwabdev's
-    /// superseded one, and schwab-py's past seven days.
+    /// superseded one, and schwab-py's past seven days. A refusal in other
+    /// words, or in no JSON, is not one.
     #[tokio::test]
     async fn a_dead_refresh_token_is_relink_and_nothing_is_sent_again() {
         for body in [
@@ -569,15 +547,13 @@ pub(crate) mod tests {
             assert!(store.relink());
             assert!(matches!(store.token().await, Err(SchwabError::Relink)));
         }
-    }
-
-    #[test]
-    fn another_refusal_is_not_relink() {
-        assert!(!relink_refusal(r#"{"error":"server_error"}"#));
-        assert!(!relink_refusal("not json"));
-        assert!(!relink_refusal(
-            r#"{"error":"x","error_description":"400 Bad Request: {not json"}"#
-        ));
+        for other in [
+            r#"{"error":"server_error"}"#,
+            "not json",
+            r#"{"error":"x","error_description":"400 Bad Request: {not json"}"#,
+        ] {
+            assert!(!relink_refusal(other), "{other}");
+        }
     }
 
     #[test]

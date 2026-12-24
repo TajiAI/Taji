@@ -337,15 +337,9 @@ mod tests {
         let laid = with(tmp.path(), &reading(&["bars", "chains"])).unwrap();
         assert_eq!(laid.0["bars"], kernel().0["bars"]);
         assert_eq!(laid.0["chains"], kernel().0["chains"]);
-    }
 
-    #[test]
-    fn the_prefix_run_of_a_version_reading_the_kernels_bars_and_chains_holds_each() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (half, last) = with(tmp.path(), &reading(&["bars", "chains"]))
-            .unwrap()
-            .halved()
-            .unwrap();
+        // The prefix run holds a batch of each.
+        let (half, last) = laid.halved().unwrap();
         for product in ["bars", "chains"] {
             assert!(
                 !half.0[product].batches.is_empty(),

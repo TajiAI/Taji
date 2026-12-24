@@ -2063,27 +2063,6 @@ mod tests {
     /// Monday 2024-04-01, midnight UTC: eight weeks with no market holiday.
     const MONDAY: i64 = 1_711_929_600;
 
-    /// A trigger it does not read is refused with that trigger's fault; a
-    /// member beside `trigger` is refused by name.
-    #[test]
-    fn a_where_answers_its_own_error() {
-        let refused = |filter: Value| {
-            serde_json::from_value::<Where>(filter)
-                .unwrap_err()
-                .to_string()
-        };
-        let trigger = |of: Value| {
-            json!({"symbol": "equity:SPY", "when": "crosses_up", "of": of,
-                   "price": 3, "session": "regular"})
-        };
-        let said = refused(
-            json!({"trigger": trigger(json!({"indicator": {"name": "rsi", "plot": "rsi"}}))}),
-        );
-        assert!(said.contains("missing field `params`"), "{said}");
-        let said = refused(json!({"trigger": trigger(json!("price")), "and": 1}));
-        assert!(said.contains("unknown field `and`"), "{said}");
-    }
-
     /// `n` weekday bars from [`MONDAY`], bar `i` closing at `base + i`.
     fn bars(n: usize, base: f64) -> Vec<OHLCV> {
         (0..n)
@@ -2370,8 +2349,13 @@ mod tests {
         )
     }
 
+    /// A line is its latest row knowable by the table's instant (C4): before a
+    /// row is, it fills nothing and is a gap. One not from EDGAR is named not
+    /// point-in-time. With no row stating it, the line is `details`' own: a
+    /// free install's P/E is a provider's beside the company's profile, not a
+    /// filing's line.
     #[test]
-    fn a_line_is_its_latest_row_and_one_not_from_edgar_is_named_not_point_in_time() {
+    fn a_line_is_its_latest_row_by_the_instant_or_details_own_and_one_not_from_edgar_is_named() {
         let plane = Planted::default();
         let plane = lines(
             plane,
@@ -2410,11 +2394,7 @@ mod tests {
             roe.how
         );
         assert!(table.gaps.is_empty(), "{:?}", table.gaps);
-    }
 
-    /// A free install's P/E is a provider's own beside the company's profile, not a filing's line.
-    #[test]
-    fn a_line_no_fundamentals_row_states_is_details_own() {
         let stated = |item: &str, knowable: i64| {
             details::to_batch(&[details::Row {
                 symbol: item.split(':').next_back().unwrap().into(),
@@ -2432,85 +2412,32 @@ mod tests {
         let filed = fundamentals::Row {
             line: Some(Line::Pe),
             unit: Some(Unit::Ratio),
-            ..line("equity:SIMA", day(10), 19.0, "massive")
+            ..line("equity:SIMC", day(10), 19.0, "massive")
         };
-        let mut plane = lines(Planted::default(), "equity:SIMA", &[filed]);
+        let mut plane = lines(plane, "equity:SIMC", &[filed]);
         for (item, knowable) in [
-            ("equity:SIMA", day(20)),
-            ("equity:SIMB", day(20)),
-            ("equity:SIMC", at() + 60),
+            ("equity:SIMC", day(20)),
+            ("equity:SIMD", day(20)),
+            ("equity:SIME", at() + 60),
         ] {
             plane = plane.rows(DataProduct::Details, item, stated(item, knowable));
         }
         let table = computed(
             &plane,
-            json!({"universe": {"list": ["equity:SIMA", "equity:SIMB", "equity:SIMC"]},
+            json!({"universe": {"list": ["equity:SIMC", "equity:SIMD", "equity:SIME"]},
                    "columns": [{"line": "pe"}]}),
         );
         assert_eq!(
             column(&table, 0),
             [
-                ("equity:SIMA".into(), Some((19.0, Some("massive".into())))),
-                ("equity:SIMB".into(), Some((24.5, Some("yahoo".into())))),
-                ("equity:SIMC".into(), None),
+                ("equity:SIMC".into(), Some((19.0, Some("massive".into())))),
+                ("equity:SIMD".into(), Some((24.5, Some("yahoo".into())))),
+                ("equity:SIME".into(), None),
             ]
         );
         let how = &table.columns[0].how;
         assert!(how.contains("; with none, details' own."), "{how}");
-    }
 
-    /// A plane of no rows, a `details` read refused as `0` says.
-    struct Unprofiled(fn(&Get) -> ReadError);
-
-    #[async_trait::async_trait]
-    impl HistoryPlane for Unprofiled {
-        async fn get(
-            &self,
-            g: &Get,
-            _: &Policy,
-            _: i64,
-        ) -> Result<Result<Answer, Miss>, ReadError> {
-            match g.product {
-                DataProduct::Details => Err(self.0(g)),
-                product => Ok(Ok(Answer {
-                    product,
-                    parts: Vec::new(),
-                    missing: Vec::new(),
-                })),
-            }
-        }
-    }
-
-    /// A replayed year's P/E, which `details` states for now alone, is a gap
-    /// of the line, not of a profile no source could have served; one its
-    /// vendor failed says so.
-    #[test]
-    fn a_line_no_details_source_serves_is_its_own_gap() {
-        let table = |refused| {
-            let spec = json!({"universe": {"list": ["equity:SIMA"]}, "columns": [{"line": "pe"}]});
-            let gaps = computed(&Unprofiled(refused), spec).gaps;
-            (gaps.into_iter())
-                .map(|gap| gap.need.product)
-                .collect::<Vec<_>>()
-        };
-        let unserved = |g: &Get| ReadError::NotServed {
-            product: g.product,
-            class: None,
-            skipped: Vec::new(),
-            reason: "details is now-only on yahoo".into(),
-            tried: Vec::new(),
-        };
-        let failed = |g: &Get| ReadError::Vendor {
-            provider: provider(),
-            reason: g.product.wire().into(),
-            tried: Vec::new(),
-        };
-        assert_eq!(table(unserved), ["fundamentals"]);
-        assert_eq!(table(failed), ["details", "fundamentals"]);
-    }
-
-    #[test]
-    fn a_look_ahead_row_fills_nothing_as_of_before_it() {
         let knowable = day(20) + 15 * 3_600;
         let plane = lines(
             Planted::default(),
@@ -2836,7 +2763,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fold_over_fundamentals_keeps_the_period_it_names() {
+    fn a_fold_over_fundamentals_keeps_the_period_it_names_and_names_rows_not_point_in_time() {
         let income = |knowable: i64, period: Period, value: f64| fundamentals::Row {
             kind: Some(FundamentalKind::Income),
             period: Some(period),
@@ -2888,10 +2815,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(why.starts_with("no period yearly: annual, "), "{why}");
-    }
 
-    #[test]
-    fn a_fold_over_fundamentals_names_the_providers_that_are_not_point_in_time() {
         let plane = lines(
             Planted::default(),
             "equity:SIMA",
@@ -3039,8 +2963,11 @@ mod tests {
         assert!(why.contains("its events name none"), "{why}");
     }
 
+    /// `filtered` counts the rows left out, a gap not among them. A trigger a
+    /// `where` does not read is refused with that trigger's fault; a member
+    /// beside `trigger` is refused by name.
     #[test]
-    fn where_keeps_the_rows_its_tests_or_its_trigger_pass() {
+    fn a_where_keeps_the_rows_its_tests_or_its_trigger_pass_and_answers_its_own_error() {
         // SIMC's bars are not served: a gap, never one the filter left out.
         let plane = Planted::default()
             .bars("equity:SIMA", bars(40, 100.0))
@@ -3074,6 +3001,22 @@ mod tests {
         let latest = json!({"universe": universe, "columns": ["last"], "where": {"last": {"eq_latest": true}}});
         let refused = on(&plane, latest, at(), &[], dir.path()).unwrap_err();
         assert!(refused.contains("where last: eq_latest"), "{refused}");
+
+        let refused = |filter: Value| {
+            serde_json::from_value::<Where>(filter)
+                .unwrap_err()
+                .to_string()
+        };
+        let trigger = |of: Value| {
+            json!({"symbol": "equity:SPY", "when": "crosses_up", "of": of,
+                   "price": 3, "session": "regular"})
+        };
+        let said = refused(
+            json!({"trigger": trigger(json!({"indicator": {"name": "rsi", "plot": "rsi"}}))}),
+        );
+        assert!(said.contains("missing field `params`"), "{said}");
+        let said = refused(json!({"trigger": trigger(json!("price")), "and": 1}));
+        assert!(said.contains("unknown field `and`"), "{said}");
     }
 
     #[test]
@@ -3352,8 +3295,36 @@ mod tests {
         }
     }
 
+    /// A plane of no rows, a `details` read refused as `0` says.
+    struct Unprofiled(fn(&Get) -> ReadError);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Unprofiled {
+        async fn get(
+            &self,
+            g: &Get,
+            _: &Policy,
+            _: i64,
+        ) -> Result<Result<Answer, Miss>, ReadError> {
+            match g.product {
+                DataProduct::Details => Err(self.0(g)),
+                product => Ok(Ok(Answer {
+                    product,
+                    parts: Vec::new(),
+                    missing: Vec::new(),
+                })),
+            }
+        }
+    }
+
+    /// A refused member read is no row, its gap naming the index or the fund.
+    /// A line's gap is the line's alone where `details` states it for now
+    /// alone (a replayed year's P/E), and the profile's too where its vendor
+    /// failed. Bars that stop sessions before the last the calendar closes by
+    /// the instant (a live edge refused) are no `last`: a stale close is null,
+    /// its gap naming the provider and the day it answered through.
     #[test]
-    fn a_refused_read_is_a_null_cell_and_a_gap_naming_the_providers_tried() {
+    fn a_refused_read_or_a_stale_close_is_no_row_or_a_null_cell_and_a_gap_naming_who_was_tried() {
         let table = computed(
             &Refusing,
             json!({"universe": {"list": ["equity:SIMA", "equity:SIMB"]},
@@ -3375,30 +3346,43 @@ mod tests {
                 (Some("equity:SIMB"), vec![provider()])
             ]
         );
-    }
 
-    #[test]
-    fn a_refused_member_read_is_a_gap_naming_the_index_or_the_fund() {
         for asked in ["index:$SIMX", "equity:SIMF"] {
             let table = computed(
                 &Refusing,
                 json!({"universe": {"constituents": asked}, "columns": []}),
             );
-            assert!(table.rows.is_empty());
+            assert!(table.rows.is_empty(), "{asked}");
             let [gap] = table.gaps.as_slice() else {
                 panic!("{asked}: {:?}", table.gaps);
             };
             assert_eq!(gap.symbol.as_deref(), Some(asked));
-            assert_eq!(gap.need.product, "constituents");
+            assert_eq!(gap.need.product, "constituents", "{asked}");
             assert_eq!(gap.tried[0].provider, provider(), "{:?}", gap.tried);
         }
-    }
 
-    /// Bars that stop sessions before the last the calendar closes by the
-    /// instant (a live edge refused) are no `last`: a stale close is null,
-    /// its gap naming the provider and the day it answered through.
-    #[test]
-    fn a_close_older_than_the_last_bar_closed_by_the_instant_is_null_with_a_gap() {
+        let needs = |refused| {
+            let spec = json!({"universe": {"list": ["equity:SIMA"]}, "columns": [{"line": "pe"}]});
+            let gaps = computed(&Unprofiled(refused), spec).gaps;
+            (gaps.into_iter())
+                .map(|gap| gap.need.product)
+                .collect::<Vec<_>>()
+        };
+        let unserved = |g: &Get| ReadError::NotServed {
+            product: g.product,
+            class: None,
+            skipped: Vec::new(),
+            reason: "details is now-only on yahoo".into(),
+            tried: Vec::new(),
+        };
+        let failed = |g: &Get| ReadError::Vendor {
+            provider: provider(),
+            reason: g.product.wire().into(),
+            tried: Vec::new(),
+        };
+        assert_eq!(needs(unserved), ["fundamentals"], "now-only");
+        assert_eq!(needs(failed), ["details", "fundamentals"], "failed");
+
         let plane = (Planted::default())
             .bars("equity:SIMA", bars(25, 100.0))
             .bars("equity:SIMB", bars(40, 100.0));

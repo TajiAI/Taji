@@ -100,7 +100,7 @@ mod tests {
     use crate::annotation::test_support::{test_scope, test_source, test_style};
 
     #[test]
-    fn clearable_label_serde_roundtrip() {
+    fn a_patch_serializes_only_what_it_sets_and_a_cleared_label_as_its_word() {
         for c in [ClearableLabel::Set("hi".to_string()), ClearableLabel::Clear] {
             let j = serde_json::to_string(&c).unwrap();
             assert_eq!(serde_json::from_str::<ClearableLabel>(&j).unwrap(), c);
@@ -110,10 +110,7 @@ mod tests {
             serde_json::to_string(&ClearableLabel::Clear).unwrap(),
             "\"clear\""
         );
-    }
 
-    #[test]
-    fn annotation_patch_skips_none_fields_on_serialize() {
         // `skip_serializing_if = "Option::is_none"` → an empty patch is `{}`.
         let p = AnnotationPatch::default();
         assert_eq!(serde_json::to_string(&p).unwrap(), "{}");

@@ -404,21 +404,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_scope_answers_with_its_draws() {
-        let _held = budget(&login("every-scope-key-QRST"));
-        let all = rate_limits();
-        let (_, scopes) = all
-            .iter()
-            .find(|(login, _)| login == "QRST")
-            .expect("the key");
-        assert_eq!(
-            (scopes[0].name.as_str(), scopes[0].quota),
-            ("requests", Some(PER_MINUTE))
-        );
-        assert_eq!(scopes[0].draws, ["economic"]);
-    }
-
     fn day(s: &str) -> NaiveDate {
         s.parse().unwrap()
     }
@@ -506,8 +491,11 @@ mod tests {
         }
     }
 
+    /// A vintage's column reads a figure, a dot as missing and a column FRED
+    /// leaves out as absent; past five hundred vintages the ask is split and
+    /// its answers merged.
     #[tokio::test]
-    async fn vintage_columns_parse_dots_and_absent_columns() {
+    async fn vintage_columns_parse_dots_and_absences_and_merge_past_five_hundred() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/series/observations"))
@@ -524,7 +512,8 @@ mod tests {
             .mount(&server)
             .await;
         let (v13, v14) = (day("2026-10-13"), day("2026-10-14"));
-        let got = client(&server)
+        let client = client(&server);
+        let got = client
             .vintages("CPIAUCSL", &[v13, v14], day("2026-06-01"))
             .await
             .unwrap();
@@ -536,36 +525,29 @@ mod tests {
         assert_eq!(sep[&v14], Some("300.200".parse().unwrap()));
         let oct = &got[&day("2026-10-01")];
         assert_eq!((oct[&v13], oct[&v14]), (None, None));
-    }
 
-    #[tokio::test]
-    async fn more_than_five_hundred_vintages_are_split_and_merged() {
-        let server = MockServer::start().await;
         let first = day("2000-01-01");
         let vintages: Vec<NaiveDate> = (0..=500).map(|i| first + chrono::Days::new(i)).collect();
         let head: Vec<String> = vintages[..500].iter().map(ToString::to_string).collect();
         let last = vintages[500].to_string();
-        Mock::given(method("GET"))
-            .and(query_param("vintage_dates", head.join(",")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                json!({"observations": [{"date": "1999-12-01", "X_20000101": "1"}]}),
-            ))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(query_param("vintage_dates", last.as_str()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                json!({"observations": [{"date": "1999-12-01", "X_20010515": "2"}]}),
-            ))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let got = client(&server)
+        for (asked, column, value) in [
+            (head.join(","), "X_20000101", "1"),
+            (last, "X_20010515", "2"),
+        ] {
+            Mock::given(method("GET"))
+                .and(query_param("vintage_dates", asked))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    json!({"observations": [{"date": "1999-12-01", column: value}]}),
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let got = client
             .vintages("X", &vintages, day("1999-12-01"))
             .await
             .unwrap();
-        assert_eq!(got[&day("1999-12-01")].len(), 2);
+        assert_eq!(got[&day("1999-12-01")].len(), 2, "split and merged");
     }
 
     #[tokio::test]
@@ -657,8 +639,10 @@ mod tests {
         }
     }
 
+    /// Every client on a key draws on its one budget, which carries the
+    /// vendor's name and is answered under the key's label, never the key.
     #[test]
-    fn clients_on_one_key_share_its_budget_and_its_name_holds_no_key() {
+    fn clients_on_one_key_share_its_budget_answered_by_its_label_with_its_draws() {
         let egress = Egress::new();
         let a = Client::new(admitted(&egress, KEY), BASE_URL);
         let b = Client::new(admitted(&egress, KEY), BASE_URL);
@@ -666,5 +650,17 @@ mod tests {
         let other = Client::new(admitted(&egress, &"x".repeat(32)), BASE_URL);
         assert!(!Arc::ptr_eq(&a.budget, &other.budget));
         assert_eq!(a.budget.name(), "fred");
+
+        let _held = budget(&login("every-scope-key-QRST"));
+        let all = rate_limits();
+        let (_, scopes) = all
+            .iter()
+            .find(|(login, _)| login == "QRST")
+            .expect("the key");
+        assert_eq!(
+            (scopes[0].name.as_str(), scopes[0].quota),
+            ("requests", Some(PER_MINUTE))
+        );
+        assert_eq!(scopes[0].draws, ["economic"]);
     }
 }

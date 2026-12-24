@@ -260,23 +260,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_comma_separated_account_list_is_refused_before_any_request() {
-        // No client is contacted: the refusal is on the argument, and `TsClient` here would need
-        // a network to prove otherwise -- so the guard is checked through the public entry point
-        // with a client that could not succeed if the guard were absent.
-        let client = TsClient::with_http_and_env(
-            "balances-test",
-            crate::http::Env::Sim,
-            reqwest::Client::new(),
-            crate::auth::TokenStore::new(crate::test_login("tok"), reqwest::Client::new()),
-            std::sync::Arc::new(crate::ratelimit::RateLimits::new()),
-        );
-        let e = fetch_money(&client, "A,B").await.expect_err("must refuse");
-        assert!(e.to_string().contains("ONE account's balances"), "{e}");
-    }
-
-    #[test]
-    fn the_url_is_built_against_the_clients_own_env() {
+    async fn a_balances_request_names_one_account_on_the_clients_own_env() {
         let client = TsClient::with_http_and_env(
             "balances-test",
             crate::http::Env::Sim,
@@ -291,5 +275,11 @@ mod tests {
                 crate::SIM_API_BASE
             )
         );
+
+        // No client is contacted: the refusal is on the argument, and `TsClient` here would need
+        // a network to prove otherwise -- so the guard is checked through the public entry point
+        // with a client that could not succeed if the guard were absent.
+        let e = fetch_money(&client, "A,B").await.expect_err("must refuse");
+        assert!(e.to_string().contains("ONE account's balances"), "{e}");
     }
 }

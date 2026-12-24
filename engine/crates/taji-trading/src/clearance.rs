@@ -238,58 +238,12 @@ mod tests {
         crate::model::market_kind(instrument, side, rust_decimal::Decimal::ONE, None)
     }
 
+    /// A close waits for each order on its symbol cleared before it, a new one until it is booked,
+    /// and while it is out bars a new order on its side and whatever stands in for one. Of two
+    /// orders going out at once the later is told of the earlier, never the other way: its own
+    /// account's, once however often it was cleared, until it is answered.
     #[test]
-    fn a_close_bars_its_side_and_whatever_stands_in_for_an_order() {
-        let out = Clearances::default();
-        let id = Uuid::nil();
-        let close = out.close("a", "AMD", Side::Sell).expect("none is out");
-        assert!(out.close("a", "AMD", Side::Sell).is_none(), "one a symbol");
-        let refused = (out.new_order("a", id, &market("AMD", Side::Sell))).expect_err("its side");
-        assert_eq!(
-            refused.to_string(),
-            "refused: a close of AMD is in flight; nothing sent"
-        );
-        assert!(
-            out.in_stead("a", vec!["SPY".into(), "AMD".into()], None)
-                .is_err()
-        );
-
-        assert!(out.new_order("a", id, &market("AMD", Side::Buy)).is_ok());
-        assert!(out.new_order("a", id, &market("SPY", Side::Sell)).is_ok());
-        assert!(out.new_order("b", id, &market("AMD", Side::Sell)).is_ok());
-        drop(close);
-        assert!(out.in_stead("a", vec!["AMD".into()], None).is_ok());
-    }
-
-    /// Of two going out at once the later is told of the earlier, never the
-    /// other way: its own account's, once however often it was cleared, until it
-    /// is answered.
-    #[test]
-    fn an_order_is_told_of_each_cleared_before_it() {
-        let out = Clearances::default();
-        let sell = market("AMD", Side::Sell);
-        let new = |account, id| (out.new_order(account, Uuid::from_u128(id), &sell)).expect("free");
-        let first = new("a", 1);
-        let again = new("a", 1);
-        let _elsewhere = new("b", 2);
-        let id = Uuid::from_u128;
-        let instead = |order| (out.in_stead("a", vec!["AMD".into()], order)).expect("free");
-        let _several = instead(None);
-        let one = instead(Some((id(4), &sell)));
-        let second = new("a", 3);
-        assert_eq!(first.before(), []);
-        assert_eq!(
-            second.before(),
-            [(id(1), sell.clone()), (id(4), sell.clone())],
-            "one that stands in for another is an order too"
-        );
-        drop((first, again, one));
-        assert_eq!(second.before(), []);
-        assert_eq!(Clearance::exempt().before(), []);
-    }
-
-    #[test]
-    fn a_close_waits_for_what_was_cleared_before_it() {
+    fn a_close_waits_for_what_was_cleared_before_it_and_bars_its_side_until_it_ends() {
         let out = Clearances::default();
         let id = Uuid::from_u128(1);
         let elsewhere = out.in_stead("a", vec!["SPY".into()], None);
@@ -302,7 +256,43 @@ mod tests {
         assert!(!close.waits_on(|booked| booked == id));
         drop(new);
         let after = out.new_order("a", id, &market("AMD", Side::Buy));
+        assert!(after.is_ok(), "the other side");
         assert!(!close.waits_on(|_| false), "none cleared after it");
         drop((after, elsewhere));
+
+        assert!(out.close("a", "AMD", Side::Sell).is_none(), "one a symbol");
+        let refused = (out.new_order("a", id, &market("AMD", Side::Sell))).expect_err("its side");
+        assert_eq!(
+            refused.to_string(),
+            "refused: a close of AMD is in flight; nothing sent"
+        );
+        assert!(
+            out.in_stead("a", vec!["SPY".into(), "AMD".into()], None)
+                .is_err()
+        );
+        assert!(out.new_order("a", id, &market("SPY", Side::Sell)).is_ok());
+        assert!(out.new_order("b", id, &market("AMD", Side::Sell)).is_ok());
+        drop(close);
+        assert!(out.in_stead("a", vec!["AMD".into()], None).is_ok());
+
+        let sell = market("AMD", Side::Sell);
+        let id = Uuid::from_u128;
+        let new = |account, n| (out.new_order(account, id(n), &sell)).expect("free");
+        let first = new("c", 1);
+        let again = new("c", 1);
+        let _elsewhere = new("d", 2);
+        let instead = |order| (out.in_stead("c", vec!["AMD".into()], order)).expect("free");
+        let _several = instead(None);
+        let one = instead(Some((id(4), &sell)));
+        let second = new("c", 3);
+        assert_eq!(first.before(), []);
+        assert_eq!(
+            second.before(),
+            [(id(1), sell.clone()), (id(4), sell.clone())],
+            "one that stands in for another is an order too"
+        );
+        drop((first, again, one));
+        assert_eq!(second.before(), []);
+        assert_eq!(Clearance::exempt().before(), []);
     }
 }

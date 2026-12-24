@@ -893,6 +893,23 @@ mod tests {
                 ),
             ]
         );
+
+        // A stated margin is no second one, and four quarters' margins are no year's.
+        let q = |quarter, line, value| {
+            stated(stmt(
+                FundamentalKind::Income,
+                Period::Quarterly,
+                (2025, quarter),
+                line,
+                value,
+                1,
+            ))
+        };
+        let mut rows: Vec<Row> = (1..=4).map(|n| q(n, Line::NetMargin, "20")).collect();
+        rows.push(q(4, Line::Revenue, "100"));
+        rows.push(q(4, Line::NetIncome, "25"));
+        assert!(ttm(&rows).is_empty());
+        assert!(net_margin(&rows).is_empty());
     }
 
     /// A statement line of `kind` in fiscal quarter `quarter` of `year`.
@@ -1215,25 +1232,6 @@ mod tests {
         got
     }
 
-    /// Debt 400 over equity −20 is −20: it would rank least indebted.
-    #[test]
-    fn negative_equity_has_no_ratio_over_it() {
-        let mut rows = valued();
-        let equity = rows
-            .iter_mut()
-            .find(|r| r.line == Some(Line::TotalEquity))
-            .unwrap();
-        equity.value = Some(d("-20"));
-        let lines: Vec<Line> = lines(&ratios(&rows, &unsplit()))
-            .into_iter()
-            .map(|(line, ..)| line)
-            .collect();
-        for over in [Line::DebtToEquity, Line::ReturnOnEquity, Line::Pb] {
-            assert!(!lines.contains(&over), "{over:?}");
-        }
-        assert!(lines.contains(&Line::CurrentRatio) && lines.contains(&Line::Pe));
-    }
-
     #[test]
     fn each_ratio_is_its_formula_knowable_at_its_latest_input() {
         let rows = ratios(&valued(), &unsplit());
@@ -1309,7 +1307,8 @@ mod tests {
     /// kept: `pe` and `price_to_free_cash_flow` over a loss or a cash burn; all
     /// of them with no close or no share count; and, off statements in yen
     /// against US-dollar closes, every multiple and the enterprise value, the
-    /// market cap standing in dollars. A derived money line is in yen.
+    /// market cap standing in dollars. A derived money line is in yen. Equity
+    /// below zero has no ratio over it.
     #[test]
     fn a_valuation_lacking_a_positive_a_priced_or_a_dollar_input_is_left_out_alone() {
         use Line::{EnterpriseValue, MarketCap, Pb, Pfcf, Ps};
@@ -1379,6 +1378,15 @@ mod tests {
             let got: Vec<_> = rows.iter().map(|r| (r.line, r.period, r.unit)).collect();
             assert_eq!(got, want, "{case}");
         }
+
+        // Debt 400 over equity -20 is -20: it would rank least indebted.
+        let owing = ratios(&with(&[Line::TotalEquity], d("-20")), &unsplit());
+        let has = |line| owing.iter().any(|r| r.line == Some(line));
+        for over in [Line::DebtToEquity, Line::ReturnOnEquity, Pb] {
+            assert!(!has(over), "{over:?}");
+        }
+        assert!(has(Line::CurrentRatio) && has(Line::Pe));
+
         assert_eq!(MarketCap.unit(), Unit::USD);
         let net: Vec<Row> = fallbacks(&yen);
         assert!(net.iter().all(|r| r.unit == Some(jpy)), "{net:?}");
@@ -1498,28 +1506,6 @@ mod tests {
             let (kept, made) = all.split_at(given);
             assert!(by(kept, "vendor") && by(made, TAJI), "{case}: {all:?}");
         }
-    }
-
-    /// A stated margin is no second one, and four quarters' margins are no
-    /// year's.
-    #[test]
-    fn a_margin_is_stated_once_and_never_summed() {
-        use FundamentalKind::Income;
-        let q = |quarter, line, value| {
-            stated(stmt(
-                Income,
-                Period::Quarterly,
-                (2025, quarter),
-                line,
-                value,
-                1,
-            ))
-        };
-        let mut rows: Vec<Row> = (1..=4).map(|n| q(n, Line::NetMargin, "20")).collect();
-        rows.push(q(4, Line::Revenue, "100"));
-        rows.push(q(4, Line::NetIncome, "25"));
-        assert!(ttm(&rows).is_empty());
-        assert!(net_margin(&rows).is_empty());
     }
 
     /// A stated surprise stands, each figure alone; Taji fills the rest, a

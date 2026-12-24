@@ -242,21 +242,33 @@ mod tests {
             .expect("the test vault opens")
     }
 
-    /// A deleted key takes with it its provider's word in every `link.prefer`
-    /// list and its login in the process's table, with no hub to reseat, and
-    /// nothing of another key's.
+    /// A data provider's key is sealed here, a brokerage's never. A deleted one
+    /// takes with it its provider's word in every `link.prefer` list and its
+    /// login in the process's table, with no hub to reseat, and nothing of
+    /// another key's.
     #[test]
     fn a_data_key_round_trips_through_the_vault_and_its_delete_forgets_it_everywhere() {
         let _vendors = crate::wire::fixture::composed();
         let dir = tempfile::tempdir().unwrap();
         let (databento, fred) = (taji_databento::provider(), taji_fred::provider());
         assert!(!present_at(dir.path(), databento));
+        assert_eq!(
+            store_at(&open(dir.path()), taji_alpaca::provider(), KEY),
+            Err(CredentialStorageError)
+        );
+        assert!(!present_at(dir.path(), taji_alpaca::provider()));
 
-        for provider in [databento, fred] {
+        for provider in [databento, fred, taji_massive::provider()] {
             store_at(&open(dir.path()), provider, KEY).expect("store");
         }
         assert!(present_at(dir.path(), databento));
-        assert_eq!(read_at(&open(dir.path()), databento).as_deref(), Some(KEY));
+        for provider in [databento, taji_massive::provider()] {
+            assert_eq!(
+                read_at(&open(dir.path()), provider).as_deref(),
+                Some(KEY),
+                "{provider:?}"
+            );
+        }
         // No marker: the record is the presence.
         assert!(!dir.path().join("sources").exists());
 
@@ -355,6 +367,9 @@ mod tests {
         }
     }
 
+    /// A key the vendor refused, or did not answer on, is not sealed: the reply
+    /// is the vendor's own words or `unreachable`. An accepted one is sealed,
+    /// and is no refusal.
     #[test]
     fn a_refused_key_is_never_sealed() {
         let _vendors = crate::wire::fixture::composed();
@@ -389,12 +404,8 @@ mod tests {
                 "{id}"
             );
         }
-    }
 
-    #[test]
-    fn a_key_not_accepted_answers_the_vendors_words_or_unreachable() {
         assert!(refusal(&KeyVerdict::Accepted).is_none());
-
         let (word, reply) =
             refusal(&KeyVerdict::Refused("Authentication failed.".into())).expect("refused");
         assert_eq!((word, reply.status), ("rejected", 409));
@@ -402,28 +413,11 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap(),
             json!({ "error": "rejected", "reason": "Authentication failed." })
         );
-
         let (word, reply) = refusal(&KeyVerdict::Unreachable).expect("unreachable");
         assert_eq!((word, reply.status), ("unreachable", 502));
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap(),
             json!({ "error": "unreachable", "reason": "the vendor did not answer" })
-        );
-    }
-
-    #[test]
-    fn only_the_data_providers_are_keyed_here() {
-        let _vendors = crate::wire::fixture::composed();
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            store_at(&open(dir.path()), taji_alpaca::provider(), KEY),
-            Err(CredentialStorageError)
-        );
-        assert!(!present_at(dir.path(), taji_alpaca::provider()));
-        store_at(&open(dir.path()), taji_massive::provider(), KEY).expect("massive");
-        assert_eq!(
-            read_at(&open(dir.path()), taji_massive::provider()).as_deref(),
-            Some(KEY)
         );
     }
 

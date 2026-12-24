@@ -484,8 +484,10 @@ mod tests {
         Ok(Scanned::Part(Box::new(part)))
     }
 
+    /// A frame names no `{dataset, version}`: until 2b's R1 a version can
+    /// name two row states (W0-3), so none is shown to a plugin.
     #[tokio::test]
-    async fn a_scan_sends_no_frame_past_its_credit() {
+    async fn a_scan_sends_no_frame_past_its_credit_and_no_dataset_version_in_one() {
         let mut run = Run::new();
         let (scan, mut opened, _) = fed();
         run.ask(7, ask_body(2), &scan);
@@ -494,10 +496,15 @@ mod tests {
         for _ in 0..3 {
             pages.send(page(snapshot(1))).await.expect("read");
         }
-        let seqs = [
-            run.line().await["seq"].clone(),
-            run.line().await["seq"].clone(),
-        ];
+        let frame = run.line().await;
+        let keys: Vec<&str> = frame
+            .as_object()
+            .expect("a frame")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["knowable_utc", "rows", "scan", "seq", "symbol"]);
+        let seqs = [frame["seq"].clone(), run.line().await["seq"].clone()];
         assert_eq!(seqs, [json!(1), json!(2)]);
         // The third part is taken and held for credit, so the fourth waits in
         // the channel and a fifth finds it full.
@@ -524,26 +531,6 @@ mod tests {
             run.line().await,
             json!({ "scan": 7, "end": null, "missing": [{ "symbol": "equity:QQQ" }] })
         );
-    }
-
-    /// A frame names no `{dataset, version}`: until 2b's R1 a version can
-    /// name two row states (W0-3), so none is shown to a plugin.
-    #[tokio::test]
-    async fn a_scan_frame_names_no_dataset_version() {
-        let mut run = Run::new();
-        let (scan, mut opened, _) = fed();
-        run.ask(2, ask_body(1), &scan);
-        assert_eq!(run.line().await["ok"], json!({ "scan": 2 }));
-        let pages = opened.recv().await.expect("opened");
-        pages.send(page(snapshot(1))).await.expect("read");
-        let frame = run.line().await;
-        let keys: Vec<&str> = frame
-            .as_object()
-            .expect("a frame")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(keys, ["knowable_utc", "rows", "scan", "seq", "symbol"]);
     }
 
     /// 1,000 full chain rows, ~1 KB each, are one part: every frame stays
@@ -635,9 +622,9 @@ mod tests {
     }
 
     /// Four scans open, each waiting on credit, hold none of the run's ask
-    /// places; a fifth is refused.
+    /// places; a fifth is refused. A `stop` ends one with no refusal, its unsent pages dropped.
     #[tokio::test]
-    async fn a_scan_does_not_hold_an_ask_place() {
+    async fn an_open_scan_holds_no_ask_place_and_a_stopped_one_ends_with_no_refusal() {
         let mut run = Run::new();
         let (scan, mut opened, _) = fed();
         let mut held = Vec::new();
@@ -666,6 +653,16 @@ mod tests {
             (&json!(4), &json!(429), &json!("scans"))
         );
         assert_eq!(run.places.available_permits(), 8);
+        for n in 0..4 {
+            run.scans.said("stop", &json!({ "scan": n })).expect("open");
+            assert_eq!(
+                run.line().await,
+                json!({ "scan": n, "end": null, "missing": [] })
+            );
+        }
+        assert!(lock(&run.scans.0).is_empty(), "a stopped scan is open");
+        let said = run.scans.said("more", &json!({ "scan": 3, "credit": 1 }));
+        assert!(said.is_err(), "a more of an ended scan taken");
     }
 
     /// The refusal of ask `n`, as `(status, error)`.
@@ -704,27 +701,6 @@ mod tests {
         assert_eq!(held, CREDIT);
         drop(pages);
         assert_eq!(run.line().await["end"], Value::Null);
-    }
-
-    /// A `stop` ends the scan with no refusal, its unsent pages dropped.
-    #[tokio::test]
-    async fn a_stopped_scan_ends_with_no_refusal() {
-        let mut run = Run::new();
-        let (scan, mut opened, _) = fed();
-        run.ask(5, ask_body(1), &scan);
-        assert_eq!(run.line().await["ok"], json!({ "scan": 5 }));
-        let pages = opened.recv().await.expect("opened");
-        pages.send(page(snapshot(1))).await.expect("read");
-        assert_eq!(run.line().await["seq"], json!(1));
-        pages.send(page(snapshot(1))).await.expect("read");
-        run.scans.said("stop", &json!({ "scan": 5 })).expect("open");
-        assert_eq!(
-            run.line().await,
-            json!({ "scan": 5, "end": null, "missing": [] })
-        );
-        assert!(lock(&run.scans.0).is_empty(), "a stopped scan is open");
-        let said = run.scans.said("more", &json!({ "scan": 5, "credit": 1 }));
-        assert!(said.is_err(), "a more of an ended scan taken");
     }
 
     /// A `series:` row is keyed `t`, `knowable_utc` and its columns; a column

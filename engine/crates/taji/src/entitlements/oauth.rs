@@ -1579,18 +1579,15 @@ pub(crate) mod tests {
         assert_eq!(begin_registered(&decl).err(), Some(Code::Vault));
     }
 
-    /// RFC 7636 Appendix B's own vector. A wrong challenge fails opaquely at the
-    /// token endpoint, hours after the browser trip.
+    /// RFC 7636: Appendix B's own vector, and a verifier fresh each time. A
+    /// wrong challenge fails opaquely at the token endpoint, hours after the
+    /// browser trip.
     #[test]
-    fn the_pkce_challenge_is_rfc_7636s_own_vector() {
+    fn the_pkce_challenge_is_rfc_7636s_own_vector_and_a_verifier_is_fresh_and_rfc_shaped() {
         assert_eq!(
             challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
         );
-    }
-
-    #[test]
-    fn a_verifier_is_fresh_and_rfc_shaped() {
         let (first, second) = (B64URL.encode(random_32()), B64URL.encode(random_32()));
         assert_ne!(first, second);
         // 43 characters, the length RFC 7636 §4.1 gives 32 random bytes.

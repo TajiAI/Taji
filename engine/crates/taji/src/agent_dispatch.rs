@@ -1911,9 +1911,10 @@ mod tests {
 
     /// A new edit ends redo across every scope: after an indicator is undone
     /// and a line drawn, redo does not bring the indicator back, even once the
-    /// line is undone; and a change undone below it replays in order.
+    /// line is undone; and a change undone below it replays in order. A replay
+    /// that does not apply is no step: the answer is the no-op one, not the act.
     #[test]
-    fn a_new_edit_in_one_scope_ends_the_redo_of_the_others() {
+    fn a_redo_replays_in_order_what_no_new_edit_ended_and_is_no_step_where_it_fails() {
         use crate::undo_arbitration::{Edits, UndoScope};
         let mut stack = stack_with_chart_pane();
         let tid = stack.active_id().unwrap();
@@ -1981,22 +1982,14 @@ mod tests {
             None,
             "the second indicator was undone before the drawing was made"
         );
-    }
 
-    /// An inverse that does not apply is no step: the answer is the no-op one,
-    /// not the act.
-    #[test]
-    fn a_step_whose_inverse_fails_is_not_reported_done() {
-        use crate::undo_arbitration::{Edits, UndoScope};
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let mut edits = Edits::new();
-        focus(&mut stack, PANE);
-        dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
-            .expect("an indicator");
+        for scope in [UndoScope::Annotations, UndoScope::PaneObjects] {
+            assert_eq!(step(&mut stack, &mut edits, false), Some(scope));
+        }
         assert_eq!(
-            step(&mut stack, &mut edits, false),
-            Some(UndoScope::PaneObjects)
+            flags(&stack, &edits),
+            (false, true),
+            "the indicator is next to redo"
         );
         // Re-adding an indicator needs the registry.
         let redone =
@@ -2015,6 +2008,11 @@ mod tests {
             .expect("test pane exists");
         let engine = pane.engine_ref();
         engine.chart_objects().undo_stack.len()
+    }
+
+    fn test_pane(stack: &Desks) -> &taji_chart::ChartPane {
+        let grid = stack.active().unwrap().layout.as_grid();
+        grid.unwrap().chart_pane(PANE).unwrap()
     }
 
     fn only_annotation(stack: &Desks, symbol: &Subject) -> Annotation {
@@ -2036,63 +2034,60 @@ mod tests {
             .clone()
     }
 
+    /// A drawing lands on its pane's symbol, its id in the answer and the turn and model it was
+    /// made by stamped; a delete by that id takes the annotation seam first, a registry at hand
+    /// or not, and leaves the pane's own stack alone.
     #[test]
-    fn add_resolves_pane_to_symbol_and_stamps_agent_provenance() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let turn = TurnId::new();
-
-        let outcome = dispatch_agent_chart_command(
-            &mut stack,
-            tid,
-            Some(turn),
-            Some("claude-haiku-4-5".to_string()),
-            None,
-            horizontal_add(PANE, 150.0),
-        )
-        .expect("valid add dispatches");
-        assert_eq!(outcome.seam, DispatchSeam::Annotations);
-        let key = outcome.symbol.clone();
-        assert_eq!(key, item("equity:AAPL"), "pane_id resolved to its symbol");
-
-        let ann = only_annotation(&stack, &key);
-        // The outcome surfaces the minted id (the wire's answer
-        // carries it back so the model can create-then-refine).
-        assert_eq!(
-            outcome.object_id,
-            Some(ann.id),
-            "the dispatch outcome carries the minted id"
-        );
-        assert_eq!(ann.label.as_deref(), Some("resistance"));
-        // Engine-stamped provenance — Agent + the authenticated desk
-        // + the live channel's turn tag + the desk's cached model.
-        assert_eq!(ann.source.owner, ObjectOwner::Agent);
-        assert_eq!(ann.source.desk_id, tid);
-        assert_eq!(
-            ann.source.turn_id,
-            Some(turn),
-            "turn_id stamped at dispatch"
-        );
-        assert_eq!(
-            ann.source.model.as_deref(),
-            Some("claude-haiku-4-5"),
-            "desk model stamped at dispatch"
-        );
-    }
-
-    /// The dual-seam peek takes the annotation set first, a registry at hand or not.
-    #[test]
-    fn delete_object_removes_a_live_annotation_on_its_own_seam() {
+    fn a_drawing_is_added_stamped_and_deleted_on_the_annotation_seam() {
         let with: Option<&dyn IndicatorRegistry> = Some(&StubRegistry);
         for (case, registry) in [("no registry", None), ("a registry", with)] {
-            let (mut stack, tid, key, id) = drawn(horizontal_add(PANE, 150.0));
+            let mut stack = stack_with_chart_pane();
+            let tid = stack.active_id().unwrap();
+            let turn = TurnId::new();
+            let outcome = dispatch_agent_chart_command(
+                &mut stack,
+                tid,
+                Some(turn),
+                Some("claude-haiku-4-5".to_string()),
+                None,
+                horizontal_add(PANE, 150.0),
+            )
+            .expect("valid add dispatches");
+            assert_eq!(outcome.seam, DispatchSeam::Annotations);
+            let key = outcome.symbol.clone();
+            assert_eq!(key, item("equity:AAPL"), "pane_id resolved to its symbol");
+
+            let ann = only_annotation(&stack, &key);
+            // The wire's answer carries the id back so the model can create-then-refine.
+            assert_eq!(
+                outcome.object_id,
+                Some(ann.id),
+                "the dispatch outcome carries the minted id"
+            );
+            assert_eq!(ann.label.as_deref(), Some("resistance"));
+            assert_eq!(ann.source.owner, ObjectOwner::Agent);
+            assert_eq!(ann.source.desk_id, tid);
+            assert_eq!(
+                ann.source.turn_id,
+                Some(turn),
+                "turn_id stamped at dispatch"
+            );
+            assert_eq!(
+                ann.source.model.as_deref(),
+                Some("claude-haiku-4-5"),
+                "desk model stamped at dispatch"
+            );
+
             let outcome = dispatch_agent_chart_command(
                 &mut stack,
                 tid,
                 Some(TurnId::new()),
                 None,
                 registry,
-                AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: PANE, id }),
+                AgentCommand::DeleteObject(DeleteObjectCmd {
+                    pane_id: PANE,
+                    id: ann.id,
+                }),
             )
             .expect(case);
             assert_eq!(outcome.object_id, None, "{case}: a delete mints nothing");
@@ -2462,70 +2457,76 @@ mod tests {
         (stack, tid, id)
     }
 
+    /// An indicator is added, stamped with its turn and model, updated in place and taken away by
+    /// either command its id leaves by, each on the pane seam and each one step.
     #[test]
-    fn an_indicator_is_added_stamped_and_updated_on_the_pane_seam_a_step_each() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let turn = TurnId::new();
+    fn an_indicator_is_added_updated_and_removed_on_the_pane_seam_a_step_each() {
+        for (case, by_delete) in [("remove_indicator", false), ("delete_object", true)] {
+            let mut stack = stack_with_chart_pane();
+            let tid = stack.active_id().unwrap();
+            let turn = TurnId::new();
+            let outcome = dispatch_agent_chart_command(
+                &mut stack,
+                tid,
+                Some(turn),
+                Some("claude-haiku-4-5".to_string()),
+                Some(&StubRegistry),
+                add_indicator(PANE),
+            )
+            .expect("valid add_indicator dispatches");
+            assert_eq!(outcome.seam, DispatchSeam::PaneObjects);
+            assert_eq!(outcome.symbol, item("equity:AAPL"));
+            let id = outcome.object_id.expect("add_indicator mints an id");
+            let source = test_pane(&stack)
+                .engine_ref()
+                .chart_objects()
+                .objects
+                .get(&id)
+                .expect("binding present")
+                .source()
+                .clone();
+            assert_eq!(source.owner, ObjectOwner::Agent);
+            assert_eq!(source.turn_id, Some(turn));
+            assert_eq!(
+                source.model.as_deref(),
+                Some("claude-haiku-4-5"),
+                "desk model stamped at dispatch"
+            );
+            assert_eq!(pane_undo_len(&stack, PANE), 1, "the add is one step");
 
-        let outcome = dispatch_agent_chart_command(
-            &mut stack,
-            tid,
-            Some(turn),
-            Some("claude-haiku-4-5".to_string()),
-            Some(&StubRegistry),
-            add_indicator(PANE),
-        )
-        .expect("valid add_indicator dispatches");
+            let outcome =
+                dispatch_with_registry(&mut stack, tid, &StubRegistry, update(id, 50, false, None))
+                    .expect("update ok");
+            assert_eq!(outcome.seam, DispatchSeam::PaneObjects);
+            assert_eq!(outcome.object_id, None, "mutations mint nothing");
+            assert_eq!(params_of(&stack, id), serde_json::json!({ "period": 50 }));
+            assert_eq!(pane_undo_len(&stack, PANE), 2, "add + update both recorded");
 
-        assert_eq!(outcome.seam, DispatchSeam::PaneObjects);
-        assert_eq!(outcome.symbol, item("equity:AAPL"));
-        let id = outcome.object_id.expect("add_indicator mints an id");
-        let desk = stack.active().unwrap();
-        let pane = desk
-            .layout
-            .as_grid()
-            .expect("test fixture stays Grid")
-            .chart_pane(PANE)
-            .expect("pane");
-        let engine = pane.engine_ref();
-        let obj = engine
-            .chart_objects()
-            .objects
-            .get(&id)
-            .expect("binding present");
-        assert_eq!(obj.source().owner, ObjectOwner::Agent);
-        assert_eq!(obj.source().turn_id, Some(turn));
-        assert_eq!(
-            obj.source().model.as_deref(),
-            Some("claude-haiku-4-5"),
-            "desk model stamped at dispatch"
-        );
-        drop(engine);
-        assert_eq!(pane_undo_len(&stack, PANE), 1, "the add is one step");
-
-        let outcome =
-            dispatch_with_registry(&mut stack, tid, &StubRegistry, update(id, 50, false, None))
-                .expect("update ok");
-        assert_eq!(outcome.seam, DispatchSeam::PaneObjects);
-        assert_eq!(outcome.object_id, None, "mutations mint nothing");
-
-        let desk = stack.active().unwrap();
-        let pane = desk
-            .layout
-            .as_grid()
-            .expect("test fixture stays Grid")
-            .chart_pane(PANE)
-            .expect("pane");
-        let engine = pane.engine_ref();
-        let obj = engine.chart_objects().objects.get(&id).expect("live");
-        let binding = obj
-            .as_any()
-            .downcast_ref::<StubBinding>()
-            .expect("stub binding");
-        assert_eq!(binding.params, serde_json::json!({ "period": 50 }));
-        drop(engine);
-        assert_eq!(pane_undo_len(&stack, PANE), 2, "add + update both recorded");
+            let command = if by_delete {
+                AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: PANE, id })
+            } else {
+                AgentCommand::RemoveIndicator(taji_chart_objects::RemoveIndicatorCmd {
+                    pane_id: PANE,
+                    id,
+                })
+            };
+            let outcome =
+                dispatch_with_registry(&mut stack, tid, &StubRegistry, command).expect(case);
+            assert_eq!(outcome.seam, DispatchSeam::PaneObjects, "{case}");
+            assert!(
+                !test_pane(&stack)
+                    .engine_ref()
+                    .chart_objects()
+                    .objects
+                    .contains_key(&id),
+                "{case}: binding removed"
+            );
+            assert_eq!(
+                pane_undo_len(&stack, PANE),
+                3,
+                "{case}: its removal is recorded too"
+            );
+        }
     }
 
     fn update(id: ObjectId, period: u32, preview: bool, was: Option<u32>) -> AgentCommand {
@@ -2541,33 +2542,22 @@ mod tests {
     }
 
     /// The binding's params on the test pane.
-    fn period_of(stack: &Desks, id: ObjectId) -> serde_json::Value {
-        let pane = stack
-            .active()
-            .unwrap()
-            .layout
-            .as_grid()
-            .unwrap()
-            .chart_pane(PANE)
-            .unwrap();
-        let engine = pane.engine_ref();
+    fn params_of(stack: &Desks, id: ObjectId) -> serde_json::Value {
+        let engine = test_pane(stack).engine_ref();
         let obj = engine.chart_objects().objects.get(&id).expect("live");
         obj.as_any()
             .downcast_ref::<StubBinding>()
             .expect("stub binding")
-            .params["period"]
+            .params
             .clone()
     }
 
+    fn period_of(stack: &Desks, id: ObjectId) -> serde_json::Value {
+        params_of(stack, id)["period"].clone()
+    }
+
     fn undo_pane(stack: &Desks, redo: bool) {
-        let pane = stack
-            .active()
-            .unwrap()
-            .layout
-            .as_grid()
-            .unwrap()
-            .chart_pane(PANE)
-            .unwrap();
+        let pane = test_pane(stack);
         if redo {
             pane.redo_chart_objects(Some(&StubRegistry))
                 .expect("redo applies");
@@ -2668,9 +2658,10 @@ mod tests {
     /// The window's preview, Cancel and Ok carry the params it believes the
     /// binding holds: another client's edit since refuses each `changed`, as a
     /// `was` the registry would refuse refuses Ok. Nothing is applied or
-    /// recorded, so that edit stands and keeps its step.
+    /// recorded, so that edit stands and keeps its step. The two compare as
+    /// params: an expected `20.0` is the held `20`, and applies.
     #[test]
-    fn a_dialog_edit_refused_leaves_the_params_and_the_stack_alone() {
+    fn a_dialog_edit_applies_where_the_params_are_as_it_expects_and_else_changes_nothing() {
         for (case, overtaken, to, preview, was, code, held, steps) in [
             (
                 "a preview after the agent's edit",
@@ -2725,22 +2716,12 @@ mod tests {
             );
         }
 
-        let (mut stack, tid, _) = with_indicator();
+        let (mut stack, tid, id) = with_indicator();
         let rej = window_with_registry(&mut stack, tid, update(ObjectId::new(), 50, true, None))
             .expect_err("unknown id refused");
         assert_eq!(rej.violations[0].code, ViolationCode::UnknownObject);
         assert_eq!(pane_undo_len(&stack, PANE), 1, "an unknown id's preview");
-    }
 
-    /// `expect` compares as params: `20.0` is the held `20`.
-    #[test]
-    fn expect_compares_numbers_by_value() {
-        let mut stack = stack_with_chart_pane();
-        let tid = stack.active_id().unwrap();
-        let id = dispatch_with_registry(&mut stack, tid, &StubRegistry, add_indicator(PANE))
-            .expect("add ok")
-            .object_id
-            .expect("minted");
         let mut cmd = expecting(id, 50, true, None, 20);
         if let AgentCommand::UpdateIndicator(update) = &mut cmd {
             update.expect = Some(serde_json::json!({ "period": 20.0 }));
@@ -2796,42 +2777,6 @@ mod tests {
             assert_eq!(got, want, "{rej:?}");
             assert_eq!(period_of(&stack, id), 20, "nothing applied");
             assert_eq!(pane_undo_len(&stack, PANE), 1, "nothing recorded");
-        }
-    }
-
-    /// An indicator's id leaves the pane seam by either command, an undo step kept.
-    #[test]
-    fn remove_indicator_and_delete_object_both_clear_the_binding_and_record() {
-        for (case, by_delete) in [("remove_indicator", false), ("delete_object", true)] {
-            let (mut stack, tid, id) = with_indicator();
-            let command = if by_delete {
-                AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: PANE, id })
-            } else {
-                AgentCommand::RemoveIndicator(taji_chart_objects::RemoveIndicatorCmd {
-                    pane_id: PANE,
-                    id,
-                })
-            };
-            let outcome =
-                dispatch_with_registry(&mut stack, tid, &StubRegistry, command).expect(case);
-            assert_eq!(outcome.seam, DispatchSeam::PaneObjects, "{case}");
-
-            let desk = stack.active().unwrap();
-            let pane = desk
-                .layout
-                .as_grid()
-                .expect("test fixture stays Grid")
-                .chart_pane(PANE)
-                .expect("pane");
-            assert!(
-                !pane.engine_ref().chart_objects().objects.contains_key(&id),
-                "{case}: binding removed"
-            );
-            assert_eq!(
-                pane_undo_len(&stack, PANE),
-                2,
-                "{case}: the add and its removal both recorded"
-            );
         }
     }
 
@@ -3080,9 +3025,13 @@ mod tests {
         }
     }
 
+    /// A plan names a desk and a pane there, and a visible range a revealed one. A switch
+    /// (`apply_switch`) and a structural verb are active-desk scoped (v1): routed to a
+    /// background desk each rejects honestly, while `set_visible_range` (pane-engine only) and a
+    /// focus (desk-local view state) still plan for it.
     #[test]
-    fn a_nav_plan_refuses_an_unknown_desk_or_pane_and_a_range_on_a_pane_not_revealed() {
-        let stack = stack_with_chart_pane();
+    fn a_plan_needs_a_live_pane_a_range_a_revealed_one_and_a_switch_the_active_desk() {
+        let mut stack = stack_with_chart_pane();
         let tid = stack.active_id().unwrap();
         for (case, desk, command, code, pointer) in [
             (
@@ -3115,40 +3064,27 @@ mod tests {
         }
 
         mark_pane_ready(&stack, PANE);
+        let range = || NavPlan::VisibleRange {
+            pane_id: PANE,
+            start_utc: 100,
+            end_utc: 200,
+            symbol: item("equity:AAPL"),
+        };
         let plan = plan_agent_nav(&stack, tid, &set_visible_range(PANE, 100, 200))
             .expect("nav classified")
             .expect("ready pane plans");
-        assert_eq!(
-            plan,
-            NavPlan::VisibleRange {
-                pane_id: PANE,
-                start_utc: 100,
-                end_utc: 200,
-                symbol: item("equity:AAPL"),
-            }
-        );
-    }
+        assert_eq!(plan, range());
 
-    /// A switch (`apply_switch`) and a structural verb are active-desk scoped
-    /// (v1): routed to a background thread each rejects honestly, while
-    /// `set_visible_range` (pane-engine only) and a focus (desk-local view
-    /// state) still plan for it.
-    #[test]
-    fn a_background_desk_refuses_a_switch_and_a_layout_and_plans_a_visible_range_and_a_focus() {
-        let mut stack = stack_with_chart_pane();
-        let original = stack.active_id().unwrap();
-        mark_pane_ready(&stack, PANE);
-        // Adding a desk auto-switches to it — `original` is now background.
+        // Adding a desk auto-switches to it: `tid` is now background.
         stack
             .add_below_active(PaneLayout::create())
             .expect("second desk");
-        assert_ne!(stack.active_id().unwrap(), original);
-
+        assert_ne!(stack.active_id().unwrap(), tid);
         for cmd in [
             set_symbol(PANE, "equity:NVDA"),
             set_timeframe(PANE, taji_types::Timeframe::Daily),
         ] {
-            let rej = plan_agent_nav(&stack, original, &cmd)
+            let rej = plan_agent_nav(&stack, tid, &cmd)
                 .expect("nav classified")
                 .expect_err("background-desk switch rejected");
             assert_eq!(rej.violations[0].code, ViolationCode::UnsupportedCommand);
@@ -3159,7 +3095,7 @@ mod tests {
         }
         let rej = plan_agent_pane(
             &stack,
-            original,
+            tid,
             &set_layout_cmd(taji_chart_objects::AgentLayoutPreset::QuadGrid),
             &|_| false,
         )
@@ -3173,15 +3109,13 @@ mod tests {
             other => panic!("expected schema rejection, got {other:?}"),
         }
 
-        // The fixture pane belongs to `original` — Ready was set above while
-        // it was active; a viewport navigation needs no active coupling.
-        let plan = plan_agent_nav(&stack, original, &set_visible_range(PANE, 100, 200))
+        let plan = plan_agent_nav(&stack, tid, &set_visible_range(PANE, 100, 200))
             .expect("nav classified")
             .expect("background-desk viewport nav plans");
-        assert!(matches!(plan, NavPlan::VisibleRange { .. }));
+        assert_eq!(plan, range());
         let plan = plan_agent_pane(
             &stack,
-            original,
+            tid,
             &AgentCommand::FocusPane(taji_chart_objects::agent_command::FocusPaneCmd {
                 pane_id: PANE,
             }),

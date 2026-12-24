@@ -93,23 +93,6 @@ fn current(rows: &Value, current: [bool; 3]) -> Value {
     rows
 }
 
-/// With no `taji-register` program there is nothing to ask:
-/// `platforms` is `null` and each verb is 501 `no_register`, framing nothing.
-#[test]
-fn no_register_is_platforms_null_and_501() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let at = agents(dir.path(), None, EXE);
-    let changes = Stamper::booted();
-    let mut events = changes.subscribe();
-    assert_eq!(at.registration().platforms, None);
-    for name in ["detect", "connect", "disconnect"] {
-        let answered = verb(&at, &changes, name, "");
-        assert_eq!(answered.status, 501, "{name}");
-        assert_eq!(parsed(&answered)["error"], "no_register", "{name}");
-    }
-    assert!(heard(&mut events).is_empty());
-}
-
 /// Each verb with a `taji-register` that lists the three rows answers the
 /// registration, held to the contract.
 #[cfg(unix)]
@@ -171,14 +154,43 @@ fn a_connect_off_a_translocated_or_read_only_copy_is_move_first() {
     assert_eq!(verb(&at, &changes, "disconnect", "").status, 501);
 }
 
-/// Each verb's body is its type: a valid one is no bad ask; `platforms` that
+/// The three verbs alone are this module's: a read, another node and another
+/// verb pass through to the app. With no `taji-register` program there is
+/// nothing to ask: `platforms` is `null` and each verb is 501 `no_register`,
+/// framing nothing. Each verb's body is its type, read first: `platforms` that
 /// is not a non-empty array of ids, or one more member, is 400 `bad_ask`
 /// naming it, before a child runs.
 #[test]
-fn a_body_unlike_its_verbs_type_is_400_naming_the_member() {
+fn a_verb_is_400_on_a_body_unlike_its_type_and_else_501_with_no_register() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let at = agents(dir.path(), None, EXE);
     let changes = Stamper::booted();
+    let mut events = changes.subscribe();
+    assert_eq!(at.registration().platforms, None);
+    for name in ["detect", "connect", "disconnect"] {
+        let answered = verb(&at, &changes, name, "");
+        assert_eq!(answered.status, 501, "{name}");
+        assert_eq!(parsed(&answered)["error"], "no_register", "{name}");
+    }
+    assert!(heard(&mut events).is_empty(), "a 501 frames nothing");
+
+    for (method, path) in [
+        ("GET", "/read/agent"),
+        ("GET", "/verb/agent/detect"),
+        ("POST", "/verb/agent/register"),
+        ("POST", "/verb/link/vault/lock"),
+    ] {
+        let other = Request {
+            method: method.to_string(),
+            path: path.to_string(),
+            ..post("detect", "")
+        };
+        assert!(
+            intercept(&other, &at, &changes).is_none(),
+            "{method} {path}"
+        );
+    }
+
     for body in [
         r#"{"platforms": "claude-code"}"#,
         r#"{"platforms": []}"#,
@@ -205,7 +217,6 @@ fn a_body_unlike_its_verbs_type_is_400_naming_the_member() {
             .is_some_and(|reason| reason.starts_with("platforms")),
         "{refused}"
     );
-
     for (name, valid) in [
         ("detect", "{}"),
         ("connect", r#"{"platforms": ["claude-code"]}"#),
@@ -225,24 +236,6 @@ fn a_body_unlike_its_verbs_type_is_400_naming_the_member() {
             "{name}: {said}"
         );
     }
-}
-
-/// Only the three verbs are this module's; a read, another node and another
-/// verb pass through to the app.
-#[test]
-fn the_routes_are_the_three_verbs_alone() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let at = agents(dir.path(), None, EXE);
-    let changes = Stamper::booted();
-    let other = |method: &str, path: &str| Request {
-        method: method.to_string(),
-        path: path.to_string(),
-        ..post("detect", "")
-    };
-    assert!(intercept(&other("GET", "/read/agent"), &at, &changes).is_none());
-    assert!(intercept(&other("GET", "/verb/agent/detect"), &at, &changes).is_none());
-    assert!(intercept(&other("POST", "/verb/agent/register"), &at, &changes).is_none());
-    assert!(intercept(&other("POST", "/verb/link/vault/lock"), &at, &changes).is_none());
 }
 
 /// The node built from the list's rows: `current` off the command alone.

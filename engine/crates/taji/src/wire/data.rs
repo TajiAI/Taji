@@ -5601,6 +5601,26 @@ pub(super) mod tests {
         items.iter().map(ToString::to_string).collect()
     }
 
+    /// An equity's part of an answer, off `provider`, its rows `rows`; nothing
+    /// else stated.
+    fn part_of(symbol: Option<&str>, provider: Option<ProviderId>, rows: RecordBatch) -> Part {
+        Part {
+            tried: Vec::new(),
+            symbol: symbol.map(crate::it),
+            class: Some(InstrumentClass::Equity),
+            provider,
+            source: Source::Vendor,
+            fetched_at_utc: None,
+            through_utc: None,
+            count: 0,
+            clamped: false,
+            rows: Rows::Batch(rows),
+            error: None,
+            cost_usd: None,
+            segments: Vec::new(),
+        }
+    }
+
     fn plane_of(hub: impl HistoryPlane + 'static) -> std::sync::Arc<dyn HistoryPlane> {
         std::sync::Arc::new(hub)
     }
@@ -5679,45 +5699,6 @@ pub(super) mod tests {
             stream_refusal_words(&refused(&[("wordsfeed", none), ("wordsfeed-b", "is off")])),
             "wordsfeed streams no option quotes; wordsfeed-b is off"
         );
-    }
-
-    /// A leg set's net on a plane with no provider is 501 `not_served`; a
-    /// malformed leg, and `expiry` beside `dte` on a chain, are 400.
-    #[test]
-    fn a_net_with_no_source_is_501_and_mixed_chain_words_are_400() {
-        let cache = tempfile::tempdir().unwrap();
-        let store = Store::new(cache.path().to_path_buf());
-        let read = |path: &str| {
-            let reply = intercept(
-                &get(path),
-                &store,
-                &plane_of(taji_trading::hub::Local),
-                NOW,
-                &|_| None,
-            )
-            .expect("a data route");
-            (reply.status, body(&reply))
-        };
-        let (status, said) =
-            read("/get/quotes?symbols=spread:sell:1:SPY261016P00500000,buy:1:SPY261016P00495000");
-        assert_eq!(
-            (status, said["error"].clone()),
-            (501, json!("not_served")),
-            "{said}"
-        );
-        for spread in [
-            "spread:hold:1:SPY261016P00500000,buy:1:SPY261016P00495000",
-            "spread:buy:0:SPY261016P00500000,buy:1:SPY261016P00495000",
-            "spread:buy:1:SPY,buy:1:SPY261016P00495000",
-            "spread:buy",
-            "spread:sell:1:SPY261016P00500000,buy:1:SPY261016P00495000,equity:SPY",
-        ] {
-            let (status, said) = read(&format!("/get/quotes?symbols={spread}"));
-            assert_eq!(status, 400, "{spread}: {said}");
-        }
-        let (status, said) = read("/get/chains?symbols=equity:SPY&dte=0&expiry=2026-10-17");
-        assert_eq!(status, 400, "{said}");
-        assert!(said.to_string().contains("do not mix"), "{said}");
     }
 
     fn post(path: &str, body: &str) -> Request {
@@ -5814,10 +5795,14 @@ pub(super) mod tests {
 
     /// Friday 2027-01-15 03:00 EST: a `get/quotes` row's figures are
     /// `quotes::figures` over `quotes::day` and its last, Thursday's change
-    /// and the move since its close.
+    /// and the move since its close. An option's row carries its session word
+    /// and the next, its root's regular open at 09:30 EST, and its day figures
+    /// as every class's: Wednesday's daily close its `prev_close`, Thursday's
+    /// ended session's change off it, no extended-hours change.
     #[test]
-    fn a_quote_rows_figures_are_the_quotes_streams() {
+    fn a_quote_row_carries_its_session_and_its_days_figures() {
         use taji_brokerage::read::{QuoteRow, quotes_batch};
+        let now = jiff::Timestamp::from_second(NOW).unwrap();
         let row = QuoteRow {
             symbol: "AAPL".into(),
             ts: NOW * 1_000_000,
@@ -5829,26 +5814,17 @@ pub(super) mod tests {
         let mut answer = Answer {
             product: DataProduct::Quotes,
             parts: vec![Part {
-                tried: Vec::new(),
-                symbol: Some(crate::it("equity:AAPL")),
-                class: Some(InstrumentClass::Equity),
-                provider: Some(taji_alpaca::provider()),
-                source: Source::Vendor,
-                fetched_at_utc: None,
-                through_utc: None,
                 count: 1,
-                clamped: false,
-                rows: Rows::Batch(quotes_batch(std::slice::from_ref(&row))),
-                error: None,
-                cost_usd: None,
-                segments: Vec::new(),
+                ..part_of(
+                    Some("equity:AAPL"),
+                    Some(taji_alpaca::provider()),
+                    quotes_batch(std::slice::from_ref(&row)),
+                )
             }],
             missing: Vec::new(),
         };
         crate::block_on(with_day(&mut answer, &Dailies, NOW));
         let filled = QuoteRow::of(answer.parts[0].rows.batch().unwrap(), 0).unwrap();
-
-        let now = jiff::Timestamp::from_second(NOW).unwrap();
         let day = crate::block_on(taji_trading::quotes::day(
             &Dailies,
             &crate::it("equity:AAPL"),
@@ -5888,6 +5864,35 @@ pub(super) mod tests {
         assert_eq!(filled.market_session.as_deref(), Some("overnight"));
         assert_eq!(filled.next_at, Some(1_800_003_600 * 1_000_000), "04:00 EST");
         assert_eq!(filled.last, row.last, "the vendor's fields stay");
+
+        let mut option = [QuoteRow {
+            symbol: "SPY270115C00600000".into(),
+            ts: NOW * 1_000_000,
+            last: Some(d(5.0)),
+            ..QuoteRow::default()
+        }];
+        let item = crate::it("option:SPY270115C00600000");
+        crate::block_on(Days::default().fill(&mut option, &[item], &Dailies, now));
+        assert_eq!(
+            (
+                option[0].market_session.as_deref(),
+                option[0].next_session.as_deref(),
+                option[0].next_at,
+                option[0].prev_close,
+                option[0].change,
+                option[0].change_pct,
+                option[0].session_change,
+            ),
+            (
+                Some("closed"),
+                Some("regular"),
+                Some(1_800_023_400 * 1_000_000),
+                Some(d(100.0)),
+                Some(d(2.0)),
+                Some(d(2.0)),
+                None
+            )
+        );
     }
 
     /// Friday 03:00 EST again, over a provider that states the day: its three
@@ -6054,43 +6059,6 @@ pub(super) mod tests {
         assert_eq!(base(22 * 3_600), (thursdays, true), "Saturday 08:00 EST");
         assert_eq!(base(3 * 86_400), (thursdays, true), "the Monday, a holiday");
         assert_eq!(base(4 * 86_400), (None, false), "Tuesday 10:00 EST");
-    }
-
-    /// An option's quote row carries its session word and the next, its
-    /// root's regular open at 09:30 EST, and its day figures as every class's:
-    /// Wednesday's daily close its `prev_close`, Thursday's ended session's
-    /// change off it, no extended-hours change.
-    #[test]
-    fn an_option_quote_row_carries_its_session_and_day() {
-        let mut row = [taji_brokerage::read::QuoteRow {
-            symbol: "SPY270115C00600000".into(),
-            ts: NOW * 1_000_000,
-            last: Some(d(5.0)),
-            ..taji_brokerage::read::QuoteRow::default()
-        }];
-        let now = jiff::Timestamp::from_second(NOW).unwrap();
-        let item = crate::it("option:SPY270115C00600000");
-        crate::block_on(Days::default().fill(&mut row, &[item], &Dailies, now));
-        assert_eq!(
-            (
-                row[0].market_session.as_deref(),
-                row[0].next_session.as_deref(),
-                row[0].next_at,
-                row[0].prev_close,
-                row[0].change,
-                row[0].change_pct,
-                row[0].session_change,
-            ),
-            (
-                Some("closed"),
-                Some("regular"),
-                Some(1_800_023_400 * 1_000_000),
-                Some(d(100.0)),
-                Some(d(2.0)),
-                Some(d(2.0)),
-                None
-            )
-        );
     }
 
     /// [`Dailies`] refusing its first `refuse` daily reads, counting each.
@@ -6342,26 +6310,13 @@ pub(super) mod tests {
         assert_eq!(prev(1_792_540_830), Some(d(50_000.0)), "00:00:30 UTC");
     }
 
-    /// A page with no equity part reads `raw`, whatever the ask or the default
-    /// basis; one equity part keeps the equity rule.
+    /// A bars page with no equity part reads `raw`, whatever the ask or the
+    /// default basis; one equity part keeps the equity rule, and so does an
+    /// empty page, a 200 zero-row batch of its schema with its cursor and
+    /// metadata as any page's.
     #[test]
-    fn a_page_with_no_equity_reads_raw() {
-        let part = |item: &str, class| Part {
-            tried: Vec::new(),
-            symbol: Some(crate::it(item)),
-            class: Some(class),
-            provider: Some(taji_tradestation::provider()),
-            source: Source::Vendor,
-            fetched_at_utc: None,
-            through_utc: None,
-            count: 0,
-            clamped: false,
-            rows: Rows::Batch(RecordBatch::new_empty(taji_brokerage::read::bars_schema())),
-            error: None,
-            cost_usd: None,
-            segments: Vec::new(),
-        };
-        let adjustment = |parts: Vec<Part>| {
+    fn a_bars_page_reads_raw_with_no_equity_and_is_zero_rows_with_its_cursor_when_empty() {
+        let page = |parts: Vec<Part>, cursor: Option<&str>, basis: Option<Adjustment>| {
             let answer = Answer {
                 product: DataProduct::Bars,
                 parts,
@@ -6371,53 +6326,53 @@ pub(super) mod tests {
                 DataProduct::Bars,
                 Ok(Ok(Page {
                     answer,
-                    cursor: None,
+                    cursor: cursor.map(str::to_string),
                 })),
                 Meta {
-                    asked: Some((Some(Timeframe::OneMinute), Some(Adjustment::SplitSpinoff))),
+                    asked: Some((Some(Timeframe::OneMinute), basis)),
                     basis: Adjustment::SplitSpinoff,
                 },
             );
-            let batch = taji_brokerage::read::decode_ipc(&reply.body).unwrap();
-            batch.schema().metadata()["adjustment"].clone()
+            assert_eq!((reply.status, reply.content_type), (200, ARROW));
+            taji_brokerage::read::decode_ipc(&reply.body).unwrap()
+        };
+        let part = |item: &str, class| Part {
+            class: Some(class),
+            ..part_of(
+                Some(item),
+                Some(taji_tradestation::provider()),
+                RecordBatch::new_empty(taji_brokerage::read::bars_schema()),
+            )
         };
         let future = || part("future:ESZ26", InstrumentClass::Future);
         let equity = || part("equity:AAPL", InstrumentClass::Equity);
-        assert_eq!(adjustment(vec![future()]), "raw");
-        assert_eq!(
-            adjustment(vec![part("crypto:BTC/USD", InstrumentClass::Crypto)]),
-            "raw"
-        );
-        assert_eq!(adjustment(vec![future(), equity()]), "split-spinoff");
-        assert_eq!(adjustment(vec![equity()]), "split-spinoff");
-        assert_eq!(adjustment(Vec::new()), "split-spinoff");
-    }
+        let crypto = part("crypto:BTC/USD", InstrumentClass::Crypto);
+        for (case, parts, adjustment) in [
+            ("a future", vec![future()], "raw"),
+            ("a pair", vec![crypto], "raw"),
+            (
+                "a future and an equity",
+                vec![future(), equity()],
+                "split-spinoff",
+            ),
+            ("an equity", vec![equity()], "split-spinoff"),
+            ("no part", Vec::new(), "split-spinoff"),
+        ] {
+            let batch = page(parts, None, Some(Adjustment::SplitSpinoff));
+            assert_eq!(
+                batch.schema().metadata()["adjustment"],
+                adjustment,
+                "{case}"
+            );
+        }
 
-    /// An empty page is a zero-row batch of its schema, 200, its cursor and
-    /// metadata as any page's.
-    #[test]
-    fn an_empty_page_is_a_zero_row_batch_with_its_cursor() {
-        let answer: Answer =
-            serde_json::from_value(json!({"product": "bars", "parts": [], "missing": []})).unwrap();
-        let reply = arrow_reply(
-            DataProduct::Bars,
-            Ok(Ok(Page {
-                answer,
-                cursor: Some("c1".into()),
-            })),
-            Meta {
-                asked: Some((Some(Timeframe::OneMinute), None)),
-                basis: Adjustment::SplitSpinoff,
-            },
-        );
-        assert_eq!((reply.status, reply.content_type), (200, ARROW));
-        let batch = taji_brokerage::read::decode_ipc(&reply.body).unwrap();
-        assert_eq!(batch.num_rows(), 0);
+        let empty = page(Vec::new(), Some("c1"), None);
+        assert_eq!(empty.num_rows(), 0);
         assert_eq!(
-            batch.schema().fields(),
+            empty.schema().fields(),
             taji_brokerage::read::bars_schema().fields()
         );
-        let meta = batch.schema().metadata().clone();
+        let meta = empty.schema().metadata().clone();
         assert_eq!(
             (
                 meta.get("cursor").map(String::as_str),
@@ -6428,36 +6383,85 @@ pub(super) mod tests {
         );
     }
 
-    /// Each part's `segments` and `gaps` are its page's metadata, keyed by
-    /// symbol; a part stating none is left out.
+    /// A page's metadata is keyed by symbol, `""` for a part naming none: its
+    /// `provider` and `source`, an array in part order where several parts
+    /// served one symbol, and on bars each part's `segments` and `gaps`, a part
+    /// stating none left out.
     #[test]
-    fn each_parts_segments_and_gaps_are_in_its_pages_metadata() {
-        let part = |symbol: &str, segments: &[taji_brokerage::Segment], gaps: Option<&str>| {
+    fn a_pages_metadata_names_each_symbols_providers_sources_segments_and_gaps() {
+        let answer = |product, parts| Answer {
+            product,
+            parts,
+            missing: Vec::new(),
+        };
+        let page = |answer: Answer, asked| {
+            let reply = arrow_reply(
+                answer.product,
+                Ok(Ok(Page {
+                    answer,
+                    cursor: None,
+                })),
+                Meta {
+                    asked,
+                    basis: Adjustment::SplitSpinoff,
+                },
+            );
+            assert_eq!(reply.status, 200);
+            let batch = taji_brokerage::read::decode_ipc(&reply.body).expect("arrow");
+            batch.schema().metadata().clone()
+        };
+        let said = |word: &str| serde_json::from_str::<Value>(word).expect("JSON");
+
+        let outsider = ProviderId::register("outsider").unwrap();
+        let understudy = ProviderId::register("understudy").unwrap();
+        let part = |symbol: Option<&str>, provider: Option<ProviderId>, source: Source| Part {
+            source,
+            ..part_of(symbol, provider, taji_brokerage::read::quotes_batch(&[]))
+        };
+        let meta = page(
+            answer(
+                DataProduct::Quotes,
+                vec![
+                    part(Some("equity:AAPL"), Some(outsider), Source::Store),
+                    part(Some("equity:MSFT"), Some(outsider), Source::Store),
+                    part(Some("equity:MSFT"), Some(understudy), Source::Vendor),
+                    part(None, None, Source::Store),
+                ],
+            ),
+            None,
+        );
+        assert_eq!(
+            said(&meta["provider"]),
+            json!({
+                "equity:AAPL": "outsider",
+                "equity:MSFT": ["outsider", "understudy"],
+                "": null,
+            })
+        );
+        assert_eq!(
+            said(&meta["source"]),
+            json!({
+                "equity:AAPL": "store",
+                "equity:MSFT": ["store", "vendor"],
+                "": "store",
+            })
+        );
+
+        let bars = |symbol: &str, segments: &[taji_brokerage::Segment], gaps: Option<&str>| {
             let stated: std::collections::HashMap<String, String> = (gaps.into_iter())
                 .map(|said| ("gaps".to_string(), said.to_string()))
                 .collect();
             let schema = taji_brokerage::read::bars_schema().as_ref().clone();
             let schema = schema.with_metadata(stated);
             Part {
-                tried: Vec::new(),
-                symbol: Some(crate::it(symbol)),
-                class: Some(InstrumentClass::Equity),
-                provider: Some(taji_alpaca::provider()),
                 source: Source::Store,
-                fetched_at_utc: None,
-                through_utc: None,
-                count: 0,
-                clamped: false,
-                rows: Rows::Batch(RecordBatch::new_empty(std::sync::Arc::new(schema))),
-                error: None,
-                cost_usd: None,
                 segments: segments.to_vec(),
+                ..part_of(
+                    Some(symbol),
+                    Some(taji_alpaca::provider()),
+                    RecordBatch::new_empty(std::sync::Arc::new(schema)),
+                )
             }
-        };
-        let answer = |parts| Answer {
-            product: DataProduct::Bars,
-            parts,
-            missing: Vec::new(),
         };
         let segment = |provider, from_utc, to_utc| taji_brokerage::Segment {
             provider,
@@ -6468,41 +6472,33 @@ pub(super) mod tests {
             segment(taji_tradestation::provider(), 0, 60),
             segment(taji_alpaca::provider(), 60, 120),
         ];
-        let reply = arrow_reply(
-            DataProduct::Bars,
-            Ok(Ok(Page {
-                answer: answer(vec![part("equity:AAPL", &segments, None)]),
-                cursor: None,
-            })),
-            Meta {
-                asked: Some((Some(Timeframe::OneMinute), None)),
-                basis: Adjustment::SplitSpinoff,
-            },
+        let meta = page(
+            answer(
+                DataProduct::Bars,
+                vec![bars("equity:AAPL", &segments, None)],
+            ),
+            Some((Some(Timeframe::OneMinute), None)),
         );
-        assert_eq!(reply.status, 200);
-        let batch = taji_brokerage::read::decode_ipc(&reply.body).unwrap();
-        let said: Value = serde_json::from_str(&batch.schema().metadata()["segments"]).unwrap();
-        assert_eq!(said, json!({ "equity:AAPL": segments }));
+        assert_eq!(said(&meta["segments"]), json!({ "equity:AAPL": segments }));
 
-        let gaps = |answer: &Answer| -> Option<Value> {
+        let gaps = |parts: Vec<Part>| -> Option<Value> {
             let meta = Meta {
                 asked: Some((Some(Timeframe::OneHour), None)),
                 basis: Adjustment::SplitSpinoff,
             };
-            (bars_meta(answer, &meta).into_iter())
+            (bars_meta(&answer(DataProduct::Bars, parts), &meta).into_iter())
                 .find(|(key, _)| key == "gaps")
-                .map(|(_, said)| serde_json::from_str(&said).expect("json"))
+                .map(|(_, word)| said(&word))
         };
         let hour = r#"[{"from_utc":3600,"to_utc":5400}]"#;
-        let two = answer(vec![
-            part("equity:AAPL", &[], Some(hour)),
-            part("equity:MSFT", &[], None),
-        ]);
         assert_eq!(
-            gaps(&two),
+            gaps(vec![
+                bars("equity:AAPL", &[], Some(hour)),
+                bars("equity:MSFT", &[], None),
+            ]),
             Some(json!({ "equity:AAPL": [{ "from_utc": 3_600, "to_utc": 5_400 }] }))
         );
-        assert_eq!(gaps(&answer(vec![part("equity:MSFT", &[], None)])), None);
+        assert_eq!(gaps(vec![bars("equity:MSFT", &[], None)]), None);
     }
 
     /// The span `query` asks of `get/bars`.
@@ -6513,12 +6509,15 @@ pub(super) mod tests {
     }
 
     /// Every form a typed item replaced is a 400 naming the item that says it,
-    /// and `series:` on `get/bars` one naming `get/series`, which reads it.
+    /// and `series:` on `get/bars` one naming `get/series`, which reads it. A
+    /// malformed leg, a spread beside another item, and `expiry` beside `dte`
+    /// on a chain are refused too, each in its own words.
     #[test]
-    fn each_replaced_form_is_refused_naming_its_typed_item() {
+    fn a_replaced_or_malformed_form_is_refused_in_its_own_words() {
         let cache = tempfile::tempdir().unwrap();
         let store = Store::new(cache.path().to_path_buf());
         let span = "timeframe=D&from=1&to=200";
+        let spread = |legs: &str| format!("quotes?symbols=spread:{legs}");
         for (query, named) in [
             (format!("bars?symbols=AAPL&{span}"), "equity:AAPL"),
             (
@@ -6537,6 +6536,27 @@ pub(super) mod tests {
             (format!("bars?symbols=future:ESZ6&{span}"), "future:ESZ26"),
             ("series?names=vix&from=0".to_string(), "series:"),
             (format!("bars?symbols=series:pair&{span}"), "get/series"),
+            (
+                spread("hold:1:SPY261016P00500000,buy:1:SPY261016P00495000"),
+                "HOLD is not buy or sell",
+            ),
+            (
+                spread("buy:0:SPY261016P00500000,buy:1:SPY261016P00495000"),
+                "ratio 0 is not a whole number above zero",
+            ),
+            (
+                spread("buy:1:SPY,buy:1:SPY261016P00495000"),
+                "SPY is not an option contract",
+            ),
+            (spread("buy"), "is not <buy|sell>:<ratio>:<contract>"),
+            (
+                spread("sell:1:SPY261016P00500000,buy:1:SPY261016P00495000,equity:SPY"),
+                "is its own quotes read",
+            ),
+            (
+                "chains?symbols=equity:SPY&dte=0&expiry=2026-10-17".to_string(),
+                "do not mix",
+            ),
         ] {
             let reply = intercept(
                 &get(&format!("/get/{query}")),
@@ -6585,29 +6605,37 @@ pub(super) mod tests {
         assert!(!text.contains("credential"), "{text}");
     }
 
-    /// `get/bars` takes a multiple of a unit down to the minute, spelled as
-    /// `Display` writes it; a second is refused.
+    /// A timeframe is the word `Display` writes, never an alias; `get/bars`
+    /// takes any multiple of a unit down to the minute, and refuses a second.
     #[test]
-    fn bars_take_any_interval_to_the_minute() {
-        for (word, display) in [
-            ("7m", "7m"),
-            ("3h", "3h"),
-            ("2D", "2D"),
-            ("2W", "2W"),
-            ("3M", "3M"),
+    fn a_timeframe_has_one_spelling_and_bars_take_any_to_the_minute() {
+        for word in ["1d", "1D", "5", "1H", "60m", " D"] {
+            assert!(taji_types::Timeframe::from_word(word).is_none(), "{word}");
+        }
+        for word in [
+            "1m", "5m", "15m", "30m", "1h", "4h", "D", "W", "M", "Y", "7m",
         ] {
+            assert_eq!(
+                taji_types::Timeframe::from_word(word)
+                    .map(|tf| tf.to_string())
+                    .as_deref(),
+                Some(word)
+            );
+        }
+        for word in ["7m", "3h", "2D", "2W", "3M"] {
             let g = span_of(&format!("symbols=equity:SPY&timeframe={word}&from=0&to=60"))
                 .expect("the bars ask");
             assert_eq!(
                 g.timeframe.map(|tf| tf.to_string()).as_deref(),
-                Some(display),
+                Some(word),
                 "{word}"
             );
         }
-        let Err(refused) = parse_bars("symbols=equity:SPY&timeframe=30S&from=0&to=60", NOW) else {
-            panic!("a second is no interval");
-        };
-        assert_eq!(refused.status, 400);
+        for word in ["1d", "30S"] {
+            let refused = span_of(&format!("symbols=equity:SPY&timeframe={word}&from=0&to=60"))
+                .expect_err("no interval of a bar");
+            assert_eq!(refused.status, 400, "{word}");
+        }
     }
 
     /// The intervals fold hand-built SPY bars as the hub serves them: an intraday multiple from the regular session's
@@ -6692,11 +6720,18 @@ pub(super) mod tests {
         );
     }
 
-    /// An instant in is epoch seconds, a date or RFC 3339 (`Z` or an offset, a
-    /// fraction floored), on every word and on `/fetch`; a timeframe is the
-    /// word `Display` writes, never an alias.
+    /// An instant in is epoch seconds, RFC 3339 (`Z` or an offset, a fraction
+    /// floored) or a date, on every word and on `/fetch`. A date is the New
+    /// York session date, `to` taking the whole day where an instant `to` is
+    /// exclusive: a daily bar's stamp is its date's UTC midnight, an intraday
+    /// one's day starts at New York's. A corporate action stamped at its
+    /// ex-date's New York midnight, and a story published at 10:00 New York,
+    /// are in `from=D&to=D`; the neighbouring days' are not.
     #[test]
-    fn an_instant_is_seconds_a_date_or_rfc_3339_and_a_timeframe_has_one_spelling() {
+    fn an_instant_is_seconds_rfc_3339_or_a_date_the_whole_new_york_session_day() {
+        const JUN_3_2024_UTC: i64 = 1_717_372_800;
+        const JUN_3_2024_ET: i64 = JUN_3_2024_UTC + 4 * 3_600;
+        const DAY: i64 = 86_400;
         let at = |query: &str, key: &str| Words::new(query).seconds(key).expect("an instant");
         assert_eq!(at("to=2026-10-20T13:30:00.000Z", "to"), Some(1_792_503_000));
         assert_eq!(
@@ -6709,25 +6744,6 @@ pub(super) mod tests {
             Some(1_792_454_400)
         );
         assert!(Words::new("to=yesterday").seconds("to").is_err());
-        for word in ["1d", "1D", "5", "1H", "60m", " D"] {
-            assert!(taji_types::Timeframe::from_word(word).is_none(), "{word}");
-        }
-        for word in [
-            "1m", "5m", "15m", "30m", "1h", "4h", "D", "W", "M", "Y", "7m",
-        ] {
-            assert_eq!(
-                taji_types::Timeframe::from_word(word)
-                    .map(|tf| tf.to_string())
-                    .as_deref(),
-                Some(word)
-            );
-        }
-        assert_eq!(
-            span_of("symbols=equity:AAPL&timeframe=1d&from=0&to=60")
-                .err()
-                .map(|r| r.status),
-            Some(400)
-        );
         let fetch = |from: Value| {
             let body =
                 json!({"desk_id": "d", "symbols": "equity:AAPL", "timeframe": "D", "from": from});
@@ -6735,51 +6751,119 @@ pub(super) mod tests {
                 &fetching(body.to_string().as_bytes()).expect("an object"),
                 NOW,
             )
+            .expect("the fetch")
+            .request
+            .start
         };
         assert_eq!(
-            fetch(json!("2026-10-20T00:00:00Z"))
-                .map(|ask| ask.request.start)
-                .ok(),
+            fetch(json!("2026-10-20T00:00:00Z")),
             fetch(json!(1_792_454_400))
-                .map(|ask| ask.request.start)
-                .ok()
         );
-    }
 
-    /// A client escapes `$` as `%24`; the vendor is asked `$SPX`.
-    #[test]
-    fn a_query_value_is_percent_decoded() {
-        let (ask, _) = parse_list(DataProduct::Quotes, "symbols=index:%24SPX", NOW, no_state())
+        let query = |tf: &str, from: &str, to: &str| {
+            format!("symbols=equity:AAPL&timeframe={tf}&from={from}&to={to}")
+        };
+        for (tf, start) in [("D", JUN_3_2024_UTC), ("1m", JUN_3_2024_ET)] {
+            let (ask, _) = parse_list(
+                DataProduct::Bars,
+                &query(tf, "2024-06-03", "2024-06-04"),
+                NOW,
+                no_state(),
+            )
             .expect("the ask");
-        assert_eq!(texts(&ask.symbols), ["index:$SPX"]);
-        let g = span_of("symbols=index:%24SPX&timeframe=D&from=0&to=60").expect("the bars ask");
-        assert_eq!(texts(&g.symbols), ["index:$SPX"]);
+            assert_eq!((ask.from, ask.to), (Some(start), start + 2 * DAY), "{tf}");
+            let g = span_of(&query(tf, "2024-06-03", "2024-06-03")).expect("the ask");
+            assert_eq!((g.from, g.to), (Some(start), start + DAY), "{tf}");
+        }
+        let g = span_of(&query("D", &JUN_3_2024_UTC.to_string(), "2024-06-03")).expect("the ask");
+        assert_eq!(
+            (g.from, g.to),
+            (Some(JUN_3_2024_UTC), JUN_3_2024_UTC + DAY),
+            "seconds beside a date"
+        );
+        let g = span_of(&query("1m", "1800000000", "1800000600")).expect("the ask");
+        assert_eq!((g.from, g.to), (Some(1_800_000_000), 1_800_000_600));
+        let bad = span_of(&query("D", "2024-13-01", "2024-06-03")).expect_err("a refusal");
+        assert_eq!(bad.status, 400);
+
+        let ny = |date: &str, hour: i64| {
+            let day: jiff::civil::Date = date.parse().unwrap();
+            day.in_tz("America/New_York")
+                .unwrap()
+                .timestamp()
+                .as_second()
+                + hour * 3600
+        };
+        for product in [DataProduct::CorporateActions, DataProduct::News] {
+            let (ask, _) = parse_product(
+                product,
+                "symbols=equity:AAPL&from=2026-03-08&to=2026-03-08",
+                NOW,
+                no_state(),
+            )
+            .expect("the ask");
+            let day = ask.from.unwrap()..ask.to;
+            for (date, hour, inside) in [
+                ("2026-03-07", 10, false),
+                ("2026-03-08", 0, true),
+                ("2026-03-08", 10, true),
+                ("2026-03-09", 0, false),
+            ] {
+                assert_eq!(
+                    day.contains(&ny(date, hour)),
+                    inside,
+                    "{product:?} {date} {hour}:00"
+                );
+            }
+        }
     }
 
-    /// A hotlist is asked by a standard list id or a provider-named one, on
-    /// equities, its scan the provider's: an unknown list, another class, a
-    /// vendor's scan word beside it, a market without it or beside a named
-    /// list is a 400 naming why.
+    /// A screener's and a `fundamentals` get's own words reach the ask a source
+    /// reads them off; a wrong one is a 400 naming why, before any provider is
+    /// asked. A hotlist is a standard list id or a provider-named
+    /// one, on equities, its scan the provider's: refused are an unknown list,
+    /// another class, a vendor's scan word beside it, a market without it or
+    /// beside a named list. `fundamentals` names one `FundamentalKind` word,
+    /// which a screener takes none of.
     #[test]
-    fn a_hotlist_is_asked_by_its_list() {
-        let (ask, policy) = parse_product(
-            DataProduct::Screener,
-            "class=equity&list=volume_gainers&market=NASDAQ",
-            NOW,
-            no_state(),
-        )
-        .expect("the ask");
-        assert_eq!(policy.provider, None);
-        assert_eq!(ask.words["list"], "volume_gainers");
-        assert_eq!(ask.words["market"], "NASDAQ");
-        let (ask, _) = parse_product(
-            DataProduct::Screener,
-            "class=equity&list=acme:top-100",
-            NOW,
-            no_state(),
-        )
-        .expect("a provider-named list");
-        assert_eq!(ask.words["list"], "acme:top-100");
+    fn a_screeners_list_or_scan_and_a_fundamentals_kind_ride_or_are_refused_unasked() {
+        for (product, query, words) in [
+            (
+                DataProduct::Screener,
+                "class=equity&list=volume_gainers&market=NASDAQ",
+                &[("list", "volume_gainers"), ("market", "NASDAQ")][..],
+            ),
+            (
+                DataProduct::Screener,
+                "class=equity&list=acme:top-100",
+                &[("list", "acme:top-100")],
+            ),
+            (
+                DataProduct::Screener,
+                "class=equity&scan=scan-9",
+                &[("scan", "scan-9")],
+            ),
+            (
+                DataProduct::Fundamentals,
+                "symbols=equity:AAPL&kind=balance",
+                &[("kind", "balance")],
+            ),
+            (
+                DataProduct::Fundamentals,
+                "symbols=equity:AAPL&kind=float",
+                &[("kind", "float")],
+            ),
+        ] {
+            let (ask, policy) = parse_product(product, query, NOW, no_state()).expect("the ask");
+            assert_eq!(policy.provider, None, "{query}");
+            for (word, value) in words {
+                assert_eq!(
+                    ask.words.get(*word).map(String::as_str),
+                    Some(*value),
+                    "{query}"
+                );
+            }
+        }
         for (query, said) in [
             (
                 "class=equity&list=acme:top-100&market=NASDAQ",
@@ -6806,13 +6890,33 @@ pub(super) mod tests {
                 "class=equity&scan=most_active&market=NYSE",
                 "takes market with list",
             ),
+            ("class=equity&kind=x", "not kind"),
         ] {
-            let Err(reply) = parse_product(DataProduct::Screener, query, NOW, no_state()) else {
-                panic!("{query} is refused");
-            };
+            let reply = parse_product(DataProduct::Screener, query, NOW, no_state())
+                .expect_err("a refusal");
             assert_eq!(reply.status, 400, "{query}");
             let body = String::from_utf8_lossy(&reply.body).to_string();
             assert!(body.contains(said), "{query}: {body}");
+        }
+        for query in [
+            "symbols=equity:AAPL",
+            "symbols=equity:AAPL&kind=technicals",
+            "symbols=equity:AAPL&kind=fundamentals",
+        ] {
+            let refused = parse_product(DataProduct::Fundamentals, query, NOW, no_state())
+                .expect_err("a refusal");
+            let said = body(&refused);
+            assert_eq!(
+                (refused.status, &said["error"], &said["reason"]),
+                (
+                    400,
+                    &json!("bad_ask"),
+                    &json!(
+                        "kind: one of income balance cash_flow ratios analyst short_interest short_volume float"
+                    )
+                ),
+                "{query}"
+            );
         }
     }
 
@@ -6872,38 +6976,14 @@ pub(super) mod tests {
         assert_eq!(body["reason"], "get/search takes exact without provider");
     }
 
-    /// A `news` ask with no `from` never reaches a vendor that needs both ends
-    /// and answers 502: a range read names its start.
-    #[test]
-    fn a_news_read_needs_a_from() {
-        let reply = parse_product(
-            DataProduct::News,
-            "symbols=equity:AAPL&limit=200",
-            NOW,
-            no_state(),
-        )
-        .expect_err("a refusal");
-        let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
-        assert_eq!(
-            (reply.status, &body["reason"]),
-            (400, &json!("get/news needs from"))
-        );
-        let (ask, _) = parse_product(
-            DataProduct::News,
-            "symbols=equity:AAPL&from=2026-10-13&limit=200",
-            NOW,
-            no_state(),
-        )
-        .expect("the ask");
-        assert_eq!(ask.to, open_end(NOW));
-    }
-
     /// News, earnings and corporate actions without `symbols` are the
-    /// market's, and so are `ipos`, which take no class; a market calendar
-    /// spans 31 days at most, refused before any provider; a symbol's
-    /// corporate actions keep their five years.
+    /// market's, and so are `ipos`, which take no class. Each names its start,
+    /// `to` being now, refused before any provider: a `news` ask with no `from`
+    /// never reaches a vendor that needs both ends and answers 502. A market
+    /// calendar spans 31 days at most; a symbol's corporate actions keep their
+    /// five years.
     #[test]
-    fn a_read_without_symbols_is_the_markets_and_a_calendar_a_month_at_most() {
+    fn a_dated_read_needs_a_from_and_is_the_markets_month_without_symbols() {
         let _vendors = crate::wire::fixture::composed();
         let week = "class=equity&from=2026-10-13&to=2026-10-20";
         for (product, query) in [
@@ -6926,16 +7006,25 @@ pub(super) mod tests {
         let span = "from=2027-01-01&to=2027-02-09";
         for (product, query, why) in [
             (
+                DataProduct::News,
+                "symbols=equity:AAPL&limit=200".to_string(),
+                "get/news needs from",
+            ),
+            (
                 DataProduct::Earnings,
                 format!("class=equity&{span}"),
-                "31 days",
+                "get/earnings spans 31 days at most without symbols",
             ),
             (
                 DataProduct::CorporateActions,
                 format!("class=equity&{span}"),
-                "31 days",
+                "get/corporate_actions spans 31 days at most without symbols",
             ),
-            (DataProduct::Ipos, span.to_string(), "31 days"),
+            (
+                DataProduct::Ipos,
+                span.to_string(),
+                "get/ipos spans 31 days at most",
+            ),
             (
                 DataProduct::Ipos,
                 "class=equity&from=2026-10-26&to=2026-11-02".to_string(),
@@ -6943,14 +7032,22 @@ pub(super) mod tests {
             ),
         ] {
             let reply = parse_product(product, &query, NOW, no_state()).expect_err("a refusal");
-            assert_eq!(reply.status, 400, "{product:?} {query}");
-            assert!(
-                body(&reply)["reason"].as_str().unwrap().contains(why),
+            assert_eq!(
+                (reply.status, &body(&reply)["reason"]),
+                (400, &json!(why)),
                 "{product:?} {query}"
             );
         }
         let symbol = format!("symbols=equity:AAPL&{span}");
         assert!(parse_product(DataProduct::CorporateActions, &symbol, NOW, no_state()).is_ok());
+        let (ask, _) = parse_product(
+            DataProduct::News,
+            "symbols=equity:AAPL&from=2026-10-13&limit=200",
+            NOW,
+            no_state(),
+        )
+        .expect("the ask");
+        assert_eq!(ask.to, open_end(NOW));
     }
 
     /// Yahoo's market calendar rows at their dates' UTC midnight: the IPOs of
@@ -7041,46 +7138,14 @@ pub(super) mod tests {
         );
     }
 
-    /// A future option's chain is asked by its dated future; its quote by the
-    /// contract, the space percent-decoded.
+    /// A span ends at its `to`, else through the second of `at`, else of now; a
+    /// bar opening in that second is forming and never stored
+    /// (`hub::pull_piece`), so a fetch, which takes no `at`, ends there however
+    /// late its `to`. A held chain's page spans `from` to `at` itself, never to
+    /// now: a page from the second after a snapshot of now, at an instant to
+    /// come, is an ask.
     #[test]
-    fn a_future_option_chain_takes_a_dated_future() {
-        for symbol in [
-            "future:NQ",
-            "continuous:%40NQ",
-            "future_option:NQZ26%20C30750",
-        ] {
-            let reply = parse_product(
-                DataProduct::Chains,
-                &format!("symbols={symbol}"),
-                NOW,
-                no_state(),
-            )
-            .expect_err("a refusal");
-            assert_eq!(reply.status, 400, "{symbol}");
-        }
-        let (ask, _) = parse_product(DataProduct::Chains, "symbols=future:NQZ26", NOW, no_state())
-            .expect("the ask");
-        assert_eq!(
-            taji_brokerage::read::chain_class(&ask.symbols[0]),
-            Some(InstrumentClass::FutureOption)
-        );
-        let (ask, _) = parse_list(
-            DataProduct::Quotes,
-            "symbols=future_option:NQZ26%20C30750",
-            NOW,
-            no_state(),
-        )
-        .expect("the ask");
-        assert_eq!(texts(&ask.symbols), ["future_option:NQZ26 C30750"]);
-    }
-
-    /// A span with `at` and no `to` reads through `at`'s second, as one
-    /// without reads through now's; a named `to` is kept. A held chain's page
-    /// spans `from` to `at` itself, never to now: a page from the second after
-    /// a snapshot of now, at an instant to come, is an ask.
-    #[test]
-    fn a_read_at_an_instant_ends_there_unless_to_is_named() {
+    fn a_span_ends_at_its_to_else_through_the_second_of_at_or_now() {
         let at = NOW - 3_600;
         let from = at - 3_600;
         let bars = |more: &str| {
@@ -7112,13 +7177,8 @@ pub(super) mod tests {
             (Some(NOW + 1), NOW + 60),
             "a chain's page"
         );
-    }
 
-    /// A fetch's `to` ends through now's second, as a read's does; a bar
-    /// opening in it is forming and never stored (`hub::pull_piece`).
-    #[test]
-    fn a_fetch_ends_through_nows_second() {
-        let end = |to: Option<i64>| {
+        let fetch = |to: Option<i64>| {
             let mut body = json!({"desk_id": "d", "symbols": "equity:AAPL", "timeframe": "1m", "from": NOW - 3_600});
             if let Some(to) = to {
                 body["to"] = json!(to);
@@ -7128,9 +7188,9 @@ pub(super) mod tests {
                 .request
                 .end
         };
-        assert_eq!(end(None), open_end(NOW));
-        assert_eq!(end(Some(NOW + 3_600)), open_end(NOW));
-        assert_eq!(end(Some(NOW - 60)), NOW - 60);
+        assert_eq!(fetch(None), open_end(NOW));
+        assert_eq!(fetch(Some(NOW + 3_600)), open_end(NOW));
+        assert_eq!(fetch(Some(NOW - 60)), NOW - 60);
     }
 
     /// `symbol` is no word of any product, `/held` or the options reads, and a
@@ -7214,8 +7274,9 @@ pub(super) mod tests {
     /// 100 rows (at 5,000 the stakes feed read every schedule of weeks of the
     /// index: 3,261 rows in 284 s), an insider feed leaves the count to its
     /// source (100 filings), and a fund's holdings are its whole report, past
-    /// [`MAX_LIMIT`] (Citadel's 13,572 lines), a symbol's the default. A
-    /// filings `text` without `symbols` searches every company.
+    /// [`MAX_LIMIT`] (Citadel's 13,572 lines), a symbol's the default. An
+    /// index's or a fund's members are all of them, a `limit` of 0 refused.
+    /// A filings `text` without `symbols` searches every company.
     #[test]
     fn a_disclosure_reads_limit_is_its_own_unless_named() {
         for (product, query, limit) in [
@@ -7253,6 +7314,12 @@ pub(super) mod tests {
                 "symbols=equity:AAPL",
                 Some(DEFAULT_LIMIT),
             ),
+            (DataProduct::Constituents, "symbols=equity:SIMF", None),
+            (
+                DataProduct::Constituents,
+                "symbols=equity:SIMF&limit=7",
+                Some(7),
+            ),
         ] {
             let parsed = match product {
                 DataProduct::Filings | DataProduct::OwnershipStakes => {
@@ -7263,6 +7330,9 @@ pub(super) mod tests {
             let (ask, _) = parsed.expect("the ask");
             assert_eq!(ask.limit, limit, "{product:?} {query}");
         }
+        let none = "symbols=equity:SIMF&limit=0";
+        let refused = parse_product(DataProduct::Constituents, none, NOW, no_state());
+        assert_eq!(refused.unwrap_err().status, 400, "{none}");
         let (g, _) = parse_reference(DataProduct::Filings, "class=equity&text=tariff", NOW)
             .expect("a text search");
         assert_eq!(
@@ -7272,85 +7342,10 @@ pub(super) mod tests {
         assert!(parse_reference(DataProduct::Filings, "class=equity", NOW).is_err());
     }
 
-    /// Details of mixed kinds name no class: the hub reads each item as its
-    /// own; `class` beside them is a 400.
-    #[test]
-    fn details_of_mixed_classes_name_no_class() {
-        let (g, policy) = parse_reference(
-            DataProduct::Details,
-            "symbols=equity:AAPL,crypto:BTC/USD",
-            NOW,
-        )
-        .unwrap_or_else(|_| panic!("a details get"));
-        assert_eq!(
-            (texts(&g.symbols), g.class, policy.prefer),
-            (
-                vec!["equity:AAPL".to_string(), "crypto:BTC/USD".to_string()],
-                None,
-                None
-            )
-        );
-        let refused = parse_reference(
-            DataProduct::Details,
-            "class=equity&symbols=equity:AAPL",
-            NOW,
-        )
-        .expect_err("a refusal");
-        assert_eq!(refused.status, 400);
-    }
-
-    /// A reader prints a number by its column's `unit`, one symbol asked or two.
-    #[test]
-    fn details_state_the_unit_of_each_figure_on_its_field() {
-        let _vendors = crate::wire::fixture::composed();
-        use super::super::fixture::{CHAIN_AT, TypedPlane};
-        let cache = tempfile::tempdir().expect("a cache");
-        let store = Store::new(cache.path().to_path_buf());
-        let plane = plane_of(TypedPlane::new(store.clone()));
-        for symbols in ["equity:SPY", "equity:SPY,equity:QQQ"] {
-            let route = get(&format!("/get/details?symbols={symbols}"));
-            let reply = intercept(&route, &store, &plane, CHAIN_AT, &|_| None).expect("a route");
-            let batch = taji_brokerage::read::decode_ipc(&reply.body).expect("an IPC stream");
-            let schema = batch.schema();
-            let mut stated: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
-            for field in schema.fields() {
-                if let Some(unit) = field.metadata().get("unit") {
-                    stated.entry(unit).or_default().push(field.name());
-                }
-            }
-            let shares = [
-                "shares_outstanding",
-                "float",
-                "avg_volume_30d",
-                "avg_volume_2w",
-                "avg_volume_3m",
-                "avg_volume_1y",
-            ];
-            let prices = [
-                "strike",
-                "eps_ttm",
-                "high_52w",
-                "low_52w",
-                "dividend_per_share",
-            ];
-            assert_eq!(
-                stated,
-                [
-                    ("percent", vec!["dividend_yield"]),
-                    ("price", prices.to_vec()),
-                    ("ratio", vec!["pe", "pb", "beta"]),
-                    ("shares", shares.to_vec()),
-                    ("usd", vec!["market_cap"]),
-                ]
-                .into(),
-                "{symbols}"
-            );
-        }
-    }
-
     /// Every keyed product takes `symbols` as a list: a two-symbol read
     /// answers rows for both, each row naming its own; one symbol refused
-    /// leaves the other's rows and a `missing` entry.
+    /// leaves the other's rows and a `missing` entry. `details` states each
+    /// figure's unit on its field, one symbol asked or two.
     #[test]
     fn every_keyed_product_answers_two_symbols_and_a_refused_one_is_missing() {
         let _vendors = crate::wire::fixture::composed();
@@ -7452,6 +7447,46 @@ pub(super) mod tests {
                 missing[0]["symbol"],
                 format!("{class}:{REFUSED}"),
                 "{product}"
+            );
+        }
+
+        // A reader prints a number by its column's `unit`.
+        for symbols in ["equity:SPY", "equity:SPY,equity:QQQ"] {
+            let reply = read(&format!("details?symbols={symbols}"));
+            let batch = taji_brokerage::read::decode_ipc(&reply.body).expect("an IPC stream");
+            let schema = batch.schema();
+            let mut stated: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+            for field in schema.fields() {
+                if let Some(unit) = field.metadata().get("unit") {
+                    stated.entry(unit).or_default().push(field.name());
+                }
+            }
+            let shares = [
+                "shares_outstanding",
+                "float",
+                "avg_volume_30d",
+                "avg_volume_2w",
+                "avg_volume_3m",
+                "avg_volume_1y",
+            ];
+            let prices = [
+                "strike",
+                "eps_ttm",
+                "high_52w",
+                "low_52w",
+                "dividend_per_share",
+            ];
+            assert_eq!(
+                stated,
+                [
+                    ("percent", vec!["dividend_yield"]),
+                    ("price", prices.to_vec()),
+                    ("ratio", vec!["pe", "pb", "beta"]),
+                    ("shares", shares.to_vec()),
+                    ("usd", vec!["market_cap"]),
+                ]
+                .into(),
+                "{symbols}"
             );
         }
     }
@@ -7848,50 +7883,65 @@ pub(super) mod tests {
         );
     }
 
-    /// Each item names its kind, `class` is only for a read of no items, and
-    /// a word the product does not take is refused; each product keeps
-    /// today's range rules.
+    /// Each item names its kind, `class` is only for a read of no items (a
+    /// details read of mixed kinds names none, the hub reading each item as its
+    /// own), and a word the product does not take is refused; each product
+    /// keeps today's range rules.
     #[test]
     fn a_product_query_takes_typed_items_and_only_its_words() {
         let _vendors = crate::wire::fixture::composed();
-        let refused = |product, query: &str| {
+        for (product, query, said) in [
+            (DataProduct::Quotes, "symbols=AAPL", "equity:AAPL"),
+            (
+                DataProduct::Quotes,
+                "class=stock&symbols=equity:AAPL",
+                "class only without symbols",
+            ),
+            (
+                DataProduct::Details,
+                "class=equity&symbols=equity:AAPL",
+                "class only without symbols",
+            ),
+            (
+                DataProduct::Quotes,
+                "symbols=equity:AAPL&timeframe=D",
+                "not timeframe",
+            ),
+            (
+                DataProduct::Quotes,
+                "symbols=equity:AAPL&provider=x",
+                "provider x: a provider",
+            ),
+            (
+                DataProduct::Quotes,
+                "symbols=equity:A&refresh=2",
+                "refresh 2: 0 or 1",
+            ),
+            (
+                DataProduct::Trades,
+                "symbols=equity:AAPL&from=1&to=100000",
+                "hour",
+            ),
+            (
+                DataProduct::Bars,
+                "symbols=equity:AAPL&timeframe=D",
+                "needs from",
+            ),
+            (DataProduct::Search, "class=equity", "needs one of"),
+            (DataProduct::Statistics, "symbols=equity:AAPL", "needs from"),
+            (DataProduct::Imbalance, "symbols=equity:AAPL", "needs from"),
+        ] {
             let reply = match product {
                 DataProduct::Bars | DataProduct::Quotes | DataProduct::Trades => {
-                    parse_list(product, query, NOW, no_state()).err()
+                    parse_list(product, query, NOW, no_state())
                 }
-                _ => parse_product(product, query, NOW, no_state()).err(),
+                DataProduct::Details => parse_reference(product, query, NOW),
+                _ => parse_product(product, query, NOW, no_state()),
             }
-            .expect("a refusal");
-            let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
-            (
-                reply.status,
-                body["reason"].as_str().unwrap_or_default().to_string(),
-            )
-        };
-        let (status, said) = refused(DataProduct::Quotes, "symbols=AAPL");
-        assert_eq!(status, 400);
-        assert!(said.contains("equity:AAPL"), "{said}");
-        let (status, said) = refused(DataProduct::Quotes, "class=stock&symbols=equity:AAPL");
-        assert_eq!(status, 400);
-        assert!(said.contains("class only without symbols"), "{said}");
-        let (status, said) = refused(DataProduct::Quotes, "symbols=equity:AAPL&timeframe=D");
-        assert_eq!(status, 400);
-        assert!(said.contains("not timeframe"), "{said}");
-        assert_eq!(
-            refused(DataProduct::Quotes, "symbols=equity:AAPL&provider=x").0,
-            400
-        );
-        let (_, said) = refused(DataProduct::Trades, "symbols=equity:AAPL&from=1&to=100000");
-        assert!(said.contains("hour"), "{said}");
-        assert_eq!(
-            refused(DataProduct::Bars, "symbols=equity:AAPL&timeframe=D").0,
-            400
-        );
-        assert_eq!(refused(DataProduct::Search, "class=equity").0, 400);
-        for product in [DataProduct::Statistics, DataProduct::Imbalance] {
-            let (status, said) = refused(product, "symbols=equity:AAPL");
-            assert_eq!(status, 400);
-            assert!(said.contains("needs from"), "{said}");
+            .expect_err("a refusal");
+            assert_eq!(reply.status, 400, "{product:?} {query}");
+            let reason = body(&reply)["reason"].to_string();
+            assert!(reason.contains(said), "{product:?} {query}: {reason}");
         }
 
         let (ask, policy) = parse_list(
@@ -7903,6 +7953,8 @@ pub(super) mod tests {
         .expect("the ask");
         assert_eq!(texts(&ask.symbols), ["equity:AAPL"]);
         assert_eq!((ask.from, ask.limit), (None, None));
+        assert_eq!(policy.provider, Some(taji_alpaca::provider()));
+        assert!(!policy.refresh);
         let (tail, _) = parse_list(
             DataProduct::Quotes,
             "symbols=equity:A&limit=3&to=1000",
@@ -7912,8 +7964,6 @@ pub(super) mod tests {
         .expect("a tail");
         assert_eq!((tail.from, tail.to, tail.limit), (None, 1000, Some(3)));
         assert!(!tail.words.contains_key("to"));
-        assert_eq!(policy.provider, Some(taji_alpaca::provider()));
-        assert!(!policy.refresh);
         let (_, policy) = parse_list(
             DataProduct::Quotes,
             "symbols=equity:A&refresh=1",
@@ -7922,17 +7972,6 @@ pub(super) mod tests {
         )
         .expect("ask");
         assert!(policy.refresh);
-        assert_eq!(
-            parse_list(
-                DataProduct::Quotes,
-                "symbols=equity:A&refresh=2",
-                NOW,
-                no_state()
-            )
-            .err()
-            .map(|r| r.status),
-            Some(400)
-        );
 
         let (ask, _) = parse_product(
             DataProduct::Chains,
@@ -7946,6 +7985,21 @@ pub(super) mod tests {
             Some("2026-10-16")
         );
         assert_eq!(ask.limit, None);
+
+        let (mixed, policy) = parse_reference(
+            DataProduct::Details,
+            "symbols=equity:AAPL,crypto:BTC/USD",
+            NOW,
+        )
+        .expect("a details get");
+        assert_eq!(
+            (texts(&mixed.symbols), mixed.class, policy.prefer),
+            (
+                vec!["equity:AAPL".to_string(), "crypto:BTC/USD".to_string()],
+                None,
+                None
+            )
+        );
     }
 
     /// `parse_list` keeps as the ask's words exactly those of a product's
@@ -7975,86 +8029,47 @@ pub(super) mod tests {
         }
     }
 
-    /// A `fundamentals` get names one `FundamentalKind` word: none, or any
-    /// other, is a 400 `bad_ask` before any provider is asked, and a screener
-    /// takes no kind. A `kind` and a screener's `scan`, Robinhood's words,
-    /// reach the ask the source reads them off.
+    /// An item reaches the ask percent-decoded (a client escapes `$` as `%24`;
+    /// the vendor is asked `$SPX`) and cased by its kind, on a read and on a
+    /// fetch: a continuous future keeps its case, Databento's roll rule being
+    /// lower case (`ES.c.0`) and its symbology case-sensitive; a parent and a
+    /// dated future are upper-cased.
     #[test]
-    fn a_fundamentals_kind_and_a_screeners_scan_ride_and_a_wrong_kind_is_refused() {
-        for (product, query, word, value) in [
+    fn an_item_is_percent_decoded_and_cased_by_its_kind_on_a_read_and_a_fetch() {
+        let span = format!("from={}&to={NOW}", NOW - 60);
+        for (product, item, more, shown) in [
+            (DataProduct::Quotes, "index:%24SPX", "", "index:$SPX"),
             (
-                DataProduct::Screener,
-                "class=equity&scan=scan-9",
-                "scan",
-                "scan-9",
+                DataProduct::Quotes,
+                "future_option:NQZ26%20C30750",
+                "",
+                "future_option:NQZ26 C30750",
             ),
-            (
-                DataProduct::Fundamentals,
-                "symbols=equity:AAPL&kind=balance",
-                "kind",
-                "balance",
-            ),
-            (
-                DataProduct::Fundamentals,
-                "symbols=equity:AAPL&kind=float",
-                "kind",
-                "float",
-            ),
-        ] {
-            let (ask, _) = parse_product(product, query, NOW, no_state()).expect("the ask");
-            assert_eq!(
-                ask.words.get(word).map(String::as_str),
-                Some(value),
-                "{query}"
-            );
-        }
-        for query in [
-            "symbols=equity:AAPL",
-            "symbols=equity:AAPL&kind=technicals",
-            "symbols=equity:AAPL&kind=fundamentals",
-        ] {
-            let refused = parse_product(DataProduct::Fundamentals, query, NOW, no_state())
-                .expect_err("a refusal");
-            assert_eq!(refused.status, 400, "{query}");
-            let body: Value = serde_json::from_slice(&refused.body).unwrap();
-            assert_eq!(body["error"], "bad_ask", "{query}");
-            assert_eq!(
-                body["reason"],
-                "kind: one of income balance cash_flow ratios analyst short_interest short_volume float"
-            );
-        }
-        assert_eq!(
-            parse_product(
-                DataProduct::Screener,
-                "class=equity&kind=x",
-                NOW,
-                no_state()
-            )
-            .err()
-            .map(|r| r.status),
-            Some(400)
-        );
-    }
-
-    /// A continuous future is its own kind, and Databento's roll rule is lower
-    /// case (`ES.c.0`), its symbology case-sensitive: a continuous item keeps
-    /// its case, on a read and on a fetch; a parent and a dated future are
-    /// upper-cased.
-    #[test]
-    fn a_continuous_item_is_its_own_kind_and_keeps_its_case() {
-        let query = |item: &str| format!("symbols={item}&from={}&to={NOW}", NOW - 60);
-        for (product, item, shown) in [
             (
                 DataProduct::Trades,
                 "continuous:ES.c.0",
+                span.as_str(),
                 "continuous:ES.c.0",
             ),
-            (DataProduct::Statistics, "parent:es.fut", "parent:ES.FUT"),
-            (DataProduct::Trades, "future:esz26", "future:ESZ26"),
+            (
+                DataProduct::Statistics,
+                "parent:es.fut",
+                span.as_str(),
+                "parent:ES.FUT",
+            ),
+            (
+                DataProduct::Trades,
+                "future:esz26",
+                span.as_str(),
+                "future:ESZ26",
+            ),
         ] {
-            let (ask, _) = parse_list(product, &query(item), NOW, no_state()).expect("the ask");
-            assert_eq!(texts(&ask.symbols), [shown]);
+            let query = format!("symbols={item}&{more}");
+            let (ask, _) = parse_list(product, &query, NOW, no_state()).expect("the ask");
+            assert_eq!(texts(&ask.symbols), [shown], "{product:?} {item}");
         }
+        let g = span_of("symbols=index:%24SPX&timeframe=D&from=0&to=60").expect("the bars ask");
+        assert_eq!(texts(&g.symbols), ["index:$SPX"]);
         let body = |item: &str| {
             format!(
                 r#"{{"desk_id":"d","symbols":"{item}","timeframe":"1m","from":{},"adjustment":"raw"}}"#,
@@ -8071,7 +8086,6 @@ pub(super) mod tests {
         }
 
         let _vendors = crate::wire::fixture::composed();
-        let span = format!("from={}&to={NOW}", NOW - 60);
         let (ask, policy) = parse_list(
             DataProduct::Trades,
             &format!("provider=databento&symbols=continuous:ES.c.0&{span}"),
@@ -8086,144 +8100,75 @@ pub(super) mod tests {
         assert!(parse_bars(&bars, NOW).is_ok());
     }
 
-    /// A parent's rows name no contract on bars, trades, quotes and depth (a
-    /// parent read buys every contract's prints under the root, or drops
-    /// every depth row), so they refuse it; statistics and imbalance name each
-    /// contract.
+    /// A futures item is refused at the parse, before any provider is asked,
+    /// where a product cannot say which contract it reads: a chain of anything
+    /// but a dated future; a parent on bars, trades, quotes and depth, whose
+    /// rows name no contract (a parent read buys every contract's prints under
+    /// the root, or drops every depth row); an instrument of a later rank than
+    /// the front, the only one that trades. Statistics and imbalance name each
+    /// contract, and an instrument read says the one it trades as.
     #[test]
-    fn a_parent_is_refused_where_rows_name_no_contract() {
-        let query = format!("symbols=parent:ES.FUT&from={}&to={NOW}", NOW - 60);
-        for product in [
-            DataProduct::Bars,
-            DataProduct::Trades,
-            DataProduct::Quotes,
-            DataProduct::Depth,
+    fn a_futures_item_is_refused_where_a_product_cannot_say_which_contract() {
+        let ask = |product: DataProduct, query: &str| match product {
+            DataProduct::Chains | DataProduct::Instrument => {
+                parse_product(product, query, NOW, no_state())
+            }
+            _ => parse_list(product, query, NOW, no_state()),
+        };
+        let refused = |product: DataProduct, query: &str, why: &str| {
+            let reply = ask(product, query).expect_err("a refusal");
+            let said = body(&reply);
+            assert_eq!(
+                (reply.status, &said["error"], &said["reason"]),
+                (400, &json!("bad_ask"), &json!(why)),
+                "{product:?} {query}"
+            );
+        };
+        let underlying = "a chain's underlying is an equity:, an index: or a dated future:";
+        for (item, why) in [
+            (
+                "future:NQ",
+                "future:NQ: not a dated contract such as ESZ26".to_string(),
+            ),
+            ("continuous:%40NQ", format!("continuous:@NQ: {underlying}")),
+            (
+                "future_option:NQZ26%20C30750",
+                format!("future_option:NQZ26 C30750: {underlying}"),
+            ),
         ] {
-            let query = match product {
-                DataProduct::Bars => format!("{query}&timeframe=1m"),
-                _ => query.clone(),
-            };
-            let refused =
-                parse_list(product, &query, NOW, no_state()).expect_err("a parent is refused");
-            assert_eq!(refused.status, 400, "{product:?}");
-            let body = String::from_utf8_lossy(&refused.body);
-            assert!(
-                body.contains("bad_ask") && body.contains("parent:ES.FUT"),
-                "{body}"
-            );
+            refused(DataProduct::Chains, &format!("symbols={item}"), &why);
         }
-        for product in [DataProduct::Statistics, DataProduct::Imbalance] {
-            assert!(
-                parse_list(product, &query, NOW, no_state()).is_ok(),
-                "{product:?}"
+        let parent = format!("symbols=parent:ES.FUT&from={}&to={NOW}", NOW - 60);
+        for (product, query) in [
+            (DataProduct::Bars, format!("{parent}&timeframe=1m")),
+            (DataProduct::Trades, parent.clone()),
+            (DataProduct::Quotes, parent.clone()),
+            (DataProduct::Depth, parent.clone()),
+        ] {
+            let why = format!(
+                "parent:ES.FUT: {} take a dated future or continuous:; a parent mixes every contract into one series",
+                product.wire()
             );
-        }
-    }
-
-    /// A continuous future's and a parent's `get/instrument` are asked: the
-    /// first says the contract it trades as. A later rank's is 400 at the
-    /// parse, before any provider is asked: only the front contract trades.
-    #[test]
-    fn a_continuous_instrument_is_asked_and_a_later_rank_refused_unasked() {
-        for symbols in ["symbols=continuous:ES.c.0", "symbols=parent:ES.FUT"] {
-            assert!(
-                parse_product(DataProduct::Instrument, symbols, NOW, no_state()).is_ok(),
-                "{symbols}"
-            );
+            refused(product, &query, &why);
         }
         for item in ["continuous:NQ2!", "continuous:NQ.c.1"] {
-            let refused = parse_product(
-                DataProduct::Instrument,
-                &format!("symbols={item}"),
-                NOW,
-                no_state(),
-            )
-            .expect_err("a later rank is refused");
-            let body: Value = serde_json::from_slice(&refused.body).unwrap();
-            assert_eq!(
-                (refused.status, &body["error"], &body["reason"]),
-                (
-                    400,
-                    &json!("bad_ask"),
-                    &json!(format!(
-                        "{item}: only the front contract trades; pick a dated contract"
-                    ))
-                ),
-            );
+            let why = format!("{item}: only the front contract trades; pick a dated contract");
+            refused(DataProduct::Instrument, &format!("symbols={item}"), &why);
         }
-    }
 
-    /// A `from`/`to` date is the New York session date, `to` taking the whole
-    /// day: a daily bar's stamp is its date's UTC midnight, an intraday one's
-    /// day starts at New York's. A corporate action stamped at its ex-date's
-    /// New York midnight, and a story published at 10:00 New York, are in
-    /// `from=D&to=D`; the neighbouring days' are not. An instant `to` is
-    /// exclusive.
-    #[test]
-    fn a_date_in_a_span_is_that_whole_new_york_session_day() {
-        const JUN_3_2024_UTC: i64 = 1_717_372_800;
-        const JUN_3_2024_ET: i64 = JUN_3_2024_UTC + 4 * 3_600;
-        const DAY: i64 = 86_400;
-        let query = |tf: &str, from: &str, to: &str| {
-            format!("symbols=equity:AAPL&timeframe={tf}&from={from}&to={to}")
-        };
-        for (tf, start) in [("D", JUN_3_2024_UTC), ("1m", JUN_3_2024_ET)] {
-            let (ask, _) = parse_list(
-                DataProduct::Bars,
-                &query(tf, "2024-06-03", "2024-06-04"),
-                NOW,
-                no_state(),
-            )
-            .expect("the ask");
-            assert_eq!((ask.from, ask.to), (Some(start), start + 2 * DAY), "{tf}");
-            let g = span_of(&query(tf, "2024-06-03", "2024-06-03")).expect("the ask");
-            assert_eq!((g.from, g.to), (Some(start), start + DAY), "{tf}");
+        for (product, query) in [
+            (DataProduct::Statistics, parent.as_str()),
+            (DataProduct::Imbalance, parent.as_str()),
+            (DataProduct::Instrument, "symbols=continuous:ES.c.0"),
+            (DataProduct::Instrument, "symbols=parent:ES.FUT"),
+        ] {
+            assert!(ask(product, query).is_ok(), "{product:?} {query}");
         }
-        let seconds = query("D", &JUN_3_2024_UTC.to_string(), "2024-06-03");
+        let (chain, _) = ask(DataProduct::Chains, "symbols=future:NQZ26").expect("the ask");
         assert_eq!(
-            span_of(&seconds).ok().map(|g| (g.from, g.to)),
-            Some((Some(JUN_3_2024_UTC), JUN_3_2024_UTC + DAY))
+            taji_brokerage::read::chain_class(&chain.symbols[0]),
+            Some(InstrumentClass::FutureOption)
         );
-        let (g, _) = parse_bars(
-            "symbols=equity:AAPL&timeframe=1m&from=1800000000&to=1800000600",
-            NOW,
-        )
-        .expect("the ask");
-        assert_eq!((g.from, g.to), (Some(1_800_000_000), 1_800_000_600));
-        let bad = parse_bars(&query("D", "2024-13-01", "2024-06-03"), NOW).expect_err("a refusal");
-        assert_eq!(bad.status, 400);
-
-        let ny = |date: &str, hour: i64| {
-            let day: jiff::civil::Date = date.parse().unwrap();
-            day.in_tz("America/New_York")
-                .unwrap()
-                .timestamp()
-                .as_second()
-                + hour * 3600
-        };
-        for product in [DataProduct::CorporateActions, DataProduct::News] {
-            let (ask, _) = parse_product(
-                product,
-                "symbols=equity:AAPL&from=2026-03-08&to=2026-03-08",
-                NOW,
-                no_state(),
-            )
-            .expect("the ask");
-            let day = ask.from.unwrap()..ask.to;
-            assert!(
-                day.contains(&ny("2026-03-08", 0)),
-                "{product:?} ex-date midnight"
-            );
-            assert!(day.contains(&ny("2026-03-08", 10)), "{product:?} 10:00");
-            assert!(
-                !day.contains(&ny("2026-03-07", 10)),
-                "{product:?} the day before"
-            );
-            assert!(
-                !day.contains(&ny("2026-03-09", 0)),
-                "{product:?} the day after"
-            );
-        }
     }
 
     /// A plane whose one feed, or refusal, is handed out once.
@@ -9140,38 +9085,6 @@ pub(super) mod tests {
         }
     }
 
-    /// A lapse the source marks as the ask's refusal, before any row, answers
-    /// its status and words; after a row it stays a 200's `lapsed`.
-    #[test]
-    fn a_refused_live_ask_answers_its_status() {
-        let query = "symbols=equity:AAPL&hold=60000&expiry=2026-12-18";
-        let refused = || TickEvent::Refused {
-            status: 400,
-            why: "ibkr: narrow it".into(),
-        };
-        let (tx, ticks) = fed(DataProduct::Chains, taji_ibkr::provider());
-        tx.send(refused()).expect("held");
-        let reply = live(DataProduct::Chains, query, &streaming(Ok(ticks)));
-        assert_eq!(reply.status, 400);
-        assert!(String::from_utf8_lossy(&reply.body).contains("ibkr: narrow it"));
-
-        let (tx, ticks) = fed(DataProduct::Chains, taji_ibkr::provider());
-        tx.send(TickEvent::Batch(RecordBatch::new_empty(
-            taji_brokerage::read::chains_schema(),
-        )))
-        .expect("held");
-        tx.send(refused()).expect("held");
-        let reply = live(DataProduct::Chains, query, &streaming(Ok(ticks)));
-        let frames = taji_brokerage::read::decode_ipc(&reply.body).expect("Arrow");
-        assert_eq!(
-            (
-                reply.status,
-                frames.schema().metadata().get("lapsed").map(String::as_str)
-            ),
-            (200, Some("ibkr: narrow it"))
-        );
-    }
-
     /// A live read's words reach the hub's ask: every one of its `symbols`; its `session`, the
     /// ask's own, another class's absent being every session it trades; a chain's `expiry`,
     /// `right` and strike bounds.
@@ -9466,10 +9379,12 @@ pub(super) mod tests {
         assert!(held.1.lock().expect("the ask").is_none());
     }
 
-    /// The hub's own refusal of a live read is a stored read's: no replay 422, not served 501
-    /// with every provider passed over, a vendor's 502.
+    /// A refused live read answers its refusal's status and words. The hub's own are a stored
+    /// read's: no replay 422, not served 501 with every provider passed over, a vendor's 502. A
+    /// lapse the source marks as the ask's refusal, before any row, answers its own; after a
+    /// row it stays a 200's `lapsed`.
     #[test]
-    fn a_live_read_the_hub_refuses_answers_its_status_and_words() {
+    fn a_refused_live_read_answers_its_refusals_status_and_words() {
         let refused = |query: &str, held| live(DataProduct::Quotes, query, &streaming(held));
         let reply = refused(
             "symbols=equity:A&hold=500&from=1&session=24h",
@@ -9515,6 +9430,35 @@ pub(super) mod tests {
             }),
         );
         assert_eq!(reply.status, 502);
+
+        let lapsing = |row: Option<TickEvent>| {
+            let (tx, ticks) = fed(DataProduct::Chains, taji_ibkr::provider());
+            let refusal = TickEvent::Refused {
+                status: 400,
+                why: "ibkr: narrow it".into(),
+            };
+            for event in row.into_iter().chain([refusal]) {
+                tx.send(event).expect("held");
+            }
+            live(
+                DataProduct::Chains,
+                "symbols=equity:AAPL&hold=60000&expiry=2026-12-18",
+                &streaming(Ok(ticks)),
+            )
+        };
+        let reply = lapsing(None);
+        assert_eq!(reply.status, 400);
+        assert!(String::from_utf8_lossy(&reply.body).contains("ibkr: narrow it"));
+        let row = RecordBatch::new_empty(taji_brokerage::read::chains_schema());
+        let reply = lapsing(Some(TickEvent::Batch(row)));
+        let frames = taji_brokerage::read::decode_ipc(&reply.body).expect("Arrow");
+        assert_eq!(
+            (
+                reply.status,
+                frames.schema().metadata().get("lapsed").map(String::as_str)
+            ),
+            (200, Some("ibkr: narrow it"))
+        );
     }
 
     /// Not served is 501 with every provider passed over; a named provider
@@ -9801,18 +9745,43 @@ pub(super) mod tests {
             .collect()
     }
 
-    /// No `class` asks every class in one read, each row naming its class and
-    /// its provider, a row's own over the reply's; a `class` still asks that
-    /// one alone.
+    /// A search with no `class` asks every class in one read, each row naming
+    /// its class and its provider, a row's own over the reply's; a `class` asks
+    /// that one alone. `roster`, the hub's own word for Alpaca's whole
+    /// `/v2/assets` read, and a `first` without text are refused before any
+    /// provider is asked; a text search's `first` is the policy's, never sent
+    /// to a vendor.
     #[test]
-    fn a_search_without_a_class_asks_every_class() {
-        let _vendors = crate::wire::fixture::composed();
+    fn a_search_asks_every_class_or_the_one_named_and_never_the_roster() {
         let cache = tempfile::tempdir().expect("a temp cache");
         let store = Store::new(cache.path().to_path_buf());
         let searching = std::sync::Arc::new(Searching(std::sync::Mutex::new(Vec::new())));
         let hub: std::sync::Arc<dyn HistoryPlane> = searching.clone();
-        let reply = intercept(&get("/get/search?search=AA"), &store, &hub, NOW, &|_| None)
-            .expect("a data route");
+        let search = |query: &str, hub: &std::sync::Arc<dyn HistoryPlane>| {
+            let path = format!("/get/search?{query}");
+            intercept(&get(&path), &store, hub, NOW, &|_| None).expect("a data route")
+        };
+        for query in [
+            "roster=us_equity",
+            "class=equity&roster=us_equity",
+            "class=equity&search=AA&roster=us_equity",
+            "symbols=equity:AAPL&roster=us_equity",
+            "class=equity&first=1",
+        ] {
+            let reply = search(query, &hub);
+            let body = body(&reply);
+            assert_eq!(reply.status, 400, "{query}: {body}");
+            assert_eq!(body["error"], "bad_ask", "{query}: {body}");
+        }
+        assert!(searching.0.lock().unwrap().is_empty(), "no provider asked");
+        let (read, policy) =
+            parse_reference(DataProduct::Search, "class=equity&search=AA&first=1", NOW)
+                .expect("a read");
+        assert!(policy.first);
+        assert!(!read.words.contains_key("first"));
+
+        let _vendors = crate::wire::fixture::composed();
+        let reply = search("search=AA", &hub);
         assert_eq!(reply.status, 200);
         let mut rows = search_rows(&reply);
         rows.sort();
@@ -9836,19 +9805,12 @@ pub(super) mod tests {
         );
 
         searching.0.lock().unwrap().clear();
-        let one = intercept(
-            &get("/get/search?class=equity&search=AA"),
-            &store,
-            &hub,
-            NOW,
-            &|_| None,
-        )
-        .expect("a data route");
+        let one = search("class=equity&search=AA", &hub);
         assert_eq!(
             search_rows(&one),
             [
-                ("AAPU".into(), "equity".into(), "store".into()),
-                ("AAPL".into(), "equity".into(), "alpaca".into())
+                row("AAPU", "equity", "store"),
+                row("AAPL", "equity", "alpaca")
             ]
         );
         assert_eq!(
@@ -9856,52 +9818,8 @@ pub(super) mod tests {
             vec![(Some(InstrumentClass::Equity), None)]
         );
 
-        let none = intercept(
-            &get("/get/search?search=AA"),
-            &store,
-            &plane_of(taji_trading::hub::Local),
-            NOW,
-            &|_| None,
-        )
-        .expect("a data route");
+        let none = search("search=AA", &plane_of(taji_trading::hub::Local));
         assert_eq!(none.status, 501, "nothing linked is not_served");
-    }
-
-    /// `roster` is the hub's own word for Alpaca's whole `/v2/assets` read, and
-    /// `first` a text search's alone: a search carrying either otherwise is
-    /// refused before any provider is asked. A text search's `first` is the
-    /// policy's, never sent to a vendor.
-    #[test]
-    fn a_search_takes_first_with_text_alone_and_never_the_roster() {
-        let cache = tempfile::tempdir().expect("a temp cache");
-        let store = Store::new(cache.path().to_path_buf());
-        let searching = std::sync::Arc::new(Searching(std::sync::Mutex::new(Vec::new())));
-        let hub: std::sync::Arc<dyn HistoryPlane> = searching.clone();
-        for query in [
-            "roster=us_equity",
-            "class=equity&roster=us_equity",
-            "class=equity&search=AA&roster=us_equity",
-            "symbols=equity:AAPL&roster=us_equity",
-            "class=equity&first=1",
-        ] {
-            let reply = intercept(
-                &get(&format!("/get/search?{query}")),
-                &store,
-                &hub,
-                NOW,
-                &|_| None,
-            )
-            .expect("a data route");
-            let body: Value = serde_json::from_slice(&reply.body).expect("JSON");
-            assert_eq!(reply.status, 400, "{query}: {body}");
-            assert_eq!(body["error"], "bad_ask", "{query}: {body}");
-        }
-        assert!(searching.0.lock().unwrap().is_empty(), "no provider asked");
-        let (read, policy) =
-            parse_reference(DataProduct::Search, "class=equity&search=AA&first=1", NOW)
-                .expect("a read");
-        assert!(policy.first);
-        assert!(!read.words.contains_key("first"));
     }
 
     /// A listing (no text) answers JSON rows, each naming its item off the
@@ -10281,7 +10199,9 @@ pub(super) mod tests {
 
     /// Every product's `requires`, one word at a time: the ask lacking it is
     /// 400 `bad_ask` in the judge's words and reaches no provider, while the
-    /// ask holding every word goes to the plane.
+    /// ask holding every word goes to the plane. So is an `estimates` or
+    /// `transcripts` word outside its vocabulary, and more than the one symbol
+    /// a transcript reads.
     #[test]
     fn a_read_missing_a_required_word_is_refused_before_any_provider() {
         let _vendors = crate::wire::fixture::composed();
@@ -10358,6 +10278,41 @@ pub(super) mod tests {
                 );
             }
         }
+
+        use DataProduct::{Estimates, Transcripts};
+        let rows: [(DataProduct, &[&str], &str); 5] = [
+            (Estimates, &["period=annual"], "get/estimates needs symbols"),
+            (
+                Estimates,
+                &["symbols=equity:SYNA", "period=ttm"],
+                "period ttm: annual or quarterly",
+            ),
+            (
+                Transcripts,
+                &["call=2025Q3"],
+                "get/transcripts needs symbols",
+            ),
+            (
+                Transcripts,
+                &["symbols=equity:SYNA", "call=Q3"],
+                "call Q3: a fiscal year, Q and its quarter 1 to 4, as 2025Q3",
+            ),
+            (
+                Transcripts,
+                &["symbols=equity:SYNA,equity:SYNB"],
+                "get/transcripts reads one symbol",
+            ),
+        ];
+        for (product, words, why) in rows {
+            let plane = std::sync::Arc::new(Counting(0.into()));
+            let (status, said) = read(&plane, product, words);
+            assert_eq!(
+                (status, &said["error"], &said["reason"]),
+                (400, &json!("bad_ask"), &json!(why)),
+                "{product:?} {words:?}"
+            );
+            assert_eq!(plane.asked(), 0, "{product:?} {words:?} asked a provider");
+        }
     }
 
     /// A part's `summary` is lifted keyed by its symbol, `""` for a part with
@@ -10407,14 +10362,18 @@ pub(super) mod tests {
         assert_eq!(summary_meta(&answer(Vec::new())), None);
     }
 
-    /// The disclosure products parse (`class` absent is equity, `symbols`
-    /// optional on the feeds) and, with no provider serving one, answer 501
-    /// `not_served` naming it.
+    /// A well-formed read no provider serves answers 501 `not_served` naming
+    /// its product: a leg set's net, and each disclosure product (`class`
+    /// absent is equity, `symbols` optional on the feeds).
     #[test]
-    fn a_disclosure_product_no_provider_serves_is_not_served() {
+    fn a_read_no_provider_serves_is_not_served() {
         let cache = tempfile::tempdir().expect("a cache");
         let store = Store::new(cache.path().to_path_buf());
         for (product, query) in [
+            (
+                DataProduct::Quotes,
+                "symbols=spread:sell:1:SPY261016P00500000,buy:1:SPY261016P00495000",
+            ),
             (
                 DataProduct::FilingSections,
                 "accession=0000100000-25-000079&section=1a",
@@ -10476,60 +10435,6 @@ pub(super) mod tests {
                 "{path}: {said}"
             );
         }
-    }
-
-    /// An `estimates` or `transcripts` ask that names no symbol, a word outside
-    /// its vocabulary or more than the one symbol is 400 `bad_ask`, saying what
-    /// is taken, before any provider is asked.
-    #[test]
-    fn an_estimates_or_transcripts_ask_is_refused_before_any_provider() {
-        let _vendors = crate::wire::fixture::composed();
-        let cache = tempfile::tempdir().expect("a cache");
-        let store = Store::new(cache.path().to_path_buf());
-        for (path, why) in [
-            ("estimates?period=annual", "get/estimates needs symbols"),
-            (
-                "estimates?symbols=equity:SYNA&period=ttm",
-                "period ttm: annual or quarterly",
-            ),
-            ("transcripts?call=2025Q3", "get/transcripts needs symbols"),
-            (
-                "transcripts?symbols=equity:SYNA&call=Q3",
-                "call Q3: a fiscal year, Q and its quarter 1 to 4, as 2025Q3",
-            ),
-            (
-                "transcripts?symbols=equity:SYNA,equity:SYNB",
-                "get/transcripts reads one symbol",
-            ),
-        ] {
-            let plane = std::sync::Arc::new(Counting(0.into()));
-            let hub: std::sync::Arc<dyn HistoryPlane> = plane.clone();
-            let reply = intercept(&get(&format!("/get/{path}")), &store, &hub, NOW, &|_| None)
-                .expect("a data route");
-            let said = body(&reply);
-            assert_eq!(
-                (
-                    reply.status,
-                    said["error"].as_str(),
-                    said["reason"].as_str()
-                ),
-                (400, Some("bad_ask"), Some(why)),
-                "{path}: {said}"
-            );
-            assert_eq!(plane.asked(), 0, "{path}");
-        }
-    }
-
-    #[test]
-    fn an_indexs_or_a_funds_members_are_all_of_them_unless_limit_is_named() {
-        let parse = |query| parse_product(DataProduct::Constituents, query, NOW, no_state());
-        let limit = |query| parse(query).expect("a fund").0.limit;
-        assert_eq!(limit("symbols=equity:SIMF"), None);
-        assert_eq!(limit("symbols=equity:SIMF&limit=7"), Some(7));
-        assert_eq!(
-            parse("symbols=equity:SIMF&limit=0").unwrap_err().status,
-            400
-        );
     }
     /// `get/economic` takes a span of at most 31 New York days, the release
     /// keys and the country codes it names; each refusal is 400 before any
@@ -10651,68 +10556,6 @@ pub(super) mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&meta["delay_s"]).unwrap(),
             json!({"equity:SPY": 900})
-        );
-    }
-
-    #[test]
-    fn a_pages_provider_metadata_names_who_answered() {
-        use taji_brokerage::Source;
-        use taji_brokerage::read::quotes_batch;
-        let outsider = ProviderId::register("outsider").unwrap();
-        let understudy = ProviderId::register("understudy").unwrap();
-        let part = |symbol: Option<&str>, provider: Option<ProviderId>, source: Source| Part {
-            tried: Vec::new(),
-            symbol: symbol.map(crate::it),
-            class: Some(InstrumentClass::Equity),
-            provider,
-            source,
-            fetched_at_utc: None,
-            through_utc: None,
-            count: 0,
-            clamped: false,
-            rows: Rows::Batch(quotes_batch(&[])),
-            error: None,
-            cost_usd: None,
-            segments: Vec::new(),
-        };
-        let answer = Answer {
-            product: DataProduct::Quotes,
-            parts: vec![
-                part(Some("equity:AAPL"), Some(outsider), Source::Store),
-                part(Some("equity:MSFT"), Some(outsider), Source::Store),
-                part(Some("equity:MSFT"), Some(understudy), Source::Vendor),
-                part(None, None, Source::Store),
-            ],
-            missing: Vec::new(),
-        };
-        let reply = arrow_reply(
-            DataProduct::Quotes,
-            Ok(Ok(Page {
-                answer,
-                cursor: None,
-            })),
-            Meta {
-                asked: None,
-                basis: Adjustment::SplitSpinoff,
-            },
-        );
-        let batch = taji_brokerage::read::decode_ipc(&reply.body).expect("arrow");
-        let meta = batch.schema().metadata().clone();
-        assert_eq!(
-            serde_json::from_str::<Value>(&meta["provider"]).unwrap(),
-            json!({
-                "equity:AAPL": "outsider",
-                "equity:MSFT": ["outsider", "understudy"],
-                "": null,
-            })
-        );
-        assert_eq!(
-            serde_json::from_str::<Value>(&meta["source"]).unwrap(),
-            json!({
-                "equity:AAPL": "store",
-                "equity:MSFT": ["store", "vendor"],
-                "": "store",
-            })
         );
     }
 
@@ -12386,30 +12229,35 @@ pub(super) mod tests {
         ]
     }
 
+    /// A timeframe read of a figures product serves each bar's figures, the same stored rows
+    /// answering any row size its figure words ask; a word off its declaration, or past what
+    /// the kernel holds, is a 400; on an unfolded read a figure word changes nothing.
     #[test]
-    fn a_timeframe_read_of_a_figures_product_serves_its_bars_figures() {
+    fn a_timeframe_read_serves_its_bars_figures_shaped_by_its_declared_words_alone() {
         let product = footprint("bars");
-        let reply = heat_read(
-            foot_rows(product, &two_minutes()),
-            &format!(
-                "/get/{}?symbols=equity:AAPL&from={OPEN}&timeframe=1m&session=regular",
+        let rows = foot_rows(product, &two_minutes());
+        let read = |words: &str| {
+            let path = format!(
+                "/get/{}?symbols=equity:AAPL&from={OPEN}{words}",
                 product.wire()
-            ),
-        );
-        let (poc, [val, vah]) =
-            taji_indicators::drawings::value_area(&[6.0, 5.0, 3.0], 0.7).unwrap();
-        let label = |k: usize| Some(100.0 + 0.01 * k as f64);
-        let rounded = |rows: Vec<Figured>| -> Vec<Figured> {
-            let r = |v: Option<f64>| v.map(|v| (v * 1e6).round() / 1e6);
-            (rows.into_iter())
+            );
+            heat_read(rows.clone(), &path)
+        };
+        let round = |v: f64| (v * 1e6).round() / 1e6;
+        let rounded = |reply: &Reply| -> Vec<Figured> {
+            (figured(reply).into_iter())
                 .map(|(t, s, p, v, d, f)| {
-                    let p = p.into_iter().map(|p| (p * 1e6).round() / 1e6).collect();
-                    (t, s, p, v, d.map(r), f)
+                    let p = p.into_iter().map(round).collect();
+                    (t, s, p, v, d.map(|v| v.map(round)), f)
                 })
                 .collect()
         };
+        let bars = "&timeframe=1m&session=regular";
+        let (poc, [val, vah]) =
+            taji_indicators::drawings::value_area(&[6.0, 5.0, 3.0], 0.7).unwrap();
+        let label = |k: usize| Some(100.0 + 0.01 * k as f64);
         assert_eq!(
-            rounded(figured(&reply)),
+            rounded(&read(bars)),
             [
                 (
                     OPEN,
@@ -12429,49 +12277,26 @@ pub(super) mod tests {
                 ),
             ]
         );
-    }
-
-    /// The same stored rows answer two row sizes; a figure word off its declaration, or past
-    /// what the kernel holds, is a 400; on an unfolded read a figure word changes nothing.
-    #[test]
-    fn a_figure_word_shapes_a_fold_alone_and_is_held_to_its_declaration() {
-        let product = footprint("rows");
-        let rows = foot_rows(product, &two_minutes());
-        let read = |row: &str| {
-            let path = format!(
-                "/get/{}?symbols=equity:AAPL&from={OPEN}&to={}&timeframe=1m&session=regular&row={row}",
-                product.wire(),
-                OPEN + 60
-            );
-            (figured(&heat_read(rows.clone(), &path)).into_iter())
-                .map(|(_, _, prices, values, [row, ..], _)| {
-                    let p = prices
-                        .into_iter()
-                        .map(|p| (p * 1e6).round() / 1e6)
-                        .collect();
-                    (p, values, row.map(|r| (r * 1e6).round() / 1e6))
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            read("0"),
-            [(vec![100.0, 100.01, 100.02], vec![6.0, 5.0, 3.0], Some(0.01))]
-        );
-        assert_eq!(
-            read("0.02"),
-            [(vec![100.0, 100.02], vec![11.0, 3.0], Some(0.02))]
-        );
+        for (row, prices, values, size) in [
+            (
+                "0",
+                vec![100.0, 100.01, 100.02],
+                vec![6.0, 5.0, 3.0],
+                Some(0.01),
+            ),
+            ("0.02", vec![100.0, 100.02], vec![11.0, 3.0], Some(0.02)),
+        ] {
+            let words = format!("&to={}{bars}&row={row}", OPEN + 60);
+            let served: Vec<_> = (rounded(&read(&words)).into_iter())
+                .map(|(_, _, prices, values, [size, ..], _)| (prices, values, size))
+                .collect();
+            assert_eq!(served, [(prices, values, size)], "row={row}");
+        }
         for word in ["row=1e30", "stack=1", "imbalance_min=1e300"] {
-            let path = format!(
-                "/get/{}?symbols=equity:AAPL&from={OPEN}&timeframe=1m&session=regular&{word}",
-                product.wire()
-            );
-            let reply = heat_read(rows.clone(), &path);
+            let reply = read(&format!("{bars}&{word}"));
             assert_eq!(reply.status, 400, "{word}: {}", body(&reply));
         }
-        let path = format!("/get/{}?symbols=equity:AAPL&from={OPEN}", product.wire());
-        let plain = heat_read(rows.clone(), &path);
-        let worded = heat_read(rows, &format!("{path}&row=0.5&stack=4"));
+        let (plain, worded) = (read(""), read("&row=0.5&stack=4"));
         assert_eq!(plain.status, 200, "{}", body(&plain));
         assert_eq!(worded.status, 200, "{}", body(&worded));
         let batch = |reply: &Reply| taji_brokerage::read::decode_ipc(&reply.body).unwrap();
@@ -12479,24 +12304,26 @@ pub(super) mod tests {
         assert_eq!(batch(&plain).num_rows(), 3);
     }
 
+    /// `grid=session` is one row a session, its bounds and its point of control the
+    /// session's; `grid=range` is one row over a read's own `from` and `to`, seven days at
+    /// most, which a stream, having neither, refuses.
     #[test]
-    fn grid_session_is_one_row_a_session_with_its_poc() {
-        let product = footprint("session");
-        let rows = [
+    fn a_grid_is_one_row_a_session_or_one_over_a_reads_range() {
+        let product = footprint("grid");
+        let ask = |rows: &[FootRow], words: &str| {
+            heat_read(
+                foot_rows(product, rows),
+                &format!("/get/{}?symbols=equity:AAPL&{words}", product.wire()),
+            )
+        };
+        let session = [
             // 09:20 ET: before the regular session, in none.
             ((OPEN - 600) * 1000, vec![(99.0, 50.0, 0.0)]),
             (OPEN * 1000, vec![(100.0, 1.0, 1.0), (100.01, 2.0, 0.0)]),
             ((OPEN + 3_600) * 1000, vec![(100.01, 4.0, 0.0)]),
         ];
-        let reply = heat_read(
-            foot_rows(product, &rows),
-            &format!(
-                "/get/{}?symbols=equity:AAPL&from={}&grid=session&session=regular",
-                product.wire(),
-                OPEN + 60
-            ),
-        );
-        let served: Vec<_> = (figured(&reply).into_iter())
+        let words = format!("from={}&grid=session&session=regular", OPEN + 60);
+        let served: Vec<_> = (figured(&ask(&session, &words)).into_iter())
             .map(|(t, s, _, v, [_, poc, ..], [volume, ..])| {
                 (t, s, v, poc.map(|p| (p * 1e6).round() / 1e6), volume)
             })
@@ -12505,45 +12332,26 @@ pub(super) mod tests {
             served,
             [(OPEN, 23_400_000, vec![2.0, 6.0], Some(100.01), Some(8.0))]
         );
-    }
 
-    #[test]
-    fn grid_range_is_one_row_over_a_read_of_seven_days_at_most() {
-        let product = footprint("range");
-        let rows = foot_rows(product, &two_minutes());
-        let ask = |words: &str| {
-            heat_read(
-                rows.clone(),
-                &format!(
-                    "/get/{}?symbols=equity:AAPL&{words}&grid=range",
-                    product.wire()
-                ),
-            )
-        };
+        let range = |words: &str| ask(&two_minutes(), &format!("{words}&grid=range"));
         let (from, to) = (OPEN - 600, OPEN + 65);
-        let reply = ask(&format!("from={from}&to={to}"));
-        let served: Vec<_> = (figured(&reply).into_iter())
+        let served: Vec<_> = (figured(&range(&format!("from={from}&to={to}"))).into_iter())
             .map(|(t, s, _, v, _, [volume, ..])| (t, s, v, volume))
             .collect();
         assert_eq!(served, [(from, 665_000, vec![6.0, 5.0, 3.0], Some(14.0))]);
-
-        let long = ask(&format!("from={}&to={OPEN}", OPEN - 7 * 86_400 - 1));
+        let long = range(&format!("from={}&to={OPEN}", OPEN - 7 * 86_400 - 1));
         assert_eq!(long.status, 422, "{}", body(&long));
         assert_eq!(
             body(&long)["reason"],
             "grid=range spans 7 days at most: narrow from/to"
         );
-        let week = ask(&format!("from={}&to={OPEN}", OPEN - 7 * 86_400));
+        let week = range(&format!("from={}&to={OPEN}", OPEN - 7 * 86_400));
         assert_eq!(week.status, 200, "{}", body(&week));
-        let fromless = ask(&format!("to={OPEN}"));
+        let fromless = range(&format!("to={OPEN}"));
         assert_eq!(fromless.status, 400, "{}", body(&fromless));
-    }
 
-    #[test]
-    fn a_stream_refuses_range() {
-        let product = footprint("range-stream");
-        let words = |grid: &'static str| move |word: &str| (word == "grid").then_some(grid);
-        let refused = step_of(product.wire(), &words("range"), true)
+        let grid = |grid: &'static str| move |word: &str| (word == "grid").then_some(grid);
+        let refused = step_of(product.wire(), &grid("range"), true)
             .err()
             .expect("a stream's range is refused");
         assert_eq!(
@@ -12555,15 +12363,16 @@ pub(super) mod tests {
                 )
             )
         );
-        assert!(step_of(product.wire(), &words("range"), false).is_ok_and(|s| s.is_some()));
-        assert!(step_of(product.wire(), &words("session"), true).is_ok_and(|s| s.is_some()));
+        assert!(step_of(product.wire(), &grid("range"), false).is_ok_and(|s| s.is_some()));
+        assert!(step_of(product.wire(), &grid("session"), true).is_ok_and(|s| s.is_some()));
     }
 
     /// A core read is its vendor's where a text column other than the
     /// kernel's own `symbol`, `provider` and `version` carries its words, at
-    /// any depth, and where it is `lapsed`, whatever its columns; a plugin's
-    /// product is its plugin's whatever it holds; numbers and a refusal are
-    /// nobody's.
+    /// any depth, and where it is `lapsed`, whatever its columns; numbers are
+    /// nobody's. A refusal is a vendor's where it is code `vendor` (its
+    /// `reason` the vendor's message) and nobody's else. A plugin's product is
+    /// its plugin's whatever it holds.
     #[test]
     fn a_get_is_stamped_off_its_columns_or_its_plugin() {
         use super::super::DataOrigin;
@@ -12573,7 +12382,6 @@ pub(super) mod tests {
                 fields,
             ))))
         };
-        let holding = |kind: DataType| answered(vec![Field::new("body", kind, true)]);
         let text = || Field::new("t", DataType::Utf8, true);
         let number = || Field::new("n", DataType::Int64, true);
         let words = DataType::List(std::sync::Arc::new(Field::new(
@@ -12595,7 +12403,6 @@ pub(super) mod tests {
             bars.clone(),
             [("lapsed".to_string(), "ended".to_string())].into(),
         );
-        let json = |body: Value| Reply::json(200, &body);
         let vendor = |product: &str| {
             Some(DataOrigin::Vendor {
                 product: product.into(),
@@ -12632,12 +12439,6 @@ pub(super) mod tests {
                 vendor("trades"),
             ),
             (
-                "a refusal",
-                news,
-                Reply::refusal(Code::NotServed, "no provider"),
-                None,
-            ),
-            (
                 "a plugin's product of numbers",
                 levels,
                 ipc_reply(&bars),
@@ -12646,61 +12447,56 @@ pub(super) mod tests {
                 }),
             ),
             (
-                "text in a struct",
-                news,
-                holding(DataType::Struct(Fields::from(vec![text()]))),
-                vendor("news"),
-            ),
-            (
-                "a dictionary of text",
-                news,
-                holding(dictionary),
-                vendor("news"),
-            ),
-            (
-                "a map keyed by text",
-                news,
-                holding(DataType::Map(std::sync::Arc::new(entries), false)),
-                vendor("news"),
-            ),
-            (
-                "a fixed list of text",
-                news,
-                holding(DataType::FixedSizeList(std::sync::Arc::new(text()), 2)),
-                vendor("news"),
-            ),
-            (
-                "a struct of numbers",
-                news,
-                holding(DataType::Struct(Fields::from(vec![number()]))),
-                None,
-            ),
-            (
                 "a lapsed answer of numbers",
                 DataProduct::Quotes,
                 ipc_reply(&lapsed),
                 vendor("quotes"),
             ),
             (
-                "a JSON row's own `item`",
+                "a kernel's refusal",
                 news,
-                json(json!([{"item": "a", "n": 1}])),
+                Reply::refusal(Code::NotServed, "no provider"),
                 None,
-            ),
-            (
-                "text in a JSON row's depths",
-                news,
-                json(json!([{"n": 1, "more": {"line": "words"}}])),
-                vendor("news"),
-            ),
-            (
-                "text in the depths of a JSON body's `rows`",
-                news,
-                json(json!({"rows": [{"n": [1, {"deep": ["words"]}]}]})),
-                vendor("news"),
             ),
         ] {
             assert_eq!(origin(product, &reply), want, "{case}");
+        }
+        let refused = Reply::refusal(Code::Vendor, "upstream said no");
+        assert_eq!(refused.status, 502);
+        assert_eq!(origin(news, &refused), vendor("news"), "a vendor's refusal");
+        let struct_of = |field: Field| DataType::Struct(Fields::from(vec![field]));
+        for (case, kind, want) in [
+            ("text in a struct", struct_of(text()), vendor("news")),
+            ("a dictionary of text", dictionary, vendor("news")),
+            (
+                "a map keyed by text",
+                DataType::Map(std::sync::Arc::new(entries), false),
+                vendor("news"),
+            ),
+            (
+                "a fixed list of text",
+                DataType::FixedSizeList(std::sync::Arc::new(text()), 2),
+                vendor("news"),
+            ),
+            ("a struct of numbers", struct_of(number()), None),
+        ] {
+            let reply = answered(vec![Field::new("body", kind, true)]);
+            assert_eq!(origin(news, &reply), want, "{case}");
+        }
+        for (case, rows, want) in [
+            ("its own `item`", json!([{"item": "a", "n": 1}]), None),
+            (
+                "text in a row's depths",
+                json!([{"n": 1, "more": {"line": "words"}}]),
+                vendor("news"),
+            ),
+            (
+                "text in the depths of a body's `rows`",
+                json!({"rows": [{"n": [1, {"deep": ["words"]}]}]}),
+                vendor("news"),
+            ),
+        ] {
+            assert_eq!(origin(news, &Reply::json(200, &rows)), want, "JSON: {case}");
         }
 
         let _vendors = crate::wire::fixture::composed();
@@ -12714,22 +12510,5 @@ pub(super) mod tests {
             (found.status, found.data_origin),
             (200, vendor("search").into_iter().collect())
         );
-    }
-
-    /// A refusal is a vendor's where it is code `vendor` (its `reason` the
-    /// vendor's message), a plugin product's whatever its code, and nobody's else.
-    #[test]
-    fn a_vendor_refusal_is_a_vendors_and_a_kernel_one_nobodys() {
-        use super::super::DataOrigin;
-        let refused = Reply::refusal(Code::Vendor, "upstream said no");
-        assert_eq!(refused.status, 502);
-        assert_eq!(
-            origin(DataProduct::News, &refused),
-            Some(DataOrigin::Vendor {
-                product: "news".into()
-            })
-        );
-        let kernels = Reply::refusal(Code::NotServed, "no provider");
-        assert_eq!(origin(DataProduct::News, &kernels), None);
     }
 }

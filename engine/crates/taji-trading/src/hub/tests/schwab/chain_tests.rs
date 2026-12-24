@@ -1,6 +1,5 @@
 //! Schwab's chain read keeps its one call's answer and an open replays it.
 
-use std::future::Ready;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -10,12 +9,12 @@ use taji_schwab::market::{self, CHAINS_FORMAT};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::error::TradingError;
 use crate::hub::Hub;
 use crate::hub::plugin::Source;
-use crate::hub::products::{self, Unit, serve_read};
+use crate::hub::products::{self, Unit};
 use crate::hub::raw;
 use crate::hub::store::{self, Store};
+use crate::hub::tests::rebuilt::{Chain, Seat};
 use crate::hub::tests::{FakeStream, store as a_store};
 
 const SECRETS: [&str; 6] = [
@@ -276,143 +275,21 @@ async fn a_chain_is_not_knowable_before_it_answered() {
     }
 }
 
-fn read_held(store: &Store, day: &str) -> Vec<String> {
-    store::read_chain(
-        &store.root,
-        &store::chain_id(&aapl(), taji_schwab::provider()),
-        day,
-        i64::MIN,
-        i64::MAX,
-        i64::MAX,
-    )
-    .expect("the day")
-    .iter()
-    .map(|row| format!("{row:?}"))
-    .collect()
-}
-
-/// What the store alone answers: the vendor would panic.
-fn from_the_store(ask: &Unit, store: &Store, now: i64) -> Value {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    rt.block_on(serve_read(
-        ask,
-        taji_schwab::provider(),
-        store,
-        now,
-        |_| -> Ready<Result<Value, TradingError>> { panic!("a vendor call: {ask:?}") },
-    ))
-    .expect("held")
-}
-
-/// The first life of the rebuild test: a whole read off the vendor, then what the
-/// store answers and holds, to `TAJI_STORE_CRASH_READ`.
-#[test]
-#[ignore = "a rebuild test's first life"]
-fn chain_child() {
-    let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-        return;
-    };
-    let now = taji_types::clock::now().as_second();
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let server = rt.block_on(vendor(now, std::time::Duration::ZERO));
-    let store = Store::new(root.into());
-    let hub = Hub::sourced(
-        vec![(taji_schwab::provider(), FakeStream::new())],
-        over(&server.uri()),
-        rt.handle().clone(),
-        store.clone(),
-    );
-    for words in ["", "strikes=0"] {
-        let get = products::chain_ask(&aapl(), words);
-        rt.block_on(hub.fetch_cut(&get, &schwab())).expect("a read");
+/// One expiry's call and put, then its listing.
+pub(crate) fn chain() -> Chain {
+    Chain {
+        seat: |rt, store| {
+            let now = taji_types::clock::now().as_second();
+            let server = rt.block_on(vendor(now, std::time::Duration::ZERO));
+            let hub = Hub::sourced(
+                vec![(taji_schwab::provider(), FakeStream::new())],
+                over(&server.uri()),
+                rt.handle().clone(),
+                store.clone(),
+            );
+            Seat::over(hub, server)
+        },
+        reads: vec![(chain_unit(&[]), 2, 1), (listing_unit(), 0, 1)],
+        dumped: false,
     }
-    store.settled().expect("landed");
-    let at = the_pulls(&store)
-        .iter()
-        .filter_map(|pull| pull.done_utc)
-        .max()
-        .expect("landed");
-    let answers: Vec<Value> = [chain_unit(&[]), listing_unit()]
-        .iter()
-        .map(|ask| from_the_store(ask, &store, at))
-        .collect();
-    let day = jiff::Timestamp::from_microsecond(stamped_at(&answers[0]))
-        .expect("a stamp")
-        .in_tz("America/New_York")
-        .expect("New York")
-        .date()
-        .to_string();
-    let held = read_held(&store, &day);
-    std::fs::write(
-        std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-        json!({"at": at, "day": day, "answers": answers, "held": held}).to_string(),
-    )
-    .expect("written");
-}
-
-/// With `catalog.db` and `taji.duckdb` gone a vendor that panics answers the JSON it
-/// answered byte for byte, the held rows carry the figures they carried, and every
-/// pull opens clean.
-#[test]
-fn a_rebuild_answers_the_chain_from_the_log() {
-    let tmp = tempfile::tempdir().expect("a root");
-    let root = tmp.path().join("store");
-    let read = tmp.path().join("read");
-    let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-        .args([
-            "--exact",
-            "hub::tests::schwab::chain_tests::chain_child",
-            "--ignored",
-        ])
-        .env("TAJI_STORE_CRASH_ROOT", &root)
-        .env("TAJI_STORE_CRASH_READ", &read)
-        .output()
-        .expect("the child");
-    assert!(first.status.success(), "{first:?}");
-    for file in ["catalog.db", "taji.duckdb"] {
-        for suffix in ["", "-wal", "-shm", ".wal"] {
-            let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-        }
-    }
-    let before: Value =
-        serde_json::from_str(&std::fs::read_to_string(&read).expect("the first life's"))
-            .expect("json");
-    let at = before["at"].as_i64().expect("its instant");
-    let store = Store::new(root);
-    let was = before["answers"].as_array().expect("its answers");
-    for (was, ask) in was.iter().zip([chain_unit(&[]), listing_unit()]) {
-        let again = from_the_store(&ask, &store, at);
-        assert_eq!(was.to_string(), again.to_string(), "{ask:?}");
-    }
-    assert_eq!(
-        was[0]["rows"].as_array().map(Vec::len),
-        Some(2),
-        "{}",
-        was[0]
-    );
-    assert_eq!(
-        was[1]["expiries"].as_array().map(Vec::len),
-        Some(1),
-        "{}",
-        was[1]
-    );
-    let held: Vec<String> = serde_json::from_value(before["held"].clone()).expect("rows");
-    assert_eq!(held.len(), 2, "{before}");
-    assert!(
-        held.iter().all(|row| row.contains("delta: Some")),
-        "{held:?}"
-    );
-    assert_eq!(read_held(&store, before["day"].as_str().unwrap()), held);
-    store.settled().expect("open");
-    let c = rusqlite::Connection::open(store.root.join("catalog.db")).expect("the catalog");
-    let mut errors = c
-        .prepare("SELECT error FROM applied ORDER BY pull_id")
-        .expect("a query");
-    let errors: Vec<Option<String>> = errors
-        .query_map([], |r| r.get(0))
-        .expect("rows")
-        .collect::<Result<_, _>>()
-        .expect("errors");
-    assert!(errors.len() >= 3, "two vendor pulls and the held chain's");
-    assert!(errors.iter().all(Option::is_none), "{errors:?}");
 }

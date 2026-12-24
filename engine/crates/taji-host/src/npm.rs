@@ -210,8 +210,12 @@ fn bun(work: &Path, dependencies: &Value, lock: Option<&[u8]>) -> Result<Command
 mod tests {
     use super::*;
 
+    /// Bun writes a comma after a list's or an object's last entry: outside a string each is dropped.
     #[test]
-    fn a_locks_dependencies_are_its_root_workspaces() {
+    fn a_bun_lock_reads_as_json_and_its_dependencies_are_its_root_workspaces() {
+        let text = "{\"a\": [\"x,]\", \"y\\\",}\",\n],\n\"b\": {},\n}";
+        let kept = "{\"a\": [\"x,]\", \"y\\\",}\"\n],\n\"b\": {}\n}";
+        assert_eq!(without_trailing_commas(text), kept);
         let checkers = Path::new(env!("TAJI_CHECKOUT")).join("engine/crates/taji-host/checkers");
         let read = |name: &str| std::fs::read(checkers.join(name)).unwrap();
         let declared: Value = serde_json::from_slice(&read("package.json")).unwrap();
@@ -219,13 +223,6 @@ mod tests {
             dependencies(&read("bun.lock")),
             Ok(declared["dependencies"].clone())
         );
-    }
-
-    #[test]
-    fn only_a_trailing_comma_outside_a_string_is_dropped() {
-        let text = "{\"a\": [\"x,]\", \"y\\\",}\",\n],\n\"b\": {},\n}";
-        let kept = "{\"a\": [\"x,]\", \"y\\\",}\"\n],\n\"b\": {}\n}";
-        assert_eq!(without_trailing_commas(text), kept);
     }
 
     #[test]

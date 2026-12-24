@@ -3442,21 +3442,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// SPY's 2026-09-18 dividend is processed 2026-10-30: an ask ending 2026-10-08 must reach past it.
-    #[test]
-    fn a_corporate_actions_ask_reaches_past_its_end_for_late_processed_dividends() {
-        let (from, to) = (day_ny("2026-03-26").unwrap(), day_ny("2026-10-08").unwrap());
-        let (first, last, end) = actions_span(from, to).unwrap();
-        assert_eq!(
-            (first.as_str(), last.as_str()),
-            ("2026-03-26", "2026-10-08")
-        );
-        assert!(end.as_str() >= "2026-10-30", "the vendor is asked to {end}");
-    }
-
-    /// The quarter past `to` answers later ex-dates too: only `[from, to]`'s are
-    /// kept. A rename states no ex or effective date; its process date keys the
-    /// span. The wire's `from=D&to=D` is `[D, D+1)` at New York midnights: a row
+    /// Alpaca bounds an ask on the process date, so one ending 2026-10-08 must reach past SPY's
+    /// 2026-09-18 dividend, processed 2026-10-30. The quarter past `to` answers later ex-dates
+    /// too: only `[from, to]`'s are kept. A rename states no ex or effective date; its process
+    /// date keys the span. The wire's `from=D&to=D` is `[D, D+1)` at New York midnights: a row
     /// whose ex-date is D is stamped in it, D-1's and D+1's out.
     #[test]
     fn a_corporate_action_is_kept_and_stamped_by_its_ex_else_process_date() {
@@ -3477,12 +3466,19 @@ pub(crate) mod tests {
                 .into(),
             ..CorporateActions::default()
         };
+        let (from, to) = (day_ny("2026-03-26").unwrap(), day_ny("2026-10-08").unwrap());
+        let (first, last, end) = actions_span(from, to).unwrap();
+        assert_eq!(
+            (first.as_str(), last.as_str()),
+            ("2026-03-26", "2026-10-08")
+        );
+        assert!(end.as_str() >= "2026-10-30", "the vendor is asked to {end}");
         let actions = dividends([
             ("2026-12-18", "2027-01-30"),
             ("2026-09-18", "2026-10-30"),
             ("2026-03-20", "2026-04-30"),
         ]);
-        let rows = action_rows(&actions, "2026-03-26", "2026-10-08");
+        let rows = action_rows(&actions, &first, &last);
         let kept: Vec<&str> = rows
             .iter()
             .map(|row| row["ex_date"].as_str().unwrap())
@@ -4684,14 +4680,18 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// `scan=most_actives` with `sort=TRADES` asks the vendor `by=trades`, and
-    /// the answer is the most actives alone; `scan=gainers` asks the movers and
-    /// answers the gainers alone.
+    /// A scan asks its own screener and answers its list alone: `scan=most_actives` with
+    /// `sort=TRADES` the most actives `by=trades`, `scan=gainers` the movers' gainers. What
+    /// Alpaca has no word for (an unknown scan, a sort outside VOLUME/TRADES or beside another
+    /// scan, either word on crypto) the vendor is never sent, and its 429 reaches the hub as a
+    /// rate limit, not as the vendor's words.
     #[tokio::test]
-    async fn a_scan_asks_its_screener_and_answers_its_list_alone() {
+    async fn a_scan_asks_its_screener_alone_or_is_refused_unsent() {
         use wiremock::matchers::{method, path, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
+        let server = MockServer::start().await;
+        let client = stubbed(&server);
         for (asked, screen, (key, value), answer, listed, left_out) in [
             (
                 &[("scan", "most_actives"), ("sort", "trades")][..],
@@ -4717,7 +4717,6 @@ pub(crate) mod tests {
                 ["losers", "most_actives"],
             ),
         ] {
-            let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path(screen))
                 .and(query_param(key, value))
@@ -4726,7 +4725,7 @@ pub(crate) mod tests {
                 .mount(&server)
                 .await;
             let words = scan_words(asked);
-            let raw = screener(&stubbed(&server), InstrumentClass::Equity, &words, 5)
+            let raw = screener(&client, InstrumentClass::Equity, &words, 5)
                 .await
                 .unwrap();
             let body = screener_body(&words, &raw.pages).unwrap();
@@ -4742,6 +4741,37 @@ pub(crate) mod tests {
                 "{asked:?}"
             );
         }
+
+        for (class, pairs) in [
+            (InstrumentClass::Equity, vec![("scan", "halts")]),
+            (
+                InstrumentClass::Equity,
+                vec![("scan", "most_actives"), ("sort", "PRICE")],
+            ),
+            (
+                InstrumentClass::Equity,
+                vec![("scan", "gainers"), ("sort", "VOLUME")],
+            ),
+            (InstrumentClass::Equity, vec![("sort", "VOLUME")]),
+            (InstrumentClass::Crypto, vec![("scan", "gainers")]),
+        ] {
+            let refused = screener(&client, class, &scan_words(&pairs), 5).await;
+            assert!(matches!(refused, Err(VendorError::Ask(_))), "{pairs:?}");
+        }
+        let sent = server.received_requests().await.unwrap().len();
+        assert_eq!(sent, 2, "the two scans alone were sent");
+        server.verify().await;
+
+        server.reset().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        let words = scan_words(&[("scan", "gainers")]);
+        let err = screener(&client, InstrumentClass::Equity, &words, 5)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, VendorError::RateLimited { .. }), "{err:?}");
     }
 
     /// A quote tail of one is one newest-first request whose page token is not
@@ -4833,49 +4863,6 @@ pub(crate) mod tests {
                 ]
             );
         }
-    }
-
-    /// A vendor 429 reaches the hub as a rate limit, not as the vendor's words.
-    #[tokio::test]
-    async fn a_429_from_the_vendor_is_a_rate_limit() {
-        use wiremock::matchers::method;
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(429))
-            .mount(&server)
-            .await;
-        let words = scan_words(&[("scan", "gainers")]);
-        let err = screener(&stubbed(&server), InstrumentClass::Equity, &words, 5)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, VendorError::RateLimited { .. }), "{err:?}");
-    }
-
-    /// An unknown scan, a sort outside VOLUME/TRADES, a sort beside another
-    /// scan, and either word on crypto are asks the vendor is never sent.
-    #[tokio::test]
-    async fn a_scan_or_sort_alpaca_has_no_word_for_is_refused_unsent() {
-        let server = wiremock::MockServer::start().await;
-        let client = stubbed(&server);
-        for (class, pairs) in [
-            (InstrumentClass::Equity, vec![("scan", "halts")]),
-            (
-                InstrumentClass::Equity,
-                vec![("scan", "most_actives"), ("sort", "PRICE")],
-            ),
-            (
-                InstrumentClass::Equity,
-                vec![("scan", "gainers"), ("sort", "VOLUME")],
-            ),
-            (InstrumentClass::Equity, vec![("sort", "VOLUME")]),
-            (InstrumentClass::Crypto, vec![("scan", "gainers")]),
-        ] {
-            let refused = screener(&client, class, &scan_words(&pairs), 5).await;
-            assert!(matches!(refused, Err(VendorError::Ask(_))), "{pairs:?}");
-        }
-        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     /// The movers' two lists and the most actives, each ranked from 1 and

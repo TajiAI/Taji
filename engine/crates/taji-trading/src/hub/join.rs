@@ -1832,7 +1832,9 @@ mod tests {
     /// Each reported quarter takes EDGAR's revenue, Yahoo's before the 10-Q;
     /// the next report Yahoo's estimate and no actual; no surprise off two
     /// providers; every row named Yahoo's. Yahoo's statements, whose ask no
-    /// spine row shapes, are read behind before the spine is asked.
+    /// spine row shapes, are read behind before the spine is asked. Read at an
+    /// instant before the 10-Q, the quarter's revenue is absent while its EPS
+    /// stands.
     #[test]
     fn yahoo_and_edgar_fill_each_quarter_from_its_own_order() {
         let plane = keyless();
@@ -1842,6 +1844,8 @@ mod tests {
             .map(|(.., before)| *before);
         assert_eq!(first, Some(0), "Yahoo's statements beside the spine");
         assert!(got.missing.is_empty() && got.parts.len() == 1, "{got:?}");
+        let before = ask("AAPL", Some(utc("2025-05-02") - 3_600));
+        let before = rows(&read(&plane, &before, &Policy::default()));
         let rows = rows(&got);
         assert_eq!(actual(&rows, "2025-05-01"), by("91359000000", "edgar"));
         assert_eq!(actual(&rows, "2025-07-31"), by("90036000000", "edgar"));
@@ -1857,6 +1861,10 @@ mod tests {
             );
         }
         assert_eq!(rows[&day("2025-05-01")].eps_surprise, Some(d("0.03")));
+
+        assert_eq!(before.len(), 1);
+        assert_eq!(actual(&before, "2025-05-01"), NONE);
+        assert_eq!(before[&day("2025-05-01")].eps_actual, Some(d("1.65")));
     }
 
     /// Each `periods_from` a provider's statement asks carried, in order:
@@ -2036,26 +2044,11 @@ mod tests {
         }
     }
 
-    /// Read at an instant before the 10-Q, the quarter's revenue is absent
-    /// while its EPS stands.
-    #[test]
-    fn a_statement_knowable_after_the_read_is_absent() {
-        let plane = keyless();
-        let got = read(
-            &plane,
-            &ask("AAPL", Some(utc("2025-05-02") - 3_600)),
-            &Policy::default(),
-        );
-        let rows = rows(&got);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(actual(&rows, "2025-05-01"), NONE);
-        assert_eq!(rows[&day("2025-05-01")].eps_actual, Some(d("1.65")));
-    }
-
     /// A candidate the store holds nothing of while its read runs behind is
     /// a `pending` part naming it, one whose read behind its vendor refused
-    /// that refusal's, and the group's next provider fills; the EPS stands. An
-    /// unlinked or switched-off provider is passed over without a word.
+    /// that refusal's, and the group's next provider fills; the EPS stands.
+    /// `wait` reads it inline, no read behind. An unlinked or switched-off
+    /// provider is passed over without a word.
     #[test]
     fn a_candidate_pending_or_refused_is_an_error_part_and_one_switched_off_none() {
         let edgar = taji_edgar::provider();
@@ -2067,6 +2060,10 @@ mod tests {
             tried: Vec::new(),
             provider: edgar,
             reason: "503".into(),
+        };
+        let wait = Policy {
+            wait: true,
+            ..Policy::default()
         };
         for (case, behind, error) in [
             ("pending", Behind::Running, pending),
@@ -2104,6 +2101,16 @@ mod tests {
                 Some(d("1.65")),
                 "{case}"
             );
+
+            plane.behind.lock().unwrap().clear();
+            let got = read(&plane, &ask("AAPL", None), &wait);
+            assert_eq!(got.parts.len(), 1, "{case}, waited: {got:?}");
+            assert!(plane.behind.lock().unwrap().is_empty(), "{case}, waited");
+            assert_eq!(
+                actual(&self::rows(&got), "2025-05-01"),
+                by("91359000000", "edgar"),
+                "{case}, waited"
+            );
         }
 
         let off = keyless().serve(
@@ -2113,23 +2120,6 @@ mod tests {
         );
         let got = read(&off, &ask("AAPL", None), &Policy::default());
         assert_eq!(got.parts.len(), 1, "switched off: {got:?}");
-        assert_eq!(
-            actual(&rows(&got), "2025-05-01"),
-            by("91359000000", "edgar")
-        );
-    }
-
-    /// `wait` reads every candidate inline: no read behind.
-    #[test]
-    fn wait_reads_every_candidate_inline() {
-        let plane = keyless().cold(taji_edgar::provider(), Behind::Running);
-        let wait = Policy {
-            wait: true,
-            ..Policy::default()
-        };
-        let got = read(&plane, &ask("AAPL", None), &wait);
-        assert_eq!(got.parts.len(), 1, "{got:?}");
-        assert!(plane.behind.lock().unwrap().is_empty());
         assert_eq!(
             actual(&rows(&got), "2025-05-01"),
             by("91359000000", "edgar")
@@ -2311,49 +2301,75 @@ mod tests {
         got
     }
 
-    /// A line EDGAR leaves out fills from Yahoo's period 20 days off and its
-    /// year one day off, on EDGAR's end and fiscal quarter; a Yahoo period 40
-    /// days off fills none; EDGAR's own revenue stands. Yahoo's lines in
-    /// another currency than EDGAR's never fill.
+    /// `ratios` and a pinned read ask no other provider. An unpinned statement
+    /// read asks Yahoo's store alone, a `pending` part while it holds nothing
+    /// and its read runs behind. Once that lands, a line EDGAR leaves out fills
+    /// from Yahoo's period 20 days off and its year one day off, on EDGAR's end
+    /// and fiscal quarter; a Yahoo period 40 days off fills none; EDGAR's own
+    /// revenue stands. Yahoo's lines in another currency than EDGAR's never fill.
     #[test]
-    fn a_lacking_line_fills_from_the_nearest_period_in_the_spines_unit() {
-        let joined = |unit| {
-            let plane = Plane::new(Vec::new())
-                .serve(
-                    taji_edgar::provider(),
-                    DataProduct::Fundamentals,
-                    cost_edgar(),
-                )
-                .serve(
-                    taji_yahoo::provider(),
-                    DataProduct::Fundamentals,
-                    cost_yahoo(unit),
-                );
-            read(&plane, &fundamentals_ask("income"), &Policy::default())
+    fn a_statement_read_fills_its_lacking_lines_once_yahoos_land() {
+        let (edgar, yahoo) = (taji_edgar::provider(), taji_yahoo::provider());
+        let mut plane = Plane::new(Vec::new())
+            .serve(edgar, DataProduct::Fundamentals, cost_edgar())
+            .serve(yahoo, DataProduct::Fundamentals, cost_yahoo(Unit::USD));
+        read(&plane, &fundamentals_ask("ratios"), &Policy::default());
+        assert!(!plane.asked(yahoo), "ratios");
+        let pinned = Policy {
+            provider: Some(edgar),
+            ..Policy::default()
         };
-        let got = joined(Unit::USD);
-        assert_eq!(got.parts.len(), 1, "{got:?}");
+        let rows = statement_rows(&read(&plane, &fundamentals_ask("income"), &pinned));
+        assert!(!plane.asked(yahoo), "pinned");
+        assert!(on(&rows, Line::OperatingIncome).is_empty());
+        assert!(rows.iter().all(|r| r.provider.as_deref() == Some("edgar")));
+
+        plane = plane.cold(yahoo, Behind::Running);
+        let got = read(&plane, &fundamentals_ask("income"), &Policy::default());
+        assert_eq!(got.parts.len(), 2, "{got:?}");
+        let pending = &got.parts[1];
+        assert_eq!(
+            (pending.provider, pending.symbol.clone()),
+            (Some(yahoo), Some("equity:COST".parse().unwrap()))
+        );
+        assert!(matches!(
+            pending.error,
+            Some(ReadError::Pending { provider: p, .. }) if p == yahoo
+        ));
+        assert_eq!(
+            pending.rows.batch().map(RecordBatch::schema),
+            Some(fundamentals::schema())
+        );
+        assert!(on(&statement_rows(&got), Line::OperatingIncome).is_empty());
+        assert!(!plane.fetched(yahoo));
+
+        plane.cold.lock().unwrap().clear();
+        let got = read(&plane, &fundamentals_ask("income"), &Policy::default());
+        assert_eq!(got.parts.len(), 1, "landed: {got:?}");
         let rows = statement_rows(&got);
-        let edgar = |end: &str, v: i64, q| (day(end), Decimal::from(v), "edgar".into(), q);
+        let of = |p: ProviderId, end: &str, v: i64, q| {
+            (day(end), Decimal::from(v), p.wire().to_string(), q)
+        };
         assert_eq!(
             on(&rows, Line::Revenue),
             [
-                edgar("2024-09-01", 254_453, None),
-                edgar("2025-02-16", 63_723, Some(2)),
-                edgar("2025-05-11", 63_205, Some(3)),
+                of(edgar, "2024-09-01", 254_453, None),
+                of(edgar, "2025-02-16", 63_723, Some(2)),
+                of(edgar, "2025-05-11", 63_205, Some(3)),
             ]
         );
-        let yahoo = |end: &str, v: i64, q| (day(end), Decimal::from(v), "yahoo".into(), q);
         assert_eq!(
             on(&rows, Line::OperatingIncome),
             [
-                yahoo("2024-09-01", 9_285, None),
-                yahoo("2025-05-11", 2_216, Some(3))
+                of(yahoo, "2024-09-01", 9_285, None),
+                of(yahoo, "2025-05-11", 2_216, Some(3))
             ]
         );
 
         let jpy = Unit::Money(taji_brokerage::reference::Currency::of_code("jpy").unwrap());
-        let rows = statement_rows(&joined(jpy));
+        plane = plane.serve(yahoo, DataProduct::Fundamentals, cost_yahoo(jpy));
+        let got = read(&plane, &fundamentals_ask("income"), &Policy::default());
+        let rows = statement_rows(&got);
         assert!(on(&rows, Line::OperatingIncome).is_empty(), "{rows:?}");
         assert!(rows.iter().all(|r| r.provider.as_deref() == Some("edgar")));
     }
@@ -2572,75 +2588,6 @@ mod tests {
                 assert_eq!(on(&rows, line), held, "{case}: {line:?}");
             }
         }
-    }
-
-    /// `ratios` and a pinned read ask no other provider.
-    #[test]
-    fn ratios_and_a_pin_never_join() {
-        let plane = Plane::new(Vec::new())
-            .serve(
-                taji_edgar::provider(),
-                DataProduct::Fundamentals,
-                cost_edgar(),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                DataProduct::Fundamentals,
-                cost_yahoo(Unit::USD),
-            );
-        read(&plane, &fundamentals_ask("ratios"), &Policy::default());
-        assert!(!plane.asked(taji_yahoo::provider()));
-        let pinned = Policy {
-            provider: Some(taji_edgar::provider()),
-            ..Policy::default()
-        };
-        let rows = statement_rows(&read(&plane, &fundamentals_ask("income"), &pinned));
-        assert!(!plane.asked(taji_yahoo::provider()));
-        assert!(on(&rows, Line::OperatingIncome).is_empty());
-        assert!(rows.iter().all(|r| r.provider.as_deref() == Some("edgar")));
-    }
-
-    /// Yahoo holding nothing while its read runs behind is a `pending` part,
-    /// asked of its store only; once it lands the refetch fills.
-    #[test]
-    fn a_cold_candidate_is_pending_then_fills_once_landed() {
-        let plane = Plane::new(Vec::new())
-            .serve(
-                taji_edgar::provider(),
-                DataProduct::Fundamentals,
-                cost_edgar(),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                DataProduct::Fundamentals,
-                cost_yahoo(Unit::USD),
-            )
-            .cold(taji_yahoo::provider(), Behind::Running);
-        let got = read(&plane, &fundamentals_ask("income"), &Policy::default());
-        assert_eq!(got.parts.len(), 2, "{got:?}");
-        let pending = &got.parts[1];
-        assert_eq!(
-            (pending.provider, pending.symbol.clone()),
-            (
-                Some(taji_yahoo::provider()),
-                Some("equity:COST".parse().unwrap())
-            )
-        );
-        assert!(matches!(
-            pending.error,
-            Some(ReadError::Pending { provider: p, .. }) if p == taji_yahoo::provider()
-        ));
-        assert_eq!(
-            pending.rows.batch().map(RecordBatch::schema),
-            Some(fundamentals::schema())
-        );
-        assert!(on(&statement_rows(&got), Line::OperatingIncome).is_empty());
-        assert!(!plane.fetched(taji_yahoo::provider()));
-
-        plane.cold.lock().unwrap().clear();
-        let got = read(&plane, &fundamentals_ask("income"), &Policy::default());
-        assert_eq!(got.parts.len(), 1, "{got:?}");
-        assert_eq!(on(&statement_rows(&got), Line::OperatingIncome).len(), 2);
     }
 
     /// The user's list leads each group's order, and the build's order fills
@@ -2961,21 +2908,27 @@ mod tests {
         Serve::Rows(super::earnings::to_batch(&rows).unwrap())
     }
 
-    /// The market's earnings week from 2026-10-26: Robinhood's AAPL and
-    /// MSFT the spine, Yahoo's calendar AAPL's (revenue estimated) and
-    /// NVDA's; statements and Massive served, though none reads a market week.
+    /// The market's earnings week from 2026-10-26: Robinhood's AAPL, MSFT and
+    /// AMZN the spine, Yahoo's calendar AAPL's (revenue estimated), NVDA's and
+    /// AMZN's, dated a day later; statements and Massive served, though none
+    /// reads a market week.
     fn market_week() -> Plane {
         Plane {
             order: vec![robinhood_provider(), taji_yahoo::provider()],
             ..Plane::new(vec![
                 yahoo("AAPL", "2026-10-30", (1.8, None), Some(102_000_000_000)),
                 yahoo("NVDA", "2026-10-28", (1.1, None), Some(50_000_000_000)),
+                yahoo("AMZN", "2026-10-31", (1.8, None), Some(180_000_000_000)),
             ])
         }
         .serve(
             robinhood_provider(),
             DataProduct::Earnings,
-            robinhood(&[("AAPL", "2026-10-30"), ("MSFT", "2026-10-29")]),
+            robinhood(&[
+                ("AAPL", "2026-10-30"),
+                ("MSFT", "2026-10-29"),
+                ("AMZN", "2026-10-30"),
+            ]),
         )
         .serve(taji_edgar::provider(), DataProduct::Fundamentals, edgar())
         .serve(
@@ -3019,8 +2972,10 @@ mod tests {
     /// symbol) is Robinhood's rows and a `pending` part. Once it lands, the
     /// week unions Yahoo's rows on (symbol, report date) off its store, no
     /// vendor call: its NVDA added whole and named, its AAPL Robinhood's, which
-    /// takes Yahoo's revenue estimate named Yahoo's. No statement provider, nor
-    /// Massive (no market calendar), is asked.
+    /// takes Yahoo's revenue estimate named Yahoo's, as does its AMZN, one
+    /// report the two date a day apart (after-close, so one stamps the next
+    /// day) and one row. No statement provider, nor Massive (no market
+    /// calendar), is asked.
     #[test]
     fn a_market_week_unions_yahoos_landed_rows_and_fills_robinhoods_revenue() {
         let plane = market_week().cold(taji_yahoo::provider(), Behind::Running);
@@ -3032,7 +2987,7 @@ mod tests {
             Some(ReadError::Pending { provider: p, .. }) if p == taji_yahoo::provider()
         ));
         assert_eq!(got.parts[1].symbol, None);
-        assert_eq!(calendar(&got).len(), 2);
+        assert_eq!(calendar(&got).len(), 3);
         let behind = plane.behind.lock().unwrap().clone();
         assert_eq!(behind.len(), 1);
         assert!(behind[0].0 == taji_yahoo::provider() && behind[0].1.symbols.is_empty());
@@ -3053,6 +3008,12 @@ mod tests {
                     Some(d("102000000000")),
                     Some(yahoo.clone())
                 ),
+                (
+                    "AMZN".into(),
+                    rh.clone(),
+                    Some(d("180000000000")),
+                    Some(yahoo.clone())
+                ),
                 ("MSFT".into(), rh, None, None),
                 (
                     "NVDA".into(),
@@ -3062,39 +3023,7 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!(got.parts[0].count, 3);
-    }
-
-    /// One report two vendors date a day apart (after-close, so one stamps
-    /// the next day) is one row: Robinhood's, which takes Yahoo's revenue
-    /// estimate.
-    #[test]
-    fn two_vendors_dating_one_report_days_apart_are_one_row() {
-        let plane = Plane {
-            order: vec![robinhood_provider(), taji_yahoo::provider()],
-            ..Plane::new(vec![yahoo(
-                "AAPL",
-                "2026-10-31",
-                (1.8, None),
-                Some(102_000_000_000),
-            )])
-        }
-        .serve(
-            robinhood_provider(),
-            DataProduct::Earnings,
-            robinhood(&[("AAPL", "2026-10-30")]),
-        );
-        let got = read(&plane, &week(DataProduct::Earnings), &Policy::default());
-        assert_eq!(
-            calendar(&got),
-            [(
-                "AAPL".into(),
-                robinhood_provider().wire().to_string(),
-                Some(d("102000000000")),
-                Some("yahoo".to_string())
-            )]
-        );
-        assert_eq!(got.parts[0].count, 1);
+        assert_eq!(got.parts[0].count, 4);
     }
 
     /// A Massive FY row a symbol read unions into Robinhood's part keeps its
@@ -3161,10 +3090,12 @@ mod tests {
         got
     }
 
-    /// IPOs union on the symbol alone: Yahoo's MSGR, postponed two days, is
-    /// Massive's; its THCR is added whole and named.
+    /// An `ipos` read of no class is read as its spine part's: its candidate
+    /// is read behind at now, whole, a `pending` part of its schema meanwhile.
+    /// Once landed, IPOs union on the symbol alone: Yahoo's MSGR, postponed two
+    /// days, is Massive's; its THCR is added whole and named.
     #[test]
-    fn an_ipo_unions_on_its_symbol_across_a_moved_date() {
+    fn an_ipo_unions_on_its_symbol_across_a_moved_date_once_its_candidate_lands() {
         let plane = walking(&[taji_massive::provider(), taji_yahoo::provider()])
             .serve(
                 taji_massive::provider(),
@@ -3175,40 +3106,13 @@ mod tests {
                 taji_yahoo::provider(),
                 DataProduct::Ipos,
                 offerings(&[("MSGR", "2026-10-29"), ("THCR", "2026-10-28")]),
-            );
-        let got = read(&plane, &week(DataProduct::Ipos), &Policy::default());
-        assert_eq!(got.parts.len(), 1, "{got:?}");
-        let row = |s: &str, d: &str, p: &str| (s.to_string(), d.to_string(), p.to_string());
-        assert_eq!(
-            listed(&got),
-            [
-                row("MSGR", "2026-10-27", "massive"),
-                row("THCR", "2026-10-28", "yahoo")
-            ]
-        );
-    }
-
-    /// An `ipos` read of no class is read as its spine part's: its candidate
-    /// is read behind at now, whole, a `pending` part of its schema meanwhile.
-    #[test]
-    fn an_unclassed_candidate_is_read_behind_at_now() {
-        let plane = walking(&[taji_massive::provider(), taji_yahoo::provider()])
-            .serve(
-                taji_massive::provider(),
-                DataProduct::Ipos,
-                offerings(&[("MSGR", "2026-10-27")]),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                DataProduct::Ipos,
-                offerings(&[("THCR", "2026-10-28")]),
             )
             .cold(taji_yahoo::provider(), Behind::Running);
-        let ask = Get {
+        let unclassed = Get {
             class: None,
             ..week(DataProduct::Ipos)
         };
-        let got = read(&plane, &ask, &Policy::default());
+        let got = read(&plane, &unclassed, &Policy::default());
         assert_eq!(got.parts.len(), 2, "{got:?}");
         assert!(matches!(
             got.parts[1].error,
@@ -3221,63 +3125,56 @@ mod tests {
         let behind = plane.behind.lock().unwrap().clone();
         assert_eq!(behind.len(), 1);
         assert!(behind[0].0 == taji_yahoo::provider() && behind[0].1.symbols.is_empty());
+
+        plane.cold.lock().unwrap().clear();
+        let got = read(&plane, &week(DataProduct::Ipos), &Policy::default());
+        assert_eq!(got.parts.len(), 1, "landed: {got:?}");
+        let row = |s: &str, d: &str, p: &str| (s.to_string(), d.to_string(), p.to_string());
+        assert_eq!(
+            listed(&got),
+            [
+                row("MSGR", "2026-10-27", "massive"),
+                row("THCR", "2026-10-28", "yahoo")
+            ]
+        );
     }
 
     /// A symbol the spine left pending is still asked of each candidate: the
-    /// first answering it is its part, and it leaves `missing`.
+    /// first answering it is its part, and it leaves `missing`. The groups of
+    /// `earnings` then join over the filled part.
     #[test]
     fn a_symbol_the_spine_left_pending_is_filled_by_a_candidate() {
-        use Caev::Dvca;
-        let plane = walking(&[taji_alpaca::provider(), taji_yahoo::provider()])
-            .serve(
-                taji_alpaca::provider(),
-                ACTIONS,
-                Serve::Missing(ReadError::Pending {
-                    provider: taji_alpaca::provider(),
-                    reason: "read behind".into(),
-                }),
-            )
-            .serve(
-                taji_yahoo::provider(),
-                ACTIONS,
-                actions(taji_yahoo::provider(), &[(Dvca, "2012-08-09", "2.65")]),
-            );
-        let got = read(
-            &plane,
-            &actions_ask("2010-01-01", 2_000_000_000),
-            &Policy::default(),
-        );
-        assert!(got.missing.is_empty(), "{got:?}");
-        assert_eq!(got.parts.len(), 1, "{got:?}");
-        assert_eq!(got.parts[0].provider, Some(taji_yahoo::provider()));
-        assert_eq!(told(&got), [row("2012-08-09", "2.65", "yahoo")]);
-    }
-
-    /// The same for `earnings`, whose groups then join over the filled part.
-    #[test]
-    fn an_earnings_symbol_the_spine_left_pending_is_filled_by_a_candidate() {
-        let plane = walking(&[robinhood_provider(), taji_massive::provider()])
-            .serve(
-                robinhood_provider(),
-                DataProduct::Earnings,
-                Serve::Missing(ReadError::Pending {
-                    provider: robinhood_provider(),
-                    reason: "read behind".into(),
-                }),
-            )
-            .serve(
-                taji_massive::provider(),
-                DataProduct::Earnings,
+        let [paid, reported] = [
+            (
+                (taji_alpaca::provider(), taji_yahoo::provider()),
+                actions(
+                    taji_yahoo::provider(),
+                    &[(Caev::Dvca, "2012-08-09", "2.65")],
+                ),
+                actions_ask("2010-01-01", 2_000_000_000),
+            ),
+            (
+                (robinhood_provider(), taji_massive::provider()),
                 massive(&[("2025-05-01", "Q2", Some(3), Some(4))]),
-            );
-        let got = read(&plane, &ask("AAPL", None), &Policy::default());
-        assert!(got.missing.is_empty(), "{got:?}");
-        assert_eq!(
-            got.parts[0].provider,
-            Some(taji_massive::provider()),
-            "{got:?}"
-        );
-        let rows = rows(&got);
+                ask("AAPL", None),
+            ),
+        ]
+        .map(|((spine, candidate), serve, ask)| {
+            let left = Serve::Missing(ReadError::Pending {
+                provider: spine,
+                reason: "read behind".into(),
+            });
+            let plane = walking(&[spine, candidate])
+                .serve(spine, ask.product, left)
+                .serve(candidate, ask.product, serve);
+            let got = read(&plane, &ask, &Policy::default());
+            assert!(got.missing.is_empty(), "{got:?}");
+            assert_eq!(got.parts[0].provider, Some(candidate), "{got:?}");
+            got
+        });
+        assert_eq!(paid.parts.len(), 1, "{paid:?}");
+        assert_eq!(told(&paid), [row("2012-08-09", "2.65", "yahoo")]);
+        let rows = rows(&reported);
         assert_eq!(rows.len(), 1);
         assert_eq!(actual(&rows, "2025-05-01"), by("4", "massive"));
     }
@@ -3750,10 +3647,9 @@ mod tests {
         Serve::Rows(search::to_batch(&rows).unwrap())
     }
 
-    /// `limit` and the words of a search for `AAP` read over Alpaca then
-    /// Massive: `(symbol, provider, served_by)` per row.
-    fn searched(limit: Option<usize>, massive: &[&str]) -> Vec<(String, String, usize)> {
-        use arrow::array::{AsArray, ListArray};
+    /// A search for `AAP` to `limit` over Alpaca's AAPL and AAPU, then what
+    /// Massive serves.
+    fn searched(limit: Option<usize>, massive: Serve) -> (Plane, Answer) {
         let plane = walking(&[taji_alpaca::provider(), taji_massive::provider()])
             .serve(
                 taji_alpaca::provider(),
@@ -3764,20 +3660,16 @@ mod tests {
                     &["alpaca", "massive"],
                 ),
             )
-            .serve(
-                taji_massive::provider(),
-                DataProduct::Search,
-                found(taji_massive::provider(), massive, &[]),
-            );
-        let mut g = Get {
-            class: Some(InstrumentClass::Equity),
-            limit,
-            ..Get::new(DataProduct::Search, Vec::new(), now())
-        };
-        g.words.insert("search".into(), "AAP".into());
-        let got = read(&plane, &g, &Policy::default());
-        let batch = got.parts[0].rows.batch().expect("rows");
-        assert_eq!(got.parts[0].count, batch.num_rows());
+            .serve(taji_massive::provider(), DataProduct::Search, massive);
+        let got = read(&plane, &search_for(limit), &Policy::default());
+        (plane, got)
+    }
+
+    /// The first part's `(symbol, provider, served_by)` rows, in order.
+    fn hits(answer: &Answer) -> Vec<(String, String, usize)> {
+        use arrow::array::{AsArray, ListArray};
+        let batch = answer.parts[0].rows.batch().expect("rows");
+        assert_eq!(answer.parts[0].count, batch.num_rows());
         let text = |name: &str| batch.column_by_name(name).unwrap().as_string::<i32>();
         let served = batch.column_by_name("served_by").unwrap();
         let served: &ListArray = served.as_list();
@@ -3799,32 +3691,42 @@ mod tests {
     /// A search unions on the row's class and bare symbol: Alpaca's rows lead
     /// in their order, Massive's AAPB follows, its `$aapl` a duplicate; an
     /// added row says who charts its class as the spine's do. Its `limit`, else
-    /// its 25, holds across the union.
+    /// its 25, holds across the union, and a spine already at it asks no
+    /// candidate. A candidate's refusal adds no error.
     #[tokio::test]
     async fn a_search_unions_on_the_rows_class_and_symbol_up_to_its_limit() {
-        for (case, limit, massive, expected) in [
+        let massive = taji_massive::provider();
+        let found = |symbols: &[&str]| found(massive, symbols, &[]);
+        let spine = || vec![hit("AAPL", "alpaca"), hit("AAPU", "alpaca")];
+        let refused = ReadError::RateLimited {
+            tried: Vec::new(),
+            provider: massive,
+            rest_after: None,
+            reason: "busy".into(),
+        };
+        for (case, limit, serve, asked, expected) in [
             (
                 "a duplicate",
                 None,
-                &["$aapl", "AAPB"][..],
-                vec![
-                    hit("AAPL", "alpaca"),
-                    hit("AAPU", "alpaca"),
-                    hit("AAPB", "massive"),
-                ],
+                found(&["$aapl", "AAPB"]),
+                true,
+                [spine(), vec![hit("AAPB", "massive")]].concat(),
             ),
-            (
-                "a limit of 2",
-                Some(2),
-                &["AAPB"][..],
-                vec![hit("AAPL", "alpaca"), hit("AAPU", "alpaca")],
-            ),
+            ("a limit of 2", Some(2), found(&["AAPB"]), false, spine()),
+            ("a full spine", Some(2), Serve::Stall, false, spine()),
+            ("a refusal", None, Serve::Refuse(refused), true, spine()),
         ] {
-            assert_eq!(searched(limit, massive), expected, "{case}");
+            let (plane, got) = searched(limit, serve);
+            assert_eq!(hits(&got), expected, "{case}");
+            assert_eq!(got.parts.len(), 1, "{case}: {got:?}");
+            assert_eq!(plane.asked(massive), asked, "{case}: Massive asked");
+            let behind = plane.behind.lock().unwrap().len();
+            assert!(asked || behind == 0, "{case}: {behind} read behind");
         }
         let many: Vec<String> = (0..30).map(|i| format!("A{i}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        assert_eq!(searched(None, &many).len(), 25, "no limit");
+        let (_, got) = searched(None, found(&many));
+        assert_eq!(hits(&got).len(), 25, "no limit");
     }
 
     fn search_for(limit: Option<usize>) -> Get {
@@ -3837,43 +3739,45 @@ mod tests {
         g
     }
 
-    fn spine_of_two() -> Serve {
-        found(taji_alpaca::provider(), &["AAPL", "AAPU"], &["alpaca"])
-    }
-
-    fn symbols_of(answer: &Answer) -> Vec<String> {
-        use arrow::array::AsArray;
-        let batch = answer.parts[0].rows.batch().expect("rows");
-        let column = batch.column_by_name("symbol").unwrap().as_string::<i32>();
-        (0..batch.num_rows())
-            .map(|i| column.value(i).to_string())
-            .collect()
-    }
-
     /// A stalled candidate holds a search for its deadline and no longer,
     /// while one that answered in time keeps its rows, and the late one
-    /// leaves no error.
+    /// leaves no error; a `first` read answers the spine at once, no candidate
+    /// asked.
     #[tokio::test(start_paused = true)]
-    async fn a_stalled_search_candidate_leaves_the_answer_at_the_deadline() {
-        for policy in [
-            Policy::default(),
-            Policy {
-                wait: true,
-                ..Policy::default()
-            },
+    async fn a_search_waits_out_a_stalled_candidates_deadline_and_a_first_read_none() {
+        use arrow::array::AsArray;
+        let massive = taji_massive::provider();
+        let wait = Policy {
+            wait: true,
+            ..Policy::default()
+        };
+        let first = Policy {
+            first: true,
+            ..Policy::default()
+        };
+        for (case, policy, waited, asked, symbols) in [
+            (
+                "default",
+                Policy::default(),
+                1,
+                true,
+                &["AAPL", "AAPU", "AAPB"][..],
+            ),
+            ("wait", wait, 1, true, &["AAPL", "AAPU", "AAPB"][..]),
+            ("first", first, 0, false, &["AAPL", "AAPU"][..]),
         ] {
-            let plane = walking(&[
-                taji_alpaca::provider(),
-                taji_massive::provider(),
-                taji_databento::provider(),
-            ])
-            .serve(taji_alpaca::provider(), DataProduct::Search, spine_of_two())
-            .serve(taji_massive::provider(), DataProduct::Search, Serve::Stall)
-            .serve(
-                taji_databento::provider(),
-                DataProduct::Search,
-                found(taji_databento::provider(), &["AAPB"], &[]),
-            );
+            let plane = walking(&[taji_alpaca::provider(), massive, taji_databento::provider()])
+                .serve(
+                    taji_alpaca::provider(),
+                    DataProduct::Search,
+                    found(taji_alpaca::provider(), &["AAPL", "AAPU"], &["alpaca"]),
+                )
+                .serve(massive, DataProduct::Search, Serve::Stall)
+                .serve(
+                    taji_databento::provider(),
+                    DataProduct::Search,
+                    found(taji_databento::provider(), &["AAPB"], &[]),
+                );
             let start = tokio::time::Instant::now();
             let got = tokio::time::timeout(
                 std::time::Duration::from_secs(60),
@@ -3882,69 +3786,17 @@ mod tests {
             .await
             .expect("the deadline answers")
             .expect("an answer");
-            assert_eq!(start.elapsed(), std::time::Duration::from_secs(1));
-            assert_eq!(symbols_of(&got), ["AAPL", "AAPU", "AAPB"]);
-            assert_eq!(got.parts.len(), 1);
-        }
-    }
-
-    /// A `first` read answers the spine at once, a stalled candidate unasked.
-    #[tokio::test(start_paused = true)]
-    async fn a_first_search_answers_the_spine_at_once_and_asks_no_candidate() {
-        let plane = walking(&[taji_alpaca::provider(), taji_massive::provider()])
-            .serve(taji_alpaca::provider(), DataProduct::Search, spine_of_two())
-            .serve(taji_massive::provider(), DataProduct::Search, Serve::Stall);
-        let policy = Policy {
-            first: true,
-            ..Policy::default()
-        };
-        let start = tokio::time::Instant::now();
-        let got = super::reference::answer(&plane, &search_for(None), &policy, now())
-            .await
-            .expect("an answer");
-        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
-        assert_eq!(symbols_of(&got), ["AAPL", "AAPU"]);
-        assert!(
-            (plane.asked.lock().unwrap().iter())
-                .all(|(p, ..)| *p != Some(taji_massive::provider())),
-            "Massive was asked"
-        );
-    }
-
-    /// A spine already at the limit asks no candidate.
-    #[tokio::test]
-    async fn a_full_search_spine_asks_no_candidate() {
-        let plane = walking(&[taji_alpaca::provider(), taji_massive::provider()])
-            .serve(taji_alpaca::provider(), DataProduct::Search, spine_of_two())
-            .serve(taji_massive::provider(), DataProduct::Search, Serve::Stall);
-        let got = read(&plane, &search_for(Some(2)), &Policy::default());
-        assert_eq!(symbols_of(&got), ["AAPL", "AAPU"]);
-        assert!(plane.behind.lock().unwrap().is_empty());
-        assert!(
-            (plane.asked.lock().unwrap().iter())
-                .all(|(p, ..)| *p != Some(taji_massive::provider())),
-            "Massive was asked"
-        );
-    }
-
-    /// A candidate's refusal adds no error to a search answer.
-    #[tokio::test]
-    async fn a_refused_search_candidate_adds_no_error() {
-        let refused = ReadError::RateLimited {
-            tried: Vec::new(),
-            provider: taji_massive::provider(),
-            rest_after: None,
-            reason: "busy".into(),
-        };
-        let plane = walking(&[taji_alpaca::provider(), taji_massive::provider()])
-            .serve(taji_alpaca::provider(), DataProduct::Search, spine_of_two())
-            .serve(
-                taji_massive::provider(),
-                DataProduct::Search,
-                Serve::Refuse(refused),
+            assert_eq!(
+                start.elapsed(),
+                std::time::Duration::from_secs(waited),
+                "{case}"
             );
-        let got = read(&plane, &search_for(None), &Policy::default());
-        assert_eq!(symbols_of(&got), ["AAPL", "AAPU"]);
-        assert_eq!(got.parts.len(), 1);
+            let batch = got.parts[0].rows.batch().expect("rows");
+            let column = batch.column_by_name("symbol").unwrap().as_string::<i32>();
+            let got_symbols: Vec<&str> = column.iter().map(Option::unwrap).collect();
+            assert_eq!(got_symbols, symbols, "{case}");
+            assert_eq!(got.parts.len(), 1, "{case}");
+            assert_eq!(plane.asked(massive), asked, "{case}: Massive asked");
+        }
     }
 }

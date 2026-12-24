@@ -1257,15 +1257,17 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
-    /// The allow-listed v2 paths are admitted, a GET and a stream alike; a v2
-    /// quote beside them is not, and is never sent.
+    /// The allow-listed v2 paths are admitted, a GET and a stream alike, the
+    /// stream asking for the market-data media type; a v2 quote beside them is
+    /// not, and is never sent.
     #[tokio::test]
     async fn an_allow_listed_v2_url_is_admitted_and_a_v2_quote_is_not() {
-        use wiremock::matchers::{method, path};
+        use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(format!("{}AAPL/1/1", crate::v2::V2_PREFIXES[2])))
+            .and(header("accept", crate::STREAM_CONTENT_TYPE))
             .respond_with(ResponseTemplate::new(200).set_body_string("{\"Heartbeat\":1}\n"))
             .mount(&server)
             .await;
@@ -1349,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn new_and_with_http_both_default_to_env_live_unchanged_from_pre_env_behavior() {
+    fn a_client_is_live_unless_told_and_builds_its_urls_on_its_own_env() {
         assert_eq!(client().env(), Env::Live);
         let ts = TokenStore::new(crate::test_login("tok"), reqwest::Client::new());
         let c = TsClient::with_http(
@@ -1359,10 +1361,7 @@ mod tests {
             Arc::new(RateLimits::new()),
         );
         assert_eq!(c.env(), Env::Live);
-    }
 
-    #[test]
-    fn v3_url_resolves_against_the_clients_own_env() {
         assert_eq!(
             client_for(Env::Live).v3_url("orderexecution/orders"),
             "https://api.tradestation.com/v3/orderexecution/orders"
@@ -1390,7 +1389,13 @@ mod tests {
     }
 
     #[test]
-    fn the_client_does_not_print_its_token() {
+    fn neither_a_token_store_nor_a_client_prints_its_token() {
+        let mut store = TokenStore::new(
+            crate::test_login("SECRET-TOKEN-VALUE"),
+            reqwest::Client::new(),
+        );
+        store.seed_for_test(Duration::from_secs(600));
+        assert!(!format!("{store:?}").contains("SECRET-TOKEN-VALUE"));
         assert!(!format!("{:?}", client()).contains("tok"));
     }
 
@@ -1472,13 +1477,10 @@ mod tests {
                 "{case}: {status} at auth attempt {auth}, transient attempt {transient}"
             );
         }
-    }
 
-    /// The verdict's rows above are relative to the caps, so they stay green if
-    /// a cap's VALUE drifts, and the docs on `get_with_auth_retry` and the
-    /// constants state all three numbers as facts.
-    #[test]
-    fn the_retry_caps_are_pinned_at_3_and_the_backoff_at_2_seconds() {
+        // The rows above are relative to the caps, so they stay green if a cap's
+        // VALUE drifts, and the docs on `get_with_auth_retry` and the constants
+        // state all three numbers as facts.
         assert_eq!(MAX_AUTH_ATTEMPTS, 3);
         assert_eq!(MAX_TRANSIENT_ATTEMPTS, 3);
         assert_eq!(TRANSIENT_BACKOFF, Duration::from_secs(2));
@@ -1553,7 +1555,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_401_is_refreshed_and_resent_and_a_third_yields_the_auth_error() {
+    async fn a_401_is_refreshed_and_resent_each_send_charged_and_a_third_yields_the_auth_error() {
+        let counted = |answer: ResponseTemplate, remaining: &str| {
+            answer
+                .append_header("x-ratelimit-resource", "marketdata")
+                .append_header("x-ratelimit-limit", "500")
+                .append_header("x-ratelimit-remaining", remaining)
+                .append_header("x-ratelimit-period", "300")
+        };
         for (case, refusals, fresh, recovers, gets, refreshes) in [
             (
                 "401 every time",
@@ -1564,23 +1573,22 @@ mod tests {
                 2,
             ),
             ("one 401, then 200", 1, &["tok-2"][..], true, 2, 1),
+            ("two 401s, then 200", 2, &["tok-2", "tok-3"][..], true, 3, 2),
         ] {
             let server = MockServer::start().await;
+            let refusal = ResponseTemplate::new(401)
+                .set_body_json(serde_json::json!({"Message": "nope", "StatusCode": 401}));
             Mock::given(method("GET"))
                 .and(path("/v3/resource"))
-                .respond_with(
-                    ResponseTemplate::new(401)
-                        .set_body_json(serde_json::json!({"Message": "nope", "StatusCode": 401})),
-                )
+                .respond_with(counted(refusal, "10"))
                 .up_to_n_times(refusals)
                 .with_priority(1)
                 .mount(&server)
                 .await;
+            let ok = ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true}));
             Mock::given(method("GET"))
                 .and(path("/v3/resource"))
-                .respond_with(
-                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})),
-                )
+                .respond_with(counted(ok, "8"))
                 .with_priority(2)
                 .mount(&server)
                 .await;
@@ -1608,6 +1616,17 @@ mod tests {
                 Err(TsError::Auth(_)) if !recovers => {}
                 got => panic!("{case}: {got:?}"),
             }
+
+            let used: u32 = client.limits().spend().iter().map(|s| s.used).sum();
+            assert_eq!(
+                used as usize, gets,
+                "{case}: each attempt is charged, not just the last"
+            );
+            assert_eq!(
+                client.limits().budget_for(Env::Live, "other").spend().name,
+                "marketdata",
+                "{case}: the reply named the op's resource"
+            );
         }
     }
 
@@ -1659,40 +1678,12 @@ mod tests {
             .with_backoff_for_test(TEST_BACKOFF)
     }
 
-    /// The `cfg(test)` arm of [`TsClient::backoff_base`] must still *default*
-    /// to the production constant — only [`TsClient::with_backoff_for_test`]
-    /// may shorten it.
-    ///
-    /// Without this, nothing in the suite observes that default at all: every
-    /// retry test overrides the base, and the execution-path control never
-    /// retries.
-    ///
-    /// **It cannot pin the `cfg(not(test))` arm**, and an earlier version of
-    /// this comment claimed it did. That arm is compiled out of *this crate's
-    /// own* test target, so no test here can reach it — proved by setting it to
-    /// 1ms and watching the suite stay green. (It compiles normally when the
-    /// crate is built as a dependency, e.g. under another crate's tests; the
-    /// claim is only that this crate's tests cannot observe it.) The production
-    /// arm is a one-line `let base = TRANSIENT_BACKOFF;`.
-    #[tokio::test]
-    async fn an_un_overridden_client_backs_off_by_the_production_constant() {
-        let server = MockServer::start().await;
-        assert_eq!(client_at(&server, "t").backoff_base(), TRANSIENT_BACKOFF);
-        assert_eq!(
-            client_at(&server, "t")
-                .with_backoff_for_test(TEST_BACKOFF)
-                .backoff_base(),
-            TEST_BACKOFF,
-            "and the override is what the retry tests are actually measuring"
-        );
-    }
-
-    /// Mount `GET /v3/resource` returning `504` the first `n` times and `200`
-    /// after, so a test can pin exactly how many sends a recovery took.
-    async fn mount_gateway_timeouts_then_ok(server: &MockServer, n: u64) {
+    /// Mount `GET /v3/resource` answering `answer` the first `n` times and `200`
+    /// after, so a test can pin exactly how many sends an answer took.
+    async fn mount_then_ok(server: &MockServer, answer: ResponseTemplate, n: u64) {
         Mock::given(method("GET"))
             .and(path("/v3/resource"))
-            .respond_with(ResponseTemplate::new(504).set_body_string("Gateway Timeout"))
+            .respond_with(answer)
             .up_to_n_times(n)
             .with_priority(1)
             .mount(server)
@@ -1721,9 +1712,15 @@ mod tests {
             ),
         ] {
             let server = MockServer::start().await;
-            mount_gateway_timeouts_then_ok(&server, timeouts).await;
+            let timeout = ResponseTemplate::new(504).set_body_string("Gateway Timeout");
+            mount_then_ok(&server, timeout, timeouts).await;
 
             let client = bulk_client_at(&server, "tok-1");
+            assert_eq!(
+                client.backoff_base(),
+                TEST_BACKOFF,
+                "{case}: the override is what this test measures"
+            );
             let url = format!("{}/v3/resource", server.uri());
             let began = std::time::Instant::now();
             let got = client.get_json(&url).await;
@@ -1762,78 +1759,66 @@ mod tests {
         }
     }
 
+    /// The guard on `with_transient_retry` being opt-in. An order-path read
+    /// runs under READ_OP_BUDGET / PLACE_PHASE_BUDGET; sleeping 6s inside
+    /// the client is how a live order becomes unresolvable, so the DEFAULT
+    /// client must behave exactly as it did before transient retry existed.
     #[tokio::test]
-    async fn an_execution_client_hands_a_504_straight_back_without_waiting() {
-        // The guard on `with_transient_retry` being opt-in. An order-path read
-        // runs under READ_OP_BUDGET / PLACE_PHASE_BUDGET; sleeping 6s inside
-        // the client is how a live order becomes unresolvable, so the DEFAULT
-        // client must behave exactly as it did before transient retry existed.
-        let server = MockServer::start().await;
-        mount_gateway_timeouts_then_ok(&server, 1).await;
-
-        let client = client_at(&server, "tok-1");
-        assert!(
-            !client.transient_retry(),
-            "the default must be the safe one"
-        );
-        let url = format!("{}/v3/resource", server.uri());
-        // Deliberately NOT `with_backoff_for_test`: if the default ever flipped
-        // to retrying, the second send would answer 200 and `unwrap_err` would fail.
-        let err = client.get_json(&url).await.unwrap_err();
-        assert!(
-            matches!(err, TsError::Api { status: 504, .. }),
-            "got {err:?}"
-        );
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.iter().filter(|r| r.method.as_str() == "GET").count(),
-            1,
-            "exactly one send -- the mock would have answered 200 on a second, \
-             so a count of 2 here means the execution path is retrying"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_400_is_accepted_on_the_first_attempt_as_api_error_with_the_vendor_message_intact() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v3/resource"))
-            .respond_with(
+    async fn an_execution_client_hands_a_refusal_straight_back_without_waiting() {
+        for (case, answer, status, words) in [
+            (
+                "a transient 504",
+                ResponseTemplate::new(504).set_body_string("Gateway Timeout"),
+                504,
+                "Gateway Timeout",
+            ),
+            (
+                "a 400",
                 ResponseTemplate::new(400)
                     .set_body_json(serde_json::json!({"Message": "barsback=0 is invalid"})),
-            )
-            .mount(&server)
-            .await;
-        // Deliberately no /oauth/token stub: a refresh attempt here is exactly
-        // the bug this test exists to catch, and an unmounted mock 404s rather
-        // than silently succeeding, which would make that bug visible as a
-        // panic on the received_requests() count below instead of passing quietly.
+                400,
+                "barsback=0",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            mount_then_ok(&server, answer, 1).await;
+            // Deliberately no /oauth/token stub: a refresh attempt here is exactly
+            // a bug this test exists to catch, and it would be a second request in
+            // the count below.
 
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/resource", server.uri());
-        let err = client.get_json(&url).await.unwrap_err();
-        match err {
-            TsError::Api { status, message } => {
-                assert_eq!(status, 400);
-                assert!(
-                    message.contains("barsback=0"),
-                    "vendor message was not preserved: {message}"
-                );
-            }
-            other => panic!("expected TsError::Api, got {other:?}"),
+            let client = client_at(&server, "tok-1");
+            assert!(
+                !client.transient_retry(),
+                "the default must be the safe one"
+            );
+            // The `cfg(test)` arm of [`TsClient::backoff_base`] must still *default*
+            // to the production constant; `cfg(not(test))`'s is compiled out of this
+            // crate's own test target, so no test here can reach it.
+            assert_eq!(client.backoff_base(), TRANSIENT_BACKOFF);
+            let url = format!("{}/v3/resource", server.uri());
+            // Deliberately NOT `with_backoff_for_test`: if the default ever flipped
+            // to retrying, the second send would answer 200 and `expect_err` would fail.
+            let err = client.get_json(&url).await.expect_err(case);
+            assert!(
+                matches!(&err, TsError::Api { status: got, message }
+                    if *got == status && message.contains(words)),
+                "{case}: the vendor's status and message, not {err:?}"
+            );
+            let reqs = server.received_requests().await.unwrap();
+            assert_eq!(
+                reqs.len(),
+                1,
+                "{case}: exactly one send -- the mock would have answered 200 on a second, \
+                 so a count of 2 here means the execution path is retrying"
+            );
         }
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(
-            reqs.len(),
-            1,
-            "a non-401 must never trigger a refresh-and-retry round"
-        );
     }
 
     /// The vendor serves the order and position streams as `streams.v3+json`
-    /// and the market-data streams as `streams.v2+json`; each asks for its own.
+    /// and the market-data streams as `streams.v2+json`; each asks for its own,
+    /// on the retry of a 401 as on the first send.
     #[tokio::test]
-    async fn each_stream_accepts_the_media_type_the_vendor_documents_for_it() {
+    async fn each_stream_accepts_the_media_type_the_vendor_documents_for_it_on_every_send() {
         let server = MockServer::start().await;
         let streams = [
             (
@@ -1845,107 +1830,41 @@ mod tests {
                 "application/vnd.tradestation.streams.v2+json",
             ),
         ];
+        assert_eq!(crate::STREAM_CONTENT_TYPE, streams[1].1);
+        // Both stubs of a stream require its Accept header explicitly. If a future
+        // refactor hoists the header-setting line out of the retry loop so it
+        // only applies on attempt 1, the second (retry) request arrives without
+        // it, matches neither mock, and this test fails on a 404 rather than
+        // passing by accident.
         for (at, accept) in streams {
             Mock::given(method("GET"))
                 .and(path(at))
                 .and(header("accept", accept))
+                .respond_with(
+                    ResponseTemplate::new(401)
+                        .set_body_json(serde_json::json!({"Message": "nope"})),
+                )
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(at))
+                .and(header("accept", accept))
                 .respond_with(ResponseTemplate::new(200).set_body_string("stream-ok"))
+                .with_priority(2)
                 .mount(&server)
                 .await;
         }
+        mount_sequential_refresh(&server, &["tok-2", "tok-3"]).await;
         let client = client_at(&server, "tok-1");
         for (at, accept) in streams {
             let resp = client
                 .get_stream(&format!("{}{at}", server.uri()))
                 .await
-                .expect("the stream opens");
+                .expect("must recover with the stream header intact on retry");
             assert_eq!(resp.status().as_u16(), 200, "{at} asks for {accept}");
         }
-    }
-
-    #[tokio::test]
-    async fn the_stream_accept_header_is_reapplied_on_the_retry_not_just_the_first_send() {
-        let server = MockServer::start().await;
-        // Both stubs require the stream Accept header explicitly. If a future
-        // refactor hoists the header-setting line out of the retry loop so it
-        // only applies on attempt 1, the second (retry) request arrives without
-        // it, matches neither mock, and this test fails on a 404 rather than
-        // passing by accident.
-        Mock::given(method("GET"))
-            .and(path("/v3/stream"))
-            .and(header("accept", crate::STREAM_CONTENT_TYPE))
-            .respond_with(
-                ResponseTemplate::new(401).set_body_json(serde_json::json!({"Message": "nope"})),
-            )
-            .up_to_n_times(1)
-            .with_priority(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v3/stream"))
-            .and(header("accept", crate::STREAM_CONTENT_TYPE))
-            .respond_with(ResponseTemplate::new(200).set_body_string("stream-ok"))
-            .with_priority(2)
-            .mount(&server)
-            .await;
-        mount_sequential_refresh(&server, &["tok-2"]).await;
-
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/stream", server.uri());
-        let resp = client
-            .get_stream(&url)
-            .await
-            .expect("must recover with the stream header intact on retry");
-        assert_eq!(resp.status().as_u16(), 200);
-    }
-
-    #[tokio::test]
-    async fn every_attempt_of_a_recovered_retry_is_charged() {
-        let server = MockServer::start().await;
-        let headers_401 = ResponseTemplate::new(401)
-            .set_body_json(serde_json::json!({"Message": "nope"}))
-            .append_header("x-ratelimit-resource", "marketdata")
-            .append_header("x-ratelimit-limit", "500")
-            .append_header("x-ratelimit-remaining", "10")
-            .append_header("x-ratelimit-period", "300");
-        let headers_200 = ResponseTemplate::new(200)
-            .set_body_json(serde_json::json!({"ok": true}))
-            .append_header("x-ratelimit-resource", "marketdata")
-            .append_header("x-ratelimit-limit", "500")
-            .append_header("x-ratelimit-remaining", "8")
-            .append_header("x-ratelimit-period", "300");
-        Mock::given(method("GET"))
-            .and(path("/v3/resource"))
-            .respond_with(headers_401)
-            .up_to_n_times(2)
-            .with_priority(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v3/resource"))
-            .respond_with(headers_200)
-            .with_priority(2)
-            .mount(&server)
-            .await;
-        mount_sequential_refresh(&server, &["tok-2", "tok-3"]).await;
-
-        let client = client_at(&server, "tok-1");
-        let url = format!("{}/v3/resource", server.uri());
-        client
-            .get_json(&url)
-            .await
-            .expect("must recover on the third attempt");
-
-        let used: u32 = client.limits().spend().iter().map(|s| s.used).sum();
-        assert_eq!(
-            used, 3,
-            "each of the 3 attempts is charged, not just the last"
-        );
-        assert_eq!(
-            client.limits().budget_for(Env::Live, "other").spend().name,
-            "marketdata",
-            "the reply named the op's resource"
-        );
     }
 
     #[tokio::test]
@@ -1981,7 +1900,7 @@ mod tests {
     // ---------------------------------- post_json / put_json / delete_json --
     //
     // Write path. `client_at` (above) is reused for the guard/shape
-    // tests; a couple of tests below need a DIFFERENT underlying
+    // tests; the redirect and timeout test below needs a DIFFERENT underlying
     // `reqwest::Client` (a short timeout, or `redirect::Policy::none()`), so
     // `client_at_with_http` lets the caller supply one instead of always
     // building the plain default `reqwest::Client::new()` `client_at` uses.
@@ -2062,9 +1981,10 @@ mod tests {
     }
 
     /// The guard admits the URL; the login, granted 127.0.0.1 alone, refuses
-    /// `localhost` before a byte leaves, and that refusal is unsent.
+    /// `localhost` before a byte leaves, and that refusal is unsent. Any other
+    /// send error may have followed a sent write.
     #[tokio::test]
-    async fn a_write_to_an_ungranted_host_is_not_sent() {
+    async fn only_the_logins_refusal_of_a_write_reads_as_unsent() {
         let server = MockServer::start().await;
         let base = server.uri().replace("127.0.0.1", "localhost");
         let client = client_at(&server, "tok-1").with_test_base(base.clone());
@@ -2075,10 +1995,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, TsError::InvalidRequest(_)), "got {err:?}");
         assert!(server.received_requests().await.unwrap().is_empty());
-    }
 
-    #[test]
-    fn a_send_error_other_than_a_refusal_is_never_read_as_unsent() {
         let closed = tokio_tungstenite::tungstenite::Error::ConnectionClosed;
         let err = unsent(SendError::Socket(closed));
         assert!(matches!(err, TsError::Lost(_)), "got {err:?}");
@@ -2176,73 +2093,55 @@ mod tests {
         }
     }
 
+    /// Proves the two MECHANISMS `TsFuturesBroker`'s order client relies on.
+    /// `redirect::Policy::none()`: a 307 re-POST would silently double-send an
+    /// order (the exact hazard the futures_broker module doc names), so the
+    /// client must return the un-followed 307 itself rather than transparently
+    /// chasing Location. An explicit total timeout: a short test-only one rather
+    /// than waiting out the real production duration, which is pinned separately
+    /// by `futures_broker::ORDER_CLIENT_TIMEOUT`'s own test.
     #[tokio::test]
-    async fn a_post_does_not_follow_a_redirect_when_the_underlying_client_disables_redirects() {
-        // Proves the MECHANISM `TsFuturesBroker`'s order client relies on
-        // (redirect::Policy::none()): a 307 re-POST would silently double-send
-        // an order (the exact hazard the futures_broker module doc names), so
-        // the client must return the un-followed 307 itself rather than
-        // transparently chasing Location.
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
+    async fn a_post_answers_an_unfollowed_redirect_or_its_clients_timeout() {
+        let http = reqwest::Client::builder;
+        for (case, http, answer, want) in [
+            // Deliberately no mock for orders-moved: if the client DID follow the
+            // redirect, the second hop would hit an unmounted path and this test
+            // would see status 404, not 307 -- so the row distinguishes "did not
+            // follow" from "followed" rather than trusting client construction alone.
+            (
+                "a redirect under a policy of none",
+                http().redirect(reqwest::redirect::Policy::none()),
                 ResponseTemplate::new(307)
                     .insert_header("Location", "/v3/orderexecution/orders-moved"),
-            )
-            .mount(&server)
-            .await;
-        // Deliberately no mock for orders-moved: if the client DID follow the
-        // redirect, the second hop would hit an unmounted path and this test
-        // would see status 404, not 307 -- so the assertion below
-        // distinguishes "did not follow" from "followed" rather than trusting
-        // client construction alone.
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
-        let client = client_at_with_http(&server, "tok-1", http);
-        let url = format!("{}/v3/orderexecution/orders", server.uri());
-        let err = client
-            .post_json(&url, &serde_json::json!({}))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, TsError::Api { status: 307, .. }),
-            "expected the UN-followed 307 itself, got {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_post_surfaces_a_client_side_timeout_as_a_transport_error() {
-        // Proves the MECHANISM `TsFuturesBroker`'s order client relies on (an
-        // explicit total timeout, per futures_broker's module doc): this uses
-        // a short test-only timeout rather than waiting out the real
-        // production duration, which is pinned separately by
-        // `futures_broker::ORDER_CLIENT_TIMEOUT`'s own test.
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
+                "Api 307",
+            ),
+            (
+                "an answer slower than the client's timeout",
+                http().timeout(Duration::from_millis(50)),
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({"OrderID": "x"}))
-                    .set_delay(std::time::Duration::from_millis(300)),
-            )
-            .mount(&server)
-            .await;
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(50))
-            .build()
-            .unwrap();
-        let client = client_at_with_http(&server, "tok-1", http);
-        let url = format!("{}/v3/orderexecution/orders", server.uri());
-        let err = client
-            .post_json(&url, &serde_json::json!({}))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, TsError::Transport(_)),
-            "a client-level timeout must surface as TsError::Transport, got {err:?}"
-        );
+                    .set_delay(Duration::from_millis(300)),
+                "Transport",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v3/orderexecution/orders"))
+                .respond_with(answer)
+                .mount(&server)
+                .await;
+            let client = client_at_with_http(&server, "tok-1", http.build().unwrap());
+            let url = format!("{}/v3/orderexecution/orders", server.uri());
+            let err = client
+                .post_json(&url, &serde_json::json!({}))
+                .await
+                .expect_err(case);
+            let got = match &err {
+                TsError::Api { status, .. } => format!("Api {status}"),
+                TsError::Transport(_) => "Transport".to_string(),
+                other => panic!("{case}: {other:?}"),
+            };
+            assert_eq!(got, want, "{case}: {err:?}");
+        }
     }
 }

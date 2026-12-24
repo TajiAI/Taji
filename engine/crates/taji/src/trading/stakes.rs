@@ -1261,9 +1261,11 @@ mod tests {
     }
 
     /// A figure Taji does not know leaves its clause and its row out, and an
-    /// opening order with no stop is warned of.
+    /// opening order with no stop is warned of. The sentence names the account
+    /// by its name, never its handle, and whether it is live, once. A pair not
+    /// quoted in dollars costs its quote's currency, never dollars.
     #[test]
-    fn an_orders_stakes_read_its_dollars_share_stop_and_risk() {
+    fn an_orders_stakes_read_its_account_dollars_share_stop_and_risk() {
         let limit =
             |price: &str, side: &str| aapl(json!({ "Limit": price }), side, "10", json!([]));
         let market = || aapl(json!("Market"), "Buy", "10", json!([]));
@@ -1442,6 +1444,44 @@ mod tests {
         );
         assert_eq!(stakes.verb, "Replace order", "a replacing draft");
         assert_eq!(stakes.rationale.as_deref(), Some("Breakout over 184"));
+
+        for (row, said) in [
+            (
+                json!({ "id": "a1", "brokerage": "alpaca", "live": true }),
+                "Alpaca (live)",
+            ),
+            (
+                json!({ "id": "a1", "brokerage": "alpaca", "alias": "IRA", "live": false }),
+                "IRA (paper)",
+            ),
+            (
+                json!({ "id": "a1", "brokerage": "alpaca", "alias": "Alpaca paper ····0007", "live": false }),
+                "Alpaca paper ····0007",
+            ),
+        ] {
+            let beside = Beside {
+                account: row,
+                ..Beside::default()
+            };
+            let sentence = card(&order, beside).sentence;
+            let head = format!("Buy 10 AAPL at 185.00 limit on {said} · $1,850.00");
+            assert!(sentence.starts_with(&head), "{sentence}");
+        }
+
+        for (pair, cost, dollars) in [
+            ("BTC/USD", "$1,000.00", Some(d("1000.00"))),
+            ("ETH/BTC", "1,000 BTC", None),
+        ] {
+            let order = kind(json!({ "Order": {
+                "instrument": { "Crypto": { "pair": pair } }, "side": "Buy", "qty": "2",
+                "entry": { "Limit": "500.00" }, "tif": "Gtc" } }));
+            let stakes = card(&order, Beside::default());
+            assert_eq!(stakes.notional, dollars, "{pair}");
+            assert!(
+                labelled(&stakes).contains(&("Cost", cost, false)),
+                "{stakes:?}"
+            );
+        }
     }
 
     /// The sentence and `Position` say what the order does to the position in
@@ -1775,54 +1815,6 @@ mod tests {
             assert!(
                 labelled(&stakes).contains(&want),
                 "no {want:?} in {stakes:?}"
-            );
-        }
-    }
-
-    /// The sentence names the account by its name, never its handle, and
-    /// whether it is live, once.
-    #[test]
-    fn the_sentence_says_the_account_and_whether_it_is_live() {
-        let order = aapl(json!({ "Limit": "185" }), "Buy", "10", json!([]));
-        for (row, said) in [
-            (
-                json!({ "id": "a1", "brokerage": "alpaca", "live": true }),
-                "Alpaca (live)",
-            ),
-            (
-                json!({ "id": "a1", "brokerage": "alpaca", "alias": "IRA", "live": false }),
-                "IRA (paper)",
-            ),
-            (
-                json!({ "id": "a1", "brokerage": "alpaca", "alias": "Alpaca paper ····0007", "live": false }),
-                "Alpaca paper ····0007",
-            ),
-        ] {
-            let beside = Beside {
-                account: row,
-                ..Beside::default()
-            };
-            let sentence = card(&order, beside).sentence;
-            let head = format!("Buy 10 AAPL at 185.00 limit on {said} · $1,850.00");
-            assert!(sentence.starts_with(&head), "{sentence}");
-        }
-    }
-
-    /// A pair not quoted in dollars costs its quote's currency, never dollars.
-    #[test]
-    fn a_pair_is_figured_in_what_it_is_quoted_in() {
-        for (pair, cost, dollars) in [
-            ("BTC/USD", "$1,000.00", Some(d("1000.00"))),
-            ("ETH/BTC", "1,000 BTC", None),
-        ] {
-            let order = kind(json!({ "Order": {
-                "instrument": { "Crypto": { "pair": pair } }, "side": "Buy", "qty": "2",
-                "entry": { "Limit": "500.00" }, "tif": "Gtc" } }));
-            let stakes = card(&order, Beside::default());
-            assert_eq!(stakes.notional, dollars, "{pair}");
-            assert!(
-                labelled(&stakes).contains(&("Cost", cost, false)),
-                "{stakes:?}"
             );
         }
     }
@@ -2226,8 +2218,10 @@ mod tests {
         }
     }
 
+    /// A link names its venue and its account's type. A preference says which it
+    /// changes: the data sources asked first, or the account orders go to.
     #[test]
-    fn a_link_reads_its_venue_and_account_type() {
+    fn a_link_reads_its_venue_and_account_type_and_a_preference_what_it_changes() {
         let stakes = of_act(
             "link/venue/link",
             &json!({ "venue": "alpaca", "env": "paper", "key": "PK-SECRET" }),
@@ -2243,12 +2237,7 @@ mod tests {
                 ("Account type", "Paper", false)
             ]
         );
-    }
 
-    /// A preference says which it changes: the data sources asked first, or
-    /// the account orders go to.
-    #[test]
-    fn a_preference_reads_the_data_sources_or_the_account_it_changes() {
         let prefer = |body: Value| of_act("link/prefer", &body, None, "");
         for (over, word) in [("class", "equity"), ("product", "news")] {
             let data = prefer(json!({ "kind": "data", over: word, "value": ["alpaca", "toy"] }));

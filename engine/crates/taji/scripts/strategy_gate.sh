@@ -17,7 +17,7 @@
 # `snapshot/` put back while Taji is closed arm nothing at the next unlock).
 # Rows run below the wire where a booted kernel cannot show them, or only by waiting out the restart backoff:
 # `crash_held` (an armed child's fifth exit in ten minutes, its 1, 2, 4 and 8 s backoffs on paused time, holds its row
-# `crashed` with no sixth start), `crash_resume` (your resume starts it again), `crash_listed` (the row listed `held`
+# `crashed` with no sixth start until your resume starts it again), `crash_listed` (the row listed `held`
 # `crashed`, and the resume route's answer); `halt_fires_exit` (its sim prices nothing, so
 # no stop it holds fires: the trading root's own test holds a seat, prints through its stop and sees the position
 # closed) and `park` (no wire call drops its trading root: the kernel's own test changes a credential, the lane is told
@@ -61,9 +61,8 @@ below() { # <row> <crate> <test> [flag]
   check $ok "$1 ($2 $3)"
   [ $ok = 0 ] || tail -30 "$GATE/$1.log"
 }
-below crash_held taji strategies::armed::heavy_children::five_exits_in_ten_minutes_hold_the_row
-below crash_resume taji strategies::armed::heavy_children::resume_starts_an_off_child_again
-below crash_listed taji strategies::halt::tests::a_resume_lifts_crashed_through_the_route
+below crash_held taji strategies::armed::heavy_children::five_exits_in_ten_minutes_hold_the_row_until_a_resume_starts_its_child_again
+below crash_listed taji strategies::halt::tests::a_resume_lifts_crashed_and_plugin_off_once_its_plugin_is_on
 below halt_fires_exit taji-trading exits::tests::a_requested_halt_still_fires_a_held_stop
 below park taji trading::tests::a_credential_change_parks_and_reseats
 below door taji-trading strategy::tests::the_doors_checks_per_place --ignored

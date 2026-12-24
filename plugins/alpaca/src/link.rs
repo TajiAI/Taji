@@ -517,145 +517,77 @@ mod tests {
         decode_envelopes_msgpack(&bytes).expect("decode msgpack fixture")
     }
 
+    /// What each stage of the probe reads off one frame, text or msgpack: the connect whether it
+    /// may go on, the auth whether the login is in, the subscribe the tier. Only a 409,
+    /// "insufficient subscription", proves Basic; only an ack naming the probed symbol or a trade
+    /// proves Algo Trader Plus; any other error is `Undetected`, never a guessed tier; and a frame
+    /// that answers nothing keeps the stage reading, to the first envelope it knows.
     #[test]
-    fn classify_connect_frame_handles_text_and_msgpack() {
-        for (case, json, want) in [
+    fn each_probe_stage_classifies_a_frame_by_proof_alone() {
+        use super::{AuthOutcome as Auth, SubscribeOutcome as Sub};
+        const NOTHING: (Option<bool>, Option<Auth>, Option<Sub>) = (None, None, None);
+        const PROOF: (Option<bool>, Option<Auth>, Option<Sub>) =
+            (None, None, Some(Sub::AlgoTraderPlus));
+        let success = (Some(true), Some(Auth::Continue), None);
+        let basic = (Some(false), Some(Auth::Basic), Some(Sub::Basic));
+        let undetected = (Some(false), Some(Auth::Undetected), Some(Sub::Undetected));
+        for (json, want) in [
+            (r#"[{"T":"success","msg":"connected"}]"#, success),
+            (r#"[{"T":"success","msg":"authenticated"}]"#, success),
             (
-                "success",
-                r#"[{"T":"success","msg":"connected"}]"#,
-                Some(true),
-            ),
-            (
-                "error 500",
-                r#"[{"T":"error","code":500,"msg":"internal"}]"#,
-                Some(false),
-            ),
-            (
-                "error 401",
-                r#"[{"T":"error","code":401,"msg":"not authenticated"}]"#,
-                Some(false),
-            ),
-            ("unrelated", r#"[{"T":"unrelated"}]"#, None),
-        ] {
-            assert_eq!(
-                classify_connect_frame(&text_envs(json)),
-                want,
-                "{case} text"
-            );
-            assert_eq!(
-                classify_connect_frame(&msgpack_envs(json)),
-                want,
-                "{case} msgpack"
-            );
-        }
-    }
-
-    #[test]
-    fn classify_auth_frame_classifies_success_409_and_other_errors() {
-        for (case, json, want) in [
-            (
-                "409 basic",
                 r#"[{"T":"error","code":409,"msg":"insufficient subscription"}]"#,
-                Some(AuthOutcome::Basic),
+                basic,
             ),
             (
-                "406 connection limit",
-                r#"[{"T":"error","code":406,"msg":"connection limit exceeded"}]"#,
-                Some(AuthOutcome::Undetected),
-            ),
-            (
-                "402 auth failed",
-                r#"[{"T":"error","code":402,"msg":"auth failed"}]"#,
-                Some(AuthOutcome::Undetected),
-            ),
-            (
-                "malformed error with no code",
-                r#"[{"T":"error","msg":"weird, no code field"}]"#,
-                Some(AuthOutcome::Undetected),
-            ),
-            (
-                "success",
-                r#"[{"T":"success","msg":"authenticated"}]"#,
-                Some(AuthOutcome::Continue),
-            ),
-            (
-                "multiple envelopes classify first recognized",
                 r#"[{"T":"unrelated"},{"T":"error","code":409,"msg":"x"}]"#,
-                Some(AuthOutcome::Basic),
+                basic,
             ),
-        ] {
-            assert_eq!(classify_auth_frame(&text_envs(json)), want, "{case} text");
-            assert_eq!(
-                classify_auth_frame(&msgpack_envs(json)),
-                want,
-                "{case} msgpack"
-            );
-        }
-        for code in [404, 401, 400, 500] {
-            let json = format!(r#"[{{"T":"error","code":{code},"msg":"x"}}]"#);
-            assert_eq!(
-                classify_auth_frame(&text_envs(&json)),
-                Some(AuthOutcome::Undetected),
-                "code {code} must floor to Undetected"
-            );
-        }
-    }
-
-    #[test]
-    fn classify_subscribe_frame_requires_positive_proof_or_409() {
-        for (case, json, want) in [
+            (r#"[{"T":"error","code":500,"msg":"internal"}]"#, undetected),
             (
-                "409 basic",
-                r#"[{"T":"error","code":409,"msg":"insufficient subscription"}]"#,
-                Some(SubscribeOutcome::Basic),
+                r#"[{"T":"error","code":401,"msg":"not authenticated"}]"#,
+                undetected,
             ),
             (
-                "subscription ack for SPY",
-                r#"[{"T":"subscription","trades":["SPY"]}]"#,
-                Some(SubscribeOutcome::AlgoTraderPlus),
+                r#"[{"T":"error","code":406,"msg":"connection limit exceeded"}]"#,
+                undetected,
             ),
             (
-                "bare trade frame",
-                r#"[{"T":"t","S":"SPY","p":480.5,"s":10}]"#,
-                Some(SubscribeOutcome::AlgoTraderPlus),
+                r#"[{"T":"error","code":402,"msg":"auth failed"}]"#,
+                undetected,
             ),
             (
-                "other error 500",
-                r#"[{"T":"error","code":500,"msg":"internal"}]"#,
-                Some(SubscribeOutcome::Undetected),
+                r#"[{"T":"error","msg":"weird, no code field"}]"#,
+                undetected,
             ),
-            ("unknown control", r#"[{"T":"unknown_control"}]"#, None),
+            (r#"[{"T":"error","code":404,"msg":"x"}]"#, undetected),
+            (r#"[{"T":"error","code":401,"msg":"x"}]"#, undetected),
+            (r#"[{"T":"error","code":400,"msg":"x"}]"#, undetected),
+            (r#"[{"T":"error","code":500,"msg":"x"}]"#, undetected),
+            (r#"[{"T":"subscription","trades":["SPY"]}]"#, PROOF),
             (
-                "ack for another symbol",
-                r#"[{"T":"subscription","trades":["AAPL"]}]"#,
-                None,
-            ),
-            (
-                "ack with empty trades",
-                r#"[{"T":"subscription","trades":[]}]"#,
-                None,
-            ),
-            (
-                "ack without trades field",
-                r#"[{"T":"subscription","quotes":["SPY"]}]"#,
-                None,
-            ),
-            (
-                "scans all envelopes for confirming ack",
                 r#"[{"T":"unrelated"},{"T":"subscription","trades":["SPY"]}]"#,
-                Some(SubscribeOutcome::AlgoTraderPlus),
+                PROOF,
             ),
+            (r#"[{"T":"t","S":"SPY","p":480.5,"s":10}]"#, PROOF),
+            (r#"[{"T":"subscription","trades":["AAPL"]}]"#, NOTHING),
+            (r#"[{"T":"subscription","trades":[]}]"#, NOTHING),
+            (r#"[{"T":"subscription","quotes":["SPY"]}]"#, NOTHING),
+            (r#"[{"T":"unrelated"}]"#, NOTHING),
+            (r#"[{"T":"unknown_control"}]"#, NOTHING),
         ] {
-            assert_eq!(
-                classify_subscribe_frame(&text_envs(json)),
-                want,
-                "{case} text"
-            );
-            assert_eq!(
-                classify_subscribe_frame(&msgpack_envs(json)),
-                want,
-                "{case} msgpack"
-            );
+            for (wire, envs) in [("text", text_envs(json)), ("msgpack", msgpack_envs(json))] {
+                assert_eq!(
+                    classify_connect_frame(&envs),
+                    want.0,
+                    "connect {wire} {json}"
+                );
+                assert_eq!(classify_auth_frame(&envs), want.1, "auth {wire} {json}");
+                assert_eq!(
+                    classify_subscribe_frame(&envs),
+                    want.2,
+                    "subscribe {wire} {json}"
+                );
+            }
         }
     }
 

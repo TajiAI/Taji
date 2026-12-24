@@ -155,7 +155,7 @@ fn a_closed_devtools_socket_exits_3_while_chrome_runs() {
 }
 
 #[test]
-fn a_taken_port_is_refused_before_launch() {
+fn a_port_taken_before_launch_or_by_a_listener_not_chromes_is_refused() {
     let setup = Setup::new("taken", |dir| {
         format!("#!/bin/sh\ntouch '{}'\n", dir.join("launched").display())
     });
@@ -167,10 +167,7 @@ fn a_taken_port_is_refused_before_launch() {
         format!("port {} is taken", setup.port)
     );
     assert!(!setup.dir.join("launched").exists());
-}
 
-#[test]
-fn a_listener_that_is_not_chromes_is_refused() {
     // Chrome sleeps; the port is served by a process its shell let go of, so not Chrome's descendant.
     let setup = Setup::new("stranger", |_| fake("file", true));
     let out = setup.output();

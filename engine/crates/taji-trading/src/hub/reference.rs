@@ -1907,10 +1907,11 @@ mod tests {
         assert_eq!(answer.parts[0].rows.batch().expect("rows").num_rows(), 1);
     }
 
-    /// A search row carries its exchange's MIC, and none where the kernel
-    /// cannot name one.
+    /// A search row carries its exchange's MIC, none where the kernel cannot
+    /// name one, and its item: TradeStation's crypto pair list names `BTCUSD`,
+    /// its row the pair as the item grammar spells it, `crypto:BTC/USD`.
     #[test]
-    fn a_search_row_carries_its_exchanges_mic() {
+    fn a_search_row_carries_its_exchanges_mic_and_its_pairs_slashed_item() {
         let body = json!({"listed": [
             {"symbol": "AAPL", "exchange": "NASDAQ"},
             {"symbol": "SPY", "exchange": "NYSE Arca"},
@@ -1920,30 +1921,17 @@ mod tests {
         let rows = super::searched(InstrumentClass::Equity, &body, Vec::new(), AT);
         let mics: Vec<Option<&str>> = rows.iter().map(|r| r.mic.as_deref()).collect();
         assert_eq!(mics, [Some("XNAS"), Some("ARCX"), None, None]);
-    }
 
-    /// TradeStation's crypto pair list names `BTCUSD`; its search row holds
-    /// the pair as the item grammar spells it, `crypto:BTC/USD`.
-    #[test]
-    fn a_tradestation_crypto_search_row_names_its_slashed_item() {
         let body = json!({"rows": [{"symbol": "BTCUSD", "tradable": false}], "class": "crypto"});
-        let rows = super::typed(
+        let pairs = super::typed(
             DataProduct::Search,
             InstrumentClass::Crypto,
             Some(taji_tradestation::provider()),
             &body,
         )
         .expect("rows");
-        let text = |name: &str| {
-            rows.column_by_name(name)
-                .unwrap()
-                .as_string::<i32>()
-                .iter()
-                .map(|v| v.map(str::to_string))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(text("symbol"), [Some("BTC/USD".to_string())]);
-        assert_eq!(text("item"), [Some("crypto:BTC/USD".to_string())]);
+        assert_eq!(texts(&pairs, "symbol"), ["BTC/USD"]);
+        assert_eq!(items(&pairs), [Some("crypto:BTC/USD".to_string())]);
     }
 
     /// A tick row is cut until it is known: Databento's at its receipt, an

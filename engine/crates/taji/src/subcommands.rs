@@ -1078,8 +1078,9 @@ mod tests {
         args.iter().map(ToString::to_string).collect()
     }
 
+    /// `quit` takes `--yes` alone; both are refused before they reach any port.
     #[test]
-    fn ui_refuses_what_it_cannot_put_in_the_url() {
+    fn ui_refuses_what_it_cannot_put_in_the_url_and_quit_all_but_yes() {
         for bad in [
             vec!["--target".to_string(), format!("{DESK}/breakout")],
             words(&["--form", "chart", "--target", "not-a-uuid/breakout"]),
@@ -1109,6 +1110,10 @@ mod tests {
             Some((true, false, None, None))
         );
         assert_eq!(run("setup", &words(&["--form", "vault"])), 1);
+
+        assert_eq!(run("quit", &words(&["--now"])), 1);
+        assert_eq!(run("quit", &words(&["7780"])), 1);
+        assert_eq!(run("quit", &words(&["--yes", "--yes"])), 1);
     }
 
     #[test]
@@ -1136,18 +1141,6 @@ mod tests {
             assert_eq!(told(ask), Some(format!("taji {}", crate::VERSION)));
         }
         assert_eq!(told("ui"), None);
-    }
-
-    /// The installer stops on the code a quit refused over held exits answers,
-    /// which no other end of `taji` shares.
-    #[test]
-    fn held_exits_have_an_exit_code_of_their_own_and_the_installer_reads_it() {
-        assert!(![0, 1, 2].contains(&HOLDS_EXITS), "{HOLDS_EXITS}");
-        let installer = include_str!("../../../../window/taji.nsi");
-        assert!(
-            installer.contains(&format!("${{If}} $0 == {HOLDS_EXITS}\n")),
-            "taji.nsi reads another code"
-        );
     }
 
     #[test]
@@ -1208,14 +1201,6 @@ mod tests {
         }
     }
 
-    /// `quit` takes `--yes` alone; refused before it reaches any port.
-    #[test]
-    fn quit_takes_nothing_after_it_but_yes() {
-        assert_eq!(run("quit", &words(&["--now"])), 1);
-        assert_eq!(run("quit", &words(&["7780"])), 1);
-        assert_eq!(run("quit", &words(&["--yes", "--yes"])), 1);
-    }
-
     fn token_in(dir: &Path) -> std::path::PathBuf {
         let token = dir.join("wire-token");
         std::fs::write(&token, "test-token\n").unwrap();
@@ -1263,8 +1248,14 @@ mod tests {
     }
 
     /// A kernel is asked until it answers, or until the limit as it is by then.
+    /// The window said "Taji did not open" over a kernel that answered a
+    /// minute later, one `taji ui` had started, or one whose state that one
+    /// left to it (exit 0). One that failed, or left a state no kernel holds,
+    /// is waited for no longer. The wait's failure says why the kernel it
+    /// started left, in the last line it wrote to stderr, which no one else
+    /// reads.
     #[test]
-    fn a_kernel_is_waited_for_until_it_answers_or_the_limit() {
+    fn a_kernel_is_waited_for_until_it_answers_or_its_limit_and_the_failure_says_why_it_left() {
         let mut asked = 0;
         let ask = |_| {
             asked += 1;
@@ -1274,14 +1265,7 @@ mod tests {
         let mut limits = [Duration::MAX, Duration::ZERO].into_iter();
         let left = || limits.next().expect("the wait ended");
         assert_eq!(answered(left, |_| None), None);
-    }
 
-    /// The window said "Taji did not open" over a kernel that answered a
-    /// minute later, one `taji ui` had started, or one whose state that one
-    /// left to it (exit 0). One that failed, or left a state no kernel holds,
-    /// is waited for no longer.
-    #[test]
-    fn a_kernel_still_starting_is_waited_for_past_the_wait() {
         let dir = tempfile::tempdir().unwrap();
         // This test program, which leaves with 0 on `--help` and not on an unknown flag.
         let start = |flag: &str| {
@@ -1301,12 +1285,7 @@ mod tests {
         assert_eq!(limit(Some(&mut failed), dir.path()), UI_WAIT);
         drop(another);
         assert_eq!(limit(Some(&mut left), dir.path()), UI_WAIT);
-    }
 
-    /// The wait's failure says why the kernel it started left, in the last
-    /// line it wrote to stderr, which no one else reads.
-    #[test]
-    fn the_unanswered_wait_names_the_kernels_last_stderr_line() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!unanswered(dir.path()).contains(": "), "nothing said yet");
         std::fs::write(
@@ -1417,29 +1396,10 @@ mod tests {
         (port, hold, polled, served)
     }
 
+    /// `--yes` asks the kernel to stop the exits it holds; without it, nothing
+    /// is. With no token or no listener there is no kernel to ask.
     #[test]
-    fn quit_with_no_token_or_no_listener_has_nothing_to_stop() {
-        let tmp = tempfile::tempdir().unwrap();
-        // No token: nothing of this state dir's runs, whatever listens on the
-        // port, and nothing is asked of it.
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let said = stop(port, &tmp.path().join("wire-token"), HANG, false);
-        assert!(said.is_ok(), "{said:?}");
-        assert!(
-            listener
-                .accept()
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
-        );
-        // A token and no listener, as on port 1: the kernel that wrote it is gone.
-        let said = stop(1, &token_in(tmp.path()), HANG, false);
-        assert!(said.is_ok(), "{said:?}");
-    }
-
-    /// `--yes` asks the kernel to stop the exits it holds; without it, nothing is.
-    #[test]
-    fn quit_posts_ui_quit_under_the_token_and_waits_for_the_listener_to_close() {
+    fn quit_posts_ui_quit_under_the_token_and_waits_for_the_close_or_has_nothing_to_stop() {
         for (yes, body) in [(false, "{}"), (true, r#"{"stop_exits":true}"#)] {
             eprintln!("case: yes {yes}");
             let tmp = tempfile::tempdir().unwrap();
@@ -1467,6 +1427,23 @@ mod tests {
                 "yes {yes}: {request}"
             );
         }
+
+        let tmp = tempfile::tempdir().unwrap();
+        // No token: nothing of this state dir's runs, whatever listens on the
+        // port, and nothing is asked of it.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let said = stop(port, &tmp.path().join("wire-token"), HANG, false);
+        assert!(said.is_ok(), "{said:?}");
+        assert!(
+            listener
+                .accept()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        // A token and no listener, as on port 1: the kernel that wrote it is gone.
+        let said = stop(1, &token_in(tmp.path()), HANG, false);
+        assert!(said.is_ok(), "{said:?}");
     }
 
     /// A kernel that answers each request by `answer(<request line>)` with a
@@ -1599,10 +1576,11 @@ mod tests {
     }
 
     /// A kernel holding exits refuses a quit that does not stop them: `taji
-    /// quit` says what it holds and how to stop them anyway. Any other refusal,
-    /// or a listener that stays, fails it too.
+    /// quit` says what it holds and how to stop them anyway. The installer stops
+    /// on the code that quit answers, which no other end of `taji` shares. Any
+    /// other refusal, or a listener that stays, fails it too.
     #[test]
-    fn quit_fails_on_held_exits_a_refusal_or_a_listener_that_stays() {
+    fn quit_fails_on_held_exits_the_installer_knows_a_refusal_or_a_listener_that_stays() {
         let tmp = tempfile::tempdir().unwrap();
         let reason = "Taji holds 1 exit: AMD stop 95 on taji_sim. It is not sent while Taji is closed; positions stay open";
         let (port, hold, served) = scripted(move |_| {
@@ -1633,6 +1611,13 @@ mod tests {
                 "{status}: {said:?}"
             );
         }
+
+        assert!(![0, 1, 2].contains(&HOLDS_EXITS), "{HOLDS_EXITS}");
+        let installer = include_str!("../../../../window/taji.nsi");
+        assert!(
+            installer.contains(&format!("${{If}} $0 == {HOLDS_EXITS}\n")),
+            "taji.nsi reads another code"
+        );
     }
 
     #[cfg(unix)]

@@ -362,8 +362,10 @@ mod tests {
         (base, seen)
     }
 
+    /// A URL draws its own scope's budget: the clock's, the data host's, and trading's for the
+    /// rest. Every scope answers with its quota and its draws.
     #[test]
-    fn a_clock_url_draws_the_clock_budget_and_a_data_url_the_data_one() {
+    fn a_url_draws_its_scopes_budget_and_every_scope_states_its_draws() {
         let data = "https://data.alpaca.markets";
         let trading = "https://paper-api.alpaca.markets";
         assert_eq!(
@@ -381,10 +383,7 @@ mod tests {
         );
         assert_eq!(scope(&format!("{trading}/v2/orders"), data), Scope::Trading);
         assert_eq!(scope(&format!("{trading}/v2/account"), ""), Scope::Trading);
-    }
 
-    #[test]
-    fn every_scope_answers_with_its_draws() {
         let all = RateLimits::new().spend();
         let names: Vec<_> = all.iter().map(|s| (s.name.as_str(), s.quota)).collect();
         assert_eq!(
@@ -469,18 +468,11 @@ mod tests {
         );
     }
 
-    /// Only the login's named refusal reads as unsent: an error it raises
-    /// another way may follow bytes that left.
-    #[test]
-    fn a_send_error_but_a_refusal_is_never_unsent() {
-        let socket = SendError::Socket(tokio_tungstenite::tungstenite::Error::ConnectionClosed);
-        assert!(matches!(unanswered(socket), Sent::Lost(_)));
-        let refused = SendError::Refused("alpaca: not granted".into());
-        assert!(matches!(unanswered(refused), Sent::Refused(_)));
-    }
-
+    /// What reads as unsent never left: a budget's hold, which stops the request before the
+    /// vendor sees it, and the login's named refusal. An error the login raises another way may
+    /// follow bytes that left, so it is `Lost`.
     #[tokio::test]
-    async fn a_held_read_is_refused_without_a_send() {
+    async fn only_a_hold_or_a_refusal_reads_as_unsent() {
         let (base, seen) = counting(200).await;
         let limits = RateLimits::new();
         limits
@@ -490,6 +482,11 @@ mod tests {
         let sent = send(&limits, &login(), Kind::Read, Scope::Trading, req).await;
         assert!(matches!(sent, Err(Sent::Held(_))), "{sent:?}");
         assert_eq!(seen.load(Ordering::SeqCst), 0);
+
+        let refused = SendError::Refused("alpaca: not granted".into());
+        assert!(matches!(unanswered(refused), Sent::Refused(_)));
+        let socket = SendError::Socket(tokio_tungstenite::tungstenite::Error::ConnectionClosed);
+        assert!(matches!(unanswered(socket), Sent::Lost(_)));
     }
 
     /// A login's clients share one set however often they ask, and an equal

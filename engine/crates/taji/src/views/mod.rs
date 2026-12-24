@@ -439,8 +439,12 @@ pub(crate) mod tests {
         rows.iter().map(|row| row.id.as_str()).collect()
     }
 
+    /// A watch of `positions` hears a snapshot, the totals the rows' sum, then
+    /// only the rows a mark touches. A closed row goes whether the snapshot held
+    /// it or a mark alone sent it, its symbol opened and closed between two
+    /// account fires.
     #[tokio::test(flavor = "multi_thread")]
-    async fn positions_answer_a_snapshot_then_only_touched_rows() {
+    async fn positions_answer_a_snapshot_then_only_touched_rows_and_a_closed_one_gone() {
         let (_dir, model) = held().await;
         let changes = Stamper::booted();
         let host = host_over(&model, &changes);
@@ -479,6 +483,53 @@ pub(crate) mod tests {
             "RKLB is untouched"
         );
         assert_eq!(touched[0].body.as_ref().unwrap()["mark"], "220.00");
+
+        model
+            .place_at_market(
+                &"equity:RKLB".parse().unwrap(),
+                Side::Sell,
+                Decimal::from(100),
+                false,
+            )
+            .await
+            .expect("the sim fills at market");
+        let _ = changes.send(ModelEvent::Changed {
+            path: format!("trading/{ACCOUNT}/account"),
+        });
+        let fired = next(&mut rows).await;
+        let gone = fired.iter().find(|row| row.id == rklb).unwrap();
+        assert_eq!(gone.body, None, "{fired:?}");
+
+        let tsla = format!("{ACCOUNT}/TSLA");
+        model.mark("TSLA", Decimal::new(25_000, 2), taji_types::clock::now());
+        model
+            .place_at_market(
+                &"equity:TSLA".parse().unwrap(),
+                Side::Buy,
+                Decimal::from(10),
+                false,
+            )
+            .await
+            .expect("the sim fills at market");
+        model.marks().sync();
+        model.marks().tick("TSLA", Decimal::new(25_100, 2), 1);
+        let sent = next(&mut rows).await;
+        assert!(ids(&sent).contains(&tsla.as_str()), "{sent:?}");
+        model
+            .place_at_market(
+                &"equity:TSLA".parse().unwrap(),
+                Side::Sell,
+                Decimal::from(10),
+                false,
+            )
+            .await
+            .expect("the sim fills at market");
+        let _ = changes.send(ModelEvent::Changed {
+            path: format!("trading/{ACCOUNT}/account"),
+        });
+        let fired = next(&mut rows).await;
+        let gone = fired.iter().find(|row| row.id == tsla);
+        assert_eq!(gone.map(|row| &row.body), Some(&None), "{fired:?}");
     }
 
     /// A row with no mark states no open P&L, so a total over it would
@@ -572,67 +623,6 @@ pub(crate) mod tests {
         ] {
             assert_eq!(streamed[field], read[field], "{field}");
         }
-    }
-
-    /// A closed row goes whether the snapshot held it or a mark alone sent it,
-    /// its symbol opened and closed between two account fires.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_closed_row_is_sent_gone() {
-        let (_dir, model) = held().await;
-        let changes = Stamper::booted();
-        let host = host_over(&model, &changes);
-        let (sink, mut rows) = mpsc::unbounded_channel();
-        let _watch = host.watch("positions", ACCOUNT, sink).unwrap();
-        next(&mut rows).await;
-        model
-            .place_at_market(
-                &"equity:RKLB".parse().unwrap(),
-                Side::Sell,
-                Decimal::from(100),
-                false,
-            )
-            .await
-            .expect("the sim fills at market");
-        let _ = changes.send(ModelEvent::Changed {
-            path: format!("trading/{ACCOUNT}/account"),
-        });
-        let fired = next(&mut rows).await;
-        let gone = fired
-            .iter()
-            .find(|row| row.id == format!("{ACCOUNT}/RKLB"))
-            .unwrap();
-        assert_eq!(gone.body, None, "{fired:?}");
-
-        let tsla = format!("{ACCOUNT}/TSLA");
-        model.mark("TSLA", Decimal::new(25_000, 2), taji_types::clock::now());
-        model
-            .place_at_market(
-                &"equity:TSLA".parse().unwrap(),
-                Side::Buy,
-                Decimal::from(10),
-                false,
-            )
-            .await
-            .expect("the sim fills at market");
-        model.marks().sync();
-        model.marks().tick("TSLA", Decimal::new(25_100, 2), 1);
-        let sent = next(&mut rows).await;
-        assert!(ids(&sent).contains(&tsla.as_str()), "{sent:?}");
-        model
-            .place_at_market(
-                &"equity:TSLA".parse().unwrap(),
-                Side::Sell,
-                Decimal::from(10),
-                false,
-            )
-            .await
-            .expect("the sim fills at market");
-        let _ = changes.send(ModelEvent::Changed {
-            path: format!("trading/{ACCOUNT}/account"),
-        });
-        let fired = next(&mut rows).await;
-        let gone = fired.iter().find(|row| row.id == tsla);
-        assert_eq!(gone.map(|row| &row.body), Some(&None), "{fired:?}");
     }
 
     struct Doomed;

@@ -671,8 +671,11 @@ mod tests {
         assert!(signed_live_grant(&bench, "buyer"));
     }
 
+    /// A live arm needs the open lane, then its plugin's live grant: the form
+    /// names what is missing in that order, and says on its first line
+    /// whether the plugin is opted in, so its digest moves with the grant.
     #[test]
-    fn a_live_arm_is_409_live_closed_before_409_live_grant() {
+    fn a_live_arm_is_409_live_closed_before_409_live_grant_and_its_form_moves_with_the_grant() {
         let mut bench = Bench::new(live);
         bench.propose("buyer", "child", "");
         assert_eq!(refusals(&bench, "buyer"), ["live_closed", "live_grant"]);
@@ -688,13 +691,7 @@ mod tests {
             (409, json!("live_grant"))
         );
         assert!(!crate::strategies::arm::tests::armed_at(&bench, "buyer"));
-    }
 
-    #[test]
-    fn the_arm_forms_digest_moves_with_the_grant() {
-        let mut bench = Bench::new(live);
-        bench.open_lane();
-        bench.propose("buyer", "child", "");
         let (_, before) = bench.form(TOKEN, "buyer");
         let said = |form: &Value| -> Vec<String> {
             (form["lines"].as_array().expect("lines").iter())

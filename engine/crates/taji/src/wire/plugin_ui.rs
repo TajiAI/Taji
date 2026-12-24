@@ -497,6 +497,8 @@ mod tests {
     /// The process boundary is the host: `solo.localhost` serves `solo`'s
     /// frame and the frame runtime, each source at its own origin and framed
     /// by the page, and refuses the page, `duo`'s frame and every wire route.
+    /// An id holding `_` (no CSP host character) has its escaped label for host,
+    /// not the raw id.
     #[test]
     fn a_plugins_own_host_serves_its_frames_and_nothing_else() {
         use super::super::tests::TOKEN;
@@ -512,6 +514,14 @@ mod tests {
         let duo = windowed("duo", "");
         let code = package(dir.path(), "duo", &duo, &["ui/index.js", "ui/levels.svg"]);
         (registry.seat(of(&duo), None, Some(&code), Default::default())).expect("seated");
+        let two = windowed("two_part", "");
+        let code = package(
+            dir.path(),
+            "two_part",
+            &two,
+            &["ui/index.js", "ui/levels.svg"],
+        );
+        (registry.seat(of(&two), None, Some(&code), Default::default())).expect("seated");
         let addr = super::super::tests::wire_over(Arc::new(registry));
         let port = addr.port();
         let on = |host: &str, request: &str| {
@@ -566,24 +576,7 @@ mod tests {
             super::super::tests::http(addr, &twice),
             (421, unheard.to_string())
         );
-    }
 
-    /// A plugin id holding `_` (no CSP host character) is served on its
-    /// escaped label, every frame source at that host, and not on the raw id.
-    #[test]
-    fn an_id_with_an_underscore_is_served_on_its_escaped_host() {
-        let dir = tempfile::tempdir().unwrap();
-        let (registry, _) = solo(dir.path());
-        let two = windowed("two_part", "");
-        let code = package(
-            dir.path(),
-            "two_part",
-            &two,
-            &["ui/index.js", "ui/levels.svg"],
-        );
-        (registry.seat(of(&two), None, Some(&code), Default::default())).expect("seated");
-        let addr = super::super::tests::wire_over(Arc::new(registry));
-        let port = addr.port();
         let frame = super::super::tests::head(
             addr,
             &format!(
@@ -597,10 +590,14 @@ mod tests {
             ))),
             "{frame:?}"
         );
-        let raw = format!(
-            "GET /plugin/two_part/frame HTTP/1.1\r\nHost: two_part.localhost:{port}\r\n\r\n"
+        assert_eq!(
+            on(
+                "two_part.localhost",
+                "GET /plugin/two_part/frame HTTP/1.1\r\n\r\n"
+            )
+            .0,
+            421
         );
-        assert_eq!(super::super::tests::http(addr, &raw).0, 421);
     }
 
     /// D2a: on `solo.localhost` a request whose `Origin` is a rebound page's,
@@ -1002,10 +999,12 @@ mod tests {
         }
     }
 
+    /// A frame's document links its package's own files, each under the frame's key where
+    /// it carries a sound one, and names no sheet the package lacks.
     #[test]
-    fn a_keyed_frame_links_its_files_under_its_key_and_drops_an_odd_one() {
+    fn a_frame_links_its_own_files_under_its_key_and_drops_an_odd_one() {
         let dir = tempfile::tempdir().unwrap();
-        let (registry, _) = solo(dir.path());
+        let (registry, code) = solo(dir.path());
         let k = "0a".repeat(32);
         let o = "https://taji.tail-test.ts.net";
         for rest in [
@@ -1049,13 +1048,7 @@ mod tests {
         );
         assert_eq!(key(&format!("solo/frame#?key={k}")), None);
         assert_eq!(key(&format!("solo/frame?key={k}#x")), Some(k.as_str()));
-    }
 
-    /// Without its own sheet the document names none.
-    #[test]
-    fn a_package_without_a_sheet_frames_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let (registry, code) = solo(dir.path());
         std::fs::remove_file(code.join("ui/index.css")).unwrap();
         let (frame, _) = page("solo/frame", O, O, &registry);
         assert_eq!(frame.status, 200);

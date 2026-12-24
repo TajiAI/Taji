@@ -16,7 +16,7 @@ The receiver is any HTTP server you run, or any service that gives you a URL tha
 - The body is `{"text": "<message>"}`, plus `"image": "<base64>"` when the message carries a PNG. The encoding is the standard alphabet with padding ([base64 0.23.1 `STANDARD`](https://docs.rs/base64/0.23.1/base64/engine/general_purpose/constant.STANDARD.html), fetched 2026-12-02). With no image, the `image` key is absent, not `null`.
 - `text` is Markdown, passed through unchanged: the arm keeps the default `Markup::Markdown`, and `render` returns Markdown as given (`engine/crates/taji/src/wire/markup.rs`). It is never cut, because the arm's `text_limit` is `usize::MAX`, so one message is always one `POST`. It can be the empty string when a picture is sent with no caption.
 - Taji sets no `User-Agent`. The workspace builds reqwest with its `gzip` feature, so the request asks for `Accept-Encoding: gzip` ([reqwest 0.13.5 `ClientBuilder`](https://docs.rs/reqwest/0.13.5/reqwest/struct.ClientBuilder.html), fetched 2026-12-02).
-- Redirects are not followed (`Policy::none()` in `plugins/webhook/src/lib.rs`, held by `redirects_are_not_followed`): a `3xx` is not `2xx`, so it fails the send.
+- Redirects are not followed (`Policy::none()` in `plugins/webhook/src/lib.rs`, held by `a_failed_send_says_why_without_the_url`): a `3xx` is not `2xx`, so it fails the send.
 
 **The answer.** Any `2xx` status is success, as RFC 9110 defines the class ([RFC 9110 §15.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3), fetched 2026-12-02); `204 No Content` is fine. The body is optional. When it is a JSON object with an `id`, Taji keeps that id: a string as given, any other JSON value as its JSON text. Otherwise, an empty body or one that is not JSON included, the id is `""`. A body that cannot be read to its end fails the send, as below. The id is what `channels/send` answers in `sent`; nothing else reads it.
 
@@ -92,7 +92,7 @@ The receiver is any HTTP server you run, or any service that gives you a URL tha
 
 No real receiver has been captured: the crate has no `tests` directory or fixture, and the webhook has no step in `engine/crates/taji/scripts/channels_walk.py`, which drives Discord. The exchanges below are test bodies, their values made up.
 
-**The hello** (`link_posts_hello_and_links_on_2xx`, `plugins/webhook/src/lib.rs`):
+**The hello** (`link_posts_hello_and_links_only_when_it_lands`, `plugins/webhook/src/lib.rs`):
 
 ```http
 POST / HTTP/1.1
@@ -101,7 +101,7 @@ Content-Type: application/json
 {"text":"Linked to Taji."}
 ```
 
-The receiver answers `204`, and `link` returns the URL to seal with no owner. The kernel then answers `channels/link` 200 with no `pair`: `{"channel":"webhook"}` (`ChannelLinked`; `an_out_only_arm_is_linked_on_link_and_never_run`, `engine/crates/taji/src/wire/channels.rs`). When the receiver answers `500` instead (`link_refuses_with_send_when_the_hello_does_not_land`), `link` fails with the word `send`, and the kernel answers 502 `channel` with the manifest's sentence: "Your URL did not take Taji's hello. It must answer a POST with a 2xx status within ten seconds."
+The receiver answers `204`, and `link` returns the URL to seal with no owner. The kernel then answers `channels/link` 200 with no `pair`: `{"channel":"webhook"}` (`ChannelLinked`; `an_out_only_arm_is_linked_on_link_and_never_run`, `engine/crates/taji/src/wire/channels.rs`). When the receiver answers `500` instead (`link_posts_hello_and_links_only_when_it_lands`), `link` fails with the word `send`, and the kernel answers 502 `channel` with the manifest's sentence: "Your URL did not take Taji's hello. It must answer a POST with a 2xx status within ten seconds."
 
 **A picture with its caption** (`send_posts_the_text_and_any_image_and_returns_the_id_if_answered`): a PNG whose first bytes are `89 50 4e` goes as
 

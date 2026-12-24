@@ -874,16 +874,6 @@ mod heavy_tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_rustc_exiting_101_without_json_answers_the_compiler_failed() {
-        let tc = stand_in("101", "echo 'thread main panicked' >&2\nexit 101");
-        let d = build(&tc, RSI, LIMITS).err().unwrap();
-        assert_eq!(d.len(), 1, "{d:?}");
-        assert_eq!(d[0].message, "the compiler failed (exit status: 101)");
-        assert_eq!(d[0].line, 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn rendered_text_is_cut_at_a_mebibyte_on_a_character_and_an_over_long_line_is_dropped() {
         let error = |rendered: &str| {
             format!(
@@ -918,16 +908,19 @@ mod heavy_tests {
         }
     }
 
+    /// Each stand-in rustc exits 101 with a panic and no JSON.
     #[cfg(unix)]
     #[test]
-    fn two_compiles_started_at_once_run_one_after_the_other() {
+    fn compiles_run_one_after_the_other_and_a_rustc_exiting_without_json_answers_it_failed() {
         use std::sync::{Arc, Barrier};
         let log = std::env::temp_dir().join(format!("taji-rustc-order-{}.log", std::process::id()));
         let _ = std::fs::remove_file(&log);
         let l = log.display();
         let tc = Arc::new(stand_in(
             "order",
-            &format!("echo start >> {l}\n/bin/sleep 0.3\necho end >> {l}\nexit 101"),
+            &format!(
+                "echo start >> {l}\n/bin/sleep 0.3\necho end >> {l}\necho 'thread main panicked' >&2\nexit 101"
+            ),
         ));
         let barrier = Arc::new(Barrier::new(2));
         let threads: Vec<_> = (0..2)
@@ -940,10 +933,10 @@ mod heavy_tests {
             })
             .collect();
         for t in threads {
-            assert_eq!(
-                t.join().unwrap()[0].message,
-                "the compiler failed (exit status: 101)"
-            );
+            let d = t.join().unwrap();
+            assert_eq!(d.len(), 1, "{d:?}");
+            assert_eq!(d[0].message, "the compiler failed (exit status: 101)");
+            assert_eq!(d[0].line, 0);
         }
         assert_eq!(
             std::fs::read_to_string(&log).unwrap(),
@@ -953,9 +946,9 @@ mod heavy_tests {
 
     /// The cache names a module by the bundle id and its source, so one changed byte of `shim.rs`, or one
     /// changed argument, a path's remapped prefix included, names every module afresh; a copy of the same
-    /// files does not.
+    /// files does not. One that could not be read is read again next time, so a passing failure is no lasting one.
     #[test]
-    fn one_byte_of_the_shim_or_one_rustc_flag_changed_moves_the_bundle_id() {
+    fn a_bundle_id_moves_with_a_byte_of_the_shim_or_a_rustc_flag_and_is_read_again_once_failed() {
         let real = toolchain();
         let id = real.id(&unlocated()).unwrap();
         assert_eq!(bundle_id().unwrap(), id);
@@ -990,17 +983,12 @@ mod heavy_tests {
             id
         );
         assert_ne!(changed("/=taji/", "/=sdk/"), id);
-    }
 
-    /// A bundle id that could not be read is read again next time, so a passing failure is no lasting one.
-    #[test]
-    fn a_bundle_id_that_failed_is_read_again() {
-        let real = toolchain();
         let dead = Toolchain::at(real.sysroot.join("no-rustc"), real.sysroot.clone());
-        let id = OnceLock::new();
-        let failed = once(&id, || dead.id(&unlocated())).expect_err("no rustc there");
+        let read = OnceLock::new();
+        let failed = once(&read, || dead.id(&unlocated())).expect_err("no rustc there");
         assert!(failed.starts_with("cannot start"), "{failed}");
-        assert_eq!(once(&id, || real.id(&unlocated())), real.id(&unlocated()));
+        assert_eq!(once(&read, || real.id(&unlocated())), Ok(id));
     }
 
     /// A binary with no bundle beside it answers that the install is incomplete, in a debug build too: a copy

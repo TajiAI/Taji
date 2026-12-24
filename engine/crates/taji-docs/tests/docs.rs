@@ -196,6 +196,8 @@ fn is_adr(path: &str) -> bool {
     path.starts_with("docs/decisions/") && path != "docs/decisions/README.md"
 }
 
+/// `docs/README.md` links every page under `docs/`, an ADR its own index, and `llms.txt` every
+/// page `docs/README.md` does, so an agent reading it misses none.
 #[test]
 fn every_page_is_indexed() {
     let mut files = Vec::new();
@@ -233,23 +235,11 @@ fn every_page_is_indexed() {
     for path in ROOT.iter().filter(|path| !root().join(path).is_file()) {
         problems.push(format!("{path}: missing"));
     }
+    let for_agents = linked_files("llms.txt");
+    for page in docs_index.difference(&for_agents) {
+        problems.push(format!("{}: not in llms.txt", page.display()));
+    }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
-}
-
-/// `llms.txt` indexes every page `docs/README.md` does, so an agent reading it misses none.
-#[test]
-fn llms_txt_indexes_the_docs() {
-    let indexed = linked_files("llms.txt");
-    let missing: Vec<String> = linked_files("docs/README.md")
-        .into_iter()
-        .filter(|page| !indexed.contains(page))
-        .map(|page| page.display().to_string())
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "not in llms.txt:\n{}",
-        missing.join("\n")
-    );
 }
 
 #[test]
@@ -319,15 +309,6 @@ fn names_form(text: &str, form: &str) -> bool {
     code_spans(text)
         .iter()
         .any(|span| span.split_whitespace().any(|word| word == form))
-}
-
-#[test]
-fn a_form_in_a_path_is_not_named() {
-    let path_only = "[coverage](../../docs/reference/coverage/acme.md)";
-    assert!(!names_form(path_only, "acme"));
-    assert!(!names_form("`docs/reference/coverage/acme.md`", "acme"));
-    assert!(names_form("Start `acme` from Connections.", "acme"));
-    assert!(names_form("Run `taji link acme`.", "acme"));
 }
 
 #[test]
@@ -522,15 +503,6 @@ fn relative_links(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_link_in_a_code_span_is_not_a_link() {
-    assert!(relative_links("write `[Label](path.md)` for a link").is_empty());
-    assert_eq!(
-        relative_links("`a` [Label](path.md) `[x](y.md)`"),
-        ["path.md"]
-    );
-}
-
-#[test]
 fn paths_resolve() {
     // A top-level symlink is a local mount (the gitignored `data/`), and `target/` cargo's output
     // wherever `CARGO_TARGET_DIR` points: neither is part of the tree.
@@ -624,7 +596,6 @@ const NOT_CONFIGURATION: &[&str] = &[
     "TAJI_SOURCES",
     "TAJI_SPAWNED",
     "TAJI_STAGE_OS",
-    "TAJI_STORE_CRASH_READ",
     "TAJI_STORE_CRASH_ROOT",
     "TAJI_STORE_DUMP_STEP",
     "TAJI_THROWAWAY",
@@ -2964,22 +2935,6 @@ fn a_caption_must_name_the_date_of_a_linked_example() {
 }
 
 #[test]
-fn example_files_are_told_from_other_docs() {
-    assert_eq!(
-        example_file("docs/cookbook/examples/ema-cross/shot.png"),
-        Some(("cookbook", "ema-cross", "shot.png"))
-    );
-    assert_eq!(
-        example_file("docs/cookbook/examples/ema-cross/sub/a.json"),
-        Some(("cookbook", "ema-cross", "sub/a.json"))
-    );
-    assert_eq!(example_file("docs/cookbook/examples/ema-cross"), None);
-    assert_eq!(example_file("docs/guide/shot.png"), None);
-    assert_eq!(example_file("docs/examples/a/b.png"), None);
-    assert_eq!(example_file("plugins/x/examples/a/b.png"), None);
-}
-
-#[test]
 fn a_capture_must_match_its_files() {
     let files = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
         pairs
@@ -3114,8 +3069,10 @@ fn a_capture_must_match_its_files() {
     );
 }
 
+/// A fence is read with its `file=`; link syntax in a code span is no link, and a link form is
+/// named by a code span's whole word, not by a path that holds it.
 #[test]
-fn a_fence_is_read_with_its_file() {
+fn a_pages_fences_links_and_link_forms_are_read_apart() {
     let page = "text\n````md file=\"examples/a/x.md\"\n```sh\nls\n```\n````\n```json title=\"a.json\" file=\"examples/a/a.json\"\n[1]\n```\n";
     let found = fences(page);
     assert_eq!(found.len(), 2);
@@ -3127,10 +3084,22 @@ fn a_fence_is_read_with_its_file() {
     assert!(!fence_matches(&found[1], "[2]\n"));
     assert_eq!(fences("```sh\nunclosed\n").len(), 0);
     assert_eq!(fences("```json notfile=\"x\"\n```\n")[0].file(), None);
+
+    assert!(relative_links("write `[Label](path.md)` for a link").is_empty());
+    assert_eq!(
+        relative_links("`a` [Label](path.md) `[x](y.md)`"),
+        ["path.md"]
+    );
+
+    let path_only = "[coverage](../../docs/reference/coverage/acme.md)";
+    assert!(!names_form(path_only, "acme"));
+    assert!(!names_form("`docs/reference/coverage/acme.md`", "acme"));
+    assert!(names_form("Start `acme` from Connections.", "acme"));
+    assert!(names_form("Run `taji link acme`.", "acme"));
 }
 
 #[test]
-fn an_image_must_be_an_examples_shot() {
+fn an_image_is_resolved_to_the_example_file_it_shows() {
     let text = "![a](examples/ema/shot.png) and ![b](../x.png \"t\")\n```\n![c](c.png)\n```\n";
     assert_eq!(image_targets(text), ["examples/ema/shot.png", "../x.png"]);
     assert_eq!(
@@ -3145,6 +3114,19 @@ fn an_image_must_be_an_examples_shot() {
         join_normalized("docs/cookbook", "/docs/a.png"),
         "docs/a.png"
     );
+
+    assert_eq!(
+        example_file("docs/cookbook/examples/ema-cross/shot.png"),
+        Some(("cookbook", "ema-cross", "shot.png"))
+    );
+    assert_eq!(
+        example_file("docs/cookbook/examples/ema-cross/sub/a.json"),
+        Some(("cookbook", "ema-cross", "sub/a.json"))
+    );
+    assert_eq!(example_file("docs/cookbook/examples/ema-cross"), None);
+    assert_eq!(example_file("docs/guide/shot.png"), None);
+    assert_eq!(example_file("docs/examples/a/b.png"), None);
+    assert_eq!(example_file("plugins/x/examples/a/b.png"), None);
 }
 
 #[test]

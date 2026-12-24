@@ -4440,7 +4440,7 @@ pub(crate) mod tests {
     /// The book and the last print at the symbol's decimals; Yahoo's sizes
     /// ride unread, its delay is `delayed`, and no figure is no tick.
     #[test]
-    fn a_quote_is_a_book_and_a_print() {
+    fn a_quote_is_a_book_and_a_print_never_past_the_close() {
         let got = crate::Quote {
             last: Some(50_000.078_125),
             time: Some(1_793_062_146),
@@ -4497,33 +4497,29 @@ pub(crate) mod tests {
         assert_eq!(quote.ask_price, Some("100.5".parse().unwrap()));
         let none = quote_pair("AAPL", InstrumentClass::Equity, &crate::Quote::default(), 5);
         assert!(none.0.is_none() && none.1.is_none());
-    }
 
-    /// Yahoo stamps a stock's closing print a second or more past the close,
-    /// where it would read as an extended-hours trade: it is the close's.
-    #[test]
-    fn a_regular_market_price_is_never_past_the_close() {
+        // Yahoo stamps a stock's closing print a second or more past the close,
+        // where it would read as an extended-hours trade: it is the close's.
         let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_second();
-        let stamped = |class, time| {
+        let close = at("2026-10-21T20:00:00Z");
+        for (class, time, want) in [
+            (InstrumentClass::Equity, "2026-10-21T20:00:01Z", close),
+            (InstrumentClass::Equity, "2026-10-21T19:59:59Z", close - 1),
+            (InstrumentClass::Crypto, "2026-10-21T20:00:01Z", close + 1),
+        ] {
             let got = crate::Quote {
                 last: Some(98.0),
                 time: Some(at(time)),
                 ..crate::Quote::default()
             };
             let (_, trade) = quote_pair("AAPL", class, &got, 5);
-            trade
-                .expect("its last")
-                .ts_event
-                .map(|ns| ns / 1_000_000_000)
-        };
-        let equity = |time| stamped(InstrumentClass::Equity, time);
-        let close = Some(at("2026-10-21T20:00:00Z"));
-        assert_eq!(equity("2026-10-21T20:00:01Z"), close);
-        assert_eq!(equity("2026-10-21T19:59:59Z"), close.map(|s| s - 1));
-        assert_eq!(
-            stamped(InstrumentClass::Crypto, "2026-10-21T20:00:01Z"),
-            close.map(|s| s + 1)
-        );
+            let stamp = trade.expect("its last").ts_event;
+            assert_eq!(
+                stamp.map(|ns| ns / 1_000_000_000),
+                Some(want),
+                "{class:?} {time}"
+            );
+        }
     }
 
     /// A quote's day is Yahoo's `regularMarket*` one, its prices at the

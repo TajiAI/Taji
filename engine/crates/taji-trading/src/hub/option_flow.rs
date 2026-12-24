@@ -156,6 +156,9 @@ mod tests {
 
     const Q: Option<(&str, &str)> = Some(("10", "10.10"));
 
+    /// Off its quote where that leans, else its contract's last print; an
+    /// excluded print neither way. A live flow classes print by print as a span
+    /// does.
     #[test]
     fn a_print_is_sided_off_its_quote_else_its_contracts_ticks() {
         for (case, prints, expected) in [
@@ -221,6 +224,21 @@ mod tests {
             let rows = sides(vec![with(print(SPY, "10.09", Q), conditions)]);
             assert_eq!(rows, [by(1, "quote")], "{conditions:?} is classed");
         }
+
+        let mut p = with(print(SPY, "10.07", Q), &["S"]);
+        p.size = Some(d("2"));
+        p.multiplier = Some(d("100"));
+        let prints = vec![
+            print(SPY, "9", None),
+            print(QQQ, "20", None),
+            p,
+            print("SPY", "1", None),
+            with(print(SPY, "12", None), &["A"]),
+            print(SPY, "10.05", Q),
+        ];
+        let mut flow = Flow::default();
+        let live: Vec<Row> = prints.iter().cloned().filter_map(|p| flow.row(p)).collect();
+        assert_eq!(live, classed(prints), "print by print");
     }
 
     #[test]
@@ -260,23 +278,5 @@ mod tests {
             (1_700_000_000, -1),
             "the second of ts_init"
         );
-    }
-
-    #[test]
-    fn a_flow_classes_print_by_print_as_a_span() {
-        let mut p = with(print(SPY, "10.07", Q), &["S"]);
-        p.size = Some(d("2"));
-        p.multiplier = Some(d("100"));
-        let prints = vec![
-            print(SPY, "9", None),
-            print(QQQ, "20", None),
-            p,
-            print("SPY", "1", None),
-            with(print(SPY, "12", None), &["A"]),
-            print(SPY, "10.05", Q),
-        ];
-        let mut flow = Flow::default();
-        let live: Vec<Row> = prints.iter().cloned().filter_map(|p| flow.row(p)).collect();
-        assert_eq!(live, classed(prints));
     }
 }

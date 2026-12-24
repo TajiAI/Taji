@@ -141,18 +141,46 @@ async fn get(
     Ok((part.provider, symbols, unquoted))
 }
 
+/// SPX's members, SPY's; a made-up sector fund's, holding a future and cash
+/// beside its stocks; a bond fund has none, an index and a fund SSGA does not
+/// file (its site's HTML 404) no holdings.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_hub_answers_spxs_members_from_ssga() {
+async fn the_hub_answers_a_funds_members_and_says_why_it_has_none() {
     let server = MockServer::start().await;
+    let sector = workbook(&[
+        &["Holdings:", "As of 01-Dec-2026"],
+        &["Name", "Ticker", "Identifier", "Weight", "Local Currency"],
+        &["SAMPLE SOFT INC", "SMPL", "000000AA0", "4.5", "USD"],
+        &["EXAMPLE CHIPS INC", "EXCH", "000000BB0", "9.5", "USD"],
+        &["SAMPLE INDEX FUT DEC26", "IXZZ6", "-", "0.25", "USD"],
+        &["US DOLLAR", "CASH_USD", "-", "0.5", "USD"],
+    ]);
+    let bonds = workbook(&[
+        &["Holdings:", "As of 01-Dec-2026"],
+        &["Name", "Identifier", "SEDOL", "Weight", "Coupon"],
+        &["EXAMPLE CORP 2031", "000000CC0", "0000003", "0.75", "5.5"],
+    ]);
     serve(&server, "spy", spy()).await;
+    serve(&server, "simf", sector).await;
+    serve(&server, "simb", bonds).await;
+    Mock::given(method("GET"))
+        .and(path(file("simq")))
+        .respond_with(ResponseTemplate::new(404).set_body_string("<html>Not found</html>"))
+        .mount(&server)
+        .await;
     let (_tmp, hub) = hub(&server);
 
     let (provider, symbols, unquoted) = get(&hub, "index:$SPX").await.expect("answered");
     assert_eq!(provider, Some(ssga::provider()));
     assert_eq!(symbols, ["AAPL", "BRK.B"]);
     assert_eq!(unquoted, 2, "no quoter: the day figures null");
+    let (provider, symbols, _) = get(&hub, "equity:SIMF").await.expect("answered");
+    assert_eq!(provider, Some(ssga::provider()));
+    assert_eq!(symbols, ["EXCH", "SMPL"]);
 
     refused(&hub, "index:$NDX", "$NDX").await;
+    refused(&hub, "equity:SIMB", "file of SIMB names no US ticker").await;
+    refused(&hub, "equity:SIMQ", "ssga files no holdings of SIMQ").await;
 }
 
 /// `item` is `not_served`, `ssga` saying `why`.
@@ -172,41 +200,6 @@ async fn serve(server: &MockServer, fund: &str, file_of: Vec<u8>) {
         .respond_with(ResponseTemplate::new(200).set_body_bytes(file_of))
         .mount(server)
         .await;
-}
-
-/// A made-up sector fund, holding a future and cash beside its stocks, and a
-/// bond fund; a third SSGA does not file is its site's HTML 404.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_hub_answers_a_funds_members_and_says_why_it_has_none() {
-    let server = MockServer::start().await;
-    let sector = workbook(&[
-        &["Holdings:", "As of 01-Dec-2026"],
-        &["Name", "Ticker", "Identifier", "Weight", "Local Currency"],
-        &["SAMPLE SOFT INC", "SMPL", "000000AA0", "4.5", "USD"],
-        &["EXAMPLE CHIPS INC", "EXCH", "000000BB0", "9.5", "USD"],
-        &["SAMPLE INDEX FUT DEC26", "IXZZ6", "-", "0.25", "USD"],
-        &["US DOLLAR", "CASH_USD", "-", "0.5", "USD"],
-    ]);
-    let bonds = workbook(&[
-        &["Holdings:", "As of 01-Dec-2026"],
-        &["Name", "Identifier", "SEDOL", "Weight", "Coupon"],
-        &["EXAMPLE CORP 2031", "000000CC0", "0000003", "0.75", "5.5"],
-    ]);
-    serve(&server, "simf", sector).await;
-    serve(&server, "simb", bonds).await;
-    Mock::given(method("GET"))
-        .and(path(file("simq")))
-        .respond_with(ResponseTemplate::new(404).set_body_string("<html>Not found</html>"))
-        .mount(&server)
-        .await;
-    let (_tmp, hub) = hub(&server);
-
-    let (provider, symbols, _) = get(&hub, "equity:SIMF").await.expect("answered");
-    assert_eq!(provider, Some(ssga::provider()));
-    assert_eq!(symbols, ["EXCH", "SMPL"]);
-
-    refused(&hub, "equity:SIMB", "file of SIMB names no US ticker").await;
-    refused(&hub, "equity:SIMQ", "ssga files no holdings of SIMQ").await;
 }
 
 /// What `FACTS` declares is what the workbook's decoded rows fill.

@@ -4825,10 +4825,23 @@ mod tests {
         );
     }
 
-    /// The day a quote states rides its row, nothing `computed` yet; the names
-    /// the kernel adds survive the batch.
+    /// A quote's day volume rides its row and survives the batch; one that states none is null.
     #[test]
-    fn a_quotes_stated_day_folds_into_its_row() {
+    fn a_quotes_day_and_its_volume_fold_into_its_row_with_a_book_or_none() {
+        let mut q = quote();
+        q.volume = Some(Decimal::new(1_234_567, 0));
+        assert!(q.filled().contains(&"volume"));
+        let row = QuoteRow::of_ticks("SPY", None, Some(&q), None);
+        assert_eq!(row.volume, Some(Decimal::new(1_234_567, 0)));
+        let back = QuoteRow::of(&quotes_batch(&[row]), 0).expect("a quotes row");
+        assert_eq!(back.volume, Some(Decimal::new(1_234_567, 0)));
+        assert_eq!(
+            QuoteRow::of_ticks("SPY", None, Some(&quote()), None).volume,
+            None
+        );
+
+        // The day a quote states rides its row, nothing `computed` yet; the names
+        // the kernel adds survive the batch.
         let day = StatedDay {
             prev_close: Some(Decimal::from(100)),
             change: Some(Decimal::from(2)),
@@ -4855,12 +4868,9 @@ mod tests {
         let batch = quotes_batch(&[row.clone(), plain.clone()]);
         assert_eq!(QuoteRow::of(&batch, 0), Some(row));
         assert_eq!(QuoteRow::of(&batch, 1), Some(plain));
-    }
 
-    /// A symbol with no book (an index) still carries its stated day, its row
-    /// dated by its trade; where no figure is stated no quote is made up.
-    #[test]
-    fn a_stated_day_needs_no_book() {
+        // A symbol with no book (an index) still carries its stated day, its row
+        // dated by its trade; where no figure is stated no quote is made up.
         let of = (
             "SPX",
             InstrumentClass::Index,
@@ -4885,22 +4895,6 @@ mod tests {
         assert_eq!(with(Some(quote()), [None; 3]), Some(quote()));
         let booked = with(Some(quote()), stated).expect("the quote");
         assert_eq!((booked.bid_price, booked.day), (quote().bid_price, q.day));
-    }
-
-    /// A quote's day volume rides its row and survives the batch; one that states none is null.
-    #[test]
-    fn a_quotes_day_volume_folds_into_its_row() {
-        let mut q = quote();
-        q.volume = Some(Decimal::new(1_234_567, 0));
-        assert!(q.filled().contains(&"volume"));
-        let row = QuoteRow::of_ticks("SPY", None, Some(&q), None);
-        assert_eq!(row.volume, Some(Decimal::new(1_234_567, 0)));
-        let back = QuoteRow::of(&quotes_batch(&[row]), 0).expect("a quotes row");
-        assert_eq!(back.volume, Some(Decimal::new(1_234_567, 0)));
-        assert_eq!(
-            QuoteRow::of_ticks("SPY", None, Some(&quote()), None).volume,
-            None
-        );
     }
 
     /// A delayed row carries the kernel's seconds late, a live row none, and a

@@ -320,11 +320,16 @@ pub(crate) mod tests {
         );
     }
 
-    /// A live bars ask at a base other than 1m is refused, whatever the class.
+    /// A live bars ask at a base other than 1m is refused, whatever the class. With `/MES` the chart's main, a
+    /// `BTC/USD` ask rides a comparison; once nine fill, it is refused naming `/MES`, and the main and each comparison
+    /// are not.
     #[test]
-    fn a_live_bars_ask_off_1m_is_refused() {
+    fn a_live_bars_ask_the_window_cannot_take_is_refused_naming_why() {
         use taji_plugin::vendor::brokerage::{Get, Subject};
         use taji_plugin::vendor::types::Timeframe;
+
+        use crate::window::chart::{Chart, ChartHolds};
+        use crate::window::refusals::REFUSALS;
 
         for text in ["future:ESZ26", "crypto:BTC/USD", "equity:AAPL"] {
             let ask = Get {
@@ -337,16 +342,6 @@ pub(crate) mod tests {
                 "{text}"
             );
         }
-    }
-
-    /// With `/MES` the chart's main, a `BTC/USD` bars ask rides a comparison; once nine fill, it is refused naming
-    /// `/MES`, and the main and each comparison are not.
-    #[test]
-    fn a_bars_symbol_past_a_full_chart_is_passed_over_with_the_main_named() {
-        use taji_plugin::vendor::brokerage::{Get, Subject};
-
-        use crate::window::chart::{Chart, ChartHolds};
-        use crate::window::refusals::REFUSALS;
 
         let ask = |text: &str| {
             let item: Subject = text.parse().unwrap();

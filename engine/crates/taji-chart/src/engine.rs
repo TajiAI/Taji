@@ -925,8 +925,11 @@ mod tests {
     const TAIL: (bool, bool) = (true, false);
     const NEITHER: (bool, bool) = (false, false);
 
+    /// A rev is one engine's bars as one write left them: a write moves both,
+    /// one at the tail `bars_rev` alone and a dropped one neither, and no
+    /// other engine holds it, the same bars held or not.
     #[test]
-    fn a_write_moves_both_revs_one_at_the_tail_bars_rev_alone_and_a_dropped_one_neither() {
+    fn a_rev_names_one_engines_bars_as_of_one_write() {
         for (case, moved, want) in [
             (
                 "set_data",
@@ -1009,24 +1012,22 @@ mod tests {
         ] {
             assert_eq!(moved, want, "{case}");
         }
-    }
 
-    #[test]
-    fn two_engines_never_share_a_rev() {
         let mut a = ChartEngine::new(800.0, 600.0);
         let mut b = ChartEngine::new(800.0, 600.0);
-        assert_ne!(a.bars_rev(), b.bars_rev());
-        assert_ne!(a.history_rev(), b.history_rev());
+        assert_ne!(a.bars_rev(), b.bars_rev(), "two empty engines");
+        assert_ne!(a.history_rev(), b.history_rev(), "two empty engines");
         a.set_data(vec![rev_bar(60)]);
         b.set_data(vec![rev_bar(60)]);
-        assert_ne!(a.bars_rev(), b.bars_rev());
-        assert_ne!(a.history_rev(), b.history_rev());
+        assert_ne!(a.bars_rev(), b.bars_rev(), "two of the same bars");
+        assert_ne!(a.history_rev(), b.history_rev(), "two of the same bars");
     }
 
     /// An older piece is prepended, its bar at the seam replacing the held
-    /// one; a piece overlapping the held bars merges by time, incoming first.
+    /// one; a piece overlapping the held bars merges by time, incoming first;
+    /// a series set whole, on this timeframe or another, leaves none of them.
     #[test]
-    fn a_piece_before_the_held_bars_prepends_and_an_overlap_merges() {
+    fn a_piece_joins_the_held_bars_by_time_where_a_whole_series_replaces_them() {
         let bar = |time: i64, close: f64| OHLCV {
             time,
             open: d(close),
@@ -1062,6 +1063,47 @@ mod tests {
             d(3.0),
             "an overlap's bar replaces the held one"
         );
+
+        engine.set_data(sample_bars());
+        assert_eq!(engine.bars().len(), 5);
+
+        // Switch to a different timeframe with 3 bars
+        let weekly_bars = vec![
+            OHLCV {
+                time: 1735084800,
+                open: d(32.0),
+                high: d(36.5),
+                low: d(31.5),
+                close: d(35.5),
+                volume: d(50_000_000.0),
+                vwap: None,
+                ..OHLCV::default()
+            },
+            OHLCV {
+                time: 1735689600,
+                open: d(35.5),
+                high: d(38.0),
+                low: d(34.0),
+                close: d(37.0),
+                volume: d(45_000_000.0),
+                vwap: None,
+                ..OHLCV::default()
+            },
+            OHLCV {
+                time: 1736294400,
+                open: d(37.0),
+                high: d(39.5),
+                low: d(36.0),
+                close: d(38.5),
+                volume: d(55_000_000.0),
+                vwap: None,
+                ..OHLCV::default()
+            },
+        ];
+        engine.set_timeframe(weekly_bars);
+
+        assert_eq!(engine.bars().len(), 3);
+        assert_eq!(engine.bars()[0].time, 1735084800);
     }
 
     /// A plan leg's stop priced outside the visible bars would pin at the
@@ -1176,14 +1218,12 @@ mod tests {
 
     // ── Incremental update tests ──────────────────────────
 
+    /// A door a streamed bar comes in by.
+    type Write = fn(&mut ChartEngine, OHLCV);
+
     /// An engine's bars once it held `held`, its last bar closed unless
     /// `reopened`, and `write` took each of `bars` in turn.
-    fn streamed(
-        held: &[OHLCV],
-        reopened: bool,
-        write: fn(&mut ChartEngine, OHLCV),
-        bars: &[OHLCV],
-    ) -> Vec<OHLCV> {
+    fn streamed(held: &[OHLCV], reopened: bool, write: Write, bars: &[OHLCV]) -> Vec<OHLCV> {
         let mut engine = ChartEngine::new(800.0, 600.0);
         engine.set_data(held.to_vec());
         if reopened {
@@ -1200,12 +1240,15 @@ mod tests {
         [held, &[bar]].concat()
     }
 
-    /// A tick past the last bar's time must append, not overwrite: today's
-    /// daily candle once clobbered yesterday's close. One at a closed bar's
-    /// time must be dropped: a closed bar never regresses at a path that
-    /// bypasses the IntradayStore (Daily+, test fakes, future providers).
+    /// A bar past the last one's time must append, not overwrite: today's
+    /// daily candle once clobbered yesterday's close. At a closed bar's time
+    /// the doors differ. A tick (`update_bar`) is dropped, so a closed bar
+    /// never regresses at a path that bypasses the IntradayStore (Daily+, test
+    /// fakes, future providers); a closed bar (`append_bar`) is a late
+    /// correction: RH resends closed bars with adjusted volume up to ~30s
+    /// post-close.
     #[test]
-    fn update_bar_moves_the_forming_bar_or_starts_a_period_and_drops_any_other() {
+    fn a_streamed_bar_starts_a_period_or_replaces_the_last_bar_and_a_stale_one_is_dropped() {
         let held = sample_bars();
         let last = held[4];
         let bar = |time: i64, [open, high, low, close, volume]: [f64; 5]| OHLCV {
@@ -1228,17 +1271,31 @@ mod tests {
             close: last.close + Decimal::ONE,
             ..last
         };
-        for (case, held, reopened, ticks, want) in [
-            ("the first bar", &held[..0], false, vec![first], vec![first]),
+        // next day
+        let next = bar(1736121600, [35.50, 36.20, 35.10, 35.80, 7_000_000.0]);
+        // adjusted volume
+        let corrected = bar(last.time, [35.20, 36.50, 34.80, 36.00, 9_999_999.0]);
+        let (tick, closed): (Write, Write) = (ChartEngine::update_bar, ChartEngine::append_bar);
+        for (case, write, held, reopened, bars, want) in [
             (
-                "a new period after a closed bar",
+                "the first tick",
+                tick,
+                &held[..0],
+                false,
+                vec![first],
+                vec![first],
+            ),
+            (
+                "a tick of a new period after a closed bar",
+                tick,
                 &held[..],
                 false,
                 vec![today],
                 then(&held, today),
             ),
             (
-                "a new period, before its refinement",
+                "a tick of a new period, before its refinement",
+                tick,
                 &held[..],
                 false,
                 vec![forming],
@@ -1246,13 +1303,15 @@ mod tests {
             ),
             (
                 "a refinement of the forming bar",
+                tick,
                 &held[..],
                 false,
                 vec![forming, refined],
                 then(&held, refined),
             ),
             (
-                "a loaded tail reopened",
+                "a tick on a loaded tail reopened",
+                tick,
                 &held[..],
                 true,
                 vec![moved],
@@ -1260,6 +1319,7 @@ mod tests {
             ),
             (
                 "a tick at a closed bar's time",
+                tick,
                 &held[..],
                 false,
                 vec![wild],
@@ -1267,105 +1327,40 @@ mod tests {
             ),
             (
                 "a tick older than the oldest bar",
+                tick,
+                &held[..],
+                false,
+                vec![stale],
+                held.clone(),
+            ),
+            (
+                "the next closed bar",
+                closed,
+                &held[..],
+                false,
+                vec![next],
+                then(&held, next),
+            ),
+            (
+                "a late correction of the last one",
+                closed,
+                &held[..],
+                false,
+                vec![corrected],
+                then(&held[..4], corrected),
+            ),
+            (
+                "a closed bar older than the oldest",
+                closed,
                 &held[..],
                 false,
                 vec![stale],
                 held.clone(),
             ),
         ] {
-            let bars = streamed(held, reopened, ChartEngine::update_bar, &ticks);
+            let bars = streamed(held, reopened, write, &bars);
             assert_eq!(bars, want, "{case}");
         }
-    }
-
-    /// A closed bar at the last one's time is a late correction: RH resends
-    /// closed bars with adjusted volume up to ~30s post-close.
-    #[test]
-    fn append_bar_grows_the_history_or_corrects_the_last_bar_and_drops_a_stale_one() {
-        let held = sample_bars();
-        let next = OHLCV {
-            time: 1736121600, // next day
-            open: d(35.50),
-            high: d(36.20),
-            low: d(35.10),
-            close: d(35.80),
-            volume: d(7_000_000.0),
-            vwap: None,
-            ..OHLCV::default()
-        };
-        let corrected = OHLCV {
-            time: held[4].time,
-            open: d(35.20),
-            high: d(36.50),
-            low: d(34.80),
-            close: d(36.00),
-            volume: d(9_999_999.0), // adjusted volume
-            vwap: None,
-            ..OHLCV::default()
-        };
-        let stale = OHLCV {
-            time: held[0].time - 1,
-            open: d(999.0),
-            high: d(999.0),
-            low: d(999.0),
-            close: d(999.0),
-            volume: d(0.0),
-            vwap: None,
-            ..OHLCV::default()
-        };
-        for (case, bar, want) in [
-            ("the next bar", next, then(&held, next)),
-            ("a late correction", corrected, then(&held[..4], corrected)),
-            ("a stale bar", stale, held.clone()),
-        ] {
-            let bars = streamed(&held, false, ChartEngine::append_bar, &[bar]);
-            assert_eq!(bars, want, "{case}");
-        }
-    }
-
-    #[test]
-    fn set_timeframe_replaces_all_bars() {
-        let mut engine = ChartEngine::new(800.0, 600.0);
-        engine.set_data(sample_bars());
-        assert_eq!(engine.bars().len(), 5);
-
-        // Switch to a different timeframe with 3 bars
-        let weekly_bars = vec![
-            OHLCV {
-                time: 1735084800,
-                open: d(32.0),
-                high: d(36.5),
-                low: d(31.5),
-                close: d(35.5),
-                volume: d(50_000_000.0),
-                vwap: None,
-                ..OHLCV::default()
-            },
-            OHLCV {
-                time: 1735689600,
-                open: d(35.5),
-                high: d(38.0),
-                low: d(34.0),
-                close: d(37.0),
-                volume: d(45_000_000.0),
-                vwap: None,
-                ..OHLCV::default()
-            },
-            OHLCV {
-                time: 1736294400,
-                open: d(37.0),
-                high: d(39.5),
-                low: d(36.0),
-                close: d(38.5),
-                volume: d(55_000_000.0),
-                vwap: None,
-                ..OHLCV::default()
-            },
-        ];
-        engine.set_timeframe(weekly_bars);
-
-        assert_eq!(engine.bars().len(), 3);
-        assert_eq!(engine.bars()[0].time, 1735084800);
     }
 
     // ---- set_visible_time_window (the explicit-navigation seam) ----

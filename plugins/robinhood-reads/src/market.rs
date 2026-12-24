@@ -1141,8 +1141,9 @@ mod tests {
     }
 
     /// The quote's breakeven and chances of profit decode to numbers; null or absent stay null.
+    /// Its previous close is the official one where the result holds it, else the quote's own.
     #[test]
-    fn an_option_quote_decodes_breakeven_and_chances_of_profit() {
+    fn an_option_quote_decodes_its_chances_of_profit_and_the_official_previous_close() {
         let frame = |quote: Value| {
             let mut q = json!({"instrument_id": "opt-1", "updated_at": "2026-11-19T18:36:22Z"});
             q.as_object_mut()
@@ -1166,6 +1167,24 @@ mod tests {
             "chance_of_profit_short",
         ] {
             assert_eq!(row[k], Value::Null, "{k}");
+        }
+
+        for (case, close, want) in [
+            (
+                "an official close",
+                json!({"symbol": "AAPL", "date": "2026-11-17", "price": "4.68", "interpolated": true}),
+                json!([4.68, "2026-11-17", true, "AAPL"]),
+            ),
+            ("none", Value::Null, json!([4.0, "2026-11-18", null, null])),
+        ] {
+            let row = &decode_option_quotes(&option_result(close)).unwrap()[0];
+            let read = json!([
+                row["previous_close"],
+                row["previous_close_date"],
+                row["previous_close_interpolated"],
+                row["symbol"],
+            ]);
+            assert_eq!(read, want, "{case}");
         }
     }
 
@@ -1210,27 +1229,6 @@ mod tests {
     }
 
     #[test]
-    fn an_option_quotes_previous_close_is_the_official_one_else_its_own() {
-        for (case, close, want) in [
-            (
-                "an official close",
-                json!({"symbol": "AAPL", "date": "2026-11-17", "price": "4.68", "interpolated": true}),
-                json!([4.68, "2026-11-17", true, "AAPL"]),
-            ),
-            ("none", Value::Null, json!([4.0, "2026-11-18", null, null])),
-        ] {
-            let row = &decode_option_quotes(&option_result(close)).unwrap()[0];
-            let read = json!([
-                row["previous_close"],
-                row["previous_close_date"],
-                row["previous_close_interpolated"],
-                row["symbol"],
-            ]);
-            assert_eq!(read, want, "{case}");
-        }
-    }
-
-    #[test]
     fn a_crypto_side_of_zero_is_no_quote() {
         let quote = json!({
             "symbol": "BTCUSD", "bid_price": "0.00000000", "ask_price": "100100",
@@ -1243,7 +1241,8 @@ mod tests {
 
     fn pair(extra: Value) -> Value {
         let mut pair = json!({
-            "symbol": "XDC-USD", "tradability": "tradable", "min_order_size": "1",
+            "symbol": "XDC-USD", "asset_currency": {"code": "XDC"},
+            "quote_currency": {"code": "USD"}, "tradability": "tradable", "min_order_size": "1",
             "max_order_size": "1000000", "min_order_quantity_increment": "0.1",
             "min_order_price_increment": "0.000001", "market_orders_only": true,
         });
@@ -1253,11 +1252,19 @@ mod tests {
         json!({ "results": [pair] })
     }
 
+    /// As the venue's instrument row and as the reference one alike.
     #[test]
     fn a_pair_is_halted_and_untradable_by_its_own_flag_or_all_regions_never_by_one() {
         for (case, flag, regions, halted, tradable) in [
             ("one region", false, json!(["NY"]), false, true),
-            ("all regions", false, json!(["NY", "ALL"]), true, false),
+            ("all regions", false, json!(["ALL"]), true, false),
+            (
+                "one region and all",
+                false,
+                json!(["NY", "ALL"]),
+                true,
+                false,
+            ),
             ("its own flag", true, json!([]), true, false),
             ("no halt", false, json!([]), false, true),
         ] {
@@ -1268,6 +1275,13 @@ mod tests {
             assert_eq!(row["tradable"], tradable, "{case}");
             assert_eq!(row["raw"]["market_orders_only"], true, "{case}");
             assert_eq!(row["raw"]["halted_regions"], regions, "{case}");
+
+            let row = &crate::reference_rows::instrument_rows(&frame, NOW)[0];
+            assert_eq!(
+                (row.halted, row.tradable),
+                (Some(halted), Some(tradable)),
+                "{case}: reference"
+            );
         }
     }
 

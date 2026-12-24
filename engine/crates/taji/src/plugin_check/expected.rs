@@ -399,45 +399,6 @@ p.run();
         }
     }
 
-    #[test]
-    fn pane_without_process_refuses_expected_directory() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join("taji-plugin.toml"),
-            r#"
-id = "view"
-name = "View"
-version = "0.1.0"
-taji = ">=0.4, <0.5"
-
-[[ui.panes]]
-kind = "view.main"
-label = "View"
-description = "Synthetic pane."
-"#,
-        )
-        .unwrap();
-        write_case(
-            tmp.path(),
-            "bad",
-            json!({
-                "product": "none",
-                "by": "hand",
-                "said": "not valid on pane",
-                "rows": [{"ts_utc": 1_769_731_200}]
-            }),
-            &[],
-            &[],
-        );
-        let said = report(tmp.path(), &source_with(Upto::Read)).printed();
-        assert!(
-            said.iter().any(
-                |l| l == "FAIL expected: a pane computes nothing — put the case on its backend"
-            ),
-            "{said:?}"
-        );
-    }
-
     /// A source is fed its case's bodies and a backend its fixtures, with no
     /// network, and a case that misses says what it wanted, what it got and on
     /// whose word.

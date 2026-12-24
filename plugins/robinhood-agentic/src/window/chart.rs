@@ -526,6 +526,17 @@ mod tests {
             "LRU /C2 (last_used 15s) beats /C3 (last_used 61s)"
         );
         assert_eq!(c.want(&holds, 140_000), Some(Steer::Compare("/C11".into())));
+
+        // All nine held, none can leave: a new bars symbol takes the main once nothing holds it.
+        holds.bars.insert("/C3".into());
+        assert_eq!(c.want(&holds, 150_000), None);
+        assert_eq!(c.free(), 0);
+        holds.bars.remove("/M0");
+        assert_eq!(c.want(&holds, 150_001), None);
+        assert_eq!(c.free(), 1);
+        holds.bars.insert("/N0".into());
+        assert_eq!(c.want(&holds, 150_002), Some(Steer::Main("/N0".into())));
+        assert_eq!(c.free(), 0);
     }
 
     #[test]
@@ -554,81 +565,48 @@ mod tests {
         assert_eq!(r.why(DataProduct::Bars, "/C2").as_deref(), hidden);
     }
 
-    #[test]
-    fn a_missed_comparison_step_is_asked_again() {
-        let mut c = Chart::default();
-        let mut holds = ChartHolds {
-            equity_depth: set(&["AAPL"]),
-            ..Default::default()
-        };
-        assert_eq!(c.want(&holds, 0), Some(Steer::Main("AAPL".into())));
-        holds.bars = set(&["/MES"]);
-        let compare = c.want(&holds, 1_000).unwrap();
-        assert_eq!(compare, Steer::Compare("/MES".into()));
-        c.missed(&compare);
-        assert_eq!(c.want(&holds, 2_000), Some(compare.clone()), "added again");
-
-        holds.future_quotes = set(&["/MES"]);
-        let uncompare = c.want(&holds, 3_000).unwrap();
-        assert_eq!(uncompare, Steer::Uncompare("/MES".into()));
-        c.missed(&uncompare);
-        assert_eq!(c.comparisons.len(), 1, "put back");
-        assert_eq!(c.want(&holds, 4_000), Some(uncompare), "removed again");
-        let main = c.want(&holds, 4_000).unwrap();
-        assert_eq!(main, Steer::Main("/MES".into()));
-        c.missed(&main);
-        assert_eq!(c.main(), Some("/MES"), "a main stays chosen");
-    }
-
-    /// A comparison streams its bars as the main does, so nothing moves it there but a hold only a main serves.
+    /// A comparison streams its bars as the main does, so nothing moves it there but a hold only a main serves, the
+    /// main it takes held or not. A step that missed is asked again.
     #[test]
     fn a_comparison_moves_to_the_main_only_for_a_hold_a_main_alone_serves() {
-        let mut c = Chart::default();
-        let mut holds = ChartHolds {
-            equity_depth: set(&["AAPL"]),
-            ..Default::default()
-        };
-        assert_eq!(c.want(&holds, 0), Some(Steer::Main("AAPL".into())));
-        holds.bars = set(&["/MES"]);
-        assert_eq!(c.want(&holds, 1_000), Some(Steer::Compare("/MES".into())));
+        for held in [true, false] {
+            let mut c = Chart::default();
+            let mut holds = ChartHolds {
+                equity_depth: set(&["AAPL"]),
+                ..Default::default()
+            };
+            assert_eq!(c.want(&holds, 0), Some(Steer::Main("AAPL".into())));
+            holds.bars = set(&["/MES"]);
+            let compare = c.want(&holds, 1_000).unwrap();
+            assert_eq!(compare, Steer::Compare("/MES".into()));
+            c.missed(&compare);
+            assert_eq!(c.want(&holds, 2_000), Some(compare.clone()), "added again");
 
-        holds.equity_depth.clear();
-        assert_eq!(c.want(&holds, 2_000), None, "/MES rides on");
-        assert_eq!(c.main(), None, "nothing holds AAPL");
-        let r = Refusals::default();
-        r.chart(c.refused());
-        assert_eq!(
-            r.why(DataProduct::Depth, "/MES"),
-            None,
-            "nor refuses for it"
-        );
+            if !held {
+                holds.equity_depth.clear();
+                assert_eq!(c.want(&holds, 2_000), None, "/MES rides on");
+                assert_eq!(c.main(), None, "nothing holds AAPL");
+                let r = Refusals::default();
+                r.chart(c.refused());
+                assert_eq!(
+                    r.why(DataProduct::Depth, "/MES"),
+                    None,
+                    "nor refuses for it"
+                );
+            }
 
-        holds.future_quotes = set(&["/MES"]);
-        assert_eq!(c.want(&holds, 3_000), Some(Steer::Uncompare("/MES".into())));
-        assert_eq!(c.want(&holds, 3_000), Some(Steer::Main("/MES".into())));
-        assert_eq!(c.want(&holds, 3_000), None);
-    }
-
-    /// A new bars symbol takes a main nothing holds, though all nine comparisons are held and none can leave.
-    #[test]
-    fn a_new_bars_symbol_takes_a_main_nothing_holds() {
-        let mut c = Chart::default();
-        let mut holds = ChartHolds {
-            bars: set(&["/M0"]),
-            ..Default::default()
-        };
-        assert_eq!(c.want(&holds, 0), Some(Steer::Main("/M0".into())));
-        for n in 1..=9 {
-            holds.bars.insert(format!("/C{n}"));
-            assert_eq!(c.want(&holds, n), Some(Steer::Compare(format!("/C{n}"))));
+            holds.future_quotes = set(&["/MES"]);
+            let uncompare = c.want(&holds, 3_000).unwrap();
+            assert_eq!(uncompare, Steer::Uncompare("/MES".into()), "held: {held}");
+            c.missed(&uncompare);
+            assert_eq!(c.comparisons.len(), 1, "put back");
+            assert_eq!(c.want(&holds, 4_000), Some(uncompare), "removed again");
+            let main = c.want(&holds, 4_000).unwrap();
+            assert_eq!(main, Steer::Main("/MES".into()));
+            c.missed(&main);
+            assert_eq!(c.main(), Some("/MES"), "a main stays chosen");
+            assert_eq!(c.want(&holds, 4_000), None, "held: {held}");
         }
-        assert_eq!(c.free(), 0);
-        holds.bars.remove("/M0");
-        assert_eq!(c.want(&holds, 10), None);
-        assert_eq!(c.free(), 1);
-        holds.bars.insert("/N0".into());
-        assert_eq!(c.want(&holds, 11), Some(Steer::Main("/N0".into())));
-        assert_eq!(c.free(), 0);
     }
 
     #[test]
