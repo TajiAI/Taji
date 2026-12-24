@@ -4097,14 +4097,6 @@ pub(crate) mod tests {
         assert_eq!(*told.lock().unwrap(), [(true, true), (false, true)]);
     }
 
-    #[test]
-    fn signed_in_is_whether_the_window_profile_exists() {
-        let (shared, dir) = window(&Arc::default());
-        assert!(!shared.signed_in());
-        std::fs::create_dir_all(dir.path().join("robinhood-window/profile")).unwrap();
-        assert!(shared.signed_in());
-    }
-
     /// A profile holding Chrome's `SingletonLock`, and a layout.
     fn locked_profile(dir: &tempfile::TempDir) -> PathBuf {
         keep_layout(dir);
@@ -4131,8 +4123,15 @@ pub(crate) mod tests {
         (chrome, shared, dir, root)
     }
 
+    /// Signed in is whether the window's profile exists. A sign-out removes it alone, once Chrome has exited: still
+    /// running after 10 s, the window or a Chrome is an error and nothing is removed; the layout stays all the same.
     #[tokio::test(start_paused = true)]
-    async fn sign_out_removes_the_profile_once_chrome_has_exited_and_keeps_the_layout() {
+    async fn sign_out_removes_the_profile_alone_once_neither_the_window_nor_a_chrome_runs() {
+        let (shared, dir) = window(&Arc::default());
+        assert!(!shared.signed_in());
+        std::fs::create_dir_all(dir.path().join("robinhood-window/profile")).unwrap();
+        assert!(shared.signed_in());
+
         let (chrome, shared, _dir, root) = switched_off(Duration::from_secs(3)).await;
         let signing_out = tokio::spawn({
             let shared = shared.clone();
@@ -4152,11 +4151,7 @@ pub(crate) mod tests {
             "the next sign-in finds the same layout"
         );
         assert!(!shared.signed_in());
-    }
 
-    /// Still running after 10 s, either is an error and nothing is removed; the layout stays all the same.
-    #[tokio::test(start_paused = true)]
-    async fn sign_out_removes_the_profile_alone_once_neither_the_window_nor_a_chrome_runs() {
         for (case, linger, running, held) in [
             (
                 "Chrome still exiting",
@@ -4272,16 +4267,6 @@ pub(crate) mod tests {
             log::set_max_level(log::LevelFilter::Info);
         }
         locked(&LINES.0).clone()
-    }
-
-    #[tokio::test]
-    async fn the_drift_line_names_its_cause() {
-        logged();
-        let (shared, _dir) = rig(&Chrome::at(LAYOUT));
-        let why = "Taji's chart 2 did not switch to AAPL";
-        shared.set(Health::Drift(why.into()));
-        let line = format!("robinhood: window drift: {why}");
-        assert!(logged().contains(&line), "{line}");
     }
 
     fn aapl() -> Subject {
@@ -4433,8 +4418,10 @@ pub(crate) mod tests {
         );
     }
 
+    /// Its line in the log names the cause.
     #[tokio::test(start_paused = true)]
     async fn drift_reruns_the_page_after_its_wait() {
+        logged();
         let chrome = Chrome::at(LAYOUT);
         let (shared, _dir) = rig(&chrome);
         faked(&shared, None);
@@ -4447,27 +4434,36 @@ pub(crate) mod tests {
         sleep(Duration::from_secs(1)).await;
         assert_eq!(chrome.of("Page.navigate").len(), 2, "the page again");
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "on the same life");
+
+        let why = "Taji's chart 2 did not switch to AAPL";
+        shared.set(Health::Drift(why.into()));
+        let line = format!("robinhood: window drift: {why}");
+        assert!(logged().contains(&line), "{line}");
     }
 
-    /// A refused start, asked again after each wait.
-    fn refusing() -> Arc<Chrome> {
-        Arc::new(Chrome {
-            refuse: Some("off".into()),
-            ..Chrome::default()
-        })
-    }
-
+    /// With its option off the window does not reopen, and an asked reopen leaves no permit: the first start's wait
+    /// runs whole. A refused start is down with the supervisor's words, asked again after each wait, at once on a
+    /// reopen in one.
     #[tokio::test(start_paused = true)]
     async fn a_refused_start_is_down_with_the_supervisors_words_and_asked_again_5_15_60_s_later() {
+        use taji_plugin::vendor::Source;
+
         let off = "window is off after its 5th exit in 10 minutes, until you start it again";
         let chrome = Arc::new(Chrome {
             refuse: Some(off.into()),
             ..Chrome::default()
         });
         let down = Some(format!("Robinhood's window closed: {off}"));
+        let (shared, _dir) = window(&chrome);
+        let source = crate::source::RobinhoodAgentic::with_window(shared.clone());
+        assert!(!source.reopens(), "off");
+        source.reopen();
+        shared.reopen();
         let t0 = Instant::now();
-        let (shared, _dir) = rig(&chrome);
+        start(&shared, &Arc::default());
         sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.asked.load(Ordering::SeqCst), 1, "in the 5 s wait");
+        assert!(source.reopens(), "on and down");
         assert_eq!(reason(&shared), down);
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 0);
         for (at_ms, asked) in [
@@ -4482,17 +4478,11 @@ pub(crate) mod tests {
             assert_eq!(chrome.asked.load(Ordering::SeqCst), asked, "at {at_ms} ms");
         }
         assert_eq!(reason(&shared), down);
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn reopen_during_a_wait_starts_at_once() {
-        let chrome = refusing();
-        let (shared, _dir) = rig(&chrome);
-        sleep(Duration::from_secs(6)).await;
-        assert_eq!(chrome.asked.load(Ordering::SeqCst), 2, "in the 15 s wait");
         shared.reopen();
         sleep(Duration::from_millis(100)).await;
-        assert_eq!(chrome.asked.load(Ordering::SeqCst), 3);
+        let asked = chrome.asked.load(Ordering::SeqCst);
+        assert_eq!(asked, 5, "reopened in the 300 s wait");
     }
 
     #[tokio::test(start_paused = true)]
@@ -4564,6 +4554,7 @@ pub(crate) mod tests {
         }
     }
 
+    /// What the log tells of it is whether the helper opened it.
     #[tokio::test(start_paused = true)]
     async fn a_second_page_target_is_handed_over_and_ours_is_not() {
         let chrome = Chrome::at(LOGIN);
@@ -4584,10 +4575,7 @@ pub(crate) mod tests {
             chrome.of("Taji.handOver"),
             [(json!({"targetId": "T2"}), Value::Null)]
         );
-    }
 
-    #[test]
-    fn a_page_the_helper_did_not_open_is_told_as_closed() {
         assert_eq!(
             handed_over(&json!({"opened": true})),
             "a page Taji did not open went to your Chrome"
@@ -4599,36 +4587,6 @@ pub(crate) mod tests {
                 "{answer}"
             );
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_minimized_window_is_restored_then_parked() {
-        let chrome = Chrome::at(LAYOUT);
-        *chrome.state.lock().unwrap() = "minimized".into();
-        let (shared, _dir) = rig(&chrome);
-        sleep(Duration::from_secs(3)).await;
-        assert_eq!(
-            chrome.of("Browser.getWindowBounds").first().map(|s| &s.0),
-            Some(&json!({"windowId": 7}))
-        );
-        let set: Vec<Value> = (chrome.of("Browser.setWindowBounds").into_iter())
-            .map(|s| s.0)
-            .collect();
-        assert_eq!(
-            set.get(..2),
-            Some(
-                &[
-                    json!({"windowId": 7, "bounds": {"windowState": "normal"}}),
-                    bounds(PARKED)
-                ][..]
-            ),
-            "{set:?}"
-        );
-        assert_eq!(
-            reason(&shared).as_deref(),
-            Some("Robinhood's window is starting"),
-            "not drift"
-        );
     }
 
     #[test]
@@ -4799,35 +4757,50 @@ pub(crate) mod tests {
     }
 
     /// The layout saves comparisons, so a run can start on a page that lists and streams one an earlier run added: its
-    /// hold rides it with no click. Adding it again brings no add from the page, which read as drift.
+    /// hold rides it with no click. Adding it again brings no add from the page, which reads as drift after three
+    /// tries.
     #[tokio::test(start_paused = true)]
-    async fn a_comparison_an_earlier_run_left_streams_with_no_click() {
-        let chrome = Chrome::at(LAYOUT);
-        *chrome.symbol.lock().unwrap() = "/MESH27".into();
-        let (shared, dir) = rig(&chrome);
-        keep_layout(&dir);
-        to_ready(&chrome).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        *chrome.look.lock().unwrap() = Some(legend::tests::compared_page());
-        md_open(&chrome);
-        md_add(&chrome, "BTC/USD:CXBITS{=m,a=m}");
-        let stream = Arc::new(WindowStream::window(shared.end()));
-        shared.seat(&stream);
-        let mut held = Vec::new();
-        for text in ["continuous:@MES", "crypto:BTC/USD"] {
-            let item: Subject = text.parse().unwrap();
-            held.push(
-                (stream
-                    .subscribe_bars(&item, Timeframe::OneMinute, None)
-                    .await)
-                    .unwrap(),
-            );
+    async fn a_comparison_the_page_streams_takes_no_click_and_one_never_added_is_drift_after_three_tries()
+     {
+        let drift = "Robinhood Legend changed: Taji's chart 1 did not compare BTC/USD:CXBITS";
+        // Three tries of four clicks.
+        for (left, polls, clicked, down) in [(true, 12, 0, None), (false, 30, 12, Some(drift))] {
+            let chrome = Chrome::at(LAYOUT);
+            *chrome.symbol.lock().unwrap() = "/MESH27".into();
+            if !left {
+                *chrome.row.lock().unwrap() = Some("BTC Bitcoin".into());
+            }
+            let (shared, dir) = rig(&chrome);
+            keep_layout(&dir);
+            to_ready(&chrome).await;
+            assert!(shared.ready(), "left: {left}: {:?}", shared.down());
+            md_open(&chrome);
+            if left {
+                *chrome.look.lock().unwrap() = Some(legend::tests::compared_page());
+                md_add(&chrome, "BTC/USD:CXBITS{=m,a=m}");
+            }
+            let stream = Arc::new(WindowStream::window(shared.end()));
+            shared.seat(&stream);
+            let mut held = Vec::new();
+            for text in ["continuous:@MES", "crypto:BTC/USD"] {
+                let item: Subject = text.parse().unwrap();
+                held.push(
+                    (stream
+                        .subscribe_bars(&item, Timeframe::OneMinute, None)
+                        .await)
+                        .unwrap(),
+                );
+            }
+            let mut n = 5;
+            while reason(&shared).is_none() && n < polls {
+                poll(&chrome, n).await;
+                n += 1;
+            }
+            assert_eq!(clicks(&chrome), clicked, "left: {left}");
+            assert_eq!(reason(&shared).as_deref(), down, "left: {left}");
+            assert_eq!(shared.ready(), left);
+            shared.stop();
         }
-        for n in 5..12 {
-            poll(&chrome, n).await;
-        }
-        assert!(shared.ready(), "{:?}", shared.down());
-        assert_eq!(clicks(&chrome), 0);
     }
 
     /// A future's statistics hold rides chart 1's main: once the main moves off its symbol, it lapses, refused first.
@@ -4912,39 +4885,6 @@ pub(crate) mod tests {
         assert_eq!(mes.try_recv(), held, "the main's is kept");
         assert_eq!(front.try_recv(), held, "its front contract's is kept");
         assert_eq!(aapl.try_recv(), held, "an equity's is the poll's meanwhile");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_comparison_never_added_is_drift_after_three_tries() {
-        let chrome = Chrome::at(LAYOUT);
-        *chrome.symbol.lock().unwrap() = "/MESH27".into();
-        *chrome.row.lock().unwrap() = Some("BTC Bitcoin".into());
-        let (shared, dir) = rig(&chrome);
-        keep_layout(&dir);
-        to_ready(&chrome).await;
-        let stream = Arc::new(WindowStream::window(shared.end()));
-        shared.seat(&stream);
-        let mut held = Vec::new();
-        for text in ["continuous:@MES", "crypto:BTC/USD"] {
-            let item: Subject = text.parse().unwrap();
-            held.push(
-                (stream
-                    .subscribe_bars(&item, Timeframe::OneMinute, None)
-                    .await)
-                    .unwrap(),
-            );
-        }
-        md_open(&chrome);
-        let mut n = 5;
-        while reason(&shared).is_none() && n < 30 {
-            poll(&chrome, n).await;
-            n += 1;
-        }
-        assert_eq!(clicks(&chrome), 12, "three tries of four clicks");
-        assert_eq!(
-            reason(&shared).as_deref(),
-            Some("Robinhood Legend changed: Taji's chart 1 did not compare BTC/USD:CXBITS")
-        );
     }
 
     /// The ready tick clears a contract's out-of-view refusal once its `Quote` rows put it in the chain's view.
@@ -5043,6 +4983,7 @@ pub(crate) mod tests {
 
     const OTHER: &str = "https://robinhood.com/legend/layout/1a2b3c4d-0000-4000-8000-000000000001";
 
+    /// One that does not land leaves Taji's layout missing.
     #[tokio::test(start_paused = true)]
     async fn another_layout_in_front_is_steered_back_and_ten_in_30_minutes_stop_until_reopen() {
         const STOPPED: &str = "Taji steered Robinhood Legend's chart back 10 times in 30 minutes and stopped: reopen to steer again";
@@ -5100,8 +5041,19 @@ pub(crate) mod tests {
         sleep(READY_TICK).await;
         assert_eq!(url(), LAYOUT, "Reopen cleared the ring");
         assert!(shared.ready(), "{:?}", shared.down());
+
+        chrome.pinned.store(true, Ordering::SeqCst);
+        leave();
+        sleep(FRONT - Duration::from_secs(1)).await;
+        assert!(shared.ready(), "still landing: {:?}", shared.down());
+        sleep(READY_TICK + Duration::from_secs(2)).await;
+        assert_eq!(
+            reason(&shared).as_deref(),
+            Some("Taji's Robinhood Legend layout is not in front")
+        );
     }
 
+    /// One kept under another name streams on though its rename misses.
     #[tokio::test(start_paused = true)]
     async fn the_accounts_layout_named_taji_is_adopted_and_its_charts_intervals_read_not_written() {
         let chrome = Chrome::at(LAYOUT);
@@ -5117,6 +5069,19 @@ pub(crate) mod tests {
         assert!(
             chrome.of("Input.dispatchMouseEvent").is_empty(),
             "no interval menu, no rename"
+        );
+
+        shared.stop();
+        let chrome = Chrome::at(LAYOUT);
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        let (shared, dir) = rig(&chrome);
+        keep_layout(&dir);
+        faked(&shared, Some(vec![tajis("Untitled layout 2")]));
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        assert!(
+            chrome.of("Input.insertText").is_empty(),
+            "no control, no name put in"
         );
     }
 
@@ -5195,40 +5160,6 @@ pub(crate) mod tests {
             assert!(shared.ready(), "{case}: {:?}", shared.down());
             shared.stop();
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_rename_that_misses_still_streams() {
-        let chrome = Chrome::at(LAYOUT);
-        *chrome.symbol.lock().unwrap() = "AAPL".into();
-        let (shared, dir) = rig(&chrome);
-        keep_layout(&dir);
-        faked(&shared, Some(vec![tajis("Untitled layout 2")]));
-        to_ready(&chrome).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        assert!(
-            chrome.of("Input.insertText").is_empty(),
-            "no control, no name put in"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_steer_back_that_does_not_land_is_layout_missing() {
-        let chrome = Chrome::at(LAYOUT);
-        *chrome.symbol.lock().unwrap() = "AAPL".into();
-        let (shared, dir) = rig(&chrome);
-        keep_layout(&dir);
-        to_ready(&chrome).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        chrome.pinned.store(true, Ordering::SeqCst);
-        *chrome.url.lock().unwrap() = OTHER.into();
-        sleep(FRONT - Duration::from_secs(1)).await;
-        assert!(shared.ready(), "still landing: {:?}", shared.down());
-        sleep(READY_TICK + Duration::from_secs(2)).await;
-        assert_eq!(
-            reason(&shared).as_deref(),
-            Some("Taji's Robinhood Legend layout is not in front")
-        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -5388,20 +5319,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stop_drops_the_helpers_run_and_clears_down() {
-        let chrome = Chrome::at(LOGIN);
-        let (shared, _dir) = rig(&chrome);
-        sleep(Duration::from_secs(2)).await;
-        assert!(shared.down().is_some());
-        shared.stop();
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(chrome.ended.load(Ordering::SeqCst), 1, "the helper ended");
-        assert_eq!(shared.down(), None);
-        sleep(Duration::from_secs(60)).await;
-        assert_eq!(chrome.asked.load(Ordering::SeqCst), 1, "no start while off");
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_restart_launches_a_new_helper_reaches_ready_and_steers_what_is_ordered_after_it() {
         for (case, off) in [
             ("at once", None),
@@ -5438,7 +5355,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn start_twice_launches_one_helper() {
+    async fn one_helper_runs_however_often_started_until_a_stop_drops_its_run_and_clears_down() {
         let chrome = Chrome::at(LOGIN);
         let (shared, _dir) = rig(&chrome);
         start(&shared, &Arc::default());
@@ -5446,11 +5363,20 @@ pub(crate) mod tests {
         start(&shared, &Arc::default());
         sleep(Duration::from_secs(2)).await;
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 1);
+
+        assert!(shared.down().is_some());
+        shared.stop();
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.ended.load(Ordering::SeqCst), 1, "the helper ended");
+        assert_eq!(shared.down(), None);
+        sleep(Duration::from_secs(60)).await;
+        assert_eq!(chrome.asked.load(Ordering::SeqCst), 1, "no start while off");
     }
 
     /// The source's plan, seated not ready, is seated again at each change of ready: Refused, Realtime, Refused.
+    /// Leaving ready, closed or stopped, clears what blocked a steer.
     #[tokio::test(start_paused = true)]
-    async fn ready_reseats_the_plan() {
+    async fn each_change_of_ready_reseats_the_plan_and_leaving_it_clears_the_block() {
         use taji_plugin::vendor::Source;
         use taji_plugin::vendor::brokerage::data_request::Access;
         use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
@@ -5478,9 +5404,21 @@ pub(crate) mod tests {
         to_ready(&chrome).await;
         assert!(shared.ready(), "{:?}", shared.down());
         assert_eq!(access(), [Some(Access::Realtime); 2], "ready");
+        let why = || shared.refusals.why(DataProduct::Bars, "/MES");
+        shared.refusals.block(Some(Blocked::Hidden));
+        assert!(why().is_some());
         chrome.say(Say::Quit);
         sleep(Duration::from_secs(1)).await;
         assert_eq!(access(), [Some(Access::Refused); 2], "closed");
+        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
+        assert_eq!(why(), None, "closed");
+
+        sleep(WAITS[0]).await;
+        to_ready(&chrome).await;
+        assert!(shared.ready(), "{:?}", shared.down());
+        shared.refusals.block(Some(Blocked::Hidden));
+        shared.stop();
+        assert_eq!(why(), None, "stopped");
     }
 
     /// A control something covers is a miss, tried again, not drift that restarts the window.
@@ -5589,24 +5527,6 @@ pub(crate) mod tests {
         ));
         shared.stop();
         assert!(read(&mes).await.is_err(), "the window off");
-    }
-
-    /// With its option off the window does not reopen, and an asked reopen leaves no permit: the first start's wait
-    /// runs whole.
-    #[tokio::test(start_paused = true)]
-    async fn reopen_is_refused_while_the_window_is_off() {
-        use taji_plugin::vendor::Source;
-
-        let chrome = refusing();
-        let (shared, _dir) = window(&chrome);
-        let source = crate::source::RobinhoodAgentic::with_window(shared.clone());
-        assert!(!source.reopens(), "off");
-        source.reopen();
-        shared.reopen();
-        start(&shared, &Arc::default());
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(chrome.asked.load(Ordering::SeqCst), 1, "in the 5 s wait");
-        assert!(source.reopens(), "on and down");
     }
 
     /// Legend's md socket opened.
@@ -5719,32 +5639,6 @@ pub(crate) mod tests {
         assert!((0..9).all(|_| !backs.back(Instant::now())), "no steer-back");
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn leaving_ready_clears_the_block() {
-        use taji_plugin::vendor::brokerage::DataProduct;
-
-        let chrome = Chrome::at(LAYOUT);
-        *chrome.symbol.lock().unwrap() = "AAPL".into();
-        let (shared, dir) = rig(&chrome);
-        keep_layout(&dir);
-        to_ready(&chrome).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        let why = || shared.refusals.why(DataProduct::Bars, "/MES");
-        shared.refusals.block(Some(Blocked::Hidden));
-        assert!(why().is_some());
-        chrome.say(Say::Quit);
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
-        assert_eq!(why(), None, "closed");
-
-        sleep(WAITS[0]).await;
-        to_ready(&chrome).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        shared.refusals.block(Some(Blocked::Hidden));
-        shared.stop();
-        assert_eq!(why(), None, "stopped");
-    }
-
     fn escapes(chrome: &Chrome) -> usize {
         (chrome.of("Input.dispatchKeyEvent").iter())
             .filter(|(p, _)| p["key"] == "Escape" && p["type"] == "rawKeyDown")
@@ -5795,12 +5689,39 @@ pub(crate) mod tests {
         assert_eq!(set.last().map(|s| &s.0), Some(&bounds(PARKED)), "parked");
     }
 
+    /// A minimized window is restored, then parked, before its chart draws.
     #[tokio::test(start_paused = true)]
-    async fn a_window_moved_between_ticks_is_parked_again_and_an_unmoved_one_is_left_alone() {
+    async fn a_window_minimized_or_moved_between_ticks_is_parked_again_and_an_unmoved_one_is_left_alone()
+     {
         let chrome = Chrome::at(LAYOUT);
-        *chrome.symbol.lock().unwrap() = "AAPL".into();
+        *chrome.state.lock().unwrap() = "minimized".into();
         let (shared, dir) = rig(&chrome);
         keep_layout(&dir);
+        sleep(Duration::from_secs(3)).await;
+        assert_eq!(
+            chrome.of("Browser.getWindowBounds").first().map(|s| &s.0),
+            Some(&json!({"windowId": 7}))
+        );
+        let set: Vec<Value> = (chrome.of("Browser.setWindowBounds").into_iter())
+            .map(|s| s.0)
+            .collect();
+        assert_eq!(
+            set.get(..2),
+            Some(
+                &[
+                    json!({"windowId": 7, "bounds": {"windowState": "normal"}}),
+                    bounds(PARKED)
+                ][..]
+            ),
+            "{set:?}"
+        );
+        assert_eq!(
+            reason(&shared).as_deref(),
+            Some("Robinhood's window is starting"),
+            "not drift"
+        );
+
+        *chrome.symbol.lock().unwrap() = "AAPL".into();
         to_ready(&chrome).await;
         assert!(shared.ready(), "{:?}", shared.down());
         let set = || chrome.of("Browser.setWindowBounds");
@@ -5918,7 +5839,8 @@ pub(crate) mod tests {
     }
 
     /// A widget for each of Taji's two lists, in order, unless the page shows it or the body holds two: each list made
-    /// before its widget's first press, and picked in the widget's chooser where it opens on another.
+    /// before its widget's first press, and picked in the widget's chooser where it opens on another. The futures
+    /// list's is added beside them, opening on the list just made.
     #[tokio::test(start_paused = true)]
     async fn the_build_adds_only_the_watchlist_widgets_missing_each_on_its_list_once_made() {
         for (case, (shown, in_body, ok), bound, lists, before, presses) in [
@@ -5978,11 +5900,7 @@ pub(crate) mod tests {
             assert_eq!(at, before, "{case}: the presses before each list was made");
             assert_eq!(got, bound, "{case}: the lists a widget shows");
         }
-    }
 
-    /// The futures list's widget is added beside Taji's two, opening on the list just made.
-    #[tokio::test(start_paused = true)]
-    async fn the_futures_widget_opens_on_its_list_just_made() {
         let made = Arc::new(Mutex::new(vec![list_rows::NAME.to_string()]));
         let (cdp, log) = legend::tests::rig(legend_page(made.clone(), &["Taji", "Taji 2"])).await;
         let p = legend::tests::page(&cdp);
@@ -6180,16 +6098,25 @@ pub(crate) mod tests {
         assert!(legend::tests::of(&log, "Input.dispatchMouseEvent").is_empty());
     }
 
-    #[tokio::test]
-    async fn a_recreated_list_is_picked_again_in_the_widget_that_fell_off_it_and_noted_until() {
+    /// Taji's two lists kept as made, the second's widget fallen to the person's "foo", over an account listing
+    /// `listed` by id and name.
+    async fn fallen(
+        listed: &[(&str, &str)],
+    ) -> (
+        wiremock::MockServer,
+        McpSession,
+        tempfile::TempDir,
+        Rows,
+        Cdp,
+        legend::tests::Log,
+    ) {
         use wiremock::matchers::{body_partial_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
-        let lists = json!({"data": {"watchlists": [
-            {"id": "list-1", "display_name": "Taji", "owner_type": "custom"},
-            {"id": "mine", "display_name": "foo", "owner_type": "custom"},
-            {"id": "list-9", "display_name": "Taji 2", "owner_type": "custom"},
-        ]}});
+        let listed: Vec<Value> = (listed.iter())
+            .map(|(id, name)| json!({"id": id, "display_name": name, "owner_type": "custom"}))
+            .collect();
+        let lists = json!({"data": {"watchlists": listed}});
         Mock::given(method("POST"))
             .and(path("/mcp/trading"))
             .and(body_partial_json(
@@ -6205,13 +6132,23 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
         let mut rows = Rows::drawing(dir.path(), 2);
         rows.loaded([true, false], Instant::now());
+        let (cdp, log) = legend::tests::rig(fallen_page("foo")).await;
+        (server, s, dir, rows, cdp, log)
+    }
+
+    /// A list made again is picked again in the widget that fell off it, noted until then. One deleted from the account
+    /// leaves its widget on no list, so no read-back is due for it: the re-pick, which reads the account's lists,
+    /// forgets it and it is made again, with no click on a list that is not there.
+    #[tokio::test]
+    async fn a_list_a_widget_fell_off_is_picked_again_or_made_again_where_the_account_lists_none() {
+        let listed = [("list-1", "Taji"), ("mine", "foo"), ("list-9", "Taji 2")];
+        let (_server, s, _dir, mut rows, cdp, log) = fallen(&listed).await;
         assert_eq!(
             rows.note(false, rows.now_ms()).as_deref(),
             Some("Robinhood Legend shows no watchlist on Taji 2, so its symbols poll")
         );
 
         logged();
-        let (cdp, log) = legend::tests::rig(fallen_page("foo")).await;
         let p = legend::tests::page(&cdp);
         let shown = |ns: &[legend::Node]| lists::NAMES.map(|l| legend::shows_list(ns, l));
         let before = shown(&p.nodes().await.unwrap());
@@ -6232,37 +6169,9 @@ pub(crate) mod tests {
         assert_eq!(shown(&p.nodes().await.unwrap()), [true, true]);
         rows.loaded([true, true], Instant::now());
         assert_eq!(rows.note(false, rows.now_ms()), None);
-    }
 
-    /// A list deleted from the account leaves its widget on no list, so no read-back is due for it: the re-pick, which
-    /// reads the account's lists, forgets it and it is made again, with no click on a list that is not there.
-    #[tokio::test]
-    async fn a_re_pick_of_a_list_the_account_no_longer_lists_makes_it_again() {
-        use wiremock::matchers::{body_partial_json, method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
-        let lists = json!({"data": {"watchlists": [
-            {"id": "list-1", "display_name": "Taji", "owner_type": "custom"},
-            {"id": "mine", "display_name": "foo", "owner_type": "custom"},
-        ]}});
-        Mock::given(method("POST"))
-            .and(path("/mcp/trading"))
-            .and(body_partial_json(
-                json!({"method": "tools/call", "params": {"name": "get_watchlists"}}),
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                json!({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": lists}}),
-            ))
-            .mount(&server)
-            .await;
-        let s = crate::mcp::session::tests::session_primed(server.uri(), Duration::from_secs(5));
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("lists"), "list-1\nlist-9\n").unwrap();
-        let mut rows = Rows::drawing(dir.path(), 2);
-        rows.loaded([true, false], Instant::now());
-        let (cdp, log) = legend::tests::rig(fallen_page("foo")).await;
+        let (_server, s, _dir, mut rows, cdp, log) = fallen(&listed[..2]).await;
         let p = legend::tests::page(&cdp);
-
         assert_eq!(
             repick(&p, &s, &mut rows, [true, false]).await.unwrap(),
             [true, false]
@@ -6621,8 +6530,10 @@ pub(crate) mod tests {
         assert!(shared.ready(), "{:?}", shared.down());
     }
 
+    /// Behind a chart that keeps steering, after 30 s and never steered; hidden or capped, at once with no click;
+    /// steered, where its body has not loaded within 10 s.
     #[tokio::test(start_paused = true)]
-    async fn an_ask_behind_a_chart_that_keeps_steering_is_refused_after_30_s_and_never_steered() {
+    async fn an_asset_insights_ask_the_window_cannot_serve_is_refused_naming_why() {
         let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
         *chrome.look.lock().unwrap() = Some(insights_page(true));
         let (_stream, _rx) = seated(&shared).await;
@@ -6645,10 +6556,8 @@ pub(crate) mod tests {
             .count();
         assert_eq!(free, 20 - chart_steers, "the chart's steers alone spent");
         assert!(shared.ready(), "{:?}", shared.down());
-    }
+        shared.stop();
 
-    #[tokio::test(start_paused = true)]
-    async fn a_hidden_or_capped_asset_insights_ask_clicks_nothing_and_its_refusal_names_why() {
         let (chrome, shared, _dir) = insights(Duration::from_secs(6), true).await;
         sleep(Duration::from_secs(36)).await;
         assert_eq!(
@@ -6670,6 +6579,17 @@ pub(crate) mod tests {
             "{refused}"
         );
         assert!(pressed(&chrome).is_empty(), "capped");
+        shared.stop();
+
+        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), false).await;
+        assert_eq!(
+            ask(&shared, "AAPL").await.unwrap(),
+            Err(
+                "Robinhood Legend's asset insights widget loaded nothing for AAPL within 10 s"
+                    .into()
+            )
+        );
+        assert_eq!(pressed(&chrome), steered(ROW0));
     }
 
     #[tokio::test(start_paused = true)]
@@ -6696,19 +6616,6 @@ pub(crate) mod tests {
             );
         }
         assert!(shared.ready(), "{:?}", shared.down());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_ask_whose_body_never_loads_is_refused_after_10_s() {
-        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), false).await;
-        assert_eq!(
-            ask(&shared, "AAPL").await.unwrap(),
-            Err(
-                "Robinhood Legend's asset insights widget loaded nothing for AAPL within 10 s"
-                    .into()
-            )
-        );
-        assert_eq!(pressed(&chrome), steered(ROW0));
     }
 
     #[tokio::test]
@@ -6885,6 +6792,7 @@ pub(crate) mod tests {
         NaiveDate::from_ymd_opt(2026, 12, 24).unwrap()
     }
 
+    /// One the tap never confirms is a miss after 6 s.
     #[tokio::test(start_paused = true)]
     async fn a_chain_steer_is_confirmed_and_a_second_underlying_waits_for_it_and_the_gap() {
         let (cdp, log) = legend::tests::rig(legend::tests::chain_steer("AAPL", None)).await;
@@ -6923,10 +6831,7 @@ pub(crate) mod tests {
             .count();
         assert_eq!(free, 18, "both spent from the chart's budget");
         assert!(!locked(&shared.backs).back(now), "no steer-back");
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_chain_steer_the_tap_never_confirms_is_a_miss_after_6_s() {
         let (cdp, log) = legend::tests::rig(legend::tests::chain_steer("SPY", None)).await;
         let life = chain_life(cdp, true);
         let (shared, _dir) = window(&Arc::default());
@@ -6949,9 +6854,10 @@ pub(crate) mod tests {
         assert_eq!(ids, [48]);
     }
 
-    /// An underlying Legend's search answers without is refused, no miss; one it never answered for is a miss.
+    /// An underlying Legend's search answers without is refused, no miss; one it never answered for is a miss. Capped
+    /// or hidden, nothing is clicked.
     #[tokio::test(start_paused = true)]
-    async fn a_chain_steer_to_an_unlisted_underlying_is_refused_naming_it() {
+    async fn a_chain_steer_unlisted_capped_or_hidden_is_refused_naming_why() {
         // The fake search draws a row for whatever is typed: here, none.
         let mut look = legend::tests::chain_steer("AAPL", None);
         let drawn = look.tree;
@@ -6985,10 +6891,7 @@ pub(crate) mod tests {
             "add": [{"type": "Candle", "symbol": "ZZZZ{=m}", "fromTime": 10_000_000_000_i64}]});
         tap_frame(&life, true, &add);
         assert!(!life.unlists("ZZZZ"), "the page streams it");
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_capped_or_hidden_chain_steer_clicks_nothing_and_its_refusal_names_the_chain() {
         let (cdp, log) = legend::tests::rig(legend::tests::chain_steer("AAPL", None)).await;
         let life = chain_life(cdp, true);
         let (shared, _dir) = window(&Arc::default());

@@ -616,27 +616,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn events_arrive_with_and_without_a_session() {
-        let (_cdp, mut ev, peer) = rig();
-        send(
-            &peer,
-            json!({"method": "Target.targetDestroyed", "params": {"targetId": "T"}}),
-        )
-        .await;
-        send(&peer, json!({"method": "Target.detachedFromTarget", "params": {"sessionId": "S9"}, "sessionId": "S9"})).await;
-        let a = ev.recv().await.unwrap();
-        assert_eq!(
-            (a.method.as_str(), a.session, a.params["targetId"].clone()),
-            ("Target.targetDestroyed", None, json!("T"))
-        );
-        let b = ev.recv().await.unwrap();
-        assert_eq!(
-            (b.method.as_str(), b.session.as_deref()),
-            ("Target.detachedFromTarget", Some("S9"))
-        );
-    }
-
-    #[tokio::test]
     async fn refusals_write_nothing() {
         let (cdp, _ev, mut peer) = rig();
         let refused =
@@ -752,9 +731,28 @@ mod tests {
         b.unwrap();
     }
 
+    /// An event arrives with the session it names, if any, and a target's by its id and type alone; a page this client
+    /// saw open and did not create is handed over until it is destroyed.
     #[tokio::test]
-    async fn target_created_reduces_to_id_and_type() {
+    async fn an_event_arrives_with_its_session_and_a_target_by_id_and_type_alone() {
         let (cdp, mut ev, mut peer) = rig();
+        send(
+            &peer,
+            json!({"method": "Target.targetDestroyed", "params": {"targetId": "T"}}),
+        )
+        .await;
+        send(&peer, json!({"method": "Target.detachedFromTarget", "params": {"sessionId": "S9"}, "sessionId": "S9"})).await;
+        let a = ev.recv().await.unwrap();
+        assert_eq!(
+            (a.method.as_str(), a.session, a.params["targetId"].clone()),
+            ("Target.targetDestroyed", None, json!("T"))
+        );
+        let b = ev.recv().await.unwrap();
+        assert_eq!(
+            (b.method.as_str(), b.session.as_deref()),
+            ("Target.detachedFromTarget", Some("S9"))
+        );
+
         with_session(&cdp, &mut peer).await;
         for (id, kind) in [("T1", "page"), ("T2", "page"), ("W1", "worker")] {
             send(&peer, json!({"method": "Target.targetCreated", "params": {"targetInfo": {
@@ -1000,8 +998,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_request_or_socket_off_market_data_is_not_kept() {
+    /// A request or socket off market data is not kept, nor a request that failed; of the rest, the newest 512.
+    #[tokio::test]
+    async fn only_the_newest_512_market_data_requests_are_kept() {
         let mut s = State::default();
         for i in 0..10_000 {
             reduce(
@@ -1038,10 +1037,7 @@ mod tests {
             socket("md", "wss://api.robinhood.com/marketdata/streaming/v1/"),
         );
         assert_eq!(s.sockets.len(), 1, "a market-data one is");
-    }
 
-    #[tokio::test]
-    async fn the_newest_512_allowed_requests_are_kept() {
         let (cdp, mut ev, mut peer) = rig();
         for i in 0..600 {
             send(&peer, json!({"method": "Network.requestWillBeSent", "params": {"requestId": format!("r{i}"),
