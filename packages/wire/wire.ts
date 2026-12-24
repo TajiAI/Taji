@@ -1458,8 +1458,8 @@ export interface components {
             id: string;
             /**
              * Each Desk custom, with its badge as of the park, and each written
-             * plugin version, with the hosts it reaches, the agent's token read
-             * since its last order, oldest first; empty for none and for any act
+             * plugin version, with the hosts it reaches, the agent that asks read
+             * since its own last order, oldest first; empty for none and for any act
              * but an order.
              */
             origin: components["schemas"]["Sourced"][];
@@ -11377,7 +11377,7 @@ export interface components {
             chip: string;
             /** The comparison the agent's stage named (`draft/stage`'s `compare`), kept through edits until one names `side`; `null` with none, and once the kernel no longer keeps it. */
             instruments: (components["schemas"]["StagedCompare"] | null);
-            /** Each Desk custom the `agent` token had read when it last staged or edited this draft, oldest first, as `GET /read/approvals`' `origin` lists them, each badge as of that stage or edit; `[]` for none. */
+            /** Each Desk custom the agent that staged this draft, and each agent that edited it since, had read by then, oldest first, as `GET /read/approvals`' `origin` lists them, each badge as of that stage or edit; `[]` for none. */
             origin: components["schemas"]["Sourced"][];
             /** The plugin whose pane staged this draft; `null` for the agent's. */
             pane: (components["schemas"]["PaneRef"] | null);

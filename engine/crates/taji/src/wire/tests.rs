@@ -21,6 +21,7 @@ use taji_types::{DeskId, TurnId};
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
+use super::agents::Asker;
 use super::data::FeedState;
 use super::{
     AppVerb, DeskListing, LinkVerb, Reply, Request, RootSource, Served, TreeSource, WireCtx,
@@ -3892,10 +3893,11 @@ fn an_agents_stage_after_a_plugins_read_names_the_plugin() {
     .0;
     let stage = format!("/verb/trading/{ACCOUNT}/draft/stage");
     let mark = |id: &str, shipped| {
-        agents.mark(Served::Plugin {
+        let read = Served::Plugin {
             id: id.into(),
             shipped,
-        });
+        };
+        agents.mark(&Asker::Unnamed, read);
     };
     mark("taji-gex", true);
     mark("acme", false);
@@ -31836,15 +31838,18 @@ fn an_agents_stage_lists_what_it_read_on_its_draft() {
             .map(|sourced| sourced.name)
             .collect::<Vec<_>>()
     };
-    agents.mark(Served::Desk(desk, "mine@2".into()));
+    agents.mark(&Asker::Unnamed, Served::Desk(desk, "mine@2".into()));
     assert_eq!(post_as(addr, AGENT, &verb("stage"), "{}").0, 200);
     assert_eq!(names(), ["mine@2"]);
     let ticket = format!("trading/{ACCOUNT}/ticket");
     let framed = std::iter::from_fn(|| heard.try_recv().ok())
         .any(|super::ws::Stamped(_, event)| matches!(event, ModelEvent::Changed { path } if path == ticket));
     assert!(framed, "the ticket is framed");
-    assert_eq!(agents.peek(), [Served::Desk(desk, "mine@2".to_owned())]);
-    agents.mark(Served::Desk(desk, "other@1".into()));
+    assert_eq!(
+        agents.peek(&Asker::Unnamed),
+        [Served::Desk(desk, "mine@2".to_owned())]
+    );
+    agents.mark(&Asker::Unnamed, Served::Desk(desk, "other@1".into()));
     let refused = post_as(addr, AGENT, &verb("stage"), r#"{"refuse":true}"#);
     assert_eq!(refused.0, 409);
     assert_eq!(names(), ["mine@2"]);
@@ -31852,7 +31857,7 @@ fn an_agents_stage_lists_what_it_read_on_its_draft() {
     assert_eq!(names(), ["mine@2"]);
     assert_eq!(post_as(addr, AGENT, &verb("edit"), "{}").0, 200);
     assert_eq!(names(), ["mine@2", "other@1"]);
-    agents.mark(Served::Desk(desk, "third@1".into()));
+    agents.mark(&Asker::Unnamed, Served::Desk(desk, "third@1".into()));
     assert_eq!(post_as(addr, AGENT, &verb("clear"), "{}").0, 200);
     assert_eq!(names(), ["mine@2", "other@1"]);
 }
@@ -31881,17 +31886,17 @@ fn an_agents_stage_replaces_its_origin_and_an_edit_adds() {
             .map(|sourced| sourced.name)
             .collect::<Vec<_>>()
     };
-    agents.mark(Served::Desk(desk, "mine@2".into()));
+    agents.mark(&Asker::Unnamed, Served::Desk(desk, "mine@2".into()));
     assert_eq!(post_as(addr, AGENT, &verb("stage"), "{}").0, 200);
     assert_eq!(names(), ["mine@2"]);
-    agents.take();
+    agents.take(&Asker::Unnamed);
     assert_eq!(post_as(addr, AGENT, &verb("edit"), "{}").0, 200);
     assert_eq!(names(), ["mine@2"]);
-    agents.mark(Served::Desk(desk, "other@1".into()));
+    agents.mark(&Asker::Unnamed, Served::Desk(desk, "other@1".into()));
     assert_eq!(post_as(addr, AGENT, &verb("edit"), "{}").0, 200);
     assert_eq!(names(), ["mine@2", "other@1"]);
-    agents.take();
-    agents.mark(Served::Desk(desk, "fresh@1".into()));
+    agents.take(&Asker::Unnamed);
+    agents.mark(&Asker::Unnamed, Served::Desk(desk, "fresh@1".into()));
     assert_eq!(post_as(addr, AGENT, &verb("stage"), "{}").0, 200);
     assert_eq!(names(), ["fresh@1"]);
 }
@@ -32153,6 +32158,106 @@ async fn an_agents_read_of_a_yours_figure_is_listed_on_its_next_order() {
         [mine, wall],
         "an order asked for again takes nothing read since: the next one lists it"
     );
+}
+
+/// An agent's order takes what that agent read and nothing another did, whether it waits, its card
+/// listing them, or is sent at once; a stage lists the same and takes none. An agent is a chat by
+/// its session, whatever client its bridge names; an outside client by its name, on whichever
+/// connection; and all that name neither, as one.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_agents_order_never_takes_anothers_reads() {
+    let (_book, model) = sim_model().await;
+    model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
+    let state = tempfile::tempdir().expect("a state dir");
+    let agents = Arc::new(super::agents::Agents::boot(state.path()));
+    let (desk, app) = (desk_id(), approvals_app(true, &model));
+    let tables = format!("/read/desk/{desk}/tables/");
+    let served = tables.clone();
+    let (addr, wire) = wire_with(
+        state.path().to_path_buf(),
+        agents.clone(),
+        || false,
+        move |request| match request.path.strip_prefix(&served) {
+            Some(name) => Reply::json(200, &json!({})).serving(desk, [name.to_owned()]),
+            None => app(request),
+        },
+        Stamper::booted(),
+        Default::default(),
+        Arc::default(),
+    );
+    wire.agent.hold_tagged("t1", "c1");
+    wire.agent.hold_tagged("t2", "c2");
+    let chat = |tag: &str| format!("x-taji-chat: {tag}\r\n");
+    let client = |session: &str, name: &str| {
+        let told = json!({ "session": session, "name": name });
+        format!("x-taji-client: {told}\r\n")
+    };
+    let ask = |method: &str, path: &str, who: &str, body: &str| {
+        let length = body.len();
+        let (status, said) = http(
+            addr,
+            &format!(
+                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {AGENT}\r\n{who}Content-Length: {length}\r\n\r\n{body}"
+            ),
+        );
+        assert!((200..300).contains(&status), "{path}: {said}");
+        json(&said)
+    };
+    let read = |who: &str, name: &str| ask("GET", &format!("{tables}{name}"), who, "");
+    let verb = |verb: &str| format!("/verb/trading/{ACCOUNT}/{verb}");
+    let listed = |who: &str| {
+        let terms = own_terms(json!({ "qty": "1" }));
+        let body = json!({ "draft": terms, "intent_id": taji_types::ids::mint("intent") });
+        let held = ask("POST", &verb("draft/place"), who, &body.to_string());
+        let id = held["approval"].as_str().expect("it waits");
+        let origin = approval(addr, id)["origin"].take();
+        (origin.as_array().expect("its origin").iter())
+            .map(|sourced| sourced["name"].as_str().expect("a name").to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (zed, sent) = (client("s1", "zed"), client("s2", "sent at once"));
+    let rows = [
+        ("a chat", chat("t1"), chat("t1")),
+        (
+            "a chat whose bridge names a client",
+            chat("t2") + &zed,
+            chat("t2"),
+        ),
+        ("an outside client", zed.clone(), client("s3", "zed")),
+        (
+            "a client named as a chat's session",
+            client("s4", "c1"),
+            client("s4", "c1"),
+        ),
+        ("what names neither", String::new(), String::new()),
+    ];
+    for (n, (_, reads, _)) in rows.iter().enumerate() {
+        read(reads, &format!("read@{n}"));
+    }
+    read(&sent, "sent@1");
+
+    ask("POST", &verb("draft/stage"), &zed, STAGE);
+    let staged = agents.proposed(ACCOUNT).origin;
+    let staged: Vec<_> = staged.iter().map(|sourced| &sourced.name).collect();
+    assert_eq!(
+        staged,
+        ["read@2"],
+        "a stage lists what its agent read alone"
+    );
+    ask("POST", &verb("orders/cancel_all"), &sent, "");
+    assert_eq!(
+        listed(&sent),
+        [""; 0],
+        "an order sent at once takes its own"
+    );
+    for (n, (who, _, orders)) in rows.iter().enumerate() {
+        assert_eq!(
+            listed(orders),
+            [format!("read@{n}")],
+            "{who}: its order lists what it read, all of it and nothing another did"
+        );
+        assert_eq!(listed(orders), [""; 0], "{who}: its order took them");
+    }
 }
 
 /// A plugin product's one row, at the read's `now`, its version `2`.

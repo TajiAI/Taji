@@ -194,8 +194,8 @@ pub struct Approval {
     /// a gated act, or a pane's place, which always waits.
     why: String,
     /// Each Desk custom, with its badge as of the park, and each written
-    /// plugin version, with the hosts it reaches, the agent's token read
-    /// since its last order, oldest first; empty for none and for any act
+    /// plugin version, with the hosts it reaches, the agent that asks read
+    /// since its own last order, oldest first; empty for none and for any act
     /// but an order.
     origin: Vec<Sourced>,
     /// When it went final: listed for an hour after, then forgotten.

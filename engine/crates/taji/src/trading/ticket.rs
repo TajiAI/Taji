@@ -787,7 +787,7 @@ pub struct Proposal {
     pub rationale: String,
     /// The fixed line shown under the draft, not paraphrased: the agent's, or `<who>'s pane staged this; sending is yours.`
     pub verbatim: String,
-    /// Each Desk custom the `agent` token had read when it last staged or edited this draft, oldest first, as `GET /read/approvals`' `origin` lists them, each badge as of that stage or edit; `[]` for none.
+    /// Each Desk custom the agent that staged this draft, and each agent that edited it since, had read by then, oldest first, as `GET /read/approvals`' `origin` lists them, each badge as of that stage or edit; `[]` for none.
     pub origin: Vec<crate::badge::Sourced>,
     /// The comparison the agent's stage named (`draft/stage`'s `compare`), kept through edits until one names `side`; `null` with none, and once the kernel no longer keeps it.
     pub instruments: Option<StagedCompare>,
