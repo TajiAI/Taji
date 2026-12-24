@@ -1,5 +1,6 @@
 // Named prices high to low: `Levels` off the products its bindings name, `LevelTable` off figures already read.
 import Badge, { type Verdict } from "@taji/kit/ui/Badge";
+import { OffChip } from "@taji/kit/ui/DelayedChip";
 import { decimalNumber } from "../../index";
 import { digitsOf, minus, priceDigits } from "./figures";
 import { Figures, Waiting, type Binding } from "./parts";
@@ -50,8 +51,17 @@ export function Levels({ price, levels }: { price: Binding; levels: { label: str
     <Figures of={of}>
       {(figures) => {
         const failed = figures.findIndex((figure) => figure.error);
-        if (failed >= 0) return <Waiting label="The levels" of={{ product: of[failed]!.product ?? "" }} error={figures[failed]!.error} pending={false} />;
-        return <LevelTable last={decimalNumber(figures[0]?.value)} item={figures[0]?.item} rows={levels.map(({ label, tone }, i) => ({ label, tone, price: decimalNumber(figures[i + 1]?.value) }))} />;
+        const lapsed = figures.find((figure) => figure.lapsed !== null)?.lapsed ?? null;
+        return (
+          <div className={figures.some((figure) => figure.held) ? "vw-held" : undefined} style={{ width: "100%" }}>
+            {failed >= 0 ? (
+              <Waiting label="The levels" of={{ product: of[failed]!.product ?? "" }} error={figures[failed]!.error} pending={false} />
+            ) : (
+              <LevelTable last={decimalNumber(figures[0]?.value)} item={figures[0]?.item} rows={levels.map(({ label, tone }, i) => ({ label, tone, price: decimalNumber(figures[i + 1]?.value) }))} />
+            )}
+            {lapsed !== null && <OffChip eid="view.off" lapsed why={lapsed} />}
+          </div>
+        );
       }}
     </Figures>
   );

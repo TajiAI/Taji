@@ -29,13 +29,15 @@ const NOTE: CSSProperties = { margin: 0, fontSize: "var(--fs-dense)", lineHeight
 
 type Read<T> = { data: T | undefined; error: Error | null; pending: boolean };
 
-/** Why a read's answer is only the last known, in the kernel's words: its reread failed. Null where it did not, or no answer stands. */
-function lapseOf({ data, error }: Read<unknown>): string | null {
-  if (data === undefined || !error) return null;
+/** Why a read failed, in the kernel's words. */
+export function whyOf(error: Error): string {
   if (!(error instanceof Refused)) return error.message;
   const body = error.body as { missing?: { error: unknown }[] } | null;
   return said(body?.missing?.[0]?.error ?? body);
 }
+
+/** Why a read's answer is only the last known: its reread failed. Null where it did not, or no answer stands. */
+const lapseOf = ({ data, error }: Read<unknown>) => (data === undefined || !error ? null : whyOf(error));
 
 /** The symbols a read is of: those asked for and those its sums name in their brackets (`quotes[symbols=equity:NVDA&at=…].last`). */
 const itemsOf = ({ symbols = "", calc = "" }: Record<string, string> = {}) => [symbols, ...[...calc.matchAll(/\bsymbols=([^&\]]*)/g)].map(([, items]) => items)].join();
@@ -378,6 +380,9 @@ function served({ data, error, pending, held }: ReturnType<typeof useSource>, bi
   return { value: from?.[column] ?? null, error, pending, whose, lapsed: data?.lapsed ?? null, ...field, item: rowItem(from?.symbol, row ? (told?.symbols ?? "") : binding.words?.symbols), held, day: undefined };
 }
 
+/** Whether a figure is a size, with no direction for a plus to say: a part of one, or a symbol's detail (a market cap). */
+export const isSize = ({ product }: Binding, format?: Format) => format === "fraction" || product === "details";
+
 /** A figure with its change, a sum's formula its tip, and outside a card who served it and when. A day's last trading past its session is that session's
  *  close, the price its change is of, over the extended price and move. */
 export function Figure({ label, value, format, delta, deltaFormat }: { label: string; value: Binding; format?: Format; delta?: Binding; deltaFormat?: Format }) {
@@ -388,8 +393,7 @@ export function Figure({ label, value, format, delta, deltaFormat }: { label: st
   const day = figure.day?.session_close != null && figure.day.session_change !== null ? figure.day : null;
   const lapsed = figure.lapsed ?? change.lapsed;
   const own = !figure.carded && figure.whose && !saysNothing(figure.whose) ? figure.whose : null;
-  // A symbol's details are sizes: a market cap has no direction for a plus to say.
-  const text = figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure, format === "fraction" || value.product === "details");
+  const text = figure.pending ? "…" : viewText(day ? day.session_close : figure.value, format, zone, figure, isSize(value, format));
   return (
     <Stat
       label={label}
@@ -433,14 +437,7 @@ export function Live({ value, format }: { value: Binding; format?: Format }) {
 /** `of`'s figures handed to `children` in its order, each read by a hook of its own. */
 export function Figures({ of: [first, ...rest], read = [], children }: { of: Binding[]; read?: ReturnType<typeof useFigure>[]; children: (figures: ReturnType<typeof useFigure>[]) => ReactNode }): ReactNode {
   const figure = useFigure(first ?? NOTHING);
-  const lapsed = read.find((one) => one.lapsed !== null)?.lapsed ?? null;
-  if (!first)
-    return (
-      <div className={read.some((one) => one.held) ? "vw-held" : undefined} style={{ width: "100%" }}>
-        {children(read)}
-        {lapsed !== null && <OffChip eid="view.off" lapsed why={lapsed} />}
-      </div>
-    );
+  if (!first) return children(read);
   return (
     <Figures of={rest} read={[...read, figure]}>
       {children}
