@@ -1829,7 +1829,7 @@ fn date_of(ns: i64) -> String {
 /// A parent's outright `definition` rows as contract facts, each `knowable`
 /// when sent: one per session and contract, or for a search each contract's
 /// first, its listing day. `symbol` is the vendor's raw symbol (`MNQZ5`),
-/// `facts` its `min_price_increment` and `unit_of_measure_qty`.
+/// `facts` its tick and multiplier.
 fn listing(mut definitions: Vec<FutureDefinition>, first: bool) -> Vec<Value> {
     definitions.sort_by(|a, b| (a.ts_recv_ns, &a.raw_symbol).cmp(&(b.ts_recv_ns, &b.raw_symbol)));
     let mut seen = std::collections::BTreeSet::new();
@@ -1840,7 +1840,7 @@ fn listing(mut definitions: Vec<FutureDefinition>, first: bool) -> Vec<Value> {
             let at = d.ts_recv_ns.div_euclid(1_000_000_000);
             let expiry = date_of(d.expiration_ns);
             let facts = Facts {
-                multiplier: Some(d.multiplier),
+                multiplier: d.multiplier,
                 ticks: Some(Ticks::one(d.tick)),
                 ..Facts::default()
             };
@@ -2662,6 +2662,9 @@ pub(crate) mod tests {
                 msg.raw_symbol = str_to_c_chars(symbol).unwrap();
                 if let Some(qty) = qty {
                     msg.unit_of_measure_qty = (qty * 1e9) as i64;
+                    msg.min_price_increment = 10_000_000;
+                    msg.min_price_increment_amount = (qty * 1e7) as i64;
+                    msg.display_factor = 1_000_000_000;
                 }
                 enc.encode_record(&msg).unwrap();
             }
@@ -3510,11 +3513,18 @@ pub(crate) mod tests {
             exchange: "XCME".into(),
             expiration_ns: 1_797_552_000_000_000_000,
             tick: d(0.25),
-            multiplier: d(50.0),
+            multiplier: Some(d(50.0)),
+        };
+        let unscaled = FutureDefinition {
+            multiplier: None,
+            ..definition.clone()
         };
         let rows = instrument_rows(&json!({ "rows": listing(vec![definition], false) }), 7);
         assert_eq!(rows.len(), 1);
         holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
+        // Its price's scale unknown, a contract is listed with no multiplier.
+        let rows = instrument_rows(&json!({ "rows": listing(vec![unscaled], false) }), 7);
+        assert_eq!((rows.len(), rows[0].multiplier), (1, None));
         let raw = json!({ "rows": [
             { "symbol": "ZB", "ts_utc": 100, "tradable": false, "expiry": null,
               "facts": { "multiplier": "1000", "ticks": [
