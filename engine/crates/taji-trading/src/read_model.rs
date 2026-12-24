@@ -1552,13 +1552,6 @@ impl ReadModel {
         views.get(account).map(f)
     }
 
-    /// Every read waits until the guard drops: a test's way to stop a task
-    /// inside a step, past its last await.
-    #[cfg(test)]
-    pub(crate) fn hold(&self) -> std::sync::RwLockWriteGuard<'_, BTreeMap<String, AccountView>> {
-        self.views.write().expect("read model lock")
-    }
-
     /// No refold lands until the guard drops: a test's way to read the model
     /// while it still lags the journal.
     #[cfg(test)]

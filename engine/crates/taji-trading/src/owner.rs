@@ -280,13 +280,12 @@ fn halt(root: &TradingRoot, source: &OrderSource, account: &str) -> Fact {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use rust_decimal::Decimal;
     use stadium::event::{AdjustmentBody, EventKind, NewEvent, TerminalSource, TerminalState};
     use taji_brokerage::EquitySession;
     use taji_brokerage::FillSource;
     use taji_brokerage::intent::{Exec, Instrument, OrderIntent, OrderKind, Side, Tif};
+    use taji_types::testing::HANG;
 
     use super::*;
     use crate::config::{AccountConfig, Arm, Carry, TradingConfig};
@@ -417,11 +416,11 @@ mod tests {
             .expect("the feed opens")
     }
 
-    /// The feed's next fact, waited for up to a minute.
+    /// The feed's next fact.
     async fn next(feed: &mut OwnerFeed) -> (Mark, Fact) {
-        tokio::time::timeout(Duration::from_secs(60), feed.next())
+        tokio::time::timeout(HANG, feed.next())
             .await
-            .expect("a fact within a minute")
+            .expect("a fact")
             .expect("the feed is open")
     }
 
@@ -555,7 +554,7 @@ mod tests {
         let resume = more[1].0;
         let carry = reopened.carry();
         reopened.quiesce().await;
-        let ended = tokio::time::timeout(Duration::from_secs(60), on_reopened.next()).await;
+        let ended = tokio::time::timeout(HANG, on_reopened.next()).await;
         assert!(
             matches!(ended, Ok(None)),
             "the feed ends at the reseat: {ended:?}"
@@ -637,7 +636,7 @@ mod tests {
         let mut fresh = feed(&root, released).await;
         next(&mut fresh).await;
         drop(root);
-        let ended = tokio::time::timeout(Duration::from_secs(60), fresh.next()).await;
+        let ended = tokio::time::timeout(HANG, fresh.next()).await;
         assert!(matches!(ended, Ok(None)), "the root dropped: {ended:?}");
     }
 
