@@ -7152,8 +7152,11 @@ pub(crate) mod tests {
         assert_eq!(store.split(), PassSplit::default());
     }
 
+    /// A forming tick overwrites its bar's row and a close appends one, each
+    /// reported at its time. An event of another key moves nothing, nor does
+    /// a close repeated as it was; one restated recomputes the whole series.
     #[test]
-    fn a_tick_moves_one_row_and_a_close_appends_one() {
+    fn a_bar_moves_its_own_keys_row_alone_and_a_restated_close_recomputes() {
         let all = ohlcv(60);
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
         let (mut engine, ids) = engine(&all[..50], &[EMA]);
@@ -7180,6 +7183,29 @@ pub(crate) mod tests {
         assert_eq!(changed(&mut store), vec![(ids[0], all[51].time)]);
         reads(&store, ids[0], &all[..52], &batch(EMA, &all[..52]));
         assert!(changed(&mut store).is_empty(), "drained");
+
+        engine.append_bar(all[52]);
+        let other = SubscriptionKey::new(crate::it("equity:MSFT"), Timeframe::OneMinute);
+        let close = Event::Bars(vec![(all[52], true)]);
+        store.event(&other, &close, engine.bars(), false);
+        assert_eq!(store.read(ids[0]).unwrap().times.len(), 52, "another key's");
+        store.event(&key(), &close, engine.bars(), false);
+        assert_eq!(store.read(ids[0]).unwrap().times.len(), 53);
+        store.drain_changed();
+
+        store.event(&key(), &close, engine.bars(), false);
+        assert!(changed(&mut store).is_empty(), "an equal close is a no-op");
+        let moved = tick(&all[52], 120.0);
+        engine.update_bar(moved);
+        let event = Event::Bars(vec![(moved, true)]);
+        store.event(&key(), &event, engine.bars(), false);
+        assert_eq!(
+            changed(&mut store),
+            vec![(ids[0], all[0].time)],
+            "a recompute"
+        );
+        let held = engine.bars().to_vec();
+        reads(&store, ids[0], &held, &batch(EMA, &held));
     }
 
     #[test]
@@ -7331,15 +7357,33 @@ pub(crate) mod tests {
         assert_eq!(written.since(5 + WRITTEN as u64), Some(6 + WRITTEN as i64));
     }
 
-    /// The drawn series goes on the pass its binding is gone from, the
+    /// A binding gone from its pane is read no more, and back, relists the
+    /// pane. The drawn series goes on the pass its binding is gone from, the
     /// instance once unread past the grace.
     #[test]
     fn a_binding_gone_from_the_pass_drops_its_series_at_once_and_its_instance_after_the_grace() {
+        let bars = ohlcv(60);
+        let sma = ("sma", r#"{"period": 5}"#);
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, ids) = engine(&ohlcv(60), &[EMA]);
+        let (mut engine, ids) = engine(&bars, &[sma]);
         let t0 = Instant::now();
         pass(&mut store, &[(1, &engine)], t0);
         assert_eq!(store.instance_count(), 1);
+        store.drain_changed();
+        let gone = engine.chart_objects_mut().objects.remove(&ids[0]).unwrap();
+        pass(&mut store, &[(1, &engine)], t0);
+        assert!(store.read(ids[0]).is_none());
+        drop(gone);
+        store.relisted.clear();
+        let back = binding_as(ids[0], sma);
+        engine
+            .chart_objects_mut()
+            .add(Box::new(back))
+            .expect("seats");
+        pass(&mut store, &[(1, &engine)], t0);
+        assert!(store.relisted.contains(&1), "its pane is resent whole");
+        assert_eq!(store.read(ids[0]).unwrap().times.len(), bars.len());
+
         assert!(store.series(ids[0]).is_some());
         assert!(store.drawn.borrow().contains_key(&ids[0]));
         pass(&mut store, &[], t0);
@@ -7597,18 +7641,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// A column's instance holds a row per bar as `step_series` draws it,
+    /// through a tick and a close. Released rows equal to those it holds
+    /// change nothing; one more recomputes it, reported from its first bar.
     #[test]
-    fn a_column_instance_holds_a_row_per_bar_as_step_series_draws_it() {
+    fn a_column_instance_holds_a_row_per_bar_and_recomputes_once_released_gains_a_row() {
         let all = ohlcv(60);
+        let before = released_rows(&all, &[10.0, 20.0]);
         let bound = released_rows(&all, &[10.0, 20.0, 30.0]);
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
         let (mut engine, _) = engine(&all[..50], &[]);
         let id = ObjectId::new();
-        store.pass(
-            &[live_pane(1, &engine)],
-            &[column(id, 1, &bound)],
-            Instant::now(),
-        );
+        let now = Instant::now();
+        store.pass(&[live_pane(1, &engine)], &[column(id, 1, &before)], now);
+        column_reads(&store, id, &all[..50], &before);
+        store.drain_changed();
+
+        let same = released_rows(&all, &[10.0, 20.0]);
+        store.pass(&[live_pane(1, &engine)], &[column(id, 1, &same)], now);
+        assert!(changed(&mut store).is_empty(), "equal rows change nothing");
+
+        store.pass(&[live_pane(1, &engine)], &[column(id, 1, &bound)], now);
+        column_reads(&store, id, &all[..50], &bound);
+        assert_eq!(changed(&mut store), vec![(id, all[0].time)]);
+        assert_eq!(store.instance_count(), 1);
         let read = store.read(id).expect("a read");
         assert!(read.columns[0][0].is_nan(), "NaN before the first row");
         assert_eq!(read.columns[0][10], 10.0);
@@ -7640,7 +7696,6 @@ pub(crate) mod tests {
                 unit: None,
             }]
         );
-        column_reads(&store, id, &all[..50], &bound);
 
         let o = all[50];
         live(&mut store, &mut engine, tick(&o, 90.0), false);
@@ -7680,28 +7735,6 @@ pub(crate) mod tests {
         store.pass(&panes, &columns, Instant::now());
         assert_eq!(store.instance_count(), 2, "the frozen pane's is its own");
         column_reads(&store, one, &all, &bound);
-    }
-
-    #[test]
-    fn a_column_whose_released_gained_a_row_recomputes_and_reports_it() {
-        let all = ohlcv(60);
-        let before = released_rows(&all, &[10.0, 20.0]);
-        let after = released_rows(&all, &[10.0, 20.0, 30.0]);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, _) = engine(&all, &[]);
-        let id = ObjectId::new();
-        let now = Instant::now();
-        store.pass(&[live_pane(1, &engine)], &[column(id, 1, &before)], now);
-        store.drain_changed();
-
-        let same = released_rows(&all, &[10.0, 20.0]);
-        store.pass(&[live_pane(1, &engine)], &[column(id, 1, &same)], now);
-        assert!(changed(&mut store).is_empty(), "equal rows change nothing");
-
-        store.pass(&[live_pane(1, &engine)], &[column(id, 1, &after)], now);
-        column_reads(&store, id, &all, &after);
-        assert_eq!(changed(&mut store), vec![(id, all[0].time)]);
-        assert_eq!(store.instance_count(), 1);
     }
 
     /// A push reads the store and resolves each chart with the sinks
@@ -7934,8 +7967,11 @@ pub(crate) mod tests {
         assert_eq!(slots(&batch, "fill:0"), want);
     }
 
+    /// A legend reads a def's inputs with their keys, and the `offset`
+    /// setting where the def asks for it; a number in it prints with commas
+    /// and its decimals trimmed.
     #[test]
-    fn a_legend_reads_its_inputs_with_their_keys_and_the_offset_setting_where_the_def_asks() {
+    fn a_legend_reads_its_inputs_by_key_the_offset_where_asked_and_numbers_trimmed() {
         let (meta, _) = framed("macd");
         let legend = json_of(&meta, "legend");
         let words: Vec<String> = std::iter::once(meta["name"].clone())
@@ -7980,10 +8016,7 @@ pub(crate) mod tests {
         for name in ["alma", "lsma"] {
             assert_eq!(legend(name, -3), legend(name, 0), "{name}: its own param");
         }
-    }
 
-    #[test]
-    fn legend_numbers_print_with_commas_and_trimmed_decimals() {
         let words: Vec<String> = [
             10_000.0,
             2.0,
@@ -8504,42 +8537,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// A `style` and an `offset` are drawn, not computed: an edit of either
+    /// keeps the same instance, a faulted binding's too. The `offset` setting
+    /// moves every plot's served offset, a def's own plus the setting.
     #[test]
-    fn a_faulted_bindings_style_edit_keeps_its_instance() {
-        let params = json!({"source": {"binding": "missing", "plot": "x"}});
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&ohlcv(20), &[("sma", &params.to_string())]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert!(store.read(ids[0]).unwrap().fault.is_some());
-        let key = store.bound[&ids[0]].key.clone();
-
-        let mut styled = params.clone();
-        styled["style"] = json!({"precision": 4});
-        binding_mut(&mut engine, ids[0]).params = styled;
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        assert_eq!(store.bound[&ids[0]].key, key);
-        assert_eq!(store.instance_count(), 1);
-    }
-
-    /// `offset` is drawn, not computed: the setting moves every plot's served
-    /// offset (a def's own plus the setting), and an edit of it keeps the
-    /// same instance.
-    #[test]
-    fn an_offset_shifts_every_plots_served_offset_and_an_edit_of_it_recomputes_nothing() {
+    fn a_style_or_offset_edit_recomputes_nothing_and_an_offset_shifts_every_plots_served_one() {
+        let missing = json!({"source": {"binding": "missing", "plot": "x"}});
         let params = (defs::by_name("alligator").unwrap().defaults)();
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&ohlcv(200), &[("alligator", &params.to_string())]);
+        let (mut engine, ids) = engine(
+            &ohlcv(200),
+            &[
+                ("alligator", &params.to_string()),
+                ("sma", &missing.to_string()),
+                ("donchian", r#"{"offset": 3}"#),
+            ],
+        );
         pass(&mut store, &[(1, &engine)], Instant::now());
+        assert!(store.read(ids[1]).unwrap().fault.is_some());
+        let faulted = store.bound[&ids[1]].key.clone();
         let before = batch_of(&store, ids[0]);
         let key = store.bound[&ids[0]].key.clone();
         let inst = &store.instances[&key];
         let was = (inst.born, inst.generation, inst.recomputes);
 
+        let mut styled = missing.clone();
+        styled["style"] = json!({"precision": 4});
+        binding_mut(&mut engine, ids[1]).params = styled;
         let mut shifted = params.clone();
         shifted["offset"] = json!(-2);
         binding_mut(&mut engine, ids[0]).params = shifted;
         pass(&mut store, &[(1, &engine)], Instant::now());
 
+        assert_eq!(store.bound[&ids[1]].key, faulted);
+        assert_eq!(store.instance_count(), 3, "one a binding");
         let after = batch_of(&store, ids[0]);
         assert_eq!(
             store.bound[&ids[0]].key, key,
@@ -8565,10 +8596,7 @@ pub(crate) mod tests {
         }
         assert_eq!(offset(&after, "jaw"), 6);
 
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (engine, ids) = self::engine(&ohlcv(60), &[("donchian", r#"{"offset": 3}"#)]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let schema = batch_of(&store, ids[0]).schema();
+        let schema = batch_of(&store, ids[2]).schema();
         for plot in ["basis", "upper", "lower"] {
             let field = schema.field_with_name(plot).unwrap();
             assert_eq!(field.metadata()["offset"], "3", "donchian {plot}");
@@ -8616,34 +8644,36 @@ pub(crate) mod tests {
         store.pass(&panes, &[], Instant::now());
     }
 
+    /// A frozen pane's binding is its own instance, which a live pane's close
+    /// leaves alone. Rebound to another window it keeps its key, and
+    /// recomputes once the pane's bars differ from those it was built from.
     #[test]
-    fn a_frozen_panes_binding_is_its_own_instance() {
-        let all = ohlcv(80);
+    fn a_frozen_panes_instance_is_its_own_and_reads_the_window_it_is_rebound_to() {
+        let at = |start: i64| -> Vec<OHLCV> {
+            ohlcv(80)
+                .into_iter()
+                .enumerate()
+                .map(|(i, o)| OHLCV {
+                    time: start + i as i64 * 60,
+                    ..o
+                })
+                .collect()
+        };
+        let (march, june) = (at(1_709_548_200), at(1_717_421_400));
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (frozen, f) = engine(&all[..70], &[EMA]);
-        let (mut live, l) = engine(&all[..70], &[EMA]);
+        let (mut frozen, f) = engine(&march[..70], &[EMA]);
+        let (mut live, l) = engine(&march[..70], &[EMA]);
         frozen_and_live(&mut store, &frozen, &live);
         assert_eq!(store.instance_count(), 2);
-        reads(&store, f[0], &all[..70], &batch(EMA, &all[..70]));
+        reads(&store, f[0], &march[..70], &batch(EMA, &march[..70]));
 
-        self::live(&mut store, &mut live, all[70], true);
-        reads(&store, l[0], &all[..71], &batch(EMA, &all[..71]));
-        reads(&store, f[0], &all[..70], &batch(EMA, &all[..70]));
-    }
+        self::live(&mut store, &mut live, march[70], true);
+        reads(&store, l[0], &march[..71], &batch(EMA, &march[..71]));
+        reads(&store, f[0], &march[..70], &batch(EMA, &march[..70]));
 
-    #[test]
-    fn an_event_moves_only_its_own_keys_instance() {
-        let all = ohlcv(60);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&all[..50], &[EMA]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        engine.append_bar(all[50]);
-        let other = SubscriptionKey::new(crate::it("equity:MSFT"), Timeframe::OneMinute);
-        let event = Event::Bars(vec![(all[50], true)]);
-        store.event(&other, &event, engine.bars(), false);
-        assert_eq!(store.read(ids[0]).unwrap().times.len(), 50);
-        store.event(&key(), &event, engine.bars(), false);
-        assert_eq!(store.read(ids[0]).unwrap().times.len(), 51);
+        frozen.set_data(june.clone());
+        frozen_and_live(&mut store, &frozen, &live);
+        reads(&store, f[0], &june, &batch(EMA, &june));
     }
 
     #[test]
@@ -8656,30 +8686,6 @@ pub(crate) mod tests {
         };
         assert!(Event::of(&load, true).is_none());
         assert!(matches!(Event::of(&load, false), Some(Event::Reload)));
-    }
-
-    #[test]
-    fn a_binding_back_after_a_pass_without_it_relists_its_pane() {
-        let bars = ohlcv(50);
-        let sma = ("sma", r#"{"period": 5}"#);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&bars, &[sma]);
-        let now = Instant::now();
-        pass(&mut store, &[(1, &engine)], now);
-        store.drain_changed();
-        let gone = engine.chart_objects_mut().objects.remove(&ids[0]).unwrap();
-        pass(&mut store, &[(1, &engine)], now);
-        assert!(store.read(ids[0]).is_none());
-        drop(gone);
-        store.relisted.clear();
-        let back = binding_as(ids[0], sma);
-        engine
-            .chart_objects_mut()
-            .add(Box::new(back))
-            .expect("seats");
-        pass(&mut store, &[(1, &engine)], now);
-        assert!(store.relisted.contains(&1), "its pane is resent whole");
-        assert_eq!(store.read(ids[0]).unwrap().times.len(), bars.len());
     }
 
     /// 15m bars 04:00-20:00 ET over the first 20 trading weekdays of January
@@ -8745,58 +8751,6 @@ pub(crate) mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_repeated_equal_close_changes_nothing() {
-        let all = ohlcv(60);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut engine, ids) = engine(&all[..50], &[EMA]);
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        live(&mut store, &mut engine, all[50], true);
-        store.drain_changed();
-
-        let event = Event::Bars(vec![(all[50], true)]);
-        store.event(&key(), &event, engine.bars(), false);
-        assert!(changed(&mut store).is_empty(), "an equal close is a no-op");
-
-        let moved = tick(&all[50], 120.0);
-        engine.update_bar(moved);
-        let event = Event::Bars(vec![(moved, true)]);
-        store.event(&key(), &event, engine.bars(), false);
-        assert_eq!(
-            changed(&mut store),
-            vec![(ids[0], all[0].time)],
-            "a recompute"
-        );
-        let held = engine.bars().to_vec();
-        reads(&store, ids[0], &held, &batch(EMA, &held));
-    }
-
-    /// A frozen pane rebound to another window keeps its key; its instance
-    /// recomputes once the pane's bars differ from those it was built from.
-    #[test]
-    fn a_frozen_pane_rebound_to_another_window_reads_the_new_one() {
-        let at = |start: i64| -> Vec<OHLCV> {
-            ohlcv(40)
-                .into_iter()
-                .enumerate()
-                .map(|(i, o)| OHLCV {
-                    time: start + i as i64 * 60,
-                    ..o
-                })
-                .collect()
-        };
-        let (march, june) = (at(1_709_548_200), at(1_717_421_400));
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        let (mut frozen, f) = engine(&march, &[EMA]);
-        let (live, _) = engine(&march, &[EMA]);
-        frozen_and_live(&mut store, &frozen, &live);
-        reads(&store, f[0], &march, &batch(EMA, &march));
-
-        frozen.set_data(june.clone());
-        frozen_and_live(&mut store, &frozen, &live);
-        reads(&store, f[0], &june, &batch(EMA, &june));
     }
 
     fn msft() -> SubscriptionKey {
@@ -8968,31 +8922,47 @@ pub(crate) mod tests {
         (rows.to_vec(), forming)
     }
 
+    /// A watched series no pane carries is fed by its holder's messages alone:
+    /// another listener's load is not taken, and no rows stand before its own.
+    /// The pipeline sends each message once per listener, so the store hears a
+    /// bar once per pane on its key: a holder hearing each twice reads as once.
     #[test]
-    fn a_watched_series_no_pane_carries_is_fed_by_its_holders_messages_alone() {
+    fn a_watched_series_no_pane_carries_reads_its_holders_messages_heard_once_or_twice() {
         let all = ohlcv(60);
-        let (mut store, id) = holding();
-        assert!(
-            !store.hear(&loaded(id + 1, &ohlcv(30))),
-            "another listener's"
-        );
-        assert!(!store.held.get(&msft()).unwrap().loaded);
-        assert!(
-            store.watched(uuid::Uuid::nil(), 0, "rsi").is_none(),
-            "no rows before the load"
-        );
-        assert!(store.hear(&loaded(id, &all[..50])));
-        let (rows, forming) = rsi_rows(&store);
-        bitwise(&rows, &stream(RSI, &msft(), &all[..50])[0]);
-        assert!(!forming);
+        for times in [1, 2] {
+            let (mut store, id) = holding();
+            let hear = |store: &mut Store, msg: &DataMessage| {
+                for _ in 0..times {
+                    assert!(store.hear(msg), "heard {times} times");
+                }
+            };
+            assert!(
+                !store.hear(&loaded(id + 1, &ohlcv(30))),
+                "another listener's"
+            );
+            assert!(!store.held.get(&msft()).unwrap().loaded);
+            assert!(
+                store.watched(uuid::Uuid::nil(), 0, "rsi").is_none(),
+                "no rows before the load"
+            );
+            hear(&mut store, &loaded(id, &all[..50]));
+            let (rows, forming) = rsi_rows(&store);
+            bitwise(&rows, &stream(RSI, &msft(), &all[..50])[0]);
+            assert!(!forming);
 
-        assert!(store.hear(&updated(id, tick(&all[50], 90.0), false)));
-        let (rows, forming) = rsi_rows(&store);
-        assert_eq!((rows.len(), forming), (51, true));
-        assert!(store.hear(&updated(id, all[50], true)));
-        let (rows, forming) = rsi_rows(&store);
-        assert!(!forming);
-        bitwise(&rows, &stream(RSI, &msft(), &all[..51])[0]);
+            hear(&mut store, &updated(id, tick(&all[50], 90.0), false));
+            let (rows, forming) = rsi_rows(&store);
+            assert_eq!((rows.len(), forming), (51, true), "heard {times} times");
+            for (i, o) in all.iter().enumerate().take(52).skip(50) {
+                let c = px::to_f64(o.close);
+                hear(&mut store, &updated(id, tick(o, c + 3.0), false));
+                hear(&mut store, &updated(id, tick(o, c - 2.0), false));
+                hear(&mut store, &updated(id, *o, true));
+                let (rows, forming) = rsi_rows(&store);
+                assert!(!forming, "heard {times} times: bar {i}");
+                bitwise(&rows, &stream(RSI, &msft(), &all[..=i])[0]);
+            }
+        }
     }
 
     /// A holder reaches back the sessions its instances' `min_sessions`
@@ -9079,34 +9049,6 @@ pub(crate) mod tests {
             None,
             "no subscriber, no holders"
         );
-    }
-
-    /// The pipeline sends each message once per listener, so the store hears a
-    /// bar once per pane on its key: a holder hearing each twice reads as once.
-    #[test]
-    fn a_holder_hearing_every_message_twice_reads_as_once() {
-        let all = ohlcv(52);
-        let mut messages = Vec::new();
-        for o in &all[50..] {
-            let c = px::to_f64(o.close);
-            messages.push((tick(o, c + 3.0), false));
-            messages.push((tick(o, c - 2.0), false));
-            messages.push((*o, true));
-        }
-        let (mut once, a) = holding();
-        let (mut twice, b) = holding();
-        once.hear(&loaded(a, &all[..50]));
-        twice.hear(&loaded(b, &all[..50]));
-        twice.hear(&loaded(b, &all[..50]));
-        for &(bar, closed) in &messages {
-            once.hear(&updated(a, bar, closed));
-            twice.hear(&updated(b, bar, closed));
-            twice.hear(&updated(b, bar, closed));
-        }
-        let (got, want) = (rsi_rows(&twice), rsi_rows(&once));
-        assert_eq!(got.1, want.1);
-        bitwise(&got.0, &want.0);
-        bitwise(&want.0, &stream(RSI, &msft(), &all)[0]);
     }
 
     /// As `turn` hands `msg` to the store: a holder's, else through the panes
@@ -9444,60 +9386,33 @@ taji::export!(Syminfo);
         assert_eq!(last(&apple), [0.01, 1.0, 4.0, 11.0, -1.0, session(&apple)]);
     }
 
-    /// A script's slots ride its rows: after ticks then a close on each live
-    /// bar, `paints` are a cold recompute's, bit for bit.
+    /// After ticks then a close on each live bar, a script's columns, paints
+    /// and drawings are a cold recompute's, bit for bit. A MACD's slots ride
+    /// its rows. A VWAP anchored at a `time` of the kernel's feed is NaN before
+    /// the first bar opening at or after `start` (UTC ms, `d.time`), one
+    /// period from that bar and no later reset, the start falling on a live
+    /// bar that ticks first; unset, the binding faults naming the input. A
+    /// zigzag tick's lines are undone at the next tick and redone from the
+    /// last close.
     #[test]
-    fn heavy_a_scripts_paints_after_ticks_and_a_close_are_a_recomputes() {
+    fn heavy_a_scripts_rows_paints_and_drawings_after_ticks_and_a_close_are_a_recomputes() {
         let all = ohlcv(300);
-        let (mut store, _, _) = scripted(&[("macd_colors", 1, MACD_COLORS_RS)]);
-        let (mut warm_engine, _) = engine(&all[..280], &[]);
-        let warm = seat(&mut warm_engine, "macd_colors", json!({}));
-        pass(&mut store, &[(1, &warm_engine)], Instant::now());
-        let count = recomputes(&store, warm);
-        for o in &all[280..] {
-            let c = px::to_f64(o.close);
-            for (bar, closed) in [
-                (tick(o, c + 3.0), false),
-                (tick(o, c - 2.0), false),
-                (*o, true),
-            ] {
-                live(&mut store, &mut warm_engine, bar, closed);
-                let read = store.read(warm).unwrap();
-                assert_eq!(read.paints[0].len(), read.times.len());
-            }
-        }
-        assert_eq!(recomputes(&store, warm), count, "every event advanced");
-
-        let (mut cold_store, _, _) = scripted(&[("macd_colors", 1, MACD_COLORS_RS)]);
-        let (mut fresh, _) = engine(&all, &[]);
-        let cold = seat(&mut fresh, "macd_colors", json!({}));
-        pass(&mut cold_store, &[(1, &fresh)], Instant::now());
-        let (got, want) = (store.read(warm).unwrap(), cold_store.read(cold).unwrap());
-        assert_eq!(got.times, want.times);
-        assert_eq!((got.paints.len(), want.paints.len()), (1, 1));
-        bitwise(got.paints[0], want.paints[0]);
-        for (g, w) in got.columns.iter().zip(&want.columns) {
-            bitwise(g, w);
-        }
-        assert!(got.paints[0][280..].iter().all(|s| (0.0..4.0).contains(s)));
-        assert_eq!(
-            (got.look.outputs[0].kind, got.look.outputs[0].title.as_str()),
-            ("columns", "Histogram")
-        );
-    }
-
-    /// Anchor `time` on the kernel's feed: NaN before the first bar opening at
-    /// or after `start` (UTC ms, `d.time`), one period from that
-    /// bar and no later reset; the start falls on a live bar that ticks first,
-    /// and after ticks then a close on each live bar the columns are a cold
-    /// recompute's, bit for bit. Unset, the binding faults naming the input.
-    #[test]
-    fn heavy_an_anchored_vwap_starts_once_at_its_time_and_ticks_then_closes_to_a_recompute() {
-        let all = ohlcv(300);
-        let params = json!({"start": all[290].time * 1000 - 1});
-        let (mut store, _, _) = scripted(&[("anchored_vwap", 1, ANCHORED_VWAP_RS)]);
-        let (mut warm_engine, _) = engine(&all[..280], &[]);
-        let warm = seat(&mut warm_engine, "anchored_vwap", params.clone());
+        let start = json!({"start": all[290].time * 1000 - 1});
+        let scripts = [
+            ("macd_colors", 1, MACD_COLORS_RS),
+            ("anchored_vwap", 1, ANCHORED_VWAP_RS),
+            ("zigzag", 1, ZIGZAG_RS),
+        ];
+        let seated = |engine: &mut ChartEngine| {
+            [
+                seat(engine, "macd_colors", json!({})),
+                seat(engine, "anchored_vwap", start.clone()),
+                seat(engine, "zigzag", json!({"deviation": 1})),
+            ]
+        };
+        let (mut store, _, _) = scripted(&scripts);
+        let (mut warm_engine, _) = engine(&all[..250], &[]);
+        let warm = seated(&mut warm_engine);
         let unset = seat(&mut warm_engine, "anchored_vwap", json!({}));
         pass(&mut store, &[(1, &warm_engine)], Instant::now());
         assert_eq!(
@@ -9512,24 +9427,52 @@ taji::export!(Syminfo);
                 "params: set start: no default; the window picks confirm inputs on the chart (anchored_vwap@1)"
             )
         );
-        for o in &all[280..] {
+        let [macd, vwap, zigzag] = warm;
+        let count = [macd, zigzag].map(|id| recomputes(&store, id));
+        let mut moved = 0;
+        for o in &all[250..] {
             let c = px::to_f64(o.close);
             for (bar, closed) in [
                 (tick(o, c + 3.0), false),
                 (tick(o, c - 2.0), false),
+                (swung(o, 6.0), false),
+                (swung(o, 3.0), false),
                 (*o, true),
             ] {
+                let before = store.read(zigzag).unwrap().drawings;
                 live(&mut store, &mut warm_engine, bar, closed);
+                moved += usize::from(store.read(zigzag).unwrap().drawings != before);
+                let read = store.read(macd).unwrap();
+                assert_eq!(read.paints[0].len(), read.times.len());
             }
         }
-        let (mut cold_store, _, _) = scripted(&[("anchored_vwap", 1, ANCHORED_VWAP_RS)]);
+        let after = [macd, zigzag].map(|id| recomputes(&store, id));
+        assert_eq!(after, count, "every event advanced");
+        assert!(moved > 0, "no tick moved a line");
+
+        let (mut cold_store, _, _) = scripted(&scripts);
         let (mut fresh, _) = engine(&all, &[]);
-        let cold = seat(&mut fresh, "anchored_vwap", params);
+        let cold = seated(&mut fresh);
         pass(&mut cold_store, &[(1, &fresh)], Instant::now());
-        let (got, want) = (store.read(warm).unwrap(), cold_store.read(cold).unwrap());
-        assert_eq!(got.times, want.times);
-        bitwise(got.columns[0], want.columns[0]);
-        let vwap = want.columns[0];
+        for (warm, cold) in warm.into_iter().zip(cold) {
+            let (got, want) = (store.read(warm).unwrap(), cold_store.read(cold).unwrap());
+            assert_eq!(got.times, want.times);
+        }
+        let (got, want) = (store.read(macd).unwrap(), cold_store.read(cold[0]).unwrap());
+        assert_eq!((got.paints.len(), want.paints.len()), (1, 1));
+        bitwise(got.paints[0], want.paints[0]);
+        for (g, w) in got.columns.iter().zip(&want.columns) {
+            bitwise(g, w);
+        }
+        assert!(got.paints[0][280..].iter().all(|s| (0.0..4.0).contains(s)));
+        assert_eq!(
+            (got.look.outputs[0].kind, got.look.outputs[0].title.as_str()),
+            ("columns", "Histogram")
+        );
+
+        let vwap_after = store.read(vwap).unwrap().columns[0];
+        let vwap = cold_store.read(cold[1]).unwrap().columns[0];
+        bitwise(vwap_after, vwap);
         assert!(vwap[..290].iter().all(|v| v.is_nan()));
         let hlc3 = |o: &OHLCV| (px::to_f64(o.high) + px::to_f64(o.low) + px::to_f64(o.close)) / 3.0;
         let (mut pv, mut v) = (0.0, 0.0);
@@ -9542,39 +9485,10 @@ taji::export!(Syminfo);
                 "row {i}: one period, no reset"
             );
         }
-    }
 
-    /// A tick's lines are undone at the next tick and redone from the last
-    /// close: after ticks then a close on each live bar, `drawings` are a cold
-    /// recompute's string.
-    #[test]
-    fn heavy_a_zigzags_drawings_after_ticks_and_a_close_are_a_recomputes() {
-        let all = ohlcv(300);
-        let params = json!({"deviation": 1});
-        let (mut store, _, _) = scripted(&[("zigzag", 1, ZIGZAG_RS)]);
-        let (mut warm_engine, _) = engine(&all[..250], &[]);
-        let warm = seat(&mut warm_engine, "zigzag", params.clone());
-        pass(&mut store, &[(1, &warm_engine)], Instant::now());
-        let count = recomputes(&store, warm);
-        let mut moved = 0;
-        for o in &all[250..] {
-            for (bar, closed) in [(swung(o, 6.0), false), (swung(o, 3.0), false), (*o, true)] {
-                let before = store.read(warm).unwrap().drawings;
-                live(&mut store, &mut warm_engine, bar, closed);
-                moved += usize::from(store.read(warm).unwrap().drawings != before);
-            }
-        }
-        assert_eq!(recomputes(&store, warm), count, "every event advanced");
-        assert!(moved > 0, "no tick moved a line");
-
-        let (mut cold_store, _, _) = scripted(&[("zigzag", 1, ZIGZAG_RS)]);
-        let (mut fresh, _) = engine(&all, &[]);
-        let cold = seat(&mut fresh, "zigzag", params);
-        pass(&mut cold_store, &[(1, &fresh)], Instant::now());
-        let (got, want) = (store.read(warm).unwrap(), cold_store.read(cold).unwrap());
-        let drawings = want.drawings.clone().expect("legs");
+        let drawings = cold_store.read(cold[2]).unwrap().drawings.expect("legs");
         assert!(drawings.matches("\"x1\"").count() >= 3, "{drawings}");
-        assert_eq!(got.drawings, want.drawings);
+        assert_eq!(store.read(zigzag).unwrap().drawings, Some(drawings));
     }
 
     /// Ticks making new extremes on the forming bar move the last leg's end
@@ -9915,32 +9829,17 @@ taji::export!(Net);
         assert_eq!(rows[0]["definition"]["source"], "RSI");
     }
 
-    /// `get/indicators` says a Desk custom's binding is `yours`, at its
+    /// A bare binding of a Desk custom follows its latest version and a
+    /// pinned one stays. `get/indicators` says the custom's is `yours`, at its
     /// `name@N`; a built-in's says nothing of it.
     #[test]
-    fn heavy_a_desk_customs_batch_is_yours_at_its_version_and_a_built_ins_is_not() {
-        let bars = ohlcv(200);
-        let (mut store, _, _) = scripted(&[("x", 1, RSI_RS), ("x", 2, RSI_RS)]);
-        let (mut engine, _) = engine(&bars, &[]);
-        let custom = seat(&mut engine, "x", json!({}));
-        let built_in = seat(&mut engine, "rsi", json!({}));
-        pass(&mut store, &[(1, &engine)], Instant::now());
-        let meta = owned(batch_of(&store, custom).schema().metadata());
-        assert_eq!(
-            (meta.get("yours"), meta.get("definition")),
-            (Some(&"true".to_owned()), Some(&"x@2".to_owned()))
-        );
-        let meta = owned(batch_of(&store, built_in).schema().metadata());
-        assert_eq!(meta.get("yours"), None);
-    }
-
-    #[test]
-    fn heavy_a_bare_binding_follows_the_latest_version_and_a_pin_stays() {
+    fn heavy_a_desk_customs_bare_binding_follows_its_latest_version_and_reads_as_yours() {
         let bars = ohlcv(200);
         let (mut store, customs, desk) = scripted(&[("x", 1, RSI_RS)]);
         let (mut engine, _) = engine(&bars, &[]);
         let bare = seat(&mut engine, "x", json!({}));
         let pinned = seat(&mut engine, "x@1", json!({}));
+        let built_in = seat(&mut engine, "rsi", json!({}));
         pass(&mut store, &[(1, &engine)], Instant::now());
         assert_eq!(store.read(bare).unwrap().look.definition, "x@1");
 
@@ -9953,6 +9852,14 @@ taji::export!(Net);
         reads(&store, bare, &bars, &lane_batch(CROSS_RS, &bars));
         assert_eq!(store.read(pinned).unwrap().look.definition, "x@1");
         reads(&store, pinned, &bars, &lane_batch(RSI_RS, &bars));
+
+        let meta = owned(batch_of(&store, bare).schema().metadata());
+        assert_eq!(
+            (meta.get("yours"), meta.get("definition")),
+            (Some(&"true".to_owned()), Some(&"x@2".to_owned()))
+        );
+        let meta = owned(batch_of(&store, built_in).schema().metadata());
+        assert_eq!(meta.get("yours"), None);
     }
 
     /// A custom plotting the close as `a` and `b`, `painted` the one with a
@@ -10606,9 +10513,11 @@ taji::export!(Boom);
 
     /// `calc_closes` on (the default) carries each 1h row on the 5m bar its
     /// close falls by, other bars null; off, every 5m bar holds the newest
-    /// 1h row closed by its end.
+    /// 1h row closed by its end. A MACD's histogram colours are copied with
+    /// its rows and an Alligator's lines are each drawn at its own offset, as
+    /// its script's `timeframe=""`.
     #[test]
-    fn rsi_on_1h_carries_each_1h_row_on_the_5m_bar_closing_it_or_off_on_every_bar() {
+    fn a_1h_calc_on_5m_carries_each_1h_row_its_colors_and_offsets_on_the_bar_closing_it() {
         let five = regular(&DAYS, (9, 30), 300);
         let hour = regular(&DAYS, (9, 30), 3600);
         let mut store = Store::new(IndicatorHost::of(defs::DEFS));
@@ -10617,7 +10526,14 @@ taji::export!(Boom);
             "rsi",
             r#"{"length": 14, "calc": "1h", "calc_closes": false}"#,
         );
-        let (engine, ids) = engine(&five, &[RSI_1H, off]);
+        let macd = r#"{"fast": 12, "slow": 26, "signal": 9, "calc": "1h"}"#;
+        let specs = [
+            RSI_1H,
+            off,
+            ("macd", macd),
+            ("alligator", r#"{"calc": "1h"}"#),
+        ];
+        let (engine, ids) = engine(&five, &specs);
         spy_pass(&mut store, &engine);
         load_hours(&mut store, &engine, &hour);
 
@@ -10652,28 +10568,6 @@ taji::export!(Boom);
         assert_eq!(meta["calc"], "1h");
         assert!(!meta.contains_key("origin"));
 
-        let key = store.bound[&ids[0]].key.clone();
-        let before = store.instances[&key].recomputes;
-        spy_pass(&mut store, &engine);
-        assert_eq!(
-            store.instances[&key].recomputes, before,
-            "no upstream moved, no recompute"
-        );
-    }
-
-    /// `calc` copies the 1h rows onto the 5m bars closing them, a MACD's
-    /// histogram colours with them and an Alligator's lines each drawn at its
-    /// own offset, as its script's `timeframe=""`.
-    #[test]
-    fn a_1h_macd_and_alligator_on_5m_copy_the_1h_rows_with_their_colors_and_offsets() {
-        let five = regular(&DAYS, (9, 30), 300);
-        let hour = regular(&DAYS, (9, 30), 3600);
-        let mut store = Store::new(IndicatorHost::of(defs::DEFS));
-        store.set_subscriber(crate::data::Subscriber::none());
-        let macd = r#"{"fast": 12, "slow": 26, "signal": 9, "calc": "1h"}"#;
-        let (engine, ids) = engine(&five, &[("macd", macd), ("alligator", r#"{"calc": "1h"}"#)]);
-        spy_pass(&mut store, &engine);
-        load_hours(&mut store, &engine, &hour);
         let picked = picks(&five, &hour, true);
 
         let def = defs::by_name("macd").unwrap();
@@ -10691,7 +10585,7 @@ taji::export!(Boom);
             })
             .collect();
         let want: Vec<Option<u8>> = picked.iter().map(|k| k.and_then(|k| hourly[k])).collect();
-        let batch = batch_of(&store, ids[0]);
+        let batch = batch_of(&store, ids[2]);
         assert_eq!(batch.schema().metadata()["calc"], "1h");
         let got = slots(&batch, "hist:color");
         assert_eq!(got, want);
@@ -10699,7 +10593,7 @@ taji::export!(Boom);
         assert!(seen.len() >= 2, "the 1h colours vary: {seen:?}");
 
         let cols = stream(("alligator", "{}"), &spy(Timeframe::OneHour), &hour);
-        let batch = batch_of(&store, ids[1]);
+        let batch = batch_of(&store, ids[3]);
         assert_eq!(batch.schema().metadata()["calc"], "1h");
         for (i, (plot, offset)) in [("jaw", "8"), ("teeth", "5"), ("lips", "3")]
             .into_iter()
@@ -10714,6 +10608,14 @@ taji::export!(Boom);
             let field = batch.schema().field_with_name(plot).unwrap().clone();
             assert_eq!(field.metadata()["offset"], offset, "{plot}");
         }
+
+        let key = store.bound[&ids[0]].key.clone();
+        let before = store.instances[&key].recomputes;
+        spy_pass(&mut store, &engine);
+        assert_eq!(
+            store.instances[&key].recomputes, before,
+            "no upstream moved, no recompute"
+        );
     }
 
     /// What a probe delivers before its pass.
@@ -12385,9 +12287,10 @@ taji::export!(Data);
     /// binds where its bars nest in that one by the calendar (1m in 5m, 5m
     /// in 1h) and faults where not (2m in 5m, 7m in 1h) or on another
     /// symbol's calendar; a finer entry's
-    /// `ctx.last` panics naming `ctx.intrabars`.
+    /// `ctx.last` panics naming `ctx.intrabars`. An `interval_input` reads the
+    /// interval off the binding's params, its default where they give none.
     #[test]
-    fn heavy_a_finer_data_entry_binds_where_it_nests() {
+    fn heavy_a_data_entry_reads_its_interval_off_the_params_and_a_finer_one_binds_where_it_nests() {
         let five = regular(&[24, 25], (9, 30), 300);
         // Inputs name each case's interval and symbol: one compile serves several.
         let (mut store, _, _) = scripted(&[
@@ -12424,7 +12327,19 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
         let seven = seat(&mut engine, "tf", json!({"tf": "7m", "calc": "1h"}));
         let coin = seat(&mut engine, "sym", on("crypto:BTC/USD"));
         let hourly = seat(&mut engine, "intra", json!({"calc": "1h"}));
+        let unset = seat(&mut engine, "tf", json!({}));
+        let daily = seat(&mut engine, "tf", json!({"tf": "D"}));
+        let bad = seat(&mut engine, "tf", json!({"tf": "7x"}));
         spy_pass(&mut store, &engine);
+        let series = |id: ObjectId| store.bound[&id].key.sources[0].series.clone();
+        assert_eq!(series(unset), spy(Timeframe::OneHour));
+        assert_eq!(series(daily), spy(Timeframe::Daily));
+        assert_eq!(store.read(unset).unwrap().fault, None);
+        let fault = store.read(bad).unwrap().fault;
+        assert!(
+            fault.as_ref().is_some_and(|f| f.to_string().contains("7x")),
+            "{fault:?}"
+        );
         for (id, fault) in [
             (two, "data h: 2m does not nest in the 5m it computes on"),
             (seven, "data h: 7m does not nest in the 1h it computes on"),
@@ -12457,10 +12372,7 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
             )),
             "{fault:?}"
         );
-        assert_eq!(
-            store.bound[&last].key.sources[0].series,
-            spy(Timeframe::OneMinute)
-        );
+        assert_eq!(series(last), spy(Timeframe::OneMinute));
         assert_eq!(store.read(hourly).unwrap().fault, None);
         let inner = &store.bound[&hourly].key.sources[0];
         assert_eq!(inner.sources[0].series, spy(Timeframe::FiveMinute));
@@ -12508,11 +12420,11 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
     /// Each 5m bar's `ctx.intrabars` are its own 1m bars, oldest first; the
     /// forming 5m bar holds the 1m bars closed so far and the forming one;
     /// through a tick and a close as a cold computation of the bars then
-    /// held has it.
+    /// held has it. A restated 1m bar recomputes the 5m bar holding it.
     #[test]
-    fn heavy_intrabars_are_each_bars_own_through_a_tick_and_a_close() {
+    fn heavy_intrabars_are_each_bars_own_through_a_tick_a_close_and_a_restatement() {
         let (five, _) = to_a_completing_hour();
-        let minutes = minutes();
+        let mut minutes = minutes();
         let (mut store, _, _) = scripted(&[(
             "intra",
             1,
@@ -12535,6 +12447,25 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
             },
         );
         assert_eq!(stages, 3);
+
+        let was = intra_cols(&five, &minutes, None);
+        let series = spy(Timeframe::OneMinute);
+        let id = store.held_request(&series).expect("a holder");
+        let k = minutes.len() - 7;
+        minutes[k].volume *= rust_decimal::Decimal::TEN;
+        assert!(store.hear(&DataMessage::HistoricalExtension {
+            bars: vec![minutes[k]],
+            request_id: id,
+            key: series,
+        }));
+        spy_pass(&mut store, &engine);
+        let want = intra_cols(&five, &minutes, None);
+        let at = five
+            .iter()
+            .rposition(|o| o.time <= minutes[k].time)
+            .unwrap();
+        assert_ne!(want[3][at], was[3][at]);
+        leads_with(&store, custom, &want);
     }
 
     /// A `Keyed::Bars` instance over `bars` on `series`, as the store makes
@@ -12716,41 +12647,6 @@ h: Series = d.bars("h").interval_input("tf").symbol_input("sym").done();"#,
         pass_on(&mut store, &five, &[(1, &engine)], Instant::now());
         assert_eq!(store.read(custom).unwrap().fault, None);
         assert_eq!(store.instances[&inner].cols[0], [0.0, 390.0]);
-    }
-
-    /// A restated 1m bar recomputes the 5m bar holding it.
-    #[test]
-    fn heavy_a_restated_intrabar_recomputes_its_bar() {
-        let (five, _) = to_a_completing_hour();
-        let mut minutes = minutes();
-        let (mut store, _, _) = scripted(&[(
-            "intra",
-            1,
-            &reach(r#"h: Series = d.bars("h").interval("1m").done();"#, INTRA),
-        )]);
-        store.set_subscriber(crate::data::Subscriber::none());
-        let (mut engine, _) = engine(&five, &[]);
-        let custom = seat(&mut engine, "intra", json!({}));
-        spy_pass(&mut store, &engine);
-        let series = spy(Timeframe::OneMinute);
-        let id = load_held(&mut store, &engine, &series, &minutes);
-        let was = intra_cols(&five, &minutes, None);
-        leads_with(&store, custom, &was);
-        let k = minutes.len() - 7;
-        minutes[k].volume *= rust_decimal::Decimal::TEN;
-        assert!(store.hear(&DataMessage::HistoricalExtension {
-            bars: vec![minutes[k]],
-            request_id: id,
-            key: series,
-        }));
-        spy_pass(&mut store, &engine);
-        let want = intra_cols(&five, &minutes, None);
-        let at = five
-            .iter()
-            .rposition(|o| o.time <= minutes[k].time)
-            .unwrap();
-        assert_ne!(want[3][at], was[3][at]);
-        leads_with(&store, custom, &want);
     }
 
     /// SPY's rows around 24–25 November 2025: a dividend ex the 24th and a
@@ -14043,18 +13939,31 @@ value: NumberColumn = d.number(p, "value");"#,
         check(store, five, data, None);
     }
 
+    /// On a 5m chart, through a tick and a close: `Asof::Open` reads the hour
+    /// the bar before read last, so it differs from the closed one only on a
+    /// bar whose close completes an hour; `ctx.at(h, k)` is the `k`th closed
+    /// hour before the last.
     #[test]
-    fn heavy_asof_open_reads_the_previous_bars_last_and_differs_where_a_close_completes_an_hour() {
+    fn heavy_a_1h_entry_reads_as_of_its_bars_open_and_at_the_kth_closed_hour_before() {
         let (five, hour) = to_a_completing_hour();
         let data = r#"cl: Series = d.bars("cl").interval("1h").done();
 op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         let body = "out.set(a, ctx.last(self.cl).time);
         out.set(b, ctx.last(self.op).time);
         out.set(c, u8::from(ctx.changed(self.op)));";
-        let (mut store, _, _) = scripted(&[("asof", 1, &reach(data, body))]);
+        let back = "out.set(a, ctx.at(self.h, 0).close);
+        out.set(b, ctx.at(self.h, 1).close);
+        out.set(c, ctx.at(self.h, 2).close);
+        out.set(d, ctx.last(self.h).close);";
+        let depth = r#"h: Series = d.bars("h").interval("1h").depth(3).done();"#;
+        let (mut store, _, _) = scripted(&[
+            ("asof", 1, &reach(data, body)),
+            ("at", 1, &reach(depth, back)),
+        ]);
         store.set_subscriber(crate::data::Subscriber::none());
         let (mut engine, _) = engine(&five[..five.len() - 1], &[]);
-        let custom = seat(&mut engine, "asof", json!({}));
+        let asof = seat(&mut engine, "asof", json!({}));
+        let kth = seat(&mut engine, "at", json!({}));
         tick_then_close(
             &mut store,
             &mut engine,
@@ -14074,7 +13983,7 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                         f64::from(u8::from(moved))
                     })
                     .collect();
-                leads_with(store, custom, &[close.clone(), open.clone(), changed]);
+                leads_with(store, asof, &[close.clone(), open.clone(), changed]);
                 let completing = five
                     .iter()
                     .filter(|o| ends.contains(&closes_at(o.time, 300)))
@@ -14083,33 +13992,7 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                     .filter(|&i| close[i].to_bits() != open[i].to_bits())
                     .count();
                 assert_eq!(differ, completing);
-            },
-        );
-    }
 
-    #[test]
-    fn heavy_at_k_reads_the_kth_previous_closed_hour() {
-        let (five, hour) = to_a_completing_hour();
-        let body = "out.set(a, ctx.at(self.h, 0).close);
-        out.set(b, ctx.at(self.h, 1).close);
-        out.set(c, ctx.at(self.h, 2).close);
-        out.set(d, ctx.last(self.h).close);";
-        let (mut store, _, _) = scripted(&[(
-            "at",
-            1,
-            &reach(
-                r#"h: Series = d.bars("h").interval("1h").depth(3).done();"#,
-                body,
-            ),
-        )]);
-        store.set_subscriber(crate::data::Subscriber::none());
-        let (mut engine, _) = engine(&five[..five.len() - 1], &[]);
-        let custom = seat(&mut engine, "at", json!({}));
-        tick_then_close(
-            &mut store,
-            &mut engine,
-            (&five, (Timeframe::OneHour, &hour)),
-            |store, five, hour, _| {
                 let picks = picks(five, hour, false);
                 let at = |k: usize| -> Vec<f64> {
                     picks
@@ -14121,41 +14004,9 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
                         .collect()
                 };
                 assert!(at(2).iter().any(|x| x.is_finite()));
-                leads_with(store, custom, &[at(0), at(1), at(2), at(0)]);
-                assert!(!store.read(custom).unwrap().look.repaints);
+                leads_with(store, kth, &[at(0), at(1), at(2), at(0)]);
+                assert!(!store.read(kth).unwrap().look.repaints);
             },
-        );
-    }
-
-    #[test]
-    fn heavy_a_function_form_data_reads_the_bindings_params() {
-        let five = regular(&[24, 25], (9, 30), 300);
-        let src = reach(
-            r#"h: Series = d.bars("h").interval_input("tf").done();"#,
-            "out.set(a, ctx.last(self.h).time);",
-        );
-        let (mut store, _, _) = scripted(&[("by", 1, &src)]);
-        store.set_subscriber(crate::data::Subscriber::none());
-        let (mut engine, _) = engine(&five, &[]);
-        let hourly = seat(&mut engine, "by", json!({}));
-        let daily = seat(&mut engine, "by", json!({"tf": "D"}));
-        let bad = seat(&mut engine, "by", json!({"tf": "7x"}));
-        spy_pass(&mut store, &engine);
-        let series = |id: ObjectId| store.bound[&id].key.sources[0].series.clone();
-        assert_eq!(series(hourly), spy(Timeframe::OneHour));
-        assert_eq!(series(daily), spy(Timeframe::Daily));
-        assert_eq!(store.read(hourly).unwrap().fault, None);
-        assert!(
-            store
-                .read(bad)
-                .unwrap()
-                .fault
-                .as_ref()
-                .map(ToString::to_string)
-                .as_deref()
-                .is_some_and(|f| f.contains("7x")),
-            "{:?}",
-            store.read(bad).unwrap().fault
         );
     }
 
@@ -15356,23 +15207,26 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
 
     /// When a reload's custom-script recomputes exhaust the per-message budget,
     /// the remaining script keys carry over to the next pass instead of holding
-    /// the loop for N * HISTORY.
+    /// the loop for N * HISTORY. One carried over for an instance no pane reads
+    /// any more is dropped with it at that pass, not held pending through
+    /// [`GRACE`] (the kernel would spin on it); read again, it is remade in
+    /// full.
     #[test]
-    fn heavy_a_reload_carries_over_script_recomputes_past_budget() {
-        let all = ohlcv(120);
+    fn heavy_a_reload_carries_over_script_recomputes_past_budget_and_drops_one_nobody_reads() {
+        let all = ohlcv(180);
         let (mut store, _, _) = scripted(&[("rsi_a", 1, RSI_RS), ("rsi_b", 1, RSI_RS)]);
         let (mut engine, _) = engine(&all[..60], &[]);
         let a = seat(&mut engine, "rsi_a", json!({}));
         let b = seat(&mut engine, "rsi_b", json!({}));
-        pass(&mut store, &[(1, &engine)], Instant::now());
+        let t0 = Instant::now();
+        pass(&mut store, &[(1, &engine)], t0);
         assert_eq!(recomputes(&store, a), 1);
         assert_eq!(recomputes(&store, b), 1);
         assert!(!store.has_pending());
 
         store.set_script_budget(Duration::ZERO);
-        engine.set_data(all.clone());
+        engine.set_data(all[..120].to_vec());
         store.event(&key(), &Event::Reload, engine.bars(), false);
-
         assert_eq!(
             recomputes(&store, a) + recomputes(&store, b),
             3,
@@ -15380,35 +15234,19 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         );
         assert!(store.has_pending());
 
-        pass(&mut store, &[(1, &engine)], Instant::now());
+        pass(&mut store, &[(1, &engine)], t0);
         assert_eq!(recomputes(&store, a), 2);
         assert_eq!(recomputes(&store, b), 2);
         assert!(!store.has_pending());
-        assert_eq!(store.read(a).unwrap().times.len(), all.len());
-        assert_eq!(store.read(b).unwrap().times.len(), all.len());
-    }
+        assert_eq!(store.read(a).unwrap().times.len(), 120);
+        assert_eq!(store.read(b).unwrap().times.len(), 120);
 
-    /// A recompute carried over for an instance no pane reads any more is
-    /// dropped with it at the next pass, not held pending through [`GRACE`]
-    /// (the kernel would spin on it); read again, it is remade in full.
-    #[test]
-    fn heavy_a_carried_over_recompute_nobody_reads_is_dropped() {
-        let all = ohlcv(120);
-        let (mut store, _, _) = scripted(&[("rsi_a", 1, RSI_RS), ("rsi_b", 1, RSI_RS)]);
-        let (mut engine, _) = engine(&all[..60], &[]);
-        let a = seat(&mut engine, "rsi_a", json!({}));
-        let b = seat(&mut engine, "rsi_b", json!({}));
-        let t0 = Instant::now();
-        pass(&mut store, &[(1, &engine)], t0);
         engine.chart_objects_mut().objects.remove(&a).unwrap();
         engine.chart_objects_mut().objects.remove(&b).unwrap();
         pass(&mut store, &[(1, &engine)], t0 + Duration::from_secs(1));
-
-        store.set_script_budget(Duration::ZERO);
         engine.set_data(all.clone());
         store.event(&key(), &Event::Reload, engine.bars(), false);
         assert!(store.has_pending());
-
         pass(&mut store, &[(1, &engine)], t0 + Duration::from_secs(2));
         assert!(!store.has_pending(), "an unread key stays pending");
 

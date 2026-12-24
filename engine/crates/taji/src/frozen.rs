@@ -509,24 +509,6 @@ mod tests {
         (store, span, bars)
     }
 
-    #[test]
-    fn a_frozen_extent_is_the_held_span() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (store, span, _) = simai_store(tmp.path());
-        assert_eq!(
-            extent(&store, &it("equity:SIMAI"), Timeframe::OneMinute),
-            Some(span)
-        );
-        assert_eq!(
-            extent(&store, &it("equity:NOPE"), Timeframe::OneMinute),
-            None
-        );
-        assert_eq!(
-            extent(&store, &it("equity:SIMAI"), Timeframe::FiveMinute),
-            Some(span)
-        );
-    }
-
     /// A snapshot boot's frozen load reads the in-memory store: none of the
     /// store's files appears under `TAJI_STORE_DIR`, and no lock is taken.
     #[test]
@@ -566,12 +548,25 @@ mod tests {
         }
     }
 
-    /// A frozen load ends as `get/bars` does: a bucket its `to` ends inside
-    /// is no bar, and a whole minute a `to` reaches into is.
+    /// A frozen extent is the span held, and a frozen load ends as `get/bars`
+    /// does: a bucket its `to` ends inside is no bar, and a whole minute a
+    /// `to` reaches into is.
     #[test]
-    fn a_frozen_load_reads_the_held_series_and_no_bucket_its_to_ends_inside() {
+    fn a_frozen_extent_is_the_held_span_and_a_load_reads_no_bucket_its_to_ends_inside() {
         let tmp = tempfile::tempdir().unwrap();
         let (store, span, bars) = simai_store(tmp.path());
+        for (symbol, timeframe, held) in [
+            ("equity:SIMAI", Timeframe::OneMinute, Some(span)),
+            ("equity:NOPE", Timeframe::OneMinute, None),
+            ("equity:SIMAI", Timeframe::FiveMinute, Some(span)),
+        ] {
+            assert_eq!(
+                extent(&store, &it(symbol), timeframe),
+                held,
+                "{symbol} {timeframe}"
+            );
+        }
+
         let (from, to) = (span.0 + DAY, span.0 + 3 * DAY);
         let got = load(&store, &it("equity:SIMAI"), Timeframe::OneMinute, from, to).expect("loads");
         let want: Vec<i64> = bars
@@ -624,17 +619,16 @@ mod tests {
         );
     }
 
+    /// A window opens with its own length after it, a bar at least, and ends
+    /// where the held bars do, never before its start.
     #[test]
-    fn pad_is_window_length_floored_at_one_bar() {
+    fn a_window_opens_padded_by_its_length_and_anchored_inside_the_held_bars() {
         let w = HistoricalWindow::new(MON, MON + 2 * DAY);
         assert_eq!(frozen_pad_secs(w, Timeframe::Daily), 2 * DAY);
         // Degenerate short window: floored at one bar period.
         let tiny = HistoricalWindow::new(MON, MON + 60);
         assert_eq!(frozen_pad_secs(tiny, Timeframe::Daily), DAY);
-    }
 
-    #[test]
-    fn anchor_end_clamps_to_loaded_extent_and_never_below_start() {
         let w = HistoricalWindow::new(1000, 2000);
         // Full forward pad available.
         assert_eq!(frozen_anchor_end(w, 1000, 5000), 3000);

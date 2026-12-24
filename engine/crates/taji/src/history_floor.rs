@@ -119,8 +119,20 @@ pub fn distinct_et_sessions(bar_times_utc_secs: &[i64]) -> u32 {
 mod tests {
     use super::*;
 
+    /// A floor asks for the sessions it lacks, each at its timeframe's
+    /// documented bars a session, and for nothing once met.
     #[test]
     fn a_floor_asks_for_its_missing_sessions_bars_and_nothing_once_met() {
+        for (timeframe, bars) in [
+            (Timeframe::OneMinute, 960),
+            (Timeframe::FiveMinute, 192),
+            (Timeframe::FifteenMinute, 64),
+            (Timeframe::ThirtyMinute, 32),
+            (Timeframe::OneHour, 16),
+            (Timeframe::FourHour, 4),
+        ] {
+            assert_eq!(estimated_bars_per_session(timeframe), bars, "{timeframe}");
+        }
         for (case, loaded, floor, per_session, want) in [
             ("8 of 11 sessions missing", 3, Some(11), 192, Some(1536)),
             ("one session missing", 10, Some(11), 960, Some(960)),
@@ -155,15 +167,5 @@ mod tests {
         ] {
             assert_eq!(distinct_et_sessions(&times), want, "{case}");
         }
-    }
-
-    #[test]
-    fn estimated_bars_per_session_matches_the_documented_table() {
-        assert_eq!(estimated_bars_per_session(Timeframe::OneMinute), 960);
-        assert_eq!(estimated_bars_per_session(Timeframe::FiveMinute), 192);
-        assert_eq!(estimated_bars_per_session(Timeframe::FifteenMinute), 64);
-        assert_eq!(estimated_bars_per_session(Timeframe::ThirtyMinute), 32);
-        assert_eq!(estimated_bars_per_session(Timeframe::OneHour), 16);
-        assert_eq!(estimated_bars_per_session(Timeframe::FourHour), 4);
     }
 }
