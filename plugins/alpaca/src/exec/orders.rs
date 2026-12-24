@@ -129,7 +129,7 @@ use super::BROKER_ID;
 /// - `limit_price` exists only for `type=limit`; Alpaca requires it there and has no
 ///   use for it otherwise.
 /// - `extended_hours` is omitted for every regular-session order, so the auction
-///   bodies stay byte-identical: the two auction serialization tests below assert
+///   bodies stay byte-identical: `simple_equity_orders_serialize_exactly` asserts
 ///   the exact JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AlpacaOrderRequest {
