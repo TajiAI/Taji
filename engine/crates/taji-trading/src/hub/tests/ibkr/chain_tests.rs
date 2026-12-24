@@ -416,20 +416,35 @@ async fn every_chain_answer_replays() {
     }
 }
 
-/// The 200 ms pause between snapshot batches: the stamp and every held row's
-/// `knowable_us` are past the instant before it, and a body that does not state
-/// the answer's instant is refused, never stamped.
+/// The stamp and every held row's `knowable_us` are no earlier than the
+/// Gateway's quotes, and a body that does not state the answer's instant is
+/// refused, never stamped.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chain_is_not_knowable_before_it_answered() {
     let (_tmp, store) = a_store();
     let fake = aapl_fake(expiry_in(14), &[195.0, 200.0, 205.0]);
+    // The contracts' quote is held until one is asked: `answered` is the instant it is let go.
+    let (locked, held) = std::sync::mpsc::channel();
+    let gateway = std::thread::spawn({
+        let fake = fake.clone();
+        move || {
+            let quote = fake.snapshot.lock().unwrap();
+            locked.send(()).expect("the test waits");
+            taji_types::testing::until("a contract's quote asked", || {
+                (fake.snapshot_asked.lock().unwrap().iter()).any(|&conid| conid != AAPL_CONID)
+            });
+            let at = taji_types::clock::now().as_microsecond();
+            drop(quote);
+            at
+        }
+    });
+    held.recv().expect("the quote held");
     let hub = Hub::sourced(
         vec![(taji_ibkr::provider(), FakeStream::new())],
         over(fake),
         tokio::runtime::Handle::current(),
         store.clone(),
     );
-    let asked = taji_types::clock::now().as_microsecond();
     hub.fetch_cut(
         &products::chain_ask(&aapl(), "strikes=3&right=call"),
         &policy(),
@@ -437,7 +452,7 @@ async fn a_chain_is_not_knowable_before_it_answered() {
     .await
     .expect("a read");
     store.settled().expect("landed");
-    let answered = asked + 200_000;
+    let answered = gateway.join().expect("the quote let go");
     let stamp = {
         let body = String::from_utf8(the_pull(&store).body.expect("a body")).expect("text");
         let told: Value =
@@ -476,7 +491,7 @@ async fn a_chain_is_not_knowable_before_it_answered() {
         CHAINS_FORMAT,
         &[Bytes::from_static(b"{\"trading_class\":\"AAPL\"}")],
         &chain_unit(&aapl(), &[]),
-        asked / 1_000_000,
+        answered / 1_000_000,
     );
     assert!(refused.is_err(), "{refused:?}");
     let none = raw::parse(

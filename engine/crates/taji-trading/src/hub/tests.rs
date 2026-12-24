@@ -1917,11 +1917,12 @@ pub(crate) async fn read_body(
     body
 }
 
-/// `hub`'s clock held a second into `minute`, so the minute forms however
-/// long the test runs (the exits' gap fill, read to now at a minute's :00,
-/// missed that minute).
+/// `hub`'s clock held a second into `minute`, read a year ahead so it never
+/// moves: the minute forms however long the test runs (the exits' gap fill,
+/// read to now at a minute's :00, missed that minute).
 pub(crate) fn hold_in(hub: &Hub, minute: i64) {
-    hub.clock_at(minute + 1);
+    let read = tokio::time::Instant::now() + Duration::from_secs(365 * 86_400);
+    *lock(&hub.clock) = Some((minute + 1, read));
 }
 
 /// A clock held at noon in New York on a Wednesday the market is open.
@@ -1940,6 +1941,19 @@ fn daily_ask(from: i64, to: i64) -> HistoryAsk {
         session: EquitySession::Regular,
         limit: None,
     }
+}
+
+/// `reply`, and the microsecond a fake vendor last gave it, 0 before it has.
+pub(crate) fn answering(
+    reply: wiremock::ResponseTemplate,
+) -> (impl wiremock::Respond, Arc<std::sync::atomic::AtomicI64>) {
+    let answered = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let at = answered.clone();
+    let respond = move |_: &wiremock::Request| {
+        at.store(taji_types::clock::now().as_microsecond(), Ordering::SeqCst);
+        reply.clone()
+    };
+    (respond, answered)
 }
 
 /// `asks`' symbols over the first's span as [`Hub::fetch`] takes them, on its
@@ -2441,7 +2455,7 @@ fn held_minutes(store: &Store) -> Vec<(i64, i64)> {
 }
 
 /// Two callers that each wait, inside their vendor call, until both are in
-/// one: `true` once both met, `false` after 5 s alone.
+/// one: `true` once both met, `false` where the other never came.
 #[derive(Clone, Default)]
 struct Meeting(Arc<(Mutex<u32>, std::sync::Condvar)>);
 
@@ -2452,7 +2466,7 @@ impl Meeting {
         *count += 1;
         met.notify_all();
         let (count, _) = met
-            .wait_timeout_while(count, Duration::from_secs(5), |count| *count < 2)
+            .wait_timeout_while(count, fake::HANG, |count| *count < 2)
             .expect("the meeting");
         *count >= 2
     }
@@ -2636,28 +2650,31 @@ async fn a_dropped_serve_frees_its_pieces() {
             .collect(),
     );
     let (ask, paid) = (daily_ask(D0, D0 + 10 * DAY), Paid::default());
-    let hung = tokio::time::timeout(
-        Duration::from_millis(100),
-        super::serve(
-            &ask,
-            taji_alpaca::provider(),
-            &Grants::default(),
-            &store,
-            &paid,
-            AFTER_CLOSE,
-            (None, None),
-            false,
-            |_, _, _| std::future::pending(),
-        ),
-    )
-    .await;
-    assert!(hung.is_err(), "{hung:?}");
+    let (grants, asked) = (Grants::default(), tokio::sync::Notify::new());
+    let hung = super::serve(
+        &ask,
+        taji_alpaca::provider(),
+        &grants,
+        &store,
+        &paid,
+        AFTER_CLOSE,
+        (None, None),
+        false,
+        |_, _, _| {
+            asked.notify_one();
+            std::future::pending()
+        },
+    );
+    tokio::select! {
+        answer = hung => panic!("answered with its vendor silent: {answer:?}"),
+        () = asked.notified() => {}
+    }
     let answer = tokio::time::timeout(
         fake::HANG,
         super::serve(
             &ask,
             taji_alpaca::provider(),
-            &Grants::default(),
+            &grants,
             &store,
             &paid,
             AFTER_CLOSE,
@@ -13442,14 +13459,16 @@ fn a_silent_socket_host_never_takes_history_away() {
         let (base, seen) = fake_vendor(20, massive_vendor);
         let massive = taji_massive::source::Massive::at(base, Some((host.clone(), host)))
             .handshake(Duration::from_millis(100));
+        let massive = Arc::new(massive);
         let fred = Arc::new(taji_fred::source::Fred::default());
-        let (hub, pass) = locked_hub(&rt, dir, vec![Arc::new(massive), fred]);
+        let (hub, pass) = locked_hub(&rt, dir, vec![massive.clone(), fred]);
+        let unprobed = Arc::strong_count(&massive);
         let id = taji_secrets::ProviderId::new("massive").expect("an id");
         pass.store(&id, &SecretBytes::from_slice(MASSIVE_KEY.as_bytes()))
             .expect("the key sealed");
         hub.unlocked(Some(&pass));
         seen.recv_timeout(fake::HANG).expect("the REST probe");
-        // The probe has given up once every cluster's socket it dialled is closed.
+        // The probe gives up every cluster's socket it dialled.
         let clusters = (taji_massive::CLASSES.into_iter())
             .filter_map(taji_massive::live::Cluster::of)
             .count();
@@ -13458,6 +13477,10 @@ fn a_silent_socket_host_never_takes_history_away() {
                 .recv_timeout(fake::HANG)
                 .expect("a probe socket given up");
         }
+        // Its task holds the source until what it learned is seated.
+        until("the probe ended", || {
+            Arc::strong_count(&massive) == unprobed
+        });
         hub
     };
 
@@ -24686,20 +24709,21 @@ fn a_read_outlived_by_its_runtime_waits_rather_than_panics() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let hub = Hub::quiet(runtime.handle().clone());
     let waiting = tokio::runtime::Runtime::new().expect("a runtime");
-    waiting.block_on(async move {
-        let (entered, detached) = tokio::sync::oneshot::channel();
-        let read = tokio::spawn(async move {
-            hub.detached(Lane::Interactive, |_| async move {
-                let _ = entered.send(());
-                std::future::pending::<()>().await;
-            })
-            .await;
-        });
-        detached.await.expect("the read entered its runtime");
-        runtime.shutdown_background();
-        let waited = tokio::time::timeout(std::time::Duration::from_millis(200), read).await;
-        assert!(waited.is_err(), "the read ended: {waited:?}");
+    let (entered, detached) = tokio::sync::oneshot::channel();
+    let mut read = std::pin::pin!(hub.detached(Lane::Interactive, |_| async move {
+        let _ = entered.send(());
+        std::future::pending::<()>().await;
+    }));
+    waiting.block_on(async {
+        tokio::select! {
+            () = &mut read => panic!("the read ended before its runtime"),
+            entered = detached => entered.expect("the read entered its runtime"),
+        }
     });
+    // Blocks until the runtime dropped its tasks, so the next poll sees the read cancelled.
+    drop(runtime);
+    let ended = futures_util::FutureExt::now_or_never(read);
+    assert!(ended.is_none(), "the read ended");
 }
 
 /// A keyless source that records each [`plugin::Source::switch`] it is told.
