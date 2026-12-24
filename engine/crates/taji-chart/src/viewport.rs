@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_time() {
+    fn a_time_and_a_price_round_trip_through_the_screen() {
         let vp = test_viewport();
         let times = [1_735_689_600.0, 1_735_776_000.0, 1_740_000_000.0];
         for &t in &times {
@@ -161,11 +161,6 @@ mod tests {
                 "time roundtrip failed: {t} -> {screen_x} -> {back}"
             );
         }
-    }
-
-    #[test]
-    fn roundtrip_price() {
-        let vp = test_viewport();
         let prices = [30.0, 35.0, 40.0, 32.5, 38.7];
         for &p in &prices {
             let screen_y = vp.price_to_screen(p);
@@ -178,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn fit_maps_boundaries() {
+    fn fit_maps_the_visible_ranges_to_the_screens_edges_higher_prices_higher_up() {
         let vp = test_viewport();
         let (t_min, t_max) = vp.visible_time_range();
         let (p_min, p_max) = vp.visible_price_range();
@@ -190,11 +185,7 @@ mod tests {
         // Price range: max price at top (y=0), min price at bottom (y=600)
         assert!((vp.price_to_screen(p_max) - 0.0).abs() < 1e-6);
         assert!((vp.price_to_screen(p_min) - 600.0).abs() < 1e-6);
-    }
 
-    #[test]
-    fn price_inverted() {
-        let vp = test_viewport();
         // Higher price → lower screen y
         let y_high = vp.price_to_screen(39.0);
         let y_low = vp.price_to_screen(31.0);
@@ -220,19 +211,20 @@ mod tests {
     }
 
     #[test]
-    fn zoom_preserves_anchor() {
+    fn zooming_in_narrows_the_visible_ranges_and_keeps_the_anchor() {
         let mut vp = test_viewport();
         let anchor_x = 400.0;
         let anchor_y = 300.0;
 
         let time_at_anchor = vp.screen_to_time(anchor_x);
         let price_at_anchor = vp.screen_to_price(anchor_y);
+        let (_, t_max_before) = vp.visible_time_range();
+        let (_, p_max_before) = vp.visible_price_range();
 
         vp.zoom(2.0, 2.0, anchor_x, anchor_y); // zoom in 2x
 
         let time_after = vp.screen_to_time(anchor_x);
         let price_after = vp.screen_to_price(anchor_y);
-
         assert!(
             (time_at_anchor - time_after).abs() < 1e-6,
             "anchor time shifted: {time_at_anchor} -> {time_after}"
@@ -241,27 +233,15 @@ mod tests {
             (price_at_anchor - price_after).abs() < 1e-10,
             "anchor price shifted: {price_at_anchor} -> {price_after}"
         );
-    }
-
-    #[test]
-    fn zoom_changes_visible_range() {
-        let mut vp = test_viewport();
-        let (_, t_max_before) = vp.visible_time_range();
-        let (_, p_max_before) = vp.visible_price_range();
-
-        vp.zoom(2.0, 2.0, 400.0, 300.0); // zoom in 2x
 
         let (t_min_after, t_max_after) = vp.visible_time_range();
         let (p_min_after, p_max_after) = vp.visible_price_range();
-
-        // Zooming in → narrower visible range
         let range_before = t_max_before - vp.visible_time_range().0;
         let range_after = t_max_after - t_min_after;
         assert!(
             range_after < range_before,
             "zoom in should narrow time range"
         );
-
         let price_range_after = p_max_after - p_min_after;
         assert!(
             price_range_after < (p_max_before - 30.0 + 1.0),

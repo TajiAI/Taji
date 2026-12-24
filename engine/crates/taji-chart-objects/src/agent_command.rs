@@ -28,8 +28,8 @@
 //!   a member the kernel does not know is refused, never ignored (the wire
 //!   contract).
 //! - **Unknown FIELD at a command's root → ignored** here
-//!   ([`forward_compat_unknown_field_is_ignored`]); the wire refuses it first,
-//!   its body type being closed.
+//!   ([`add_annotation_decodes_with_or_without_a_label_and_ignores_an_unknown_field`]);
+//!   the wire refuses it first, its body type being closed.
 //! - **Unknown KIND / tool name → hard reject** as a structured
 //!   `unsupported_command` / `unknown_kind`
 //!   [`IngestRejection`](crate::agent_error::IngestRejection) (you cannot apply
@@ -1323,34 +1323,12 @@ mod tests {
         })
     }
 
-    /// The load-bearing re-harden assertion: each per-tool schema root is
-    /// `{"type":"object"}` with NO top-level `oneOf` (the un-registerable shape
-    /// the Messages API rejects with HTTP 400).
+    /// Each root is `{"type":"object"}` with NO top-level `oneOf` (the
+    /// un-registerable shape the Messages API rejects with HTTP 400).
     #[test]
-    fn each_tool_schema_root_is_object_not_oneof() {
-        for (name, schema) in agent_tool_schemas() {
-            let ty = schema
-                .get("type")
-                .unwrap_or_else(|| panic!("{name} schema must have a root `type`"));
-            assert_eq!(ty, "object", "{name} root type must be `object`, got {ty}");
-            assert!(
-                schema.get("oneOf").is_none(),
-                "{name} root must NOT carry `oneOf` (un-registerable as a tool): {schema:?}"
-            );
-            assert!(
-                schema.get("anyOf").is_none(),
-                "{name} root must NOT carry `anyOf`: {schema:?}"
-            );
-            assert!(
-                schema.get("allOf").is_none(),
-                "{name} root must NOT carry `allOf`: {schema:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_tool_has_a_stable_name() {
-        let names: Vec<&str> = agent_tool_schemas().iter().map(|(n, _)| *n).collect();
+    fn every_tool_has_a_stable_name_and_an_object_rooted_schema() {
+        let schemas = agent_tool_schemas();
+        let names: Vec<&str> = schemas.iter().map(|(n, _)| *n).collect();
         assert_eq!(
             names,
             vec![
@@ -1374,86 +1352,108 @@ mod tests {
                 "chart.popup"
             ]
         );
-    }
-
-    #[test]
-    fn add_annotation_deserializes_with_agent_style_color_string() {
-        // A valid `add_annotation` payload — NO id, NO source (engine stamps
-        // those). `style.color` is a hex STRING (the DTO), the primitive
-        // tag is snake_case, the scope is reused verbatim.
-        let value = json!({
-            "pane_id": 7,
-            "primitive": {
-                "kind": "horizontal",
-                "payload": { "anchor": { "kind": "price_only", "price": 123.45 } }
-            },
-            "style": {
-                "color": "#3b82f6",
-                "opacity": 0.8,
-                "width": "medium",
-                "line_style": "dashed"
-            },
-            "scope": { "kind": "desk" },
-            "label": "support"
-        });
-        let cmd: AddAnnotationCmd =
-            serde_json::from_value(value).expect("valid add_annotation deserializes");
-        assert_eq!(cmd.pane_id, 7);
-        assert_eq!(cmd.label.as_deref(), Some("support"));
-        assert_eq!(cmd.scope, AnnotationScope::Desk);
-        assert_eq!(cmd.style.color, "#3b82f6");
-        assert_eq!(cmd.style.width, AgentLineWidth::Medium);
-        assert_eq!(cmd.style.line_style, LineStyle::Dashed);
-        // It maps into the internal command type.
-        let _internal: AgentCommand = cmd.into();
-    }
-
-    #[test]
-    fn add_annotation_label_is_optional() {
-        let value = json!({
-            "pane_id": 0,
-            "primitive": {
-                "kind": "horizontal",
-                "payload": { "anchor": { "kind": "price_only", "price": 10.0 } }
-            },
-            "style": {
-                "color": "red",
-                "opacity": 1.0,
-                "width": "thin",
-                "line_style": "solid"
-            },
-            "scope": { "kind": "global" }
-        });
-        let cmd: AddAnnotationCmd =
-            serde_json::from_value(value).expect("add_annotation without label deserializes");
-        assert!(cmd.label.is_none());
-        assert_eq!(cmd.scope, AnnotationScope::Global);
+        for (name, schema) in schemas {
+            let ty = schema
+                .get("type")
+                .unwrap_or_else(|| panic!("{name} schema must have a root `type`"));
+            assert_eq!(ty, "object", "{name} root type must be `object`, got {ty}");
+            for word in ["oneOf", "anyOf", "allOf"] {
+                assert!(
+                    schema.get(word).is_none(),
+                    "{name} root must NOT carry `{word}` (un-registerable as a tool): {schema:?}"
+                );
+            }
+        }
     }
 
     /// An unknown member at a command's root is ignored here; the wire's
     /// closed body type refuses it first.
     #[test]
-    fn forward_compat_unknown_field_is_ignored() {
-        let value = json!({
-            "pane_id": 3,
-            "primitive": {
-                "kind": "horizontal",
-                "payload": { "anchor": { "kind": "price_only", "price": 10.0 } }
-            },
-            "style": {
-                "color": "#000000",
-                "opacity": 1.0,
-                "width": "medium",
-                "line_style": "solid"
-            },
-            "scope": { "kind": "desk" },
-            // A field a NEWER agent added that this (older) engine doesn't know.
-            "snap_to_bar": true,
-            "future_only_param": { "nested": [1, 2, 3] }
-        });
-        let cmd: AddAnnotationCmd = serde_json::from_value(value)
-            .expect("unknown fields must be tolerated-and-ignored (forward-compat)");
-        assert_eq!(cmd.scope, AnnotationScope::Desk);
+    fn add_annotation_decodes_with_or_without_a_label_and_ignores_an_unknown_field() {
+        for (case, value, pane_id, label, scope, color, width, line_style) in [
+            (
+                "a label",
+                json!({
+                    "pane_id": 7,
+                    "primitive": {
+                        "kind": "horizontal",
+                        "payload": { "anchor": { "kind": "price_only", "price": 123.45 } }
+                    },
+                    "style": {
+                        "color": "#3b82f6",
+                        "opacity": 0.8,
+                        "width": "medium",
+                        "line_style": "dashed"
+                    },
+                    "scope": { "kind": "desk" },
+                    "label": "support"
+                }),
+                7,
+                Some("support"),
+                AnnotationScope::Desk,
+                "#3b82f6",
+                AgentLineWidth::Medium,
+                LineStyle::Dashed,
+            ),
+            (
+                "no label",
+                json!({
+                    "pane_id": 0,
+                    "primitive": {
+                        "kind": "horizontal",
+                        "payload": { "anchor": { "kind": "price_only", "price": 10.0 } }
+                    },
+                    "style": {
+                        "color": "red",
+                        "opacity": 1.0,
+                        "width": "thin",
+                        "line_style": "solid"
+                    },
+                    "scope": { "kind": "global" }
+                }),
+                0,
+                None,
+                AnnotationScope::Global,
+                "red",
+                AgentLineWidth::Thin,
+                LineStyle::Solid,
+            ),
+            (
+                "fields a newer agent added",
+                json!({
+                    "pane_id": 3,
+                    "primitive": {
+                        "kind": "horizontal",
+                        "payload": { "anchor": { "kind": "price_only", "price": 10.0 } }
+                    },
+                    "style": {
+                        "color": "#000000",
+                        "opacity": 1.0,
+                        "width": "medium",
+                        "line_style": "solid"
+                    },
+                    "scope": { "kind": "desk" },
+                    "snap_to_bar": true,
+                    "future_only_param": { "nested": [1, 2, 3] }
+                }),
+                3,
+                None,
+                AnnotationScope::Desk,
+                "#000000",
+                AgentLineWidth::Medium,
+                LineStyle::Solid,
+            ),
+        ] {
+            let cmd: AddAnnotationCmd =
+                serde_json::from_value(value).unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(cmd.pane_id, pane_id, "{case}");
+            assert_eq!(cmd.label.as_deref(), label, "{case}");
+            assert_eq!(cmd.scope, scope, "{case}");
+            assert_eq!(cmd.style.color, color, "{case}");
+            assert_eq!(cmd.style.width, width, "{case}");
+            assert_eq!(cmd.style.line_style, line_style, "{case}");
+            let _internal: AgentCommand = cmd.into();
+        }
     }
 
     /// `preview`, `was`, `expect` and `client` are the window's: the wire decodes them, the
@@ -1485,10 +1485,12 @@ mod tests {
         }
     }
 
+    /// `set_anchors`' nested tagged enum rides under `anchors`, NOT at the
+    /// schema root.
     #[test]
-    fn update_annotation_deserializes() {
+    fn a_command_naming_an_object_decodes_its_pane_its_bare_uuid_id_and_its_payload() {
         let id = ObjectId::new();
-        let value = json!({
+        let update: UpdateAnnotationCmd = serde_json::from_value(json!({
             "pane_id": 2,
             "id": id.0.to_string(),
             "patch": {
@@ -1500,83 +1502,130 @@ mod tests {
                 },
                 "label": { "set": "resistance" }
             }
-        });
-        let cmd: UpdateAnnotationCmd =
-            serde_json::from_value(value).expect("valid update_annotation deserializes");
-        assert_eq!(cmd.pane_id, 2);
-        assert_eq!(cmd.id, id);
-        assert!(cmd.patch.style.is_some());
+        }))
+        .expect("valid update_annotation deserializes");
+        assert_eq!(update.pane_id, 2);
+        assert_eq!(update.id, id);
+        assert!(update.patch.style.is_some());
+
+        let delete: DeleteObjectCmd =
+            serde_json::from_value(json!({ "pane_id": 5, "id": id.0.to_string() }))
+                .expect("valid delete_object deserializes");
+        assert_eq!(delete.pane_id, 5);
+        assert_eq!(delete.id, id);
+
+        let set_anchors: SetAnchorsCmd = serde_json::from_value(json!({
+            "pane_id": 3,
+            "id": id.0.to_string(),
+            "anchors": {
+                "kind": "trendline",
+                "payload": {
+                    "a": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
+                    "b": { "kind": "time_price", "time": 2000.0, "price": 20.0 }
+                }
+            }
+        }))
+        .expect("valid set_anchors deserializes");
+        assert_eq!(set_anchors.pane_id, 3);
+        assert_eq!(set_anchors.id, id);
+        assert!(matches!(
+            set_anchors.anchors,
+            AnnotationAnchors::Trendline { .. }
+        ));
+        let _internal: AgentCommand = set_anchors.into();
     }
 
+    /// The engine mints an `id` and stamps the `source`; structural absence is
+    /// stronger than "overwrite". `set_anchors` names an existing object, so it
+    /// does carry an `id`.
     #[test]
-    fn delete_object_deserializes_bare_uuid_id() {
-        let id = ObjectId::new();
-        let value = json!({ "pane_id": 5, "id": id.0.to_string() });
-        let cmd: DeleteObjectCmd =
-            serde_json::from_value(value).expect("valid delete_object deserializes");
-        assert_eq!(cmd.pane_id, 5);
-        assert_eq!(cmd.id, id);
-    }
-
-    /// The agent `add` schema must NOT expose `id` or `source` (the
-    /// engine mints + stamps; structural absence is stronger than "overwrite").
-    #[test]
-    fn add_schema_omits_id_and_source() {
-        let (_, schema) = &agent_tool_schemas()[0];
-        let props = schema
-            .get("properties")
-            .and_then(|p| p.as_object())
-            .expect("add schema has properties");
-        assert!(
-            !props.contains_key("id"),
-            "add must not expose `id`: {props:?}"
-        );
-        assert!(
-            !props.contains_key("source"),
-            "add must not expose `source`: {props:?}"
-        );
-        // It DOES expose the user-meaningful fields + the routing `pane_id`.
-        for k in ["pane_id", "primitive", "style", "scope"] {
-            assert!(props.contains_key(k), "add must expose `{k}`: {props:?}");
-        }
-    }
-
-    /// No engine internals leak into the model-facing schema.
-    /// Descriptions carry no `indicator_binding.rs` paths, `crate::…`, or
-    /// `#[serde(tag=…)]`; assert none of those appear.
-    #[test]
-    fn schemas_do_not_leak_engine_internals() {
-        let blob = agent_tool_schemas()
-            .iter()
-            .map(|(_, s)| serde_json::to_string(s).expect("schema serializes"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        for needle in [
-            "indicator_binding.rs",
-            "crate::",
-            "serde(tag",
-            "0xAARRGGBB",
-            "AnnotationStyle",
-            "u32_to_rgba_f32",
+    fn a_schema_exposes_the_commands_fields_and_not_what_the_engine_stamps() {
+        let schemas = agent_tool_schemas();
+        for (index, tool, exposed, hidden) in [
+            (
+                0,
+                "chart.add_annotation",
+                &["pane_id", "primitive", "style", "scope"][..],
+                &["id", "source"][..],
+            ),
+            (
+                3,
+                "chart.set_anchors",
+                &["pane_id", "id", "anchors"],
+                &["source"],
+            ),
+            (
+                4,
+                "chart.add_indicator",
+                &["pane_id", "definition", "params"],
+                &["id", "source"],
+            ),
         ] {
-            assert!(
-                !blob.contains(needle),
-                "agent-facing schema leaks engine internal `{needle}`"
-            );
+            let (name, schema) = &schemas[index];
+            assert_eq!(*name, tool);
+            let props = schema
+                .get("properties")
+                .and_then(|p| p.as_object())
+                .unwrap_or_else(|| panic!("{tool} schema has properties"));
+            for k in hidden {
+                assert!(
+                    !props.contains_key(*k),
+                    "{tool} must not expose `{k}`: {props:?}"
+                );
+            }
+            for k in exposed {
+                assert!(
+                    props.contains_key(*k),
+                    "{tool} must expose `{k}`: {props:?}"
+                );
+            }
         }
     }
 
-    /// Opacity's `[0, 1]` range reaches the agent schema (it lives on
-    /// the nested `AgentStyle`). Assert the bound is present somewhere in the
-    /// add schema's serialized form.
+    /// The tool text is what `describe` serves: it names no engine internal, and
+    /// no answer, cap, refusal or restore the wire lacks, and the timeframe
+    /// carries the words the parser reads.
     #[test]
-    fn opacity_range_is_in_schema() {
-        let (_, schema) = &agent_tool_schemas()[0];
-        let blob = serde_json::to_string(schema).expect("schema serializes");
-        assert!(
-            blob.contains("\"maximum\":1.0"),
-            "opacity max in schema: {blob}"
-        );
+    fn tool_text_leaks_no_engine_internal_and_claims_only_what_the_wire_does() {
+        for (tool, schema) in agent_tool_schemas() {
+            let text = serde_json::to_string(&schema).unwrap();
+            for needle in [
+                "indicator_binding.rs",
+                "crate::",
+                "serde(tag",
+                "0xAARRGGBB",
+                "AnnotationStyle",
+                "u32_to_rgba_f32",
+            ] {
+                assert!(
+                    !text.contains(needle),
+                    "{tool} leaks engine internal `{needle}`"
+                );
+            }
+            for claim in [
+                "\"status\"",
+                "unconfirmed",
+                "object_id",
+                "took_focus",
+                "structural pane mutations",
+                "checkpoint",
+                "TurnRecord",
+            ] {
+                assert!(!text.contains(claim), "{tool} promises {claim}");
+            }
+            if tool == TOOL_SET_TIMEFRAME {
+                assert!(text.contains(taji_types::INTERVAL_WORDS), "{tool}: {text}");
+            }
+            // The wire's layout verb answers a plan's or apply's own word as
+            // 409 `declined`, never as `bad_ask` violations.
+            if tool == TOOL_SET_LAYOUT || tool == TOOL_ADD_PANE {
+                let about = schema.get("description").unwrap().as_str().unwrap();
+                assert!(
+                    about.contains("409 `declined`, its `reason` led by `range_unavailable`"),
+                    "{tool}: {about}"
+                );
+            }
+        }
     }
 
     // ---- contract: the routing `pane_id` ----------------------------------
@@ -1620,58 +1669,78 @@ mod tests {
         }
     }
 
-    /// The `pane_id()` accessor returns each variant's routing key.
+    /// What the dispatcher peeks: the routing pane, the originating tool name,
+    /// and the referenced id (`None` for an add, which mints one).
     #[test]
-    fn pane_id_accessor_returns_target() {
-        assert_eq!(add_at(9, 1.0, None).pane_id(), Some(9));
-        assert_eq!(
-            AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
-                pane_id: 4,
-                id: ObjectId::new(),
-                patch: AgentAnnotationPatch::default(),
-            })
-            .pane_id(),
-            Some(4)
-        );
-        assert_eq!(
-            AgentCommand::DeleteObject(DeleteObjectCmd {
-                pane_id: 6,
-                id: ObjectId::new(),
-            })
-            .pane_id(),
-            Some(6)
-        );
-    }
-
-    /// `command_kind()` recovers the originating tool name; `target_object_id()`
-    /// yields the referenced id for update/delete and `None` for add.
-    #[test]
-    fn command_kind_and_target_object_id() {
+    fn a_command_answers_its_pane_its_tool_name_and_the_object_it_names() {
         let id = ObjectId::new();
-        let add = add_at(1, 1.0, None);
-        assert_eq!(add.command_kind(), "chart.add_annotation");
-        assert_eq!(add.target_object_id(), None);
-
-        let upd = AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
-            pane_id: 1,
-            id,
-            patch: AgentAnnotationPatch::default(),
-        });
-        assert_eq!(upd.command_kind(), "chart.update_annotation");
-        assert_eq!(upd.target_object_id(), Some(id));
-
-        let del = AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: 1, id });
-        assert_eq!(del.command_kind(), "chart.delete_object");
-        assert_eq!(del.target_object_id(), Some(id));
+        for (cmd, kind, pane_id, target) in [
+            (add_at(9, 1.0, None), "chart.add_annotation", 9, None),
+            (
+                AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
+                    pane_id: 4,
+                    id,
+                    patch: AgentAnnotationPatch::default(),
+                }),
+                "chart.update_annotation",
+                4,
+                Some(id),
+            ),
+            (
+                AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: 6, id }),
+                "chart.delete_object",
+                6,
+                Some(id),
+            ),
+            (
+                AgentCommand::SetAnchors(SetAnchorsCmd {
+                    pane_id: 2,
+                    id,
+                    anchors: AnnotationAnchors::Horizontal {
+                        anchor: Anchor::PriceOnly { price: 1.0 },
+                    },
+                }),
+                "chart.set_anchors",
+                2,
+                Some(id),
+            ),
+            (
+                AgentCommand::UpdateIndicator(UpdateIndicatorCmd {
+                    pane_id: 4,
+                    id,
+                    params: json!({}),
+                    preview: false,
+                    was: None,
+                    expect: None,
+                    client: None,
+                }),
+                "chart.update_indicator",
+                4,
+                Some(id),
+            ),
+            (
+                AgentCommand::RemoveIndicator(RemoveIndicatorCmd { pane_id: 5, id }),
+                "chart.remove_indicator",
+                5,
+                Some(id),
+            ),
+        ] {
+            assert_eq!(cmd.command_kind(), kind);
+            assert_eq!(cmd.pane_id(), Some(pane_id), "{kind}");
+            assert_eq!(cmd.target_object_id(), target, "{kind}");
+        }
     }
 
     // ---- mapping: into_chart_command --------------------------------------
 
     /// `add` lowers to `ChartCommand::AddAnnotation` with the engine-stamped
     /// `source` embedded verbatim, the label carried, and the `AgentStyle`
-    /// color string parsed to the packed-`u32` internal color.
+    /// color string parsed to the packed-`u32` internal color. A color that does
+    /// not parse is a structured [`DtoConversionError`] (folded to an
+    /// `IngestRejection` by the dispatcher), never a panic: defense-in-depth, for
+    /// a programmatically-built command that skipped the gate.
     #[test]
-    fn into_chart_command_add_builds_annotation_with_source_and_label() {
+    fn add_annotation_lowers_with_its_source_label_and_parsed_color_and_refuses_a_bad_color() {
         let src = test_source();
         let internal = add_at(1, 42.0, Some("resistance"))
             .into_chart_command(src.clone())
@@ -1693,15 +1762,43 @@ mod tests {
             }
             other => panic!("expected AddAnnotation, got {other:?}"),
         }
+
+        let cmd = AgentCommand::AddAnnotation(AddAnnotationCmd {
+            pane_id: 1,
+            primitive: AnnotationPrimitive::Horizontal(HorizontalV1 {
+                anchor: Anchor::PriceOnly { price: 1.0 },
+            }),
+            style: AgentStyle {
+                color: "not-a-color".to_string(),
+                opacity: 1.0,
+                width: AgentLineWidth::Medium,
+                line_style: LineStyle::Solid,
+                text: None,
+            },
+            scope: AnnotationScope::Desk,
+            label: None,
+        });
+        let err = cmd
+            .into_chart_command(test_source())
+            .expect_err("bad color → DtoConversionError");
+        assert_eq!(err.0.code, ViolationCode::TypeMismatch);
+        assert_eq!(err.0.pointer, "/style/color");
     }
 
-    /// `update` lowers to `ChartCommand::UpdateAnnotation` preserving the id; the
-    /// patch maps style+label only (the undo-diff fields stay `None` — the agent
-    /// surface cannot touch them).
+    /// An annotation patch maps style+label only (the undo-diff fields stay
+    /// `None`: the agent surface cannot touch them), anchors need no DTO
+    /// conversion, and `delete` is seam-agnostic (the dispatcher picks which
+    /// object state to apply it to from `pane_id`).
     #[test]
-    fn into_chart_command_update_maps_patch_preserving_id() {
+    fn a_command_naming_an_object_lowers_with_that_id_and_its_payload() {
         let id = ObjectId::new();
-        let cmd = AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
+        let lower = |cmd: AgentCommand| {
+            let kind = cmd.command_kind();
+            cmd.into_chart_command(test_source())
+                .unwrap_or_else(|e| panic!("{kind} lowers: {e}"))
+        };
+
+        match lower(AgentCommand::UpdateAnnotation(UpdateAnnotationCmd {
             pane_id: 2,
             id,
             patch: AgentAnnotationPatch {
@@ -1710,11 +1807,7 @@ mod tests {
                 group: None,
                 z_index: None,
             },
-        });
-        match cmd
-            .into_chart_command(test_source())
-            .expect("valid update lowers")
-        {
+        })) {
             ChartCommand::UpdateAnnotation { id: got, patch } => {
                 assert_eq!(got, id);
                 assert!(patch.style.is_some());
@@ -1725,66 +1818,23 @@ mod tests {
             }
             other => panic!("expected UpdateAnnotation, got {other:?}"),
         }
-    }
 
-    /// `delete` lowers to the seam-agnostic `ChartCommand::Delete` (the
-    /// dispatcher picks which object state to apply it to from `pane_id`).
-    #[test]
-    fn into_chart_command_delete_maps_to_seam_agnostic_delete() {
-        let id = ObjectId::new();
-        let cmd = AgentCommand::DeleteObject(DeleteObjectCmd { pane_id: 0, id });
-        match cmd
-            .into_chart_command(test_source())
-            .expect("delete lowers")
-        {
+        match lower(AgentCommand::DeleteObject(DeleteObjectCmd {
+            pane_id: 0,
+            id,
+        })) {
             ChartCommand::Delete { id: got } => assert_eq!(got, id),
             other => panic!("expected Delete, got {other:?}"),
         }
-    }
 
-    // ---- set_anchors agent surface ----------------------------------------
-
-    /// `set_anchors` deserializes with a shape-matched `anchors` payload (the
-    /// nested tagged enum rides under `anchors`, NOT at the schema root).
-    #[test]
-    fn set_anchors_deserializes_with_nested_anchors() {
-        let id = ObjectId::new();
-        let value = json!({
-            "pane_id": 3,
-            "id": id.0.to_string(),
-            "anchors": {
-                "kind": "trendline",
-                "payload": {
-                    "a": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                    "b": { "kind": "time_price", "time": 2000.0, "price": 20.0 }
-                }
-            }
-        });
-        let cmd: SetAnchorsCmd =
-            serde_json::from_value(value).expect("valid set_anchors deserializes");
-        assert_eq!(cmd.pane_id, 3);
-        assert_eq!(cmd.id, id);
-        assert!(matches!(cmd.anchors, AnnotationAnchors::Trendline { .. }));
-        let _internal: AgentCommand = cmd.into();
-    }
-
-    /// `set_anchors` lowers to `ChartCommand::SetAnchors` preserving the id +
-    /// anchors verbatim (no DTO conversion — anchors are wire-clean).
-    #[test]
-    fn into_chart_command_set_anchors_preserves_id_and_anchors() {
-        let id = ObjectId::new();
         let anchors = AnnotationAnchors::Horizontal {
             anchor: Anchor::PriceOnly { price: 42.0 },
         };
-        let cmd = AgentCommand::SetAnchors(SetAnchorsCmd {
+        match lower(AgentCommand::SetAnchors(SetAnchorsCmd {
             pane_id: 1,
             id,
             anchors: anchors.clone(),
-        });
-        match cmd
-            .into_chart_command(test_source())
-            .expect("set_anchors lowers")
-        {
+        })) {
             ChartCommand::SetAnchors {
                 id: got,
                 anchors: got_anchors,
@@ -1794,47 +1844,38 @@ mod tests {
             }
             other => panic!("expected SetAnchors, got {other:?}"),
         }
-    }
 
-    /// `command_kind()` + `target_object_id()` for the geometry command.
-    #[test]
-    fn set_anchors_kind_and_target_id() {
-        let id = ObjectId::new();
-        let cmd = AgentCommand::SetAnchors(SetAnchorsCmd {
+        match lower(AgentCommand::UpdateIndicator(UpdateIndicatorCmd {
             pane_id: 2,
             id,
-            anchors: AnnotationAnchors::Horizontal {
-                anchor: Anchor::PriceOnly { price: 1.0 },
-            },
-        });
-        assert_eq!(cmd.command_kind(), "chart.set_anchors");
-        assert_eq!(cmd.target_object_id(), Some(id));
-        assert_eq!(cmd.pane_id(), Some(2));
-    }
-
-    /// The set_anchors schema exposes the routing `pane_id`, the reference `id`,
-    /// and the `anchors` payload — but NO `source` (geometry edits never
-    /// touch provenance).
-    #[test]
-    fn set_anchors_schema_shape() {
-        let (_, schema) = &agent_tool_schemas()[3];
-        let props = schema
-            .get("properties")
-            .and_then(|p| p.as_object())
-            .expect("set_anchors schema has properties");
-        for k in ["pane_id", "id", "anchors"] {
-            assert!(
-                props.contains_key(k),
-                "set_anchors must expose `{k}`: {props:?}"
-            );
+            params: json!({ "period": 50 }),
+            preview: false,
+            was: None,
+            expect: None,
+            client: None,
+        })) {
+            ChartCommand::UpdateIndicator {
+                id: got,
+                new_params,
+            } => {
+                assert_eq!(got, id);
+                assert_eq!(
+                    new_params,
+                    Some(json!({ "period": 50 })),
+                    "params replace wholesale"
+                );
+            }
+            other => panic!("expected UpdateIndicator, got {other:?}"),
         }
-        assert!(
-            !props.contains_key("source"),
-            "set_anchors must not expose `source`: {props:?}"
-        );
-    }
 
-    // ---- Indicator track ---------------------------------------------
+        match lower(AgentCommand::RemoveIndicator(RemoveIndicatorCmd {
+            pane_id: 2,
+            id,
+        })) {
+            ChartCommand::RemoveIndicator { id: got } => assert_eq!(got, id),
+            other => panic!("expected RemoveIndicator, got {other:?}"),
+        }
+    }
 
     #[test]
     fn add_indicator_deserializes_and_lowers_with_minted_id_and_source() {
@@ -1867,87 +1908,6 @@ mod tests {
                 assert_eq!(source, src, "engine-stamped source embedded verbatim");
             }
             other => panic!("expected AddIndicator, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn update_and_remove_indicator_lower_preserving_id() {
-        let id = ObjectId::new();
-        match AgentCommand::UpdateIndicator(UpdateIndicatorCmd {
-            pane_id: 2,
-            id,
-            params: json!({ "period": 50 }),
-            preview: false,
-            was: None,
-            expect: None,
-            client: None,
-        })
-        .into_chart_command(test_source())
-        .expect("update_indicator lowers")
-        {
-            ChartCommand::UpdateIndicator {
-                id: got,
-                new_params,
-            } => {
-                assert_eq!(got, id);
-                assert_eq!(
-                    new_params,
-                    Some(json!({ "period": 50 })),
-                    "params replace wholesale"
-                );
-            }
-            other => panic!("expected UpdateIndicator, got {other:?}"),
-        }
-        match AgentCommand::RemoveIndicator(RemoveIndicatorCmd { pane_id: 2, id })
-            .into_chart_command(test_source())
-            .expect("remove_indicator lowers")
-        {
-            ChartCommand::RemoveIndicator { id: got } => assert_eq!(got, id),
-            other => panic!("expected RemoveIndicator, got {other:?}"),
-        }
-    }
-
-    /// The indicator commands carry the routing/reference accessors the
-    /// dispatcher peeks (`pane_id` / `command_kind` / `target_object_id`).
-    #[test]
-    fn indicator_command_accessors() {
-        let id = ObjectId::new();
-        let upd = AgentCommand::UpdateIndicator(UpdateIndicatorCmd {
-            pane_id: 4,
-            id,
-            params: json!({}),
-            preview: false,
-            was: None,
-            expect: None,
-            client: None,
-        });
-        assert_eq!(upd.pane_id(), Some(4));
-        assert_eq!(upd.command_kind(), "chart.update_indicator");
-        assert_eq!(upd.target_object_id(), Some(id));
-
-        let rem = AgentCommand::RemoveIndicator(RemoveIndicatorCmd { pane_id: 5, id });
-        assert_eq!(rem.pane_id(), Some(5));
-        assert_eq!(rem.command_kind(), "chart.remove_indicator");
-        assert_eq!(rem.target_object_id(), Some(id));
-    }
-
-    /// The agent `add_indicator` schema must NOT expose `id` or `source`
-    /// and must carry `definition`.
-    #[test]
-    fn add_indicator_schema_shape() {
-        let (name, schema) = &agent_tool_schemas()[4];
-        assert_eq!(*name, "chart.add_indicator");
-        let props = schema
-            .get("properties")
-            .and_then(|p| p.as_object())
-            .expect("add_indicator schema has properties");
-        assert!(!props.contains_key("id"), "must not expose `id`: {props:?}");
-        assert!(
-            !props.contains_key("source"),
-            "must not expose `source`: {props:?}"
-        );
-        for k in ["pane_id", "definition", "params"] {
-            assert!(props.contains_key(k), "must expose `{k}`: {props:?}");
         }
     }
 
@@ -2022,13 +1982,19 @@ mod tests {
         }
     }
 
-    /// The nav schema shapes: routing `pane_id` everywhere (the shared test
-    /// covers required-ness); set_symbol carries length bounds and no pattern
-    /// (the seam's parse names the item bare text meant); set_timeframe's is the interval pattern; the range
+    /// Opacity's `[0, 1]` range lives on the nested `AgentStyle`; the symbol
+    /// carries length bounds and no pattern (the seam's parse names the item
+    /// bare text meant); the timeframe's is the interval pattern; the range
     /// fields are non-negative int64s.
     #[test]
-    fn nav_schema_shapes() {
+    fn the_schemas_carry_the_bounds_of_opacity_symbol_timeframe_and_range() {
         let schemas = agent_tool_schemas();
+        let blob = serde_json::to_string(&schemas[0].1).expect("schema serializes");
+        assert!(
+            blob.contains("\"maximum\":1.0"),
+            "opacity max in schema: {blob}"
+        );
+
         let (name, symbol_schema) = &schemas[7];
         assert_eq!(*name, "chart.set_symbol");
         let props = symbol_schema
@@ -2063,67 +2029,6 @@ mod tests {
                 Some(0),
                 "{k} carries the non-negative bound"
             );
-        }
-    }
-
-    /// A bad color string surfaces a structured [`DtoConversionError`] (folded to
-    /// an `IngestRejection` by the dispatcher), never a panic. Defense-in-depth:
-    /// the gate already validates color, so this `?` only fires for a
-    /// programmatically-built command that skipped the gate.
-    #[test]
-    fn into_chart_command_add_bad_color_is_dto_error() {
-        let cmd = AgentCommand::AddAnnotation(AddAnnotationCmd {
-            pane_id: 1,
-            primitive: AnnotationPrimitive::Horizontal(HorizontalV1 {
-                anchor: Anchor::PriceOnly { price: 1.0 },
-            }),
-            style: AgentStyle {
-                color: "not-a-color".to_string(),
-                opacity: 1.0,
-                width: AgentLineWidth::Medium,
-                line_style: LineStyle::Solid,
-                text: None,
-            },
-            scope: AnnotationScope::Desk,
-            label: None,
-        });
-        let err = cmd
-            .into_chart_command(test_source())
-            .expect_err("bad color → DtoConversionError");
-        assert_eq!(err.0.code, ViolationCode::TypeMismatch);
-        assert_eq!(err.0.pointer, "/style/color");
-    }
-
-    /// The tool text is what `describe` serves: it names no answer, cap,
-    /// refusal or restore the wire lacks, and the timeframe carries the words
-    /// the parser reads.
-    #[test]
-    fn tool_text_claims_only_what_the_wire_does() {
-        for (tool, schema) in agent_tool_schemas() {
-            let text = serde_json::to_string(&schema).unwrap();
-            for claim in [
-                "\"status\"",
-                "unconfirmed",
-                "object_id",
-                "took_focus",
-                "structural pane mutations",
-                "checkpoint",
-                "TurnRecord",
-            ] {
-                assert!(!text.contains(claim), "{tool} promises {claim}");
-            }
-            if tool == TOOL_SET_TIMEFRAME {
-                assert!(text.contains(taji_types::INTERVAL_WORDS), "{tool}: {text}");
-            }
-            // The wire's layout verb answers a plan's or apply's own word as
-            // 409 `declined`, never as `bad_ask` violations.
-            if tool == TOOL_SET_LAYOUT || tool == TOOL_ADD_PANE {
-                let about = schema.get("description").unwrap().as_str().unwrap();
-                assert!(
-                    about.contains("409 `declined`, its `reason` led by `range_unavailable`"),
-                    "{tool}: {about}"
-                );
-            }
         }
     }
 }
