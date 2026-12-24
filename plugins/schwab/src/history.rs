@@ -537,34 +537,11 @@ mod tests {
 
     /// Schwab answers any month of a root with its front's candles: a later
     /// month is refused before it can be stored under the wrong name, its
-    /// answer read once.
+    /// answer read once, while the front and the root read on.
     #[tokio::test]
-    async fn a_later_month_is_refused_its_fronts_candles() {
+    async fn a_future_is_served_candles_only_as_its_roots_front() {
         let server = MockServer::start().await;
         dated_quote("/NQH27", false).expect(1).mount(&server).await;
-        let bars = SchwabBars::new(client(&server));
-        for _ in 0..2 {
-            let refused = bars
-                .bars(
-                    &it("future:NQH27"),
-                    Timeframe::Daily,
-                    OPEN,
-                    OPEN + 86_400,
-                    EquitySession::Regular,
-                )
-                .await
-                .expect_err("not its own candles");
-            assert!(
-                matches!(refused, BrokerageError::Unsupported(_)),
-                "{refused:?}"
-            );
-        }
-    }
-
-    /// The front, and a future's root, read on: no price history refused.
-    #[tokio::test]
-    async fn the_front_and_a_root_keep_their_candles() {
-        let server = MockServer::start().await;
         dated_quote("/NQZ26", true).mount(&server).await;
         Mock::given(method("GET"))
             .and(path("/marketdata/v1/pricehistory"))
@@ -574,16 +551,29 @@ mod tests {
             .mount(&server)
             .await;
         let bars = SchwabBars::new(client(&server));
+        let read = |item: &str| {
+            let bars = &bars;
+            let item = it(item);
+            async move {
+                bars.bars(
+                    &item,
+                    Timeframe::Daily,
+                    OPEN,
+                    OPEN + 86_400,
+                    EquitySession::Regular,
+                )
+                .await
+            }
+        };
+        for _ in 0..2 {
+            let refused = read("future:NQH27").await.expect_err("not its own candles");
+            assert!(
+                matches!(refused, BrokerageError::Unsupported(_)),
+                "{refused:?}"
+            );
+        }
         for item in ["future:NQZ26", "continuous:@NQ"] {
-            bars.bars(
-                &it(item),
-                Timeframe::Daily,
-                OPEN,
-                OPEN + 86_400,
-                EquitySession::Regular,
-            )
-            .await
-            .unwrap_or_else(|e| panic!("{item}: {e:?}"));
+            read(item).await.unwrap_or_else(|e| panic!("{item}: {e:?}"));
         }
     }
 
@@ -703,51 +693,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_long_minute_ask_is_cut_to_the_depth_one_call_reaches() {
-        let server = MockServer::start().await;
-        let second = OPEN + 48 * DAY;
-        Mock::given(method("GET"))
-            .and(path("/marketdata/v1/pricehistory"))
-            .and(query_param("startDate", (OPEN * 1000).to_string()))
-            .and(query_param("endDate", (second * 1000).to_string()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "candles": [candle(OPEN * 1000, 1.0), candle(second * 1000, 9.0)],
-                "empty": false,
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/marketdata/v1/pricehistory"))
-            .and(query_param("startDate", (second * 1000).to_string()))
-            .and(query_param(
-                "endDate",
-                ((second + 2 * DAY) * 1000).to_string(),
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "candles": [candle(second * 1000, 2.0), candle((second + 60) * 1000, 3.0)],
-                "empty": false,
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let bars = candles(
-            &client(&server),
-            "AAPL",
-            Frequency::Minute(1),
-            OPEN,
-            second + 2 * DAY,
-            false,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            bars.iter().map(|b| b.time).collect::<Vec<_>>(),
-            [OPEN, second, second + 60]
-        );
-    }
-
     /// A 429 on the earlier window keeps the later one, as the part of the
     /// ask that landed.
     #[tokio::test]
@@ -786,37 +731,43 @@ mod tests {
         );
     }
 
-    /// A pull keeps each window's body as sent, the latest first, with one
-    /// `request` entry apiece and no token; the read is those pages parsed.
+    /// A long minute ask is cut to the depth one call reaches. A pull keeps
+    /// each window's body as sent, the latest first, with one `request` entry
+    /// apiece and no token; the read is those pages parsed, a candle both
+    /// windows answer kept once.
     #[tokio::test]
-    async fn a_raw_pull_keeps_each_windows_bytes_and_the_read_is_their_parse() {
+    async fn a_long_minute_ask_is_cut_into_windows_a_pull_keeps_as_sent_and_a_read_parses() {
         use wiremock::matchers::header;
 
         let server = MockServer::start().await;
         let second = OPEN + 48 * DAY;
-        let page = |ms: i64, close: &str| {
-            format!(
-                r#"{{ "symbol":"AAPL", "empty":false, "candles":[{{"open":1.0,"high":2.0,"low":0.5,"close":{close},"volume":100,"datetime":{ms}}}] }}"#
-            )
+        let end = second + 2 * DAY;
+        let page = |candles: [(i64, &str); 2]| {
+            let candles = candles
+                .map(|(at, close)| {
+                    format!(
+                        r#"{{"open":1.0,"high":2.0,"low":0.5,"close":{close},"volume":100,"datetime":{}}}"#,
+                        at * 1000
+                    )
+                })
+                .join(",");
+            format!(r#"{{ "symbol":"AAPL", "empty":false, "candles":[{candles}] }}"#)
         };
-        let (early, late) = (page(OPEN * 1000, "1.25"), page(second * 1000, "2.5"));
-        for (start, body) in [(OPEN, &early), (second, &late)] {
+        let early = page([(OPEN, "1.25"), (second, "9.0")]);
+        let late = page([(second, "2.5"), (second + 60, "3.0")]);
+        for (start, until, body) in [(OPEN, second, &early), (second, end, &late)] {
             Mock::given(method("GET"))
                 .and(path("/marketdata/v1/pricehistory"))
                 .and(header("Authorization", "Bearer test-access"))
                 .and(query_param("startDate", (start * 1000).to_string()))
+                .and(query_param("endDate", (until * 1000).to_string()))
                 .respond_with(ResponseTemplate::new(200).set_body_string(body.clone()))
                 .expect(2)
                 .mount(&server)
                 .await;
         }
         let bars = SchwabBars::new(client(&server));
-        let ask = (
-            &it("equity:AAPL"),
-            Timeframe::OneMinute,
-            OPEN,
-            second + 2 * DAY,
-        );
+        let ask = (&it("equity:AAPL"), Timeframe::OneMinute, OPEN, end);
         let raw = bars
             .get_bars_session_raw(
                 ask.0,
@@ -858,7 +809,7 @@ mod tests {
         let parsed = parse_bars(raw.format, &raw.pages, Timeframe::OneMinute).unwrap();
         assert_eq!(
             parsed.iter().map(|b| b.time).collect::<Vec<_>>(),
-            [OPEN, second]
+            [OPEN, second, second + 60]
         );
         let read = bars.get_bars(ask.0, ask.1, ask.2, ask.3).await.unwrap();
         assert_eq!(read, parsed);
@@ -866,7 +817,7 @@ mod tests {
 
     /// A stored body is its pages back to back; its parse is the pages' parse.
     #[test]
-    fn parse_bars_reads_a_body_of_pages_back_to_back() {
+    fn parse_bars_reads_its_pages_apart_or_joined_and_refuses_what_it_does_not_read() {
         let page = |ms: i64| {
             Bytes::from(format!(
                 r#"{{"symbol":"AAPL","empty":false,"candles":[{{"open":1.0,"high":2.0,"low":0.5,"close":1.5,"volume":100,"datetime":{ms}}}]}}"#
@@ -889,72 +840,31 @@ mod tests {
         ] {
             crate::source::tests::holds(class, DataProduct::Bars, &apart);
         }
-    }
-
-    #[test]
-    fn parse_bars_refuses_a_format_it_does_not_read_and_a_timeframe_schwab_lacks() {
-        let page = [Bytes::from_static(br#"{"candles":[]}"#)];
-        assert!(parse_bars("alpaca.bars.v1", &page, Timeframe::Daily).is_err());
-        assert!(parse_bars(BARS_FORMAT, &page, Timeframe::OneHour).is_err());
+        let none = r#"{"candles":[]}"#;
         assert!(
-            parse_bars(BARS_FORMAT, &page, Timeframe::Daily)
+            parse_bars(BARS_FORMAT, &[Bytes::from(none)], Timeframe::Daily)
                 .unwrap()
                 .is_empty()
         );
-        assert!(
-            parse_bars(
+        for (case, format, page, timeframe) in [
+            ("another format", "alpaca.bars.v1", none, Timeframe::Daily),
+            (
+                "a timeframe Schwab lacks",
                 BARS_FORMAT,
-                &[Bytes::from_static(b"<html>")],
-                Timeframe::Daily
-            )
-            .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn an_empty_answer_is_no_bars() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/marketdata/v1/pricehistory"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"candles": [], "symbol": "AAPL", "empty": true})),
-            )
-            .mount(&server)
-            .await;
-        let bars = SchwabBars::new(client(&server))
-            .get_bars(&it("equity:AAPL"), Timeframe::OneMinute, OPEN, OPEN + 60)
-            .await
-            .unwrap();
-        assert!(bars.is_empty());
-    }
-
-    /// A daily candle stamped at its date's Central midnight (06:00 UTC in
-    /// winter) is kept at UTC midnight of the same date.
-    #[tokio::test]
-    async fn a_daily_candle_lands_on_its_session_dates_utc_midnight() {
-        let server = MockServer::start().await;
-        let jan_2 = 1_704_153_600;
-        Mock::given(method("GET"))
-            .and(path("/marketdata/v1/pricehistory"))
-            .and(query_param("frequencyType", "daily"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "candles": [candle((jan_2 + 6 * 3600) * 1000, 185.64)],
-                "empty": false,
-            })))
-            .mount(&server)
-            .await;
-        let bars = SchwabBars::new(client(&server))
-            .get_bars(&it("equity:AAPL"), Timeframe::Daily, jan_2, jan_2 + DAY)
-            .await
-            .unwrap();
-        assert_eq!(bars.len(), 1);
-        assert_eq!(bars[0].time, jan_2);
-        assert!(bars[0].is_canonical(Timeframe::Daily));
+                none,
+                Timeframe::OneHour,
+            ),
+            ("no JSON", BARS_FORMAT, "<html>", Timeframe::Daily),
+        ] {
+            assert!(
+                parse_bars(format, &[Bytes::from(page)], timeframe).is_err(),
+                "{case}"
+            );
+        }
     }
 
     /// A candle's price reads as its text; a fractional share volume is
-    /// refused, naming the vendor and the value.
+    /// rounded to whole shares.
     #[test]
     fn a_candle_reads_exactly_and_a_share_is_whole() {
         let row = |volume: f64| {
@@ -970,12 +880,15 @@ mod tests {
 
     /// Each class asks `pricehistory` in Schwab's spelling and reads its
     /// answer shaped as Schwab's, its figures made up: an index (`$SPX`) whose candles carry no
-    /// volume, a dated future (`/ESZ26`) and its continuous `/ES`, and an
-    /// option under its padded OCC (daily stamps to the session date).
+    /// volume, a dated future (`/ESZ26`) and its continuous `/ES`, an option
+    /// under its padded OCC, and a stock. A daily candle stamped at its date's
+    /// Central midnight (05:00 UTC, 06:00 in winter) is kept at UTC midnight
+    /// of the same date.
     #[tokio::test]
     async fn each_class_asks_in_schwabs_spelling_and_reads_its_answer() {
         let server = MockServer::start().await;
         dated_quote("/ESZ26", true).mount(&server).await;
+        let jan_2 = 1_704_153_600;
         let answers = [
             (
                 "$SPX",
@@ -1003,6 +916,11 @@ mod tests {
                 json!([
                 {"open": 90.5, "high": 95.5, "low": 88.5, "close": 88.5, "volume": 10, "datetime": 1_790_571_600_000_i64},
                 {"open": 85.5, "high": 86.5, "low": 84.5, "close": 86.0, "volume": 20, "datetime": 1_790_658_000_000_i64}]),
+            ),
+            (
+                "AAPL",
+                "daily",
+                json!([candle((jan_2 + 6 * 3600) * 1000, 185.64)]),
             ),
         ];
         for (symbol, frequency, candles) in answers {
@@ -1069,6 +987,9 @@ mod tests {
             ]
         );
         assert!(option.iter().all(|b| b.is_canonical(Timeframe::Daily)));
+        let stock = read("equity:AAPL", Timeframe::Daily, jan_2).await;
+        assert_eq!(stock.iter().map(|b| b.time).collect::<Vec<_>>(), [jan_2]);
+        assert!(stock.iter().all(|b| b.is_canonical(Timeframe::Daily)));
     }
 
     /// `listed` asks `/quotes` once: an entry is listed, a name in
@@ -1111,16 +1032,29 @@ mod tests {
         }
     }
 
+    /// The regular session asks no extended hours and the extended one does,
+    /// an empty answer no bars; 24h and a timeframe Schwab lacks are refused.
     #[tokio::test]
-    async fn extended_hours_are_asked_and_24h_refused() {
+    async fn each_session_asks_its_hours_an_empty_answer_is_no_bars_and_24h_is_refused() {
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(query_param("needExtendedHoursData", "true"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"candles": []})))
-            .expect(1)
-            .mount(&server)
-            .await;
+        for extended in ["false", "true"] {
+            Mock::given(method("GET"))
+                .and(path("/marketdata/v1/pricehistory"))
+                .and(query_param("needExtendedHoursData", extended))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"candles": [], "symbol": "AAPL", "empty": true})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
         let bars = SchwabBars::new(client(&server));
+        let regular = bars
+            .get_bars(&it("equity:AAPL"), Timeframe::OneMinute, OPEN, OPEN + 60)
+            .await
+            .unwrap();
+        assert!(regular.is_empty(), "{regular:?}");
         let at = |session| {
             bars.get_bars_session(
                 &it("equity:AAPL"),

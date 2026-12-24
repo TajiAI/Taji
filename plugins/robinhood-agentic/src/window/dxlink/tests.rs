@@ -12,7 +12,7 @@ fn d(text: &str) -> Decimal {
 }
 
 #[test]
-fn a_frame_but_rows_and_a_keepalive_is_other() {
+fn a_frame_is_its_feed_rows_a_keepalive_or_other() {
     assert_eq!(
         frame(r#"{"type": "KEEPALIVE", "channel": 0}"#),
         Frame::Keepalive
@@ -24,10 +24,6 @@ fn a_frame_but_rows_and_a_keepalive_is_other() {
     ] {
         assert_eq!(frame(text), Frame::Other, "{text}");
     }
-}
-
-#[test]
-fn feed_rows_are_the_vendors_objects_and_nan_is_absent() {
     let Frame::Rows { channel: 1, rows } = frame(
         r#"{"type": "FEED_DATA", "channel": 1, "data": [
             {"askPrice": 0.65, "askSize": "NaN", "askTime": 0, "bidPrice": 0.6, "bidSize": "NaN", "bidTime": 0, "eventSymbol": ".SPXW261104C7690", "eventType": "Quote"},
@@ -37,7 +33,7 @@ fn feed_rows_are_the_vendors_objects_and_nan_is_absent() {
         panic!("rows")
     };
     assert_eq!(keyed(&rows[0]), Some((Kind::Quote, ".SPXW261104C7690")));
-    assert_eq!(px::from_json(&rows[0]["askSize"]), None);
+    assert_eq!(px::from_json(&rows[0]["askSize"]), None, "NaN is absent");
     assert_eq!(keyed(&rows[1]), Some((Kind::TradeEth, "BE")));
 }
 
@@ -130,6 +126,21 @@ fn a_quote_row_is_its_bid_and_ask_at_the_later_side_time() {
             }
         ))
     );
+    let option = json!({"askPrice": 1.25, "askSize": "NaN", "askTime": 0, "bidPrice": 1.2, "bidSize": "NaN", "bidTime": 1800000000000_i64, "eventSymbol": ".SPY261224C500", "eventType": "Quote"});
+    assert_eq!(
+        quote(&option),
+        Some((
+            ".SPY261224C500",
+            Book {
+                bid: Some(d("1.2")),
+                ask: Some(d("1.25")),
+                bid_size: None,
+                ask_size: None,
+                at_ms: Some(1_800_000_000_000)
+            }
+        )),
+        "an option's reads as any symbol's"
+    );
     let empty =
         json!({"askPrice": 0, "bidPrice": "NaN", "eventSymbol": "BE", "eventType": "Quote"});
     assert_eq!(quote(&empty), None, "no side");
@@ -167,6 +178,19 @@ fn trade_and_trade_eth_rows_are_size_less_prints_the_trade_rows_with_the_day_vol
                 day_volume: None
             }
         ))
+    );
+    let option = json!({"price": 1.22, "dayVolume": 40.0, "eventSymbol": ".SPY261224C500", "eventType": "Trade", "time": 1800000000500_i64});
+    assert_eq!(
+        print(&option),
+        Some((
+            ".SPY261224C500",
+            Print {
+                price: d("1.22"),
+                at_ms: Some(1_800_000_000_500),
+                day_volume: Some(d("40"))
+            }
+        )),
+        "an option's reads as any symbol's"
     );
     let quote_row = json!({"bidPrice": 1.0, "eventSymbol": "SPX", "eventType": "Quote"});
     assert_eq!(print(&quote_row), None);
@@ -209,6 +233,34 @@ fn an_order_row_is_its_index_side_price_size_source_and_flags() {
                 source: "GLBX".into(),
                 at_ms: Some(1_800_000_000_007),
                 flags: Flags::of(&json!({"eventFlags": 4})),
+            }
+        ))
+    );
+    // Live Legend rows send `index` as a 64-bit decimal string and `side` instead of `orderSide` (seen live 2026-12-21).
+    let live = json!({
+        "eventType": "Order",
+        "eventSymbol": "/MESH27:XCME",
+        "eventFlags": 0,
+        "index": "7382910485710293841",
+        "side": "SELL",
+        "price": 6100.25,
+        "size": 5,
+        "source": "GLBX",
+        "time": 1_800_000_000_000_i64,
+        "sequence": 0,
+    });
+    assert_eq!(
+        order(&live),
+        Some((
+            "/MESH27:XCME",
+            OrderRow {
+                index: 7_382_910_485_710_293_841,
+                side: Some(BookSide::Ask),
+                price: Some(d("6100.25")),
+                size: Some(d("5")),
+                source: "GLBX".into(),
+                at_ms: Some(1_800_000_000_000),
+                flags: Flags::of(&json!({"eventFlags": 0})),
             }
         ))
     );
@@ -312,43 +364,6 @@ fn a_snapshot_closed_while_pending_ends_with_its_transaction() {
             ("ask", 0, d("6100.25"), d("5"))
         ]
     );
-}
-
-/// Live Legend `Order` rows send `index` as a 64-bit decimal string and `side` instead of `orderSide` (seen live
-/// 2026-12-21 on `/MESH27:XCME`).
-#[test]
-fn order_decodes_string_index_and_side_field() {
-    let row = json!({
-        "eventType": "Order",
-        "eventSymbol": "/MESH27:XCME",
-        "eventFlags": 0,
-        "index": "7382910485710293841",
-        "side": "SELL",
-        "price": 6100.25,
-        "size": 5,
-        "source": "GLBX",
-        "time": 1_800_000_000_000_i64,
-        "sequence": 0,
-    });
-    let (sym, ord) = order(&row).expect("decoded");
-    assert_eq!(sym, "/MESH27:XCME");
-    assert_eq!(ord.index, 7_382_910_485_710_293_841);
-    assert_eq!(ord.side, Some(BookSide::Ask));
-    assert_eq!(ord.price, Some(d("6100.25")));
-    assert_eq!(ord.size, Some(d("5")));
-    assert_eq!(ord.source, "GLBX");
-}
-
-#[test]
-fn an_options_quote_and_size_less_trade_read_as_any_symbols() {
-    let quote_row = json!({"askPrice": 1.25, "askSize": "NaN", "askTime": 0, "bidPrice": 1.2, "bidSize": "NaN", "bidTime": 1800000000000_i64, "eventSymbol": ".SPY261224C500", "eventType": "Quote"});
-    let (symbol, book) = quote(&quote_row).unwrap();
-    assert_eq!(symbol, ".SPY261224C500");
-    assert_eq!((book.bid, book.ask), (Some(d("1.2")), Some(d("1.25"))));
-    let trade_row = json!({"price": 1.22, "dayVolume": 40.0, "eventSymbol": ".SPY261224C500", "eventType": "Trade", "time": 1800000000500_i64});
-    let (_, print) = print(&trade_row).unwrap();
-    assert_eq!(print.price, d("1.22"));
-    assert_eq!(print.day_volume, Some(d("40")));
 }
 
 #[test]

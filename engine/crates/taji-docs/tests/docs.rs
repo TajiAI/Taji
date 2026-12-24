@@ -751,15 +751,12 @@ fn guide_shows_the_scaffold(page: &str) {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-#[test]
-fn feature_guide_shows_the_scaffold() {
-    guide_shows_the_scaffold("docs/plugins/feature.md");
-}
-
 /// `pane.md` marks the pane scaffold's manifest and `plugin.tsx`: it teaches `Chart` by the scaffold's output.
 #[test]
-fn pane_guide_shows_the_scaffold() {
-    guide_shows_the_scaffold("docs/plugins/pane.md");
+fn each_guide_shows_its_scaffold() {
+    for page in ["docs/plugins/feature.md", "docs/plugins/pane.md"] {
+        guide_shows_the_scaffold(page);
+    }
 }
 
 #[test]
@@ -3543,22 +3540,6 @@ fn vendor_page(vendors: &[Vendor]) -> String {
     page
 }
 
-/// `docs/reference/vendors.md` is its render; a stale page names the rows that changed.
-#[test]
-fn the_vendor_page_is_current() {
-    let want = vendor_page(&vendors());
-    let have = std::fs::read_to_string(root().join(VENDOR_PAGE)).unwrap_or_default();
-    let changed: Vec<&str> = want
-        .lines()
-        .filter(|l| !have.lines().any(|h| h == *l))
-        .collect();
-    assert!(
-        have == want,
-        "{VENDOR_PAGE} is stale; run `{WRITE_VENDOR_PAGE}`. Lines it lacks:\n{}",
-        changed.join("\n")
-    );
-}
-
 /// No vendor lacks what `docs/plugins/provider.md` § "Present the vendor" asks of it.
 #[test]
 fn every_vendor_is_presented() {
@@ -3658,20 +3639,28 @@ fn capability_page() -> String {
     page
 }
 
-/// `docs/reference/capabilities.md` is its render; a stale page names the rows that changed.
+/// `docs/reference/vendors.md` and `docs/reference/capabilities.md` are their renders; a stale page
+/// names the rows that changed.
 #[test]
-fn the_capability_page_is_current() {
-    let want = capability_page();
-    let have = std::fs::read_to_string(root().join(CAPABILITY_PAGE)).unwrap_or_default();
-    let changed: Vec<&str> = want
-        .lines()
-        .filter(|l| !have.lines().any(|h| h == *l))
-        .collect();
-    assert!(
-        have == want,
-        "{CAPABILITY_PAGE} is stale; run `{WRITE_CAPABILITY_PAGE}`. Lines it lacks:\n{}",
-        changed.join("\n")
-    );
+fn the_generated_pages_are_current() {
+    let mut stale = Vec::new();
+    for (page, write, want) in [
+        (VENDOR_PAGE, WRITE_VENDOR_PAGE, vendor_page(&vendors())),
+        (CAPABILITY_PAGE, WRITE_CAPABILITY_PAGE, capability_page()),
+    ] {
+        let have = std::fs::read_to_string(root().join(page)).unwrap_or_default();
+        let changed: Vec<&str> = want
+            .lines()
+            .filter(|l| !have.lines().any(|h| h == *l))
+            .collect();
+        if have != want {
+            stale.push(format!(
+                "{page} is stale; run `{write}`. Lines it lacks:\n{}",
+                changed.join("\n")
+            ));
+        }
+    }
+    assert!(stale.is_empty(), "{}", stale.join("\n"));
 }
 
 #[test]

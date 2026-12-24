@@ -49,6 +49,7 @@ const SPY_ETH: Item = ("SPY", InstrumentClass::Equity, EquitySession::Extended);
 const SPY_24H: Item = ("SPY", InstrumentClass::Equity, EquitySession::H24);
 const ES: Item = ("ESZ26", InstrumentClass::Future, EquitySession::Extended);
 const BTC: Item = ("BTC/USD", InstrumentClass::Crypto, EquitySession::Regular);
+const EURUSD: Item = ("EUR/USD", InstrumentClass::Forex, EquitySession::Regular);
 const H1: Timeframe = Timeframe::OneHour;
 const H4: Timeframe = Timeframe::FourHour;
 
@@ -57,88 +58,70 @@ const H4: Timeframe = Timeframe::FourHour;
 const DAYS: [&str; 3] = ["2026-10-29", "2026-10-30", "2026-11-02"];
 
 #[test]
-fn equity_regular_starts_at_0930() {
-    for day in DAYS {
-        assert_eq!(
-            starts(SPY, day, H1, ET),
+fn each_sessions_1h_and_4h_bars_start_at_its_open() {
+    for (case, item, days, zone, h1, h4) in [
+        (
+            "an equity's regular session, 09:30",
+            SPY,
+            &DAYS[..],
+            ET,
             at(&[
-                "09:30", "10:30", "11:30", "12:30", "13:30", "14:30", "15:30"
+                "09:30", "10:30", "11:30", "12:30", "13:30", "14:30", "15:30",
             ]),
-            "{day}"
-        );
-        assert_eq!(starts(SPY, day, H4, ET), at(&["09:30", "13:30"]), "{day}");
-    }
-}
-
-/// 2026-11-27 closes at 13:00: one 4h bar, and the 1h bars stop at 12:30.
-#[test]
-fn a_half_day_is_cut_short_not_shifted() {
-    assert_eq!(
-        starts(SPY, "2026-11-27", H1, ET),
-        at(&["09:30", "10:30", "11:30", "12:30"])
-    );
-    assert_eq!(starts(SPY, "2026-11-27", H4, ET), at(&["09:30"]));
-}
-
-#[test]
-fn equity_extended_starts_at_0400_on_the_clock() {
-    for day in DAYS {
-        assert_eq!(starts(SPY_ETH, day, H1, ET), hours(4, 16), "{day}");
-        assert_eq!(
-            starts(SPY_ETH, day, H4, ET),
+            at(&["09:30", "13:30"]),
+        ),
+        (
+            "a half day closing at 13:00, cut short and not shifted",
+            SPY,
+            &["2026-11-27"][..],
+            ET,
+            at(&["09:30", "10:30", "11:30", "12:30"]),
+            at(&["09:30"]),
+        ),
+        (
+            "an equity's extended hours, 04:00 on the clock",
+            SPY_ETH,
+            &DAYS[..],
+            ET,
+            hours(4, 16),
             at(&["04:00", "08:00", "12:00", "16:00"]),
-            "{day}"
-        );
-    }
-}
-
-#[test]
-fn equity_24h_starts_at_2000() {
-    for day in DAYS {
-        assert_eq!(starts(SPY_24H, day, H1, ET), hours(20, 24), "{day}");
-        assert_eq!(
-            starts(SPY_24H, day, H4, ET),
+        ),
+        (
+            "an equity's 24h, 20:00",
+            SPY_24H,
+            &DAYS[..],
+            ET,
+            hours(20, 24),
             at(&["20:00", "00:00", "04:00", "08:00", "12:00", "16:00"]),
-            "{day}"
-        );
-    }
-}
-
-#[test]
-fn a_future_starts_at_the_globex_open_1800() {
-    for day in DAYS {
-        assert_eq!(starts(ES, day, H1, ET), hours(18, 23), "{day}");
-        assert_eq!(
-            starts(ES, day, H4, ET),
+        ),
+        (
+            "a future, the Globex open at 18:00",
+            ES,
+            &DAYS[..],
+            ET,
+            hours(18, 23),
             at(&["18:00", "22:00", "02:00", "06:00", "10:00", "14:00"]),
-            "{day}"
-        );
-    }
-}
-
-#[test]
-fn crypto_starts_at_the_utc_midnight() {
-    for day in DAYS {
-        assert_eq!(starts(BTC, day, H1, "UTC"), hours(0, 24), "{day}");
-        assert_eq!(
-            starts(BTC, day, H4, "UTC"),
+        ),
+        (
+            "crypto, the UTC midnight",
+            BTC,
+            &DAYS[..],
+            "UTC",
+            hours(0, 24),
             at(&["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"]),
-            "{day}"
-        );
-    }
-}
-
-/// FX:EURUSD 4h: from the 17:00 New York
-/// open, in either clock.
-#[test]
-fn a_pair_starts_at_1700_new_york() {
-    const EURUSD: Item = ("EUR/USD", InstrumentClass::Forex, EquitySession::Regular);
-    for day in DAYS.into_iter().chain(["2026-07-08"]) {
-        assert_eq!(starts(EURUSD, day, H1, ET), hours(17, 24), "{day}");
-        assert_eq!(
-            starts(EURUSD, day, H4, ET),
+        ),
+        (
+            "a pair, 17:00 New York in either clock",
+            EURUSD,
+            &[DAYS[0], DAYS[1], DAYS[2], "2026-07-08"][..],
+            ET,
+            hours(17, 24),
             at(&["17:00", "21:00", "01:00", "05:00", "09:00", "13:00"]),
-            "{day}"
-        );
+        ),
+    ] {
+        for day in days {
+            assert_eq!(starts(item, day, H1, zone), h1, "{case}: 1h, {day}");
+            assert_eq!(starts(item, day, H4, zone), h4, "{case}: 4h, {day}");
+        }
     }
 }

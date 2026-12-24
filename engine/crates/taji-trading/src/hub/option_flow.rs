@@ -157,84 +157,85 @@ mod tests {
     const Q: Option<(&str, &str)> = Some(("10", "10.10"));
 
     #[test]
-    fn nearer_the_ask_is_bought_and_nearer_the_bid_is_sold() {
-        assert_eq!(
-            sides(vec![print(SPY, "10.07", Q), print(SPY, "10.02", Q)]),
-            [by(1, "quote"), by(-1, "quote")]
-        );
-    }
-
-    #[test]
-    fn the_mid_is_its_contracts_tick_rule_else_null() {
-        assert_eq!(sides(vec![print(SPY, "10.05", Q)]), [none()]);
-        assert_eq!(
-            sides(vec![print(SPY, "9", None), print(SPY, "10.05", Q)]),
-            [none(), by(1, "tick")]
-        );
-        assert_eq!(
-            sides(vec![print(SPY, "11", None), print(SPY, "10.05", Q)]),
-            [none(), by(-1, "tick")]
-        );
-    }
-
-    #[test]
-    fn another_contracts_print_does_not_move_this_tape() {
-        assert_eq!(
-            sides(vec![
-                print(SPY, "9", None),
-                print(QQQ, "20", None),
-                print(QQQ, "30", None),
-                print(SPY, "10.05", Q),
-            ]),
-            [none(), none(), by(1, "tick"), by(1, "tick")]
-        );
-    }
-
-    #[test]
-    fn a_contracts_spellings_share_one_tape() {
-        assert_eq!(
-            sides(vec![
-                print("SPY261218C00600000", "9", None),
-                print(SPY, "10.05", Q),
-            ]),
-            [none(), by(1, "tick")]
-        );
-    }
-
-    #[test]
-    fn an_unquoted_condition_is_null_and_leaves_the_tape_unmoved() {
+    fn a_print_is_sided_off_its_quote_else_its_contracts_ticks() {
+        for (case, prints, expected) in [
+            (
+                "nearer the ask, nearer the bid",
+                vec![print(SPY, "10.07", Q), print(SPY, "10.02", Q)],
+                vec![by(1, "quote"), by(-1, "quote")],
+            ),
+            (
+                "the mid with no print before it",
+                vec![print(SPY, "10.05", Q)],
+                vec![none()],
+            ),
+            (
+                "the mid above the last print",
+                vec![print(SPY, "9", None), print(SPY, "10.05", Q)],
+                vec![none(), by(1, "tick")],
+            ),
+            (
+                "the mid below the last print",
+                vec![print(SPY, "11", None), print(SPY, "10.05", Q)],
+                vec![none(), by(-1, "tick")],
+            ),
+            (
+                "another contract's prints between",
+                vec![
+                    print(SPY, "9", None),
+                    print(QQQ, "20", None),
+                    print(QQQ, "30", None),
+                    print(SPY, "10.05", Q),
+                ],
+                vec![none(), none(), by(1, "tick"), by(1, "tick")],
+            ),
+            (
+                "one contract in two spellings",
+                vec![
+                    print("SPY261218C00600000", "9", None),
+                    print(SPY, "10.05", Q),
+                ],
+                vec![none(), by(1, "tick")],
+            ),
+            (
+                "an excluded print's own quote",
+                vec![with(print(SPY, "10.09", Q), &["A"])],
+                vec![none()],
+            ),
+        ] {
+            assert_eq!(sides(prints), expected, "{case}");
+        }
         for code in ["A", "D", "f", "t", "K"] {
             let rows = sides(vec![
                 print(SPY, "9", None),
                 with(print(SPY, "12", None), &[code]),
                 print(SPY, "10.05", Q),
             ]);
-            assert_eq!(rows, [none(), none(), by(1, "tick")], "{code}");
+            assert_eq!(
+                rows,
+                [none(), none(), by(1, "tick")],
+                "{code} is null and leaves the tape unmoved"
+            );
         }
-        // The excluded print's own quote is not read either.
-        assert_eq!(sides(vec![with(print(SPY, "10.09", Q), &["A"])]), [none()]);
-    }
-
-    #[test]
-    fn other_conditions_are_classed() {
         for conditions in [&["a"][..], &["S"], &["I"], &[], &["209"]] {
             let rows = sides(vec![with(print(SPY, "10.09", Q), conditions)]);
-            assert_eq!(rows, [by(1, "quote")], "{conditions:?}");
+            assert_eq!(rows, [by(1, "quote")], "{conditions:?} is classed");
         }
     }
 
     #[test]
-    fn a_contract_is_normalized_into_its_parts() {
+    fn a_row_states_its_contracts_parts_its_premium_and_its_second() {
         let rows = classed(vec![print(SPY, "2.5", None), print(QQQ, "2.5", None)]);
         assert_eq!(rows[0].contract, "option:SPY261218C00600000");
         assert_eq!(rows[0].call, Some(true));
         assert_eq!(rows[0].expiry, NaiveDate::from_ymd_opt(2026, 12, 18));
         assert_eq!(rows[0].strike, Some(d("600")));
         assert_eq!(rows[1].call, Some(false));
-    }
 
-    #[test]
-    fn premium_is_price_size_multiplier_else_null() {
+        let rows = classed(vec![print("SPY", "2.5", None), print(SPY, "2.5", None)]);
+        assert_eq!(rows.len(), 1, "an equity's print is dropped");
+        assert_eq!(rows[0].contract, "option:SPY261218C00600000");
+
         let mut p = print(SPY, "2.5", None);
         p.size = Some(d("3"));
         p.multiplier = Some(d("100"));
@@ -245,18 +246,20 @@ mod tests {
         let rows = classed(vec![p, no_size, no_multiplier]);
         assert_eq!(
             rows.iter().map(|r| r.premium).collect::<Vec<_>>(),
-            [Some(d("750")), None, None]
+            [Some(d("750")), None, None],
+            "price x size x multiplier, else null"
         );
-    }
 
-    #[test]
-    fn ts_utc_is_the_ts_init_second() {
         let mut p = print(SPY, "2.5", None);
         p.ts_init = 1_700_000_000_999_999_999;
         let mut before = print(SPY, "2.5", None);
         before.ts_init = -1;
         let rows = classed(vec![p, before]);
-        assert_eq!((rows[0].ts_utc, rows[1].ts_utc), (1_700_000_000, -1));
+        assert_eq!(
+            (rows[0].ts_utc, rows[1].ts_utc),
+            (1_700_000_000, -1),
+            "the second of ts_init"
+        );
     }
 
     #[test]
@@ -275,12 +278,5 @@ mod tests {
         let mut flow = Flow::default();
         let live: Vec<Row> = prints.iter().cloned().filter_map(|p| flow.row(p)).collect();
         assert_eq!(live, classed(prints));
-    }
-
-    #[test]
-    fn an_equity_contract_is_dropped() {
-        let rows = classed(vec![print("SPY", "2.5", None), print(SPY, "2.5", None)]);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].contract, "option:SPY261218C00600000");
     }
 }

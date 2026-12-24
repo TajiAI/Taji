@@ -1020,28 +1020,6 @@ mod tests {
         }
     }
 
-    /// A case carries its one event's implied move; two events entering on
-    /// one bar (two symbols) carry none, never a mean of them.
-    #[test]
-    fn a_case_carries_its_one_events_implied_move() {
-        let implied = |at, implied| Event {
-            implied,
-            ..event(at, 1.0)
-        };
-        let cases = periods(
-            &[
-                implied(0, Some(0.04)),
-                implied(1, Some(0.03)),
-                implied(1, Some(0.05)),
-                implied(2, None),
-            ],
-            0,
-            &Hit::Up,
-        );
-        let carried: Vec<_> = cases.iter().map(|p| (p.at, p.implied)).collect();
-        assert_eq!(carried, [(0, Some(0.04)), (1, None), (2, None)]);
-    }
-
     /// `n` events `horizon` bars apart, the last `hits` up.
     fn spaced(n: usize, hits: usize, horizon: usize) -> Vec<Event> {
         (0..n)
@@ -1159,6 +1137,18 @@ mod tests {
             .edge
             .map(|e| e.ret);
         assert!((ret.expect("down is short") + 0.005).abs() < 1e-12);
+        // No side, no net either, though a quote was read.
+        let events = quoted(&[(3.0, Some(1.0))]);
+        assert_eq!(net(Hit::Exceeds, None, &events), None);
+        assert_eq!(net(Hit::Up, Some("SPY"), &events), None);
+        for (hit, benchmark, side) in [
+            (Hit::Up, None, Some(Side::Long)),
+            (Hit::Down, None, Some(Side::Short)),
+            (Hit::Up, Some("SPY"), None),
+            (Hit::Excursion, None, None),
+        ] {
+            assert_eq!(sided(&hit, benchmark), side, "{hit:?}, {benchmark:?}");
+        }
     }
 
     #[test]
@@ -1169,66 +1159,68 @@ mod tests {
         assert_eq!(bin(0.0, 0.1), 0.0);
     }
 
+    /// The base's bars past either edge are counted, on the periods' n too.
     #[test]
-    fn a_distribution_bins_negative_moves_and_scales_the_base_to_its_n() {
+    fn a_distribution_bins_the_periods_beside_the_base_on_one_n_from_the_floor_to_the_bin_cap() {
         let calendar = calendar(200);
         let frame = Frame {
             calendar: &calendar,
             ..UP
         };
-        let points: Vec<f64> = [-0.25, 0.0, 0.3].iter().flat_map(|&p| [p; 10]).collect();
-        // 20 base bars in bin -3, 30 in bin 0, 6 in bin 3, 4 past the periods' bins.
-        let base_points: Vec<f64> = [(-0.25, 20), (0.05, 30), (0.3, 6), (0.75, 4)]
-            .iter()
-            .flat_map(|&(p, n)| vec![p; n])
-            .collect();
-        let base = binned(&base_points, 0.1);
-        assert_eq!(base.of, 60);
-        let d = distribution(&moves(&points), 0, &base, &frame, (Unit::Price, 0.1))
-            .expect("at the floor");
-        assert_eq!(d.width, 0.1);
-        assert!((d.from + 0.3).abs() < 1e-12, "{}", d.from);
-        assert_eq!(d.counts, [10, 0, 0, 10, 0, 0, 10]);
-        // round(30 × 20/60), round(30 × 30/60), round(30 × 6/60).
-        assert_eq!(d.base, [10, 0, 0, 15, 0, 0, 3]);
-        assert_eq!(d.quantiles[2], 0.0);
-    }
+        let each = |bars: &[(f64, usize)]| -> Vec<f64> {
+            bars.iter().flat_map(|&(p, n)| vec![p; n]).collect()
+        };
+        for (case, points, base_points, of, counts, scaled, beyond, median) in [
+            (
+                "negative moves",
+                &[(-0.25, 10), (0.0, 10), (0.3, 10)][..],
+                // 20 base bars in bin -3, 30 in bin 0, 6 in bin 3, 4 past the periods' bins.
+                &[(-0.25, 20), (0.05, 30), (0.3, 6), (0.75, 4)][..],
+                60,
+                [10, 0, 0, 10, 0, 0, 10],
+                // round(30 × 20/60), round(30 × 30/60), round(30 × 6/60).
+                [10, 0, 0, 15, 0, 0, 3],
+                (0, 2),
+                0.0,
+            ),
+            (
+                "base bars beyond both edges",
+                &[(-0.25, 15), (0.3, 15)][..],
+                // 30 bars inside the bins, 6 below them (bin -9), 12 above (bin 8).
+                &[(-0.25, 15), (0.3, 15), (-0.85, 6), (0.85, 12)][..],
+                48,
+                [15, 0, 0, 0, 0, 0, 15],
+                // round(30 × 15/48).
+                [9, 0, 0, 0, 0, 0, 9],
+                // round(30 × 6/48), round(30 × 12/48).
+                (4, 8),
+                0.025_000_000_000_000_022,
+            ),
+        ] {
+            let base = binned(&each(base_points), 0.1);
+            assert_eq!(base.of, of, "{case}");
+            let events = moves(&each(points));
+            let d =
+                distribution(&events, 0, &base, &frame, (Unit::Price, 0.1)).expect("at the floor");
+            assert_eq!(d.width, 0.1, "{case}");
+            assert!((d.from + 0.3).abs() < 1e-12, "{case}: {}", d.from);
+            assert_eq!(d.counts, counts, "{case}");
+            assert_eq!(d.base, scaled, "{case}");
+            assert_eq!((d.below, d.above), beyond, "{case}");
+            let inside: usize = d.base.iter().sum();
+            assert_eq!(inside + d.below + d.above, 30, "{case}");
+            assert_eq!(d.quantiles[2], median, "{case}");
+        }
 
-    #[test]
-    fn a_distribution_counts_the_base_bars_beyond_both_edges() {
-        let calendar = calendar(200);
-        let frame = Frame {
-            calendar: &calendar,
-            ..UP
-        };
-        let points: Vec<f64> = [-0.25, 0.3].iter().flat_map(|&p| [p; 15]).collect();
-        // 30 bars inside the bins, 6 below them (bin -9), 12 above (bin 8): of 48.
-        let base_points: Vec<f64> = [(-0.25, 15), (0.3, 15), (-0.85, 6), (0.85, 12)]
-            .iter()
-            .flat_map(|&(p, n)| vec![p; n])
-            .collect();
-        let base = binned(&base_points, 0.1);
-        let d = distribution(&moves(&points), 0, &base, &frame, (Unit::Price, 0.1))
-            .expect("at the floor");
-        // round(30 × 6/48), round(30 × 12/48).
-        assert_eq!((d.below, d.above), (4, 8));
-        let inside: usize = d.base.iter().sum();
-        assert_eq!(inside + d.below + d.above, 30);
-    }
-
-    #[test]
-    fn a_distribution_under_the_floor_or_past_the_bin_cap_is_none() {
-        let calendar = calendar(200);
-        let frame = Frame {
-            calendar: &calendar,
-            ..UP
-        };
         let base = binned(&[0.0], 1.0);
-        assert!(distribution(&moves(&[0.5; 29]), 0, &base, &frame, (Unit::Price, 1.0)).is_none());
-        assert!(distribution(&moves(&[0.5; 30]), 0, &base, &frame, (Unit::Price, 1.0)).is_some());
+        let drawn = |points: &[f64], width: f64| {
+            distribution(&moves(points), 0, &base, &frame, (Unit::Price, width))
+        };
+        assert!(drawn(&[0.5; 29], 1.0).is_none(), "under the floor");
+        assert!(drawn(&[0.5; 30], 1.0).is_some(), "at the floor");
         // 1e300 bins: refused before a vector is sized.
         let wide: Vec<f64> = (0..30).map(|i| f64::from(i % 2)).collect();
-        assert!(distribution(&moves(&wide), 0, &base, &frame, (Unit::Price, 1e-300)).is_none());
+        assert!(drawn(&wide, 1e-300).is_none(), "past the bin cap");
     }
 
     fn one(events: &[Event], base: &[Base], frame: &Frame) -> Scored {
@@ -1297,97 +1289,111 @@ mod tests {
         assert!(like_latest(0.0, 0.0, 0.5));
     }
 
+    /// Events entering on one bar (two symbols) are one period, their mean; it
+    /// carries the implied move of a lone event, never a mean of several.
     #[test]
-    fn events_entering_on_one_bar_pool_as_their_mean() {
-        let events = [event(3, 3.0), event(3, -1.0), event(4, 1.0), event(4, -2.0)];
-        assert_eq!(
-            periods(&events, 0, &Hit::Up),
-            [
-                Period {
-                    at: 3,
-                    events: 2,
-                    ret: 1.0,
-                    points: 0.0,
-                    hit: true,
-                    cost: None,
-                    implied: None,
-                },
-                Period {
-                    at: 4,
-                    events: 2,
-                    ret: -0.5,
-                    points: 0.0,
-                    hit: false,
-                    cost: None,
-                    implied: None,
-                },
-            ]
-        );
-        let at = |ret, threshold| Event {
-            stated: false,
+    fn events_entering_on_one_bar_pool_as_their_mean_where_the_horizon_fits() {
+        let with = |at, outcomes: &[Option<Outcome>]| Event {
             observed: None,
-            cost: None,
-            at: 0,
-            outcomes: vec![Some(Outcome {
-                ret,
-                favour: 0.0,
-                against: 0.0,
-                threshold,
-                touched: false,
-                reach: [0.0; 2],
-                level: 0.0,
-                points: 0.0,
-            })],
-            implied: None,
+            outcomes: outcomes.to_vec(),
+            ..event(at, 0.0)
         };
-        // Mean return 2.5 against a mean threshold of 3.
-        assert!(!periods(&[at(5.0, 2.0), at(0.0, 4.0)], 0, &Hit::Exceeds)[0].hit);
-        let run = |favour, against| Event {
-            stated: false,
-            observed: None,
-            cost: None,
-            at: 0,
-            outcomes: vec![Some(Outcome {
-                ret: 0.0,
+        let sized = |ret, threshold| {
+            let sized = Outcome {
+                threshold,
+                ..outcome(ret)
+            };
+            with(0, &[Some(sized)])
+        };
+        let run = |favour, against| {
+            let run = Outcome {
                 favour,
                 against,
-                threshold: 0.0,
-                touched: false,
-                reach: [0.0; 2],
-                level: 0.0,
-                points: 0.0,
-            })],
+                ..outcome(0.0)
+            };
+            with(0, &[Some(run)])
+        };
+        let implied = |at, implied| Event {
+            implied,
+            ..event(at, 1.0)
+        };
+        let up = Some(outcome(1.0));
+        let fitting = [with(0, &[up, None]), with(1, &[up, up])];
+        let period = |at, events, ret, hit| Period {
+            at,
+            events,
+            ret,
+            points: 0.0,
+            hit,
+            cost: None,
             implied: None,
         };
-        assert!(periods(&[run(3.0, 1.0), run(0.0, 1.5)], 0, &Hit::Excursion)[0].hit);
+        for (case, events, at, hit, want) in [
+            (
+                "two bars of two",
+                &[event(3, 3.0), event(3, -1.0), event(4, 1.0), event(4, -2.0)][..],
+                0,
+                Hit::Up,
+                vec![period(3, 2, 1.0, true), period(4, 2, -0.5, false)],
+            ),
+            (
+                "a mean return of 2.5 against a mean threshold of 3",
+                &[sized(5.0, 2.0), sized(0.0, 4.0)][..],
+                0,
+                Hit::Exceeds,
+                vec![period(0, 2, 2.5, false)],
+            ),
+            (
+                "a mean run of 1.5 for, 1.25 against",
+                &[run(3.0, 1.0), run(0.0, 1.5)][..],
+                0,
+                Hit::Excursion,
+                vec![period(0, 2, 0.0, true)],
+            ),
+            (
+                "implied moves",
+                &[
+                    implied(0, Some(0.04)),
+                    implied(1, Some(0.03)),
+                    implied(1, Some(0.05)),
+                    implied(2, None),
+                ][..],
+                0,
+                Hit::Up,
+                vec![
+                    Period {
+                        implied: Some(0.04),
+                        ..period(0, 1, 1.0, true)
+                    },
+                    period(1, 2, 1.0, true),
+                    period(2, 1, 1.0, true),
+                ],
+            ),
+            (
+                "a horizon both events fit",
+                &fitting[..],
+                0,
+                Hit::Up,
+                vec![period(0, 1, 1.0, true), period(1, 1, 1.0, true)],
+            ),
+            (
+                "a horizon the first does not fit",
+                &fitting[..],
+                1,
+                Hit::Up,
+                vec![period(1, 1, 1.0, true)],
+            ),
+        ] {
+            assert_eq!(periods(events, at, &hit), want, "{case}");
+        }
     }
 
     #[test]
-    fn a_horizon_that_does_not_fit_counts_nothing() {
-        let events = [
-            Event {
-                stated: false,
-                observed: None,
-                cost: None,
-                at: 0,
-                outcomes: vec![Some(outcome(1.0)), None],
-                implied: None,
-            },
-            Event {
-                stated: false,
-                observed: None,
-                cost: None,
-                at: 1,
-                outcomes: vec![Some(outcome(1.0)), Some(outcome(1.0))],
-                implied: None,
-            },
-        ];
-        assert_eq!(periods(&events, 0, &Hit::Up).len(), 2);
-        assert_eq!(periods(&events, 1, &Hit::Up).len(), 1);
-    }
-
-    #[test]
-    fn overlapping_windows_count_once_per_horizon_on_the_union_calendar() {
+    fn overlapping_windows_count_once_per_horizon_on_the_union_calendar_or_per_session() {
+        let kept = |scored: &Scored| match &scored.finding {
+            Finding::Insufficient { cases } => cases.iter().map(|p| p.at).collect::<Vec<_>>(),
+            _ => panic!("under the floor"),
+        };
         // The calendar has a gap: 10 is the 6th bar, 5 bars past 2.
         let calendar = [0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 20];
         let horizons = [Horizon::Bars(1), Horizon::Bars(5)];
@@ -1407,28 +1413,18 @@ mod tests {
             })
             .to_vec();
         let scored = score(&events, &[Base::default(), Base::default()], &frame);
-        let kept = |at: usize| match &scored[at].finding {
-            Finding::Insufficient { cases } => cases.iter().map(|p| p.at).collect::<Vec<_>>(),
-            _ => panic!("under the floor"),
-        };
-        assert_eq!(kept(0), [0, 1, 2, 10, 11, 20]);
-        assert_eq!(kept(1), [0, 10, 20]);
+        assert_eq!(kept(&scored[0]), [0, 1, 2, 10, 11, 20], "one bar");
+        assert_eq!(kept(&scored[1]), [0, 10, 20], "five bars");
         assert_eq!((scored[1].events, scored[1].all.n), (6, 3));
-    }
 
-    #[test]
-    fn a_session_horizon_counts_one_period_per_session() {
-        let horizons = [Horizon::Session];
         let frame = Frame {
-            horizons: &horizons,
+            horizons: &[Horizon::Session],
             sessions: &[0, 10, 20],
             ..UP
         };
         let events: Vec<Event> = [0, 3, 12, 25, 27].map(|at| event(at, 1.0)).to_vec();
-        let Finding::Insufficient { cases } = one(&events, &base(1, 2), &frame).finding else {
-            panic!("under the floor")
-        };
-        assert_eq!(cases.iter().map(|p| p.at).collect::<Vec<_>>(), [0, 12, 25]);
+        let scored = one(&events, &base(1, 2), &frame);
+        assert_eq!(kept(&scored), [0, 12, 25], "a session");
     }
 
     #[test]
@@ -1493,106 +1489,79 @@ mod tests {
     }
 
     #[test]
-    fn a_row_threshold_judges_the_base_at_the_events_mean() {
-        let frame = Frame {
-            hit: Hit::Exceeds,
-            horizons: &[Horizon::Bars(1)],
-            ..UP
+    fn a_threshold_or_a_level_off_each_events_row_judges_the_base_at_the_events_mean() {
+        let threshold: fn(i64) -> Outcome = |i| Outcome {
+            threshold: if i % 2 == 0 { 1.0 } else { 3.0 },
+            ..outcome(0.0)
         };
-        let events: Vec<Event> = (0..30)
-            .map(|i| Event {
-                stated: false,
-                observed: None,
-                cost: None,
-                at: i,
-                outcomes: vec![Some(Outcome {
-                    ret: 0.0,
-                    favour: 0.0,
-                    against: 0.0,
-                    threshold: if i % 2 == 0 { 1.0 } else { 3.0 },
-                    touched: false,
-                    reach: [0.0; 2],
-                    level: 0.0,
-                    points: 0.0,
-                })],
-                implied: None,
-            })
-            .collect();
-        // At the events' mean threshold of 2, one base bar in four passes.
-        let bars = [Base {
-            of: 4,
-            hits: 0,
-            sizes: Some(vec![2.5, 1.5, 1.0, 0.5]),
-            reaches: None,
-            bins: None,
-        }];
+        let level: fn(i64) -> Outcome = |i| Outcome {
+            touched: i % 3 == 0,
+            level: if i % 2 == 0 { 100.0 } else { 102.0 },
+            ..outcome(0.0)
+        };
         let calendar = calendar(30);
-        let frame = Frame {
-            calendar: &calendar,
-            ..frame
-        };
-        let Finding::Rate { base, .. } = one(&events, &bars, &frame).finding else {
-            panic!("over the floor")
-        };
-        assert_eq!(base, 0.25);
-    }
-
-    #[test]
-    fn a_row_level_judges_the_base_reaches_at_the_events_mean() {
-        let frame = Frame {
-            hit: Hit::Touches {
-                level: Level::Column {
-                    column: "prior_close".into(),
+        for (hit, row, bars, hits, rate, lead) in [
+            // At the events' mean threshold of 2, one base bar in four passes.
+            (
+                Hit::Exceeds,
+                threshold,
+                Base {
+                    of: 4,
+                    hits: 0,
+                    sizes: Some(vec![2.5, 1.5, 1.0, 0.5]),
+                    reaches: None,
+                    bins: None,
                 },
-                closes: None,
-            },
-            horizons: &[Horizon::Bars(1)],
-            ..UP
-        };
-        let events: Vec<Event> = (0..30)
-            .map(|i| Event {
-                stated: false,
-                observed: None,
-                cost: None,
-                at: i,
-                outcomes: vec![Some(Outcome {
-                    touched: i % 3 == 0,
-                    level: if i % 2 == 0 { 100.0 } else { 102.0 },
-                    ..outcome(0.0)
-                })],
-                implied: None,
-            })
-            .collect();
-        // At the events' mean level of 101, three base bars in four reached it.
-        let bars = [Base {
-            of: 4,
-            hits: 0,
-            sizes: None,
-            reaches: Some(vec![
-                [100.5, 101.5],
-                [99.0, 101.0],
-                [101.0, 103.0],
-                [99.0, 100.9],
-            ]),
-            bins: None,
-        }];
-        let calendar = calendar(30);
-        let frame = Frame {
-            calendar: &calendar,
-            ..frame
-        };
-        let scored = one(&events, &bars, &frame);
-        let Finding::Rate { base, .. } = scored.finding else {
-            panic!("over the floor")
-        };
-        assert_eq!((scored.all.hits, base), (10, 0.75));
-        assert!(
-            scored
-                .lead
-                .starts_with("traded through its row's prior_close 10 of 30 times"),
-            "{}",
-            scored.lead
-        );
+                0,
+                0.25,
+                "beyond the threshold 0 of 30 times",
+            ),
+            // At the events' mean level of 101, three base bars in four reached it.
+            (
+                Hit::Touches {
+                    level: Level::Column {
+                        column: "prior_close".into(),
+                    },
+                    closes: None,
+                },
+                level,
+                Base {
+                    of: 4,
+                    hits: 0,
+                    sizes: None,
+                    reaches: Some(vec![
+                        [100.5, 101.5],
+                        [99.0, 101.0],
+                        [101.0, 103.0],
+                        [99.0, 100.9],
+                    ]),
+                    bins: None,
+                },
+                10,
+                0.75,
+                "traded through its row's prior_close 10 of 30 times",
+            ),
+        ] {
+            let events: Vec<Event> = (0..30)
+                .map(|i| Event {
+                    observed: None,
+                    outcomes: vec![Some(row(i))],
+                    ..event(i, 0.0)
+                })
+                .collect();
+            let frame = Frame {
+                hit,
+                horizons: &[Horizon::Bars(1)],
+                calendar: &calendar,
+                ..UP
+            };
+            let scored = one(&events, &[bars], &frame);
+            let Finding::Rate { base, .. } = scored.finding else {
+                panic!("over the floor")
+            };
+            assert_eq!((scored.all.hits, base), (hits, rate), "{lead}");
+            assert!(scored.lead.starts_with(lead), "{}", scored.lead);
+        }
     }
 
     #[test]
@@ -1700,12 +1669,14 @@ mod tests {
     }
 
     #[test]
-    fn quantiles_are_linear_type_7() {
+    fn quantiles_are_linear_type_7_and_median_abs_is_the_middle_size_either_way() {
         let got = quantiles(&[5.0, 1.0, 4.0, 2.0, 3.0]);
         for (got, want) in got.iter().zip([1.4, 2.0, 3.0, 4.0, 4.6]) {
             assert!((got - want).abs() < 1e-12, "{got} for {want}");
         }
         assert_eq!(quantiles(&[7.0]), [7.0; 5]);
+        assert_eq!(super::median_abs(&[-4.0, 1.0, -2.0, 3.0]), 2.5);
+        assert_eq!(super::median_abs(&[-5.0]), 5.0);
         let calendar = calendar(30);
         let frame = Frame {
             horizons: &[Horizon::Bars(1)],
@@ -1723,12 +1694,6 @@ mod tests {
             panic!("over the floor")
         };
         assert_eq!((mean, quantiles[2], median_abs), (14.5, 14.5, 14.5));
-    }
-
-    #[test]
-    fn median_abs_is_the_middle_size_either_way() {
-        assert_eq!(super::median_abs(&[-4.0, 1.0, -2.0, 3.0]), 2.5);
-        assert_eq!(super::median_abs(&[-5.0]), 5.0);
     }
 
     #[test]
@@ -1808,20 +1773,68 @@ mod tests {
     }
 
     #[test]
-    fn a_net_edge_takes_each_periods_own_spread_off_its_move() {
-        // +3 at 1, -1 at 0.5, +2 at 2: net +2, -1.5, 0.
-        let events = quoted(&[(3.0, Some(1.0)), (-1.0, Some(0.5)), (2.0, Some(2.0))]);
-        let net = net(Hit::Up, None, &events).expect("quoted");
-        assert_eq!((net.n, net.wins), (3, 1));
-        assert!(
-            (net.points.unwrap() - 0.5 / 3.0).abs() < 1e-12,
-            "{:?}",
-            net.points
-        );
-        assert!((net.usd.unwrap() - 5.0 / 3.0).abs() < 1e-12);
-        assert!((net.spread - 3.5 / 300.0).abs() < 1e-12, "{}", net.spread);
-        // Return: each outcome's ret is 0, so the net return is the cost's way down.
-        assert!((net.ret + net.spread).abs() < 1e-12);
+    fn a_net_edge_takes_each_periods_own_spread_off_its_move_its_way() {
+        let calendar = calendar(40);
+        let near = |got: f64, want: f64| (got - want).abs() < 1e-12;
+        for (case, hit, multiplier, points, wins, net_wins, mean, usd, spread) in [
+            // +3 at 1, -1 at 0.5, +2 at 2: net +2, -1.5, 0.
+            (
+                "long",
+                Hit::Up,
+                Some(10.0),
+                &[(3.0, Some(1.0)), (-1.0, Some(0.5)), (2.0, Some(2.0))][..],
+                2,
+                1,
+                0.5 / 3.0,
+                Some(5.0 / 3.0),
+                3.5 / 300.0,
+            ),
+            // +3 - 1 = +2, -1 - 1 = -2.
+            (
+                "short",
+                Hit::Down,
+                Some(10.0),
+                &[(-3.0, Some(1.0)), (1.0, Some(1.0))][..],
+                1,
+                1,
+                0.0,
+                Some(0.0),
+                0.01,
+            ),
+            (
+                "a gross win its cost turns into a net loss",
+                Hit::Up,
+                None,
+                &[(1.0, Some(2.0))][..],
+                1,
+                0,
+                -1.0,
+                None,
+                0.02,
+            ),
+        ] {
+            let frame = Frame {
+                hit,
+                calendar: &calendar,
+                multiplier,
+                ..UP
+            };
+            let edge = (one(&quoted(points), &base(0, 1), &frame).edge).expect("a side");
+            let net = edge.net.expect("quoted");
+            assert_eq!(
+                (edge.wins, net.n, net.wins, net.points),
+                (wins, points.len(), net_wins, Some(mean)),
+                "{case}"
+            );
+            assert!(
+                (net.usd.zip(usd)).map_or(net.usd == usd, |(got, want)| near(got, want)),
+                "{case}: {:?}",
+                net.usd
+            );
+            assert!(near(net.spread, spread), "{case}: {}", net.spread);
+            // Each outcome's ret is 0, so the net return is the cost's way down.
+            assert!(near(net.ret, -net.spread), "{case}: {}", net.ret);
+        }
     }
 
     #[test]
@@ -1841,38 +1854,15 @@ mod tests {
     }
 
     #[test]
-    fn a_short_nets_with_the_move_its_way_and_the_cost_always_off() {
-        let events = quoted(&[(-3.0, Some(1.0)), (1.0, Some(1.0))]);
-        let net = net(Hit::Down, None, &events).expect("quoted");
-        // +3 - 1 = +2, -1 - 1 = -2.
-        assert_eq!((net.n, net.wins, net.points), (2, 1, Some(0.0)));
-    }
-
-    #[test]
-    fn a_cost_larger_than_the_move_turns_a_gross_win_into_a_net_loss() {
-        let events = quoted(&[(1.0, Some(2.0))]);
-        let calendar = calendar(40);
-        let frame = Frame {
-            calendar: &calendar,
-            ..UP
-        };
-        let edge = one(&events, &base(0, 1), &frame).edge.expect("long");
-        assert_eq!((edge.wins, edge.net.map(|n| n.wins)), (1, Some(0)));
-    }
-
-    #[test]
-    fn no_side_or_a_benchmark_gives_no_net() {
-        let events = quoted(&[(3.0, Some(1.0))]);
-        assert_eq!(net(Hit::Exceeds, None, &events), None);
-        assert_eq!(net(Hit::Up, Some("SPY"), &events), None);
-        assert_eq!(sided(&Hit::Up, None), Some(Side::Long));
-        assert_eq!(sided(&Hit::Down, None), Some(Side::Short));
-        assert_eq!(sided(&Hit::Up, Some("SPY")), None);
-        assert_eq!(sided(&Hit::Excursion, None), None);
-    }
-
-    #[test]
-    fn the_net_line_reads_the_row() {
+    fn a_cards_lines_are_fixed_or_read_off_its_row_and_inputs() {
+        assert!(FIXED.contains("not advice"));
+        assert!(
+            FIXED.contains("a live alert can fire inside a bar where this study counts nothing")
+        );
+        assert_eq!(costs(false), "Before costs.");
+        assert!(costs(true).starts_with("The edge is also net of half the quoted spread"));
+        assert!(SURVIVORSHIP.contains("delisted"));
+        assert_eq!(LISTED, "Events chosen by your agent.");
         let net = Net {
             n: 5,
             wins: 3,
@@ -1885,18 +1875,6 @@ mod tests {
             net_line("1 day", Side::Short, &net),
             "1 day: short, net of the spread quoted at entry: 3 of 5 periods ahead, +0.4% a period after 0.02% a round trip."
         );
-    }
-
-    #[test]
-    fn the_fixed_lines() {
-        assert!(FIXED.contains("not advice"));
-        assert!(
-            FIXED.contains("a live alert can fire inside a bar where this study counts nothing")
-        );
-        assert_eq!(costs(false), "Before costs.");
-        assert!(costs(true).starts_with("The edge is also net of half the quoted spread"));
-        assert!(SURVIVORSHIP.contains("delisted"));
-        assert_eq!(LISTED, "Events chosen by your agent.");
         assert_eq!(not_point_in_time(&[]), None);
         assert_eq!(
             not_point_in_time(&["fundamentals rows from yahoo"]).as_deref(),

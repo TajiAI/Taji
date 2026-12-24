@@ -92,67 +92,50 @@ mod tests {
         Annotation::horizontal(price, style(), AnnotationScope::Desk, source())
     }
 
+    /// In a split the clicked pane's symbol may not be the desk's primary: the apply lands in the
+    /// target's set, minted where the symbol has none, and in no other.
     #[test]
     fn apply_resolves_target_set_by_symbol() {
-        // Two symbols in the map (mirrors a multi-chart split where pane A
-        // renders AAPL, pane B renders MSFT). Applying with MSFT's key must
-        // land in MSFT's set, NOT AAPL's — even though AAPL exists and could be
-        // the "primary". This is the unit-level guarantee: the apply
-        // path targets the resolved symbol, not the active/primary pane.
-        let mut annotations: HashMap<Subject, AnnotationSet> = HashMap::new();
-        let aapl = item("equity:AAPL");
-        let msft = item("equity:MSFT");
-        annotations.insert(aapl.clone(), AnnotationSet::new(aapl.clone()));
-        annotations.insert(msft.clone(), AnnotationSet::new(msft.clone()));
+        for (case, present, target, price) in [
+            (
+                "one of two sets",
+                vec![item("equity:AAPL"), item("equity:MSFT")],
+                item("equity:MSFT"),
+                110.0,
+            ),
+            ("a symbol with no set", vec![], item("equity:NVDA"), 500.0),
+        ] {
+            let mut annotations: HashMap<Subject, AnnotationSet> = present
+                .iter()
+                .map(|key| (key.clone(), AnnotationSet::new(key.clone())))
+                .collect();
+            let ann = horizontal_ann(price);
+            let id = ann.id;
+            apply_annotation_command_core(
+                &mut annotations,
+                &target,
+                &ChartCommand::AddAnnotation { annotation: ann },
+                source(),
+            )
+            .expect("add applies");
 
-        let ann = horizontal_ann(110.0);
-        let id = ann.id;
-        apply_annotation_command_core(
-            &mut annotations,
-            &msft,
-            &ChartCommand::AddAnnotation { annotation: ann },
-            source(),
-        )
-        .expect("add applies");
-
-        assert!(
-            annotations[&msft].state.objects.contains_key(&id),
-            "the annotation lands in the TARGET (MSFT) set"
-        );
-        assert!(
-            !annotations[&aapl].state.objects.contains_key(&id),
-            "the non-target (AAPL) set is untouched"
-        );
-    }
-
-    #[test]
-    fn apply_creates_missing_target_set() {
-        // Get-or-create: a symbol with no existing set gets one minted on first
-        // apply (the common case — first annotation drawn on a fresh symbol).
-        let mut annotations: HashMap<Subject, AnnotationSet> = HashMap::new();
-        let nvda = item("equity:NVDA");
-        assert!(!annotations.contains_key(&nvda));
-
-        let ann = horizontal_ann(500.0);
-        let id = ann.id;
-        apply_annotation_command_core(
-            &mut annotations,
-            &nvda,
-            &ChartCommand::AddAnnotation { annotation: ann },
-            source(),
-        )
-        .expect("add applies");
-
-        assert!(
-            annotations[&nvda].state.objects.contains_key(&id),
-            "the set was minted and holds the new annotation"
-        );
+            assert!(
+                annotations[&target].state.objects.contains_key(&id),
+                "{case}: the annotation lands in the target's set"
+            );
+            for key in present.iter().filter(|key| **key != target) {
+                assert!(
+                    !annotations[key].state.objects.contains_key(&id),
+                    "{case}: {key} is untouched"
+                );
+            }
+        }
     }
 
     // ---- undo truth table ------------------------
 
     #[test]
-    fn add_then_delete_records_inverses_and_removes() {
+    fn a_delete_removes_the_object_and_records_one_step_holding_it() {
         let mut annotations: HashMap<Subject, AnnotationSet> = HashMap::new();
         let key = item("equity:AAPL");
         let ann = horizontal_ann(110.0);
@@ -185,29 +168,6 @@ mod tests {
             undo_before + 1,
             "Delete records exactly one undo entry"
         );
-    }
-
-    #[test]
-    fn delete_records_a_pre_state_snapshot() {
-        let mut annotations: HashMap<Subject, AnnotationSet> = HashMap::new();
-        let key = item("equity:AAPL");
-        let ann = horizontal_ann(110.0);
-        let id = ann.id;
-        annotations
-            .entry(key.clone())
-            .or_insert_with(|| AnnotationSet::new(key.clone()))
-            .state
-            .add(Box::new(ann))
-            .expect("unique id");
-
-        apply_annotation_command_core(
-            &mut annotations,
-            &key,
-            &ChartCommand::Delete { id },
-            source(),
-        )
-        .expect("delete applies");
-
         let last = annotations[&key]
             .state
             .undo_stack

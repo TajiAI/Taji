@@ -996,17 +996,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_paid_reference_budget_warms_with_only_the_market_status_get() {
-        assert_eq!(
-            warmed(Some(100)).await,
-            (true, vec!["GET /v1/marketstatus/now".to_string()])
-        );
-    }
-
-    #[tokio::test]
-    async fn a_basic_or_unknown_reference_budget_never_warms() {
-        assert_eq!(warmed(Some(5)).await, (false, vec![]));
-        assert_eq!(warmed(None).await, (false, vec![]));
+    async fn only_a_paid_reference_budget_warms_and_with_the_market_status_get_alone() {
+        for (budget, quota, want) in [
+            ("unknown", None, (false, vec![])),
+            ("basic", Some(5), (false, vec![])),
+            (
+                "paid",
+                Some(100),
+                (true, vec!["GET /v1/marketstatus/now".to_string()]),
+            ),
+        ] {
+            assert_eq!(warmed(quota).await, want, "{budget}");
+        }
     }
 
     #[test]
@@ -1116,23 +1117,50 @@ mod tests {
         source::tests::holds(InstrumentClass::Equity, DataProduct::Bars, &bars);
     }
 
-    /// 5m and 30m bars ask `range/{n}/minute`, a future's `resolution={n}min`,
-    /// and keep the vendor's start stamp; the index refuses without a GET.
+    /// 1s, 5m and 30m bars ask `range/1/second` and `range/{n}/minute`, a
+    /// future's `resolution=1sec` and `{n}min` (`api.massive.com/openapi`,
+    /// fetched 2026-12-06), and keep the vendor's start stamp; the index
+    /// refuses 5m and 30m without a GET.
     #[tokio::test]
-    async fn coarse_minutes_ask_their_own_size_for_every_class_but_the_index() {
+    async fn seconds_and_coarse_minutes_ask_their_own_size_and_the_index_no_coarse_minute() {
         let server = MockServer::start().await;
-        let aggs = [
+        let second = [("equity:AAPL", "AAPL")];
+        let coarse = [
             ("equity:SPY", "SPY"),
             ("option:SPY261120C00775000", "O:SPY261120C00775000"),
             ("crypto:BTC/USD", "X:BTCUSD"),
             ("forex:EUR/USD", "C:EURUSD"),
         ];
-        for n in [5, 30] {
+        let (mnq, es) = (("future:MNQZ26", "MNQZ6"), ("future:ESZ26", "ESZ6"));
+        let sizes = [
+            (
+                Timeframe::OneSecond,
+                ("1/second", "1sec"),
+                3,
+                &second[..],
+                mnq,
+            ),
+            (
+                Timeframe::FiveMinute,
+                ("5/minute", "5min"),
+                3_600,
+                &coarse[..],
+                es,
+            ),
+            (
+                Timeframe::ThirtyMinute,
+                ("30/minute", "30min"),
+                3_600,
+                &coarse[..],
+                es,
+            ),
+        ];
+        for (_, (range, resolution), secs, aggs, (_, future)) in sizes {
             for (_, ticker) in aggs {
                 Mock::given(path(format!(
-                    "/v2/aggs/ticker/{ticker}/range/{n}/minute/{}/{}",
+                    "/v2/aggs/ticker/{ticker}/range/{range}/{}/{}",
                     OPEN * 1000,
-                    (OPEN + 3_600) * 1000
+                    (OPEN + secs) * 1000
                 )))
                 .and(query_param("adjusted", "false"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1142,8 +1170,8 @@ mod tests {
                 .mount(&server)
                 .await;
             }
-            Mock::given(path("/futures/v1/aggs/ESZ6"))
-                .and(query_param("resolution", format!("{n}min").as_str()))
+            Mock::given(path(format!("/futures/v1/aggs/{future}")))
+                .and(query_param("resolution", resolution))
                 .respond_with(
                     ResponseTemplate::new(200).set_body_json(json!({"results": [{
                         "window_start": OPEN * 1_000_000_000, "session_end_date": "2024-01-02",
@@ -1155,22 +1183,20 @@ mod tests {
                 .await;
         }
         let client = client(&server);
-        for timeframe in [Timeframe::FiveMinute, Timeframe::ThirtyMinute] {
-            let items = aggs
-                .map(|(item, _)| item)
-                .into_iter()
-                .chain(["future:ESZ26"]);
-            for item in items {
+        for (timeframe, _, secs, aggs, future) in sizes {
+            for (item, _) in aggs.iter().copied().chain([future]) {
                 let bars = client
-                    .get_bars_adjusted(&it(item), timeframe, OPEN, OPEN + 3_600, Adjustment::Raw)
+                    .get_bars_adjusted(&it(item), timeframe, OPEN, OPEN + secs, Adjustment::Raw)
                     .await
-                    .expect("a coarse bar");
+                    .expect("a bar");
                 assert_eq!(
                     bars.iter().map(|b| b.time).collect::<Vec<_>>(),
                     [OPEN],
-                    "{item}"
+                    "{item} {timeframe:?}"
                 );
             }
+        }
+        for timeframe in [Timeframe::FiveMinute, Timeframe::ThirtyMinute] {
             assert!(matches!(
                 client
                     .get_bars(&it("index:SPX"), timeframe, OPEN, OPEN + 3_600)
@@ -1291,6 +1317,8 @@ mod tests {
                 .await
                 .is_err()
         );
+        let asked = server.received_requests().await.expect("recorded");
+        assert_eq!(asked.len(), 6, "a refusal sends no GET: {asked:?}");
     }
 
     /// A forex pair's daily bar is stamped at UTC midnight and its `v` is a
@@ -1373,42 +1401,6 @@ mod tests {
         source::tests::holds(InstrumentClass::Future, DataProduct::Bars, &bars);
     }
 
-    /// A second's bars are `range/1/second` and a future's `resolution=1sec`,
-    /// asked a day at a time (`api.massive.com/openapi`, fetched 2026-12-06).
-    #[tokio::test]
-    async fn one_second_bars_ask_the_second_span_and_the_one_sec_resolution() {
-        let server = MockServer::start().await;
-        let row = json!({"t": OPEN * 1000, "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 7.0});
-        let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
-        Mock::given(path(format!(
-            "/v2/aggs/ticker/AAPL/range/1/second/{}/{}",
-            OPEN * 1000,
-            (OPEN + 3) * 1000
-        )))
-        .respond_with(ok(json!({"status": "OK", "results": [row]})))
-        .expect(1)
-        .mount(&server)
-        .await;
-        Mock::given(path("/futures/v1/aggs/MNQZ6"))
-            .and(query_param("resolution", "1sec"))
-            .respond_with(ok(json!({"status": "OK", "results": [{
-                "ticker": "MNQZ6", "window_start": OPEN * 1_000_000_000,
-                "session_end_date": "2024-01-02", "open": 10.0, "high": 11.0,
-                "low": 9.0, "close": 10.5, "transactions": 3, "volume": 7,
-            }]})))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let read = async |item: &str| {
-            client(&server)
-                .get_bars(&it(item), Timeframe::OneSecond, OPEN, OPEN + 3)
-                .await
-                .expect("seconds")
-        };
-        assert_eq!(read("equity:AAPL").await[0].time, OPEN);
-        assert_eq!(read("future:MNQZ26").await[0].time, OPEN);
-    }
-
     /// A contract's, an index's and a pair's aggregates in the keys each path's
     /// schema names (`api.massive.com/openapi`, fetched 2026-12-04): an index
     /// carries `o h l c t` alone.
@@ -1430,31 +1422,6 @@ mod tests {
                 .expect("a bar");
             source::tests::holds(class, DataProduct::Bars, &bars);
         }
-    }
-
-    /// A 429 is the caller's at once: sent once, never slept off, the wait
-    /// its `Retry-After`.
-    #[tokio::test]
-    async fn a_429_answers_rate_limited_at_once_and_is_sent_once() {
-        let server = MockServer::start().await;
-        Mock::given(path_regex("^/v2/aggs/ticker/AMZN/"))
-            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "7"))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let read = client(&server)
-            .get_bars(&it("equity:AMZN"), Timeframe::OneMinute, OPEN, OPEN + 60)
-            .await;
-        assert!(
-            matches!(
-                read,
-                Err(BrokerageError::RateLimited {
-                    retry_after_ms: 7_000
-                })
-            ),
-            "{read:?}"
-        );
-        assert_eq!(server.received_requests().await.expect("recorded").len(), 1);
     }
 
     /// A 403 is the vendor's refusal, the plan's where it says
@@ -1492,13 +1459,15 @@ mod tests {
         assert_eq!(plan(&refused), None, "not the plan's refusal");
     }
 
-    /// A 429 on stocks makes stocks a Basic class; options, never refused,
-    /// stay unlimited.
+    /// A 429 is the caller's at once: sent once, never slept off, the wait
+    /// its `Retry-After`. On stocks it makes stocks a Basic class; options,
+    /// never refused, stay unlimited.
     #[tokio::test]
-    async fn a_429_on_one_class_leaves_the_others_unlimited() {
+    async fn a_429_is_answered_at_once_and_leaves_the_other_classes_unlimited() {
         let server = MockServer::start().await;
         Mock::given(path_regex("^/v2/aggs/ticker/AAPL/"))
             .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "30"))
+            .expect(1)
             .mount(&server)
             .await;
         Mock::given(path_regex("^/v2/aggs/ticker/O:SPY"))
@@ -1510,9 +1479,15 @@ mod tests {
             .get_bars(&it("equity:AAPL"), Timeframe::OneMinute, OPEN, OPEN + 60)
             .await;
         assert!(
-            matches!(stocks, Err(BrokerageError::RateLimited { .. })),
+            matches!(
+                stocks,
+                Err(BrokerageError::RateLimited {
+                    retry_after_ms: 30_000
+                })
+            ),
             "{stocks:?}"
         );
+        assert_eq!(server.received_requests().await.expect("recorded").len(), 1);
         for _ in 0..10 {
             client
                 .get_bars(
@@ -1755,107 +1730,139 @@ mod tests {
         assert_eq!(access(InstrumentClass::Forex), Some(Access::History));
     }
 
+    /// A contract is asked as of its expiry, so an expired one resolves.
     #[tokio::test]
-    async fn a_ticker_is_listed_unlisted_or_unknown_by_the_vendors_own_answer() {
+    async fn a_symbol_is_listed_unlisted_or_unknown_by_the_vendors_own_answer() {
         let server = MockServer::start().await;
-        let not_found = || {
-            ResponseTemplate::new(404).set_body_json(json!({
-                "status": "NOT_FOUND", "request_id": "r", "message": "Ticker not found."
-            }))
-        };
-        Mock::given(path("/v3/reference/tickers/AAPL"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                json!({"status": "OK", "results": {"ticker": "AAPL", "active": true}}),
-            ))
-            .mount(&server)
-            .await;
-        Mock::given(path("/v3/reference/tickers/ZZZZZ"))
-            .respond_with(not_found())
-            .mount(&server)
-            .await;
-        Mock::given(path("/v3/reference/tickers/I:SPX"))
-            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
-                "status": "NOT_AUTHORIZED", "message": "You are not entitled to this data."
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(path("/v3/reference/tickers/X:BTCUSD"))
-            .respond_with(ResponseTemplate::new(404).set_body_string("404 page not found"))
-            .mount(&server)
-            .await;
-        Mock::given(path("/v3/reference/tickers/MSFT"))
-            .respond_with(ResponseTemplate::new(500))
-            .mount(&server)
-            .await;
-        Mock::given(path("/v3/reference/tickers/TSLA"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "OK"})))
-            .mount(&server)
-            .await;
         let client = client(&server);
-        let ask = |item: &'static str| {
-            let client = client.clone();
-            async move { client.listed(&it(item)).await }
-        };
-        assert_eq!(ask("equity:AAPL").await, Some(true));
-        assert_eq!(ask("equity:ZZZZZ").await, Some(false));
+        let says = |status: u16, body: Value| ResponseTemplate::new(status).set_body_json(body);
+        let (tickers, contracts) = ("/v3/reference/tickers", "/v3/reference/options/contracts");
+        let futures = "/futures/v1/contracts".to_string();
+        for (case, item, at, query, answer, want) in [
+            (
+                "a ticker",
+                "equity:AAPL",
+                format!("{tickers}/AAPL"),
+                None,
+                says(
+                    200,
+                    json!({"status": "OK", "results": {"ticker": "AAPL", "active": true}}),
+                ),
+                Some(true),
+            ),
+            (
+                "the vendor's own 404",
+                "equity:ZZZZZ",
+                format!("{tickers}/ZZZZZ"),
+                None,
+                says(
+                    404,
+                    json!({"status": "NOT_FOUND", "request_id": "r", "message": "Ticker not found."}),
+                ),
+                Some(false),
+            ),
+            (
+                "a refusal says nothing of the ticker",
+                "index:SPX",
+                format!("{tickers}/I:SPX"),
+                None,
+                says(
+                    403,
+                    json!({"status": "NOT_AUTHORIZED", "message": "You are not entitled to this data."}),
+                ),
+                None,
+            ),
+            (
+                "a 404 that is not the vendor's",
+                "crypto:BTC/USD",
+                format!("{tickers}/X:BTCUSD"),
+                None,
+                ResponseTemplate::new(404).set_body_string("404 page not found"),
+                None,
+            ),
+            (
+                "a failed lookup",
+                "equity:MSFT",
+                format!("{tickers}/MSFT"),
+                None,
+                ResponseTemplate::new(500),
+                None,
+            ),
+            (
+                "a 200 naming no ticker",
+                "equity:TSLA",
+                format!("{tickers}/TSLA"),
+                None,
+                says(200, json!({"status": "OK"})),
+                None,
+            ),
+            (
+                "an expired contract",
+                "option:SPY201218C00300000",
+                format!("{contracts}/O:SPY201218C00300000"),
+                Some(("as_of", "2020-12-18")),
+                says(
+                    200,
+                    json!({"status": "OK", "results": {"ticker": "O:SPY201218C00300000"}}),
+                ),
+                Some(true),
+            ),
+            (
+                "no such contract",
+                "option:SPY201218C00999000",
+                format!("{contracts}/O:SPY201218C00999000"),
+                None,
+                says(
+                    404,
+                    json!({"status": "NOT_FOUND", "message": "Contract not found."}),
+                ),
+                Some(false),
+            ),
+            (
+                "a future",
+                "future:MNQZ26",
+                futures.clone(),
+                Some(("ticker", "MNQZ6")),
+                says(
+                    200,
+                    json!({"status": "OK", "results": [{"ticker": "MNQZ6"}]}),
+                ),
+                Some(true),
+            ),
+            (
+                "an empty futures list",
+                "future:MNQZ29",
+                futures.clone(),
+                Some(("ticker", "MNQZ9")),
+                says(200, json!({"status": "OK", "results": []})),
+                Some(false),
+            ),
+            (
+                "a failed futures lookup",
+                "future:ESZ26",
+                futures,
+                Some(("ticker", "ESZ6")),
+                says(400, json!({"error": "bad"})),
+                None,
+            ),
+        ] {
+            let mut asked = Mock::given(path(at));
+            if let Some((name, value)) = query {
+                asked = asked.and(query_param(name, value));
+            }
+            asked
+                .respond_with(answer)
+                .expect(1)
+                .named(case)
+                .mount(&server)
+                .await;
+            assert_eq!(client.listed(&it(item)).await, want, "{case}");
+        }
         assert_eq!(
-            ask("index:SPX").await,
+            client.listed(&it("continuous:@ES")).await,
             None,
-            "a refusal says nothing of the ticker"
+            "no ticker to ask for"
         );
-        assert_eq!(
-            ask("crypto:BTC/USD").await,
-            None,
-            "a 404 that is not the vendor's"
-        );
-        assert_eq!(ask("equity:MSFT").await, None, "a failed lookup");
-        assert_eq!(ask("equity:TSLA").await, None, "a 200 naming no ticker");
-        assert_eq!(ask("continuous:@ES").await, None, "no ticker to ask for");
-    }
-
-    #[tokio::test]
-    async fn a_contract_is_listed_as_of_its_expiry() {
-        let server = MockServer::start().await;
-        Mock::given(path("/v3/reference/options/contracts/O:SPY201218C00300000"))
-            .and(query_param("as_of", "2020-12-18"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                json!({"status": "OK", "results": {"ticker": "O:SPY201218C00300000"}}),
-            ))
-            .mount(&server)
-            .await;
-        Mock::given(path("/v3/reference/options/contracts/O:SPY201218C00999000"))
-            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
-                "status": "NOT_FOUND", "message": "Contract not found."
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(path("/futures/v1/contracts"))
-            .and(query_param("ticker", "MNQZ6"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"status": "OK", "results": [{"ticker": "MNQZ6"}]})),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(path("/futures/v1/contracts"))
-            .and(query_param("ticker", "MNQZ9"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"status": "OK", "results": []})),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(path("/futures/v1/contracts"))
-            .and(query_param("ticker", "ESZ6"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "bad"})))
-            .mount(&server)
-            .await;
-        let client = client(&server);
-        let listed = |item: &str| client.listed(&it(item));
-        assert_eq!(listed("option:SPY201218C00300000").await, Some(true));
-        assert_eq!(listed("option:SPY201218C00999000").await, Some(false));
-        assert_eq!(listed("future:MNQZ26").await, Some(true));
-        assert_eq!(listed("future:MNQZ29").await, Some(false));
-        assert_eq!(listed("future:ESZ26").await, None);
     }
 
     /// The raw answer is every page as sent but for the key, a request entry per page with no

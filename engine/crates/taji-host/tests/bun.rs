@@ -413,11 +413,16 @@ fn a_typescript_plugin_on_a_packages_bin_says_hello_and_answers_a_read() {
     });
 }
 
+/// A thrown string has no stack to place: the refusal carries no `at`,
+/// and the throw is still told to its health (Fault1).
 #[cfg(not(windows))]
 #[test]
-fn a_throw_reaches_the_caller_with_its_place() {
+fn a_throw_reaches_the_caller_with_its_place_and_a_thrown_string_with_none() {
     let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let p = started(&plugin(plugins.path(), &[]), state.path(), Vec::new());
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let kept = heard.clone();
+    p.on_health(move |told| kept.lock().unwrap().push(told));
     block_on(async {
         let r = p
             .call("read", ask(json!({ "do": "throw" })))
@@ -435,21 +440,6 @@ fn a_throw_reaches_the_caller_with_its_place() {
             "{}",
             r.reason
         );
-        p.stop().await;
-    });
-}
-
-/// A thrown string has no stack to place: the refusal carries no `at`,
-/// and the throw is still told to its health (Fault1).
-#[cfg(not(windows))]
-#[test]
-fn a_thrown_string_is_told_as_a_throw_with_no_place() {
-    let (plugins, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let p = started(&plugin(plugins.path(), &[]), state.path(), Vec::new());
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let kept = heard.clone();
-    p.on_health(move |told| kept.lock().unwrap().push(told));
-    block_on(async {
         let r = p
             .call("read", ask(json!({ "do": "throw_string" })))
             .await
@@ -621,26 +611,19 @@ fn ceiled(words: Value) -> (Refusal, String) {
 
 #[cfg(not(windows))]
 #[test]
-fn a_process_allocating_without_end_is_killed_at_its_ceiling() {
-    let (r, log) = ceiled(json!({ "do": "allocate" }));
-    let said = "exited (ceiling: memory past 256 MiB)";
-    assert_eq!(
-        (r.status, r.error.as_str(), common::unmeasured(&r.reason)),
-        (502, "plugin_exited", format!("bt {said}"))
-    );
-    assert!(common::unmeasured(&log).contains(said), "{log}");
-}
-
-#[cfg(not(windows))]
-#[test]
-fn a_spinning_process_is_killed_at_its_ceiling() {
-    let (r, log) = ceiled(json!({ "do": "spin" }));
-    let said = "exited (ceiling: 2 s of CPU in 30 s)";
-    assert_eq!(
-        (r.status, r.error.as_str(), r.reason),
-        (502, "plugin_exited", format!("bt {said}"))
-    );
-    assert!(log.contains(said), "{log}");
+fn a_process_past_its_memory_or_cpu_ceiling_is_killed_and_its_neighbour_runs_on() {
+    for (act, said) in [
+        ("allocate", "exited (ceiling: memory past 256 MiB)"),
+        ("spin", "exited (ceiling: 2 s of CPU in 30 s)"),
+    ] {
+        eprintln!("case: {act}");
+        let (r, log) = ceiled(json!({ "do": act }));
+        assert_eq!(
+            (r.status, r.error.as_str(), common::unmeasured(&r.reason)),
+            (502, "plugin_exited", format!("bt {said}"))
+        );
+        assert!(common::unmeasured(&log).contains(said), "{act}: {log}");
+    }
 }
 
 #[cfg(not(windows))]
@@ -759,15 +742,17 @@ fn a_written_plugin_imports_its_declared_package_and_not_what_that_one_depends_o
 #[cfg(not(windows))]
 #[test]
 #[ignore = "lays from a registry: needs the network"]
-fn two_plugins_declaring_the_same_dependencies_lay_one_directory() {
-    let (a, b, state) = (
+fn two_plugins_declaring_the_same_dependencies_lay_one_directory_from_the_stored_lock_alone() {
+    let (a, b, stored, state) = (
+        tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
     );
     let (one, other) = (resolved(a.path()), resolved(b.path()));
     assert_eq!(one, other, "the same dependencies, the same lock");
-    let lock: Vec<PathBuf> = [(&a, &one), (&b, &other)]
+    // The first is laid from a folder holding its lock alone, the second beside what its resolve left.
+    let lock: Vec<PathBuf> = [(&stored, &one), (&b, &other)]
         .iter()
         .map(|(dir, bytes)| {
             let at = dir.path().join("bun.lock");
@@ -775,26 +760,13 @@ fn two_plugins_declaring_the_same_dependencies_lay_one_directory() {
             at
         })
         .collect();
-    assert_eq!(laid(&lock[0], state.path()), laid(&lock[1], state.path()));
+    let env = laid(&lock[0], state.path());
+    assert_eq!(env, laid(&lock[1], state.path()));
     let envs: Vec<_> = std::fs::read_dir(state.path().join("bun").join("envs"))
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(envs.len(), 1, "{envs:?}");
-}
-
-#[cfg(not(windows))]
-#[test]
-#[ignore = "lays from a registry: needs the network"]
-fn a_lay_from_a_stored_bun_lock_alone_succeeds() {
-    let (scratch, stored, state) = (
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-    );
-    let lock = stored.path().join("bun.lock");
-    std::fs::write(&lock, resolved(scratch.path())).unwrap();
-    let env = laid(&lock, state.path());
     let modules = env.join("node_modules");
     assert!(modules.join("@sindresorhus/slugify/package.json").is_file());
     assert!(
@@ -1217,102 +1189,112 @@ mod checkers {
 
     #[test]
     #[ignore = "lays from a registry: needs the network"]
-    fn an_undeclared_package_is_ts2307_at_its_line() {
-        let source = "import _ from \"lodash\";\n\nconsole.log(_);\n";
-        assert_eq!(placed(None, source), at(1, 15, "TS2307"));
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_node_import_is_ts2591_at_its_line() {
-        let source = "import fs from \"node:fs\";\n\nconsole.log(fs);\n";
-        assert_eq!(placed(None, source), at(1, 16, "TS2591"));
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn buns_global_is_ts2868_and_nodes_process_ts2591_at_their_lines() {
-        let source = "const f = Bun.file(\"x\");\nconst e = process.env;\n\nconsole.log(f, e);\n";
-        let mut both = at(1, 11, "TS2868");
-        both.extend(at(2, 11, "TS2591"));
-        assert_eq!(placed(None, source), both);
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_type_error_is_ts2322_at_its_line() {
-        let source = "const n: number = \"a\";\n\nconsole.log(n);\n";
-        assert_eq!(placed(None, source), at(1, 7, "TS2322"));
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_finding_in_a_nested_file_names_its_path_from_the_directory() {
-        let root = tempfile::tempdir().unwrap();
-        let nested = "let a = 1;\na = a;\nexport const n: number = \"a\";\nconsole.log(a);\n";
-        let files = [("main.ts", CLEAN), ("lib/greet.ts", nested)];
-        let (found, _) = linted(root.path(), None, &files);
-        let found: Vec<_> = (found.unwrap().into_iter())
-            .map(|d| (d.file, d.line, d.column, d.rule))
-            .collect();
-        let at = |line, column, rule: &str| ("lib/greet.ts".to_string(), line, column, rule.into());
-        assert_eq!(
-            found,
-            [
-                at(3, 14, "TS2322"),
-                at(2, 5, "lint/correctness/noSelfAssign")
-            ]
-        );
+    fn a_name_the_runtime_does_not_declare_is_a_finding_at_its_place() {
+        for (case, source, expected) in [
+            (
+                "an undeclared package",
+                "import _ from \"lodash\";\n\nconsole.log(_);\n",
+                at(1, 15, "TS2307"),
+            ),
+            (
+                "a node import",
+                "import fs from \"node:fs\";\n\nconsole.log(fs);\n",
+                at(1, 16, "TS2591"),
+            ),
+            (
+                "Bun's global and Node's process",
+                "const f = Bun.file(\"x\");\nconst e = process.env;\n\nconsole.log(f, e);\n",
+                [at(1, 11, "TS2868"), at(2, 11, "TS2591")].concat(),
+            ),
+        ] {
+            eprintln!("case: {case}");
+            assert_eq!(placed(None, source), expected, "{case}");
+        }
     }
 
     /// tsc's wildcards match no name starting with a dot, so a dotted entry is checked only when named.
     #[test]
     #[ignore = "lays from a registry: needs the network"]
-    fn a_dotted_file_is_checked_beside_a_clean_one_and_alone() {
-        let source = "const n: number = \"a\";\n\nconsole.log(n);\n";
-        let at = vec![(".main.ts".to_string(), 1, 7, "TS2322".to_string())];
-        for files in [
-            &[("stub.ts", "export const ok = 1;\n"), (".main.ts", source)][..],
-            &[(".main.ts", source)],
+    fn a_finding_answers_its_file_place_and_rule() {
+        let mistyped = "const n: number = \"a\";\n\nconsole.log(n);\n";
+        let assigned = "let a = 1;\na = a;\nconsole.log(a);\n";
+        let nested = "let a = 1;\na = a;\nexport const n: number = \"a\";\nconsole.log(a);\n";
+        let dotted = [(".main.ts", 1, 7, "TS2322")];
+        for (case, files, expected) in [
+            (
+                "a type error",
+                &[("main.ts", mistyped)][..],
+                &[("main.ts", 1, 7, "TS2322")][..],
+            ),
+            (
+                "what tsc passes and Biome's correctness group refuses",
+                &[("main.ts", assigned)],
+                &[("main.ts", 2, 5, "lint/correctness/noSelfAssign")],
+            ),
+            (
+                "both in a nested file, named by its path from the directory",
+                &[("main.ts", CLEAN), ("lib/greet.ts", nested)],
+                &[
+                    ("lib/greet.ts", 3, 14, "TS2322"),
+                    ("lib/greet.ts", 2, 5, "lint/correctness/noSelfAssign"),
+                ],
+            ),
+            (
+                "a dotted file beside a clean one",
+                &[
+                    ("stub.ts", "export const ok = 1;\n"),
+                    (".main.ts", mistyped),
+                ],
+                &dotted,
+            ),
+            ("a dotted file alone", &[(".main.ts", mistyped)], &dotted),
         ] {
+            eprintln!("case: {case}");
             let root = tempfile::tempdir().unwrap();
             let (found, _) = linted(root.path(), None, files);
-            let found: Vec<_> = (found.unwrap().into_iter())
-                .map(|d| (d.file, d.line, d.column, d.rule))
+            let found = found.unwrap();
+            let placed: Vec<_> = (found.iter())
+                .map(|d| (d.file.as_str(), d.line, d.column, d.rule.as_str()))
                 .collect();
-            assert_eq!(found, at, "{files:?}");
+            assert_eq!(placed, expected, "{case}");
         }
     }
 
     /// A package shipping its `.ts` source, which uses `Bun` and holds an
-    /// unused local, imported cleanly: its own code is not the author's to answer.
+    /// unused local, imports cleanly: its own code is not the author's to answer.
     #[test]
     #[ignore = "lays from a registry: needs the network"]
-    fn a_packages_own_typescript_answers_none() {
-        let (root, env) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let at = env.path().join("node_modules").join("fake");
-        std::fs::create_dir_all(&at).unwrap();
+    fn a_declared_package_is_held_to_its_own_types_and_its_own_typescript_to_none() {
+        let env = tempfile::tempdir().unwrap();
+        let fake = env.path().join("node_modules").join("fake");
+        std::fs::create_dir_all(&fake).unwrap();
         let manifest = "{\"name\": \"fake\", \"type\": \"module\", \"types\": \"index.ts\"}";
-        std::fs::write(at.join("package.json"), manifest).unwrap();
+        std::fs::write(fake.join("package.json"), manifest).unwrap();
         let own = "const unused = 1;\nexport const x: number = Bun.version.length;\n";
-        std::fs::write(at.join("index.ts"), own).unwrap();
-        let main = "import { x } from \"fake\";\n\nconsole.log(x);\n";
-        let (found, _) = linted(root.path(), Some(env.path()), &[("main.ts", main)]);
-        assert_eq!(found, Ok(Vec::new()));
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_declared_package_is_held_to_its_own_types() {
-        let source = "import slugify from \"@sindresorhus/slugify\";\n\nconst n: number = slugify(\"x\");\nconsole.log(n);\n";
-        assert_eq!(placed(Some(declared()), source), at(3, 7, "TS2322"));
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn a_declared_package_with_no_types_is_ts7016() {
-        let source = "import isNumber from \"is-number\";\n\nconsole.log(isNumber(1));\n";
-        assert_eq!(placed(Some(declared()), source), at(1, 22, "TS7016"));
+        std::fs::write(fake.join("index.ts"), own).unwrap();
+        for (case, env, source, expected) in [
+            (
+                "its own types, misused",
+                declared(),
+                "import slugify from \"@sindresorhus/slugify\";\n\nconst n: number = slugify(\"x\");\nconsole.log(n);\n",
+                at(3, 7, "TS2322"),
+            ),
+            (
+                "no types",
+                declared(),
+                "import isNumber from \"is-number\";\n\nconsole.log(isNumber(1));\n",
+                at(1, 22, "TS7016"),
+            ),
+            (
+                "its own TypeScript",
+                env.path(),
+                "import { x } from \"fake\";\n\nconsole.log(x);\n",
+                Vec::new(),
+            ),
+        ] {
+            eprintln!("case: {case}");
+            assert_eq!(placed(Some(env), source), expected, "{case}");
+        }
     }
 
     /// tsc honours `@ts-nocheck`, `@ts-ignore` and `@ts-expect-error`, and
@@ -1330,13 +1312,5 @@ mod checkers {
         let biome = "let a = 1;\n// biome-ignore lint/correctness/noSelfAssign: x\na = a;\nconsole.log(a);\n";
         let found = placed(None, biome);
         assert_eq!(found, at(2, 4, "biome-ignore"));
-    }
-
-    #[test]
-    #[ignore = "lays from a registry: needs the network"]
-    fn what_tsc_passes_and_biomes_correctness_group_refuses_answers_its_rule() {
-        let source = "let a = 1;\na = a;\nconsole.log(a);\n";
-        let found = placed(None, source);
-        assert_eq!(found, at(2, 5, "lint/correctness/noSelfAssign"));
     }
 }

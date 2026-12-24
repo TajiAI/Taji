@@ -273,21 +273,6 @@ mod tests {
     use super::*;
     use crate::plugin::Registry;
 
-    #[test]
-    fn every_form_has_a_seat() {
-        let all = forms(&crate::wire::fixture::composed());
-        assert_eq!(all.len(), 20);
-        let unseated: Vec<_> = all
-            .iter()
-            .filter(|f| f.post.is_none())
-            .map(|f| &f.decl.form)
-            .collect();
-        assert!(
-            unseated.is_empty(),
-            "first-party forms with no seat: {unseated:?}"
-        );
-    }
-
     /// A form that types a key opens no host; a sign-in opens its `authorize` URL's bare one.
     #[test]
     fn a_form_opens_the_host_its_sign_in_sends_the_browser_to() {
@@ -378,11 +363,23 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
         assert!(form("tailscale").hosts.is_empty());
     }
 
-    /// Every served `post` and `again`, its fields filled as the sheet fills
-    /// them, is a body the link verb it names accepts.
+    /// Every first-party form has a seat, and each `post` and `again` it serves,
+    /// its fields filled as the sheet fills them, is a body the link verb it
+    /// names accepts.
     #[test]
-    fn each_post_parses_as_its_link_verb() {
-        for form in forms(&crate::wire::fixture::composed()) {
+    fn every_form_has_a_seat_whose_posts_parse_as_their_link_verb() {
+        let all = forms(&crate::wire::fixture::composed());
+        assert_eq!(all.len(), 20);
+        let unseated: Vec<_> = all
+            .iter()
+            .filter(|f| f.post.is_none())
+            .map(|f| &f.decl.form)
+            .collect();
+        assert!(
+            unseated.is_empty(),
+            "first-party forms with no seat: {unseated:?}"
+        );
+        for form in all {
             let typed = form.decl.fields.iter().map(|f| {
                 let value = match f.kind {
                     FieldKind::Url => f
@@ -644,25 +641,6 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
         }
     }
 
-    /// A channel's form posts the one `channels/link`, the fields beside `channel`.
-    #[test]
-    fn a_channel_form_posts_channels_link() {
-        let (wake, _lanes) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(Arc::new(Discord), &wake, None);
-        let all = forms(&registry);
-        let form = all.iter().find(|f| f.decl.form == "discord").unwrap();
-        let post = form.post.as_ref().expect("a post");
-        assert_eq!(post.route, "channels/link");
-        assert_eq!(
-            serde_json::to_value(&post.body).unwrap(),
-            json!({"channel": "discord"})
-        );
-        assert!(form.again.is_none() && form.record.is_none());
-        let names: Vec<_> = form.decl.fields.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["token"]);
-    }
-
     /// OpenAI's real manifest over a stub voice arm.
     struct OpenAi;
     struct Speaks;
@@ -711,23 +689,6 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
         }
     }
 
-    /// A voice arm's form posts `voice/link` with its provider, the fields beside it.
-    #[test]
-    fn a_voice_form_posts_voice_link() {
-        let (wake, _lanes) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(Arc::new(OpenAi), &wake, None);
-        let all = forms(&registry);
-        let form = all.iter().find(|f| f.decl.form == "openai").unwrap();
-        let post = form.post.as_ref().expect("a post");
-        assert_eq!(post.route, "voice/link");
-        assert_eq!(
-            serde_json::to_value(&post.body).unwrap(),
-            json!({"provider": "openai"})
-        );
-        assert!(form.again.is_none() && form.record.is_none());
-    }
-
     /// Tailscale's real manifest over a stub remote-access arm, its
     /// `[[sidecars]]` row claimed and never started.
     struct Tailscale;
@@ -771,27 +732,55 @@ fields = [{ name = "key", label = "API key", kind = "secret" }]
         }
     }
 
-    /// The remote-access arm's form posts `remote/link` with nothing beside it.
+    /// A channel's form posts `channels/link` and a voice arm's `voice/link`, each
+    /// with its id and its fields beside it; the remote-access arm's posts
+    /// `remote/link` with nothing beside it.
     #[test]
-    fn the_remote_arms_form_posts_remote_link() {
-        let (wake, _lanes) = crate::data::wake_lanes();
-        let mut registry = Registry::default();
-        registry.add(Arc::new(Tailscale), &wake, None);
-        let all = forms(&registry);
-        let form = all.iter().find(|f| f.decl.form == "tailscale").unwrap();
-        let post = form.post.as_ref().expect("a post");
-        assert_eq!(post.route, "remote/link");
-        assert_eq!(serde_json::to_value(&post.body).unwrap(), json!({}));
-        assert!(form.again.is_none() && form.record.is_none());
-        assert!(form.opens.is_empty());
-        let open = form.decl.after_open.as_ref().expect("after_open");
-        assert_eq!(
-            (open.to.as_str(), open.label.as_str()),
+    fn an_arms_form_posts_the_link_verb_of_its_kind() {
+        for (plugin, id, route, body, fields, after_open) in [
             (
-                "https://login.tailscale.com/admin/machines",
-                "Turn off key expiry"
-            )
-        );
+                Arc::new(Discord) as Arc<dyn Plugin>,
+                "discord",
+                "channels/link",
+                json!({"channel": "discord"}),
+                &["token"][..],
+                None,
+            ),
+            (
+                Arc::new(OpenAi) as Arc<dyn Plugin>,
+                "openai",
+                "voice/link",
+                json!({"provider": "openai"}),
+                &["key"][..],
+                None,
+            ),
+            (
+                Arc::new(Tailscale) as Arc<dyn Plugin>,
+                "tailscale",
+                "remote/link",
+                json!({}),
+                &[][..],
+                Some((
+                    "https://login.tailscale.com/admin/machines",
+                    "Turn off key expiry",
+                )),
+            ),
+        ] {
+            let (wake, _lanes) = crate::data::wake_lanes();
+            let mut registry = Registry::default();
+            registry.add(plugin, &wake, None);
+            let all = forms(&registry);
+            let form = all.iter().find(|f| f.decl.form == id).unwrap();
+            let post = form.post.as_ref().expect("a post");
+            assert_eq!(post.route, route, "{id}");
+            assert_eq!(serde_json::to_value(&post.body).unwrap(), body, "{id}");
+            assert!(form.again.is_none() && form.record.is_none(), "{id}");
+            assert!(form.opens.is_empty(), "{id}");
+            let names: Vec<_> = form.decl.fields.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, fields, "{id}");
+            let after = (form.decl.after_open.as_ref()).map(|a| (a.to.as_str(), a.label.as_str()));
+            assert_eq!(after, after_open, "{id}");
+        }
     }
 
     /// A plugin `id` declaring these `[[link]]` forms.

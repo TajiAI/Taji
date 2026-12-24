@@ -377,10 +377,11 @@ mod tests {
         serde_json::from_str(&row.2).unwrap()
     }
 
-    /// An update stamped on a whole second is part of that second's sample;
-    /// one a nanosecond past it, of the next.
+    /// A second's row is the quote standing at it, repeated with its own
+    /// `ts_init` while it is quiet: an update stamped on a whole second is
+    /// part of that second's sample; one a nanosecond past it, of the next.
     #[test]
-    fn an_update_on_a_boundary_is_that_seconds() {
+    fn each_second_holds_the_quote_standing_at_it() {
         assert_eq!(sample_second(100 * NS), 100);
         assert_eq!(sample_second(100 * NS + 1), 101);
         let mut fold = fold(DataProduct::Quotes);
@@ -404,21 +405,17 @@ mod tests {
             json!("1"),
             "a quote past 101 is not 101's"
         );
-    }
-
-    /// A quiet second repeats the standing quote, same `ts_init`.
-    #[test]
-    fn a_quiet_second_repeats_the_standing_row() {
-        let mut fold = fold(DataProduct::Quotes);
+        let mut fold = self::fold(DataProduct::Quotes);
         fold.apply(&quote(100 * NS - 5, 1));
         let rows = fold.advance(104);
-        assert_eq!(seconds(&rows), [100, 101, 102, 103]);
+        assert_eq!(seconds(&rows), [100, 101, 102, 103], "quiet seconds");
         assert!(rows.iter().all(|row| row.2 == rows[0].2));
         assert_eq!(json(&rows[3])["ts_init"], json!((100 * NS - 5).to_string()));
     }
 
     /// Nothing is written before the first quote, and no second after a
-    /// `Shut`, a `Lost` or a jump of the clock until a quote says again.
+    /// `Shut`, a `Lost` or a jump of the clock until a quote says again; one
+    /// arriving after a jump writes none of the unwatched seconds.
     #[test]
     fn quotes_leave_no_row_across_a_gap() {
         let mut fold = fold(DataProduct::Quotes);
@@ -453,15 +450,10 @@ mod tests {
             (121..121 + STALL_S).collect::<Vec<_>>(),
             "a jump of the stall itself is late, not unwatched"
         );
-    }
-
-    /// An update arriving after a jump writes none of the unwatched seconds.
-    #[test]
-    fn an_update_after_a_jump_writes_no_unwatched_second() {
-        let mut fold = fold(DataProduct::Quotes);
-        fold.apply(&quote(100 * NS - 3, 1));
-        assert_eq!(seconds(&fold.advance(101)), [100]);
-        assert!(fold.apply(&quote(200 * NS - 3, 2)).is_empty());
+        assert!(
+            fold.apply(&quote(200 * NS - 3, 5)).is_empty(),
+            "a quote after a jump"
+        );
         assert_eq!(seconds(&fold.advance(201)), [200]);
     }
 
@@ -557,15 +549,17 @@ mod tests {
     fn another_products_update_is_ignored() {
         let mut fold = fold(DataProduct::Trades);
         fold.advance(100);
-        fold.apply(&quote(103 * NS - 3, 1));
+        // Read, it would write the seconds before its own.
+        assert_eq!(fold.apply(&quote(103 * NS - 3, 1)).len(), 0);
         assert!(
             fold.advance(103)
                 .iter()
                 .all(|row| json(row) == json!({"n": 0}))
         );
         let mut fold = self::fold(DataProduct::Quotes);
-        fold.apply(&print(100 * NS, 1, 1, 1));
-        assert!(fold.advance(102).is_empty());
+        fold.apply(&quote(100 * NS, 1));
+        assert_eq!(fold.apply(&print(103 * NS, 1, 1, 1)).len(), 0);
+        assert_eq!(fold.advance(103).len(), 3, "the standing quote's seconds");
     }
 
     fn fed(product: DataProduct, provider: ProviderId) -> (taji_plugin::vendor::TickTx, Feed) {

@@ -693,51 +693,90 @@ mod heavy_tests {
 
     #[test]
     fn rsi_compiles_to_a_module_that_imports_nothing_and_names_its_file() {
-        let before = rustc_runs();
-        let wasm = compile(RSI).unwrap_or_else(|d| panic!("{d:?}"));
-        assert!(rustc_runs() >= before + 2, "rlib and cdylib each run rustc");
-        let module = wasmtime::Module::new(&wasmtime::Engine::default(), &wasm).unwrap();
-        assert_eq!(module.imports().len(), 0);
-        assert!(module.exports().any(|e| e.name() == "__abi"));
-        // A panic's location reads as rustc names the author's file, and no scratch path is left in the module.
-        let has = |needle: &[u8]| wasm.windows(needle.len()).any(|w| w == needle);
-        assert!(has(b"indicator.rs"));
-        let scratch = std::env::temp_dir();
-        assert!(!has(scratch.to_str().unwrap().as_bytes()));
-        // Nor the builder's home or cargo home, from the rlibs linked into every module.
-        for var in ["HOME", "CARGO_HOME"] {
-            if let Some(path) = std::env::var_os(var) {
-                assert!(!has(path.to_str().unwrap().as_bytes()), "{var}");
+        for (case, source) in [
+            ("as shipped", RSI.to_owned()),
+            (
+                "its struct not pub",
+                rsi_with("pub struct Rsi {", "struct Rsi {"),
+            ),
+        ] {
+            let before = rustc_runs();
+            let wasm = compile(&source).unwrap_or_else(|d| panic!("{case}: {d:?}"));
+            assert!(
+                rustc_runs() >= before + 2,
+                "{case}: rlib and cdylib each run rustc"
+            );
+            let module = wasmtime::Module::new(&wasmtime::Engine::default(), &wasm).unwrap();
+            assert_eq!(module.imports().len(), 0, "{case}");
+            assert!(module.exports().any(|e| e.name() == "__abi"), "{case}");
+            // A panic's location reads as rustc names the author's file, and no scratch path is left in the module.
+            let has = |needle: &[u8]| wasm.windows(needle.len()).any(|w| w == needle);
+            assert!(has(b"indicator.rs"), "{case}");
+            let scratch = std::env::temp_dir();
+            assert!(!has(scratch.to_str().unwrap().as_bytes()), "{case}");
+            // Nor the builder's home or cargo home, from the rlibs linked into every module.
+            for var in ["HOME", "CARGO_HOME"] {
+                if let Some(path) = std::env::var_os(var) {
+                    assert!(!has(path.to_str().unwrap().as_bytes()), "{case}: {var}");
+                }
             }
         }
     }
 
     #[test]
-    fn a_type_error_answers_its_line_and_column_in_indicator_rs() {
-        let source = rsi_with(
+    fn a_source_rustc_refuses_answers_one_diagnostic_at_its_place() {
+        let one = |case: &str, source: &str, place: (u32, u32)| {
+            let d = failed(source);
+            assert_eq!(d.len(), 1, "{case}: {d:?}");
+            assert_eq!((d[0].line, d[0].column), place, "{case}: {d:?}");
+            d[0].message.clone()
+        };
+        let type_error = rsi_with(
             "        let d = self.change.next(bar.close);",
             "        let d: f64 = \"close\";",
         );
-        let d = failed(&source);
-        assert_eq!(d.len(), 1, "{d:?}");
-        assert_eq!((d[0].line, d[0].column), (29, 22), "{d:?}");
-        assert!(d[0].message.contains("E0308"), "{}", d[0].message);
+        let m = one("a type error", &type_error, (29, 22));
+        assert!(m.contains("E0308"), "{m}");
+        assert!(m.contains("indicator.rs:29:22"), "{m}");
+
+        let unclonable = rsi_with("#[derive(Clone)]\n", "");
+        let m = one("no derive(Clone), at the impl", &unclonable, (10, 20));
         assert!(
-            d[0].message.contains("indicator.rs:29:22"),
-            "{}",
-            d[0].message
+            m.contains("E0277") && m.contains("Rsi: Clone` is not satisfied"),
+            "{m}"
         );
+
+        for (derive, line) in [("", 3), ("#[derive(Clone)]\n", 4)] {
+            let source =
+                format!("use taji::*;\n{derive}pub struct NotOne;\ntaji::export!(NotOne);\n");
+            let m = one("no indicator, at its export", &source, (line, 15));
+            assert!(
+                m.contains("E0277") && m.contains("`NotOne: taji::Indicator` is not satisfied"),
+                "{m}"
+            );
+            assert!(!m.contains("__TajiIndicator"), "{m}");
+        }
+
+        let unexported = rsi_with("taji::export!(Rsi);", "");
+        assert_eq!(
+            one("no export", &unexported, (0, 0)),
+            "add `taji::export!(YourType);` after your `impl Indicator`"
+        );
+
+        let big = rsi_with(
+            "        out.set(self.rsi, rsi);",
+            "        out.set(self.rsi, rsi + f64::from(BIG[bar.close as usize % BIG.len()]));",
+        ) + "pub static BIG: [u8; 8 << 20] = [1; 8 << 20];\n";
+        let m = one("an 8 MiB static, at link", &big, (0, 0));
+        assert!(m.contains("maximum memory too small"), "{m}");
     }
 
     #[test]
-    fn extern_crate_std_is_e0463_at_its_line() {
+    fn std_and_unsafe_code_are_compile_errors_at_their_line() {
         let d = failed(&format!("extern crate std;\n{RSI}"));
         assert_eq!((d[0].line, d[0].column), (1, 1), "{d:?}");
         assert!(d[0].message.contains("E0463"), "{}", d[0].message);
-    }
 
-    #[test]
-    fn allowing_unsafe_code_is_e0453_at_its_line() {
         let d = failed(&format!("#![allow(unsafe_code)]\n{RSI}"));
         assert_eq!(d[0].line, 1, "{d:?}");
         assert!(d[0].message.contains("E0453"), "{}", d[0].message);
@@ -753,30 +792,27 @@ mod heavy_tests {
             let floor = crate::floor::refused(&source);
             assert_eq!(floor.len(), 1, "{read}");
             assert!(floor[0].message.contains("can read a file at compile time"));
+            let before = rustc_runs();
             assert_eq!(failed(&source), floor, "{read}");
+            assert_eq!(rustc_runs(), before, "{read}: rustc ran");
         }
     }
 
     #[test]
-    fn a_const_loop_is_killed_at_the_wall_and_answers_its_sentence() {
-        let limits = Limits {
-            wall: Duration::from_secs(2),
-            resident: RESIDENT,
-        };
-        let d = build(&toolchain(), SPIN, limits).err().unwrap();
-        assert_eq!(d.len(), 1, "{d:?}");
-        assert_eq!(d[0].message, "the compiler ran past 2 s");
-    }
-
-    #[test]
-    fn a_compile_past_its_resident_figure_is_killed_and_answers_its_sentence() {
-        let limits = Limits {
-            wall: WALL,
-            resident: 1 << 20,
-        };
-        let d = build(&toolchain(), SPIN, limits).err().unwrap();
-        assert_eq!(d.len(), 1, "{d:?}");
-        assert_eq!(d[0].message, "the compiler ran past 1 MiB");
+    fn a_const_loop_past_the_wall_or_its_resident_figure_is_killed_and_answers_its_sentence() {
+        for (wall, resident, sentence) in [
+            (
+                Duration::from_secs(2),
+                RESIDENT,
+                "the compiler ran past 2 s",
+            ),
+            (WALL, 1 << 20, "the compiler ran past 1 MiB"),
+        ] {
+            let limits = Limits { wall, resident };
+            let d = build(&toolchain(), SPIN, limits).err().unwrap();
+            assert_eq!(d.len(), 1, "{sentence}: {d:?}");
+            assert_eq!(d[0].message, sentence);
+        }
     }
 
     #[test]
@@ -811,77 +847,6 @@ mod heavy_tests {
         for cc in ["cc", "gcc", "clang", "ld"] {
             assert!(!bin.join(cc).exists(), "{cc}");
         }
-    }
-
-    #[test]
-    fn an_8_mib_static_fails_at_link_with_one_diagnostic() {
-        let source = rsi_with(
-            "        out.set(self.rsi, rsi);",
-            "        out.set(self.rsi, rsi + f64::from(BIG[bar.close as usize % BIG.len()]));",
-        ) + "pub static BIG: [u8; 8 << 20] = [1; 8 << 20];\n";
-        let d = failed(&source);
-        assert_eq!(d.len(), 1, "{d:?}");
-        assert_eq!(d[0].line, 0);
-        assert!(
-            d[0].message.contains("maximum memory too small"),
-            "{}",
-            d[0].message
-        );
-    }
-
-    #[test]
-    fn an_indicator_struct_that_is_not_pub_compiles() {
-        let source = rsi_with("pub struct Rsi {", "struct Rsi {");
-        compile(&source).unwrap_or_else(|d| panic!("{d:?}"));
-    }
-
-    #[test]
-    fn a_struct_without_derive_clone_answers_one_diagnostic_at_its_impl() {
-        let d = failed(&rsi_with("#[derive(Clone)]\n", ""));
-        assert_eq!(d.len(), 1, "{d:?}");
-        assert_eq!((d[0].line, d[0].column), (10, 20), "{d:?}");
-        assert!(
-            d[0].message.contains("E0277") && d[0].message.contains("Rsi: Clone` is not satisfied"),
-            "{}",
-            d[0].message
-        );
-    }
-
-    #[test]
-    fn exporting_a_type_that_is_not_an_indicator_answers_one_diagnostic_at_the_export() {
-        for (derive, line) in [("", 3), ("#[derive(Clone)]\n", 4)] {
-            let source =
-                format!("use taji::*;\n{derive}pub struct NotOne;\ntaji::export!(NotOne);\n");
-            let d = failed(&source);
-            assert_eq!(d.len(), 1, "{d:?}");
-            assert_eq!((d[0].line, d[0].column), (line, 15), "{d:?}");
-            assert!(
-                d[0].message.contains("E0277")
-                    && d[0]
-                        .message
-                        .contains("`NotOne: taji::Indicator` is not satisfied"),
-                "{}",
-                d[0].message
-            );
-            assert!(
-                !d[0].message.contains("__TajiIndicator"),
-                "{}",
-                d[0].message
-            );
-        }
-    }
-
-    #[test]
-    fn a_source_without_export_answers_where_to_add_it() {
-        let d = failed(&rsi_with("taji::export!(Rsi);", ""));
-        assert_eq!(
-            d,
-            vec![Diagnostic {
-                line: 0,
-                column: 0,
-                message: "add `taji::export!(YourType);` after your `impl Indicator`".into(),
-            }]
-        );
     }
 
     #[test]
@@ -1073,15 +1038,12 @@ mod heavy_tests {
         );
     }
 
-    /// No build has another way to its compiler: every profile's tests find the laid bundle as an install's is.
+    /// No build has another way to its compiler: every profile's tests find the laid bundle as an install's is, its
+    /// rustc the pinned channel's.
     #[test]
-    fn the_laid_bundle_is_found_beside_the_binary() {
+    fn the_laid_bundle_is_found_beside_the_binary_and_its_rustc_is_the_pinned_channel() {
         let bundled = format!("taji-rustc/bin/rustc{}", std::env::consts::EXE_SUFFIX);
         assert!(taji_bun::beside(&bundled).is_some());
-    }
-
-    #[test]
-    fn the_bundles_rustc_is_the_pinned_channel() {
         let toml =
             std::fs::read_to_string(Path::new(env!("TAJI_CHECKOUT")).join("rust-toolchain.toml"))
                 .unwrap();

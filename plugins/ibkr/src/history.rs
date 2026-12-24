@@ -1020,34 +1020,70 @@ mod tests {
         assert_eq!((pacer.spend()[1].used, pacer.spend()[1].frees), (0, None));
     }
 
-    /// Pages walk back from the end, an empty one steps a day, overlap lands
-    /// once, and nothing outside the span is kept; no page waits for the last.
+    /// Pages walk back from the end, an empty one or a 162 "HMDS query returned
+    /// no data" steps a day, overlap lands once, and nothing outside the span
+    /// is kept; no page waits for the last.
     #[tokio::test(start_paused = true)]
     async fn a_span_pages_backward_without_waiting() {
-        let (fake, bars) = client();
         // 14:00 UTC each day.
         let (wed, tue) = (MON + 2 * DAY + 50_400, MON + DAY + 50_400);
-        fake.pages.lock().unwrap().extend([
-            Ok(vec![bar(wed), bar(wed + 60)]),
-            Ok(vec![bar(tue), bar(tue + 60), bar(wed)]),
-            Ok(vec![]),
-            Ok(vec![bar(MON - 60)]),
-        ]);
-        let got = bars
-            .get_bars(&it("equity:AAPL"), Timeframe::OneMinute, MON, MON + 3 * DAY)
-            .await
-            .unwrap();
-        let times: Vec<i64> = got.iter().map(|b| b.time).collect();
-        assert_eq!(times, [tue, tue + 60, wed, wed + 60]);
-        let asked = fake.asked.lock().unwrap().clone();
-        let ends: Vec<i64> = asked
-            .iter()
-            .map(|a| a.end.unwrap().unix_timestamp())
-            .collect();
-        assert_eq!(ends, [MON + 3 * DAY, wed, tue, tue - DAY]);
-        assert!(asked.iter().all(|a| a.at == asked[0].at), "{asked:?}");
+        for (case, start, pages, kept, ends) in [
+            (
+                "overlap, an empty page and one before the span",
+                MON,
+                vec![
+                    Ok(vec![bar(wed), bar(wed + 60)]),
+                    Ok(vec![bar(tue), bar(tue + 60), bar(wed)]),
+                    Ok(vec![]),
+                    Ok(vec![bar(MON - 60)]),
+                ],
+                vec![tue, tue + 60, wed, wed + 60],
+                vec![MON + 3 * DAY, wed, tue, tue - DAY],
+            ),
+            (
+                "no data",
+                MON + DAY,
+                vec![
+                    Err(IbkrError::Notice {
+                        code: 162,
+                        message: "Historical Market Data Service error message:HMDS query returned no data: AAPL@SMART Trades".into(),
+                    }),
+                    Ok(vec![bar(tue)]),
+                ],
+                vec![tue],
+                vec![MON + 3 * DAY, MON + 2 * DAY, tue],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (fake, bars) = client();
+            fake.pages.lock().unwrap().extend(pages);
+            let got = bars
+                .get_bars(
+                    &it("equity:AAPL"),
+                    Timeframe::OneMinute,
+                    start,
+                    MON + 3 * DAY,
+                )
+                .await
+                .unwrap();
+            let times: Vec<i64> = got.iter().map(|b| b.time).collect();
+            assert_eq!(times, kept, "{case}");
+            let asked = fake.asked.lock().unwrap().clone();
+            let asked_ends: Vec<i64> = asked
+                .iter()
+                .map(|a| a.end.unwrap().unix_timestamp())
+                .collect();
+            assert_eq!(asked_ends, ends, "{case}");
+            assert!(
+                asked.iter().all(|a| a.at == asked[0].at),
+                "{case}: {asked:?}"
+            );
+        }
     }
 
+    /// A span that needs more requests than the window has left is refused
+    /// before the first one leaves, and a full window names when its oldest
+    /// charge ages out, not ten minutes.
     #[tokio::test(start_paused = true)]
     async fn the_sixty_first_request_in_ten_minutes_is_refused() {
         let (fake, bars) = client();
@@ -1062,12 +1098,7 @@ mod tests {
         assert!(fake.asked.lock().unwrap().is_empty());
         tokio::time::advance(WINDOW).await;
         assert!(bars.pacer.pace(&Contract::stock("AAPL").build(), 1).is_ok());
-    }
 
-    /// A span that needs more requests than the window has left is refused
-    /// before the first one leaves.
-    #[tokio::test(start_paused = true)]
-    async fn a_span_too_long_for_the_window_is_refused_up_front() {
         let (fake, bars) = client();
         let refused = bars
             .get_bars(
@@ -1079,33 +1110,20 @@ mod tests {
             .await;
         assert!(
             matches!(refused, Err(BrokerageError::RateLimited { .. })),
-            "{refused:?}"
+            "a span too long: {refused:?}"
         );
-        assert!(fake.asked.lock().unwrap().is_empty());
-    }
+        assert!(fake.asked.lock().unwrap().is_empty(), "a span too long");
 
-    /// 162 "HMDS query returned no data" is an empty page, not a failure.
-    #[tokio::test(start_paused = true)]
-    async fn no_data_is_an_empty_page() {
-        let (fake, bars) = client();
-        let tue = MON + DAY + 50_400;
-        fake.pages.lock().unwrap().extend([
-            Err(IbkrError::Notice {
-                code: 162,
-                message: "Historical Market Data Service error message:HMDS query returned no data: AAPL@SMART Trades".into(),
-            }),
-            Ok(vec![bar(tue)]),
-        ]);
-        let got = bars
-            .get_bars(
-                &it("equity:AAPL"),
-                Timeframe::OneMinute,
-                MON + DAY,
-                MON + 3 * DAY,
-            )
-            .await
-            .unwrap();
-        assert_eq!(got.iter().map(|b| b.time).collect::<Vec<_>>(), [tue]);
+        let (_, bars) = client();
+        fill(&bars.pacer, 1);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        fill(&bars.pacer, PER_WINDOW - 1);
+        let refused = bars.pacer.pace(&Contract::stock("AAPL").build(), 1);
+        let release = u64::try_from((WINDOW - Duration::from_secs(30)).as_millis()).unwrap();
+        assert!(
+            matches!(refused, Err(IbkrError::RateLimited { retry_after_ms, .. }) if retry_after_ms == release),
+            "the release: {refused:?}"
+        );
     }
 
     #[tokio::test]
@@ -1120,10 +1138,8 @@ mod tests {
         assert_eq!(bars.listed(&it("continuous:@ZZ")).await, Some(false));
         // An expired dated contract is refused alike: no answer.
         assert_eq!(bars.listed(&it("future:ESZ20")).await, None);
-    }
 
-    #[tokio::test]
-    async fn a_lookup_with_no_usd_row_is_unlisted_and_a_failed_or_split_one_is_no_answer() {
+        // No USD row is unlisted, and a split lookup is no answer.
         let (fake, bars) = client();
         fake.details(vec![]);
         assert_eq!(bars.listed(&it("equity:NONE")).await, Some(false));
@@ -1160,49 +1176,99 @@ mod tests {
         }
     }
 
-    /// Daily split-dividend is one ADJUSTED_LAST window ending now, whole
-    /// years back to the start, cut to the span.
+    /// IB takes no end date for ADJUSTED_LAST or a continuous future (10339):
+    /// daily split-dividend is one window to now, whole years back to the
+    /// start, a continuous future one in whole days, each cut to the span.
     #[tokio::test(start_paused = true)]
-    async fn adjusted_daily_is_one_window_to_now_cut_to_the_span() {
-        let (fake, bars) = client();
+    async fn an_adjusted_daily_and_a_continuous_future_are_one_window_to_now() {
+        use ibapi::contracts::SecurityType;
         let today = taji_plugin::clock::now().as_second().div_euclid(DAY) * DAY;
-        let start = today - 400 * DAY;
-        let end = start + 10 * DAY;
-        fake.pages.lock().unwrap().push_back(Ok(vec![
-            bar(start - DAY),
-            bar(start + DAY),
-            bar(end),
-        ]));
-        let got = bars
-            .get_bars_adjusted(
-                &it("equity:AAPL"),
+        let (year_ago, days_ago) = (today - 400 * DAY, today - 3 * DAY);
+        for (item, timeframe, (start, end), step, adjustment, asks, years, refusal) in [
+            (
+                "equity:AAPL",
                 Timeframe::Daily,
-                start,
-                end,
+                (year_ago, year_ago + 10 * DAY),
+                DAY,
                 Adjustment::SplitDividendSpinoff,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            got.iter().map(|b| b.time).collect::<Vec<_>>(),
-            [start + DAY]
-        );
-        let asked = fake.asked.lock().unwrap().clone();
-        assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].end, None);
-        assert_eq!(asked[0].what, WhatToShow::AdjustedLast);
-        assert_eq!(asked[0].duration.to_string(), "2 Y");
-
-        let refused = bars
-            .get_bars_adjusted(
-                &it("equity:AAPL"),
+                (
+                    SecurityType::Stock,
+                    WhatToShow::AdjustedLast,
+                    TradingHours::Regular,
+                    "SMART",
+                ),
+                Some("2 Y"),
+                "Provider(\"ibkr serves split-dividend-spinoff on daily bars alone\")",
+            ),
+            (
+                "continuous:ES1!",
                 Timeframe::OneMinute,
-                start,
-                end,
-                Adjustment::SplitDividendSpinoff,
-            )
-            .await;
-        assert!(matches!(refused, Err(BrokerageError::Provider(_))));
+                (days_ago, today - DAY),
+                60,
+                Adjustment::Raw,
+                (
+                    SecurityType::ContinuousFuture,
+                    WhatToShow::Trades,
+                    TradingHours::Extended,
+                    "CME",
+                ),
+                None,
+                "Provider(\"ibkr serves raw bars on future\")",
+            ),
+        ] {
+            eprintln!("case: {item}");
+            let (fake, bars) = client();
+            if item == "continuous:ES1!" {
+                on_cme(&fake, "@ES");
+            }
+            fake.pages.lock().unwrap().push_back(Ok(vec![
+                bar(start - step),
+                bar(start + step),
+                bar(end),
+            ]));
+            let got = bars
+                .get_bars_adjusted(&it(item), timeframe, start, end, adjustment)
+                .await
+                .unwrap();
+            assert_eq!(
+                got.iter().map(|b| b.time).collect::<Vec<_>>(),
+                [start + step],
+                "{item}"
+            );
+            let asked = fake.asked.lock().unwrap().clone();
+            assert_eq!(asked.len(), 1, "{item}");
+            assert_eq!(asked[0].end, None, "{item}: no end date");
+            let (class, what, hours, exchange) = asks;
+            assert_eq!(
+                (asked[0].what, asked[0].hours, asked[0].exchange.as_str()),
+                (what, hours, exchange),
+                "{item}"
+            );
+            let now = taji_plugin::clock::now().as_second();
+            let days = format!("{} D", (now - start + DAY - 1) / DAY);
+            assert_eq!(
+                asked[0].duration.to_string(),
+                years.unwrap_or(&days),
+                "{item}: whole years or days back to the start"
+            );
+            assert_eq!(
+                fake.details_asked.lock().unwrap()[0].security_type,
+                Some(class),
+                "{item}"
+            );
+
+            let refused = bars
+                .get_bars_adjusted(
+                    &it(item),
+                    Timeframe::OneMinute,
+                    start,
+                    end,
+                    Adjustment::SplitDividendSpinoff,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(format!("{refused:?}"), refusal, "{item}");
+        }
     }
 
     /// Both off-regular sessions ask IB's extended hours: extended on SMART
@@ -1261,71 +1327,213 @@ mod tests {
         }
     }
 
-    /// An option's bars are TRADES on its OPT contract, extended hours on
-    /// IB's extended flag; an adjusted basis and the `24h` session are
-    /// refused by name before any request.
+    /// An option asks TRADES on its OPT contract, extended hours on IB's
+    /// extended flag. A future, its options, a pair, an index and a currency
+    /// pair take raw as split and one session, whatever is asked: a future and
+    /// its options TRADES on extended hours on their listing's exchange, a pair
+    /// AGGTRADES on extended hours (IB's whole dated day, through midnight ET),
+    /// an index TRADES on regular hours, a currency pair MIDPOINT on IDEALPRO,
+    /// its -1 volume read as 0. A basis or session the class has not is refused
+    /// by name before any request.
     #[tokio::test(start_paused = true)]
-    async fn an_option_pages_trades_on_its_contract() {
-        let (fake, bars) = client();
-        let occ = "AAPL261218C00330000";
-        fake.details(vec![ContractDetails {
-            contract: crate::contract::contract_of(
-                &crate::contract::untyped(occ).unwrap(),
-                EquitySession::Regular,
-            )
-            .unwrap(),
-            ..ContractDetails::default()
-        }]);
-        fake.pages
-            .lock()
-            .unwrap()
-            .push_back(Ok(vec![bar(MON + 50_400)]));
-        let got = bars
-            .get_bars_session(
-                &crate::contract::untyped(occ).unwrap(),
-                Timeframe::OneMinute,
-                MON,
-                MON + DAY,
-                Adjustment::Split,
-                EquitySession::Extended,
-            )
-            .await
-            .unwrap();
-        assert_eq!(got.len(), 1);
-        let asked = fake.asked.lock().unwrap().clone();
-        assert_eq!(
-            (asked[0].what, asked[0].hours),
-            (WhatToShow::Trades, TradingHours::Extended)
-        );
-        assert_eq!(
-            fake.details_asked.lock().unwrap()[0].security_type,
-            Some(ibapi::contracts::SecurityType::Option)
-        );
-        for (adjustment, session, words) in [
-            (
+    async fn each_class_pages_its_own_bars_on_its_contract() {
+        use ibapi::contracts::SecurityType;
+        struct Row {
+            item: Subject,
+            adjustment: Adjustment,
+            session: EquitySession,
+            span: (i64, i64),
+            page: Vec<Bar>,
+            asked: (SecurityType, WhatToShow, TradingHours, &'static str),
+            figures: (Decimal, Option<Decimal>),
+            refused: &'static [(Adjustment, EquitySession, &'static str)],
+        }
+        let quote = |t| Bar {
+            volume: None,
+            wap: None,
+            count: None,
+            ..bar(t)
+        };
+        let traded = (Decimal::from(10), Some(Decimal::new(12, 1)));
+        // 03:00 ET and 21:00 ET on Monday.
+        let (three, nine_pm) = (MON + 7 * 3600, MON + 25 * 3600);
+        // 23:30 ET Monday and 00:30 ET Tuesday.
+        let (late, early) = (MON + 27 * 3600 + 1800, MON + 28 * 3600 + 1800);
+        let currency_pair = |adjustment| Row {
+            item: it("forex:EUR/USD"),
+            adjustment,
+            session: EquitySession::Regular,
+            span: (MON, MON + 60),
+            page: vec![quote(MON)],
+            asked: (
+                SecurityType::ForexPair,
+                WhatToShow::MidPoint,
+                TradingHours::Extended,
+                "IDEALPRO",
+            ),
+            figures: (Decimal::ZERO, None),
+            refused: &[(
                 Adjustment::SplitDividendSpinoff,
                 EquitySession::Regular,
-                "TRADES alone",
-            ),
-            (Adjustment::Split, EquitySession::H24, "option session 24h"),
+                "Provider(\"ibkr serves raw bars on forex\")",
+            )],
+        };
+        for row in [
+            Row {
+                item: crate::contract::untyped("AAPL261218C00330000").unwrap(),
+                adjustment: Adjustment::Split,
+                session: EquitySession::Extended,
+                span: (MON, MON + DAY),
+                page: vec![bar(MON + 50_400)],
+                asked: (
+                    SecurityType::Option,
+                    WhatToShow::Trades,
+                    TradingHours::Extended,
+                    "SMART",
+                ),
+                figures: traded,
+                refused: &[
+                    (
+                        Adjustment::SplitDividendSpinoff,
+                        EquitySession::Regular,
+                        "Unsupported(\"ibkr serves option bars on TRADES alone, not SplitDividendSpinoff\")",
+                    ),
+                    (
+                        Adjustment::Split,
+                        EquitySession::H24,
+                        "Unsupported(\"option session 24h\")",
+                    ),
+                ],
+            },
+            Row {
+                item: it("future:MNQZ26"),
+                adjustment: Adjustment::Raw,
+                session: EquitySession::Regular,
+                span: (three, nine_pm + 60),
+                page: vec![bar(three), bar(nine_pm)],
+                asked: (
+                    SecurityType::Future,
+                    WhatToShow::Trades,
+                    TradingHours::Extended,
+                    "CME",
+                ),
+                figures: traded,
+                refused: &[(
+                    Adjustment::SplitDividendSpinoff,
+                    EquitySession::Regular,
+                    "Provider(\"ibkr serves raw bars on future\")",
+                )],
+            },
+            Row {
+                item: it("future_option:NQZ26 C30750"),
+                adjustment: Adjustment::Raw,
+                session: EquitySession::Regular,
+                span: (MON, MON + 60),
+                page: vec![bar(MON)],
+                asked: (
+                    SecurityType::FuturesOption,
+                    WhatToShow::Trades,
+                    TradingHours::Extended,
+                    "CME",
+                ),
+                figures: traded,
+                refused: &[],
+            },
+            Row {
+                item: it("crypto:BTC/USD"),
+                adjustment: Adjustment::Split,
+                session: EquitySession::Extended,
+                span: (late, early + 60),
+                page: vec![bar(late), bar(early)],
+                asked: (
+                    SecurityType::Crypto,
+                    WhatToShow::AggTrades,
+                    TradingHours::Extended,
+                    "PAXOS",
+                ),
+                figures: traded,
+                refused: &[],
+            },
+            Row {
+                item: it("index:$SPX.X"),
+                adjustment: Adjustment::Split,
+                session: EquitySession::Extended,
+                span: (MON, MON + 60),
+                page: vec![bar(MON)],
+                asked: (
+                    SecurityType::Index,
+                    WhatToShow::Trades,
+                    TradingHours::Regular,
+                    "CBOE",
+                ),
+                figures: traded,
+                refused: &[(
+                    Adjustment::SplitDividendSpinoff,
+                    EquitySession::Regular,
+                    "Provider(\"ibkr serves raw bars on index\")",
+                )],
+            },
+            currency_pair(Adjustment::Raw),
+            currency_pair(Adjustment::Split),
         ] {
-            let refused = bars
+            let case = format!("{} {:?}", row.item, row.adjustment);
+            eprintln!("case: {case}");
+            let (fake, bars) = client();
+            let mut contract =
+                crate::contract::contract_of(&row.item, EquitySession::Regular).unwrap();
+            contract.contract_id = 1;
+            if contract.exchange.as_str().is_empty() {
+                contract.exchange = "CME".into();
+            }
+            fake.details(vec![ContractDetails {
+                contract,
+                ..ContractDetails::default()
+            }]);
+            let kept: Vec<_> = (row.page.iter())
+                .map(|b| (BarFrame::from(b).time, row.figures.0, row.figures.1))
+                .collect();
+            fake.pages.lock().unwrap().push_back(Ok(row.page));
+            let got = bars
                 .get_bars_session(
-                    &crate::contract::untyped(occ).unwrap(),
-                    Timeframe::Daily,
-                    MON,
-                    MON + DAY,
-                    adjustment,
-                    session,
+                    &row.item,
+                    Timeframe::OneMinute,
+                    row.span.0,
+                    row.span.1,
+                    row.adjustment,
+                    row.session,
                 )
                 .await
-                .unwrap_err();
-            assert!(
-                matches!(&refused, BrokerageError::Unsupported(why) if why.contains(words)),
-                "{refused:?}"
+                .unwrap();
+            let got: Vec<_> = got.iter().map(|b| (b.time, b.volume, b.vwap)).collect();
+            assert_eq!(got, kept, "{case}");
+            let (class, what, hours, exchange) = row.asked;
+            let asked = fake.asked.lock().unwrap().clone();
+            assert_eq!(
+                (asked[0].what, asked[0].hours, asked[0].exchange.as_str()),
+                (what, hours, exchange),
+                "{case}"
             );
+            assert_eq!(
+                fake.details_asked.lock().unwrap()[0].security_type,
+                Some(class),
+                "{case}"
+            );
+            for (adjustment, session, why) in row.refused {
+                let refused = bars
+                    .get_bars_session(
+                        &row.item,
+                        Timeframe::Daily,
+                        MON,
+                        MON + DAY,
+                        *adjustment,
+                        *session,
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(format!("{refused:?}"), *why, "{case}");
+            }
+            assert_eq!(fake.asked.lock().unwrap().len(), asked.len(), "{case}");
         }
-        assert_eq!(fake.asked.lock().unwrap().len(), asked.len());
     }
 
     /// `symbol`'s one listing on CME.
@@ -1340,266 +1548,6 @@ mod tests {
             contract,
             ..ContractDetails::default()
         }]);
-    }
-
-    /// A dated future asks IB's extended hours on its listing's exchange
-    /// whatever the session, keeps Globex's night, and takes raw as split;
-    /// an adjusted basis is refused before any request.
-    #[tokio::test(start_paused = true)]
-    async fn a_future_pages_raw_trades_through_the_night() {
-        let (fake, bars) = client();
-        on_cme(&fake, "MNQZ26");
-        // 03:00 ET and 21:00 ET on Monday.
-        let (three, nine_pm) = (MON + 7 * 3600, MON + 25 * 3600);
-        fake.pages
-            .lock()
-            .unwrap()
-            .push_back(Ok(vec![bar(three), bar(nine_pm)]));
-        let got = bars
-            .get_bars_session(
-                &it("future:MNQZ26"),
-                Timeframe::OneMinute,
-                three,
-                nine_pm + 60,
-                Adjustment::Raw,
-                EquitySession::Regular,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            got.iter().map(|b| b.time).collect::<Vec<_>>(),
-            [three, nine_pm]
-        );
-        let asked = fake.asked.lock().unwrap().clone();
-        assert_eq!(
-            (asked[0].hours, asked[0].exchange.as_str()),
-            (TradingHours::Extended, "CME")
-        );
-        let refused = bars
-            .get_bars_adjusted(
-                &it("future:MNQZ26"),
-                Timeframe::Daily,
-                MON,
-                MON + DAY,
-                Adjustment::SplitDividendSpinoff,
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&refused, BrokerageError::Provider(why) if why == "ibkr serves raw bars on future"),
-            "{refused:?}"
-        );
-        assert_eq!(fake.asked.lock().unwrap().len(), asked.len());
-    }
-
-    /// A pair asks AGGTRADES on extended hours and keeps IB's whole dated
-    /// day through midnight ET; an index TRADES on regular hours; neither
-    /// takes an adjusted basis.
-    #[tokio::test(start_paused = true)]
-    async fn a_pair_pages_aggtrades_uncut_and_an_index_trades_regular() {
-        let (fake, bars) = client();
-        let listed = |symbol: &str| {
-            let mut contract = crate::contract::contract_of(
-                &crate::contract::untyped(symbol).unwrap(),
-                EquitySession::Regular,
-            )
-            .unwrap();
-            contract.contract_id = 1;
-            fake.details(vec![ContractDetails {
-                contract,
-                ..ContractDetails::default()
-            }]);
-        };
-        listed("BTC/USD");
-        // 23:30 ET Monday and 00:30 ET Tuesday.
-        let (late, early) = (MON + 27 * 3600 + 1800, MON + 28 * 3600 + 1800);
-        fake.pages
-            .lock()
-            .unwrap()
-            .push_back(Ok(vec![bar(late), bar(early)]));
-        let got = bars
-            .get_bars_session(
-                &it("crypto:BTC/USD"),
-                Timeframe::OneMinute,
-                late,
-                early + 60,
-                Adjustment::Split,
-                EquitySession::Extended,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            got.iter().map(|b| b.time).collect::<Vec<_>>(),
-            [late, early]
-        );
-        let asked = fake.asked.lock().unwrap().clone();
-        assert_eq!(
-            (asked[0].what, asked[0].hours, asked[0].exchange.as_str()),
-            (WhatToShow::AggTrades, TradingHours::Extended, "PAXOS")
-        );
-
-        listed("$SPX.X");
-        fake.pages.lock().unwrap().push_back(Ok(vec![bar(MON)]));
-        bars.get_bars_session(
-            &it("index:$SPX.X"),
-            Timeframe::OneMinute,
-            MON,
-            MON + 60,
-            Adjustment::Split,
-            EquitySession::Extended,
-        )
-        .await
-        .unwrap();
-        let asked = fake.asked.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(
-            (asked.what, asked.hours, asked.exchange.as_str()),
-            (WhatToShow::Trades, TradingHours::Regular, "CBOE")
-        );
-        let refused = bars
-            .get_bars_adjusted(
-                &it("index:$SPX.X"),
-                Timeframe::Daily,
-                MON,
-                MON + DAY,
-                Adjustment::SplitDividendSpinoff,
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&refused, BrokerageError::Provider(why) if why == "ibkr serves raw bars on index"),
-            "{refused:?}"
-        );
-    }
-
-    /// A currency pair asks MIDPOINT on IDEALPRO's round-the-clock hours,
-    /// reads IB's -1 volume as 0, and takes raw as split; an adjusted basis is
-    /// refused.
-    #[tokio::test(start_paused = true)]
-    async fn a_currency_pair_pages_midpoint_with_no_volume() {
-        let (fake, bars) = client();
-        let mut contract = crate::contract::contract_of(
-            &crate::contract::untyped("EUR/USD").unwrap(),
-            EquitySession::Regular,
-        )
-        .unwrap();
-        contract.contract_id = 1;
-        fake.details(vec![ContractDetails {
-            contract,
-            ..ContractDetails::default()
-        }]);
-        let quote = |t| Bar {
-            volume: None,
-            wap: None,
-            count: None,
-            ..bar(t)
-        };
-        for adjustment in [Adjustment::Raw, Adjustment::Split] {
-            fake.pages.lock().unwrap().push_back(Ok(vec![quote(MON)]));
-            let got = bars
-                .get_bars_adjusted(
-                    &it("forex:EUR/USD"),
-                    Timeframe::OneMinute,
-                    MON,
-                    MON + 60,
-                    adjustment,
-                )
-                .await
-                .unwrap();
-            assert_eq!(got.len(), 1, "{adjustment:?}");
-            assert_eq!(
-                (got[0].volume, got[0].vwap),
-                (rust_decimal::Decimal::ZERO, None)
-            );
-            let asked = fake.asked.lock().unwrap().last().cloned().unwrap();
-            assert_eq!(
-                (asked.what, asked.hours, asked.exchange.as_str()),
-                (WhatToShow::MidPoint, TradingHours::Extended, "IDEALPRO")
-            );
-            tokio::time::advance(IDENTICAL).await;
-        }
-        let refused = bars
-            .get_bars_adjusted(
-                &it("forex:EUR/USD"),
-                Timeframe::Daily,
-                MON,
-                MON + DAY,
-                Adjustment::SplitDividendSpinoff,
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&refused, BrokerageError::Provider(why) if why == "ibkr serves raw bars on forex"),
-            "{refused:?}"
-        );
-    }
-
-    /// A future option's bars are its future's: raw TRADES on extended hours
-    /// on its listing's exchange.
-    #[tokio::test(start_paused = true)]
-    async fn a_future_option_pages_raw_trades_through_the_night() {
-        let (fake, bars) = client();
-        on_cme(&fake, "NQZ26 C30750");
-        fake.pages.lock().unwrap().push_back(Ok(vec![bar(MON)]));
-        let got = bars
-            .get_bars_session(
-                &it("future_option:NQZ26 C30750"),
-                Timeframe::OneMinute,
-                MON,
-                MON + 60,
-                Adjustment::Raw,
-                EquitySession::Regular,
-            )
-            .await
-            .unwrap();
-        assert_eq!(got.len(), 1);
-        let asked = fake.asked.lock().unwrap().clone();
-        assert_eq!(
-            (asked[0].hours, asked[0].what, asked[0].exchange.as_str()),
-            (TradingHours::Extended, WhatToShow::Trades, "CME")
-        );
-    }
-
-    /// A continuous future takes no end date (IB 10339): one window to now
-    /// covering the start, cut to the span.
-    #[tokio::test(start_paused = true)]
-    async fn a_continuous_future_is_one_window_to_now() {
-        let (fake, bars) = client();
-        on_cme(&fake, "@ES");
-        let today = taji_plugin::clock::now().as_second().div_euclid(DAY) * DAY;
-        let (start, end) = (today - 3 * DAY, today - DAY);
-        fake.pages
-            .lock()
-            .unwrap()
-            .push_back(Ok(vec![bar(start - 60), bar(start + 60), bar(end)]));
-        let got = bars
-            .get_bars_session(
-                &it("continuous:ES1!"),
-                Timeframe::OneMinute,
-                start,
-                end,
-                Adjustment::Raw,
-                EquitySession::Regular,
-            )
-            .await
-            .unwrap();
-        assert_eq!(got.iter().map(|b| b.time).collect::<Vec<_>>(), [start + 60]);
-        let asked = fake.asked.lock().unwrap().clone();
-        assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].end, None, "no end date on a CONTFUT");
-        assert_eq!(
-            (asked[0].what, asked[0].hours, asked[0].exchange.as_str()),
-            (WhatToShow::Trades, TradingHours::Extended, "CME")
-        );
-        let now = taji_plugin::clock::now().as_second();
-        assert_eq!(
-            asked[0].duration.to_string(),
-            format!("{} D", (now - start + DAY - 1) / DAY),
-            "whole days back to the start"
-        );
-        assert_eq!(
-            fake.details_asked.lock().unwrap()[0].security_type,
-            Some(ibapi::contracts::SecurityType::ContinuousFuture)
-        );
     }
 
     /// A continuous future's 5m or 30m to now asks whole days, never past its
@@ -1677,19 +1625,17 @@ mod tests {
         assert_eq!(asked[0].duration.to_string(), "600 S");
     }
 
+    /// ibapi's `f64`s read as their shortest decimals, `1234.5678901` exactly,
+    /// a daily bar at its date's UTC midnight; a share's fractional volume
+    /// rounds, a coin's is kept, and IB's -1 (a bar with no volume) is 0.
     #[test]
-    fn a_daily_bar_is_its_dates_utc_midnight() {
+    fn a_bar_reads_exactly_at_its_dates_midnight_and_a_share_is_whole() {
         let mut daily = bar(0);
         daily.date = BarTimestamp::Date(
             time::Date::from_calendar_date(2026, time::Month::September, 21).unwrap(),
         );
         assert_eq!(ohlcv(&(&daily).into(), false).unwrap().time, MON);
-    }
 
-    /// ibapi's `f64`s read as their shortest decimals, `1234.5678901` exactly;
-    /// a fractional share is refused naming the vendor, a coin's kept.
-    #[test]
-    fn a_bar_reads_exactly_and_a_share_is_whole() {
         let mut b = bar(0);
         b.close = 1_234.567_890_1;
         b.volume = Some(100.0);
@@ -1697,40 +1643,28 @@ mod tests {
             ohlcv(&(&b).into(), false).unwrap().close.to_string(),
             "1234.5678901"
         );
-        b.volume = Some(10.5);
-        assert_eq!(
-            ohlcv(&(&b).into(), false).unwrap().volume,
-            Decimal::from(10)
-        );
-        assert_eq!(
-            ohlcv(&(&b).into(), true).unwrap().volume,
-            Decimal::new(105, 1)
-        );
-    }
-
-    /// IB's -1 volume (a bar with no volume) reads as none, 0.
-    #[test]
-    fn a_negative_volume_reads_0() {
-        let mut b = bar(0);
-        b.volume = Some(-1.0);
-        assert_eq!(ohlcv(&(&b).into(), false).unwrap().volume, Decimal::ZERO);
+        for (volume, coin, read) in [
+            (10.5, false, Decimal::from(10)),
+            (10.5, true, Decimal::new(105, 1)),
+            (-1.0, false, Decimal::ZERO),
+        ] {
+            b.volume = Some(volume);
+            assert_eq!(
+                ohlcv(&(&b).into(), coin).unwrap().volume,
+                read,
+                "{volume} {coin}"
+            );
+        }
     }
 
     /// IB serves no option daily bars (162 "No data of type EODChart … 'Option'",
     /// paper 2026-09-30): an option's day is its RTH `1 hour` TRADES bars
-    /// folded, stamped at the date's UTC midnight.
+    /// folded, stamped at the date's UTC midnight. A span past 30 days pages the
+    /// hours back 30 days at a time, and a day split across two pages folds
+    /// whole.
     #[tokio::test(start_paused = true)]
     async fn an_options_day_folds_its_hours() {
-        let (fake, bars) = client();
         let occ = "AAPL261218C00330000";
-        fake.details(vec![ContractDetails {
-            contract: crate::contract::contract_of(
-                &crate::contract::untyped(occ).unwrap(),
-                EquitySession::Regular,
-            )
-            .unwrap(),
-            ..ContractDetails::default()
-        }]);
         let hour = |t: i64, o: f64, h: f64, l: f64, c: f64, v: f64| Bar {
             open: o,
             high: h,
@@ -1740,188 +1674,128 @@ mod tests {
             wap: Some(0.0),
             ..bar(t)
         };
-        // Monday and Tuesday, 13:30 and 14:30 UTC.
-        let (mon, tue) = (MON + 48_600, MON + DAY + 48_600);
-        fake.pages.lock().unwrap().extend([
-            Ok(vec![
-                hour(mon, 10.0, 12.0, 9.0, 11.0, 5.0),
-                hour(mon + 3600, 11.0, 13.0, 10.5, 12.5, 7.0),
-                hour(tue, 12.0, 12.5, 8.0, 9.0, 2.0),
-            ]),
-            Ok(vec![]),
-        ]);
-        let got = bars
-            .get_bars(
-                &crate::contract::untyped(occ).unwrap(),
-                Timeframe::Daily,
-                MON,
-                MON + 2 * DAY,
-            )
-            .await
-            .unwrap();
-        let days: Vec<_> = got
-            .iter()
-            .map(|b| {
-                let f = px::to_f64;
-                (
-                    b.time,
-                    f(b.open),
-                    f(b.high),
-                    f(b.low),
-                    f(b.close),
-                    f(b.volume),
-                )
-            })
-            .collect();
-        assert_eq!(
-            days,
-            [
-                (MON, 10.0, 13.0, 9.0, 12.5, 12.0),
-                (MON + DAY, 12.0, 12.5, 8.0, 9.0, 2.0)
-            ]
-        );
-        let asked = fake.asked.lock().unwrap().clone();
-        assert_eq!(
-            (asked[0].size, asked[0].what, asked[0].hours),
-            (BarSize::Hour, WhatToShow::Trades, TradingHours::Regular)
-        );
-    }
-
-    /// A span past 30 days pages the hours back 30 days at a time, and a day
-    /// split across two pages folds whole.
-    #[tokio::test(start_paused = true)]
-    async fn an_options_days_page_back_and_fold_whole() {
-        let (fake, bars) = client();
-        let occ = "AAPL261218C00330000";
-        fake.details(vec![ContractDetails {
-            contract: crate::contract::contract_of(
-                &crate::contract::untyped(occ).unwrap(),
-                EquitySession::Regular,
-            )
-            .unwrap(),
-            ..ContractDetails::default()
-        }]);
-        let hour = |t: i64, c: f64| Bar {
-            open: c,
-            high: c,
-            low: c,
-            close: c,
-            volume: Some(1.0),
-            wap: Some(0.0),
-            ..bar(t)
-        };
+        let flat = |t: i64, c: f64| hour(t, c, c, c, c, 1.0);
+        // 13:30 UTC on Monday and the days after, `h` hours on.
         let at = |day: i64, h: i64| MON + day * DAY + 48_600 + h * 3600;
-        fake.pages.lock().unwrap().extend([
-            Ok(vec![hour(at(30, 1), 3.0), hour(at(40, 0), 4.0)]),
-            Ok(vec![hour(at(5, 0), 1.0), hour(at(30, 0), 2.0)]),
-            Ok(vec![]),
-        ]);
-        let got = bars
-            .get_bars(
-                &crate::contract::untyped(occ).unwrap(),
-                Timeframe::Daily,
-                MON,
-                MON + 45 * DAY,
-            )
-            .await
-            .unwrap();
-        let days: Vec<_> = got
-            .iter()
-            .map(|b| {
-                (
-                    b.time,
-                    px::to_f64(b.open),
-                    px::to_f64(b.close),
-                    px::to_f64(b.volume),
-                )
-            })
-            .collect();
-        assert_eq!(
-            days,
-            [
-                (MON + 5 * DAY, 1.0, 1.0, 1.0),
-                (MON + 30 * DAY, 2.0, 3.0, 2.0),
-                (MON + 40 * DAY, 4.0, 4.0, 1.0)
-            ]
-        );
-        let ends: Vec<i64> = fake
-            .asked
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|a| a.end.unwrap().unix_timestamp())
-            .collect();
-        assert_eq!(ends, [MON + 45 * DAY, at(30, 1), at(5, 0)]);
-    }
-
-    /// IB refuses an identical request inside 15 s: the second is
-    /// refused unsent, naming the release.
-    #[tokio::test(start_paused = true)]
-    async fn an_identical_history_request_inside_fifteen_seconds_is_refused() {
-        let (fake, bars) = client();
-        bars.get_bars(&it("equity:AAPL"), Timeframe::Daily, MON, MON + DAY)
-            .await
-            .unwrap();
-        let sent = fake.asked.lock().unwrap().len();
-        let refused = bars
-            .get_bars(&it("equity:AAPL"), Timeframe::Daily, MON, MON + DAY)
-            .await;
-        assert!(
-            matches!(
-                refused,
-                Err(BrokerageError::RateLimited {
-                    retry_after_ms: 15_000
-                })
+        for (case, end, pages, days, ends) in [
+            (
+                "two days on one page",
+                MON + 2 * DAY,
+                vec![
+                    Ok(vec![
+                        hour(at(0, 0), 10.0, 12.0, 9.0, 11.0, 5.0),
+                        hour(at(0, 1), 11.0, 13.0, 10.5, 12.5, 7.0),
+                        hour(at(1, 0), 12.0, 12.5, 8.0, 9.0, 2.0),
+                    ]),
+                    Ok(vec![]),
+                ],
+                vec![
+                    (MON, 10.0, 13.0, 9.0, 12.5, 12.0),
+                    (MON + DAY, 12.0, 12.5, 8.0, 9.0, 2.0),
+                ],
+                vec![MON + 2 * DAY, at(0, 0)],
             ),
-            "{refused:?}"
-        );
-        assert_eq!(fake.asked.lock().unwrap().len(), sent);
-        tokio::time::advance(Duration::from_secs(15)).await;
-        assert!(
-            bars.get_bars(&it("equity:AAPL"), Timeframe::Daily, MON, MON + DAY)
-                .await
-                .is_ok()
-        );
-    }
-
-    /// A full window names when its oldest charge ages out, not ten minutes.
-    #[tokio::test(start_paused = true)]
-    async fn a_full_history_window_names_its_real_release() {
-        let (_, bars) = client();
-        fill(&bars.pacer, 1);
-        tokio::time::advance(Duration::from_secs(30)).await;
-        fill(&bars.pacer, PER_WINDOW - 1);
-        let refused = bars.pacer.pace(&Contract::stock("AAPL").build(), 1);
-        let release = u64::try_from((WINDOW - Duration::from_secs(30)).as_millis()).unwrap();
-        assert!(
-            matches!(refused, Err(IbkrError::RateLimited { retry_after_ms, .. }) if retry_after_ms == release),
-            "{refused:?}"
-        );
-    }
-
-    /// Fewer than six history requests on one contract in 2 s; the
-    /// sixth is refused unsent, naming the release.
-    #[tokio::test(start_paused = true)]
-    async fn a_sixth_history_ask_on_one_contract_inside_two_seconds_is_refused() {
-        let (fake, bars) = client();
-        for i in 1..=5 {
-            bars.get_bars(&it("equity:AAPL"), Timeframe::Daily, MON, MON + i * DAY)
+            (
+                "a day split across two pages",
+                MON + 45 * DAY,
+                vec![
+                    Ok(vec![flat(at(30, 1), 3.0), flat(at(40, 0), 4.0)]),
+                    Ok(vec![flat(at(5, 0), 1.0), flat(at(30, 0), 2.0)]),
+                    Ok(vec![]),
+                ],
+                vec![
+                    (MON + 5 * DAY, 1.0, 1.0, 1.0, 1.0, 1.0),
+                    (MON + 30 * DAY, 2.0, 3.0, 2.0, 3.0, 2.0),
+                    (MON + 40 * DAY, 4.0, 4.0, 4.0, 4.0, 1.0),
+                ],
+                vec![MON + 45 * DAY, at(30, 1), at(5, 0)],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (fake, bars) = client();
+            fake.details(vec![ContractDetails {
+                contract: crate::contract::contract_of(
+                    &crate::contract::untyped(occ).unwrap(),
+                    EquitySession::Regular,
+                )
+                .unwrap(),
+                ..ContractDetails::default()
+            }]);
+            fake.pages.lock().unwrap().extend(pages);
+            let got = bars
+                .get_bars(
+                    &crate::contract::untyped(occ).unwrap(),
+                    Timeframe::Daily,
+                    MON,
+                    end,
+                )
                 .await
                 .unwrap();
-        }
-        let refused = bars
-            .get_bars(&it("equity:AAPL"), Timeframe::Daily, MON, MON + 6 * DAY)
-            .await;
-        assert!(
-            matches!(
-                refused,
-                Err(BrokerageError::RateLimited {
-                    retry_after_ms: 2000
+            let got: Vec<_> = got
+                .iter()
+                .map(|b| {
+                    let f = px::to_f64;
+                    (
+                        b.time,
+                        f(b.open),
+                        f(b.high),
+                        f(b.low),
+                        f(b.close),
+                        f(b.volume),
+                    )
                 })
-            ),
-            "{refused:?}"
-        );
-        assert_eq!(fake.asked.lock().unwrap().len(), 5);
+                .collect();
+            assert_eq!(got, days, "{case}");
+            let asked = fake.asked.lock().unwrap().clone();
+            for a in &asked {
+                assert_eq!(
+                    (a.size, a.what, a.hours),
+                    (BarSize::Hour, WhatToShow::Trades, TradingHours::Regular),
+                    "{case}"
+                );
+            }
+            let asked_ends: Vec<i64> = asked
+                .iter()
+                .map(|a| a.end.unwrap().unix_timestamp())
+                .collect();
+            assert_eq!(asked_ends, ends, "{case}");
+        }
+    }
+
+    /// IB refuses an identical request inside 15 s and a sixth on one contract
+    /// inside 2 s: each is refused unsent, naming the release.
+    #[tokio::test(start_paused = true)]
+    async fn an_identical_ask_in_15_s_and_a_sixth_on_one_contract_in_2_s_are_refused() {
+        for (case, sent, again, wait_ms) in
+            [("identical", 1, 1, 15_000), ("a sixth in 2 s", 5, 6, 2_000)]
+        {
+            eprintln!("case: {case}");
+            let (fake, bars) = client();
+            for i in 1..=sent {
+                bars.get_bars(&it("equity:AAPL"), Timeframe::Daily, MON, MON + i * DAY)
+                    .await
+                    .unwrap();
+            }
+            let refused = bars
+                .get_bars(&it("equity:AAPL"), Timeframe::Daily, MON, MON + again * DAY)
+                .await;
+            assert!(
+                matches!(refused, Err(BrokerageError::RateLimited { retry_after_ms }) if retry_after_ms == wait_ms),
+                "{case}: {refused:?}"
+            );
+            assert_eq!(
+                fake.asked.lock().unwrap().len(),
+                usize::try_from(sent).unwrap(),
+                "{case}"
+            );
+            tokio::time::advance(Duration::from_millis(wait_ms)).await;
+            assert!(
+                bars.get_bars(&it("equity:AAPL"), Timeframe::Daily, MON, MON + again * DAY)
+                    .await
+                    .is_ok(),
+                "{case}"
+            );
+        }
     }
 
     /// Asks on two contracts leave at once: nothing spaces them.

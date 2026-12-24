@@ -479,184 +479,219 @@ mod tests {
         }
     }
 
+    /// Each column is its first ranked source's that states it, within one
+    /// source its first row's, then the listing's in identity and profile alone
+    /// (Yahoo last among the vendors, the listing after it), the venue in the
+    /// common word; `sources` names each, and the row is known at the latest.
     #[test]
-    fn the_ranked_source_wins_a_null_falls_back_and_sources_names_each() {
-        let ts = row(Some("Apple Inc"), Some("NASDAQ"));
-        let alpaca = Row {
-            cusip: Some("000000AA0".into()),
-            ..row(Some("Apple Inc. Common Stock"), Some("ARCA"))
-        };
-        let massive = Row {
-            kind: Some("stock".into()),
-            industry: Some("ELECTRONIC COMPUTERS".into()),
-            knowable_utc: 30,
-            ..row(None, None)
-        };
-        let rh = Row {
-            sector: Some("Electronic Technology".into()),
-            pe: Some("30.1".parse().unwrap()),
-            ..row(None, None)
-        };
-        let batch = compose(
-            ties::build(),
-            InstrumentClass::Equity,
-            "AAPL",
-            &[
-                (taji_massive::provider(), massive),
-                (taji_alpaca::provider(), alpaca),
-                (taji_robinhood::provider(), rh),
-                (taji_tradestation::provider(), ts),
-            ],
-            None,
+    fn a_column_is_its_first_ranked_sources_then_the_listings_and_sources_names_it() {
+        let d = |s: &str| s.parse::<rust_decimal::Decimal>().ok();
+        let (alpaca, massive, robinhood, schwab, tradestation, yahoo) = (
+            taji_alpaca::provider(),
+            taji_massive::provider(),
+            taji_robinhood::provider(),
+            taji_schwab::provider(),
+            taji_tradestation::provider(),
+            taji_yahoo::provider(),
         );
-        assert_eq!((batch.schema(), batch.num_rows()), (typed::schema(), 1));
-        assert_eq!(text_at(&batch, "name").as_deref(), Some("Apple Inc"));
-        assert_eq!(text_at(&batch, "exchange").as_deref(), Some("NASDAQ"));
-        assert_eq!(text_at(&batch, "cusip").as_deref(), Some("000000AA0"));
-        assert_eq!(text_at(&batch, "kind").as_deref(), Some("stock"));
-        assert_eq!(
-            text_at(&batch, "sector").as_deref(),
-            Some("Electronic Technology")
-        );
-        assert_eq!(text_at(&batch, "ceo"), None);
-        assert_eq!(
-            taji_brokerage::read::dec_at(
-                batch
-                    .column_by_name("pe")
-                    .unwrap()
-                    .as_primitive::<arrow::datatypes::Decimal128Type>(),
-                0
+        for (case, (class, symbol), answers, listing, knowable, texts, figures, sources) in [
+            (
+                "a null falls to the next ranked",
+                (InstrumentClass::Equity, "AAPL"),
+                vec![
+                    (
+                        massive,
+                        Row {
+                            kind: Some("stock".into()),
+                            industry: Some("ELECTRONIC COMPUTERS".into()),
+                            knowable_utc: 30,
+                            ..row(None, None)
+                        },
+                    ),
+                    (
+                        alpaca,
+                        Row {
+                            cusip: Some("000000AA0".into()),
+                            ..row(Some("Apple Inc. Common Stock"), Some("ARCA"))
+                        },
+                    ),
+                    (
+                        robinhood,
+                        Row {
+                            sector: Some("Electronic Technology".into()),
+                            pe: d("30.1"),
+                            ..row(None, None)
+                        },
+                    ),
+                    (tradestation, row(Some("Apple Inc"), Some("NASDAQ"))),
+                ],
+                None,
+                30,
+                &[
+                    ("name", Some("Apple Inc")),
+                    ("exchange", Some("NASDAQ")),
+                    ("cusip", Some("000000AA0")),
+                    ("kind", Some("stock")),
+                    ("sector", Some("Electronic Technology")),
+                    ("ceo", None),
+                ][..],
+                &[("pe", "30.1")][..],
+                &[
+                    ("name", "tradestation"),
+                    ("kind", "massive"),
+                    ("exchange", "tradestation"),
+                    ("sector", "robinhood-agentic"),
+                    ("industry", "massive"),
+                    ("cusip", "alpaca"),
+                    ("pe", "robinhood-agentic"),
+                ][..],
             ),
-            Some("30.1".parse().unwrap())
-        );
-        let knowable = batch.column_by_name("knowable_utc").unwrap();
-        assert_eq!(
-            knowable
-                .as_primitive::<arrow::datatypes::Int64Type>()
-                .value(0),
-            30
-        );
-        assert_eq!(
-            sources_of(&batch),
-            pairs(&[
-                ("name", "tradestation"),
-                ("kind", "massive"),
-                ("exchange", "tradestation"),
-                ("sector", "robinhood-agentic"),
-                ("industry", "massive"),
-                ("cusip", "alpaca"),
-                ("pe", "robinhood-agentic"),
-            ])
-        );
-        // A provider the class's group does not rank never answers it.
-        let batch = compose(
-            ties::build(),
-            InstrumentClass::Index,
-            "$SPX",
-            &[(taji_robinhood::provider(), row(Some("S&P 500"), None))],
-            None,
-        );
-        assert_eq!(text_at(&batch, "name"), None);
-        assert_eq!(text_at(&batch, "symbol").as_deref(), Some("$SPX"));
-    }
-
-    #[test]
-    fn details_takes_a_providers_second_row() {
-        let identity = Row {
-            name: Some("Micro E-mini Nasdaq".into()),
-            ..row(None, None)
-        };
-        let quote = Row {
-            high_52w: Some("31104.5".parse().unwrap()),
-            knowable_utc: 20,
-            ..row(None, None)
-        };
-        let batch = compose(
-            ties::build(),
-            InstrumentClass::Future,
-            "MNQU26",
-            &[
-                (taji_tradestation::provider(), identity),
-                (taji_tradestation::provider(), quote),
-            ],
-            None,
-        );
-        assert_eq!(
-            text_at(&batch, "name").as_deref(),
-            Some("Micro E-mini Nasdaq")
-        );
-        assert_eq!(
-            taji_brokerage::read::dec_at(
-                batch
-                    .column_by_name("high_52w")
-                    .unwrap()
-                    .as_primitive::<arrow::datatypes::Decimal128Type>(),
-                0
+            (
+                "a provider the class's group does not rank never answers it",
+                (InstrumentClass::Index, "$SPX"),
+                vec![(robinhood, row(Some("S&P 500"), None))],
+                None,
+                10,
+                &[("name", None), ("symbol", Some("$SPX"))][..],
+                &[][..],
+                &[][..],
             ),
-            Some("31104.5".parse().unwrap())
-        );
-        assert_eq!(
-            sources_of(&batch),
-            pairs(&[("name", "tradestation"), ("high_52w", "tradestation")])
-        );
+            (
+                "a provider's second row",
+                (InstrumentClass::Future, "MNQU26"),
+                vec![
+                    (tradestation, row(Some("Micro E-mini Nasdaq"), None)),
+                    (
+                        tradestation,
+                        Row {
+                            high_52w: d("31104.5"),
+                            knowable_utc: 20,
+                            ..row(None, None)
+                        },
+                    ),
+                ],
+                None,
+                20,
+                &[("name", Some("Micro E-mini Nasdaq"))][..],
+                &[("high_52w", "31104.5")][..],
+                &[("name", "tradestation"), ("high_52w", "tradestation")][..],
+            ),
+            (
+                "a venue code reads as the common word",
+                (InstrumentClass::Equity, "SPY"),
+                vec![(alpaca, row(None, Some("ARCA")))],
+                None,
+                10,
+                &[("exchange", Some("AMEX"))][..],
+                &[][..],
+                &[("exchange", "alpaca")][..],
+            ),
+            (
+                "the listing after a vendor, never in another group",
+                (InstrumentClass::Equity, "AAPL"),
+                vec![(alpaca, row(Some("Apple Inc. Common Stock"), None))],
+                Some(Row {
+                    sector: Some("Information Technology".into()),
+                    underlying: Some("NOT A CONTRACT FACT".into()),
+                    knowable_utc: 40,
+                    ..row(Some("Apple Inc."), Some("NASDAQ"))
+                }),
+                40,
+                &[
+                    ("name", Some("Apple Inc. Common Stock")),
+                    ("underlying", None),
+                ][..],
+                &[][..],
+                &[
+                    ("name", "alpaca"),
+                    ("exchange", "listings"),
+                    ("sector", "listings"),
+                ][..],
+            ),
+            (
+                "Yahoo after a vendor, the listing after Yahoo",
+                (InstrumentClass::Equity, "AAPL"),
+                vec![
+                    (
+                        yahoo,
+                        Row {
+                            high_52w: d("350.5"),
+                            market_cap: d("3000000000000"),
+                            ceo: Some("Example CEO".into()),
+                            sector: Some("Technology".into()),
+                            ..row(Some("Apple Inc."), Some("NASDAQ"))
+                        },
+                    ),
+                    (
+                        schwab,
+                        Row {
+                            high_52w: d("600.5"),
+                            ..row(None, None)
+                        },
+                    ),
+                ],
+                Some(Row {
+                    sector: Some("Information Technology".into()),
+                    industry: Some("Computers & Hardware".into()),
+                    ..row(Some("Apple Inc"), Some("NASDAQ"))
+                }),
+                10,
+                &[][..],
+                &[("high_52w", "600.5")][..],
+                &[
+                    ("name", "yahoo"),
+                    ("exchange", "yahoo"),
+                    ("sector", "yahoo"),
+                    ("industry", "listings"),
+                    ("ceo", "yahoo"),
+                    ("market_cap", "yahoo"),
+                    ("high_52w", "schwab"),
+                ][..],
+            ),
+        ] {
+            let batch = compose(ties::build(), class, symbol, &answers, listing.as_ref());
+            assert_eq!(
+                (batch.schema(), batch.num_rows()),
+                (typed::schema(), 1),
+                "{case}"
+            );
+            for (column, want) in texts {
+                assert_eq!(
+                    text_at(&batch, column).as_deref(),
+                    *want,
+                    "{case}: {column}"
+                );
+            }
+            for (column, want) in figures {
+                let held = batch
+                    .column_by_name(column)
+                    .unwrap()
+                    .as_primitive::<arrow::datatypes::Decimal128Type>();
+                assert_eq!(
+                    taji_brokerage::read::dec_at(held, 0),
+                    d(want),
+                    "{case}: {column}"
+                );
+            }
+            assert_eq!(
+                batch
+                    .column_by_name("knowable_utc")
+                    .unwrap()
+                    .as_primitive::<arrow::datatypes::Int64Type>()
+                    .value(0),
+                knowable,
+                "{case}"
+            );
+            assert_eq!(sources_of(&batch), pairs(sources), "{case}");
+        }
     }
 
+    /// Yahoo is a vendor like Massive, ranked last among them, and `listings`
+    /// after it in identity and profile, for the classes it holds.
     #[test]
-    fn a_venue_code_reads_as_the_common_word() {
-        let batch = compose(
-            ties::build(),
-            InstrumentClass::Equity,
-            "SPY",
-            &[(taji_alpaca::provider(), row(None, Some("ARCA")))],
-            None,
-        );
-        assert_eq!(text_at(&batch, "exchange").as_deref(), Some("AMEX"));
-    }
-
-    /// The listing fills identity and profile after every vendor, never
-    /// another group.
-    #[test]
-    fn the_listing_ranks_after_every_vendor_in_identity_and_profile() {
-        let listing = Row {
-            sector: Some("Information Technology".into()),
-            underlying: Some("NOT A CONTRACT FACT".into()),
-            knowable_utc: 40,
-            ..row(Some("Apple Inc."), Some("NASDAQ"))
-        };
-        let batch = compose(
-            ties::build(),
-            InstrumentClass::Equity,
-            "AAPL",
-            &[(
-                taji_alpaca::provider(),
-                row(Some("Apple Inc. Common Stock"), None),
-            )],
-            Some(&listing),
-        );
-        assert_eq!(
-            text_at(&batch, "name").as_deref(),
-            Some("Apple Inc. Common Stock")
-        );
-        assert_eq!(text_at(&batch, "underlying"), None);
-        assert_eq!(
-            sources_of(&batch),
-            pairs(&[
-                ("name", "alpaca"),
-                ("exchange", "listings"),
-                ("sector", "listings"),
-            ])
-        );
-        let knowable = batch.column_by_name("knowable_utc").unwrap();
-        assert_eq!(
-            knowable
-                .as_primitive::<arrow::datatypes::Int64Type>()
-                .value(0),
-            40
-        );
-        let (identity, profile) = (
-            &ranks(InstrumentClass::Equity)[0],
-            &ranks(InstrumentClass::Equity)[1],
-        );
+    fn yahoo_ranks_last_among_vendors_and_listings_after_it() {
+        let equity = ranks(InstrumentClass::Equity);
+        let (identity, profile) = (&equity[0], &equity[1]);
         assert_eq!(
             (identity.0, identity.1.last()),
             ("identity", Some(&"listings"))
@@ -669,51 +704,6 @@ mod tests {
             ranks(InstrumentClass::FutureOption)
                 .iter()
                 .all(|(_, names)| !names.contains(&"listings"))
-        );
-    }
-
-    /// Yahoo is a vendor like Massive, ranked last among them: it states
-    /// what no vendor above it does, and `listings` states what Yahoo leaves.
-    #[test]
-    fn yahoo_ranks_last_among_vendors_and_listings_after_it() {
-        let d = |s: &str| s.parse().ok();
-        let schwab = Row {
-            high_52w: d("600.5"),
-            ..row(None, None)
-        };
-        let yahoo = Row {
-            high_52w: d("350.5"),
-            market_cap: d("3000000000000"),
-            ceo: Some("Example CEO".into()),
-            sector: Some("Technology".into()),
-            ..row(Some("Apple Inc."), Some("NASDAQ"))
-        };
-        let listing = Row {
-            sector: Some("Information Technology".into()),
-            industry: Some("Computers & Hardware".into()),
-            ..row(Some("Apple Inc"), Some("NASDAQ"))
-        };
-        let batch = compose(
-            ties::build(),
-            InstrumentClass::Equity,
-            "AAPL",
-            &[
-                (taji_yahoo::provider(), yahoo),
-                (taji_schwab::provider(), schwab),
-            ],
-            Some(&listing),
-        );
-        assert_eq!(
-            sources_of(&batch),
-            pairs(&[
-                ("name", "yahoo"),
-                ("exchange", "yahoo"),
-                ("sector", "yahoo"),
-                ("industry", "listings"),
-                ("ceo", "yahoo"),
-                ("market_cap", "yahoo"),
-                ("high_52w", "schwab"),
-            ])
         );
         for class in [
             InstrumentClass::Equity,

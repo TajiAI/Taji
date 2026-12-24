@@ -420,78 +420,35 @@ fn pane_verbs() {
     );
 }
 
+/// A desk whose only chart became a ladder names no chart pane, still makes
+/// new desks (they open on its fallback binding), and opens a chart added with
+/// no symbol or timeframe.
 #[test]
-fn closing_the_only_pane_leaves_empty() {
-    let kernel = boot();
-    let desk = chart_alone(&kernel);
-    let node = format!("/read/desk/{desk}/layout");
-    let first = get(&kernel, &node)["chart_pane_id"].as_u64().unwrap();
-    post(
-        &kernel,
-        &format!("desk/{desk}/layout/close_pane"),
-        json!({"pane_id": first}),
-        200,
-    );
-    let now = get(&kernel, &node);
-    assert_eq!(now["layout"], json!({"kind": "empty"}));
-    assert_eq!(now["chart_pane_id"], Value::Null);
-}
-
-#[test]
-fn rekinding_the_only_chart_to_ladder_clears_chart_pane_id() {
+fn a_desk_whose_only_chart_became_a_ladder_still_makes_desks_and_charts() {
     let kernel = boot();
     let desk = first_desk(&kernel);
     let node = format!("/read/desk/{desk}/layout");
     let first = get(&kernel, &node)["chart_pane_id"].as_u64().unwrap();
-    post(
-        &kernel,
-        &format!("desk/{desk}/layout/set_kind"),
+    let verb = |name: &str, body: Value| post(&kernel, &format!("desk/{desk}/{name}"), body, 200);
+    verb(
+        "layout/set_kind",
         json!({"pane_id": first, "kind": "ladder"}),
-        200,
     );
     let now = get(&kernel, &node);
     assert_eq!(now["chart_pane_id"], Value::Null);
     assert_eq!(pane(&now, first)["kind"], "ladder");
-}
 
-/// A desk whose layout holds no chart still makes new desks (they open on its fallback binding).
-#[test]
-fn a_desk_with_no_chart_still_makes_new_desks() {
-    let kernel = boot();
-    let desk = first_desk(&kernel);
-    let node = format!("/read/desk/{desk}/layout");
-    let first = get(&kernel, &node)["chart_pane_id"].as_u64().unwrap();
-    post(
-        &kernel,
-        &format!("desk/{desk}/layout/set_kind"),
-        json!({"pane_id": first, "kind": "ladder"}),
-        200,
-    );
-    assert_eq!(get(&kernel, &node)["chart_pane_id"], Value::Null);
     post(&kernel, "desks/new", json!({"name": "after"}), 200);
-}
 
-/// A chart added with no symbol or timeframe, on a desk with no chart, opens on the desk's last binding.
-#[test]
-fn a_chart_added_bare_to_a_desk_with_no_chart_opens() {
-    let kernel = boot();
-    let desk = first_desk(&kernel);
-    let node = format!("/read/desk/{desk}/layout");
-    let first = get(&kernel, &node)["chart_pane_id"].as_u64().unwrap();
-    let verb =
-        |name: &str, body: Value| post(&kernel, &format!("desk/{desk}/layout/{name}"), body, 200);
-    verb("set_kind", json!({"pane_id": first, "kind": "ladder"}));
-    let added = verb("add_pane", json!({"kind": "chart"}))["pane_ids"][0].clone();
+    // `add_pane` binds off the active desk, which the new one became.
+    verb("switch", json!({}));
+    assert_eq!(get(&kernel, &node)["chart_pane_id"], Value::Null);
+    let added = verb("layout/add_pane", json!({"kind": "chart"}))["pane_ids"][0].clone();
     let read = get(&kernel, &node);
     assert_eq!(read["chart_pane_id"], added, "{read}");
-    let pane = read["panes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["paneId"] == added)
-        .cloned();
+    let chart = pane(&read, added.as_u64().unwrap());
     assert!(
-        pane.is_some_and(|p| p["symbol"].is_string() && p["timeframe"].is_string()),
+        chart["symbol"].is_string() && chart["timeframe"].is_string(),
         "{read}"
     );
 }

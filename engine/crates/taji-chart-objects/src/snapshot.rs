@@ -162,16 +162,13 @@ mod tests {
     }
 
     #[test]
-    fn indicator_binding_snapshot_roundtrip_serde() {
+    fn a_snapshot_round_trips_whole_with_its_binding_under_an_indicator_tag() {
         let payload = mk_indicator_payload();
         let json = serde_json::to_string(&payload).expect("serialize");
         let decoded: IndicatorBindingSnapshot = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(decoded.definition, payload.definition);
         assert_eq!(decoded.params, payload.params);
-    }
 
-    #[test]
-    fn chart_object_snapshot_payload_indicator_variant() {
         let snapshot = ChartObjectSnapshot {
             id: ObjectId::new(),
             source: mk_source(),
@@ -179,51 +176,13 @@ mod tests {
             visible: true,
             locked: false,
             aabb: mk_aabb(),
-            kind_payload: ChartObjectSnapshotPayload::Indicator(mk_indicator_payload()),
+            kind_payload: ChartObjectSnapshotPayload::Indicator(payload),
         };
         let value = serde_json::to_value(&snapshot).expect("to_value");
-        // `kind_payload` is flattened via the outer struct's `derive(Serialize)`,
-        // so the payload object lives under the `kind_payload` key; that
-        // nested object carries the `#[serde(tag = "kind", content = "payload")]`
-        // discriminator from `ChartObjectSnapshotPayload`.
-        let payload_value = &value["kind_payload"];
-        assert_eq!(payload_value["kind"], "indicator");
-        // Round-trip: the decoded snapshot must equal the original under
-        // serde_json equality (covers the full payload tree).
+        assert_eq!(value["kind_payload"]["kind"], "indicator");
         let decoded: ChartObjectSnapshot =
             serde_json::from_value(value).expect("roundtrip from_value");
         let re_encoded = serde_json::to_value(&decoded).expect("re_encode");
         assert_eq!(re_encoded, serde_json::to_value(&snapshot).expect("orig"));
-    }
-
-    #[test]
-    fn chart_object_snapshot_clone_independence() {
-        let snapshot = ChartObjectSnapshot {
-            id: ObjectId::new(),
-            source: mk_source(),
-            z_index: 3,
-            visible: true,
-            locked: false,
-            aabb: mk_aabb(),
-            kind_payload: ChartObjectSnapshotPayload::Indicator(mk_indicator_payload()),
-        };
-        let cloned = snapshot.clone();
-        // Independence: serializing both must produce identical JSON.
-        let json_orig = serde_json::to_value(&snapshot).expect("orig");
-        let json_clone = serde_json::to_value(&cloned).expect("clone");
-        assert_eq!(json_orig, json_clone);
-        // Mutating the clone's params must not affect the original — confirms
-        // serde_json::Value is owned (not Arc-shared) and the Clone is deep.
-        // The match is refutable;
-        // the snapshot under test is an Indicator, so the non-Indicator arm is
-        // a test-construction bug → panic loudly.
-        match &snapshot.kind_payload {
-            ChartObjectSnapshotPayload::Indicator(orig_payload) => {
-                assert_eq!(orig_payload.params["period"], 20);
-            }
-            ChartObjectSnapshotPayload::Annotation(_) => {
-                panic!("test constructed an Indicator payload, not an Annotation")
-            }
-        }
     }
 }

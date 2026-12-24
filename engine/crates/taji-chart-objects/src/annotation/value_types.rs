@@ -392,57 +392,43 @@ pub(super) fn hash_anchor(a: &Anchor, h: &mut impl core::hash::Hasher) {
 mod tests {
     use super::*;
 
+    /// Internally tagged: `Pane` is an object under its `kind`, where a newtype
+    /// `Pane(u32)` would be a bare number that cannot read back.
     #[test]
-    fn anchor_serde_tag_roundtrip() {
-        for a in [
-            Anchor::PriceOnly { price: 1.0 },
-            Anchor::TimePrice {
-                time: 1000.0,
-                price: 2.0,
-            },
-            Anchor::TimeOnly { time: 1000.0 },
-            Anchor::TimeRange {
-                start: 1000.0,
-                end: 1060.0,
-            },
+    fn an_anchor_and_a_scope_round_trip_under_an_internal_kind_tag() {
+        for (kind, a) in [
+            ("price_only", Anchor::PriceOnly { price: 1.0 }),
+            (
+                "time_price",
+                Anchor::TimePrice {
+                    time: 1000.0,
+                    price: 2.0,
+                },
+            ),
+            ("time_only", Anchor::TimeOnly { time: 1000.0 }),
+            (
+                "time_range",
+                Anchor::TimeRange {
+                    start: 1000.0,
+                    end: 1060.0,
+                },
+            ),
         ] {
             let j = serde_json::to_string(&a).unwrap();
             assert_eq!(serde_json::from_str::<Anchor>(&j).unwrap(), a);
+            assert!(j.contains(&format!("\"kind\":\"{kind}\"")), "json: {j}");
         }
-    }
-
-    #[test]
-    fn anchor_uses_internal_kind_tag() {
-        let j = serde_json::to_string(&Anchor::TimePrice {
-            time: 1000.0,
-            price: 2.0,
-        })
-        .unwrap();
-        // Internally-tagged snake_case discriminant — regression guard so a
-        // future refactor doesn't silently flip to externally-tagged JSON.
-        assert!(j.contains("\"kind\":\"time_price\""), "json: {j}");
-    }
-
-    #[test]
-    fn annotation_scope_serde_roundtrip() {
-        for s in [
-            AnnotationScope::Pane { pane_id: 7 },
-            AnnotationScope::Desk,
-            AnnotationScope::Global,
+        for (kind, s) in [
+            ("pane", AnnotationScope::Pane { pane_id: 7 }),
+            ("desk", AnnotationScope::Desk),
+            ("global", AnnotationScope::Global),
         ] {
             let j = serde_json::to_string(&s).unwrap();
             assert_eq!(serde_json::from_str::<AnnotationScope>(&j).unwrap(), s);
+            assert!(j.contains(&format!("\"kind\":\"{kind}\"")), "json: {j}");
         }
-    }
-
-    #[test]
-    fn annotation_scope_pane_is_object_not_number() {
-        // The struct-variant fix: `Pane` must serialize as a tagged object so
-        // internal tagging works. A newtype `Pane(u32)` would emit a bare
-        // number and fail to round-trip through `#[serde(tag = "kind")]`.
-        let j = serde_json::to_string(&AnnotationScope::Pane { pane_id: 7 }).unwrap();
-        assert!(j.contains("\"kind\":\"pane\""), "json: {j}");
-        assert!(j.contains("\"pane_id\":7"), "json: {j}");
+        let pane = serde_json::to_string(&AnnotationScope::Pane { pane_id: 7 }).unwrap();
+        assert!(pane.contains("\"pane_id\":7"), "json: {pane}");
     }
 
     #[test]

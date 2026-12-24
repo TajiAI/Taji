@@ -262,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn ingest_rejection_serializes_with_snake_case_code() {
+    fn a_rejection_serializes_what_it_holds_and_omits_what_it_lacks() {
         let rej = IngestRejection::single(
             "chart.add_annotation",
             SchemaViolation::new(
@@ -282,10 +282,7 @@ mod tests {
         assert!(!j.contains("suggestion"), "{j}");
         // Round-trips.
         assert_eq!(serde_json::from_str::<IngestRejection>(&j).unwrap(), rej);
-    }
 
-    #[test]
-    fn anonymous_rejection_omits_command_kind() {
         let rej = IngestRejection::anonymous(SchemaViolation::with_suggestion(
             ViolationCode::UnknownKind,
             "",

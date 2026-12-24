@@ -640,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn envelope_and_trade_update_decode_the_real_fixture() {
+    fn a_trade_update_translates_whole_and_a_missing_price_or_time_is_never_made_up() {
         // A paper frame's shape: top level is {stream, data}; data.order is
         // the full Alpaca order object (decodes directly into AlpacaOrder).
         let env: WsEnvelope = serde_json::from_str(FILL_FIXTURE).expect("envelope must decode");
@@ -654,15 +654,10 @@ mod tests {
         assert_eq!(d.order.status, "filled");
         assert_eq!(d.order.filled_qty, "1");
         assert_eq!(d.order.filled_avg_price.as_deref(), Some("10.50"));
-    }
 
-    #[test]
-    fn fixture_fill_frame_produces_the_correct_order_update() {
-        let d = fixture_trade_update();
         let received_at = taji_plugin::clock::now();
         let update = trade_update_to_order_update(ACCOUNT_ID, &d, received_at)
             .expect("the real fill fixture must produce an OrderStateUpdate");
-
         assert_eq!(
             update.broker_order_id,
             "00000000-0000-0000-0000-000000000404"
@@ -674,83 +669,61 @@ mod tests {
         assert_eq!(update.filled_qty, Decimal::ONE);
         assert_eq!(update.avg_fill_price, Some(Decimal::new(1050, 2)));
         assert_eq!(update.instrument_id.as_deref(), Some("F"));
-    }
 
-    #[test]
-    fn fill_frame_empty_order_id_is_loud_dropped_not_defaulted() {
-        let mut d = fixture_trade_update();
-        d.order.id = String::new();
-        assert!(
-            trade_update_to_order_update(ACCOUNT_ID, &d, taji_plugin::clock::now()).is_none(),
-            "an update with an empty order.id must never be emitted"
-        );
-    }
-
-    /// The `F` fixture is `order_class: ""`, so this is the non-mleg half of the
-    /// guard: no symbol and no mleg class is still a zero-default frame.
-    #[test]
-    fn fill_frame_empty_symbol_is_loud_dropped() {
-        let mut d = fixture_trade_update();
-        d.order.symbol = String::new();
-        assert!(trade_update_to_order_update(ACCOUNT_ID, &d, taji_plugin::clock::now()).is_none());
-    }
-
-    #[test]
-    fn fill_frame_unparseable_filled_qty_is_loud_dropped_not_zeroed() {
-        let mut d = fixture_trade_update();
-        d.order.filled_qty = "not-a-number".to_string();
-        assert!(trade_update_to_order_update(ACCOUNT_ID, &d, taji_plugin::clock::now()).is_none());
-    }
-
-    #[test]
-    fn fill_frame_unparseable_avg_price_is_loud_dropped_not_zeroed() {
-        let mut d = fixture_trade_update();
-        d.order.filled_avg_price = Some("not-a-number".to_string());
-        assert!(trade_update_to_order_update(ACCOUNT_ID, &d, taji_plugin::clock::now()).is_none());
-    }
-
-    #[test]
-    fn missing_avg_price_is_none_not_a_phantom_zero() {
-        let mut d = fixture_trade_update();
-        d.order.filled_avg_price = None;
-        let update =
-            trade_update_to_order_update(ACCOUNT_ID, &d, taji_plugin::clock::now()).unwrap();
+        let mut no_price = fixture_trade_update();
+        no_price.order.filled_avg_price = None;
+        let update = trade_update_to_order_update(ACCOUNT_ID, &no_price, received_at).unwrap();
         assert!(
             update.avg_fill_price.is_none(),
             "must be None, never a phantom $0 fill"
         );
-    }
 
-    #[test]
-    fn unmapped_status_is_loud_dropped() {
-        let mut d = fixture_trade_update();
-        d.order.status = "some_future_alpaca_status".to_string();
-        assert!(trade_update_to_order_update(ACCOUNT_ID, &d, taji_plugin::clock::now()).is_none());
-    }
-
-    /// An OCO's stop child rests `held` until its sibling resolves (measured on paper
-    /// 2026-10-06, a WARN per arm); no raw frame was captured, so this mutates the fill
-    /// fixture to the child's REST shape (`broker.rs`'s `OCO_NESTED_FIXTURE`).
-    #[test]
-    fn held_child_frame_translates_as_acked() {
-        let mut d = fixture_trade_update();
-        d.order.status = "held".to_string();
-        d.order.filled_qty = "0".to_string();
-        d.order.filled_avg_price = None;
-        let u = trade_update_to_order_update(ACCOUNT_ID, &d, taji_plugin::clock::now())
+        // An OCO's stop child rests `held` until its sibling resolves (measured on paper
+        // 2026-10-06, a WARN per arm); no raw frame was captured, so this mutates the fill
+        // fixture to the child's REST shape (`broker.rs`'s `OCO_NESTED_FIXTURE`).
+        let mut held = fixture_trade_update();
+        held.order.status = "held".to_string();
+        held.order.filled_qty = "0".to_string();
+        held.order.filled_avg_price = None;
+        let u = trade_update_to_order_update(ACCOUNT_ID, &held, received_at)
             .expect("a held child frame must translate, not drop");
         assert_eq!(u.state, OrderState::Acked);
         assert_eq!(u.filled_qty, Decimal::ZERO);
+
+        let mut no_ts = fixture_trade_update();
+        no_ts.timestamp = None;
+        let update = trade_update_to_order_update(ACCOUNT_ID, &no_ts, received_at)
+            .expect("a missing timestamp is NOT critical -- must still produce an update");
+        assert_eq!(update.ts, received_at);
     }
 
     #[test]
-    fn missing_timestamp_falls_back_to_receipt_time_with_a_warn_not_a_hard_drop() {
-        let mut d = fixture_trade_update();
-        d.timestamp = None;
-        let received_at = taji_plugin::clock::now();
-        let update = trade_update_to_order_update(ACCOUNT_ID, &d, received_at)
-            .expect("a missing timestamp is NOT critical -- must still produce an update");
-        assert_eq!(update.ts, received_at);
+    fn a_trade_update_with_a_bad_critical_field_is_dropped_never_defaulted() {
+        type Break = fn(&mut TradeUpdateData);
+        let cases: [(&str, Break); 5] = [
+            ("empty order.id", |d| d.order.id = String::new()),
+            // The `F` fixture is `order_class: ""`, so this is the non-mleg half of the guard.
+            ("empty non-mleg order.symbol", |d| {
+                d.order.symbol = String::new();
+            }),
+            ("unparseable filled_qty", |d| {
+                d.order.filled_qty = "not-a-number".to_string();
+            }),
+            ("unparseable filled_avg_price", |d| {
+                d.order.filled_avg_price = Some("not-a-number".to_string());
+            }),
+            ("unmapped order.status", |d| {
+                d.order.status = "some_future_alpaca_status".to_string();
+            }),
+        ];
+        for (case, break_it) in cases {
+            let mut d = fixture_trade_update();
+            break_it(&mut d);
+            assert!(
+                trade_update_to_order_update(ACCOUNT_ID, &d, taji_plugin::clock::now()).is_none(),
+                "{case}: the update must never be emitted"
+            );
+        }
     }
 
     #[test]
@@ -779,19 +752,27 @@ mod tests {
         assert_eq!(map_alpaca_status("SomeBrandNewStatus"), None);
     }
 
+    /// A frame that is no trade update sends none and panics nothing, though it carry a
+    /// fill's own data under another stream; the fill on `trade_updates` is sent.
     #[test]
-    fn unknown_stream_and_malformed_frame_do_not_panic_the_dispatcher() {
-        let (tx, _rx) = broadcast::channel(8);
-        // Malformed JSON -- must log + return, not panic.
-        handle_frame(b"not json", ACCOUNT_ID, &tx);
-        // Well-formed envelope, unrecognized stream -- must log + return.
-        handle_frame(br#"{"stream":"something_else","data":{}}"#, ACCOUNT_ID, &tx);
-        // Well-formed trade_updates envelope, malformed data -- must log + return.
-        handle_frame(
-            br#"{"stream":"trade_updates","data":{"bogus":true}}"#,
-            ACCOUNT_ID,
-            &tx,
-        );
+    fn a_frame_off_the_trade_updates_stream_or_malformed_sends_no_update() {
+        let on = |stream: &str| FILL_FIXTURE.replace("trade_updates", stream);
+        for (case, frame, sent) in [
+            ("no JSON", "not json".to_string(), None),
+            ("an unrecognized stream", on("something_else"), None),
+            ("a late authorization", on("authorization"), None),
+            ("a listening ack", on("listening"), None),
+            (
+                "malformed data",
+                r#"{"stream":"trade_updates","data":{"bogus":true}}"#.to_string(),
+                None,
+            ),
+            ("a fill", on("trade_updates"), Some(OrderState::Filled)),
+        ] {
+            let (tx, mut rx) = broadcast::channel(8);
+            handle_frame(frame.as_bytes(), ACCOUNT_ID, &tx);
+            assert_eq!(rx.try_recv().ok().map(|u| u.state), sent, "{case}");
+        }
     }
 
     #[test]

@@ -1127,8 +1127,13 @@ mod tests {
         assert!(run::plan(&unset, to).unwrap_err().contains("from_utc"));
     }
 
+    /// An earnings window starts at the close before its report: bmo the
+    /// prior session's, amc the report day's, an untimed row's the bar before
+    /// entry. Run with `each_event`, each timed case reads its implied move
+    /// at that close, 16:00 in New York (21:00Z in winter), until five
+    /// minutes past it; an untimed row reads none.
     #[test]
-    fn earnings_windows_start_at_the_close_before_the_report() {
+    fn an_earnings_window_starts_at_the_close_before_its_report_and_reads_its_implied_move_there() {
         let bars = bars(60);
         // Mondays; a date-only row enters on Tuesday.
         let (bmo, amc) = (20, 30);
@@ -1137,46 +1142,30 @@ mod tests {
             earning(bars[amc].time, Some("amc"), None),
             earning(bars[40].time, None, None),
         ]);
-        let spec = spec(json!({
+        let windows = spec(json!({
             "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
             "measure": "window", "horizons": [1],
         }));
-        let m = with(&bars, &read, |cx| measured(&spec, cx));
+        let m = with(&bars, &read, |cx| measured(&windows, cx));
         let close = |i: usize| px::to_f64(bars[i].close);
         let window = |base: usize| close(base + 1) / close(base) - 1.0;
         let rets: Vec<f64> = (m.events.iter())
             .map(|e| e.outcomes[0].expect("fits").ret)
             .collect();
-        // bmo: the prior session's close; amc: the report day's; neither
-        // stated: the bar before entry.
         assert_eq!(rets, [window(bmo - 1), window(amc), window(40)]);
         assert_ne!(window(bmo - 1), window(bmo + 1));
-    }
 
-    /// An earnings study run with `each_event` reads each timed case's
-    /// implied move at its window's base close, 16:00 in New York (21:00Z in
-    /// winter), until five minutes past it: bmo the prior session's, amc the
-    /// report day's; an untimed row reads none.
-    #[test]
-    fn an_earnings_case_reads_its_implied_move_at_the_base_close() {
-        let bars = bars(60);
-        let (bmo, amc) = (20, 30);
-        let read = earnings_reader(vec![
-            earning(bars[bmo].time, Some("bmo"), None),
-            earning(bars[amc].time, Some("amc"), None),
-            earning(bars[40].time, None, None),
-        ]);
         let asked = RefCell::new(Vec::new());
         let implied = |symbol: &Subject, day: jiff::civil::Date, close: i64, until: i64| {
             (asked.borrow_mut()).push((symbol.to_string(), day.to_string(), close, until));
             Some(0.041)
         };
-        let spec = spec(json!({
-            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
-            "measure": "window", "horizons": [1], "each_event": true,
-        }));
-        let m = with_implied(&bars, &read, Some(&implied), |cx| measured(&spec, cx));
-        let close = |i: usize| bars[i].time + 21 * 3_600;
+        let each = Spec {
+            each_event: true,
+            ..windows
+        };
+        let m = with_implied(&bars, &read, Some(&implied), |cx| measured(&each, cx));
+        let closed = |i: usize| bars[i].time + 21 * 3_600;
         let day = |i: usize| date(bars[i].time).to_string();
         assert_eq!(
             asked.into_inner(),
@@ -1184,14 +1173,14 @@ mod tests {
                 (
                     "equity:AAPL".to_owned(),
                     day(bmo),
-                    close(bmo - 1),
-                    close(bmo - 1) + 300
+                    closed(bmo - 1),
+                    closed(bmo - 1) + 300
                 ),
                 (
                     "equity:AAPL".to_owned(),
                     day(amc),
-                    close(amc),
-                    close(amc) + 300
+                    closed(amc),
+                    closed(amc) + 300
                 ),
             ]
         );
@@ -1230,22 +1219,35 @@ mod tests {
     }
 
     #[test]
-    fn like_latest_keeps_rows_near_the_latest_of_its_sign() {
+    fn a_latest_predicate_keeps_the_rows_like_the_newest() {
         let bars = bars(60);
-        let surprises = [10.0, -10.0, 4.0, 12.0, 9.5, 9.0];
-        let rows: Vec<_> = (surprises.iter().enumerate())
-            .map(|(i, &s)| earning(bars[5 + i * 5].time, None, Some(s)))
-            .collect();
-        let read = earnings_reader(rows);
-        let spec = spec(json!({
-            "events": {"product": "earnings", "symbols": ["equity:AAPL"],
-                       "where": {"eps_surprise_pct": {"like_latest": {"within": 0.2}, "above": -100}}},
-            "horizons": [1],
-        }));
-        let m = with(&bars, &read, |cx| measured(&spec, cx));
-        // Within 20% of the latest, 9: 10, 9.5 and 9 itself.
-        let entered: Vec<i64> = m.events.iter().map(|e| e.at).collect();
-        assert_eq!(entered, [bars[6].time, bars[26].time, bars[31].time]);
+        let surprises = [10.0, -10.0, 4.0, 12.0, 9.5, 9.0].map(|s| (None, Some(s)));
+        let timings = ["bmo", "amc", "bmo", "amc", "bmo"].map(|t| (Some(t), None));
+        for (filter, cells, kept) in [
+            (
+                // Within 20% of the latest, 9, and of its sign: 10, 9.5 and 9 itself.
+                json!({"eps_surprise_pct": {"like_latest": {"within": 0.2}, "above": -100}}),
+                &surprises[..],
+                [6, 26, 31],
+            ),
+            (
+                json!({"timing": {"eq_latest": true}}),
+                &timings[..],
+                [6, 16, 26],
+            ),
+        ] {
+            let rows: Vec<_> = (cells.iter().enumerate())
+                .map(|(i, &(timing, surprise))| earning(bars[5 + i * 5].time, timing, surprise))
+                .collect();
+            let read = earnings_reader(rows);
+            let spec = spec(json!({
+                "events": {"product": "earnings", "symbols": ["equity:AAPL"], "where": filter},
+                "horizons": [1],
+            }));
+            let m = with(&bars, &read, |cx| measured(&spec, cx));
+            let entered: Vec<i64> = m.events.iter().map(|e| e.at).collect();
+            assert_eq!(entered, kept.map(|i| bars[i].time), "{filter}");
+        }
     }
 
     /// A `column` feature reads each event's own row: a null puts the event
@@ -1295,20 +1297,37 @@ mod tests {
         assert!(run::plan(&listed, MONDAY).unwrap_err().starts_with("C4: "));
     }
 
-    /// A `column` feature compares a number: a column of text is refused,
-    /// not read as unread at every event.
+    /// A `where` on a column the rows lack, and a `column` feature, which
+    /// compares a number, on a column of text: refused, not read as unread at
+    /// every event.
     #[test]
-    fn a_column_feature_on_a_column_of_no_number_is_refused() {
-        let bars = bars(40);
-        let read = earnings_reader(vec![earning(bars[10].time, Some("bmo"), Some(0.05))]);
-        let spec = spec(json!({
-            "events": {"product": "earnings", "symbols": ["equity:AAPL"]},
-            "horizons": [1],
-            "splits": [{"of": {"column": "timing"}, "above": 0}],
-        }));
-        let study = with(&bars, &read, |cx| run::run(spec, cx)).expect("runs");
-        let text = study.card.text();
-        assert!(text.contains("timing is not a number"), "{text}");
+    fn a_column_the_rows_lack_or_a_feature_on_a_column_of_text_is_a_gap() {
+        for (n, row, body, why) in [
+            (
+                30,
+                (5, None, None),
+                json!({"events": {"product": "earnings", "symbols": ["equity:AAPL"],
+                                  "where": {"nope": {"above": 0}}}}),
+                "earnings has no column nope",
+            ),
+            (
+                40,
+                (10, Some("bmo"), Some(0.05)),
+                json!({"events": {"product": "earnings", "symbols": ["equity:AAPL"]},
+                       "horizons": [1],
+                       "splits": [{"of": {"column": "timing"}, "above": 0}]}),
+                "timing is not a number: a column feature compares a numeric column",
+            ),
+        ] {
+            let bars = bars(n);
+            let (i, timing, surprise) = row;
+            let read = earnings_reader(vec![earning(bars[i].time, timing, surprise)]);
+            let study = with(&bars, &read, |cx| run::run(spec(body), cx)).expect("runs");
+            let text = study.card.text();
+            assert_eq!(study.card.gaps[0].why, why, "{text}");
+            assert!(text.contains(why), "{text}");
+        }
+        assert!(product("bars").is_err());
     }
 
     /// `touches` on a column of each event's row tests that row's own level;
@@ -1365,23 +1384,6 @@ mod tests {
         );
         let reaches = m.base[0].reaches.as_ref().expect("kept for the mean");
         assert_eq!((reaches.len(), reaches[10]), (38, [99.5, 102.0]));
-    }
-
-    #[test]
-    fn eq_latest_keeps_rows_whose_cell_is_the_latests() {
-        let bars = bars(60);
-        let rows: Vec<_> = (["bmo", "amc", "bmo", "amc", "bmo"].iter().enumerate())
-            .map(|(i, &timing)| earning(bars[5 + i * 5].time, Some(timing), None))
-            .collect();
-        let read = earnings_reader(rows);
-        let spec = spec(json!({
-            "events": {"product": "earnings", "symbols": ["equity:AAPL"],
-                       "where": {"timing": {"eq_latest": true}}},
-            "horizons": [1],
-        }));
-        let m = with(&bars, &read, |cx| measured(&spec, cx));
-        let entered: Vec<i64> = m.events.iter().map(|e| e.at).collect();
-        assert_eq!(entered, [bars[6].time, bars[16].time, bars[26].time]);
     }
 
     /// A plane whose every read its one linked provider refuses.
@@ -1467,55 +1469,33 @@ mod tests {
 
     #[test]
     fn a_read_of_exactly_the_limit_is_whole_unless_the_limit_cut_it() {
-        let g = Get {
-            from: Some(MONDAY),
-            at: Some(MONDAY + 86_400),
-            limit: Some(MAX_LIMIT),
-            ..Get::new(
-                DataProduct::Earnings,
-                vec![crate::it("equity:AAPL")],
-                MONDAY + 86_400,
-            )
+        let to = MONDAY + 86_400;
+        let read = |limit: usize, at: Option<i64>, clamped: bool| {
+            let g = Get {
+                from: Some(MONDAY),
+                at,
+                limit: Some(limit),
+                ..Get::new(DataProduct::Earnings, vec![crate::it("equity:AAPL")], to)
+            };
+            let plane = Full {
+                rows: limit,
+                clamped,
+            };
+            let served = hub_served(&plane, to)(&g);
+            served
+                .map(|parts| (parts.iter().map(|part| part.batch.num_rows())).sum::<usize>())
+                .map_err(|unread| unread.why)
         };
-        let whole = Full {
-            rows: MAX_LIMIT,
-            clamped: false,
-        };
-        let parts = hub_served(&whole, MONDAY + 86_400)(&g).expect("whole");
+        assert_eq!(read(MAX_LIMIT, Some(to), false), Ok(MAX_LIMIT));
         assert_eq!(
-            parts
-                .iter()
-                .map(|part| part.batch.num_rows())
-                .sum::<usize>(),
-            MAX_LIMIT
-        );
-        let cut = Full {
-            rows: MAX_LIMIT,
-            clamped: true,
-        };
-        let why = hub_served(&cut, MONDAY + 86_400)(&g).expect_err("cut").why;
-        assert_eq!(
-            why,
-            "earnings holds more than 10000 rows in one read: narrow from_utc and to_utc"
-        );
-    }
-
-    #[test]
-    fn a_read_naming_its_own_limit_is_answered_by_its_first_rows() {
-        let g = Get {
-            from: Some(MONDAY),
-            limit: Some(1),
-            ..Get::new(
-                DataProduct::Earnings,
-                vec![crate::it("equity:AAPL")],
-                MONDAY + 86_400,
+            read(MAX_LIMIT, Some(to), true),
+            Err(
+                "earnings holds more than 10000 rows in one read: narrow from_utc and to_utc"
+                    .to_owned()
             )
-        };
-        let cut = Full {
-            rows: 1,
-            clamped: true,
-        };
-        assert!(hub_served(&cut, MONDAY + 86_400)(&g).is_ok());
+        );
+        // An ask naming its own limit asked for its first rows: the cut is its answer.
+        assert_eq!(read(1, None, true), Ok(1));
     }
 
     fn quotes(rows: &[(f64, f64)]) -> Vec<Served> {
@@ -2137,19 +2117,6 @@ mod tests {
         assert_eq!(ats, periods, "each study read as of its period");
     }
 
-    #[test]
-    fn a_column_the_rows_lack_is_a_gap() {
-        let bars = bars(30);
-        let read = earnings_reader(vec![earning(bars[5].time, None, None)]);
-        let spec = spec(json!({
-            "events": {"product": "earnings", "symbols": ["equity:AAPL"],
-                       "where": {"nope": {"above": 0}}},
-        }));
-        let study = with(&bars, &read, |cx| run::run(spec, cx)).expect("runs");
-        assert_eq!(study.card.gaps[0].why, "earnings has no column nope");
-        assert!(product("bars").is_err());
-    }
-
     /// A row's knowable instant is read as an alert reads it
     /// ([`crate::indicators::knowable_ns`]): a timestamp `knowable_utc` in
     /// its unit, rounded up to the second; a row with only `ts_utc` at it.
@@ -2179,11 +2146,19 @@ mod tests {
         );
     }
 
-    /// A `trades` column on the tape (`tape=1s`) reads the tape's seconds:
-    /// `buy_volume` as of each end.
+    /// A column on the tape (`tape=1s`) reads the tape's seconds as of each
+    /// end, a row a second at most, so [`MAX_LIMIT`] seconds a read: four
+    /// hours of quotes in two reads, neither past the limit.
     #[test]
-    fn a_trades_tape_column_reads_its_seconds() {
-        use taji_brokerage::read::{TapedPrints, trades_tape_batch};
+    fn a_tape_column_reads_its_seconds_in_windows_the_limit_holds() {
+        use taji_brokerage::read::{QuoteRow, TapedPrints, quotes_batch, trades_tape_batch};
+        let column = |name: &str, column: &str| taji_pane_layout::ProductColumn {
+            name: name.into(),
+            column: column.into(),
+            words: [("tape".to_string(), json!("1s"))].into(),
+            label: None,
+        };
+        let spy = "equity:SPY".parse::<Subject>().unwrap();
         let second = |s: i64, buy: i64| TapedPrints {
             symbol: "SPY".into(),
             ts_init: s * 1_000_000_000,
@@ -2196,25 +2171,12 @@ mod tests {
                 trades_tape_batch(&[second(MONDAY + 1, 5), second(MONDAY + 2, 7)]).into(),
             ])
         };
-        let column = taji_pane_layout::ProductColumn {
-            name: "trades".into(),
-            column: "buy_volume".into(),
-            words: [("tape".to_string(), json!("1s"))].into(),
-            label: None,
-        };
-        let spy = "equity:SPY".parse::<Subject>().unwrap();
+        let volume = column("trades", "buy_volume");
         assert_eq!(
-            super::column(&column, &spy, MONDAY, &[MONDAY + 1, MONDAY + 3], &read),
+            super::column(&volume, &spy, MONDAY, &[MONDAY + 1, MONDAY + 3], &read),
             Ok(vec![5.0, 7.0])
         );
-    }
 
-    /// A tape column holds a row a second at most, so it is read
-    /// [`MAX_LIMIT`] seconds a read: four hours of quotes in two reads,
-    /// neither past the limit.
-    #[test]
-    fn a_quotes_tape_span_is_read_in_windows_the_limit_holds() {
-        use taji_brokerage::read::{QuoteRow, quotes_batch};
         let reads = RefCell::new(Vec::new());
         let read = |g: &Get| {
             let from = g.from.unwrap();
@@ -2230,16 +2192,10 @@ mod tests {
             assert!(rows.len() <= MAX_LIMIT, "clamped");
             Ok(vec![quotes_batch(&rows).into()])
         };
-        let column = taji_pane_layout::ProductColumn {
-            name: "quotes".into(),
-            column: "bid".into(),
-            words: [("tape".to_string(), json!("1s"))].into(),
-            label: None,
-        };
-        let spy = "equity:SPY".parse::<Subject>().unwrap();
+        let bid = column("quotes", "bid");
         let end = MONDAY + 4 * 3_600;
         assert_eq!(
-            super::column(&column, &spy, MONDAY, &[end - 1], &read),
+            super::column(&bid, &spy, MONDAY, &[end - 1], &read),
             Ok(vec![(4 * 3_600 - 1) as f64])
         );
         let reads = reads.into_inner();
@@ -2379,13 +2335,18 @@ mod tests {
     /// A trigger's `touches` level is the column it crossed, as it stood at
     /// each event's bar: the walls move between events, each touched or not
     /// on its own, so neither the newest wall nor any one wall scores alike.
+    /// A column the trigger does not read is C4's refusal.
     #[test]
     fn a_trigger_touches_the_wall_it_crossed_as_it_stood_then() {
         let bars = bars(60);
-        let spec = spec(
-            json!({"events": {"trigger": wall("crosses_up")}, "horizons": [1],
-            "hit": {"touches": {"level": {"column": "call_wall"}}}}),
-        );
+        let touching = |column: &str| {
+            spec(
+                json!({"events": {"trigger": wall("crosses_up")}, "horizons": [1],
+                "hit": {"touches": {"level": {"column": column}}}}),
+            )
+        };
+        let spec = touching("call_wall");
+        assert!(run::plan(&spec, MONDAY).is_ok());
         let (_, closed, ends) = classified(&bars, &spec);
         let row = |knowable: i64, wall: f64| json!({"knowable_utc": knowable, "ts_utc": knowable, "call_wall": wall, "net": 0.0});
         let mut rows = vec![row(closed[0].time, 1_000.0)];
@@ -2408,20 +2369,8 @@ mod tests {
             "{}",
             study.card.text()
         );
-    }
 
-    /// A `touches` level column the trigger does not read is C4's refusal.
-    #[test]
-    fn a_touches_column_the_trigger_does_not_read_is_refused() {
-        let touching = |column: &str| {
-            run::plan(
-                &spec(json!({"events": {"trigger": wall("crosses_up")},
-                    "hit": {"touches": {"level": {"column": column}}}})),
-                MONDAY,
-            )
-        };
-        assert!(touching("call_wall").is_ok());
-        let why = touching("net").expect_err("refused");
+        let why = run::plan(&touching("net"), MONDAY).expect_err("refused");
         assert!(
             why.starts_with("C4: net would be read as it is now"),
             "{why}"
@@ -2550,82 +2499,62 @@ mod tests {
 
     /// A study over a source's rows, some stated: an event from a stated row
     /// marks its card, which leads with the sentence, and the count since
-    /// Keep skips those events; with none stated, neither.
+    /// Keep skips those events, counting the pushed rows' as though no row
+    /// were stated; with none stated, neither.
     #[test]
     fn an_event_from_a_stated_row_marks_its_study_and_since_kept_skips_it() {
         let bars = bars(60);
-        let kept = bars[30].time;
-        let spec = spec(json!({
-            "events": {"product": "toy-s2.marks", "symbols": ["equity:AAPL"]},
-            "horizons": [1],
-        }));
-        let carried = run::Carried {
-            kept_utc: Some(kept),
-            ..run::Carried::default()
-        };
-        let product = marks();
-        for (stated, marked, since) in [(&[35, 45][..], true, 3), (&[], false, 5)] {
-            let rows: Vec<serde_json::Value> = (1..12)
-                .map(|i| {
-                    let t = bars[i * 5].time;
-                    json!({"knowable_utc": t, "ts_utc": t, "stated": stated.contains(&(i * 5))})
-                })
-                .collect();
-            let read =
-                move |_: &Get| Ok(vec![product.batch(&json!(rows)).expect("a batch").into()]);
-            let study =
-                with(&bars, &read, |cx| run::run_as(spec.clone(), &carried, cx)).expect("runs");
-            let card = &study.card;
-            assert_eq!(card.rows[0].scored.events, 11, "{}", card.text());
-            assert_eq!(
-                card.stated.as_deref(),
-                marked.then_some(stat::STATED),
-                "{}",
-                card.text()
-            );
-            let first = card.text().lines().next().map(str::to_owned);
-            assert_eq!(
-                first.as_deref() == Some(stat::STATED),
-                marked,
-                "{}",
-                card.text()
-            );
-            assert_eq!(card.since_kept.as_ref().map(|s| s.n), Some(since));
-        }
-    }
-
-    /// A stated event that takes the one position does not hide a pushed
-    /// event inside its horizon from the count since Keep: that count is
-    /// the pushed rows' as though no row were stated.
-    #[test]
-    fn a_stated_event_holding_the_position_leaves_a_pushed_one_counted_since_keep() {
-        let bars = bars(60);
-        let spec = spec(json!({
-            "events": {"product": "toy-s2.marks", "symbols": ["equity:AAPL"]},
-            "horizons": [5],
-        }));
         let carried = run::Carried {
             kept_utc: Some(bars[30].time),
             ..run::Carried::default()
         };
         let product = marks();
-        let rows: Vec<serde_json::Value> = [(32, true), (34, false)]
-            .map(|(i, stated)| {
-                let t = bars[i].time;
-                json!({"knowable_utc": t, "ts_utc": t, "stated": stated})
-            })
-            .into();
-        let read = move |_: &Get| Ok(vec![product.batch(&json!(rows)).expect("a batch").into()]);
-        let study = with(&bars, &read, |cx| run::run_as(spec.clone(), &carried, cx)).expect("runs");
-        let card = &study.card;
-        assert_eq!(
-            card.stated.as_deref(),
-            Some(stat::STATED),
-            "{}",
-            card.text()
-        );
-        let since = card.since_kept.as_ref().expect("kept");
-        assert_eq!(since.n, 1, "{}", card.text());
+        let fifths = |stated: &[usize]| -> Vec<(usize, bool)> {
+            (1..12)
+                .map(|i| (i * 5, stated.contains(&(i * 5))))
+                .collect()
+        };
+        for (case, horizon, rows, events, marked, since) in [
+            ("two of eleven stated", 1, fifths(&[35, 45]), 11, true, 3),
+            ("none stated", 1, fifths(&[]), 11, false, 5),
+            (
+                "a stated event holding the one position over a pushed one",
+                5,
+                vec![(32, true), (34, false)],
+                1,
+                true,
+                1,
+            ),
+        ] {
+            let spec = spec(json!({
+                "events": {"product": "toy-s2.marks", "symbols": ["equity:AAPL"]},
+                "horizons": [horizon],
+            }));
+            let rows: Vec<serde_json::Value> = (rows.into_iter())
+                .map(|(i, stated)| {
+                    let t = bars[i].time;
+                    json!({"knowable_utc": t, "ts_utc": t, "stated": stated})
+                })
+                .collect();
+            let read =
+                move |_: &Get| Ok(vec![product.batch(&json!(rows)).expect("a batch").into()]);
+            let study = with(&bars, &read, |cx| run::run_as(spec, &carried, cx)).expect("runs");
+            let card = &study.card;
+            let text = card.text();
+            assert_eq!(card.rows[0].scored.events, events, "{case}: {text}");
+            assert_eq!(
+                card.stated.as_deref(),
+                marked.then_some(stat::STATED),
+                "{case}: {text}"
+            );
+            assert_eq!(
+                text.lines().next() == Some(stat::STATED),
+                marked,
+                "{case}: {text}"
+            );
+            let counted = card.since_kept.as_ref().map(|s| s.n);
+            assert_eq!(counted, Some(since), "{case}: {text}");
+        }
     }
 
     /// The card of a study over `toy-s2.marks` under `world`, its bars
@@ -2679,13 +2608,17 @@ mod tests {
         card
     }
 
-    /// A study over a written plugin's product names its seated version
-    /// among the card's tools, and the provider of its bars, not the
-    /// plugin's own id, among its providers.
+    /// A study over a plugin's product names among its card's tools a written
+    /// one's seated version and a process one by its id, `taji` by origin
+    /// where this build shipped it; and among its providers that of its bars,
+    /// not the plugin's own id.
     #[test]
-    fn a_study_over_a_written_plugins_product_names_its_version_among_the_tools() {
-        let world = crate::plugin::readiness::World {
-            written: vec![crate::plugin::readiness::Writing {
+    fn a_study_over_a_plugins_product_names_the_plugin_among_its_tools() {
+        use crate::badge::Sourced;
+        use crate::catalog::Origin;
+        use crate::plugin::readiness::{World, Writing};
+        let written = World {
+            written: vec![Writing {
                 product: "toy-s2.marks".into(),
                 name: "toy-s2@3".into(),
                 reach: None,
@@ -2694,43 +2627,39 @@ mod tests {
             }],
             ..Default::default()
         };
-        let card = marks_card(&world);
-        assert_eq!(card.sources.providers, ["fakefeed"]);
-        assert_eq!(
-            card.sources.tools,
-            [crate::badge::Sourced::written("toy-s2@3".into(), None)]
-        );
-        assert_eq!(
-            card.sources.tools[0].said.as_deref(),
-            Some("Read toy-s2@3, written on this machine")
-        );
-    }
-
-    /// A study over a process plugin's product names the plugin among the
-    /// card's tools, `taji` by origin where this build shipped it.
-    #[test]
-    fn a_study_over_a_process_plugins_product_names_it_by_its_origin() {
-        use crate::catalog::Origin;
         let manifest = taji_plugin::Manifest::parse(
             "id = \"toy-s2\"\nname = \"Toy\"\nversion = \"0.1.0\"\n\n[process]\nrun = [\"main.ts\"]\n\n[process.bun]\n",
         );
-        for (shipped, origin) in [(true, Origin::Taji), (false, Origin::Plugin)] {
-            let world = crate::plugin::readiness::World {
-                plugins: vec![manifest.clone()],
-                shipped: if shipped {
-                    vec!["toy-s2".into()]
-                } else {
-                    Vec::new()
-                },
-                ..Default::default()
-            };
+        let process = |shipped: &[&str]| World {
+            plugins: vec![manifest.clone()],
+            shipped: shipped.iter().map(ToString::to_string).collect(),
+            ..Default::default()
+        };
+        for (world, tool, origin, said) in [
+            (
+                written,
+                Sourced::written("toy-s2@3".into(), None),
+                Origin::Yours,
+                "Read toy-s2@3, written on this machine",
+            ),
+            (
+                process(&["toy-s2"]),
+                Sourced::plugin("toy-s2".into(), true),
+                Origin::Taji,
+                "Read toy-s2: computed by toy-s2, not a Taji study",
+            ),
+            (
+                process(&[]),
+                Sourced::plugin("toy-s2".into(), false),
+                Origin::Plugin,
+                "Read toy-s2: computed by toy-s2, not a Taji study",
+            ),
+        ] {
             let card = marks_card(&world);
-            assert_eq!(card.sources.providers, ["fakefeed"]);
-            assert_eq!(
-                card.sources.tools,
-                [crate::badge::Sourced::plugin("toy-s2".into(), shipped)]
-            );
+            assert_eq!(card.sources.providers, ["fakefeed"], "{origin:?}");
+            assert_eq!(card.sources.tools, [tool], "{origin:?}");
             assert_eq!(card.sources.tools[0].origin, origin);
+            assert_eq!(card.sources.tools[0].said.as_deref(), Some(said));
         }
     }
 

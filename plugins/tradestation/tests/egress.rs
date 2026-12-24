@@ -144,18 +144,6 @@ async fn orders() {
     golden(&golden_at("orders"), &up.sent().await);
 }
 
-/// One bar stream's CONNECT.
-#[tokio::test]
-async fn stream() {
-    let up = Upstream::start().await;
-    up.answer(200, "").await;
-    let client = client(&up, Env::Live, reqwest::Client::new(), seeded(up.http()));
-    let it = "equity:AAPL".parse().expect("a subject");
-    let url = barstream::stream_url(&it, BarUnit::one_minute(), 10, None).expect("a url");
-    client.get_stream(&url).await.expect("opened");
-    golden(&golden_at("stream"), &up.sent().await);
-}
-
 /// On SIM with no token held: the mint, then the order POST on its token.
 #[tokio::test]
 async fn mint_ahead() {
@@ -190,7 +178,7 @@ async fn a_401_on_a_write_is_not_resent_and_mints_nothing() {
     golden(&golden_at("write_401"), &sent);
 }
 
-/// A stream opened, the refresh a 401 frame sequences, and the redial's
+/// A bar stream's CONNECT, the refresh a 401 frame sequences, and the redial's
 /// CONNECT on the new token.
 #[tokio::test]
 async fn a_stream_redial_after_a_refresh_carries_the_new_token() {
@@ -202,6 +190,7 @@ async fn a_stream_redial_after_a_refresh_carries_the_new_token() {
     let it = "equity:AAPL".parse().expect("a subject");
     let url = barstream::stream_url(&it, BarUnit::one_minute(), 10, None).expect("a url");
     client.get_stream(&url).await.expect("opened");
+    golden(&golden_at("stream"), &up.sent().await);
     client.refresh_token().await.expect("minted");
     client.get_stream(&url).await.expect("redialled");
     let bearers: Vec<_> = (up.sent().await.into_iter())

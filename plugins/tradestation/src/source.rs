@@ -3765,51 +3765,43 @@ pub(crate) mod tests {
         assert!(!grants.contains_key(&Option));
     }
 
-    /// The vendor's depth refusal is the plan's; a 401 of any other words, or
-    /// another status, is not.
+    /// The vendor's 401 `not entitled`, on a stream or a REST read, is the
+    /// plan's refusal; a 401 of any other words (an expired token's), or
+    /// another status, is the vendor's error.
     #[test]
     fn a_401_not_entitled_is_the_plans_refusal() {
+        use taji_plugin::vendor::VendorError;
         let api = |status, message: &str| TsError::Api {
             status,
             message: message.into(),
         };
-        assert!(super::entitlement_refused(&api(
-            401,
-            "Unauthorized: Market depth is not entitled."
-        )));
-        assert!(!super::entitlement_refused(&api(
-            401,
-            "Unauthorized: token expired"
-        )));
-        assert!(!super::entitlement_refused(&api(
-            403,
-            "Market depth is not entitled."
-        )));
-        assert!(!super::entitlement_refused(&TsError::InvalidRequest(
-            "not entitled".into()
-        )));
-        assert!(super::entitlement_refused(&TsError::StreamControl {
-            status: Some(401),
-            message: "not entitled".into(),
-        }));
-    }
-
-    /// A REST read's 401 `not entitled` is the plan's refusal; an expired
-    /// token's 401 is the vendor's error.
-    #[test]
-    fn a_401_not_entitled_read_is_a_plan_refusal() {
-        let api = |message: &str| TsError::Api {
-            status: 401,
-            message: message.into(),
-        };
-        assert!(matches!(
-            super::ts_error(api("Unauthorized: Market depth is not entitled.")),
-            taji_plugin::vendor::VendorError::PlanRefused(_)
-        ));
-        assert!(matches!(
-            super::ts_error(api("Unauthorized: token expired")),
-            taji_plugin::vendor::VendorError::Vendor(_)
-        ));
+        for (error, plans) in [
+            (
+                api(401, "Unauthorized: Market depth is not entitled."),
+                true,
+            ),
+            (
+                TsError::StreamControl {
+                    status: Some(401),
+                    message: "not entitled".into(),
+                },
+                true,
+            ),
+            (api(401, "Unauthorized: token expired"), false),
+            (api(403, "Market depth is not entitled."), false),
+            (TsError::InvalidRequest("not entitled".into()), false),
+        ] {
+            assert_eq!(super::entitlement_refused(&error), plans, "{error}");
+            let read = super::ts_error(error);
+            assert!(
+                match &read {
+                    VendorError::PlanRefused(_) => plans,
+                    VendorError::Vendor(_) => !plans,
+                    _ => false,
+                },
+                "{read:?}"
+            );
+        }
     }
 
     use serde_json::{Value, json};
@@ -3887,24 +3879,12 @@ pub(crate) mod tests {
         assert_eq!(futures_criteria(" mnq "), "C=FU&R=MNQ");
     }
 
-    /// A root's search lists its dated `Future` rows, not its options.
-    #[test]
-    fn a_roots_listing_is_its_future_rows() {
-        let search = json!([
-            {"Name": "MNQZ26", "Category": "Future"},
-            {"Name": "MNQZ26 C30750", "Category": "FutureOption"},
-            {"Name": "MNQH27", "Category": "Future"},
-        ]);
-        assert_eq!(listed(&search), ["MNQZ26", "MNQH27"]);
-        assert!(listed(&json!({"Error": "none"})).is_empty());
-    }
-
     /// The 14 `Future` rows `C=FU&R=MNQ` answered on SIM (2026-10-08): the
-    /// root's continuous `@MNQ` stays; `@MNQZ26` and the `.D` day-session
-    /// variants are no contract.
+    /// root's continuous `@MNQ` stays; `@MNQZ26`, the `.D` day-session
+    /// variants and the root's options are no contract.
     #[test]
     fn a_roots_listing_is_its_dated_contracts_only() {
-        let search: Value = [
+        let mut search: Vec<Value> = [
             "@MNQ",
             "@MNQ.D",
             "@MNQZ26",
@@ -3923,10 +3903,14 @@ pub(crate) mod tests {
         .iter()
         .map(|name| json!({"Name": name, "Category": "Future"}))
         .collect();
+        for name in ["MNQZ26 C30750", "MNQU26"] {
+            search.insert(5, json!({"Name": name, "Category": "FutureOption"}));
+        }
         assert_eq!(
-            listed(&search),
+            listed(&Value::from(search)),
             ["@MNQ", "MNQZ26", "MNQH27", "MNQM27", "MNQU27", "MNQZ27"]
         );
+        assert!(listed(&json!({"Error": "none"})).is_empty());
     }
 
     /// A `Schedule` `PriceFormat` (v3 spec: `Increment` "applies to the `Simple`
@@ -4021,73 +4005,82 @@ pub(crate) mod tests {
         tokio::time::sleep(COALESCE * 3).await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_hundred_and_one_symbols_open_two_connections() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let held: Vec<_> = (0..101)
-            .map(|n| member(&groups, &open, &format!("S{n:03}")))
-            .collect();
-        window().await;
-        let sizes: Vec<usize> = opened(&conns).iter().map(Vec::len).collect();
-        assert_eq!(sizes, [100, 1]);
-        drop(held);
-    }
-
     /// The hub joins a list a symbol at a time, tens of ms apart (120
     /// equities joined over 10 s on SIM, 2026-10-19): joins closer than the
-    /// window cost one open however long they run.
+    /// window cost one open for each hundred symbols.
     #[tokio::test(start_paused = true)]
-    async fn joins_paced_inside_the_window_open_once() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let mut held = Vec::new();
-        for n in 0..10 {
-            held.push(member(&groups, &open, &format!("S{n}")));
-            tokio::time::sleep(COALESCE / 3).await;
+    async fn joins_inside_the_window_open_once_for_each_hundred_symbols() {
+        let named = |n: usize| -> Vec<String> { (0..n).map(|n| format!("S{n:03}")).collect() };
+        for (case, symbols, pace) in [
+            (
+                "five at once",
+                ["A", "B", "C", "D", "E"].map(String::from).to_vec(),
+                None,
+            ),
+            (
+                "ten a third of a window apart",
+                named(10),
+                Some(COALESCE / 3),
+            ),
+            ("a hundred and one at once", named(101), None),
+        ] {
+            let (open, conns) = fake();
+            let groups = spawn_groups(&here);
+            let mut held = Vec::new();
+            for symbol in &symbols {
+                held.push(member(&groups, &open, symbol));
+                if let Some(pace) = pace {
+                    tokio::time::sleep(pace).await;
+                }
+            }
+            window().await;
+            let hundreds: Vec<&[String]> = symbols.chunks(100).collect();
+            assert_eq!(opened(&conns), hundreds, "{case}");
         }
-        window().await;
-        assert_eq!(opened(&conns).len(), 1, "{:?}", opened(&conns));
     }
 
-    /// Joins further apart than the window reopen the group at most once a
-    /// `REOPEN_GAP`, the last open holding every member.
+    /// Joins that keep coming, each inside the last one's window or past it,
+    /// still open by `REOPEN_GAP` after the first and no more often than once
+    /// a gap, the last open holding every member.
     #[tokio::test(start_paused = true)]
-    async fn joins_paced_past_the_window_reopen_at_most_once_a_gap() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let mut held = Vec::new();
-        let start = tokio::time::Instant::now();
-        for n in 0..6 {
-            held.push(member(&groups, &open, &format!("S{n}")));
-            tokio::time::sleep(COALESCE * 8 / 5).await;
+    async fn joins_that_keep_coming_open_within_a_gap_and_at_most_once_a_gap() {
+        for (case, joins, pace) in [
+            ("past the window", 6, COALESCE * 8 / 5),
+            ("inside the window", 15, COALESCE * 4 / 5),
+        ] {
+            let (open, conns) = fake();
+            let groups = spawn_groups(&here);
+            let mut held = Vec::new();
+            let start = tokio::time::Instant::now();
+            let mut first = None;
+            for n in 0..joins {
+                held.push(member(&groups, &open, &format!("S{n:02}")));
+                tokio::time::sleep(pace).await;
+                if first.is_none() && !opened(&conns).is_empty() {
+                    first = Some(start.elapsed());
+                }
+            }
+            window().await;
+            let first = first.expect("an open while joins kept arriving");
+            assert!(
+                first <= REOPEN_GAP + COALESCE,
+                "{case}: first open at {first:?}"
+            );
+            let bound = 1 + (start.elapsed().as_millis() / REOPEN_GAP.as_millis()) as usize;
+            let opens = opened(&conns);
+            assert!(
+                opens.len() <= bound,
+                "{case}: {} opens over {:?}",
+                opens.len(),
+                start.elapsed()
+            );
+            assert_eq!(opens.last().map(Vec::len), Some(joins), "{case}");
         }
-        window().await;
-        let opens = opened(&conns);
-        let bound = 1 + (start.elapsed().as_millis() / REOPEN_GAP.as_millis()) as usize;
-        assert!(
-            opens.len() <= bound,
-            "{} opens over {:?}",
-            opens.len(),
-            start.elapsed()
-        );
-        assert_eq!(opens.last().map(Vec::len), Some(6));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn joins_inside_one_window_open_once() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let _held: Vec<_> = ["A", "B", "C", "D", "E"]
-            .iter()
-            .map(|s| member(&groups, &open, s))
-            .collect();
-        window().await;
-        assert_eq!(opened(&conns), [["A", "B", "C", "D", "E"]]);
     }
 
     /// A leave opens nothing, and the last one closes the connection; a join
-    /// and leave inside one window open nothing at all.
+    /// and leave of a new symbol inside one window open nothing either, on an
+    /// open group or with none.
     #[tokio::test(start_paused = true)]
     async fn a_leave_opens_nothing_and_the_last_closes() {
         let (open, conns) = fake();
@@ -4095,9 +4088,15 @@ pub(crate) mod tests {
         let (a, _ra) = member(&groups, &open, "A");
         let (b, _rb) = member(&groups, &open, "B");
         window().await;
+        let (d, _rd) = member(&groups, &open, "D");
+        d.abort();
+        window().await;
+        assert_eq!(opened(&conns), [["A", "B"]], "D joined and left");
+        assert!(!conns.lock().unwrap()[0].1.is_closed());
+
         a.abort();
         window().await;
-        assert_eq!(opened(&conns).len(), 1);
+        assert_eq!(opened(&conns).len(), 1, "A left");
         assert!(!conns.lock().unwrap()[0].1.is_closed());
         b.abort();
         taji_trading::hub::fake::settle("the connection closed", || {
@@ -4108,67 +4107,69 @@ pub(crate) mod tests {
         let (c, _rc) = member(&groups, &open, "C");
         c.abort();
         window().await;
-        assert_eq!(opened(&conns).len(), 1);
+        assert_eq!(opened(&conns).len(), 1, "C joined and left");
     }
 
     #[tokio::test(start_paused = true)]
-    async fn each_symbols_frames_reach_its_own_members_alone() {
+    async fn each_symbols_frames_reach_every_member_on_it_and_no_other() {
         let (open, conns) = fake();
         let groups = spawn_groups(&here);
         let (_a, mut ra) = member(&groups, &open, "A");
-        let (_b, mut rb) = member(&groups, &open, "B");
-        window().await;
-        feed(&conns, 0, json!({"Symbol": "A", "Bid": "1", "Ask": "2"}));
-        feed(&conns, 0, json!({"Heartbeat": 1}));
-        feed(&conns, 0, json!({"Symbol": "B", "Bid": "3", "Ask": "4"}));
-        window().await;
-        let quote = |rx: &mut TickRx| match rx.try_recv() {
-            Ok(TickEvent::Quote(q)) => (q.symbol, q.bid_price.unwrap().to_string()),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(quote(&mut ra), ("A".to_string(), "1".to_string()));
-        assert_eq!(quote(&mut rb), ("B".to_string(), "3".to_string()));
-        assert!(ra.try_recv().is_err() && rb.try_recv().is_err());
-    }
-
-    /// The vendor's invalid-symbol frame (SIM, 2026-10-19) lapses that symbol
-    /// alone; the group reopens without it.
-    #[tokio::test(start_paused = true)]
-    async fn an_invalid_symbol_lapses_it_alone_and_reopens_without_it() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let (_a, mut ra) = member(&groups, &open, "A");
+        let (_a2, mut ra2) = member(&groups, &open, "A");
         let (_b, mut rb) = member(&groups, &open, "B");
         window().await;
         feed(
             &conns,
             0,
-            json!({"Symbol": "A", "Error": "FAILED, INVALID SYMBOL"}),
+            json!({"Symbol": "A", "Bid": "1", "Ask": "2", "Last": "1.5",
+                "LastSize": "100", "TradeTime": "2026-10-08T14:30:00Z"}),
         );
+        feed(&conns, 0, json!({"Heartbeat": 1}));
+        feed(&conns, 0, json!({"Symbol": "B", "Bid": "3", "Ask": "4"}));
         window().await;
-        assert!(
-            matches!(ra.try_recv(), Ok(TickEvent::Lapsed(why)) if why.contains("INVALID SYMBOL"))
-        );
-        assert!(rb.try_recv().is_err());
-        assert_eq!(opened(&conns), [vec!["A", "B"], vec!["B"]]);
-        feed(&conns, 1, json!({"Symbol": "B", "Bid": "3", "Ask": "4"}));
-        window().await;
-        assert!(matches!(rb.try_recv(), Ok(TickEvent::Quote(_))));
+        let heard = |rx: &mut TickRx| -> Vec<String> {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .map(|e| match e {
+                    TickEvent::Trade(t) => format!("{} trade {}", t.symbol, t.price),
+                    TickEvent::Quote(q) => format!("{} quote {}", q.symbol, q.bid_price.unwrap()),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(heard(&mut ra), ["A trade 1.5", "A quote 1"]);
+        assert_eq!(heard(&mut ra2), ["A trade 1.5", "A quote 1"]);
+        assert_eq!(heard(&mut rb), ["B quote 3"]);
     }
 
-    /// A join and leave of a new symbol inside one window, on an open group,
-    /// leave its URL as it was: no reopen.
+    /// The vendor's frame ending one symbol, invalid (SIM, 2026-10-19) or not
+    /// in the plan, lapses that symbol alone; the group reopens without it.
     #[tokio::test(start_paused = true)]
-    async fn a_join_and_leave_inside_one_window_leave_an_open_group_be() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let (_a, _ra) = member(&groups, &open, "A");
-        window().await;
-        let (b, _rb) = member(&groups, &open, "B");
-        b.abort();
-        window().await;
-        assert_eq!(opened(&conns), [["A"]]);
-        assert!(!conns.lock().unwrap()[0].1.is_closed());
+    async fn a_symbol_the_vendor_ends_lapses_alone_and_the_group_reopens_without_it() {
+        for error in ["FAILED, INVALID SYMBOL", "Not entitled"] {
+            let (open, conns) = fake();
+            let groups = spawn_groups(&here);
+            let (_a, mut ra) = member(&groups, &open, "A");
+            let (_b, mut rb) = member(&groups, &open, "B");
+            window().await;
+            feed(&conns, 0, json!({"Symbol": "A", "Error": error}));
+            window().await;
+            let heard = ra.try_recv();
+            assert!(
+                matches!(&heard, Ok(TickEvent::Lapsed(why)) if why.contains(error)),
+                "{error}: {heard:?}"
+            );
+            assert!(
+                matches!(rb.try_recv(), Err(broadcast::error::TryRecvError::Empty)),
+                "{error}: B heard of it"
+            );
+            assert_eq!(opened(&conns), [vec!["A", "B"], vec!["B"]], "{error}");
+            feed(&conns, 1, json!({"Symbol": "B", "Bid": "3", "Ask": "4"}));
+            window().await;
+            assert!(
+                matches!(rb.try_recv(), Ok(TickEvent::Quote(_))),
+                "{error}: B flows on"
+            );
+        }
     }
 
     /// A connection that panics lapses its members rather than leaving them
@@ -4213,30 +4214,6 @@ pub(crate) mod tests {
             matches!(ra.try_recv(), Err(broadcast::error::TryRecvError::Closed))
         })
         .await;
-    }
-
-    /// Two members on one symbol each get its trade.
-    #[tokio::test(start_paused = true)]
-    async fn two_members_on_one_symbol_both_get_its_trade() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let (_a, mut ra) = member(&groups, &open, "A");
-        let (_b, mut rb) = member(&groups, &open, "A");
-        window().await;
-        feed(
-            &conns,
-            0,
-            json!({"Symbol": "A", "Bid": "1", "Ask": "2", "Last": "1.5",
-                "LastSize": "100", "TradeTime": "2026-10-08T14:30:00Z"}),
-        );
-        window().await;
-        for rx in [&mut ra, &mut rb] {
-            let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-            assert!(
-                events.iter().any(|e| matches!(e, TickEvent::Trade(_))),
-                "{events:?}"
-            );
-        }
     }
 
     /// A member joining an open connection gets no snapshot from the vendor,
@@ -4341,169 +4318,95 @@ pub(crate) mod tests {
         assert!(routes.lock().unwrap().contains_key("A"));
     }
 
-    /// The plan's 401 on a group's open stops the group, every member hearing
-    /// the refusal, with no redial.
+    /// Every member of a group whose open is refused hears it: the plan's 401
+    /// stops the group with no redial, a 429 shuts it until a redial's next row.
     #[tokio::test(start_paused = true)]
-    async fn a_quote_group_its_plan_refuses_stops_with_a_plan_refusal() {
-        let opens = Arc::new(Mutex::new(0usize));
-        let held = opens.clone();
-        let open: Opener = Arc::new(move |_| {
-            *held.lock().unwrap() += 1;
-            Box::pin(async {
-                Err(TsError::Api {
-                    status: 401,
-                    message: "Unauthorized: not entitled".into(),
+    async fn a_quote_groups_refused_open_reaches_every_member_and_redials_unless_the_plans() {
+        for (status, message, redials) in [
+            (401, "Unauthorized: not entitled", false),
+            (429, "Too Many Requests", true),
+        ] {
+            let opens = Arc::new(Mutex::new(0usize));
+            let held = opens.clone();
+            let open: Opener = Arc::new(move |_| {
+                *held.lock().unwrap() += 1;
+                Box::pin(async move {
+                    Err(TsError::Api {
+                        status,
+                        message: message.into(),
+                    })
                 })
-            })
-        });
-        let groups = spawn_groups(&here);
-        let (_a, mut ra) = member(&groups, &open, "A");
-        let (_b, mut rb) = member(&groups, &open, "B");
-        for rx in [&mut ra, &mut rb] {
-            let heard = tokio::time::timeout(REOPEN_GAP * 3, rx.recv()).await;
+            });
+            let groups = spawn_groups(&here);
+            let (_a, mut ra) = member(&groups, &open, "A");
+            let (_b, mut rb) = member(&groups, &open, "B");
+            for rx in [&mut ra, &mut rb] {
+                let heard = tokio::time::timeout(REOPEN_GAP * 3, rx.recv()).await;
+                assert!(
+                    match &heard {
+                        Ok(Ok(TickEvent::PlanRefused(_))) => !redials,
+                        Ok(Ok(TickEvent::Shut(why))) =>
+                            redials && why.starts_with("reconnecting: "),
+                        _ => false,
+                    },
+                    "{status}: {heard:?}"
+                );
+            }
+            tokio::time::sleep(REOPEN_GAP * 2).await;
+            let opens = *opens.lock().unwrap();
+            assert_eq!(opens > 1, redials, "{status}: {opens} opens");
+        }
+    }
+
+    /// An envelope error with no symbol, after a snapshot alone or a heartbeat
+    /// too: such a connection has proved nothing, so the group waits to
+    /// reconnect, said, rather than redialling at once. Every fold is then
+    /// anew: the ask the first book held is gone from the second.
+    #[tokio::test(start_paused = true)]
+    async fn a_groups_error_waits_to_reconnect_and_resets_every_fold() {
+        for heartbeat in [true, false] {
+            eprintln!("heartbeat: {heartbeat}");
+            let (open, conns) = fake();
+            let groups = spawn_groups(&here);
+            let (_a, mut ra) = member(&groups, &open, "A");
+            window().await;
+            feed(&conns, 0, json!({"Symbol": "A", "Bid": "1", "Ask": "2"}));
+            if heartbeat {
+                feed(
+                    &conns,
+                    0,
+                    json!({"Heartbeat": 1, "Timestamp": "2026-11-30T15:00:00Z"}),
+                );
+            }
+            feed(
+                &conns,
+                0,
+                json!({"Error": "InternalServerError", "Message": "Failed to retrieve quote(s)."}),
+            );
+            window().await;
+            assert_eq!(opened(&conns).len(), 1, "it redialled at once");
+            let px = |n| Some(rust_decimal::Decimal::new(n, 0));
+            let mut heard = || std::iter::from_fn(|| ra.try_recv().ok()).collect::<Vec<_>>();
+            let first = heard();
             assert!(
-                matches!(heard, Ok(Ok(TickEvent::PlanRefused(_)))),
-                "{heard:?}"
+                matches!(&first[..], [TickEvent::Quote(q), TickEvent::Shut(why)]
+                    if (q.bid_price, q.ask_price) == (px(1), px(2))
+                        && why.starts_with("reconnecting: ")),
+                "{first:?}"
+            );
+
+            taji_trading::hub::fake::settle("the group reconnected", || opened(&conns).len() == 2)
+                .await;
+            assert_eq!(opened(&conns)[1], ["A"]);
+            feed(&conns, 1, json!({"Symbol": "A", "Bid": "3"}));
+            window().await;
+            let second = heard();
+            assert!(
+                matches!(&second[..], [TickEvent::Quote(q)]
+                    if (q.bid_price, q.ask_price) == (px(3), None)),
+                "{second:?}"
             );
         }
-        tokio::time::sleep(REOPEN_GAP * 2).await;
-        assert_eq!(*opens.lock().unwrap(), 1);
-    }
-
-    /// A quote group waiting to reconnect (a 429) shuts every member, said,
-    /// until its next row.
-    #[tokio::test(start_paused = true)]
-    async fn a_quote_group_waiting_to_reconnect_shuts_every_member() {
-        let open: Opener = Arc::new(|_| {
-            Box::pin(async {
-                Err(TsError::Api {
-                    status: 429,
-                    message: "Too Many Requests".into(),
-                })
-            })
-        });
-        let groups = spawn_groups(&here);
-        let (_a, mut ra) = member(&groups, &open, "A");
-        let (_b, mut rb) = member(&groups, &open, "B");
-        for rx in [&mut ra, &mut rb] {
-            let heard = tokio::time::timeout(REOPEN_GAP * 3, rx.recv()).await;
-            assert!(
-                matches!(&heard, Ok(Ok(TickEvent::Shut(why))) if why.starts_with("reconnecting: ")),
-                "{heard:?}"
-            );
-        }
-    }
-
-    /// One symbol's `not entitled` lapses that symbol; the group reopens with
-    /// the rest.
-    #[tokio::test(start_paused = true)]
-    async fn a_symbol_not_entitled_lapses_that_symbol_only() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let (_a, mut ra) = member(&groups, &open, "A");
-        let (_b, mut rb) = member(&groups, &open, "B");
-        window().await;
-        feed(&conns, 0, json!({"Symbol": "A", "Error": "Not entitled"}));
-        taji_trading::hub::fake::settle("the group reopened", || opened(&conns).len() == 2).await;
-        assert_eq!(opened(&conns)[1], vec!["B".to_string()]);
-        assert!(matches!(ra.try_recv(), Ok(TickEvent::Lapsed(_))));
-        assert!(matches!(
-            rb.try_recv(),
-            Err(broadcast::error::TryRecvError::Empty)
-        ));
-    }
-
-    /// Joins every 200 ms, inside the window each time, still open by
-    /// `REOPEN_GAP` after the first, and no more often than once a gap.
-    #[tokio::test(start_paused = true)]
-    async fn a_steady_stream_of_joins_opens_within_a_gap() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let mut held = Vec::new();
-        let start = tokio::time::Instant::now();
-        let mut first = None;
-        for n in 0..15 {
-            held.push(member(&groups, &open, &format!("S{n:02}")));
-            tokio::time::sleep(COALESCE * 4 / 5).await;
-            if first.is_none() && !opened(&conns).is_empty() {
-                first = Some(start.elapsed());
-            }
-        }
-        window().await;
-        let first = first.expect("an open while joins kept arriving");
-        assert!(first <= REOPEN_GAP + COALESCE, "first open at {first:?}");
-        let bound = 1 + (start.elapsed().as_millis() / REOPEN_GAP.as_millis()) as usize;
-        let opens = opened(&conns);
-        assert!(
-            opens.len() <= bound,
-            "{} opens over {:?}",
-            opens.len(),
-            start.elapsed()
-        );
-        assert_eq!(opens.last().map(Vec::len), Some(15));
-    }
-
-    /// A connection that opens, sends its snapshot and a heartbeat, then
-    /// fails has proved nothing: the group waits to reconnect, said, rather
-    /// than redialling at once.
-    #[tokio::test(start_paused = true)]
-    async fn a_group_failing_after_its_snapshot_waits_to_reconnect() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let (_a, mut ra) = member(&groups, &open, "A");
-        window().await;
-        feed(&conns, 0, json!({"Symbol": "A", "Bid": "1", "Ask": "2"}));
-        feed(
-            &conns,
-            0,
-            json!({"Heartbeat": 1, "Timestamp": "2026-11-30T15:00:00Z"}),
-        );
-        feed(
-            &conns,
-            0,
-            json!({"Error": "InternalServerError", "Message": "Failed to retrieve quote(s)."}),
-        );
-        let shut = tokio::time::timeout(REOPEN_GAP * 3, async {
-            loop {
-                if let Ok(TickEvent::Shut(why)) = ra.recv().await {
-                    return why;
-                }
-            }
-        })
-        .await;
-        assert!(
-            matches!(&shut, Ok(why) if why.starts_with("reconnecting: ")),
-            "{shut:?}"
-        );
-    }
-
-    /// An envelope error with no symbol reconnects the group, every fold anew:
-    /// the ask the first book held is gone from the second.
-    #[tokio::test(start_paused = true)]
-    async fn a_groups_error_reconnects_it_and_resets_every_fold() {
-        let (open, conns) = fake();
-        let groups = spawn_groups(&here);
-        let (_a, mut ra) = member(&groups, &open, "A");
-        window().await;
-        feed(&conns, 0, json!({"Symbol": "A", "Bid": "1", "Ask": "2"}));
-        feed(
-            &conns,
-            0,
-            json!({"Error": "InternalServerError", "Message": "Failed to retrieve quote(s)."}),
-        );
-        taji_trading::hub::fake::settle("the group reconnected", || opened(&conns).len() == 2)
-            .await;
-        assert_eq!(opened(&conns)[1], ["A"]);
-        feed(&conns, 1, json!({"Symbol": "A", "Bid": "3"}));
-        window().await;
-        let books: Vec<_> = std::iter::from_fn(|| ra.try_recv().ok())
-            .filter_map(|e| match e {
-                TickEvent::Quote(q) => Some((q.bid_price, q.ask_price)),
-                _ => None,
-            })
-            .collect();
-        let px = |n| Some(rust_decimal::Decimal::new(n, 0));
-        assert_eq!(books, [(px(1), px(2)), (px(3), None)]);
     }
 
     /// SPY's `tickbars/SPY/1/1` shaped as the live host's 2026-09-28 23:38Z answer
@@ -4547,13 +4450,18 @@ pub(crate) mod tests {
             "IsHalted": false}, "LastSize": "100", "LastVenue": "CBOE", "VWAP": "0"})
     }
 
-    /// `$SPX.X`: the object goes out as it came.
+    /// `$SPX.X`: the object goes out as it came; a symbol the vendor rejects
+    /// is refused.
     #[test]
     fn an_index_quote_is_the_vendors_object() {
         let body = json!({"Quotes": [spx_quote()]});
         let quote = answered(&body, "$SPX.X").expect("a quote");
         assert_eq!(quote["Last"], "5005.5");
         assert_eq!(quote["TradeTime"], "2026-09-23T18:38:40Z");
+
+        let body = json!({"Quotes": [], "Errors": [{"Symbol": "NOPE", "Error": "INVALID SYMBOL"}]});
+        let err = answered(&body, "NOPE").expect_err("refused");
+        assert!(err.to_string().contains("refused NOPE"), "{err}");
     }
 
     /// AAPL shaped as SIM's 2026-09-23 answer, its figures made up.
@@ -4648,13 +4556,6 @@ pub(crate) mod tests {
         assert!(err.to_string().contains("non-array"), "{err}");
     }
 
-    #[test]
-    fn a_symbol_the_vendor_rejects_is_refused() {
-        let body = json!({"Quotes": [], "Errors": [{"Symbol": "NOPE", "Error": "INVALID SYMBOL"}]});
-        let err = answered(&body, "NOPE").expect_err("refused");
-        assert!(err.to_string().contains("NOPE"), "{err}");
-    }
-
     const SEEN: i64 = 1_790_000_000;
 
     fn dec(text: &str) -> Option<rust_decimal::Decimal> {
@@ -4675,6 +4576,8 @@ pub(crate) mod tests {
 
     /// A `Schedule` option row: `tick_size` is the lowest rung, the schedule is
     /// the rungs ordered by price, and the strike and right are the contract's.
+    /// A schedule with a rung that does not parse states no ladder and no
+    /// tick, never a partial one.
     #[test]
     fn a_scheduled_increment_is_the_instruments_tick_schedule() {
         let body = json!({"Symbols": [spxw_put()]});
@@ -4717,6 +4620,12 @@ pub(crate) mod tests {
             row.expiry_date,
             chrono::NaiveDate::from_ymd_opt(2026, 10, 8)
         );
+
+        let body = json!({"Symbols": [{"Symbol": "XYZ", "AssetType": "STOCK",
+            "PriceFormat": {"IncrementStyle": "Schedule", "IncrementSchedule": [
+                {"Increment": "n/a", "StartsAt": "0"}, {"Increment": "0.10", "StartsAt": "3"}]}}]});
+        let row = instrument_rows(&body, SEEN).remove(0);
+        assert!(row.tick_schedule.is_empty() && row.tick_size.is_none());
     }
 
     /// The vendor's aggregates frame is one row per price level, best first:
@@ -4753,17 +4662,6 @@ pub(crate) mod tests {
             (2, dec("99.5"), Some(2))
         );
         assert_eq!((rows[3].side.as_deref(), rows[3].level), (Some("ask"), 0));
-    }
-
-    /// A schedule with a rung that does not parse states no ladder and no
-    /// tick, never a partial one.
-    #[test]
-    fn a_schedule_with_a_bad_rung_is_no_schedule() {
-        let body = json!({"Symbols": [{"Symbol": "XYZ", "AssetType": "STOCK",
-            "PriceFormat": {"IncrementStyle": "Schedule", "IncrementSchedule": [
-                {"Increment": "n/a", "StartsAt": "0"}, {"Increment": "0.10", "StartsAt": "3"}]}}]});
-        let row = instrument_rows(&body, SEEN).remove(0);
-        assert!(row.tick_schedule.is_empty() && row.tick_size.is_none());
     }
 
     /// `AAPL 261202C307.5` shaped as the live host's 2026-12-02 18:01Z answer, its figures made up.

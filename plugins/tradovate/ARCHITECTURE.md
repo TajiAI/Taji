@@ -268,7 +268,7 @@ A call over budget is refused `Budget` and never sent.
 - **Budgets.** All live in `plugins/tradovate/src/session.rs`; there is no `ratelimit.rs`. You can read them at `GET /read/link/rate_limits`:
   - the user scope (`user`; its budget is named `tradovate-user`), 5,000 an hour, serving `orders`, `account` and `quotes`;
   - the subnet scopes `login` (5 failed an hour) and `renew` (15 an hour), listed as `process`.
-- **Concurrency.** The hub's gate admits 16 Tradovate reads at once and holds the 17th (`the_tradovate_gate_admits_16_and_holds_the_17th`, `engine/crates/taji-trading/src/hub/gate.rs`).
+- **Concurrency.** The hub's gate admits 16 Tradovate reads at once and holds the 17th (`a_brokers_gate_admits_its_permits_and_holds_the_next`, `engine/crates/taji-trading/src/hub/gate.rs`).
 - **Lockouts.** A 429, on REST or on the socket, holds the session for an hour (`Session::hold`), and so does a captcha, `p-captcha` or a 423. `TradovateError::wait_secs` gives the caller the wait, and `BrokerageError::RateLimited` carries it to the kernel. The manifest's `holds` (`captcha = 3600`, `penalized = 60`) are what the link form shows.
 - **Entitlements.**
   - The link refuses `no_accounts` when `account/list` lists no active account.

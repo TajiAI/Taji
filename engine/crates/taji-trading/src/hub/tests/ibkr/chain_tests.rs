@@ -172,14 +172,15 @@ fn stamped_at(body: &Value) -> i64 {
         .as_second()
 }
 
-/// `live` re-read from `ask`'s stored body, as a rebuild reads it.
-fn replayed(store: &Store, ask: &Unit, live: &Value) -> Value {
+/// `live` re-read from `ask`'s stored body at the instant `at`, as a rebuild
+/// reads it.
+fn replayed(store: &Store, ask: &Unit, at: i64, live: &Value) -> Value {
     let mut replay = raw::parse(
         taji_ibkr::provider(),
         CHAINS_FORMAT,
         &[Bytes::from(the_pull(store).body.expect("a body"))],
         ask,
-        stamped_at(live),
+        at,
     )
     .expect("the parse");
     replay["source"] = live["source"].clone();
@@ -247,35 +248,12 @@ async fn a_chain_pull_keeps_every_call_and_no_account() {
         rows.iter().all(|row| row["iv"].is_string()),
         "computed: {live}"
     );
-    assert_eq!(replayed(&store, &ask, &live), live);
+    assert_eq!(replayed(&store, &ask, stamped_at(&live), &live), live);
 }
 
-/// A listing (`strikes=0`) keeps the underlying and the class row only, and replays.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_listing_replays() {
-    let (_tmp, store) = a_store();
-    let fake = aapl_fake(expiry_in(14), &[195.0, 200.0]);
-    let hub = seated(&tokio::runtime::Handle::current(), &store, fake);
-    let ask = chain_unit(&aapl(), &[("strikes", "0")]);
-    let live = hub
-        .serve_product(taji_ibkr::provider(), &ask, &store)
-        .await
-        .expect("a listing");
-    assert_eq!(
-        methods(&the_pull(&store)),
-        ["reqContractDetails", "reqSecDefOptParams"]
-    );
-    assert_eq!(live["expiries"].as_array().map(Vec::len), Some(1), "{live}");
-    assert_eq!(live["rows"], json!([]));
-    assert_eq!(replayed(&store, &ask, &live), live);
-}
-
-/// Of two roots one IB does not list: its warning lives in the trailer, the
-/// replay is the live answer.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unlisted_root_is_a_warning_that_replays() {
-    let (_tmp, store) = a_store();
-    let expiry = expiry_in(14);
+/// SPX's chain on `expiry`, one 5800 call quoted, its second root `SPXW` not
+/// listed.
+fn spx_fake(expiry: jiff::civil::Date) -> Arc<FakeTws> {
     let fake = FakeTws::default();
     let mut index = ContractDetails::default();
     index.contract.contract_id = 100_002;
@@ -300,62 +278,11 @@ async fn an_unlisted_root_is_a_warning_that_replays() {
         format!("SPX {} C", expiry.strftime("%Y%m%d")),
         calls("SPX", expiry, &[5800.0], 200),
     ));
-    let hub = seated(&tokio::runtime::Handle::current(), &store, Arc::new(fake));
-    let spx: Subject = "index:SPX".parse().expect("an item");
-    let ask = chain_unit(&spx, &[("strikes", "1"), ("right", "call")]);
-    let live = hub
-        .serve_product(taji_ibkr::provider(), &ask, &store)
-        .await
-        .expect("a chain");
-    let warnings = live["warnings"].as_array().expect("warnings");
-    assert!(
-        warnings
-            .iter()
-            .any(|w| w.as_str().is_some_and(|w| w.starts_with("ibkr SPXW: "))),
-        "{live}"
-    );
-    assert_eq!(live["rows"].as_array().map(Vec::len), Some(1), "{live}");
-    assert_eq!(replayed(&store, &ask, &live), live);
+    Arc::new(fake)
 }
 
-/// A refusal on the first snapshot ends the snapshots: one call, the rest
-/// listings, its code a warning, and the replay is the live answer.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_snapshot_run_replays() {
-    let (_tmp, store) = a_store();
-    let fake = aapl_fake(expiry_in(14), &[195.0, 200.0, 205.0]);
-    *fake.snapshot.lock().unwrap() = Some(Snapshot {
-        refused: Some(354),
-        ..Snapshot::default()
-    });
-    let hub = seated(&tokio::runtime::Handle::current(), &store, fake);
-    let ask = chain_unit(&aapl(), &[("strikes", "3"), ("right", "call")]);
-    let live = hub
-        .serve_product(taji_ibkr::provider(), &ask, &store)
-        .await
-        .expect("a chain");
-    assert_eq!(
-        methods(&the_pull(&store))
-            .iter()
-            .filter(|m| **m == "reqMktData")
-            .count(),
-        2,
-        "the underlying's and the first contract's"
-    );
-    assert_eq!(live["rows"].as_array().map(Vec::len), Some(3), "{live}");
-    assert!(
-        live["warnings"]
-            .to_string()
-            .contains("refused snapshots with 354"),
-        "{live}"
-    );
-    assert_eq!(replayed(&store, &ask, &live), live);
-}
-
-/// A future option's chain is its listing and the classes IB lists on it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_future_option_chain_replays() {
-    let (_tmp, store) = a_store();
+/// NQZ99 on CME and the one class listed on it.
+fn nq_fake() -> Arc<FakeTws> {
     let fake = FakeTws::default();
     let mut contract = taji_ibkr::contract::contract_of(
         &Subject::of_row(InstrumentClass::Future, "NQZ99").expect("a future"),
@@ -378,37 +305,116 @@ async fn a_future_option_chain_replays() {
         expirations: vec!["20991218".into()],
         strikes: vec![30750.0, 30500.0],
     }];
-    let hub = seated(&tokio::runtime::Handle::current(), &store, Arc::new(fake));
-    let ask = Unit {
-        class: InstrumentClass::FutureOption,
-        asked: Some("future:NQZ99".parse().expect("an item")),
-        ..chain_unit(&aapl(), &[])
-    };
-    let live = hub
-        .serve_product(taji_ibkr::provider(), &ask, &store)
-        .await
-        .expect("a chain");
-    assert_eq!(
-        methods(&the_pull(&store)),
-        ["reqContractDetails", "reqSecDefOptParams"]
-    );
-    assert_eq!(live["conid"], json!(100_003), "{live}");
-    assert_eq!(
-        live["rows"][0]["strikes"],
-        json!([30500.0, 30750.0]),
-        "{live}"
-    );
-    let mut again = raw::parse(
-        taji_ibkr::provider(),
-        CHAINS_FORMAT,
-        &[Bytes::from(the_pull(&store).body.expect("a body"))],
-        &ask,
-        0,
-    )
-    .expect("the parse");
-    again["source"] = live["source"].clone();
-    again["fetched_at_utc"] = live["fetched_at_utc"].clone();
-    assert_eq!(again, live);
+    Arc::new(fake)
+}
+
+/// One chain read: what the Gateway holds, the ask, what its pull's calls and
+/// its answer are held to, and the instant a replay reads it at.
+struct Case {
+    name: &'static str,
+    fake: Arc<FakeTws>,
+    ask: Unit,
+    holds: fn(&[&str], &Value),
+    at: fn(&Value) -> i64,
+}
+
+/// The replay of each chain's one body is the live answer: a listing
+/// (`strikes=0`), the underlying and the class row only; two roots of which IB
+/// does not list one, its warning in the trailer; a refusal on the first
+/// snapshot, which ends the snapshots, the rest listings, its code a warning;
+/// and a future option's, its listing and the classes IB lists on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_chain_answer_replays() {
+    let refusing = aapl_fake(expiry_in(14), &[195.0, 200.0, 205.0]);
+    *refusing.snapshot.lock().unwrap() = Some(Snapshot {
+        refused: Some(354),
+        ..Snapshot::default()
+    });
+    let spx: Subject = "index:SPX".parse().expect("an item");
+    for case in [
+        Case {
+            name: "a listing",
+            fake: aapl_fake(expiry_in(14), &[195.0, 200.0]),
+            ask: chain_unit(&aapl(), &[("strikes", "0")]),
+            holds: |methods, live| {
+                assert_eq!(methods, ["reqContractDetails", "reqSecDefOptParams"]);
+                assert_eq!(live["expiries"].as_array().map(Vec::len), Some(1), "{live}");
+                assert_eq!(live["rows"], json!([]));
+            },
+            at: stamped_at,
+        },
+        Case {
+            name: "an unlisted root",
+            fake: spx_fake(expiry_in(14)),
+            ask: chain_unit(&spx, &[("strikes", "1"), ("right", "call")]),
+            holds: |_, live| {
+                let warnings = live["warnings"].as_array().expect("warnings");
+                assert!(
+                    warnings
+                        .iter()
+                        .any(|w| w.as_str().is_some_and(|w| w.starts_with("ibkr SPXW: "))),
+                    "{live}"
+                );
+                assert_eq!(live["rows"].as_array().map(Vec::len), Some(1), "{live}");
+            },
+            at: stamped_at,
+        },
+        Case {
+            name: "a refused snapshot",
+            fake: refusing,
+            ask: chain_unit(&aapl(), &[("strikes", "3"), ("right", "call")]),
+            holds: |methods, live| {
+                assert_eq!(
+                    methods.iter().filter(|m| **m == "reqMktData").count(),
+                    2,
+                    "the underlying's and the first contract's"
+                );
+                assert_eq!(live["rows"].as_array().map(Vec::len), Some(3), "{live}");
+                assert!(
+                    live["warnings"]
+                        .to_string()
+                        .contains("refused snapshots with 354"),
+                    "{live}"
+                );
+            },
+            at: stamped_at,
+        },
+        Case {
+            name: "a future's options",
+            fake: nq_fake(),
+            ask: Unit {
+                class: InstrumentClass::FutureOption,
+                asked: Some("future:NQZ99".parse().expect("an item")),
+                ..chain_unit(&aapl(), &[])
+            },
+            holds: |methods, live| {
+                assert_eq!(methods, ["reqContractDetails", "reqSecDefOptParams"]);
+                assert_eq!(live["conid"], json!(100_003), "{live}");
+                assert_eq!(
+                    live["rows"][0]["strikes"],
+                    json!([30500.0, 30750.0]),
+                    "{live}"
+                );
+            },
+            at: |_| 0,
+        },
+    ] {
+        eprintln!("case: {}", case.name);
+        let (_tmp, store) = a_store();
+        let hub = seated(&tokio::runtime::Handle::current(), &store, case.fake);
+        let live = hub
+            .serve_product(taji_ibkr::provider(), &case.ask, &store)
+            .await
+            .expect("a chain");
+        (case.holds)(&methods(&the_pull(&store)), &live);
+        let at = (case.at)(&live);
+        assert_eq!(
+            replayed(&store, &case.ask, at, &live),
+            live,
+            "{}",
+            case.name
+        );
+    }
 }
 
 /// The 200 ms pause between snapshot batches: the stamp and every held row's

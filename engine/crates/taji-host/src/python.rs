@@ -210,7 +210,7 @@ mod tests {
     fn env_name_is_stable() {
         assert_eq!(
             env_name(b"packaging==26.0\n"),
-            env_name(b"packaging==26.0\n")
+            "11daf78e68f63772ff835b3f13fb6f7aa2f7fa7a092adfa01c04d8ec7a40b29b"
         );
         assert_eq!(
             env_name(b""),

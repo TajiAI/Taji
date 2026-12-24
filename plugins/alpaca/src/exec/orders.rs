@@ -129,7 +129,7 @@ use super::BROKER_ID;
 /// - `limit_price` exists only for `type=limit`; Alpaca requires it there and has no
 ///   use for it otherwise.
 /// - `extended_hours` is omitted for every regular-session order, so the auction
-///   bodies stay byte-identical: the two auction serialization tests below assert
+///   bodies stay byte-identical: `simple_equity_orders_serialize_exactly` asserts
 ///   the exact JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AlpacaOrderRequest {
@@ -1591,130 +1591,262 @@ mod tests {
         }
     }
 
+    /// The whole body is pinned, so an order never gains a key it did not ask for:
+    /// `extended_hours` and `order_class` above all.
     #[test]
-    fn moc_buy_serializes_exactly() {
-        let intent = equity_intent(
+    fn simple_equity_orders_serialize_exactly() {
+        let buy = |exec, tif| {
+            equity_intent(
+                "AAPL",
+                Side::Buy,
+                Decimal::ONE,
+                exec,
+                tif,
+                EquitySession::Regular,
+            )
+        };
+        let cases = [
+            (
+                "moc buy",
+                equity_intent(
+                    "AAPL",
+                    Side::Buy,
+                    Decimal::from(37),
+                    Exec::Moc,
+                    Tif::Day,
+                    EquitySession::Regular,
+                ),
+                "taji-00000003-0000-4000-8000-000000000003",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "37",
+                    "side": "buy",
+                    "type": "market",
+                    "time_in_force": "cls",
+                    "client_order_id": "taji-00000003-0000-4000-8000-000000000003",
+                }),
+            ),
+            (
+                "moo sell",
+                equity_intent(
+                    "MSFT",
+                    Side::Sell,
+                    Decimal::from(5),
+                    Exec::Moo,
+                    Tif::Day,
+                    EquitySession::Regular,
+                ),
+                "taji-00000004-0000-4000-8000-000000000004",
+                json!({
+                    "symbol": "MSFT",
+                    "qty": "5",
+                    "side": "sell",
+                    "type": "market",
+                    "time_in_force": "opg",
+                    "client_order_id": "taji-00000004-0000-4000-8000-000000000004",
+                }),
+            ),
+            // The sweep leg beneath the MOO flatten: `day`, with no `limit_price`.
+            (
+                "market sell day",
+                equity_intent(
+                    "AAPL",
+                    Side::Sell,
+                    Decimal::from(10),
+                    Exec::Market,
+                    Tif::Day,
+                    EquitySession::Regular,
+                ),
+                "taji-00000005-0000-4000-8000-000000000005",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "10",
+                    "side": "sell",
+                    "type": "market",
+                    "time_in_force": "day",
+                    "client_order_id": "taji-00000005-0000-4000-8000-000000000005",
+                }),
+            ),
+            (
+                "limit buy day",
+                equity_intent(
+                    "AAPL",
+                    Side::Buy,
+                    Decimal::from(10),
+                    Exec::Limit(Decimal::new(10000, 2)),
+                    Tif::Day,
+                    EquitySession::Regular,
+                ),
+                "c2",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "10",
+                    "side": "buy",
+                    "type": "limit",
+                    "time_in_force": "day",
+                    "limit_price": "100",
+                    "client_order_id": "c2",
+                }),
+            ),
+            (
+                "stop day",
+                buy(Exec::Stop(Decimal::new(40000, 2)), Tif::Day),
+                "c40",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "1",
+                    "side": "buy",
+                    "type": "stop",
+                    "time_in_force": "day",
+                    "stop_price": "400",
+                    "client_order_id": "c40",
+                }),
+            ),
+            (
+                "stop_limit gtc",
+                buy(
+                    Exec::StopLimit {
+                        stop: Decimal::new(40000, 2),
+                        limit: Decimal::new(40001, 2),
+                    },
+                    Tif::Gtc,
+                ),
+                "c41",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "1",
+                    "side": "buy",
+                    "type": "stop_limit",
+                    "time_in_force": "gtc",
+                    "limit_price": "400.01",
+                    "stop_price": "400",
+                    "client_order_id": "c41",
+                }),
+            ),
+            (
+                "market gtc",
+                buy(Exec::Market, Tif::Gtc),
+                "c30",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "1",
+                    "side": "buy",
+                    "type": "market",
+                    "time_in_force": "gtc",
+                    "client_order_id": "c30",
+                }),
+            ),
+            (
+                "limit fok",
+                buy(Exec::Limit(Decimal::new(10000, 2)), Tif::Fok),
+                "c31",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "1",
+                    "side": "buy",
+                    "type": "limit",
+                    "time_in_force": "fok",
+                    "limit_price": "100",
+                    "client_order_id": "c31",
+                }),
+            ),
+            (
+                "trailing_stop amount",
+                buy(
+                    Exec::TrailingStop(Trail::Amount(Decimal::new(5000, 2))),
+                    Tif::Day,
+                ),
+                "c",
+                json!({"symbol": "AAPL", "qty": "1", "side": "buy", "type": "trailing_stop",
+                       "time_in_force": "day", "client_order_id": "c", "trail_price": "50"}),
+            ),
+            (
+                "trailing_stop percent",
+                buy(
+                    Exec::TrailingStop(Trail::Percent(Decimal::from(20))),
+                    Tif::Gtc,
+                ),
+                "c",
+                json!({"symbol": "AAPL", "qty": "1", "side": "buy", "type": "trailing_stop",
+                       "time_in_force": "gtc", "client_order_id": "c", "trail_percent": "20"}),
+            ),
+            (
+                "loo",
+                buy(Exec::Loo(Decimal::new(10000, 2)), Tif::Day),
+                "c",
+                json!({"symbol": "AAPL", "qty": "1", "side": "buy", "type": "limit",
+                       "time_in_force": "opg", "client_order_id": "c", "limit_price": "100"}),
+            ),
+            (
+                "loc",
+                buy(Exec::Loc(Decimal::new(10000, 2)), Tif::Day),
+                "c",
+                json!({"symbol": "AAPL", "qty": "1", "side": "buy", "type": "limit",
+                       "time_in_force": "cls", "client_order_id": "c", "limit_price": "100"}),
+            ),
+            (
+                "notional limit",
+                with_sizing(
+                    buy(Exec::Limit(Decimal::new(10000, 2)), Tif::Day),
+                    Some(Decimal::new(500, 2)),
+                    None,
+                ),
+                "c",
+                json!({"symbol": "AAPL", "notional": "5", "side": "buy", "type": "limit",
+                       "time_in_force": "day", "client_order_id": "c", "limit_price": "100"}),
+            ),
+            (
+                "sell_to_open limit",
+                with_sizing(
+                    equity_intent(
+                        "AAPL",
+                        Side::Sell,
+                        Decimal::ONE,
+                        Exec::Limit(Decimal::new(68000, 2)),
+                        Tif::Day,
+                        EquitySession::Regular,
+                    ),
+                    None,
+                    Some(PositionIntentEffect::Open),
+                ),
+                "c",
+                json!({"symbol": "AAPL", "qty": "1", "side": "sell", "type": "limit",
+                       "time_in_force": "day", "client_order_id": "c", "limit_price": "680",
+                       "position_intent": "sell_to_open"}),
+            ),
+        ];
+        for (case, intent, coid, want) in cases {
+            let req = build_alpaca_order(&intent, coid.to_string())
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(serde_json::to_value(&req).unwrap(), want, "{case}");
+        }
+
+        let trailing_zeros = buy(Exec::Limit(Decimal::new(1005000, 4)), Tif::Day);
+        let req = build_alpaca_order(&trailing_zeros, "c9".to_string()).unwrap();
+        assert_eq!(
+            req.limit_price.as_deref(),
+            Some("100.5"),
+            "100.5000 is normalized"
+        );
+
+        let fractional = equity_intent(
             "AAPL",
             Side::Buy,
-            Decimal::from(37),
-            Exec::Moc,
-            Tif::Day,
-            EquitySession::Regular,
-        );
-        let req = build_alpaca_order(
-            &intent,
-            "taji-00000003-0000-4000-8000-000000000003".to_string(),
-        )
-        .expect("MOC buy must translate");
-        let value = serde_json::to_value(&req).unwrap();
-        assert_eq!(
-            value,
-            json!({
-                "symbol": "AAPL",
-                "qty": "37",
-                "side": "buy",
-                "type": "market",
-                "time_in_force": "cls",
-                "client_order_id": "taji-00000003-0000-4000-8000-000000000003",
-            })
-        );
-    }
-
-    #[test]
-    fn moo_sell_serializes_exactly() {
-        let intent = equity_intent(
-            "MSFT",
-            Side::Sell,
-            Decimal::from(5),
-            Exec::Moo,
-            Tif::Day,
-            EquitySession::Regular,
-        );
-        let req = build_alpaca_order(
-            &intent,
-            "taji-00000004-0000-4000-8000-000000000004".to_string(),
-        )
-        .expect("MOO sell must translate");
-        let value = serde_json::to_value(&req).unwrap();
-        assert_eq!(
-            value,
-            json!({
-                "symbol": "MSFT",
-                "qty": "5",
-                "side": "sell",
-                "type": "market",
-                "time_in_force": "opg",
-                "client_order_id": "taji-00000004-0000-4000-8000-000000000004",
-            })
-        );
-    }
-
-    /// A market order is never silently coerced into something else: the exact
-    /// wire body is pinned. This is the market-on-open sweep leg -- the backstop
-    /// beneath the MOO flatten -- so `time_in_force` MUST be `day` and
-    /// there must be no `limit_price` and no `extended_hours` key at all.
-    #[test]
-    fn market_sell_serializes_exactly_and_carries_no_optional_keys() {
-        let intent = equity_intent(
-            "AAPL",
-            Side::Sell,
-            Decimal::from(10),
-            Exec::Market,
-            Tif::Day,
-            EquitySession::Regular,
-        );
-        let req = build_alpaca_order(
-            &intent,
-            "taji-00000005-0000-4000-8000-000000000005".to_string(),
-        )
-        .expect("a MARKET sell must translate -- this is the opg sweep leg");
-        let value = serde_json::to_value(&req).unwrap();
-        assert_eq!(
-            value,
-            json!({
-                "symbol": "AAPL",
-                "qty": "10",
-                "side": "sell",
-                "type": "market",
-                "time_in_force": "day",
-                "client_order_id": "taji-00000005-0000-4000-8000-000000000005",
-            })
-        );
-    }
-
-    /// A limit's contract is pinned by the exact body, as its sibling above.
-    ///
-    /// `limit_price` is present and `extended_hours` is still ABSENT -- a limit is
-    /// not implicitly an extended-hours order, and a caller that wants one must ask.
-    #[test]
-    fn limit_buy_serializes_exactly_with_its_price_and_no_extended_hours() {
-        let intent = equity_intent(
-            "AAPL",
-            Side::Buy,
-            Decimal::from(10),
+            Decimal::new(150, 2),
             Exec::Limit(Decimal::new(10000, 2)),
             Tif::Day,
             EquitySession::Regular,
         );
-        let req =
-            build_alpaca_order(&intent, "c2".to_string()).expect("a LIMIT buy must translate");
-        let value = serde_json::to_value(&req).unwrap();
+        let req = build_alpaca_order(&fractional, "c5".to_string()).unwrap();
         assert_eq!(
-            value,
-            json!({
-                "symbol": "AAPL",
-                "qty": "10",
-                "side": "buy",
-                "type": "limit",
-                "time_in_force": "day",
-                "limit_price": "100",
-                "client_order_id": "c2",
-            })
+            req.qty.as_deref(),
+            Some("1.5"),
+            "a fractional quantity is sent"
         );
     }
 
     /// The one combination Alpaca actually honours for extended hours:
-    /// `type=limit` + `time_in_force=day` + `extended_hours=true`. Its one
+    /// `type=limit` + `time_in_force=day|gtc` + `extended_hours=true`. Its one
     /// flag covers the `24h` session too.
     #[test]
     fn an_extended_hours_limit_is_the_one_legal_extended_hours_shape() {
@@ -1745,57 +1877,64 @@ mod tests {
                 "{session:?}"
             );
         }
-    }
-
-    /// A limit price with trailing zeros normalizes rather than going on the wire in
-    /// whatever shape the caller's `Decimal` happened to carry.
-    #[test]
-    fn a_limit_price_is_normalized_before_it_reaches_the_wire() {
-        let intent = equity_intent(
+        // The vendor's own envelope: measured HTTP 200 on paper.
+        let gtc = equity_intent(
             "AAPL",
             Side::Buy,
             Decimal::from(1),
-            Exec::Limit(Decimal::new(1005000, 4)), // 100.5000
-            Tif::Day,
-            EquitySession::Regular,
+            Exec::Limit(Decimal::new(10000, 2)),
+            Tif::Gtc,
+            EquitySession::Extended,
         );
-        let req = build_alpaca_order(&intent, "c9".to_string()).unwrap();
-        assert_eq!(req.limit_price.as_deref(), Some("100.5"));
+        let req = build_alpaca_order(&gtc, "c20".to_string()).expect("limit gtc extended sends");
+        let body = serde_json::to_value(&req).unwrap();
+        assert_eq!(body["time_in_force"], "gtc");
+        assert_eq!(body["extended_hours"], true);
     }
 
-    /// A VALUE error, not a shape error -- `Limit` is a shape this adapter sends, so
-    /// a bad price inside it is `OrderRejected`, matching the qty guards.
+    /// Non-positive prices and quantities on sendable simple equity shapes are
+    /// VALUE errors (`OrderRejected`), not shape errors.
     #[test]
-    fn rejects_non_positive_limit_price() {
-        for px in [Decimal::ZERO, Decimal::new(-100, 2)] {
+    fn simple_equity_orders_reject_non_positive_prices_and_quantity() {
+        for (case, qty, exec, coid) in [
+            (
+                "zero limit",
+                Decimal::from(10),
+                Exec::Limit(Decimal::ZERO),
+                "c10",
+            ),
+            (
+                "negative limit",
+                Decimal::from(10),
+                Exec::Limit(Decimal::new(-100, 2)),
+                "c10",
+            ),
+            ("zero stop", Decimal::ONE, Exec::Stop(Decimal::ZERO), "c45"),
+            (
+                "negative stop_limit limit",
+                Decimal::ONE,
+                Exec::StopLimit {
+                    stop: Decimal::new(40000, 2),
+                    limit: Decimal::new(-1, 0),
+                },
+                "c45",
+            ),
+            ("zero quantity", Decimal::ZERO, Exec::Moc, "c6"),
+        ] {
             let intent = equity_intent(
                 "AAPL",
                 Side::Buy,
-                Decimal::from(10),
-                Exec::Limit(px),
+                qty,
+                exec,
                 Tif::Day,
                 EquitySession::Regular,
             );
-            let err = build_alpaca_order(&intent, "c10".to_string()).unwrap_err();
+            let err = build_alpaca_order(&intent, coid.to_string()).unwrap_err();
             assert!(
                 matches!(err, BrokerageError::OrderRejected(_)),
-                "px={px} got {err:?}"
+                "{case}: got {err:?}"
             );
         }
-    }
-
-    #[test]
-    fn rejects_non_day_tif() {
-        let intent = equity_intent(
-            "AAPL",
-            Side::Buy,
-            Decimal::from(10),
-            Exec::Moc,
-            Tif::Gtc,
-            EquitySession::Regular,
-        );
-        let err = build_alpaca_order(&intent, "c3".to_string()).unwrap_err();
-        assert!(matches!(err, BrokerageError::Unsupported(_)), "got {err:?}");
     }
 
     /// The guard refuses `extended_hours` on exactly the combinations Alpaca cannot honour.
@@ -1984,92 +2123,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stop_day_serializes_exactly() {
-        let intent = equity_intent(
-            "AAPL",
-            Side::Buy,
-            Decimal::from(1),
-            Exec::Stop(Decimal::new(40000, 2)),
-            Tif::Day,
-            EquitySession::Regular,
-        );
-        let req = build_alpaca_order(&intent, "c40".to_string()).expect("stop day translates");
-        assert_eq!(
-            serde_json::to_value(&req).unwrap(),
-            json!({
-                "symbol": "AAPL",
-                "qty": "1",
-                "side": "buy",
-                "type": "stop",
-                "time_in_force": "day",
-                "stop_price": "400",
-                "client_order_id": "c40",
-            })
-        );
-    }
-
-    #[test]
-    fn stop_limit_gtc_serializes_exactly() {
-        let intent = equity_intent(
-            "AAPL",
-            Side::Buy,
-            Decimal::from(1),
-            Exec::StopLimit {
-                stop: Decimal::new(40000, 2),
-                limit: Decimal::new(40001, 2),
-            },
-            Tif::Gtc,
-            EquitySession::Regular,
-        );
-        let req =
-            build_alpaca_order(&intent, "c41".to_string()).expect("stop_limit gtc translates");
-        assert_eq!(
-            serde_json::to_value(&req).unwrap(),
-            json!({
-                "symbol": "AAPL",
-                "qty": "1",
-                "side": "buy",
-                "type": "stop_limit",
-                "time_in_force": "gtc",
-                "limit_price": "400.01",
-                "stop_price": "400",
-                "client_order_id": "c41",
-            })
-        );
-    }
-
-    /// The bracket body, pinned exactly. `order_class`, `take_profit`,
-    /// `stop_loss` and the nested `stop_price` are fields no probe this crate
-    /// ever ran has sent -- the drill (step 3b) is what measures that Alpaca
-    /// accepts them, and this pin is what stops the bytes drifting underneath it.
-    #[test]
-    fn bracket_serializes_exactly() {
-        let intent = bracket_intent(
-            Decimal::ONE,
-            Exec::Limit(Decimal::new(10000, 2)),
-            Tif::Day,
-            EquitySession::Regular,
-            pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
-        );
-        let req = build_alpaca_order(&intent, "c42".to_string()).expect("bracket translates");
-        assert_eq!(
-            serde_json::to_value(&req).unwrap(),
-            json!({
-                "symbol": "AAPL",
-                "qty": "1",
-                "side": "buy",
-                "type": "limit",
-                "time_in_force": "day",
-                "limit_price": "100",
-                "client_order_id": "c42",
-                "order_class": "bracket",
-                "take_profit": { "limit_price": "120" },
-                "stop_loss": { "stop_price": "90" },
-            })
-        );
-    }
-
     fn oto_intent(tif: Tif) -> OrderIntent {
         OrderIntent {
             hedge_ref: None,
@@ -2105,121 +2158,157 @@ mod tests {
         }
     }
 
-    /// The OTO body: a bracket with no `take_profit` key at all. Vendor text,
-    /// not a captured frame.
+    /// The bodies the lifecycle drill (step 3b) measures Alpaca's acceptance of:
+    /// this pin stops the bytes drifting underneath it.
     #[test]
-    fn oto_serializes_exactly() {
-        let req =
-            build_alpaca_order(&oto_intent(Tif::Gtc), "c47".to_string()).expect("oto translates");
-        assert_eq!(
-            serde_json::to_value(&req).unwrap(),
-            json!({
-                "symbol": "AAPL",
-                "qty": "1",
-                "side": "buy",
-                "type": "limit",
-                "time_in_force": "gtc",
-                "limit_price": "100",
-                "client_order_id": "c47",
-                "order_class": "oto",
-                "stop_loss": { "stop_price": "90" },
-            })
-        );
-    }
-
-    #[test]
-    fn an_ioc_oto_is_refused_quoting_the_vendor_doc() {
-        let err = build_alpaca_order(&oto_intent(Tif::Ioc), "c48".to_string()).unwrap_err();
-        assert!(matches!(err, BrokerageError::Unsupported(_)), "got {err:?}");
-        assert!(err.to_string().contains("order_class=oto"), "{err}");
-    }
-
-    /// The bracket's session is SENT, not refused here. Alpaca answers a bracket
-    /// beside `extended_hours: true` with HTTP 403 `40310000`, and that refusal
-    /// is the caller's failed request -- an adapter that refused it locally would
-    /// be a guess standing in front of the venue's own answer.
-    #[test]
-    fn an_extended_hours_bracket_is_sent_with_the_flag() {
-        let intent = bracket_intent(
-            Decimal::ONE,
-            Exec::Limit(Decimal::new(10000, 2)),
-            Tif::Day,
-            EquitySession::Extended,
-            pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
-        );
-        let req = build_alpaca_order(&intent, "c42".to_string()).expect("bracket translates");
-        assert_eq!(
-            serde_json::to_value(&req).unwrap(),
-            json!({
-                "symbol": "AAPL",
-                "qty": "1",
-                "side": "buy",
-                "type": "limit",
-                "time_in_force": "day",
-                "limit_price": "100",
-                "client_order_id": "c42",
-                "extended_hours": true,
-                "order_class": "bracket",
-                "take_profit": { "limit_price": "120" },
-                "stop_loss": { "stop_price": "90" },
-            })
-        );
-    }
-
-    /// The OCO body. `type` is `limit` with NO top-level `limit_price` -- Alpaca:
-    /// "the `type` parameter must always be limit", and its own example body
-    /// carries none, the take-profit leg's price being the limit. A stop-loss
-    /// `limit_price` makes that leg a stop-LIMIT.
-    #[test]
-    fn oco_serializes_exactly() {
-        let intent = oco_intent(
-            Tif::Gtc,
-            pair(
-                Decimal::new(12000, 2),
-                Decimal::new(9000, 2),
-                Some(Decimal::new(8950, 2)),
+    fn protective_groups_serialize_exactly() {
+        let cases = [
+            (
+                "bracket limit day",
+                bracket_intent(
+                    Decimal::ONE,
+                    Exec::Limit(Decimal::new(10000, 2)),
+                    Tif::Day,
+                    EquitySession::Regular,
+                    pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
+                ),
+                "c42",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "1",
+                    "side": "buy",
+                    "type": "limit",
+                    "time_in_force": "day",
+                    "limit_price": "100",
+                    "client_order_id": "c42",
+                    "order_class": "bracket",
+                    "take_profit": { "limit_price": "120" },
+                    "stop_loss": { "stop_price": "90" },
+                }),
             ),
-        );
-        let req = build_alpaca_order(&intent, "c43".to_string()).expect("oco translates");
-        assert_eq!(
-            serde_json::to_value(&req).unwrap(),
-            json!({
-                "symbol": "AAPL",
-                "qty": "1",
-                "side": "sell",
-                "type": "limit",
-                "time_in_force": "gtc",
-                "client_order_id": "c43",
-                "order_class": "oco",
-                "take_profit": { "limit_price": "120" },
-                "stop_loss": { "stop_price": "90", "limit_price": "89.5" },
-            })
-        );
-    }
-
-    #[test]
-    fn rejects_non_positive_stop_prices_as_values() {
-        for exec in [
-            Exec::Stop(Decimal::ZERO),
-            Exec::StopLimit {
-                stop: Decimal::new(40000, 2),
-                limit: Decimal::new(-1, 0),
-            },
-        ] {
-            let label = format!("{exec:?}");
-            let intent = equity_intent(
-                "AAPL",
-                Side::Buy,
-                Decimal::ONE,
-                exec,
-                Tif::Day,
-                EquitySession::Regular,
-            );
-            let err = build_alpaca_order(&intent, "c45".to_string()).unwrap_err();
-            assert!(
-                matches!(err, BrokerageError::OrderRejected(_)),
-                "{label} got {err:?}"
-            );
+            // Vendor text, not a captured frame: no `take_profit` key at all.
+            (
+                "oto limit gtc",
+                oto_intent(Tif::Gtc),
+                "c47",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "1",
+                    "side": "buy",
+                    "type": "limit",
+                    "time_in_force": "gtc",
+                    "limit_price": "100",
+                    "client_order_id": "c47",
+                    "order_class": "oto",
+                    "stop_loss": { "stop_price": "90" },
+                }),
+            ),
+            // Alpaca answers it 403 `40310000`: the venue's refusal to make, so it is sent.
+            (
+                "extended_hours bracket sends flag",
+                bracket_intent(
+                    Decimal::ONE,
+                    Exec::Limit(Decimal::new(10000, 2)),
+                    Tif::Day,
+                    EquitySession::Extended,
+                    pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
+                ),
+                "c42",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "1",
+                    "side": "buy",
+                    "type": "limit",
+                    "time_in_force": "day",
+                    "limit_price": "100",
+                    "client_order_id": "c42",
+                    "extended_hours": true,
+                    "order_class": "bracket",
+                    "take_profit": { "limit_price": "120" },
+                    "stop_loss": { "stop_price": "90" },
+                }),
+            ),
+            // `type` is always `limit`, with no top-level `limit_price`: the
+            // take-profit leg's price is the limit.
+            (
+                "oco gtc stop_limit",
+                oco_intent(
+                    Tif::Gtc,
+                    pair(
+                        Decimal::new(12000, 2),
+                        Decimal::new(9000, 2),
+                        Some(Decimal::new(8950, 2)),
+                    ),
+                ),
+                "c43",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "1",
+                    "side": "sell",
+                    "type": "limit",
+                    "time_in_force": "gtc",
+                    "client_order_id": "c43",
+                    "order_class": "oco",
+                    "take_profit": { "limit_price": "120" },
+                    "stop_loss": { "stop_price": "90", "limit_price": "89.5" },
+                }),
+            ),
+            // Both stop entries: measured accepted 2026-11-24 on paper.
+            (
+                "bracket stop entry gtc",
+                bracket_intent(
+                    Decimal::ONE,
+                    Exec::Stop(Decimal::new(10500, 2)),
+                    Tif::Gtc,
+                    EquitySession::Regular,
+                    pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
+                ),
+                "c49",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "1",
+                    "side": "buy",
+                    "type": "stop",
+                    "time_in_force": "gtc",
+                    "stop_price": "105",
+                    "client_order_id": "c49",
+                    "order_class": "bracket",
+                    "take_profit": { "limit_price": "120" },
+                    "stop_loss": { "stop_price": "90" },
+                }),
+            ),
+            (
+                "bracket stop_limit entry day",
+                bracket_intent(
+                    Decimal::ONE,
+                    Exec::StopLimit {
+                        stop: Decimal::new(10500, 2),
+                        limit: Decimal::new(10550, 2),
+                    },
+                    Tif::Day,
+                    EquitySession::Regular,
+                    pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
+                ),
+                "c50",
+                json!({
+                    "symbol": "AAPL",
+                    "qty": "1",
+                    "side": "buy",
+                    "type": "stop_limit",
+                    "time_in_force": "day",
+                    "limit_price": "105.5",
+                    "stop_price": "105",
+                    "client_order_id": "c50",
+                    "order_class": "bracket",
+                    "take_profit": { "limit_price": "120" },
+                    "stop_loss": { "stop_price": "90" },
+                }),
+            ),
+        ];
+        for (case, intent, coid, want) in cases {
+            let req = build_alpaca_order(&intent, coid.to_string())
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(serde_json::to_value(&req).unwrap(), want, "{case}");
         }
     }
 
@@ -2227,84 +2316,46 @@ mod tests {
     /// there is no captured frame for it to cite and it must not pretend there is.
     #[test]
     fn protective_groups_refuse_ioc_and_fok_quoting_the_vendor_doc() {
-        let bracket = bracket_intent(
-            Decimal::ONE,
-            Exec::Limit(Decimal::new(10000, 2)),
-            Tif::Ioc,
-            EquitySession::Regular,
-            pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
-        );
-        let oco = oco_intent(
-            Tif::Fok,
-            pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
-        );
-        for intent in [bracket, oco] {
-            let err = build_alpaca_order(&intent, "c46".to_string()).unwrap_err();
-            assert!(matches!(err, BrokerageError::Unsupported(_)), "got {err:?}");
+        let cases = [
+            (
+                "bracket ioc",
+                bracket_intent(
+                    Decimal::ONE,
+                    Exec::Limit(Decimal::new(10000, 2)),
+                    Tif::Ioc,
+                    EquitySession::Regular,
+                    pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
+                ),
+                "c46",
+                "order_class=bracket",
+            ),
+            (
+                "oco fok",
+                oco_intent(
+                    Tif::Fok,
+                    pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
+                ),
+                "c46",
+                "order_class=oco",
+            ),
+            ("oto ioc", oto_intent(Tif::Ioc), "c48", "order_class=oto"),
+        ];
+        for (case, intent, coid, class) in cases {
+            let err = build_alpaca_order(&intent, coid.to_string()).unwrap_err();
+            assert!(
+                matches!(err, BrokerageError::Unsupported(_)),
+                "{case}: got {err:?}"
+            );
             assert!(
                 err.to_string().contains(GROUP_TIF_VENDOR_ENVELOPE),
-                "the refusal must quote the vendor doc: {err}"
+                "{case}: the refusal must quote the vendor doc: {err}"
             );
             assert!(
                 err.to_string().contains("DOCUMENTED, not measured"),
-                "the refusal must not read as a measured one: {err}"
+                "{case}: the refusal must not read as a measured one: {err}"
             );
+            assert!(err.to_string().contains(class), "{case}: {err}");
         }
-    }
-
-    /// A stop and a stop-limit entry carry the bracket's legs, the entry's
-    /// prices at the top level (measured accepted 2026-11-24 on paper).
-    #[test]
-    fn a_stop_and_a_stop_limit_bracket_serialize_exactly() {
-        let stop = bracket_intent(
-            Decimal::ONE,
-            Exec::Stop(Decimal::new(10500, 2)),
-            Tif::Gtc,
-            EquitySession::Regular,
-            pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
-        );
-        assert_eq!(
-            serde_json::to_value(build_alpaca_order(&stop, "c49".to_string()).unwrap()).unwrap(),
-            json!({
-                "symbol": "AAPL",
-                "qty": "1",
-                "side": "buy",
-                "type": "stop",
-                "time_in_force": "gtc",
-                "stop_price": "105",
-                "client_order_id": "c49",
-                "order_class": "bracket",
-                "take_profit": { "limit_price": "120" },
-                "stop_loss": { "stop_price": "90" },
-            })
-        );
-        let stop_limit = bracket_intent(
-            Decimal::ONE,
-            Exec::StopLimit {
-                stop: Decimal::new(10500, 2),
-                limit: Decimal::new(10550, 2),
-            },
-            Tif::Day,
-            EquitySession::Regular,
-            pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
-        );
-        assert_eq!(
-            serde_json::to_value(build_alpaca_order(&stop_limit, "c50".to_string()).unwrap())
-                .unwrap(),
-            json!({
-                "symbol": "AAPL",
-                "qty": "1",
-                "side": "buy",
-                "type": "stop_limit",
-                "time_in_force": "day",
-                "limit_price": "105.5",
-                "stop_price": "105",
-                "client_order_id": "c50",
-                "order_class": "bracket",
-                "take_profit": { "limit_price": "120" },
-                "stop_loss": { "stop_price": "90" },
-            })
-        );
     }
 
     #[test]
@@ -2338,65 +2389,51 @@ mod tests {
     }
 
     #[test]
-    fn rejects_fractional_bracket_quantity() {
-        let intent = bracket_intent(
-            Decimal::new(15, 1),
-            Exec::Limit(Decimal::new(10000, 2)),
-            Tif::Day,
-            EquitySession::Regular,
-            pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
-        );
-        let err = build_alpaca_order(&intent, "c49".to_string()).unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::OrderRejected(_)),
-            "got {err:?}"
-        );
-    }
-
-    #[test]
-    fn rejects_non_positive_pair_prices_as_values() {
+    fn protective_groups_reject_bad_quantity_and_exit_prices() {
         let cases = [
-            pair(Decimal::ZERO, Decimal::new(9000, 2), None),
-            pair(Decimal::new(12000, 2), Decimal::ZERO, None),
-            pair(
-                Decimal::new(12000, 2),
-                Decimal::new(9000, 2),
-                Some(Decimal::new(-1, 0)),
+            (
+                "fractional bracket qty",
+                Decimal::new(15, 1),
+                pair(Decimal::new(12000, 2), Decimal::new(9000, 2), None),
+                "c49",
+            ),
+            (
+                "zero take_profit",
+                Decimal::ONE,
+                pair(Decimal::ZERO, Decimal::new(9000, 2), None),
+                "c50",
+            ),
+            (
+                "zero stop_price",
+                Decimal::ONE,
+                pair(Decimal::new(12000, 2), Decimal::ZERO, None),
+                "c50",
+            ),
+            (
+                "negative stop limit",
+                Decimal::ONE,
+                pair(
+                    Decimal::new(12000, 2),
+                    Decimal::new(9000, 2),
+                    Some(Decimal::new(-1, 0)),
+                ),
+                "c50",
             ),
         ];
-        for p in cases {
-            let label = format!("{p:?}");
+        for (case, qty, p, coid) in cases {
             let intent = bracket_intent(
-                Decimal::ONE,
+                qty,
                 Exec::Limit(Decimal::new(10000, 2)),
                 Tif::Day,
                 EquitySession::Regular,
                 p,
             );
-            let err = build_alpaca_order(&intent, "c50".to_string()).unwrap_err();
+            let err = build_alpaca_order(&intent, coid.to_string()).unwrap_err();
             assert!(
                 matches!(err, BrokerageError::OrderRejected(_)),
-                "{label} got {err:?}"
+                "{case}: got {err:?}"
             );
         }
-    }
-
-    /// `limit` + `gtc` + `extended_hours` is the vendor's own envelope --
-    /// measured HTTP 200 on paper.
-    #[test]
-    fn an_extended_hours_gtc_limit_is_sent() {
-        let intent = equity_intent(
-            "AAPL",
-            Side::Buy,
-            Decimal::from(1),
-            Exec::Limit(Decimal::new(10000, 2)),
-            Tif::Gtc,
-            EquitySession::Extended,
-        );
-        let req = build_alpaca_order(&intent, "c20".to_string()).expect("limit gtc extended sends");
-        let body = serde_json::to_value(&req).unwrap();
-        assert_eq!(body["time_in_force"], "gtc");
-        assert_eq!(body["extended_hours"], true);
     }
 
     /// `Moc`/`Moo` require a stamped `Tif::Day`, because auction participation
@@ -2481,20 +2518,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_fractional_quantity_is_sent_as_spelled() {
-        let intent = equity_intent(
-            "AAPL",
-            Side::Buy,
-            Decimal::new(150, 2),
-            Exec::Limit(Decimal::new(10000, 2)),
-            Tif::Day,
-            EquitySession::Regular,
-        );
-        let req = build_alpaca_order(&intent, "c5".to_string()).unwrap();
-        assert_eq!(req.qty.as_deref(), Some("1.5"));
-    }
-
     fn with_sizing(
         mut intent: OrderIntent,
         dollars: Option<Decimal>,
@@ -2514,97 +2537,6 @@ mod tests {
             *effect = how;
         }
         intent
-    }
-
-    #[test]
-    fn m2a_shapes_serialize_exactly() {
-        let limit = Exec::Limit(Decimal::new(10000, 2));
-        let buy = |exec, tif| {
-            equity_intent(
-                "AAPL",
-                Side::Buy,
-                Decimal::ONE,
-                exec,
-                tif,
-                EquitySession::Regular,
-            )
-        };
-        let cases = [
-            (
-                buy(
-                    Exec::TrailingStop(Trail::Amount(Decimal::new(5000, 2))),
-                    Tif::Day,
-                ),
-                json!({"symbol": "AAPL", "qty": "1", "side": "buy", "type": "trailing_stop",
-                       "time_in_force": "day", "client_order_id": "c", "trail_price": "50"}),
-            ),
-            (
-                buy(
-                    Exec::TrailingStop(Trail::Percent(Decimal::from(20))),
-                    Tif::Gtc,
-                ),
-                json!({"symbol": "AAPL", "qty": "1", "side": "buy", "type": "trailing_stop",
-                       "time_in_force": "gtc", "client_order_id": "c", "trail_percent": "20"}),
-            ),
-            (
-                buy(Exec::Loo(Decimal::new(10000, 2)), Tif::Day),
-                json!({"symbol": "AAPL", "qty": "1", "side": "buy", "type": "limit",
-                       "time_in_force": "opg", "client_order_id": "c", "limit_price": "100"}),
-            ),
-            (
-                buy(Exec::Loc(Decimal::new(10000, 2)), Tif::Day),
-                json!({"symbol": "AAPL", "qty": "1", "side": "buy", "type": "limit",
-                       "time_in_force": "cls", "client_order_id": "c", "limit_price": "100"}),
-            ),
-            (
-                with_sizing(
-                    buy(limit.clone(), Tif::Day),
-                    Some(Decimal::new(500, 2)),
-                    None,
-                ),
-                json!({"symbol": "AAPL", "notional": "5", "side": "buy", "type": "limit",
-                       "time_in_force": "day", "client_order_id": "c", "limit_price": "100"}),
-            ),
-            (
-                with_sizing(
-                    equity_intent(
-                        "AAPL",
-                        Side::Sell,
-                        Decimal::ONE,
-                        Exec::Limit(Decimal::new(68000, 2)),
-                        Tif::Day,
-                        EquitySession::Regular,
-                    ),
-                    None,
-                    Some(PositionIntentEffect::Open),
-                ),
-                json!({"symbol": "AAPL", "qty": "1", "side": "sell", "type": "limit",
-                       "time_in_force": "day", "client_order_id": "c", "limit_price": "680",
-                       "position_intent": "sell_to_open"}),
-            ),
-        ];
-        for (intent, want) in cases {
-            let req = build_alpaca_order(&intent, "c".to_string())
-                .unwrap_or_else(|e| panic!("{:?}: {e}", intent.kind));
-            assert_eq!(serde_json::to_value(&req).unwrap(), want);
-        }
-    }
-
-    #[test]
-    fn rejects_non_positive_quantity() {
-        let intent = equity_intent(
-            "AAPL",
-            Side::Buy,
-            Decimal::ZERO,
-            Exec::Moc,
-            Tif::Day,
-            EquitySession::Regular,
-        );
-        let err = build_alpaca_order(&intent, "c6".to_string()).unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::OrderRejected(_)),
-            "got {err:?}"
-        );
     }
 
     #[test]
@@ -2796,6 +2728,34 @@ mod tests {
                 }),
                 "crypto stop_limit ioc",
             ),
+            (
+                with(OrderKind::Order {
+                    instrument: Instrument::Option {
+                        root: "F".to_string(),
+                        expiry: jiff::civil::date(2026, 10, 16),
+                        strike: Decimal::from(25),
+                        right: OptionRight::Call,
+                    },
+                    side: Side::Buy,
+                    qty: Decimal::ONE,
+                    entry: Some(Exec::Vol {
+                        volatility: Decimal::new(25, 2),
+                        per: taji_plugin::vendor::brokerage::VolPer::Annual,
+                        continuous: false,
+                        reference: taji_plugin::vendor::brokerage::VolReference::NbboAverage,
+                        stock_range: None,
+                        hedge: None,
+                    }),
+                    exits: vec![],
+                    tif: Tif::Day,
+                    session: EquitySession::Regular,
+                    notional: None,
+                    effect: Some(PositionIntentEffect::Open),
+                    constraints: None,
+                    chase: None,
+                }),
+                "vol",
+            ),
         ] {
             assert_eq!(refused(intent), format!("alpaca does not send {shape}"));
         }
@@ -2938,42 +2898,6 @@ mod tests {
         assert_eq!(declared.short, Tri::Yes);
     }
 
-    /// A vol order is IB's word; Alpaca refuses it by name.
-    #[test]
-    fn a_vol_option_is_unsent() {
-        use taji_plugin::vendor::brokerage::intent::Exec;
-        let intent = plain_intent(OrderKind::Order {
-            instrument: Instrument::Option {
-                root: "F".to_string(),
-                expiry: jiff::civil::date(2026, 10, 16),
-                strike: Decimal::from(25),
-                right: OptionRight::Call,
-            },
-            side: Side::Buy,
-            qty: Decimal::ONE,
-            entry: Some(Exec::Vol {
-                volatility: Decimal::new(25, 2),
-                per: taji_plugin::vendor::brokerage::VolPer::Annual,
-                continuous: false,
-                reference: taji_plugin::vendor::brokerage::VolReference::NbboAverage,
-                stock_range: None,
-                hedge: None,
-            }),
-            exits: vec![],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: Some(PositionIntentEffect::Open),
-            constraints: None,
-            chase: None,
-        });
-        let err = build_alpaca_order(&intent, "c1".to_string()).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            BrokerageError::unsent(BROKER_ID, "vol").to_string()
-        );
-    }
-
     /// Crypto sends the pair verbatim, `notional` in place of `qty`, and no
     /// `position_intent`.
     #[test]
@@ -3059,62 +2983,9 @@ mod tests {
         }
     }
 
-    /// New byte-pins for the serializations the measured matrix opened. Pinned as
-    /// EXACT bodies for the same reason the auction pins are: a widening that
-    /// quietly changed the bytes is what these tests exist to catch.
-    #[test]
-    fn market_gtc_serializes_exactly() {
-        let intent = equity_intent(
-            "AAPL",
-            Side::Buy,
-            Decimal::from(1),
-            Exec::Market,
-            Tif::Gtc,
-            EquitySession::Regular,
-        );
-        let req = build_alpaca_order(&intent, "c30".to_string()).expect("market gtc translates");
-        assert_eq!(
-            serde_json::to_value(&req).unwrap(),
-            json!({
-                "symbol": "AAPL",
-                "qty": "1",
-                "side": "buy",
-                "type": "market",
-                "time_in_force": "gtc",
-                "client_order_id": "c30",
-            })
-        );
-    }
-
-    #[test]
-    fn limit_fok_serializes_exactly() {
-        let intent = equity_intent(
-            "AAPL",
-            Side::Buy,
-            Decimal::from(1),
-            Exec::Limit(Decimal::new(10000, 2)),
-            Tif::Fok,
-            EquitySession::Regular,
-        );
-        let req = build_alpaca_order(&intent, "c31".to_string()).expect("limit fok translates");
-        assert_eq!(
-            serde_json::to_value(&req).unwrap(),
-            json!({
-                "symbol": "AAPL",
-                "qty": "1",
-                "side": "buy",
-                "type": "limit",
-                "time_in_force": "fok",
-                "limit_price": "100",
-                "client_order_id": "c31",
-            })
-        );
-    }
-
     #[test]
     fn rejects_non_equity_order_kind() {
-        // A shape this equity-only translator never sends.
-        let intent = OrderIntent {
+        let future = OrderIntent {
             hedge_ref: None,
             intent_id: taji_plugin::ids::mint("intent"),
             account: "alpaca-acct-1".to_string(),
@@ -3139,8 +3010,20 @@ mod tests {
                 chase: None,
             },
         };
-        let err = build_alpaca_order(&intent, "c7".to_string()).unwrap_err();
+        let err = build_alpaca_order(&future, "c7".to_string()).unwrap_err();
         assert!(matches!(err, BrokerageError::Unsupported(_)), "got {err:?}");
+
+        // `place_impl` branches on the kind and never hands this translator a spread.
+        let mleg = spxw_condor_intent(
+            NetPrice::Credit(Decimal::from_str_exact("0.25").unwrap()),
+            Decimal::ONE,
+            Tif::Day,
+            "SPXW",
+        );
+        assert!(matches!(
+            build_alpaca_order(&mleg, "c9".to_string()).unwrap_err(),
+            BrokerageError::Unsupported(_)
+        ));
     }
 
     // ---------------- order_class=mleg option orders ----------------
@@ -3282,18 +3165,28 @@ mod tests {
             build_alpaca_mleg_order(&fractional, coid()).unwrap_err(),
             BrokerageError::OrderRejected(_)
         ));
+
+        // An adjusted root has no OCC series root this tree can spell.
+        let adjusted = spxw_condor_intent(credit(), Decimal::ONE, Tif::Day, "GM1");
+        let err = build_alpaca_mleg_order(&adjusted, coid()).unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(matches!(err, BrokerageError::Unsupported(_)), "{msg}");
+        assert!(
+            msg.contains("GM1") && msg.contains("no OCC series root"),
+            "{msg}"
+        );
     }
 
-    /// `SPX` is the AM-settled monthly series, never mapped onto `SPXW`.
     #[test]
-    fn mleg_legs_spell_the_underlying_named() {
-        let intent = spxw_condor_intent(
+    fn mleg_legs_spell_each_legs_own_occ_root() {
+        // `SPX` is the AM-settled monthly series, never mapped onto `SPXW`.
+        let spx = spxw_condor_intent(
             NetPrice::Credit(Decimal::from_str_exact("0.25").unwrap()),
             Decimal::ONE,
             Tif::Day,
             "SPX",
         );
-        let req = build_alpaca_mleg_order(&intent, "yb-1".to_string()).expect("an SPX condor");
+        let req = build_alpaca_mleg_order(&spx, "yb-1".to_string()).expect("an SPX condor");
         assert_eq!(
             req.legs
                 .iter()
@@ -3306,26 +3199,23 @@ mod tests {
                 "SPX261218C07175000",
             ]
         );
-    }
 
-    /// A spread may mix the monthly and the weekly series: each leg is spelled with its own.
-    #[test]
-    fn mleg_legs_each_spell_their_own_root() {
-        let mut intent = spxw_condor_intent(
+        // A spread may mix the monthly and the weekly series: each leg is spelled with its own.
+        let mut mixed = spxw_condor_intent(
             NetPrice::Credit(Decimal::from_str_exact("0.25").unwrap()),
             Decimal::ONE,
             Tif::Day,
             "SPX",
         );
-        let OrderKind::Spread { legs, .. } = &mut intent.kind else {
+        let OrderKind::Spread { legs, .. } = &mut mixed.kind else {
             unreachable!()
         };
         *legs = vec![
             legs[0].clone(),
             spxw_leg("6975", OptionRight::Put, Side::Buy),
         ];
-        intent.validate().expect("both legs are on SPX");
-        let req = build_alpaca_mleg_order(&intent, "yb-1".to_string()).expect("an SPX vertical");
+        mixed.validate().expect("both legs are on SPX");
+        let req = build_alpaca_mleg_order(&mixed, "yb-1".to_string()).expect("an SPX vertical");
         assert_eq!(
             req.legs
                 .iter()
@@ -3333,29 +3223,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["SPX261218P07000000", "SPXW261218P06975000"]
         );
-    }
 
-    /// An adjusted root has no OCC series root this tree can spell.
-    #[test]
-    fn mleg_on_an_adjusted_root_is_refused() {
-        let intent = spxw_condor_intent(
-            NetPrice::Credit(Decimal::from_str_exact("0.25").unwrap()),
-            Decimal::ONE,
-            Tif::Day,
-            "GM1",
-        );
-        let err = build_alpaca_mleg_order(&intent, "yb-1".to_string()).unwrap_err();
-        let msg = format!("{err:?}");
-        assert!(matches!(err, BrokerageError::Unsupported(_)), "{msg}");
-        assert!(
-            msg.contains("GM1") && msg.contains("no OCC series root"),
-            "{msg}"
-        );
-    }
-
-    /// A standard equity underlying is its own OCC root.
-    #[test]
-    fn mleg_f_debit_vertical_spells_the_underlying_as_root() {
+        // A standard equity underlying is its own OCC root.
         let leg = |strike: &str, side| Leg {
             instrument: Instrument::Option {
                 root: "F".to_string(),
@@ -3367,17 +3236,17 @@ mod tests {
             ratio: 1,
             effect: Some(PositionIntentEffect::Open),
         };
-        let mut intent = spxw_condor_intent(
+        let mut f_vert = spxw_condor_intent(
             NetPrice::Debit(Decimal::from_str_exact("0.05").unwrap()),
             Decimal::ONE,
             Tif::Day,
             "F",
         );
-        let OrderKind::Spread { legs, .. } = &mut intent.kind else {
+        let OrderKind::Spread { legs, .. } = &mut f_vert.kind else {
             unreachable!()
         };
         *legs = vec![leg("13", Side::Buy), leg("13.5", Side::Sell)];
-        let req = build_alpaca_mleg_order(&intent, "yb-1".to_string())
+        let req = build_alpaca_mleg_order(&f_vert, "yb-1".to_string())
             .expect("an F vertical spells on the F chain");
         assert_eq!(
             req.legs
@@ -3387,21 +3256,5 @@ mod tests {
             vec!["F261016C00013000", "F261016C00013500"]
         );
         assert!(Decimal::from_str_exact(&req.limit_price).unwrap() > Decimal::ZERO);
-    }
-
-    /// `build_alpaca_order` keeps refusing an mleg intent: `place_impl` branches
-    /// on the kind and never hands it one.
-    #[test]
-    fn the_equity_translator_still_refuses_a_multi_leg_option() {
-        let intent = spxw_condor_intent(
-            NetPrice::Credit(Decimal::from_str_exact("0.25").unwrap()),
-            Decimal::ONE,
-            Tif::Day,
-            "SPXW",
-        );
-        assert!(matches!(
-            build_alpaca_order(&intent, "c9".to_string()).unwrap_err(),
-            BrokerageError::Unsupported(_)
-        ));
     }
 }

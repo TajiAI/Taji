@@ -225,18 +225,59 @@ mod tests {
     fn account() -> AccountRef {
         AccountRef::new("RH1EXAMPLE01").expect("a fake account number")
     }
+    /// The span and the custom window are mutually exclusive on the wire: asking
+    /// both is refused (never one silently winning), as is a lone date (never
+    /// dropped) and a start "in the future", and setting one clears the other.
     #[test]
-    fn a_span_is_one_the_tools_list() {
-        assert!(RealizedPnl::new(account()).span("day").is_ok());
-        assert!(RealizedPnl::new(account()).span("quarter").is_err());
-        assert!(PnlTradeHistory::new(account()).span("day").is_ok());
-        assert!(PnlTradeHistory::new(account()).span("quarter").is_err());
-    }
+    fn a_pnl_read_takes_a_listed_span_or_an_ordered_window_never_both() {
+        for (span, listed) in [("day", true), ("quarter", false)] {
+            let realized = RealizedPnl::new(account()).span(span);
+            assert_eq!(realized.is_ok(), listed, "realized P&L over a {span}");
+            let trades = PnlTradeHistory::new(account()).span(span);
+            assert_eq!(trades.is_ok(), listed, "trade history over a {span}");
+        }
+        let (january, march) = (Some("2026-01-01"), Some("2026-03-31"));
+        for (case, span, start, end, taken) in [
+            ("a span", Some("month"), None, None, true),
+            ("neither", None, None, None, true),
+            ("both dates", None, january, march, true),
+            ("a lone start", None, january, None, false),
+            ("a lone end", None, None, march, false),
+            (
+                "a span and both dates",
+                Some("month"),
+                january,
+                march,
+                false,
+            ),
+            ("a span and a start", Some("month"), january, None, false),
+            (
+                "a start in the future",
+                None,
+                Some("2999-01-01"),
+                Some("2999-12-31"),
+                false,
+            ),
+            (
+                "an end in the future",
+                None,
+                january,
+                Some("2999-12-31"),
+                true,
+            ),
+            (
+                "a start spelled another way",
+                None,
+                Some("01/01/2026"),
+                march,
+                false,
+            ),
+            ("a start after its end", None, march, january, false),
+        ] {
+            let got = RealizedPnl::of(account(), span, start, end);
+            assert_eq!(got.is_ok(), taken, "{case}: {got:?}");
+        }
 
-    /// The span and the custom window are mutually exclusive on the wire, so
-    /// setting one clears the other rather than sending both and being refused.
-    #[test]
-    fn realized_pnl_carries_a_span_or_a_window_never_both() {
         let windowed = RealizedPnl::new(account())
             .span("year")
             .expect("a listed span")
@@ -250,30 +291,6 @@ mod tests {
         let args = spanned.arguments();
         assert_eq!(args["span"], "month");
         assert!(args.get("start_date").is_none(), "{args}");
-
-        assert!(
-            RealizedPnl::new(account())
-                .over("2026-03-31", "2026-01-01")
-                .is_err()
-        );
-    }
-
-    /// `get_realized_pnl`: a lone date is refused (never dropped), a span and a date
-    /// are refused (never one silently winning), and a start "not in the future".
-    #[test]
-    fn a_realized_pnl_window_is_a_span_or_both_dates() {
-        let of = |span, start, end| RealizedPnl::of(account(), span, start, end);
-        assert!(of(Some("month"), None, None).is_ok());
-        assert!(of(None, None, None).is_ok());
-        assert!(of(None, Some("2026-01-01"), Some("2026-03-31")).is_ok());
-        assert!(of(None, Some("2026-01-01"), None).is_err());
-        assert!(of(None, None, Some("2026-03-31")).is_err());
-        assert!(of(Some("month"), Some("2026-01-01"), Some("2026-03-31")).is_err());
-        assert!(of(Some("month"), Some("2026-01-01"), None).is_err());
-        let future = of(None, Some("2999-01-01"), Some("2999-12-31"));
-        assert!(future.is_err(), "{future:?}");
-        assert!(of(None, Some("2026-01-01"), Some("2999-12-31")).is_ok());
-        assert!(of(None, Some("01/01/2026"), Some("2026-03-31")).is_err());
     }
 
     /// Transactions per page, 1-250.

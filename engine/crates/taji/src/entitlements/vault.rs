@@ -874,10 +874,15 @@ mod tests {
     }
 
     #[test]
-    fn seal_then_lock_then_unlock_round_trips() {
+    fn a_vault_unlocks_only_once_sealed_and_only_with_its_password() {
         let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         lock_session();
         let dir = tempfile::tempdir().unwrap();
+        assert_eq!(state_at(dir.path()), VaultState::Unsealed);
+        assert_eq!(
+            unlock_at(dir.path(), "anything"),
+            Err(UnlockError::NotSealed)
+        );
 
         let password = seal_at(dir.path(), None, None, None).expect("seal");
         assert_eq!(password.len(), 39, "39 chars in 8 dash-joined groups");
@@ -922,8 +927,11 @@ mod tests {
         lock_session();
     }
 
+    /// A vault already on disk is re-sealed only by a run that holds it open;
+    /// without that the seal refuses rather than reaching for a weaker way in,
+    /// as there is none.
     #[test]
-    fn seal_migrates_an_existing_vault_and_keeps_records() {
+    fn seal_takes_an_existing_vault_only_held_open_and_keeps_its_records() {
         let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         lock_session();
         let dir = tempfile::tempdir().unwrap();
@@ -935,6 +943,11 @@ mod tests {
             .unwrap()
             .store(&alpaca, &SecretBytes::from_slice(b"{\"key\":\"k\"}"))
             .unwrap();
+        assert!(matches!(
+            seal_at(dir.path(), None, None, None),
+            Err(Code::Vault)
+        ));
+        assert_eq!(state_at(dir.path()), VaultState::Unsealed);
 
         let legacy = VaultHandle::open(dir.path())
             .unwrap()
@@ -988,63 +1001,33 @@ mod tests {
         lock_session();
     }
 
-    /// No password this run and a vault already on disk: the seal refuses
-    /// rather than reaching for a weaker way in — there is none.
-    #[test]
-    fn seal_refuses_an_existing_vault_it_holds_no_password_for() {
-        let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        lock_session();
-        let dir = tempfile::tempdir().unwrap();
-
-        VaultHandle::open(dir.path())
-            .unwrap()
-            .unlock(&pass("someone-elses"))
-            .unwrap();
-        lock_session();
-
-        assert!(matches!(
-            seal_at(dir.path(), None, None, None),
-            Err(Code::Vault)
-        ));
-        assert_eq!(state_at(dir.path()), VaultState::Unsealed);
-
-        lock_session();
-    }
-
-    #[test]
-    fn rekey_refuses_what_it_cannot_open() {
-        let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        lock_session();
-        let dir = tempfile::tempdir().unwrap();
-
-        assert_eq!(
-            rekey_at(dir.path(), Some("old"), "new"),
-            Err(UnlockError::NotSealed)
-        );
-        let minted = seal_at(dir.path(), None, None, None).expect("seal");
-        lock_session();
-        assert_eq!(
-            rekey_at(dir.path(), Some(&minted), "new"),
-            Err(UnlockError::Locked)
-        );
-
-        lock_session();
-    }
-
     /// A locked vault answers `locked` before the password is tried, right or
-    /// wrong, for a rekey and an enrol alike.
+    /// wrong, for a rekey and an enrol alike. A rekey over a session locked
+    /// since it was read answers `locked` too, not `vault`. Nothing is written:
+    /// the old password still opens it.
     #[test]
-    fn a_locked_vault_answers_locked_whatever_the_password() {
+    fn an_unsealed_or_locked_vault_answers_that_whatever_the_password() {
         let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         lock_session();
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
+        assert_eq!(
+            rekey_at(dir, Some("old"), "new"),
+            Err(UnlockError::NotSealed)
+        );
         let minted = seal_at(dir, None, None, None).expect("seal");
+        let open = session().expect("an open session");
         lock_session();
-        for current in [minted.as_str(), "not-the-password"] {
+        for current in ["not-the-password", minted.as_str()] {
             assert_eq!(
-                rekey_with(dir, None, Some(current), "new-9f3a"),
-                Err(UnlockError::Locked)
+                rekey_at(dir, Some(current), "new-9f3a"),
+                Err(UnlockError::Locked),
+                "no open session"
+            );
+            assert_eq!(
+                rekey_with(dir, Some(open.clone()), Some(current), "new-9f3a"),
+                Err(UnlockError::Locked),
+                "a session locked since it was read"
             );
             assert_eq!(
                 enroll_device_at(dir, None, Some(current)),
@@ -1052,29 +1035,6 @@ mod tests {
             );
         }
         unlock_at(dir, &minted).expect("nothing was written");
-        lock_session();
-    }
-
-    /// A lock that lands while the password is proven: the rekey answers
-    /// `locked`, not `vault`, whatever the password, and the old one still opens.
-    #[test]
-    fn a_rekey_overtaken_by_a_lock_answers_locked() {
-        let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        lock_session();
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let minted = seal_at(dir, None, None, None).expect("seal");
-        let open = session().expect("an open session");
-        lock_session();
-        assert_eq!(
-            rekey_with(dir, Some(open.clone()), Some("wrong"), "new-9f3a"),
-            Err(UnlockError::Locked)
-        );
-        assert_eq!(
-            rekey_with(dir, Some(open), Some(&minted), "new-9f3a"),
-            Err(UnlockError::Locked)
-        );
-        unlock_at(dir, &minted).expect("the old password opens it");
         lock_session();
     }
 
@@ -1122,6 +1082,28 @@ mod tests {
             assert_eq!(
                 proof(dir, Some(open.clone()), password),
                 Err(UnlockError::Locked)
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            unlock_at(dir, &minted).expect("unlocked");
+            let open = session();
+            let path = dir.join(VAULT_FILE);
+            std::fs::remove_file(&path).unwrap();
+            let fifo = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: mkfifo(2) on a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            std::thread::spawn(move || {
+                // Opens once the proof reads the file, past its first look at the lock.
+                let mut proving = std::fs::File::options().write(true).open(path).unwrap();
+                lock_session();
+                std::io::Write::write_all(&mut proving, &file).unwrap();
+            });
+            assert_eq!(
+                proof(dir, open, &minted),
+                Err(UnlockError::Locked),
+                "locked during the proof"
             );
         }
         lock_session();
@@ -1177,19 +1159,6 @@ mod tests {
         );
         assert_eq!(state_at(dir.path()), VaultState::Unsealed);
 
-        lock_session();
-    }
-
-    #[test]
-    fn unsealed_when_no_marker() {
-        let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        lock_session();
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(state_at(dir.path()), VaultState::Unsealed);
-        assert_eq!(
-            unlock_at(dir.path(), "anything"),
-            Err(UnlockError::NotSealed)
-        );
         lock_session();
     }
 
@@ -1279,11 +1248,17 @@ mod tests {
         }
     }
 
-    /// The first dev unlock asks the device and keeps its secret, owner-only;
-    /// the next opens from it with the device unavailable.
+    /// Without dev, a device unlock keeps nothing. The first dev unlock asks
+    /// the device and keeps its secret, owner-only. With the device then
+    /// unavailable, an unlock without dev asks it and never reads the kept
+    /// secret; a dev unlock opens from it.
     #[test]
-    fn a_dev_unlock_keeps_the_secret_and_then_opens_without_the_device() {
+    fn only_a_dev_unlock_keeps_the_devices_secret_and_opens_from_it() {
         let sealed = DevSealed::new();
+        sealed.unlock(false).expect("the device opens it");
+        assert!(!sealed.kept().exists());
+        lock_session();
+
         sealed.unlock(true).expect("the device opens it");
         assert_eq!(*std::fs::read(sealed.kept()).expect("kept"), DEV_SECRET);
         #[cfg(unix)]
@@ -1298,26 +1273,13 @@ mod tests {
         lock_session();
 
         sealed.derives(Err(device::DeviceError::Unavailable));
-        sealed.unlock(true).expect("the kept secret opens it");
-        assert_eq!(state_at(sealed.dir.path()), VaultState::Unlocked);
-    }
-
-    /// Without dev, a device unlock keeps nothing and a kept secret is never
-    /// read: the device is asked.
-    #[test]
-    fn without_dev_the_device_is_asked_and_nothing_kept() {
-        let sealed = DevSealed::new();
-        sealed.unlock(false).expect("the device opens it");
-        assert!(!sealed.kept().exists());
-        lock_session();
-
-        std::fs::write(sealed.kept(), DEV_SECRET).unwrap();
-        sealed.derives(Err(device::DeviceError::Unavailable));
         assert_eq!(
             sealed.unlock(false),
             Err(UnlockError::Device(Code::DeviceUnavailable))
         );
         assert_eq!(state_at(sealed.dir.path()), VaultState::Locked);
+        sealed.unlock(true).expect("the kept secret opens it");
+        assert_eq!(state_at(sealed.dir.path()), VaultState::Unlocked);
     }
 
     /// A kept secret the slot refuses is removed and answers
@@ -1581,20 +1543,6 @@ esac"#
         assert!(locks_at().is_some(), "the TTL starts as an unlock's");
     }
 
-    /// A cancelled enrol answers its word and writes neither the vault nor
-    /// its marker.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_cancelled_touch_seals_nothing() {
-        let _helper = Helper::new(r#"[ "$1" = check ] && exit 0; exit 2"#);
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        assert_eq!(mint(dir, true, false), Err(Code::Cancelled));
-        assert!(!dir.join(VAULT_FILE).exists());
-        assert!(!marker_path(dir).exists());
-        assert_eq!(state_at(dir), VaultState::Unsealed);
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn a_cancelled_enrol_keeps_the_slot() {
@@ -1655,16 +1603,21 @@ esac"#
         assert!(!dir.join(DEV_UNLOCK).exists());
     }
 
-    /// A dev mint asks no device, even one asked for, where a plain mint
-    /// asks and keeps nothing; an enrol then replaces the software slot with
-    /// the device's and removes the kept secret.
+    /// A plain mint whose touch is cancelled answers its word and writes
+    /// neither the vault, its marker nor a kept secret. A dev mint asks no
+    /// device, even one asked for; an enrol then replaces the software slot
+    /// with the device's and removes the kept secret.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_dev_mint_asks_no_device_until_an_enrol() {
+    fn a_cancelled_touch_seals_nothing_and_a_dev_mint_asks_none_until_an_enrol() {
         let helper = Helper::new(r#"[ "$1" = check ] && exit 0; exit 2"#);
         let plain = tempfile::tempdir().unwrap();
-        assert_eq!(mint(plain.path(), true, false), Err(Code::Cancelled));
-        assert!(!plain.path().join(DEV_UNLOCK).exists());
+        let plain = plain.path();
+        assert_eq!(mint(plain, true, false), Err(Code::Cancelled));
+        assert!(!plain.join(VAULT_FILE).exists());
+        assert!(!marker_path(plain).exists());
+        assert_eq!(state_at(plain), VaultState::Unsealed);
+        assert!(!plain.join(DEV_UNLOCK).exists());
 
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
@@ -1741,11 +1694,12 @@ esac"#
         unlock_at(dir, "owned-9f3a").expect("the new password opens it");
     }
 
-    /// An enrol without the backup password, or with a wrong one, is
-    /// refused before the device is asked: no helper runs, the slot stays.
+    /// An enrol without the backup password, with a wrong one, or whose vault
+    /// locked while the password was proven is refused before the device is
+    /// asked: no helper runs, the slot stays.
     #[cfg(target_os = "macos")]
     #[test]
-    fn an_enrol_needs_the_password_before_it_asks() {
+    fn an_enrol_asks_the_device_only_past_the_password_and_over_an_open_vault() {
         let helper = Helper::new(&touches(CREDENTIAL, SECRET));
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
@@ -1764,32 +1718,17 @@ esac"#
         assert!(!asked.exists(), "the device was asked");
         assert_eq!(VaultHandle::open(dir).unwrap().device(), before);
 
-        enroll(dir, Some(&password)).expect("enrolled");
-        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "enroll\n");
-    }
-
-    /// A lock that lands while the password is proven: the enrol answers
-    /// `locked` and the device is never asked.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn an_enrol_overtaken_by_a_lock_never_asks() {
-        let helper = Helper::new(&touches(CREDENTIAL, SECRET));
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let password = mint(dir, true, false).expect("sealed by a touch");
-        let asked = helper.dir.path().join("asked");
-        helper.answers(&format!(
-            "echo \"$1\" >> '{}'\n{}",
-            asked.display(),
-            touches(CREDENTIAL, OTHER)
-        ));
         let open = session().expect("an open session");
         lock_session();
         assert_eq!(
             enroll_device_at(dir, Some(open), Some(&password)),
             Err(Code::Locked)
         );
-        assert!(!asked.exists(), "the device was asked");
+        assert!(!asked.exists(), "the device was asked over a lock");
+
+        unlock_at(dir, &password).expect("the password opens it");
+        enroll(dir, Some(&password)).expect("enrolled");
+        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "enroll\n");
     }
 
     #[cfg(target_os = "macos")]
@@ -1958,32 +1897,68 @@ esac"#
         assert!(!VaultHandle::open(dir.path()).unwrap().present(&row));
     }
 
-    /// A relink sealed another app's sign-in under the record: its refresh
-    /// token is none the old login's rotation replaced, so nothing is written.
+    /// The rotation of a login is written into the plugin's sign-in while that
+    /// still holds the refresh token it replaced, whichever of the login's
+    /// records it is handed under: the record the link seals the sign-in under,
+    /// which is the one the hub admits it under in either env, or a bound row's
+    /// id. A relink since, of another app or a fresh sign-in of the same one,
+    /// holds none it replaced, so nothing is written.
     #[test]
-    fn keep_leaves_a_sign_in_of_another_client_id_unchanged() {
+    fn keep_writes_a_rotation_only_over_the_refresh_token_it_replaced() {
+        let _vendors = crate::wire::fixture::composed();
         let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         lock_session();
         let dir = tempfile::tempdir().unwrap();
         seal_at(dir.path(), None, None, None).expect("seal");
-        let relinked = taji_secrets::oauth::OAuthRecord {
+        let venue = taji_tradestation::venue();
+        let id = ProviderId::new(venue.wire()).unwrap();
+        let hubs = [taji_trading::Env::Paper, taji_trading::Env::Live]
+            .map(|env| taji_trading::config::key_record(env, venue).expect("a record"));
+        let another_app = taji_secrets::oauth::OAuthRecord {
             client_id: "CID-OTHER".to_string(),
             ..sign_in("RT-OTHER")
         };
-        super::super::ceremony::store_venue_oauth(taji_tradestation::venue(), &relinked)
-            .expect("sealed");
-        assert!(Kept.keep(
-            "tradestation",
-            taji_tradestation::venue().wire(),
-            &rotated(),
-            &was()
-        ));
-        let id = ProviderId::new(taji_tradestation::venue().wire()).unwrap();
-        let held = taji_secrets::oauth::read(dir.path(), &id, session().as_deref()).expect("held");
-        assert_eq!(
-            taji_secrets::oauth::to_json(&held),
-            taji_secrets::oauth::to_json(&relinked)
-        );
+        for (case, sealed, records, kept) in [
+            (
+                "a relink of another app",
+                another_app.clone(),
+                &[venue.wire()][..],
+                another_app,
+            ),
+            (
+                "a fresh sign-in of the same app",
+                sign_in("RT-FRESH"),
+                &[venue.wire()][..],
+                sign_in("RT-FRESH"),
+            ),
+            (
+                "the hub's record in either env",
+                sign_in("RT-TEST"),
+                &hubs[..],
+                sign_in("RT-TEST-ROTATED"),
+            ),
+            (
+                "a bound row's record",
+                sign_in("RT-TEST"),
+                &["tradestation_paper_0000"][..],
+                sign_in("RT-TEST-ROTATED"),
+            ),
+        ] {
+            super::super::ceremony::store_venue_oauth(venue, &sealed).expect("sealed");
+            for record in records {
+                assert!(
+                    Kept.keep("tradestation", record, &rotated(), &was()),
+                    "{case}"
+                );
+            }
+            let held =
+                taji_secrets::oauth::read(dir.path(), &id, session().as_deref()).expect("held");
+            assert_eq!(
+                taji_secrets::oauth::to_json(&held),
+                taji_secrets::oauth::to_json(&kept),
+                "{case}"
+            );
+        }
         lock_session();
     }
 
@@ -2001,74 +1976,6 @@ esac"#
             &rotated(),
             &was()
         ));
-        lock_session();
-    }
-
-    /// A relink of the same app sealed a fresh sign-in: the old login's
-    /// rotation replaced none of its refresh tokens, so nothing is written.
-    #[test]
-    fn keep_leaves_a_fresh_sign_in_of_the_same_app_unchanged() {
-        let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        lock_session();
-        let dir = tempfile::tempdir().unwrap();
-        seal_at(dir.path(), None, None, None).expect("seal");
-        super::super::ceremony::store_venue_oauth(taji_tradestation::venue(), &sign_in("RT-FRESH"))
-            .expect("sealed");
-        assert!(Kept.keep(
-            "tradestation",
-            taji_tradestation::venue().wire(),
-            &rotated(),
-            &was()
-        ));
-        assert_eq!(refresh_token_at(dir.path()).as_deref(), Some("RT-FRESH"));
-        lock_session();
-    }
-
-    /// The record the link seals a sign-in under is the one the hub admits it
-    /// under in either env, so it is the record `Keep` is handed.
-    #[test]
-    fn the_sign_in_kept_is_the_record_the_link_seals_and_the_hub_admits() {
-        let _vendors = crate::wire::fixture::composed();
-        let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        lock_session();
-        let dir = tempfile::tempdir().unwrap();
-        seal_at(dir.path(), None, None, None).expect("seal");
-        super::super::ceremony::store_venue_oauth(taji_tradestation::venue(), &sign_in("RT-TEST"))
-            .expect("sealed");
-        for env in [taji_trading::Env::Paper, taji_trading::Env::Live] {
-            let record = taji_trading::config::key_record(env, taji_tradestation::venue())
-                .expect("a record");
-            assert!(Kept.keep("tradestation", record, &rotated(), &was()));
-        }
-        let id = ProviderId::new(taji_tradestation::venue().wire()).unwrap();
-        let kept = taji_secrets::oauth::read(dir.path(), &id, session().as_deref()).expect("kept");
-        assert_eq!(
-            taji_secrets::oauth::to_json(&kept),
-            taji_secrets::oauth::to_json(&sign_in("RT-TEST-ROTATED"))
-        );
-        lock_session();
-    }
-
-    /// A bound row's login is admitted under its row id: its rotation is
-    /// written into the plugin's sign-in.
-    #[test]
-    fn a_rotation_for_a_row_record_is_kept_in_the_sign_in() {
-        let _guard = SESSION_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        lock_session();
-        let dir = tempfile::tempdir().unwrap();
-        seal_at(dir.path(), None, None, None).expect("seal");
-        super::super::ceremony::store_venue_oauth(taji_tradestation::venue(), &sign_in("RT-TEST"))
-            .expect("sealed");
-        assert!(Kept.keep(
-            "tradestation",
-            "tradestation_paper_0000",
-            &rotated(),
-            &was()
-        ));
-        assert_eq!(
-            refresh_token_at(dir.path()).as_deref(),
-            Some("RT-TEST-ROTATED")
-        );
         lock_session();
     }
 

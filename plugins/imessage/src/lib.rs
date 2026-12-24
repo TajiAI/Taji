@@ -589,39 +589,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unreadable_db_says_access_in_link_and_run() {
-        let arm = IMessage {
+    async fn an_unreadable_db_says_access_and_a_missing_self_chat_no_chat() {
+        let unreadable = IMessage {
             db: "/nonexistent/chat.db".into(),
             ..IMessage::default()
         };
-        let Err(Failed::Word(word)) = arm.link(Secret::new(), &Report::new(|_| {})).await else {
-            panic!("link did not say a word")
-        };
-        assert_eq!(word, "access");
-        let Failed::Word(word) = arm.run(Secret::new(), Inbox::new(|_| {})).await else {
+        let f = Fixture::new("no-chat");
+        f.conn
+            .execute("DELETE FROM chat WHERE ROWID = 1", [])
+            .unwrap();
+        let chatless = f.arm(Default::default());
+        for (case, arm, expected) in [
+            ("an unreadable db", &unreadable, "access"),
+            ("no self-chat", &chatless, "no_chat"),
+        ] {
+            let Err(Failed::Word(word)) = arm.link(Secret::new(), &Report::new(|_| {})).await
+            else {
+                panic!("{case}: link did not say a word")
+            };
+            assert_eq!(word, expected, "{case}");
+        }
+        let Failed::Word(word) = unreadable.run(Secret::new(), Inbox::new(|_| {})).await else {
             panic!("run did not say a word")
         };
         assert_eq!(word, "access");
     }
 
     #[tokio::test]
-    async fn no_self_chat_says_no_chat() {
-        let f = Fixture::new("no-chat");
-        f.conn
-            .execute("DELETE FROM chat WHERE ROWID = 1", [])
-            .unwrap();
-        let Err(Failed::Word(word)) = f
-            .arm(Default::default())
-            .link(Secret::new(), &Report::new(|_| {}))
-            .await
-        else {
-            panic!("did not say a word")
-        };
-        assert_eq!(word, "no_chat");
-    }
-
-    #[tokio::test]
     async fn osascript_words_and_refusals_hold_for_link_and_send() {
+        let msg = Outbound {
+            text: "hi".into(),
+            image: None,
+        };
         for (stderr, expected) in [
             (
                 "Not authorized to send Apple events to Messages. (-1743)",
@@ -642,10 +641,6 @@ mod tests {
                 panic!("link did not say {expected}")
             };
             assert_eq!(w, expected);
-            let msg = Outbound {
-                text: "hi".into(),
-                image: None,
-            };
             let Err(Failed::Word(w)) = arm.send(&Secret::new(), SELF_CHAT, &msg).await else {
                 panic!("send did not say {expected}")
             };
@@ -656,6 +651,22 @@ mod tests {
             panic!("other osascript failure was not Refused")
         };
         assert!(!why.contains("raw osascript stderr"), "{why}");
+        let refused = IMessage {
+            db: "/nonexistent/chat.db".into(),
+            osascript: Arc::new(|_, _| {
+                Err(Failed::Refused(
+                    "Not authorized to send Apple events to Messages.".into(),
+                ))
+            }),
+            ..IMessage::default()
+        };
+        assert!(
+            matches!(
+                refused.send(&Secret::new(), SELF_CHAT, &msg).await,
+                Err(Failed::Refused(_))
+            ),
+            "send did not pass the refusal on"
+        );
     }
 
     #[test]
@@ -672,8 +683,8 @@ mod tests {
     }
 
     #[test]
-    fn a_marked_or_textless_row_is_never_heard() {
-        let mut f = Fixture::new("marked");
+    fn a_rows_text_or_its_attributed_bodys_is_heard_but_never_a_marked_or_textless_one() {
+        let mut f = Fixture::new("text");
         f.insert(Msg::owner("Taji: AAPL crossed 200"));
         f.insert(Msg {
             text: None,
@@ -688,7 +699,18 @@ mod tests {
         f.insert(Msg::owner("\u{fffc}"));
         f.insert(Msg::owner("  \n"));
         f.insert(Msg::owner("how is AAPL?"));
-        assert_eq!(f.heard(&mut 0), ["how is AAPL?"]);
+        let (long, longer) = ("x".repeat(200), "y".repeat(70_000));
+        for text in ["buy 1 AAPL", &long, &longer] {
+            f.insert(Msg {
+                text: None,
+                body: Some(body(text)),
+                ..Msg::owner("")
+            });
+        }
+        assert_eq!(
+            f.heard(&mut 0),
+            ["how is AAPL?", "buy 1 AAPL", &long, &longer]
+        );
     }
 
     #[test]
@@ -728,6 +750,30 @@ mod tests {
             ("mine", SELF_CHAT)
         );
         assert_eq!(heard[0].at_utc, APPLE_EPOCH + 800_000_000);
+
+        // `fetch`'s SQL drops each of the others first: `hear` refuses them by itself too.
+        let own = own_addresses(&reader).unwrap();
+        let hears = |change: fn(&mut Row)| {
+            let mut row = Row {
+                guid: "guid".into(),
+                text: Some("mine".into()),
+                body: None,
+                date: 0,
+                from_me: false,
+                service: Some("iMessage".into()),
+                handle: Some("Owner@example.com".into()),
+                chat: SELF_CHAT.into(),
+                style: Some(45),
+            };
+            change(&mut row);
+            hear(row, &own).is_some()
+        };
+        assert!(hears(|_| {}));
+        assert!(!hears(|r| r.handle = Some("+15550100".into())), "stranger");
+        assert!(!hears(|r| r.handle = None), "no handle");
+        assert!(!hears(|r| r.style = Some(43)), "a group");
+        assert!(!hears(|r| r.service = Some("SMS".into())), "an SMS");
+        assert!(!hears(|r| r.from_me = true), "a sent receipt");
     }
 
     #[test]
@@ -765,20 +811,6 @@ mod tests {
     }
 
     #[test]
-    fn attributed_body_is_decoded_when_text_is_null() {
-        let mut f = Fixture::new("body");
-        let (long, longer) = ("x".repeat(200), "y".repeat(70_000));
-        for text in ["buy 1 AAPL", &long, &longer] {
-            f.insert(Msg {
-                text: None,
-                body: Some(body(text)),
-                ..Msg::owner("")
-            });
-        }
-        assert_eq!(f.heard(&mut 0), ["buy 1 AAPL", &long, &longer]);
-    }
-
-    #[test]
     fn the_watermark_hears_each_row_once() {
         let mut f = Fixture::new("watermark");
         f.insert(Msg::owner("one"));
@@ -811,29 +843,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn run_hears_only_what_arrives_after_it_starts() {
-        let mut f = Fixture::new("run");
-        f.insert(Msg::owner("before"));
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let inbox = {
-            let heard = heard.clone();
-            Inbox::new(move |m: Inbound| heard.lock().unwrap().push(m.text))
-        };
-        let arm = Arc::new(f.arm(Default::default()));
-        let run = tokio::spawn({
-            let arm = arm.clone();
-            async move { arm.run(Secret::new(), inbox).await }
-        });
-        until("the run starts", || started(&arm)).await;
-        f.insert(Msg::owner("after"));
-        until("the run hears a row", || !heard.lock().unwrap().is_empty()).await;
-        run.abort();
-        assert_eq!(*heard.lock().unwrap(), ["after"]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_rerun_hears_what_arrived_between_runs_and_a_link_starts_afresh() {
+    async fn a_rerun_hears_the_gap_and_a_first_run_or_one_after_a_link_only_what_comes_next() {
         let mut f = Fixture::new("rerun");
+        f.insert(Msg::owner("before"));
         let heard = Arc::new(Mutex::new(Vec::new()));
         let arm = Arc::new(f.arm(Default::default()));
         let run = |arm: Arc<IMessage>| {
@@ -843,13 +855,16 @@ mod tests {
         };
         let first = run(arm.clone());
         until("the first run starts", || started(&arm)).await;
-        first.abort();
-        f.insert(Msg::owner("between runs"));
-        let rerun = run(arm.clone());
-        until("the rerun hears a row", || {
+        f.insert(Msg::owner("after"));
+        until("the first run hears a row", || {
             !heard.lock().unwrap().is_empty()
         })
         .await;
+        first.abort();
+        assert_eq!(*heard.lock().unwrap(), ["after"]);
+        f.insert(Msg::owner("between runs"));
+        let rerun = run(arm.clone());
+        until("the rerun hears a row", || heard.lock().unwrap().len() > 1).await;
         rerun.abort();
         f.insert(Msg::owner("before the link"));
         arm.link(Secret::new(), &Report::new(|_| {})).await.unwrap();
@@ -858,11 +873,14 @@ mod tests {
         // Heard, a row after it proves a poll ran past the one before the link.
         f.insert(Msg::owner("after the link"));
         until("the relinked run hears a row", || {
-            heard.lock().unwrap().len() > 1
+            heard.lock().unwrap().len() > 2
         })
         .await;
         relinked.abort();
-        assert_eq!(*heard.lock().unwrap(), ["between runs", "after the link"]);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            ["after", "between runs", "after the link"]
+        );
     }
 
     #[test]
@@ -915,26 +933,5 @@ mod tests {
         assert_eq!((*script, args[1].as_str()), (SEND_FILE, SELF_CHAT));
         assert_eq!(std::fs::read(&args[0]).unwrap(), b"\x89PNG");
         std::fs::remove_file(&args[0]).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_refused_osascript_is_refused() {
-        let arm = IMessage {
-            db: "/nonexistent/chat.db".into(),
-            osascript: Arc::new(|_, _| {
-                Err(Failed::Refused(
-                    "Not authorized to send Apple events to Messages.".into(),
-                ))
-            }),
-            ..IMessage::default()
-        };
-        let msg = Outbound {
-            text: "hi".into(),
-            image: None,
-        };
-        assert!(matches!(
-            arm.send(&Secret::new(), SELF_CHAT, &msg).await,
-            Err(Failed::Refused(_))
-        ));
     }
 }

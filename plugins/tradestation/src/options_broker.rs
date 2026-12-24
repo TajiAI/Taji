@@ -1470,7 +1470,7 @@ impl TsOptionsBroker {
     /// terminal in [`crate::orders::STATUS_TABLE`]. Excluding terminal rows
     /// would blind the read-back to the outcome it matters most for, a spread
     /// that FILLED, and report a live 0DTE position as "no order matches".
-    /// `a_read_back_still_adopts_a_placement_that_already_filled` pins this.
+    /// `a_read_back_adopts_the_rung_it_placed_and_never_another` pins this.
     ///
     /// # The open/close half is NOT bound
     ///
@@ -2100,110 +2100,28 @@ mod tests {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 
+    /// A net CREDIT is a NEGATIVE `LimitPrice`: sent positive, the venue accepts it at HTTP 200
+    /// and prices it as a debit (`orders::net_limit_price`). Every leg goes in `Legs[]` and the
+    /// top-level trio is ABSENT: the layout that puts leg 1 on top silently drops it. A closing
+    /// leg says `...TOCLOSE`: `...TOOPEN` doubles a condor instead of flattening it. Asserted on
+    /// the serialized body, because the guarantee is about what goes on the wire.
     #[test]
-    fn a_routed_all_or_none_condor_sends_route_and_all_or_none() {
-        let mut intent = condor(NetPrice::Credit(Decimal::new(140, 2)));
-        if let OrderKind::Spread { constraints, .. } = &mut intent.kind {
+    fn a_spreads_wire_body_carries_its_signed_price_every_leg_and_its_route() {
+        let credit = || condor(NetPrice::Credit(Decimal::new(140, 2)));
+        let mut routed = credit();
+        if let OrderKind::Spread { constraints, .. } = &mut routed.kind {
             *constraints = Some(taji_plugin::vendor::brokerage::Constraints {
                 route: Some("CBOE".into()),
                 all_or_none: true,
                 ..Default::default()
             });
         }
-        let body = serde_json::to_value(broker().build_request(&intent).unwrap()).unwrap();
-        assert_eq!(body["Route"], "CBOE");
-        assert_eq!(
-            body["AdvancedOptions"],
-            serde_json::json!({"AllOrNone": true})
-        );
-        let plain = broker()
-            .build_request(&condor(NetPrice::Credit(Decimal::new(140, 2))))
-            .unwrap();
-        let plain = serde_json::to_value(plain).unwrap();
-        assert_eq!(plain["Route"], orders::ROUTE);
-        assert!(plain.get("AdvancedOptions").is_none());
-    }
-
-    /// The mistake that would cost real money: a net CREDIT is a
-    /// NEGATIVE `LimitPrice`. Sent positive, the venue accepts it at HTTP 200
-    /// and prices it as a debit -- paying to enter a position meant to
-    /// collect. See `orders::net_limit_price`.
-    #[test]
-    fn a_net_credit_condor_is_sent_at_a_negative_limit_price() {
-        let req = broker()
-            .build_request(&condor(NetPrice::Credit(Decimal::new(140, 2))))
-            .unwrap();
-        assert_eq!(req.limit_price, "-1.4");
-        let debit = broker()
-            .build_request(&condor(NetPrice::Debit(Decimal::new(140, 2))))
-            .unwrap();
-        assert_eq!(debit.limit_price, "1.4");
-    }
-
-    /// The other money finding: every leg goes in `Legs[]`, and the top-level
-    /// trio is ABSENT. The layout that puts leg 1 on top silently drops it.
-    /// Asserted on the serialized body, because the guarantee is about what
-    /// goes on the wire, not about the struct's field list.
-    #[test]
-    fn the_wire_body_carries_all_four_legs_and_no_top_level_trio() {
-        let req = broker()
-            .build_request(&condor(NetPrice::Credit(Decimal::ONE)))
-            .unwrap();
-        let body = serde_json::to_value(&req).unwrap();
-        assert_eq!(body["Legs"].as_array().unwrap().len(), 4);
-        for absent in ["Symbol", "Quantity", "TradeAction"] {
-            assert!(
-                body.get(absent).is_none(),
-                "a top-level {absent} makes the silent-leg-drop layout representable"
-            );
-        }
-        assert_eq!(body["Legs"][0]["Symbol"], "SPXW 260821P6870");
-        assert_eq!(body["Legs"][0]["TradeAction"], "SELLTOOPEN");
-        assert_eq!(body["Legs"][1]["TradeAction"], "BUYTOOPEN");
-    }
-
-    /// Closing legs must say `...TOCLOSE`. Closing with `...TOOPEN` asks the
-    /// venue for a new opposite position rather than retiring the held one --
-    /// on a condor that doubles the legs instead of flattening.
-    #[test]
-    fn closing_legs_are_spelled_toclose() {
-        let mut intent = condor(NetPrice::Debit(Decimal::ONE));
-        if let OrderKind::Spread { legs, .. } = &mut intent.kind {
+        let mut closing = condor(NetPrice::Debit(Decimal::ONE));
+        if let OrderKind::Spread { legs, .. } = &mut closing.kind {
             for l in legs.iter_mut() {
                 l.effect = Some(PositionIntentEffect::Close);
             }
         }
-        let req = broker().build_request(&intent).unwrap();
-        assert_eq!(req.legs[0].trade_action, "SELLTOCLOSE");
-        assert_eq!(req.legs[1].trade_action, "BUYTOCLOSE");
-    }
-
-    /// An adjusted root (`AAPL7`) has no OCC series root this tree can spell.
-    #[test]
-    fn an_adjusted_root_is_refused_not_respelled() {
-        let mut intent = condor(NetPrice::Credit(Decimal::ONE));
-        if let OrderKind::Spread { legs, .. } = &mut intent.kind {
-            for leg in legs {
-                if let Instrument::Option {
-                    root: underlying, ..
-                } = &mut leg.instrument
-                {
-                    *underlying = "AAPL7".into();
-                }
-            }
-        }
-        let err = broker().build_request(&intent).unwrap_err();
-        let msg = err.to_string();
-        assert!(matches!(err, BrokerageError::Unsupported(_)), "got {err:?}");
-        assert!(
-            msg.contains("AAPL7") && msg.contains("no OCC series root"),
-            "{msg}"
-        );
-    }
-
-    /// A standard equity underlying is its own OCC root.
-    #[test]
-    fn ko_debit_vertical_spells_ko() {
         let ko_leg = |strike, side| Leg {
             instrument: Instrument::Option {
                 root: "KO".into(),
@@ -2215,27 +2133,99 @@ mod tests {
             ratio: 1,
             effect: Some(PositionIntentEffect::Open),
         };
-        let legs = vec![ko_leg(88, Side::Buy), ko_leg(89, Side::Sell)];
-        let mut intent = condor(NetPrice::Debit(Decimal::new(10, 2)));
-        intent.kind = OrderKind::Spread {
-            legs: legs.clone(),
-            qty: Decimal::ONE,
-            net: NetPrice::Debit(Decimal::new(10, 2)),
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            constraints: None,
-            chase: None,
-            exits: vec![],
-        };
-        let req = broker().build_request(&intent).unwrap();
-        for (sent, leg) in req.legs.iter().zip(&legs) {
-            assert_eq!(sent.symbol, leg_symbol(&leg.instrument).unwrap());
+        let mut ko = condor(NetPrice::Debit(Decimal::new(10, 2)));
+        if let OrderKind::Spread { legs, .. } = &mut ko.kind {
+            *legs = vec![ko_leg(88, Side::Buy), ko_leg(89, Side::Sell)];
+        }
+        let mut ratio = ko.clone();
+        if let OrderKind::Spread { legs, qty, .. } = &mut ratio.kind {
+            legs[1].ratio = 2;
+            *qty = Decimal::TWO;
+        }
+        let is = |text: &str| Some(serde_json::json!(text));
+        for (case, intent, legs, expected) in [
+            (
+                "a credit",
+                credit(),
+                4,
+                vec![
+                    ("/LimitPrice", is("-1.4")),
+                    ("/Route", is(orders::ROUTE)),
+                    ("/AdvancedOptions", None),
+                ],
+            ),
+            (
+                "a debit",
+                condor(NetPrice::Debit(Decimal::new(140, 2))),
+                4,
+                vec![("/LimitPrice", is("1.4"))],
+            ),
+            (
+                "the legs",
+                condor(NetPrice::Credit(Decimal::ONE)),
+                4,
+                vec![
+                    ("/Symbol", None),
+                    ("/Quantity", None),
+                    ("/TradeAction", None),
+                    ("/Legs/0/Symbol", is("SPXW 260821P6870")),
+                    ("/Legs/0/TradeAction", is("SELLTOOPEN")),
+                    ("/Legs/1/TradeAction", is("BUYTOOPEN")),
+                ],
+            ),
+            (
+                "closing",
+                closing,
+                4,
+                vec![
+                    ("/Legs/0/TradeAction", is("SELLTOCLOSE")),
+                    ("/Legs/1/TradeAction", is("BUYTOCLOSE")),
+                ],
+            ),
+            (
+                "routed, all or none",
+                routed,
+                4,
+                vec![
+                    ("/Route", is("CBOE")),
+                    (
+                        "/AdvancedOptions",
+                        Some(serde_json::json!({"AllOrNone": true})),
+                    ),
+                ],
+            ),
+            (
+                "a standard equity root",
+                ko,
+                2,
+                vec![
+                    ("/Legs/0/Symbol", is("KO 261016C88")),
+                    ("/Legs/1/Symbol", is("KO 261016C89")),
+                ],
+            ),
+            (
+                "two of a 1:2 ratio",
+                ratio,
+                2,
+                vec![("/Legs/0/Quantity", is("2")), ("/Legs/1/Quantity", is("4"))],
+            ),
+        ] {
+            let undeclared = ts_options_capabilities()
+                .option
+                .orders
+                .missing(&intent.kind);
+            assert!(undeclared.is_empty(), "{case}: sends {undeclared:?}");
+            let body = serde_json::to_value(broker().build_request(&intent).unwrap()).unwrap();
+            assert_eq!(body["Legs"].as_array().unwrap().len(), legs, "{case}");
+            for (at, value) in expected {
+                assert_eq!(body.pointer(at), value.as_ref(), "{case}: {at}");
+            }
         }
     }
 
-    #[test]
-    fn a_non_option_intent_is_unsupported() {
-        let intent = OrderIntent {
+    /// A future at market: not a kind this adapter places.
+    fn future_intent() -> OrderIntent {
+        OrderIntent {
             hedge_ref: None,
             intent_id: taji_plugin::ids::mint("intent"),
             account: ACCOUNT.into(),
@@ -2259,33 +2249,83 @@ mod tests {
                 constraints: None,
                 chase: None,
             },
-        };
-        let err = broker().build_request(&intent).unwrap_err();
-        assert!(matches!(err, BrokerageError::Unsupported(_)), "got {err:?}");
-        assert!(broker().expected_ref(&intent).is_none());
+        }
     }
 
-    /// A TIF this adapter has not measured is refused, never downgraded to
-    /// DAY -- an unfilled condor behaves differently overnight under each.
+    /// An adjusted root (`AAPL7`) has no OCC series root this tree can spell. A TIF this adapter
+    /// has not measured is never downgraded to DAY -- an unfilled condor behaves differently
+    /// overnight under each.
     #[test]
-    fn an_unmeasured_tif_is_refused_never_downgraded() {
-        let mut intent = condor(NetPrice::Credit(Decimal::ONE));
-        if let OrderKind::Spread { tif, .. } = &mut intent.kind {
+    fn an_intent_this_adapter_cannot_send_as_asked_is_unsupported() {
+        let mut adjusted = condor(NetPrice::Credit(Decimal::ONE));
+        if let OrderKind::Spread { legs, .. } = &mut adjusted.kind {
+            for leg in legs {
+                if let Instrument::Option {
+                    root: underlying, ..
+                } = &mut leg.instrument
+                {
+                    *underlying = "AAPL7".into();
+                }
+            }
+        }
+        let mut ioc = condor(NetPrice::Credit(Decimal::ONE));
+        if let OrderKind::Spread { tif, .. } = &mut ioc.kind {
             *tif = Tif::Ioc;
         }
-        let err = broker().build_request(&intent).unwrap_err();
-        assert!(matches!(err, BrokerageError::Unsupported(_)), "got {err:?}");
+        let mut futures = condor(NetPrice::Debit(Decimal::ONE));
+        if let OrderKind::Spread { legs, .. } = &mut futures.kind {
+            legs.truncate(2);
+            for (leg, month) in legs.iter_mut().zip([9, 12]) {
+                leg.instrument = Instrument::Future {
+                    root: "MNQ".into(),
+                    year: 2026,
+                    month,
+                };
+            }
+        }
+        for (case, intent, words) in [
+            (
+                "an adjusted root",
+                adjusted,
+                ["AAPL7", "no OCC series root"],
+            ),
+            (
+                "a future",
+                future_intent(),
+                ["place_order", "requires an option spread"],
+            ),
+            (
+                "a spread of futures",
+                futures,
+                ["trades options", "is not one"],
+            ),
+            (
+                "an unmeasured TIF",
+                ioc,
+                ["Ioc", "unmeasured on this venue"],
+            ),
+        ] {
+            let err = broker().build_request(&intent).unwrap_err();
+            assert!(
+                matches!(err, BrokerageError::Unsupported(_)),
+                "{case}: got {err:?}"
+            );
+            for word in words {
+                assert!(err.to_string().contains(word), "{case}: {err}");
+            }
+        }
     }
 
     /// Measured: v3 honours no caller-supplied ref, so the guards that need
     /// one must be told so rather than handed a plausible id.
     #[test]
     fn expected_ref_is_none_even_for_the_kind_this_adapter_places() {
-        assert!(
-            broker()
-                .expected_ref(&condor(NetPrice::Credit(Decimal::ONE)))
-                .is_none()
-        );
+        for (case, intent) in [
+            ("a condor", condor(NetPrice::Credit(Decimal::ONE))),
+            ("a future", future_intent()),
+        ] {
+            assert!(broker().expected_ref(&intent).is_none(), "{case}");
+        }
     }
 
     #[test]
@@ -2315,101 +2355,46 @@ mod tests {
         assert!(orders::placement_rejection(&accepted).is_none());
     }
 
-    /// The read-back must not accept an order that is missing a leg -- that is
-    /// the silent-leg-drop shape, and adopting it would bind stadium to a
-    /// position it did not intend.
-    #[test]
-    fn the_readback_refuses_an_order_with_a_missing_leg() {
-        let b = broker();
-        let sent = b
-            .build_request(&condor(NetPrice::Credit(Decimal::ONE)))
-            .unwrap()
-            .legs;
-        let floor = jiff::Timestamp::UNIX_EPOCH;
-        let mk = |n: usize| TsOrder {
-            order_id: "1".into(),
-            status: "FLL".into(),
-            reject_reason: None,
-            order_type: None,
-            stop_price: None,
-            conditional_orders: Vec::new(),
-            opened_date_time: "2026-08-21T13:55:00Z".into(),
-            closed_date_time: None,
-            filled_price: None,
-            // The price this placement asked for, so the assertions below turn
-            // on the field each one NAMES rather than on a price mismatch.
-            limit_price: Some("-1".to_string()),
-            legs: sent
-                .iter()
-                .take(n)
-                .map(|s| orders::TsOrderLeg {
-                    buy_or_sell: if s.trade_action.starts_with("BUY") {
-                        "Buy"
-                    } else {
-                        "Sell"
-                    }
-                    .into(),
-                    exec_quantity: "1".into(),
-                    execution_price: Some("1".into()),
-                    quantity_ordered: s.quantity.clone(),
-                    symbol: s.symbol.clone(),
-                    open_or_close: None,
-                })
-                .collect(),
-        };
-        assert!(
-            b.matches_placement(&mk(4), &sent, "-1", floor).unwrap(),
-            "all four legs must match"
-        );
-        assert!(
-            !b.matches_placement(&mk(3), &sent, "-1", floor).unwrap(),
-            "a dropped leg must NOT match"
-        );
-    }
-
     // ------------------------------------------------- transport fail-closed --
 
-    /// The `ExecutionOps::positions` contract, verbatim: a failed venue query
-    /// MUST be `Err`, never `Ok(vec![])`. A phantom-flat snapshot turns every
-    /// held leg into a "we hold, broker flat" candidate and synthesizes a
-    /// fabricated sell fill.
+    /// The `ExecutionOps::positions` contract: a failed venue query is `Err`, never `Ok(vec![])`,
+    /// which is an AFFIRMATIVELY flat account's alone (a phantom-flat snapshot synthesizes a
+    /// fabricated sell fill per held leg). A call for another account is refused, not answered
+    /// from the one this instance holds.
     #[tokio::test]
-    async fn positions_fails_closed_on_a_failed_venue_read() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "GET",
-            &format!("/v3/brokerage/accounts/{ACCOUNT}/positions"),
-            500,
-            serde_json::json!({"Error": "InternalError", "Message": "boom"}),
-        )
-        .await;
-        assert!(
-            broker_at(&server).positions("t", ACCOUNT).await.is_err(),
-            "a failed venue read must be Err, never Ok(vec![])"
-        );
-    }
-
-    /// The other half of the same contract: an AFFIRMATIVELY flat account is
-    /// the one case `Ok(vec![])` is reserved for.
-    #[tokio::test]
-    async fn positions_ok_empty_only_when_the_venue_affirms_flat() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "GET",
-            &format!("/v3/brokerage/accounts/{ACCOUNT}/positions"),
-            200,
-            serde_json::json!({"Errors": [], "Positions": []}),
-        )
-        .await;
-        assert!(
-            broker_at(&server)
-                .positions("t", ACCOUNT)
-                .await
-                .unwrap()
-                .is_empty()
-        );
+    async fn positions_are_this_accounts_alone_and_empty_only_when_the_venue_affirms_flat() {
+        for (status, body, read) in [
+            (
+                200,
+                serde_json::json!({"Errors": [], "Positions": []}),
+                Some(vec![]),
+            ),
+            (
+                500,
+                serde_json::json!({"Error": "InternalError", "Message": "boom"}),
+                None,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            mount(
+                &server,
+                "GET",
+                &format!("/v3/brokerage/accounts/{ACCOUNT}/positions"),
+                status,
+                body,
+            )
+            .await;
+            let broker = broker_at(&server);
+            assert!(
+                broker.positions("t", "SOMEONE-ELSE").await.is_err(),
+                "HTTP {status}"
+            );
+            assert_eq!(
+                broker.positions("t", ACCOUNT).await.ok(),
+                read,
+                "HTTP {status}"
+            );
+        }
     }
 
     /// `orders_since` reads BOTH lists and must fail if EITHER half fails: a
@@ -2447,19 +2432,6 @@ mod tests {
         }
     }
 
-    /// A call scoped to another account is refused rather than silently
-    /// answered from the one this instance holds.
-    #[tokio::test]
-    async fn a_call_for_another_account_is_refused() {
-        let server = MockServer::start().await;
-        assert!(
-            broker_at(&server)
-                .positions("t", "SOMEONE-ELSE")
-                .await
-                .is_err()
-        );
-    }
-
     /// A token fetch that fails before the POST leaves placed nothing: it
     /// answers `NotSent`, never the `Network` stadium reads as maybe live.
     #[tokio::test]
@@ -2483,9 +2455,6 @@ mod tests {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 
-    /// End to end through the real `ExecutionOps` surface: a venue refusal
-    /// that arrives as HTTP 200 must surface as `OrderRejected`, NOT as a
-    /// successful placement, even though the body carries a real OrderID.
     #[tokio::test]
     async fn place_does_not_follow_a_redirect() {
         let server = MockServer::start().await;
@@ -2503,43 +2472,6 @@ mod tests {
         assert!(format!("{err:?}").contains("307"), "{err:?}");
     }
 
-    #[tokio::test]
-    async fn a_two_hundred_refusal_surfaces_as_rejected_not_as_an_ack() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            200,
-            serde_json::json!({"Orders": [{
-                "Error": "FAILED",
-                "Message": "Order failed. Reason: Only GTC/GTC+/GTD/GTD+ orders when markets are closed",
-                "OrderID": "100000017"}]}),
-        )
-        .await;
-        mount_open_orders(
-            &server,
-            serde_json::json!([{
-                "OrderID": "100000017",
-                "Status": "REJ",
-                "OpenedDateTime": "2026-08-03T16:12:33Z",
-                "ClosedDateTime": "2026-08-03T16:12:33Z",
-                "RejectReason": "Only GTC/GTC+/GTD/GTD+ orders when markets are closed",
-                "Legs": [],
-            }]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let err = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::ONE)))
-            .await
-            .expect_err("a refusal must not be an Ok placement");
-        assert!(
-            matches!(err, BrokerageError::OrderRejected(_)),
-            "got {err:?}"
-        );
-    }
-
     // ------------------------------------------------ OrderConfirmID dedupe --
 
     /// The critical direction: a 2xx-with-`Orders[0]
@@ -2547,74 +2479,44 @@ mod tests {
     /// were ever retried (the venue already made a definite decision), so it
     /// must never trigger a retry -- proved by counting the actual POSTs the
     /// mock server received, not by inspecting the outcome.
+    ///
+    /// A refusal, a duplicate's words or not, whose rejected row cannot be read
+    /// cannot say whether an original is live: unconfirmed, never rejected.
     #[tokio::test]
-    async fn place_submit_never_retries_a_two_hundred_refusal() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            200,
-            serde_json::json!({"Orders": [{
-                "Error": "FAILED",
-                "Message": "insufficient buying power",
-                "OrderID": "965300001"}]}),
-        )
-        .await;
-        // Deliberately no GET mock: the rejected-row lookup 404s immediately
-        // (unmounted), so the refusal cannot be decided.
-        let err = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::ONE)))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "got {err:?}"
-        );
-        let posts = server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|r| r.method.as_str() == "POST")
-            .count();
-        assert_eq!(
-            posts, 1,
-            "a 2xx refusal must NEVER be retried -- retrying it risks a genuine second condor"
-        );
-    }
-
-    /// A duplicate refusal whose rejected row cannot be read cannot say
-    /// whether the original is live: unconfirmed, never rejected.
-    #[tokio::test]
-    async fn a_refusal_whose_lookup_cannot_decide_is_unconfirmed() {
-        let server = MockServer::start().await;
-        let u = refused_placement(&server).await;
-        let err = broker_at(&server).place_resolve(&u).await.unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::AckedUnconfirmed(_)),
-            "got {err:?}"
-        );
-    }
-
-    /// A refused `UncertainPlacement`, with the legs built by the production
-    /// `build_request` so the shape is the one `place_submit`'s refusal arm
-    /// would have produced.
-    async fn refused_placement(server: &MockServer) -> UncertainPlacement {
-        let req = broker_at(server)
-            .build_request(&condor(NetPrice::Credit(Decimal::ONE)))
-            .unwrap();
-        UncertainPlacement {
-            legs: req.legs,
-            limit_price: req.limit_price,
-            t_pre: taji_plugin::clock::now(),
-            order_id: None,
-            refused_order_id: Some("965300001".to_string()),
-            refusal_reason: Some(
-                "FAILED: OrderConfirmID must be unique and no longer than 22 characters"
-                    .to_string(),
-            ),
-            cause: "TradeStation refused the order at HTTP 2xx".to_string(),
+    async fn a_refusal_whose_lookup_cannot_decide_is_unconfirmed_and_never_retried() {
+        for message in [
+            "insufficient buying power",
+            "OrderConfirmID must be unique and no longer than 22 characters",
+        ] {
+            let server = MockServer::start().await;
+            mount_post_ok(
+                &server,
+                serde_json::json!({"Orders": [{
+                    "Error": "FAILED",
+                    "Message": message,
+                    "OrderID": "965300001"}]}),
+            )
+            .await;
+            // Deliberately no GET mock: the rejected-row lookup 404s immediately
+            // (unmounted), so the refusal cannot be decided.
+            let err = broker_at(&server)
+                .place_order("t", &condor(NetPrice::Credit(Decimal::ONE)))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                post_count(&server).await,
+                1,
+                "{message}: a 2xx refusal must NEVER be retried -- retrying it risks a genuine \
+                 second condor"
+            );
+            assert!(
+                matches!(err, BrokerageError::AckedUnconfirmed(_)),
+                "{message}: got {err:?}"
+            );
+            assert!(
+                err.to_string().contains("its row 965300001 was not found"),
+                "{message}: undecided by the lookup, not by a spent budget: {err}"
+            );
         }
     }
 
@@ -2635,52 +2537,68 @@ mod tests {
             .await;
         mount_open_orders(&server, serde_json::json!([])).await;
         mount_historical_orders(&server, serde_json::json!([])).await;
-        let out = broker_at(&server)
-            .place_order_with_budgets(
-                &condor(NetPrice::Credit(Decimal::ONE)),
-                Duration::from_secs(30),
-                Duration::from_secs(10),
-            )
-            .await;
-        assert!(
-            !matches!(out, Err(BrokerageError::OrderRejected(_))),
-            "{out:?}"
+        let broker = broker_at(&server);
+        let intent = condor(NetPrice::Credit(Decimal::ONE));
+        let place = broker.place_order_with_budgets(
+            &intent,
+            Duration::from_secs(30),
+            Duration::from_secs(10),
         );
+        // The POST's client timeout passes at once, the POST having landed.
+        let time_out = async {
+            while post_count(&server).await == 0 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::pause();
+            tokio::time::advance(ORDER_CLIENT_TIMEOUT).await;
+            tokio::time::resume();
+        };
+        let (out, ()) = tokio::join!(place, time_out);
+        assert!(matches!(out, Err(BrokerageError::Provider(_))), "{out:?}");
         assert_eq!(post_count(&server).await, 1, "{out:?}");
     }
 
-    /// The outbound body carries `OrderConfirmID`, and it survives to the
-    /// wire byte-for-byte -- the property the base64 derivation's own tests
-    /// prove in isolation (`orders::tests::order_confirm_id_*`), asserted
-    /// here at the level that matters: what the mock server actually
-    /// received.
+    /// What the mock server received, not the struct: every leg in `Legs[]`, a negative (credit)
+    /// limit, no top-level trio, and the `OrderConfirmID` whose derivation
+    /// `orders::tests::order_confirm_id_*` prove in isolation, byte for byte.
     #[tokio::test]
-    async fn the_posted_body_carries_an_order_confirm_id() {
-        let server = MockServer::start().await;
-        mount_post_ok(
-            &server,
-            serde_json::json!({"Orders": [{"OrderID": "1", "Message": "ok"}]}),
-        )
-        .await;
-        mount_open_orders(&server, serde_json::json!([])).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let intent = condor(NetPrice::Credit(Decimal::ONE));
-        let _ = broker_at(&server).place_order("t", &intent).await;
-        let reqs = server.received_requests().await.unwrap();
-        let post = reqs
-            .iter()
-            .find(|r| r.method.as_str() == "POST")
-            .expect("a POST was sent");
-        let body: serde_json::Value = post.body_json().unwrap();
-        let sent_id = body["OrderConfirmID"]
-            .as_str()
-            .expect("OrderConfirmID must be present");
-        assert_eq!(sent_id.len(), 22, "{sent_id:?}");
-        assert_eq!(
-            sent_id,
-            orders::order_confirm_id(*intent.intent_id.as_bytes()),
-            "the sent id must be the DETERMINISTIC function of intent_id, not a random one"
-        );
+    async fn the_posted_body_is_the_measured_layout_under_the_intents_confirm_id() {
+        for (asked, duration) in [(Tif::Day, "DAY"), (Tif::Gtc, "GTC")] {
+            let server = MockServer::start().await;
+            mount_post_ok(
+                &server,
+                serde_json::json!({"Orders": [{"OrderID": "1", "Message": "ok"}]}),
+            )
+            .await;
+            let mut intent = condor(NetPrice::Credit(Decimal::new(140, 2)));
+            if let OrderKind::Spread { tif, .. } = &mut intent.kind {
+                *tif = asked;
+            }
+            let _ = broker_at(&server).place_order("t", &intent).await;
+            let reqs = server.received_requests().await.expect("a request log");
+            let post = reqs
+                .iter()
+                .find(|r| r.method.as_str() == "POST")
+                .expect("a POST was sent");
+            let posted: serde_json::Value = post.body_json().unwrap();
+            assert_eq!(posted["LimitPrice"], "-1.4", "{duration}");
+            assert_eq!(posted["Legs"].as_array().unwrap().len(), 4, "{duration}");
+            assert_eq!(posted["OrderType"], "Limit", "{duration}");
+            assert_eq!(posted["TimeInForce"]["Duration"], duration);
+            assert!(
+                posted.get("Symbol").is_none(),
+                "{duration}: a top-level Symbol drops a leg"
+            );
+            let sent_id = posted["OrderConfirmID"]
+                .as_str()
+                .expect("OrderConfirmID must be present");
+            assert_eq!(sent_id.len(), 22, "{sent_id:?}");
+            assert_eq!(
+                sent_id,
+                orders::order_confirm_id(*intent.intent_id.as_bytes()),
+                "the sent id must be the DETERMINISTIC function of intent_id, not a random one"
+            );
+        }
     }
 
     /// The end-to-end recovery path: a refusal whose rejected-attempt row's
@@ -2748,112 +2666,52 @@ mod tests {
         );
     }
 
-    /// The safety rail on the recovery path: a refusal whose rejected-attempt
-    /// row's `RejectReason` does NOT parse as a duplicate must still report
-    /// `OrderRejected` -- never silently adopt an unrelated order, and never
-    /// silently succeed.
+    /// The safety rail on the recovery path, end to end through the real
+    /// `ExecutionOps` surface: a refusal that arrives as HTTP 200 carrying a
+    /// real OrderID, whose rejected-attempt row's `RejectReason` does NOT parse
+    /// as a duplicate, must report `OrderRejected` -- never silently adopt an
+    /// unrelated order, and never silently succeed.
     #[tokio::test]
     async fn a_refusal_that_is_not_a_duplicate_still_reports_rejected() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            200,
-            serde_json::json!({"Orders": [{
-                "Error": "FAILED",
-                "Message": "Order failed. Reason: insufficient buying power",
-                "OrderID": "965300002"}]}),
-        )
-        .await;
-        mount_open_orders(
-            &server,
-            serde_json::json!([{
-                "OrderID": "965300002",
-                "Status": "REJ",
-                "OpenedDateTime": "2026-08-03T16:12:33Z",
-                "ClosedDateTime": "2026-08-03T16:12:33Z",
-                "RejectReason": "insufficient buying power",
-                "Legs": [],
-            }]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let err = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::ONE)))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, BrokerageError::OrderRejected(_)),
-            "got {err:?}"
-        );
-        assert!(format!("{err}").contains("insufficient buying power"));
-    }
-
-    /// The wire body the adapter actually sends, captured off the mock rather
-    /// than off the struct: every leg in `Legs[]`, a negative (credit) limit,
-    /// and no top-level trio.
-    #[tokio::test]
-    async fn the_posted_body_matches_the_measured_layout() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            200,
-            serde_json::json!({"Orders": [{"OrderID": "1"}]}),
-        )
-        .await;
-        // Resolution will fail (no order lists mounted); the assertion is on
-        // what was SENT, which the request log holds either way.
-        let _ = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::new(140, 2))))
+        for (id, reason) in [
+            (
+                "100000017",
+                "Only GTC/GTC+/GTD/GTD+ orders when markets are closed",
+            ),
+            ("965300002", "insufficient buying power"),
+        ] {
+            let server = MockServer::start().await;
+            mount_post_ok(
+                &server,
+                serde_json::json!({"Orders": [{
+                    "Error": "FAILED",
+                    "Message": format!("Order failed. Reason: {reason}"),
+                    "OrderID": id}]}),
+            )
             .await;
-        let reqs = server.received_requests().await.expect("a request log");
-        let posted: serde_json::Value = serde_json::from_slice(
-            &reqs
-                .iter()
-                .find(|r| r.method == wiremock::http::Method::POST)
-                .expect("a POST")
-                .body,
-        )
-        .expect("a JSON body");
-        assert_eq!(posted["LimitPrice"], "-1.4");
-        assert_eq!(posted["Legs"].as_array().unwrap().len(), 4);
-        assert_eq!(posted["OrderType"], "Limit");
-        assert_eq!(posted["TimeInForce"]["Duration"], "DAY");
-        assert!(
-            posted.get("Symbol").is_none(),
-            "a top-level Symbol drops a leg"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_gtc_spread_posts_duration_gtc() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            200,
-            serde_json::json!({"Orders": [{"OrderID": "1"}]}),
-        )
-        .await;
-        let mut intent = condor(NetPrice::Credit(Decimal::new(140, 2)));
-        if let OrderKind::Spread { tif, .. } = &mut intent.kind {
-            *tif = Tif::Gtc;
+            mount_open_orders(
+                &server,
+                serde_json::json!([{
+                    "OrderID": id,
+                    "Status": "REJ",
+                    "OpenedDateTime": "2026-08-03T16:12:33Z",
+                    "ClosedDateTime": "2026-08-03T16:12:33Z",
+                    "RejectReason": reason,
+                    "Legs": [],
+                }]),
+            )
+            .await;
+            mount_historical_orders(&server, serde_json::json!([])).await;
+            let err = broker_at(&server)
+                .place_order("t", &condor(NetPrice::Credit(Decimal::ONE)))
+                .await
+                .expect_err("a refusal must not be an Ok placement");
+            assert!(
+                matches!(err, BrokerageError::OrderRejected(_)),
+                "{reason}: got {err:?}"
+            );
+            assert!(format!("{err}").contains(reason), "{reason}: {err}");
         }
-        let _ = broker_at(&server).place_order("t", &intent).await;
-        let reqs = server.received_requests().await.expect("a request log");
-        let posted: serde_json::Value = serde_json::from_slice(
-            &reqs
-                .iter()
-                .find(|r| r.method == wiremock::http::Method::POST)
-                .expect("a POST")
-                .body,
-        )
-        .expect("a JSON body");
-        assert_eq!(posted["TimeInForce"]["Duration"], "GTC");
     }
 
     // ------------------------------------------------- shared row fixtures --
@@ -3147,85 +3005,67 @@ mod tests {
     /// read-back -- the documented compensating control for
     /// `expected_ref() == None` -- on exactly the path that needs it most.
     ///
-    /// Here the read-back finds the order, so the placement resolves to `Ok`
+    /// Where the read-back finds the order, the placement resolves to `Ok`
     /// despite the timeout: a real, confirmed, journalable `OrderSnapshot`
-    /// instead of an orphan.
+    /// instead of an orphan. Where it finds NOTHING, the error must say more than
+    /// "the placement POST exceeded its budget", which cannot be told apart from
+    /// a token mint that stalled before anything was sent -- and those demand
+    /// opposite responses.
     #[tokio::test]
-    async fn a_submit_timeout_still_runs_the_read_back_and_can_resolve_the_order() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_delay(Duration::from_millis(400))
-                    .set_body_json(serde_json::json!({"Orders": [{"OrderID": "100000021"}]})),
-            )
-            .mount(&server)
-            .await;
-        mount_open_orders(
-            &server,
-            serde_json::json!([condor_row("100000021", &now_stamp())]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
+    async fn a_submit_timeout_is_read_back_and_unmatched_says_the_order_may_be_live() {
+        for (case, open, expected) in [
+            (
+                "the order is listed",
+                serde_json::json!([condor_row("100000021", &now_stamp())]),
+                Ok(("100000021", "filled")),
+            ),
+            (
+                "nothing is listed",
+                serde_json::json!([]),
+                Err(["MAY BE LIVE", "Do NOT resend", "reconcile will settle it"]),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v3/orderexecution/orders"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_delay(Duration::from_millis(400))
+                        .set_body_json(serde_json::json!({"Orders": [{"OrderID": "100000021"}]})),
+                )
+                .mount(&server)
+                .await;
+            mount_open_orders(&server, open).await;
+            mount_historical_orders(&server, serde_json::json!([])).await;
 
-        let snap = broker_at(&server)
-            .place_order_with_budgets(
-                &condor(NetPrice::Credit(Decimal::ONE)),
-                Duration::from_millis(50),
-                Duration::from_secs(10),
-            )
-            .await
-            .expect("the read-back must resolve the order the venue accepted");
-        assert_eq!(snap.order_id, "100000021");
-        assert_eq!(snap.state, "filled");
-        assert_eq!(
-            post_count(&server).await,
-            1,
-            "resolution is a QUERY, never a retry"
-        );
-    }
-
-    /// The same path when the read-back finds NOTHING: still an error, and the
-    /// error must say the order may be live, not only "the placement POST
-    /// exceeded its budget", which cannot be told apart from a token mint
-    /// that stalled before anything was sent -- and those demand opposite
-    /// responses.
-    #[tokio::test]
-    async fn a_submit_timeout_with_no_read_back_match_says_the_order_may_be_live() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v3/orderexecution/orders"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_delay(Duration::from_millis(400))
-                    .set_body_json(serde_json::json!({"Orders": [{"OrderID": "100000021"}]})),
-            )
-            .mount(&server)
-            .await;
-        mount_open_orders(&server, serde_json::json!([])).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-
-        let err = broker_at(&server)
-            .place_order_with_budgets(
-                &condor(NetPrice::Credit(Decimal::ONE)),
-                Duration::from_millis(50),
-                Duration::from_secs(10),
-            )
-            .await
-            .expect_err("zero matches is not proof the order did not land");
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("MAY BE LIVE"),
-            "a sent POST must be reported as possibly live: {msg}"
-        );
-        assert!(msg.contains("Do NOT resend"), "{msg}");
-        assert!(msg.contains("reconcile will settle it"), "{msg}");
-        assert_eq!(
-            post_count(&server).await,
-            1,
-            "a submit timeout must never re-POST"
-        );
+            let placed = broker_at(&server)
+                .place_order_with_budgets(
+                    &condor(NetPrice::Credit(Decimal::ONE)),
+                    Duration::from_millis(50),
+                    Duration::from_secs(10),
+                )
+                .await;
+            assert_eq!(
+                post_count(&server).await,
+                1,
+                "{case}: resolution is a QUERY, never a retry"
+            );
+            match expected {
+                Ok((id, state)) => {
+                    let snap = placed.expect(case);
+                    assert_eq!(snap.order_id, id, "{case}");
+                    assert_eq!(snap.state, state, "{case}");
+                }
+                Err(words) => {
+                    let msg = placed
+                        .expect_err("zero matches is not proof the order did not land")
+                        .to_string();
+                    for word in words {
+                        assert!(msg.contains(word), "{case}: {msg}");
+                    }
+                }
+            }
+        }
     }
 
     /// A place whose POST goes unanswered and whose read-back then outlives its
@@ -3276,7 +3116,7 @@ mod tests {
     // is worse than a documented gap. Both race outcomes are sound
     // (`Err(Provider(4xx))` = definite non-placement; the timeout arm =
     // "MAY BE LIVE"), which is the property that actually matters and which
-    // `a_submit_timeout_with_no_read_back_match_says_the_order_may_be_live`
+    // `a_submit_timeout_is_read_back_and_unmatched_says_the_order_may_be_live`
     // pins deterministically.
 
     // ------------------------------------------- the Route echo check --
@@ -3321,78 +3161,41 @@ mod tests {
         );
     }
 
-    /// An ABSENT echo stays a WARNING, and the reason is options-specific --
-    /// the futures argument ("the venue lists no futures route to be misrouted
-    /// to") is FALSE here, since 20 of the venue's 36 routes accept
-    /// `INDEXOPTION`. It is a warning because no captured or documented
-    /// placement success body carries a route key at all (the measured
-    /// refusal body; the DOCUMENTED `place_order_response.json`), so refusing
-    /// would refuse EVERY successful
-    /// placement. See `TsOptionsBroker::check_route_echo`.
-    ///
-    /// This shape is the DOCUMENTED success body's.
+    /// The POST's `OrderID` is the answer: no confirming GET. An ABSENT echo stays a WARNING:
+    /// no captured or documented placement success body carries a route key, so refusing would
+    /// refuse EVERY successful placement. See `TsOptionsBroker::check_route_echo`.
     #[tokio::test]
-    async fn an_absent_route_echo_warns_and_the_placement_proceeds() {
-        let server = MockServer::start().await;
-        mount_post_ok(
-            &server,
-            serde_json::json!({"Orders": [{"Message": "Sending order to route.", "OrderID": "100000021"}]}),
-        )
-        .await;
-
-        let snap = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::ONE)))
-            .await
-            .expect("the expected success shape carries no Route key; refusing it would be a total outage");
-        assert_eq!(snap.order_id, "100000021");
-    }
-
-    /// The matching echo -- the shape measured on every real options row
-    /// (`Routing`, `"Intelligent"`) -- must pass silently.
-    #[tokio::test]
-    async fn a_matching_route_echo_passes() {
-        let server = MockServer::start().await;
-        mount_post_ok(
-            &server,
-            serde_json::json!({"Orders": [{"OrderID": "100000021", "Routing": orders::ROUTE}]}),
-        )
-        .await;
-
-        assert_eq!(
-            broker_at(&server)
+    async fn a_place_replies_on_the_post_whether_it_echoes_the_route_sent_or_none() {
+        for (case, order) in [
+            (
+                "the documented success body",
+                serde_json::json!({"Message": "Sending order to route.", "OrderID": "100000021"}),
+            ),
+            (
+                "the route sent",
+                serde_json::json!({"OrderID": "100000021", "Routing": orders::ROUTE}),
+            ),
+            ("an id alone", serde_json::json!({"OrderID": "100000021"})),
+        ] {
+            let server = MockServer::start().await;
+            mount_post_ok(&server, serde_json::json!({"Orders": [order]})).await;
+            let snap = broker_at(&server)
                 .place_order("t", &condor(NetPrice::Credit(Decimal::ONE)))
                 .await
-                .unwrap()
-                .order_id,
-            "100000021"
-        );
-    }
-
-    /// The POST's `OrderID` is the answer: no confirming GET.
-    #[tokio::test]
-    async fn a_place_replies_on_the_post() {
-        let server = MockServer::start().await;
-        mount_post_ok(
-            &server,
-            serde_json::json!({"Orders": [{"OrderID": "100000021"}]}),
-        )
-        .await;
-        let snap = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::ONE)))
-            .await
-            .expect("the ack");
-        assert_eq!(snap.order_id, "100000021");
-        assert!(snap.cancelable, "an acked order is working");
-        assert_eq!(post_count(&server).await, 1);
-        assert!(
-            server
-                .received_requests()
-                .await
-                .unwrap()
-                .iter()
-                .all(|r| r.method.as_str() == "POST"),
-            "no confirming GET"
-        );
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(post_count(&server).await, 1, "{case}");
+            assert!(
+                server
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.method.as_str() == "POST"),
+                "{case}: no confirming GET"
+            );
+            assert_eq!(snap.order_id, "100000021", "{case}");
+            assert!(snap.cancelable, "{case}: an acked order is working");
+        }
     }
 
     // --------------------------------- orders_since dedupe + window --
@@ -3427,46 +3230,42 @@ mod tests {
         );
     }
 
-    /// The window filter is LOUD. A row whose `OpenedDateTime` will not parse is
-    /// an `Err`, never a silent skip: fail-open data loss out of the reconcile
-    /// view is the one place a dropped live order becomes a position nobody owns.
+    /// An undecodable row fails the WHOLE `orders_since` pass, never a silent
+    /// skip. `Ok(vec)` is stadium's licence to believe the vec is complete, and
+    /// this adapter cannot tell which orders are ours (`expected_ref()` is
+    /// `None`), so the row dropped could be the live spread nobody then owns.
     ///
-    /// This is the half of the asymmetry that ALWAYS keeps its `?`, on every
-    /// row `orders_impl` sees. The read-back's matcher (`matches_placement`)
-    /// takes the same input but is conditional, not unconditional: a row that
-    /// is ALREADY excluded on some other, definitive field (wrong legs, wrong
-    /// price) is a silent non-match, because that row is proven not to be the
-    /// placement regardless of its stamp -- see
-    /// `an_unrecognized_leg_direction_before_the_stamp_check_is_still_a_silent_non_match`.
-    /// A row that matches every OTHER field, though, still refuses loudly on
-    /// an unreadable stamp -- see
-    /// `an_unreadable_open_stamp_is_a_refusal_once_every_other_field_matches`
-    /// -- because that row cannot be ruled out, and the walk-rung
-    /// collision means silently excluding it can adopt the wrong candidate.
-    /// Here, in `orders_impl`, there is no "other field" standard to fall
-    /// back on: this row IS the reconcile view, not a candidate being tested
-    /// against one, so exclusion would delete a live order from stadium's
-    /// sight of the account, silently, every time.
+    /// The window filter ALWAYS keeps its `?` on an unreadable
+    /// `OpenedDateTime`; the read-back's matcher takes the same input but
+    /// refuses only a row no other field has excluded (see
+    /// `an_unreadable_open_stamp_is_a_refusal_once_every_other_field_matches`).
+    /// Here there is no "other field" to fall back on: this row IS the
+    /// reconcile view, not a candidate being tested against one.
+    ///
+    /// The refusal names the row: the `OrderID` AND the field that could not be
+    /// resolved, so a person acts in one step instead of dumping the account by
+    /// hand.
     #[tokio::test]
-    async fn orders_since_errors_on_an_unparseable_open_stamp_rather_than_dropping_the_row() {
-        let server = MockServer::start().await;
-        let mut row = condor_row("111", &now_stamp());
-        row["OpenedDateTime"] = serde_json::json!("not a timestamp");
-        mount_open_orders(&server, serde_json::json!([row])).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
+    async fn orders_since_fails_on_a_row_it_cannot_read_and_names_the_order_and_the_field() {
+        for (field, value, id) in [
+            ("OpenedDateTime", "not a timestamp", "111"),
+            ("Status", "ZZZ", "100000021"),
+        ] {
+            let server = MockServer::start().await;
+            let mut row = condor_row(id, &now_stamp());
+            row[field] = serde_json::json!(value);
+            mount_open_orders(&server, serde_json::json!([row])).await;
+            mount_historical_orders(&server, serde_json::json!([])).await;
 
-        let err = broker_at(&server)
-            .orders_since("t", ACCOUNT, ago(3))
-            .await
-            .expect_err(
-                "a row the reconcile view cannot place in time must never be dropped silently",
-            );
-        let msg = format!("{err}");
-        assert!(msg.contains("OpenedDateTime"), "{msg}");
-        assert!(
-            msg.contains("111"),
-            "the failure must name the offending row: {msg}"
-        );
+            let msg = broker_at(&server)
+                .orders_since("t", ACCOUNT, ago(3))
+                .await
+                .expect_err("a row this crate cannot read must never be silently dropped")
+                .to_string();
+            for word in [id, field, value] {
+                assert!(msg.contains(word), "{field}: must name {word}: {msg}");
+            }
+        }
     }
 
     // ------------------------------------- a terminal PARTIAL fill, end to end --
@@ -3575,171 +3374,130 @@ mod tests {
 
     // ------------------------------------------------- GetOrdersByOrderID --
 
-    /// The fast path is REAL, not inert: `order_status` resolves from
-    /// `GetOrdersByOrderID` ALONE here -- `/orders` and `/historicalorders`
-    /// are deliberately left unmounted.
+    /// The fast path is REAL, not inert: a clean `GetOrdersByOrderID` answer
+    /// resolves `order_status` ALONE -- `/orders` and `/historicalorders` are
+    /// deliberately left unmounted. A half-bogus one (`Errors[]` populated) must
+    /// not be trusted even for the row that DID resolve: it falls through to the
+    /// full-listing scan, whose row carries a DIFFERENT status, so the assertion
+    /// can only pass if the SCAN's answer won.
     #[tokio::test]
-    async fn order_status_resolves_from_the_get_orders_by_id_fast_path_alone() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "GET",
-            &format!("/v3/brokerage/accounts/{ACCOUNT}/orders/100000043"),
-            200,
-            serde_json::json!({
-                "Errors": [],
-                "Orders": [{
-                    "OrderID": "100000043",
-                    "Status": "ACK",
-                    "OpenedDateTime": "2026-08-03T16:12:30Z",
-                    "Legs": [],
-                }],
-            }),
-        )
-        .await;
-        let snap = broker_at(&server)
-            .order_status("t", "100000043")
-            .await
-            .unwrap();
-        assert_eq!(snap.order_id, "100000043");
-        assert_eq!(snap.state, "ack");
-    }
-
-    /// A half-bogus `GetOrdersByOrderID` response (`Errors[]` populated) must
-    /// not be trusted even for the row that DID resolve -- it falls through
-    /// to the existing full-listing scan.
-    #[tokio::test]
-    async fn a_half_bogus_get_orders_by_id_response_falls_through_to_the_scan() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "GET",
-            &format!("/v3/brokerage/accounts/{ACCOUNT}/orders/100000044"),
-            200,
-            serde_json::json!({
-                "Errors": [{"Error": "NotFound", "Message": "Order ID not found.", "OrderID": "100000044"}],
-                "Orders": [{
-                    "OrderID": "100000044",
-                    "Status": "ACK",
-                    "OpenedDateTime": "2026-08-03T16:12:30Z",
-                    "Legs": [],
-                }],
-            }),
-        )
-        .await;
-        // A DIFFERENT status than the untrusted fast-path row's ACK, so the
-        // assertion below can only pass if the SCAN's answer won.
-        mount_open_orders(
-            &server,
-            serde_json::json!([{
-                "OrderID": "100000044",
-                "Status": "REJ",
-                "OpenedDateTime": "2026-08-03T16:12:30Z",
-                "ClosedDateTime": "2026-08-03T16:12:30Z",
-                "RejectReason": "insufficient buying power",
-                "Legs": [],
-            }]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-        let snap = broker_at(&server)
-            .order_status("t", "100000044")
-            .await
-            .unwrap();
-        assert_eq!(
-            snap.state, "rejected",
-            "the SCAN's row must win, not the half-bogus fast-path row"
-        );
+    async fn order_status_trusts_a_by_id_answer_only_when_it_carries_no_errors() {
+        for (case, id, errors, scan, state) in [
+            (
+                "a clean answer",
+                "100000043",
+                serde_json::json!([]),
+                false,
+                "ack",
+            ),
+            (
+                "a half-bogus answer",
+                "100000044",
+                serde_json::json!([{"Error": "NotFound", "Message": "Order ID not found.", "OrderID": "100000044"}]),
+                true,
+                "rejected",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            mount(
+                &server,
+                "GET",
+                &format!("/v3/brokerage/accounts/{ACCOUNT}/orders/{id}"),
+                200,
+                serde_json::json!({
+                    "Errors": errors,
+                    "Orders": [{
+                        "OrderID": id,
+                        "Status": "ACK",
+                        "OpenedDateTime": "2026-08-03T16:12:30Z",
+                        "Legs": [],
+                    }],
+                }),
+            )
+            .await;
+            if scan {
+                mount_open_orders(
+                    &server,
+                    serde_json::json!([{
+                        "OrderID": id,
+                        "Status": "REJ",
+                        "OpenedDateTime": "2026-08-03T16:12:30Z",
+                        "ClosedDateTime": "2026-08-03T16:12:30Z",
+                        "RejectReason": "insufficient buying power",
+                        "Legs": [],
+                    }]),
+                )
+                .await;
+                mount_historical_orders(&server, serde_json::json!([])).await;
+            }
+            let snap = broker_at(&server)
+                .order_status("t", id)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(snap.order_id, id, "{case}");
+            assert_eq!(snap.state, state, "{case}");
+        }
     }
 
     // ------------------------------------------------------- ReplaceOrder --
 
     /// Measured shape: `PUT {"LimitPrice":...}` -> `200
-    /// {"Message":"Cancel/Replace order sent.","OrderID":"<same id>"}`.
+    /// {"Message":"Cancel/Replace order sent.","OrderID":"<same id>"}`. The id is checked here
+    /// rather than the vendor's own "Cancel/Replace" wording trusted.
     #[tokio::test]
-    async fn replace_order_succeeds_when_the_id_is_preserved() {
-        let server = MockServer::start().await;
-        Mock::given(method("PUT"))
-            .and(path("/v3/orderexecution/orders/100000042"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Message": "Cancel/Replace order sent.",
-                "OrderID": "100000042",
-            })))
-            .mount(&server)
-            .await;
-        broker_at(&server)
-            .replace_order("100000042", "-39")
-            .await
-            .unwrap();
-        let reqs = server.received_requests().await.unwrap();
-        let put = reqs
-            .iter()
-            .find(|r| r.method.as_str() == "PUT")
-            .expect("a PUT was sent");
-        let body: serde_json::Value = put.body_json().unwrap();
-        assert_eq!(body["LimitPrice"], "-39");
-    }
-
-    /// The id-preservation check this method exists to make, stated in the
-    /// module doc: `replace_order`'s own citation of the probe's wrong
-    /// preservation check explains why this crate checks it itself rather
-    /// than trusting the vendor's own "Cancel/Replace" wording.
-    #[tokio::test]
-    async fn replace_order_refuses_an_echoed_id_that_does_not_match() {
-        let server = MockServer::start().await;
-        Mock::given(method("PUT"))
-            .and(path("/v3/orderexecution/orders/100000042"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "Message": "Cancel/Replace order sent.",
-                "OrderID": "999999999",
-            })))
-            .mount(&server)
-            .await;
-        let err = broker_at(&server)
-            .replace_order("100000042", "-39")
-            .await
-            .unwrap_err();
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("100000042") && msg.contains("999999999"),
-            "{msg}"
-        );
-    }
-
-    #[tokio::test]
-    async fn replace_order_refuses_a_response_with_no_locatable_id() {
-        let server = MockServer::start().await;
-        Mock::given(method("PUT"))
-            .and(path("/v3/orderexecution/orders/100000042"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"Message": "ok"})),
+    async fn replace_order_sends_the_price_and_refuses_any_answer_but_the_same_id() {
+        for (case, status, answer, refusal) in [
+            (
+                "the same id",
+                200,
+                serde_json::json!({"Message": "Cancel/Replace order sent.", "OrderID": "100000042"}),
+                None,
+            ),
+            (
+                "another id",
+                200,
+                serde_json::json!({"Message": "Cancel/Replace order sent.", "OrderID": "999999999"}),
+                Some(["100000042", "999999999"]),
+            ),
+            (
+                "no id",
+                200,
+                serde_json::json!({"Message": "ok"}),
+                Some(["100000042", "no locatable OrderID"]),
+            ),
+            (
+                "a vendor refusal",
+                400,
+                serde_json::json!({"Error": "BadRequest", "Message": "Order is not in a replaceable state."}),
+                Some(["400", "not in a replaceable state"]),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            mount(
+                &server,
+                "PUT",
+                "/v3/orderexecution/orders/100000042",
+                status,
+                answer,
             )
-            .mount(&server)
             .await;
-        assert!(
-            broker_at(&server)
-                .replace_order("100000042", "-39")
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn replace_order_propagates_a_vendor_refusal() {
-        let server = MockServer::start().await;
-        Mock::given(method("PUT"))
-            .and(path("/v3/orderexecution/orders/100000042"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
-                "Error": "BadRequest",
-                "Message": "Order is not in a replaceable state.",
-            })))
-            .mount(&server)
-            .await;
-        let err = broker_at(&server)
-            .replace_order("100000042", "-39")
-            .await
-            .unwrap_err();
-        assert!(format!("{err}").contains("not in a replaceable state"));
+            let replaced = broker_at(&server).replace_order("100000042", "-39").await;
+            let reqs = server.received_requests().await.unwrap();
+            let put = reqs
+                .iter()
+                .find(|r| r.method.as_str() == "PUT")
+                .expect("a PUT was sent");
+            let body: serde_json::Value = put.body_json().unwrap();
+            assert_eq!(body["LimitPrice"], "-39", "{case}");
+            let Some(words) = refusal else {
+                replaced.expect(case);
+                continue;
+            };
+            let msg = replaced.expect_err(case).to_string();
+            for word in words {
+                assert!(msg.contains(word), "{case}: {msg}");
+            }
+        }
     }
 
     // -------------------------------- cursor-following (finding 2) --
@@ -3802,58 +3560,22 @@ mod tests {
         );
     }
 
-    // ------------------------------ the loud row failure, made actionable --
-
-    /// An undecodable row fails the WHOLE `orders_since` pass. That is the
-    /// fail-closed contract -- `Ok(vec)` is stadium's licence to believe the
-    /// vec is complete, and this adapter cannot tell which orders are ours
-    /// (`expected_ref()` is `None`), so the row silently dropped could be the
-    /// live spread nobody then owns.
-    ///
-    /// The refusal names the row: the `OrderID` AND the exact `Status` string
-    /// that could not be resolved, so a person acts in one step instead of
-    /// dumping the account by hand.
-    #[tokio::test]
-    async fn an_unresolvable_status_fails_loudly_and_names_the_order_and_the_status() {
-        let server = MockServer::start().await;
-        let mut row = condor_row("100000021", &now_stamp());
-        row["Status"] = serde_json::json!("ZZZ");
-        mount_open_orders(&server, serde_json::json!([row])).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-
-        let err = broker_at(&server)
-            .orders_since("t", ACCOUNT, ago(3))
-            .await
-            .expect_err("a row this crate cannot classify must never be silently dropped");
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("100000021"),
-            "the failure must name the OrderID: {msg}"
-        );
-        assert!(
-            msg.contains("ZZZ"),
-            "the failure must name the Status it could not resolve: {msg}"
-        );
-    }
-
     // --------------------------------- the read-back's leg matcher --
 
-    /// Direction is compared as a DERIVED value on both sides, not by testing
-    /// the raw row string as a prefix of the request's: a prefix test like
-    /// `trade_action.starts_with(&buy_or_sell.to_ascii_uppercase())` matches
-    /// EVERY leg when the row's `BuyOrSell` is empty -- a wildcard on the one
-    /// mechanism that binds an unacked placement.
-    #[test]
-    fn the_readback_leg_matcher_is_strict_about_direction() {
-        let b = broker();
-        let sent = b
-            .build_request(&condor(NetPrice::Credit(Decimal::ONE)))
-            .unwrap()
-            .legs;
-        let floor = jiff::Timestamp::UNIX_EPOCH;
-        let order = |dir_for: &dyn Fn(&TsRequestLeg) -> String| TsOrder {
-            order_id: "1".into(),
-            status: "FLL".into(),
+    /// What `condor` sends, as a row's `BuyOrSell` spells it.
+    const SENT_SIDES: [&str; 4] = ["Sell", "Buy", "Sell", "Buy"];
+
+    /// An `/orders` row of the legs `sent` has, one per side given.
+    fn row_like(
+        sent: &TsMultiLegOrderRequest,
+        status: &str,
+        limit_price: Option<&str>,
+        sides: &[&str],
+    ) -> TsOrder {
+        let filled = status == "FLL";
+        TsOrder {
+            order_id: "100000019".into(),
+            status: status.into(),
             reject_reason: None,
             order_type: None,
             stop_price: None,
@@ -3861,53 +3583,165 @@ mod tests {
             opened_date_time: "2026-08-21T13:55:00Z".into(),
             closed_date_time: None,
             filled_price: None,
-            // The price this placement asked for, so the assertions below turn
-            // on the field each one NAMES rather than on a price mismatch.
-            limit_price: Some("-1".to_string()),
+            limit_price: limit_price.map(str::to_string),
             legs: sent
+                .legs
                 .iter()
-                .map(|s| orders::TsOrderLeg {
-                    buy_or_sell: dir_for(s),
-                    exec_quantity: "1".into(),
-                    execution_price: Some("1".into()),
+                .zip(sides)
+                .map(|(s, side)| orders::TsOrderLeg {
+                    buy_or_sell: side.to_string(),
+                    exec_quantity: if filled { "1" } else { "0" }.into(),
+                    execution_price: filled.then(|| "1".into()),
                     quantity_ordered: s.quantity.clone(),
                     symbol: s.symbol.clone(),
                     open_or_close: None,
                 })
                 .collect(),
-        };
-        let faithful = |s: &TsRequestLeg| {
-            if s.trade_action.starts_with("BUY") {
-                "Buy"
-            } else {
-                "Sell"
-            }
-            .to_string()
-        };
-        let inverted = |s: &TsRequestLeg| {
-            if s.trade_action.starts_with("BUY") {
-                "Sell"
-            } else {
-                "Buy"
-            }
-            .to_string()
-        };
-        let empty = |_: &TsRequestLeg| String::new();
+        }
+    }
 
-        assert!(
-            b.matches_placement(&order(&faithful), &sent, "-1", floor)
-                .unwrap()
-        );
-        assert!(
-            !b.matches_placement(&order(&inverted), &sent, "-1", floor)
+    /// Adopting an order short of a leg binds a position never intended. Direction is a DERIVED
+    /// value on both sides: as a prefix of the request's, an empty `BuyOrSell` matches every leg.
+    /// `SellShort` decodes to SELL, so the two BUY legs are what excludes that row. Every rung
+    /// of an entry walk sends the same legs, so only `LimitPrice` can tell two apart.
+    #[test]
+    fn the_read_back_matches_only_a_row_of_the_legs_directions_and_price_sent() {
+        let one = Decimal::ONE;
+        let rung = Decimal::new(130, 2);
+        let sent_sides = || SENT_SIDES.to_vec();
+        for (case, credit, status, limit_price, sides, matches) in [
+            ("all four legs", one, "FLL", Some("-1"), sent_sides(), true),
+            (
+                "a dropped leg",
+                one,
+                "FLL",
+                Some("-1"),
+                vec!["Sell", "Buy", "Sell"],
+                false,
+            ),
+            (
+                "every direction inverted",
+                one,
+                "FLL",
+                Some("-1"),
+                vec!["Buy", "Sell", "Buy", "Sell"],
+                false,
+            ),
+            (
+                "an empty BuyOrSell",
+                one,
+                "FLL",
+                Some("-1"),
+                vec![""; 4],
+                false,
+            ),
+            (
+                "every leg a short sale",
+                one,
+                "REJ",
+                Some("-1"),
+                vec!["SellShort"; 4],
+                false,
+            ),
+            (
+                "the rung sent",
+                rung,
+                "ACK",
+                Some("-1.3"),
+                sent_sides(),
+                true,
+            ),
+            (
+                "the PREVIOUS rung",
+                rung,
+                "REJ",
+                Some("-1.4"),
+                sent_sides(),
+                false,
+            ),
+            (
+                "the NEXT rung",
+                rung,
+                "ACK",
+                Some("-1.2"),
+                sent_sides(),
+                false,
+            ),
+            (
+                "the same magnitude as a DEBIT",
+                rung,
+                "ACK",
+                Some("1.3"),
+                sent_sides(),
+                false,
+            ),
+            (
+                "a re-formatted echo",
+                rung,
+                "ACK",
+                Some("-1.30"),
+                sent_sides(),
+                true,
+            ),
+            ("no LimitPrice", rung, "ACK", None, sent_sides(), false),
+        ] {
+            let b = broker();
+            let sent = b.build_request(&condor(NetPrice::Credit(credit))).unwrap();
+            assert_eq!(
+                sent.limit_price,
+                if credit == rung { "-1.3" } else { "-1" },
+                "{case}"
+            );
+            let row = row_like(&sent, status, limit_price, &sides);
+            assert_eq!(
+                b.matches_placement(
+                    &row,
+                    &sent.legs,
+                    &sent.limit_price,
+                    jiff::Timestamp::UNIX_EPOCH
+                )
                 .unwrap(),
-            "an order with every direction inverted is the OPPOSITE position"
-        );
-        assert!(
-            !b.matches_placement(&order(&empty), &sent, "-1", floor)
-                .unwrap(),
-            "an empty BuyOrSell must be a non-match, never a prefix wildcard"
-        );
+                matches,
+                "{case}"
+            );
+        }
+    }
+
+    /// A row matching every OTHER field is this placement or a sibling walk rung: excluding it
+    /// silently can collapse an `Ambiguous` to `One` and adopt the wrong rung. A row PROVEN
+    /// foreign, by an undocumented direction or its leg count, is excluded before the stamp.
+    #[test]
+    fn an_unreadable_open_stamp_is_a_refusal_once_every_other_field_matches() {
+        let b = broker();
+        let sent = b
+            .build_request(&condor(NetPrice::Credit(Decimal::ONE)))
+            .unwrap();
+        let read = |sides: &[&str]| {
+            let mut row = row_like(&sent, "ACK", Some(&sent.limit_price), sides);
+            row.opened_date_time = "not a timestamp".into();
+            assert!(
+                orders::parse_opened_at(&row).is_err(),
+                "the helper refuses the stamp"
+            );
+            b.matches_placement(
+                &row,
+                &sent.legs,
+                &sent.limit_price,
+                jiff::Timestamp::UNIX_EPOCH,
+            )
+        };
+        let err = read(&SENT_SIDES)
+            .expect_err("a row matching every other field must not be silently excluded");
+        assert!(matches!(err, TsError::UnrecognizedValue(_)), "got {err:?}");
+        for (case, sides) in [
+            (
+                "an undocumented direction",
+                vec!["Buyer", "Buy", "Sell", "Buy"],
+            ),
+            ("a leg short", vec!["Sell", "Buy", "Sell"]),
+        ] {
+            assert!(!read(&sides).expect(case), "{case}");
+        }
     }
 
     /// A 4xx placement never reached the venue as an accepted order, so it must
@@ -3978,38 +3812,6 @@ mod tests {
         }
     }
 
-    /// The other half: when the read-back cannot find it, the error must say
-    /// the order may be live and must not be resent -- not a bare
-    /// `tradestation 502: ...` that reads like a definite failure.
-    #[tokio::test]
-    async fn an_unresolvable_server_side_placement_says_the_order_may_be_live() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            502,
-            serde_json::json!({"Error": "BadGateway", "Message": "upstream timed out"}),
-        )
-        .await;
-        mount_open_orders(&server, serde_json::json!([])).await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-
-        let err = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::ONE)))
-            .await
-            .expect_err("zero matches is not proof the order did not land");
-        let msg = format!("{err}");
-        assert!(msg.contains("502"), "the vendor status must survive: {msg}");
-        assert!(msg.contains("MAY BE LIVE"), "{msg}");
-        assert!(msg.contains("Do NOT resend"), "{msg}");
-        assert_eq!(
-            post_count(&server).await,
-            1,
-            "the recovery is a QUERY, never a second POST"
-        );
-    }
-
     // ------- a foreign row's DOCUMENTED field values --
 
     /// One short sale Taji did not place must not fail every `orders_since`
@@ -4066,362 +3868,98 @@ mod tests {
         );
     }
 
-    /// `row_direction` decodes `SellShort` (see that function's own doc for why
-    /// decoding it is safe: the symbol comparison, not the direction decode,
-    /// is what actually excludes an equity row). So a row relabeling every leg
-    /// `SellShort` is excluded not by an unrecognized direction --
-    /// `SellShort` decodes to `SELL` -- but because the condor's two BUY legs
-    /// (`leg(6820, Put, Buy)`, `leg(7020, Call, Buy)`) then have no
-    /// `SELL`-decoded row leg to match against, so the leg multiset never
-    /// empties. A silent non-match, not a refusal.
-    #[test]
-    fn a_uniformly_relabeled_short_sale_leg_set_still_fails_the_multiset_match() {
-        let b = broker();
-        let sent = b
-            .build_request(&condor(NetPrice::Credit(Decimal::ONE)))
-            .unwrap()
-            .legs;
-        let order = TsOrder {
-            order_id: "100000016".into(),
-            status: "REJ".into(),
-            reject_reason: None,
-            order_type: None,
-            stop_price: None,
-            conditional_orders: Vec::new(),
-            opened_date_time: "2026-08-21T13:55:00Z".into(),
-            closed_date_time: None,
-            filled_price: None,
-            // The price this placement asked for, so the assertions below turn
-            // on the field each one NAMES rather than on a price mismatch.
-            limit_price: Some("-1".to_string()),
-            legs: sent
-                .iter()
-                .map(|s| orders::TsOrderLeg {
-                    buy_or_sell: "SellShort".into(),
-                    exec_quantity: "0".into(),
-                    execution_price: None,
-                    quantity_ordered: s.quantity.clone(),
-                    symbol: s.symbol.clone(),
-                    open_or_close: None,
-                })
-                .collect(),
-        };
-        assert!(
-            !b.matches_placement(&order, &sent, "-1", jiff::Timestamp::UNIX_EPOCH)
-                .unwrap(),
-            "two of the four legs are BUY in `sent`; a row that decodes every leg to SELL cannot \
-             empty the multiset, so this is still a non-match, not a refusal"
-        );
-    }
-
-    /// The genuinely-unrecognized case `row_direction` still returns `None`
-    /// for (nothing in `components.schemas.OrderLeg.BuyOrSell`'s four
-    /// documented values), reached BEFORE the stamp check in
-    /// `matches_placement`: a row proven to carry a direction the vendor never
-    /// documents is definitively not the placement, so excluding it is a
-    /// silent non-match, never a refusal -- unlike an unreadable STAMP on a row
-    /// that otherwise matches everything, which does refuse (see
-    /// `an_unreadable_open_stamp_is_a_refusal_once_every_other_field_matches`).
-    #[test]
-    fn an_unrecognized_leg_direction_is_still_a_silent_non_match() {
-        let b = broker();
-        let sent = b
-            .build_request(&condor(NetPrice::Credit(Decimal::ONE)))
-            .unwrap();
-        let mut order = TsOrder {
-            order_id: "100000016".into(),
-            status: "ACK".into(),
-            reject_reason: None,
-            order_type: None,
-            stop_price: None,
-            conditional_orders: Vec::new(),
-            // Deliberately unreadable too, to prove the direction check -- not
-            // the reordering -- is what excludes this row: if direction were
-            // decoded first, this row must still be a non-match, not the `Err`
-            // an unreadable stamp produces once every other field matches.
-            opened_date_time: "not a timestamp".into(),
-            closed_date_time: None,
-            filled_price: None,
-            limit_price: Some(sent.limit_price.clone()),
-            legs: sent
-                .legs
-                .iter()
-                .map(|s| orders::TsOrderLeg {
-                    buy_or_sell: if s.trade_action.starts_with("BUY") {
-                        "Buy"
-                    } else {
-                        "Sell"
-                    }
-                    .into(),
-                    exec_quantity: "0".into(),
-                    execution_price: None,
-                    quantity_ordered: s.quantity.clone(),
-                    symbol: s.symbol.clone(),
-                    open_or_close: None,
-                })
-                .collect(),
-        };
-        order.legs[0].buy_or_sell = "Buyer".into();
-        assert!(
-            !b.matches_placement(
-                &order,
-                &sent.legs,
-                &sent.limit_price,
-                jiff::Timestamp::UNIX_EPOCH
-            )
-            .expect("an unrecognized direction is a proven non-match, not a refusal"),
-            "row_direction returning None for an undocumented value excludes the row before the \
-             unreadable stamp is ever reached"
-        );
-    }
-
     // ------------- the walk-rung collision --
 
-    /// The predicate-level statement of the defect. `sent` and every row below
-    /// carry the identical four legs -- same symbols, same quantities, same
-    /// directions -- because that is what every rung of the entry walk sends.
-    /// The ONLY field that differs is `LimitPrice`, so it is the only field
-    /// that can decide.
-    #[test]
-    fn the_read_back_leg_matcher_separates_two_walk_rungs_by_limit_price() {
-        let b = broker();
-        let sent = b
-            .build_request(&condor(NetPrice::Credit(Decimal::new(130, 2))))
-            .unwrap();
-        assert_eq!(sent.limit_price, "-1.3", "rung n asks -1.3 of credit");
-        let floor = jiff::Timestamp::UNIX_EPOCH;
-        let row = |limit: Option<&str>, status: &str| TsOrder {
-            order_id: "100000019".into(),
-            status: status.into(),
-            reject_reason: None,
-            order_type: None,
-            stop_price: None,
-            conditional_orders: Vec::new(),
-            opened_date_time: "2026-08-21T13:55:00Z".into(),
-            closed_date_time: None,
-            filled_price: None,
-            limit_price: limit.map(str::to_string),
-            legs: sent
-                .legs
-                .iter()
-                .map(|s| orders::TsOrderLeg {
-                    buy_or_sell: if s.trade_action.starts_with("BUY") {
-                        "Buy"
-                    } else {
-                        "Sell"
-                    }
-                    .into(),
-                    exec_quantity: "0".into(),
-                    execution_price: None,
-                    quantity_ordered: s.quantity.clone(),
-                    symbol: s.symbol.clone(),
-                    open_or_close: None,
-                })
-                .collect(),
-        };
-        let m = |o: &TsOrder| {
-            b.matches_placement(o, &sent.legs, &sent.limit_price, floor)
-                .unwrap()
-        };
-        assert!(
-            m(&row(Some("-1.3"), "ACK")),
-            "the rung actually sent must match"
-        );
-        assert!(
-            !m(&row(Some("-1.4"), "REJ")),
-            "the PREVIOUS rung must NOT match"
-        );
-        assert!(
-            !m(&row(Some("-1.2"), "ACK")),
-            "the NEXT rung must NOT match"
-        );
-        assert!(
-            !m(&row(Some("1.3"), "ACK")),
-            "the same magnitude as a DEBIT is the opposite economics"
-        );
-        assert!(
-            m(&row(Some("-1.30"), "ACK")),
-            "a re-formatted echo is the same price, not a different rung"
-        );
-        assert!(
-            !m(&row(None, "ACK")),
-            "a row carrying no LimitPrice is not this Limit placement"
-        );
-    }
-
-    /// Inside `matches_placement` an unreadable
-    /// `OpenedDateTime` is now a REFUSAL, not a non-match, ONCE the row has
-    /// already matched every other decodable field -- the same direction the
-    /// helper takes at `orders_since`'s window filter
-    /// (`orders_since_errors_on_an_unparseable_open_stamp_rather_than_dropping_the_row`),
-    /// though for a different reason. This row is not "one resting foreign
-    /// row": every field below except the stamp is copied straight from
-    /// `sent`, so it is either this placement or an identically-shaped sibling
-    /// walk rung, and the two are indistinguishable without the floor. Silently
-    /// excluding it can collapse a genuine `Ambiguous` (this row plus a
-    /// readable-stamped sibling) down to `One`, adopting the wrong rung. See
-    /// `matches_placement`'s own doc for the full argument and
-    /// `an_unrecognized_leg_direction_is_still_a_silent_non_match` for the
-    /// case that stays a non-match: a row PROVEN foreign on some other field
-    /// before the stamp is ever reached.
-    #[test]
-    fn an_unreadable_open_stamp_is_a_refusal_once_every_other_field_matches() {
-        let b = broker();
-        let sent = b
-            .build_request(&condor(NetPrice::Credit(Decimal::ONE)))
-            .unwrap();
-        let order = TsOrder {
-            order_id: "111".into(),
-            status: "ACK".into(),
-            reject_reason: None,
-            order_type: None,
-            stop_price: None,
-            conditional_orders: Vec::new(),
-            opened_date_time: "not a timestamp".into(),
-            closed_date_time: None,
-            filled_price: None,
-            limit_price: Some(sent.limit_price.clone()),
-            legs: sent
-                .legs
-                .iter()
-                .map(|s| orders::TsOrderLeg {
-                    buy_or_sell: if s.trade_action.starts_with("BUY") {
-                        "Buy"
-                    } else {
-                        "Sell"
-                    }
-                    .into(),
-                    exec_quantity: "0".into(),
-                    execution_price: None,
-                    quantity_ordered: s.quantity.clone(),
-                    symbol: s.symbol.clone(),
-                    open_or_close: None,
-                })
-                .collect(),
-        };
-        // Every OTHER field matches, so once the stamp check is reached it is
-        // the ONLY thing left that can decide -- and `parse_opened_at` still
-        // refuses the same input.
-        assert!(
-            orders::parse_opened_at(&order).is_err(),
-            "the helper itself is unchanged"
-        );
-        let err = b
-            .matches_placement(
-                &order,
-                &sent.legs,
-                &sent.limit_price,
-                jiff::Timestamp::UNIX_EPOCH,
-            )
-            .expect_err("a row matching every other field must not be silently excluded");
-        assert!(matches!(err, TsError::UnrecognizedValue(_)), "got {err:?}");
-    }
-
-    /// The complement: a row with the WRONG leg count (proven not the
-    /// placement on a definitive field -- the test condor always sends four
-    /// legs) is silently excluded even when its stamp is ALSO unreadable,
-    /// because the leg-count check runs first and already returns
-    /// `Ok(false)`.
-    #[test]
-    fn a_foreign_leg_count_with_an_unreadable_stamp_is_a_silent_non_match() {
-        let b = broker();
-        let sent = b
-            .build_request(&condor(NetPrice::Credit(Decimal::ONE)))
-            .unwrap();
-        let order = TsOrder {
-            order_id: "222".into(),
-            status: "ACK".into(),
-            reject_reason: None,
-            order_type: None,
-            stop_price: None,
-            conditional_orders: Vec::new(),
-            opened_date_time: "not a timestamp".into(),
-            closed_date_time: None,
-            filled_price: None,
-            limit_price: Some(sent.limit_price.clone()),
-            // Three legs, not four -- a single-leg-short version of the same
-            // condor, proven not to be this 4-leg placement before the stamp
-            // is ever read.
-            legs: sent.legs[..3]
-                .iter()
-                .map(|s| orders::TsOrderLeg {
-                    buy_or_sell: if s.trade_action.starts_with("BUY") {
-                        "Buy"
-                    } else {
-                        "Sell"
-                    }
-                    .into(),
-                    exec_quantity: "0".into(),
-                    execution_price: None,
-                    quantity_ordered: s.quantity.clone(),
-                    symbol: s.symbol.clone(),
-                    open_or_close: None,
-                })
-                .collect(),
-        };
-        assert!(
-            !b.matches_placement(
-                &order,
-                &sent.legs,
-                &sent.limit_price,
-                jiff::Timestamp::UNIX_EPOCH
-            )
-            .expect(
-                "a foreign leg count must be excluded before the unreadable stamp is ever reached"
-            ),
-        );
-    }
-
-    /// A limit-price entry walk POSTs rung after rung of the SAME spread, and
-    /// advances on a wire reject with no delay, so rung n-1 and rung n leave
-    /// the process inside `READBACK_SKEW_TOLERANCE`. Legs, quantities and
-    /// directions are identical across rungs by construction; only the price
-    /// moves.
-    ///
-    /// Comparing only leg count, the leg multiset and the opening-time floor,
-    /// rung n-1's dead `REJ` row would satisfy every comparison rung n's
-    /// placement is hunted by. One candidate -> `ReadbackOutcome::One` ->
-    /// `Ok(snapshot)` -> stadium journals `OrderAcked { intent_id: rung n,
-    /// order_id: rung n-1 }` (`stadium/src/actor.rs`, unconditional on `Ok`),
-    /// while rung n's own 4-leg 0DTE spread may be resting live.
+    /// A walk advances on a wire reject with no delay, so rung n-1 leaves the process inside
+    /// `READBACK_SKEW_TOLERANCE` of rung n with the same legs: adopting its dead `REJ` row would
+    /// journal rung n as acked while rung n may be resting live. A placement can FILL before the
+    /// first GET, so `Status` excludes nothing. An unreadable stamp is passed over only on a row
+    /// another field (here the price) proves foreign; at the price asked it refuses the search.
+    /// Where nothing matches, the error must say the order may be live and must not be resent --
+    /// not a bare `tradestation 502: ...` that reads like a definite failure.
     #[tokio::test]
-    async fn a_read_back_must_not_adopt_the_previous_walk_rung() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            502,
-            serde_json::json!({"Error": "BadGateway", "Message": "upstream timed out"}),
-        )
-        .await;
-        // Rung n-1: wire-rejected one second ago, carrying rung n's exact four legs, differing
-        // ONLY in the price. `100000019 REJ Rejected legs=4 spread=IronCondor` is a MEASURED
-        // row shape, where 7 of the 8 same-day `/orders` rows were
-        // already closed.
-        mount_open_orders(
-            &server,
-            serde_json::json!([rung_row("100000019", "REJ", "-1.4", &secs_ago(1))]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-
-        let err = broker_at(&server)
-            // Rung n, one tick lower.
-            .place_order("t", &condor(NetPrice::Credit(Decimal::new(130, 2))))
-            .await
-            .expect_err("rung n-1's dead REJ row must never be adopted as rung n's placement");
-        let msg = format!("{err}");
-        assert!(
-            !msg.contains("100000019"),
-            "the previous rung's id must not be bound to this placement: {msg}"
-        );
-        assert!(msg.contains("MAY BE LIVE"), "{msg}");
-        assert_eq!(
-            post_count(&server).await,
-            1,
-            "the recovery is a QUERY, never a second POST"
-        );
+    async fn a_read_back_adopts_the_rung_it_placed_and_never_another() {
+        let previous = ("100000019", "REJ", "-1.4", 1, true);
+        let ours = ("1000000010", "ACK", "-1.3", 0, true);
+        for (case, rows, expected) in [
+            (
+                "nothing listed",
+                vec![],
+                Err(vec!["502", "MAY BE LIVE", "Do NOT resend"]),
+            ),
+            (
+                "the previous rung alone, still working",
+                vec![("100000019", "ACK", "-1.4", 1, true)],
+                Err(vec!["MAY BE LIVE"]),
+            ),
+            (
+                "beside the previous rung",
+                vec![previous, ours],
+                Ok(("1000000010", "ack")),
+            ),
+            (
+                "already filled",
+                vec![("100000021", "FLL", "-1.3", 1, true)],
+                Ok(("100000021", "filled")),
+            ),
+            (
+                "beside an unreadable stamp at another price",
+                vec![("111", "ACK", "-40", 1, false), ours],
+                Ok(("1000000010", "ack")),
+            ),
+            (
+                "beside an unreadable stamp at the price asked",
+                vec![("111", "ACK", "-1.3", 1, false), ours],
+                Err(vec!["not a parseable timestamp"]),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            mount(
+                &server,
+                "POST",
+                "/v3/orderexecution/orders",
+                502,
+                serde_json::json!({"Error": "BadGateway", "Message": "upstream timed out"}),
+            )
+            .await;
+            let open: Vec<_> = rows
+                .into_iter()
+                .map(|(id, status, price, secs, readable)| {
+                    let mut row = rung_row(id, status, price, &secs_ago(secs));
+                    if !readable {
+                        row["OpenedDateTime"] = serde_json::json!("not a timestamp");
+                    }
+                    row
+                })
+                .collect();
+            mount_open_orders(&server, serde_json::json!(open)).await;
+            mount_historical_orders(&server, serde_json::json!([])).await;
+            let placed = broker_at(&server)
+                .place_order("t", &condor(NetPrice::Credit(Decimal::new(130, 2))))
+                .await;
+            assert_eq!(
+                post_count(&server).await,
+                1,
+                "{case}: the recovery is a QUERY, never a second POST"
+            );
+            match expected {
+                Ok((id, state)) => {
+                    let snap = placed.expect(case);
+                    assert_eq!(snap.order_id, id, "{case}");
+                    assert_eq!(snap.state, state, "{case}");
+                }
+                Err(words) => {
+                    let msg = placed.expect_err(case).to_string();
+                    assert!(
+                        !msg.contains("100000019"),
+                        "{case}: the previous rung's id must not be bound: {msg}"
+                    );
+                    for word in words {
+                        assert!(msg.contains(word), "{case}: {msg}");
+                    }
+                }
+            }
+        }
     }
 
     /// Two like spreads a moment apart, the second's answer lost: neither the
@@ -4484,150 +4022,6 @@ mod tests {
                 "{answer:?}"
             );
         }
-    }
-
-    /// The other half, and the reason the discriminator is the PRICE rather
-    /// than the `Status`: the read-back must still find the rung it actually
-    /// placed when that rung is visible beside its predecessor.
-    #[tokio::test]
-    async fn a_read_back_still_adopts_the_rung_it_actually_placed() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            502,
-            serde_json::json!({"Error": "BadGateway", "Message": "upstream timed out"}),
-        )
-        .await;
-        mount_open_orders(
-            &server,
-            serde_json::json!([
-                rung_row("100000019", "REJ", "-1.4", &secs_ago(1)),
-                rung_row("1000000010", "ACK", "-1.3", &secs_ago(0)),
-            ]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-
-        let snap = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::new(130, 2))))
-            .await
-            .expect("the rung actually placed is still resolvable");
-        assert_eq!(
-            snap.order_id, "1000000010",
-            "the read-back must adopt the rung it placed"
-        );
-    }
-
-    /// A placement can be TERMINAL before the read-back's first GET, which is
-    /// why `Status` is not used to exclude candidates. The measured `/orders`
-    /// capture carries `100000021 FLL Filled ... opened=15:23:45Z
-    /// closed=15:23:45Z` -- opened and closed in the SAME second. A
-    /// terminal-status exclusion would blind the read-back to exactly the case
-    /// it matters most for: a 4-leg 0DTE condor that FILLED.
-    #[tokio::test]
-    async fn a_read_back_still_adopts_a_placement_that_already_filled() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            502,
-            serde_json::json!({"Error": "BadGateway", "Message": "upstream timed out"}),
-        )
-        .await;
-        mount_open_orders(
-            &server,
-            serde_json::json!([rung_row("100000021", "FLL", "-1.3", &secs_ago(1))]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-
-        let snap = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::new(130, 2))))
-            .await
-            .expect("a placement that filled inside the read-back's grace is still ours");
-        assert_eq!(snap.order_id, "100000021");
-        assert_eq!(snap.state, "filled");
-    }
-
-    /// One resting order Taji did not place, with a malformed `OpenedDateTime`,
-    /// must not poison the read-back -- PROVIDED it is actually excludable on
-    /// some OTHER, definitive field first (see `matches_placement`'s doc).
-    /// This row carries the same four legs `rung_row` always does but a
-    /// DIFFERENT price (`"-40"`, one of the two other prices
-    /// `rung_row`'s own doc names) than the placement asks for (`"-1.3"`), so
-    /// it is proven not the placement on price before its stamp is ever read.
-    /// `GTC` rows are measured on a shared account, so a resting order of
-    /// this kind is a real shape.
-    #[tokio::test]
-    async fn a_foreign_row_with_an_unreadable_stamp_does_not_poison_the_read_back() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            502,
-            serde_json::json!({"Error": "BadGateway", "Message": "upstream timed out"}),
-        )
-        .await;
-        let mut foreign = rung_row("111", "ACK", "-40", &secs_ago(1));
-        foreign["OpenedDateTime"] = serde_json::json!("not a timestamp");
-        mount_open_orders(
-            &server,
-            serde_json::json!([foreign, rung_row("1000000010", "ACK", "-1.3", &secs_ago(0))]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-
-        let snap = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::new(130, 2))))
-            .await
-            .expect(
-                "an unreadable stamp must not abandon the search once its row is excluded on price",
-            );
-        assert_eq!(snap.order_id, "1000000010");
-    }
-
-    /// The complement of the case above, closed explicitly: a resting row
-    /// that is NOT excludable on price (or any other definitive field) --
-    /// i.e. one that looks exactly like the placement being hunted, same
-    /// shape as a genuine walk-rung collision -- and ALSO carries a malformed
-    /// stamp must still refuse the whole search rather than silently picking
-    /// the other candidate. Silently excluding this row would adopt
-    /// "1000000010" even though "111" cannot be ruled out as the real fill.
-    #[tokio::test]
-    async fn an_ours_shaped_row_with_an_unreadable_stamp_still_fails_the_placement() {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "POST",
-            "/v3/orderexecution/orders",
-            502,
-            serde_json::json!({"Error": "BadGateway", "Message": "upstream timed out"}),
-        )
-        .await;
-        let mut collision = rung_row("111", "ACK", "-1.3", &secs_ago(1));
-        collision["OpenedDateTime"] = serde_json::json!("not a timestamp");
-        mount_open_orders(
-            &server,
-            serde_json::json!([
-                collision,
-                rung_row("1000000010", "ACK", "-1.3", &secs_ago(0))
-            ]),
-        )
-        .await;
-        mount_historical_orders(&server, serde_json::json!([])).await;
-
-        let err = broker_at(&server)
-            .place_order("t", &condor(NetPrice::Credit(Decimal::new(130, 2))))
-            .await
-            .expect_err("a same-priced, same-legged row with an unreadable stamp must not be silently excluded");
-        assert!(
-            format!("{err}").contains("not a parseable timestamp"),
-            "{err}"
-        );
     }
 
     #[test]

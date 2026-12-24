@@ -1193,92 +1193,100 @@ mod tests {
 
     const D: &str = "2026-10-14";
 
+    /// A period release reads what it published off the vintages of its day and
+    /// the day before; one not landed states only what stood.
     #[test]
-    fn a_new_period_carries_its_revised_prior() {
-        // The month before moves 100 -> 110 -> 112 as the release lands.
-        let lists = at(&[
+    fn a_period_release_reads_its_figures_off_the_vintages_around_it() {
+        // Each wants its period, actual, prior and what the prior was revised from.
+        for (case, transform, on, known, lists, want) in [
             (
-                "2026-10-13",
-                &[("2026-07-01", Some("100")), ("2026-08-01", Some("110"))],
-            ),
-            (
+                "the month before moves 100 to 110 to 112 as the release lands",
+                Pch,
                 D,
-                &[
-                    ("2026-07-01", Some("100")),
-                    ("2026-08-01", Some("112")),
-                    ("2026-09-01", Some("123.2")),
-                ],
+                true,
+                at(&[
+                    (
+                        "2026-10-13",
+                        &[("2026-07-01", Some("100")), ("2026-08-01", Some("110"))],
+                    ),
+                    (
+                        D,
+                        &[
+                            ("2026-07-01", Some("100")),
+                            ("2026-08-01", Some("112")),
+                            ("2026-09-01", Some("123.2")),
+                        ],
+                    ),
+                ]),
+                [Some("2026-09-01"), Some("10"), Some("12"), Some("10")],
             ),
-        ]);
-        let v = period(Pch, day(D), day("2026-10-26"), true, &lists);
-        assert_eq!(v.period, Some(day("2026-09-01")));
-        assert_eq!(v.actual, Some(dec("10")));
-        assert_eq!(v.prior, Some(dec("12")));
-        assert_eq!(v.revised_from, Some(dec("10")));
-
-        // The prior unrevised states no revision.
-        let same = at(&[
-            ("2026-10-13", &[("2026-08-01", Some("110"))]),
             (
+                "the prior unrevised states no revision",
+                Lin,
                 D,
-                &[("2026-08-01", Some("110")), ("2026-09-01", Some("121"))],
+                true,
+                at(&[
+                    ("2026-10-13", &[("2026-08-01", Some("110"))]),
+                    (
+                        D,
+                        &[("2026-08-01", Some("110")), ("2026-09-01", Some("121"))],
+                    ),
+                ]),
+                [Some("2026-09-01"), Some("121"), Some("110"), None],
             ),
-        ]);
-        let v = period(Lin, day(D), day("2026-10-26"), true, &same);
-        assert_eq!(
-            (v.actual, v.prior, v.revised_from),
-            (Some(dec("121")), Some(dec("110")), None)
-        );
-    }
-
-    #[test]
-    fn a_revised_period_reads_its_own_earlier_vintage_as_prior() {
-        let lists = at(&[
-            ("2026-09-29", &[("2026-04-01", Some("1.5"))]),
-            ("2026-09-30", &[("2026-04-01", Some("2.2"))]),
-        ]);
-        let v = period(Lin, day("2026-09-30"), day("2026-10-26"), true, &lists);
-        assert_eq!(v.period, Some(day("2026-04-01")));
-        assert_eq!((v.actual, v.prior), (Some(dec("2.2")), Some(dec("1.5"))));
-        assert_eq!(v.revised_from, None);
-    }
-
-    #[test]
-    fn a_period_not_landed_states_only_what_stood() {
-        let held = |d: &str| {
-            at(&[
-                ("2026-10-26", &[("2026-04-01", Some("2.2"))]),
-                (d, &[("2026-04-01", Some("2.2"))]),
-            ])
-        };
-        // Dated after FRED's today: vintages clamp to it.
-        let future = at(&[("2026-10-26", &[("2026-04-01", Some("2.2"))])]);
-        let v = period(Lin, day("2026-10-29"), day("2026-10-26"), false, &future);
-        assert_eq!(
-            (v.period, v.actual, v.prior),
-            (None, None, Some(dec("2.2")))
-        );
-
-        // Its instant has not passed, though FRED already holds the value.
-        let lists = at(&[
-            ("2026-10-13", &[("2026-08-01", Some("110"))]),
             (
-                D,
-                &[("2026-08-01", Some("110")), ("2026-09-01", Some("121"))],
+                "a revised period's prior is its own earlier vintage",
+                Lin,
+                "2026-09-30",
+                true,
+                at(&[
+                    ("2026-09-29", &[("2026-04-01", Some("1.5"))]),
+                    ("2026-09-30", &[("2026-04-01", Some("2.2"))]),
+                ]),
+                [Some("2026-04-01"), Some("2.2"), Some("1.5"), None],
             ),
-        ]);
-        let v = period(Lin, day(D), day("2026-10-26"), false, &lists);
-        assert_eq!(
-            (v.period, v.actual, v.prior),
-            (None, None, Some(dec("110")))
-        );
-
-        // FRED has not taken the release in: the newest observation is unchanged.
-        let v = period(Lin, day(D), day("2026-10-26"), true, &held("2026-10-13"));
-        assert_eq!(
-            (v.period, v.actual, v.prior),
-            (None, None, Some(dec("2.2")))
-        );
+            (
+                "dated after FRED's today: vintages clamp to it",
+                Lin,
+                "2026-10-29",
+                false,
+                at(&[("2026-10-26", &[("2026-04-01", Some("2.2"))])]),
+                [None, None, Some("2.2"), None],
+            ),
+            (
+                "its instant has not passed, though FRED already holds the value",
+                Lin,
+                D,
+                false,
+                at(&[
+                    ("2026-10-13", &[("2026-08-01", Some("110"))]),
+                    (
+                        D,
+                        &[("2026-08-01", Some("110")), ("2026-09-01", Some("121"))],
+                    ),
+                ]),
+                [None, None, Some("110"), None],
+            ),
+            (
+                "FRED has not taken the release in: the newest observation is unchanged",
+                Lin,
+                D,
+                true,
+                at(&[
+                    ("2026-10-13", &[("2026-04-01", Some("2.2"))]),
+                    (D, &[("2026-04-01", Some("2.2"))]),
+                ]),
+                [None, None, Some("2.2"), None],
+            ),
+        ] {
+            let v = period(transform, day(on), day("2026-10-26"), known, &lists);
+            let [of, actual, prior, was] = want;
+            assert_eq!(
+                (v.period, v.actual, v.prior, v.revised_from),
+                (of.map(day), actual.map(dec), prior.map(dec), was.map(dec)),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -1525,6 +1533,7 @@ mod tests {
             .unwrap();
         assert_eq!(answer.parts.len(), 1);
         assert_eq!(answer.parts[0].provider, Some(taji_yahoo::provider()));
+        assert_eq!(answer.parts[0].count, 4);
         let rows = rows_of(None, &events, &a).await;
         let keys: Vec<&str> = rows.iter().map(|r| r.event.as_str()).collect();
         assert_eq!(
@@ -1609,7 +1618,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fred_dates_a_headline_release_yahoo_does_not_list_date_only() {
+    async fn fred_dates_a_headline_release_yahoo_does_not_list_date_only_but_no_shared_id() {
         let s = stage(dates(&[
             (10, "2026-11-10"),
             (180, "2026-11-12"),
@@ -1649,10 +1658,20 @@ mod tests {
             mom.knowable_utc,
             new_york(day("2026-11-11"), NaiveTime::MIN).unwrap()
         );
+
+        // An id two headline releases share dates neither.
+        let s = stage(dates(&[(95, "2025-03-26")])).await;
+        let a = ask(
+            "2025-03-24",
+            "2025-03-28",
+            &[("releases", "durable_goods,factory_orders")],
+        );
+        let rows = rows_of(Some(&s.fred), &[], &a).await;
+        assert!(rows.is_empty(), "{rows:?}");
     }
 
     #[tokio::test]
-    async fn at_reads_what_was_knowable_then() {
+    async fn at_reads_what_was_knowable_then_the_day_before_for_a_series_later_that_day() {
         let s = stage(dates(&[])).await;
         let cpi_at = |at: i64| {
             let mut g = get("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
@@ -1684,10 +1703,7 @@ mod tests {
         let ahead = rows_of(Some(&s.fred), &events, &cpi_at(NOW + 86_400)).await;
         let now = rows_of(Some(&s.fred), &events, &cpi_at(NOW)).await;
         assert_eq!(ahead, now);
-    }
 
-    #[tokio::test]
-    async fn a_series_released_later_on_the_at_day_reads_the_day_before() {
         // Claims dated 10-15 are knowable when the day ends; at 11:00 ET the
         // 10-15 vintage already holds them, so the 10-22 row's prior reads 10-14.
         let s = stage(dates(&[(180, "2026-10-15"), (180, "2026-10-22")])).await;
@@ -1746,17 +1762,61 @@ mod tests {
         assert_eq!(answer.parts[0].count, 0);
     }
 
+    /// A read neither half answers names each one's own state: off is not
+    /// unlinked, and FRED linked but asked off the US names its reach, not its
+    /// key.
     #[tokio::test]
-    async fn yahoo_off_or_failing_leaves_freds_dates_else_no_source() {
-        let s = stage(dates(&[(10, "2026-10-14")])).await;
+    async fn a_read_neither_source_answers_says_why_of_each() {
+        let s = stage(dates(&[])).await;
+        let yahoo = taji_yahoo::provider();
+        let why = not_linked(yahoo, &[]);
+        let ReadError::NotLinked {
+            reason: unlinked, ..
+        } = why
+        else {
+            panic!("{why:?}");
+        };
+        for (case, fred, yahoo_why, words, want) in [
+            (
+                "Yahoo off, FRED unlinked",
+                None,
+                off_words(yahoo),
+                &[("releases", "cpi")][..],
+                "yahoo: data is off: turn it on in Connections; \
+                 fred: is not linked; run taji-link",
+            ),
+            (
+                "neither linked",
+                None,
+                unlinked,
+                &[],
+                "yahoo: is not linked; run taji-link; fred: is not linked; run taji-link",
+            ),
+            (
+                "Yahoo off, FRED linked, off the US",
+                Some(&s.fred),
+                off_words(yahoo),
+                &[("countries", "JP")],
+                "yahoo: data is off: turn it on in Connections; fred: serves US releases alone",
+            ),
+        ] {
+            let a = ask("2026-10-12", "2026-10-19", words);
+            let refused = answer_with(fred, Err(yahoo_why), &a, NOW, &[])
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&refused, ReadError::NotServed { reason, .. } if reason == want),
+                "{case}: {refused:?}"
+            );
+        }
+    }
+
+    /// The calendar failing: the values source's dates stand in, an empty
+    /// answer naming the calendar and why; without that source its failure is
+    /// the read's.
+    #[tokio::test]
+    async fn yahoo_failing_leaves_freds_dates_else_its_refusal() {
         let a = ask("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
-        let off = answer_with(None, Err(off_words(taji_yahoo::provider())), &a, NOW, &[])
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&off, ReadError::NotServed { reason, .. } if reason.contains("yahoo: data is off") && reason.contains("fred: is not linked")),
-            "{off:?}"
-        );
         let failing = || Ok(Err(TradingError::Vendor("no answer".into())));
         let refused = answer_with(None, failing(), &a, NOW, &[])
             .await
@@ -1768,32 +1828,27 @@ mod tests {
             ),
             "{refused:?}"
         );
-        let fred = answer_with(Some(&s.fred), failing(), &a, NOW, &[])
-            .await
-            .unwrap();
-        assert_eq!(fred.parts.len(), 1);
-        assert_eq!(fred.parts[0].provider, Some(taji_fred::provider()));
-        assert_eq!(fred.parts[0].count, 4, "the CPI's four events, date-only");
-    }
-
-    /// The calendar failing and the values source dating nothing in the span:
-    /// the empty answer names the calendar and why.
-    #[tokio::test]
-    async fn an_empty_economic_answer_names_the_failed_calendar() {
-        let s = stage(dates(&[])).await;
-        let a = ask("2026-10-12", "2026-10-19", &[("releases", "cpi")]);
-        let failing = Ok(Err(TradingError::Vendor("no answer".into())));
-        let answer = answer_with(Some(&s.fred), failing, &a, NOW, &[])
-            .await
-            .unwrap();
-        assert_eq!(answer.parts[0].count, 0);
-        assert_eq!(
-            answer.parts[0].tried,
-            [Tried {
-                provider: taji_yahoo::provider(),
-                why: "no answer".into(),
-            }]
-        );
+        let failed = Tried {
+            provider: taji_yahoo::provider(),
+            why: "no answer".into(),
+        };
+        for (case, dated, count, tried) in [
+            (
+                "the CPI's four events, date-only",
+                &[(10, "2026-10-14")][..],
+                4,
+                vec![],
+            ),
+            ("nothing dated in the span", &[], 0, vec![failed]),
+        ] {
+            let s = stage(dates(dated)).await;
+            let answer = answer_with(Some(&s.fred), failing(), &a, NOW, &[])
+                .await
+                .unwrap();
+            assert_eq!(providers(&answer), [Some(taji_fred::provider())], "{case}");
+            assert_eq!(answer.parts[0].count, count, "{case}");
+            assert_eq!(answer.parts[0].tried, tried, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -1873,47 +1928,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_release_id_two_headline_releases_share_dates_neither() {
-        let s = stage(dates(&[(95, "2025-03-26")])).await;
-        let a = ask(
-            "2025-03-24",
-            "2025-03-28",
-            &[("releases", "durable_goods,factory_orders")],
-        );
-        let rows = rows_of(Some(&s.fred), &[], &a).await;
-        assert!(rows.is_empty(), "{rows:?}");
-    }
-
-    #[test]
-    fn yahoo_is_asked_a_utc_day_past_the_spans_last() {
-        let a = ask("2026-10-12", "2026-10-19", &[]);
-        assert_eq!(
-            a.calendar_dates(),
-            Some((day("2026-10-12"), day("2026-10-20")))
-        );
-    }
-
-    #[tokio::test]
-    async fn yahoo_off_off_the_us_names_freds_reach_not_its_key() {
-        let s = stage(dates(&[])).await;
-        let a = ask("2026-10-12", "2026-10-19", &[("countries", "JP")]);
-        let refused = answer_with(
-            Some(&s.fred),
-            Err(off_words(taji_yahoo::provider())),
-            &a,
-            NOW,
-            &[],
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(&refused, ReadError::NotServed { reason, .. }
-                if reason.contains("US releases alone") && !reason.contains("is not linked")),
-            "{refused:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn a_replay_or_local_plane_does_not_serve_economic() {
         let dir = tempfile::tempdir().unwrap();
         let store = crate::hub::store::Store::new(dir.path().to_path_buf());
@@ -1940,7 +1954,7 @@ mod tests {
     }
 
     #[test]
-    fn days_are_the_new_york_dates_whose_midnight_is_in_the_span() {
+    fn a_spans_days_are_the_new_york_midnights_in_it_and_yahoo_is_asked_a_utc_day_past() {
         let ny = |d: &str| new_york(day(d), NaiveTime::MIN).unwrap();
         assert_eq!(
             days(ny("2026-10-12"), ny("2026-10-20")),
@@ -1952,6 +1966,11 @@ mod tests {
             Some((day("2026-10-31"), day("2026-11-02")))
         );
         assert_eq!(days(ny("2026-10-12") + 3600, ny("2026-10-13")), None);
+        assert_eq!(
+            ask("2026-10-12", "2026-10-19", &[]).calendar_dates(),
+            Some((day("2026-10-12"), day("2026-10-20"))),
+            "Yahoo's dates"
+        );
     }
 
     /// A hub seating nothing; [`Hub::seat_asked`] seats Yahoo on an unasked client.
@@ -1972,16 +1991,23 @@ mod tests {
     }
 
     #[test]
-    fn yahoo_off_and_fred_unlinked_is_refused_not_linked() {
+    fn yahoo_linked_alone_answers_and_switched_off_fred_is_not_linked() {
         let dir = tempfile::tempdir().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let hub = bare_hub(dir.path(), &rt);
         hub.seat_asked();
+        assert_eq!(hub.linked(), [taji_yahoo::provider()]);
+        let policy = taji_brokerage::Policy::default();
+        // The route shows without a vendor call.
+        let answer = rt
+            .block_on(hub.get(&no_day(None), &policy, NOW))
+            .unwrap()
+            .unwrap();
+        assert_eq!(providers(&answer), [Some(taji_yahoo::provider())]);
+
         hub.data_off(vec![taji_yahoo::provider()]);
         let g = get("2026-10-12", "2026-10-19", &[]);
-        let refused = rt
-            .block_on(hub.get(&g, &taji_brokerage::Policy::default(), NOW))
-            .unwrap_err();
+        let refused = rt.block_on(hub.get(&g, &policy, NOW)).unwrap_err();
         assert!(
             matches!(
                 refused,
@@ -1990,37 +2016,6 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(refused.code(), "not_linked");
-    }
-
-    /// A span holding no New York midnight asks Yahoo nothing, so the route
-    /// shows without a vendor call.
-    #[test]
-    fn yahoo_linked_alone_answers_off_yahoo() {
-        let dir = tempfile::tempdir().unwrap();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let hub = bare_hub(dir.path(), &rt);
-        hub.seat_asked();
-        assert_eq!(hub.linked(), [taji_yahoo::provider()]);
-        let mut g = get("2026-10-14", "2026-10-14", &[]);
-        g.from = Some(CPI_AT);
-        g.to = CPI_AT + 3600;
-        let answer = rt
-            .block_on(hub.get(&g, &taji_brokerage::Policy::default(), NOW))
-            .unwrap()
-            .unwrap();
-        let providers: Vec<_> = answer.parts.iter().map(|p| p.provider).collect();
-        assert_eq!(providers, [Some(taji_yahoo::provider())]);
-    }
-
-    #[tokio::test]
-    async fn yahoo_alone_answers_yahoos_rows() {
-        let a = ask("2026-10-12", "2026-10-19", &[]);
-        let answer = answer_with(None, Ok(Ok(vec![cpi()])), &a, NOW, &[])
-            .await
-            .unwrap();
-        assert_eq!(answer.parts.len(), 1);
-        assert_eq!(answer.parts[0].provider, Some(taji_yahoo::provider()));
-        assert_eq!(answer.parts[0].count, 1);
     }
 
     /// A hub on this runtime with FRED seated on `fred` (when given), the
@@ -2067,7 +2062,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_yahoo_pin_answers_yahoos_part_alone_and_never_asks_fred() {
+    async fn a_pin_answers_its_own_part_alone_and_never_asks_the_other_source() {
         let dir = tempfile::tempdir().unwrap();
         // A FRED that would fail if asked: the read would carry its part.
         let hub = hub_with(dir.path(), Some(fred_at("http://127.0.0.1:1")));
@@ -2091,10 +2086,7 @@ mod tests {
         };
         let alone = hub.get(&no_day(None), &policy, NOW).await.unwrap().unwrap();
         assert_eq!(providers(&alone), [Some(taji_yahoo::provider())]);
-    }
 
-    #[tokio::test]
-    async fn a_fred_pin_answers_freds_dated_rows_alone_and_never_asks_yahoo() {
         let dir = tempfile::tempdir().unwrap();
         let s = stage(dates(&[(10, "2026-10-14")])).await;
         let hub = hub_with(dir.path(), Some(s.client.clone()));
@@ -2151,25 +2143,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn yahoo_unlinked_and_no_fred_key_says_not_linked_and_the_missing_key() {
-        let a = ask("2026-10-12", "2026-10-19", &[]);
-        let why = not_linked(taji_yahoo::provider(), &[]);
-        let ReadError::NotLinked { reason, .. } = why else {
-            panic!("{why:?}");
-        };
-        let refused = answer_with(None, Err(reason), &a, NOW, &[])
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&refused, ReadError::NotServed { reason, .. }
-                if reason.contains("yahoo: is not linked") && reason.contains("fred: is not linked")
-                    && !reason.contains("is off")),
-            "{refused:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_refusal_says_off_only_for_a_yahoo_switched_off() {
+    async fn off_the_us_a_refusal_says_whether_yahoo_is_unlinked_off_or_not_running() {
         let dir = tempfile::tempdir().unwrap();
         let s = stage(dates(&[])).await;
         // FRED linked, off the US: it serves nothing, so Yahoo's state is the word.
@@ -2190,15 +2164,9 @@ mod tests {
                 if reason.contains("yahoo: data is off") && !reason.contains("not linked")),
             "{off:?}"
         );
-    }
 
-    #[tokio::test]
-    async fn an_unseated_yahoo_with_fred_linked_says_not_running_off_the_us() {
         let dir = tempfile::tempdir().unwrap();
-        let s = stage(dates(&[])).await;
         let hub = hub_with(dir.path(), Some(s.client.clone()));
-        let policy = taji_brokerage::Policy::default();
-        let japan = get("2026-10-12", "2026-10-19", &[("countries", "JP")]);
         hub.unseat(taji_yahoo::provider(), Some("no Python: empty".into()));
         let refused = hub.get(&japan, &policy, NOW).await.unwrap_err();
         assert!(
@@ -2257,7 +2225,7 @@ mod tests {
     };
 
     #[test]
-    fn an_unnamed_holder_sorts_after_a_named_one_and_holds_alone_or_pinned() {
+    fn a_role_is_held_by_the_pin_else_a_usable_source_else_the_one_named_first() {
         crate::hub::plugin::seeded();
         let named = ProviderId::from_wire(economic_row()[0]).expect("a provider");
         let unnamed = ProviderId::register("economic-unnamed").expect("an id");
@@ -2266,20 +2234,16 @@ mod tests {
         assert_eq!(holder(&both, None, calendar), Some((named, ())));
         assert_eq!(
             holder(&[(unnamed, &CALENDAR)], None, calendar),
-            Some((unnamed, ()))
+            Some((unnamed, ())),
+            "alone"
         );
-        assert_eq!(holder(&both, Some(unnamed), calendar), Some((unnamed, ())));
-    }
-
-    #[test]
-    fn a_usable_source_holds_the_calendar_over_a_higher_ranked_off_one() {
-        crate::hub::plugin::seeded();
-        let named = ProviderId::from_wire(economic_row()[0]).expect("a provider");
-        let unnamed = ProviderId::register("economic-unnamed").expect("an id");
-        let sources = [(unnamed, &CALENDAR), (named, &CALENDAR)];
-        let calendar = |role: Role| matches!(role, Role::Calendar(_)).then_some(());
-        let among = |usable: &[ProviderId]| holder_among(&sources, usable, None, calendar);
-        assert_eq!(among(&[unnamed]), Some((unnamed, ())));
-        assert_eq!(among(&[]), Some((named, ())));
+        assert_eq!(
+            holder(&both, Some(unnamed), calendar),
+            Some((unnamed, ())),
+            "pinned"
+        );
+        let among = |usable: &[ProviderId]| holder_among(&both, usable, None, calendar);
+        assert_eq!(among(&[unnamed]), Some((unnamed, ())), "the named one off");
+        assert_eq!(among(&[]), Some((named, ())), "both off");
     }
 }

@@ -1030,36 +1030,40 @@ mod tests {
         plane.asked.lock().unwrap().clone()
     }
 
-    /// At the close each listed symbol with options is read once, one at a
+    /// At a close each listed symbol with options is read once, one at a
     /// time on the bulk lane, pinned to its provider; not before the close
-    /// and not again that day.
+    /// and not again that day, refused or not.
     #[test]
-    fn each_chain_is_read_once_at_the_close() {
-        let plane = Arc::new(Chains::default());
-        let mut asked = run(&plane, &[CLOSE - 1, CLOSE, CLOSE + 1, CLOSE + 3_600], false);
-        asked.sort_by(|a, b| a.0.cmp(&b.0));
+    fn each_chain_is_read_once_at_each_close_refused_or_not() {
         let fake = Some(ProviderId::register("fake").unwrap());
-        assert_eq!(
-            asked,
-            [
-                ("equity:AAPL".to_string(), fake, Lane::Bulk),
-                ("equity:MSFT".to_string(), fake, Lane::Bulk),
-                ("index:$SPX".to_string(), fake, Lane::Bulk),
-            ]
-        );
-        assert_eq!(plane.most.load(Ordering::SeqCst), 1);
-    }
-
-    /// A refused read is not asked again that day, and is the next day.
-    #[test]
-    fn a_refusal_is_not_retried_that_day() {
-        let plane = Arc::new(Chains {
-            refuse: true,
-            ..Chains::default()
-        });
         let monday = CLOSE + 3 * 86_400;
-        let asked = run(&plane, &[CLOSE, CLOSE + 600, monday - 600, monday], false);
-        assert_eq!(asked.len(), 6, "{asked:?}");
+        for (case, refuse, polls, closes) in [
+            (
+                "served, one close",
+                false,
+                [CLOSE - 1, CLOSE, CLOSE + 1, CLOSE + 3_600],
+                1,
+            ),
+            (
+                "refused, two closes",
+                true,
+                [CLOSE, CLOSE + 600, monday - 600, monday],
+                2,
+            ),
+        ] {
+            let plane = Arc::new(Chains {
+                refuse,
+                ..Chains::default()
+            });
+            let mut asked = run(&plane, &polls, false);
+            asked.sort_by(|a, b| a.0.cmp(&b.0));
+            let want: Vec<_> = ["equity:AAPL", "equity:MSFT", "index:$SPX"]
+                .into_iter()
+                .flat_map(|item| std::iter::repeat_n((item.to_string(), fake, Lane::Bulk), closes))
+                .collect();
+            assert_eq!(asked, want, "{case}");
+            assert_eq!(plane.most.load(Ordering::SeqCst), 1, "{case}");
+        }
     }
 
     /// `GET /read/recorder` answers the store's bytes on disk.
@@ -1427,49 +1431,33 @@ mod tests {
             .unwrap()
     }
 
-    /// `recorder_tape` and `recorder_tape_days` as the settings file holds
-    /// them; an entry that is no item is kept as written, and days that are no
-    /// positive integer read as 30.
+    /// `recorder_tape`, `recorder_tape_days` and `recorder_tape_gb` as the
+    /// settings file holds them; an entry that is no item is kept as written,
+    /// days that are no positive integer read as 30 and a cap that is no
+    /// positive number as 20.
     #[test]
     fn the_tape_is_read_off_the_settings() {
         let state = tempfile::tempdir().unwrap();
         assert_eq!(crate::wire::settings::tape(state.path()), Tape::default());
+        assert_eq!(crate::wire::settings::tape(state.path()).gb, 20.0);
         std::fs::write(
             state.path().join("settings.json"),
-            r#"{"recorder_tape": ["equity:SPY", "not an item", 5], "recorder_tape_days": 7}"#,
+            r#"{"recorder_tape": ["equity:SPY", "not an item", 5], "recorder_tape_days": 7,
+                "recorder_tape_gb": 2.5}"#,
         )
         .unwrap();
         let tape = crate::wire::settings::tape(state.path());
         assert_eq!(tape.items, BTreeSet::from([spy()]));
         assert_eq!(tape.bad, ["not an item", "5"]);
         assert_eq!(tape.days, 7);
-        for days in [
+        assert_eq!(tape.gb, 2.5);
+        for bad in [
             serde_json::json!(0),
             serde_json::json!(-3),
             serde_json::json!("7"),
         ] {
-            assert_eq!(Tape::of(None, Some(&days), None).days, 30);
-        }
-    }
-
-    /// `recorder_tape_gb` as the settings file holds it; a value that is no
-    /// positive number reads as 20.
-    #[test]
-    fn the_tape_cap_is_read_off_the_settings() {
-        let state = tempfile::tempdir().unwrap();
-        assert_eq!(crate::wire::settings::tape(state.path()).gb, 20.0);
-        std::fs::write(
-            state.path().join("settings.json"),
-            r#"{"recorder_tape_gb": 2.5}"#,
-        )
-        .unwrap();
-        assert_eq!(crate::wire::settings::tape(state.path()).gb, 2.5);
-        for gb in [
-            serde_json::json!(0),
-            serde_json::json!(-3),
-            serde_json::json!("7"),
-        ] {
-            assert_eq!(Tape::of(None, None, Some(&gb)).gb, 20.0);
+            assert_eq!(Tape::of(None, Some(&bad), None).days, 30, "{bad}");
+            assert_eq!(Tape::of(None, None, Some(&bad)).gb, 20.0, "{bad}");
         }
     }
 
@@ -1882,25 +1870,23 @@ renderer = "ui/bbo.js"
         desk
     }
 
-    /// A shelved pane's heatmap symbol is taped.
+    /// A shelved pane's heatmap symbol is taped; a `values` layer, which
+    /// `bound` keeps as rows, tapes nothing.
     #[test]
-    fn a_shelved_panes_heatmap_symbol_is_taped() {
-        let desk = shelved_with("toy-of.heat", "equity:SIMA");
-        assert_eq!(
-            booked(&[desk], &[Manifest::parse(BOOKED)]),
-            items(&["equity:SIMA"])
-        );
+    fn a_shelved_panes_symbol_is_taped_for_a_heatmap_and_not_for_a_values_layer() {
+        for (layer, want) in [
+            ("toy-of.heat", items(&["equity:SIMA"])),
+            ("toy-of.bbo", BTreeSet::new()),
+        ] {
+            let desk = shelved_with(layer, "equity:SIMA");
+            assert_eq!(booked(&[desk], &[Manifest::parse(BOOKED)]), want, "{layer}");
+        }
     }
 
-    /// A `values` layer, which `bound` keeps as rows, tapes nothing.
+    /// The chains read at a close are every list's, shelved ones included,
+    /// and each a plugin asks held.
     #[test]
-    fn a_values_only_layer_adds_none() {
-        let desk = shelved_with("toy-of.bbo", "equity:SIMA");
-        assert_eq!(booked(&[desk], &[Manifest::parse(BOOKED)]), BTreeSet::new());
-    }
-
-    #[test]
-    fn the_symbols_are_every_list_and_position_underlying() {
+    fn the_chains_read_are_every_lists_and_each_a_plugin_asks_held() {
         let mut desk = Desk::new(taji_pane_layout::PaneLayout::create());
         desk.watchlist = vec![
             Listed::Section("tech".into()),
@@ -1910,14 +1896,10 @@ renderer = "ui/bbo.js"
             name: "other".into(),
             rows: vec![Listed::Item("index:$SPX".parse().unwrap())],
         });
-        assert_eq!(symbols(&[desk], &[]), items(&["equity:AAPL", "index:$SPX"]));
-    }
-
-    /// A chain a plugin asks held is read at the close as a listed one is.
-    #[test]
-    fn a_plugins_recorded_chains_are_read_with_the_lists() {
-        let mut desk = Desk::new(taji_pane_layout::PaneLayout::create());
-        desk.watchlist = vec![Listed::Item("equity:AAPL".parse().unwrap())];
+        assert_eq!(
+            symbols(std::slice::from_ref(&desk), &[]),
+            items(&["equity:AAPL", "index:$SPX"])
+        );
         let recorded = items(&["equity:SPY", "equity:AAPL"]);
         let ask = Ask::of(
             &[desk],
@@ -1928,7 +1910,10 @@ renderer = "ui/bbo.js"
             Tape::default(),
             |_, _| None,
         );
-        assert_eq!(ask.symbols, items(&["equity:AAPL", "equity:SPY"]));
+        assert_eq!(
+            ask.symbols,
+            items(&["equity:AAPL", "equity:SPY", "index:$SPX"])
+        );
     }
 
     /// `toy-k14.levels` stored, `toy-k14.flows` not, both `values`.
@@ -2044,49 +2029,31 @@ columns = [{ name = "ts_utc", type = "int" }, { name = "v", type = "float" }]
         desk
     }
 
-    /// Decision 12: a kept card's study's product is held on each symbol the
-    /// study measures.
+    /// Decision 12: a stored product is held where a desk names it: a kept
+    /// card's study's on each symbol the study measures, an alert's operand
+    /// on the alert's symbol under its words, a watchlist column's on every
+    /// listed item. One with `store = false` is not, whichever names it.
     #[test]
-    fn a_kept_cards_study_product_is_held() {
-        assert_eq!(
-            held(&carded(), Some(study_of("levels"))),
+    fn a_stored_product_a_card_an_alert_or_a_column_names_is_held() {
+        let sources = |name: &str| {
             [
-                on("levels", "equity:SIMA", &[]),
-                on("levels", "equity:SIMB", &[])
+                ("a kept card's study", carded(), Some(study_of(name))),
+                ("an alert's operand", alerted(name), None),
+                ("a watchlist column", columned(name), None),
             ]
-            .into()
-        );
-    }
-
-    /// Decision 12: an alert's product operand is held on the alert's symbol
-    /// under its words.
-    #[test]
-    fn an_alerts_product_operand_is_held() {
-        assert_eq!(
-            held(&alerted("levels"), None),
-            [on("levels", "equity:SIMA", &[("dte", "45")])].into()
-        );
-    }
-
-    /// Decision 12: a product watchlist column is held on every listed item.
-    #[test]
-    fn a_product_watchlist_column_is_held() {
-        assert_eq!(
-            held(&columned("levels"), None),
-            [
-                on("levels", "equity:SIMA", &[]),
-                on("levels", "equity:SIMB", &[])
-            ]
-            .into()
-        );
-    }
-
-    /// A product with `store = false` is not held, whichever source names it.
-    #[test]
-    fn a_product_not_stored_is_not_held() {
-        assert_eq!(held(&carded(), Some(study_of("flows"))), BTreeSet::new());
-        assert_eq!(held(&alerted("flows"), None), BTreeSet::new());
-        assert_eq!(held(&columned("flows"), None), BTreeSet::new());
+        };
+        let each = BTreeSet::from([
+            on("levels", "equity:SIMA", &[]),
+            on("levels", "equity:SIMB", &[]),
+        ]);
+        let alerts = BTreeSet::from([on("levels", "equity:SIMA", &[("dte", "45")])]);
+        let wants = [each.clone(), alerts, each];
+        for ((case, desk, spec), want) in sources("levels").into_iter().zip(wants) {
+            assert_eq!(held(&desk, spec), want, "{case}");
+        }
+        for (case, desk, spec) in sources("flows") {
+            assert_eq!(held(&desk, spec), BTreeSet::new(), "{case}, not stored");
+        }
     }
 
     /// An alert and a watchlist column on one product's column, one added

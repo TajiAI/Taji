@@ -387,13 +387,17 @@ mod undo_redo_wrapper_tests {
     }
 
     #[test]
-    fn undo_add_then_redo_roundtrips_objects_and_spatial_index() {
+    fn undo_and_redo_move_both_maps_and_the_cursor_and_stop_at_each_end() {
         let mut state = ChartObjectState::new();
-        let ann = mk_trendline();
-        let id = ann.id;
+        assert!(state.undo(None).is_ok(), "undo on empty stack is Ok");
+        assert_eq!(state.undo_stack.cursor(), 0);
+        assert!(state.redo(None).is_ok(), "redo past the end is Ok");
+        assert_eq!(state.undo_stack.cursor(), 0);
 
         // Apply AddAnnotation against state, then record it on the embedded
         // stack (mirrors the production gesture-release recording contract).
+        let ann = mk_trendline();
+        let id = ann.id;
         ChartCommand::AddAnnotation {
             annotation: ann.clone(),
         }
@@ -406,45 +410,17 @@ mod undo_redo_wrapper_tests {
         assert!(spatial_has(&state, id), "indexed after add");
         assert_eq!(state.undo_stack.cursor(), 1);
 
-        // Undo removes from BOTH objects and spatial_index, and retreats cursor.
         state.undo(None).expect("undo via wrapper");
         assert!(!state.objects.contains_key(&id), "objects gone after undo");
         assert!(!spatial_has(&state, id), "spatial entry gone after undo");
         assert_eq!(state.undo_stack.cursor(), 0, "cursor retreats to 0");
+        state.undo(None).expect("second undo is no-op");
+        assert_eq!(state.undo_stack.cursor(), 0, "cursor pinned at 0");
 
-        // Redo re-applies the AddAnnotation, restoring both maps + cursor.
         state.redo(None).expect("redo via wrapper");
         assert!(state.objects.contains_key(&id), "objects back after redo");
         assert!(spatial_has(&state, id), "spatial entry back after redo");
         assert_eq!(state.undo_stack.cursor(), 1, "cursor advances back to 1");
-    }
-
-    #[test]
-    fn undo_redo_on_fresh_and_exhausted_stack_is_ok_noop() {
-        let mut state = ChartObjectState::new();
-        // Fresh stack: undo + redo are silent no-ops at the ends.
-        assert!(state.undo(None).is_ok(), "undo on empty stack is Ok");
-        assert_eq!(state.undo_stack.cursor(), 0);
-        assert!(state.redo(None).is_ok(), "redo past the end is Ok");
-        assert_eq!(state.undo_stack.cursor(), 0);
-
-        // With one recorded entry already undone, a second undo and a redo
-        // past the end are both Ok no-ops.
-        let ann = mk_trendline();
-        ChartCommand::AddAnnotation {
-            annotation: ann.clone(),
-        }
-        .apply(&mut state, None)
-        .expect("add");
-        state
-            .undo_stack
-            .record(ChartCommand::AddAnnotation { annotation: ann }, mk_source());
-        state.undo(None).expect("undo");
-        assert_eq!(state.undo_stack.cursor(), 0);
-        state.undo(None).expect("second undo is no-op");
-        assert_eq!(state.undo_stack.cursor(), 0, "cursor pinned at 0");
-        state.redo(None).expect("redo");
-        assert_eq!(state.undo_stack.cursor(), 1);
         state.redo(None).expect("redo past end is no-op");
         assert_eq!(state.undo_stack.cursor(), 1, "cursor pinned at len");
     }

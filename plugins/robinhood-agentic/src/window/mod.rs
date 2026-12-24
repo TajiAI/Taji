@@ -4154,40 +4154,40 @@ pub(crate) mod tests {
         assert!(!shared.signed_in());
     }
 
+    /// Still running after 10 s, either is an error and nothing is removed; the layout stays all the same.
     #[tokio::test(start_paused = true)]
-    async fn sign_out_while_chrome_still_runs_at_10_s_removes_nothing() {
-        let (_chrome, shared, _dir, root) = switched_off(Duration::from_secs(30)).await;
-        let err = shared.sign_out().await.unwrap_err();
-        assert_eq!(
-            err,
-            "Chrome still holds the Legend profile; quit it and sign out again"
-        );
-        assert!(root.join("profile").exists() && root.join("layout").exists());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn sign_out_while_the_window_still_runs_removes_nothing() {
-        let (shared, dir) = window(&Arc::default());
-        let root = locked_profile(&dir);
-        *locked(&shared.task) = Some(tokio::spawn(std::future::pending::<()>()).abort_handle());
-        let err = shared.sign_out().await.unwrap_err();
-        assert_eq!(
-            err,
-            "Chrome still holds the Legend profile; quit it and sign out again"
-        );
-        assert!(root.join("profile").exists() && root.join("layout").exists());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_stale_lock_with_no_chrome_alive_is_removed() {
-        let (shared, dir) = window(&Arc::default());
-        let root = locked_profile(&dir);
-        shared.sign_out().await.unwrap();
-        assert!(!root.join("profile").exists() && root.join("layout").exists());
-
-        let (_chrome, shared, _dir, root) = switched_off(Duration::ZERO).await;
-        shared.sign_out().await.unwrap();
-        assert!(!root.join("profile").exists() && root.join("layout").exists());
+    async fn sign_out_removes_the_profile_alone_once_neither_the_window_nor_a_chrome_runs() {
+        for (case, linger, running, held) in [
+            (
+                "Chrome still exiting",
+                Some(Duration::from_secs(30)),
+                false,
+                true,
+            ),
+            ("the window still running", None, true, true),
+            ("a stale lock, no Chrome started", None, false, false),
+            ("Chrome exited", Some(Duration::ZERO), false, false),
+        ] {
+            let (_chrome, shared, _dir, root) = match linger {
+                Some(linger) => switched_off(linger).await,
+                None => {
+                    let chrome = Arc::default();
+                    let (shared, dir) = window(&chrome);
+                    let root = locked_profile(&dir);
+                    (chrome, shared, dir, root)
+                }
+            };
+            if running {
+                *locked(&shared.task) =
+                    Some(tokio::spawn(std::future::pending::<()>()).abort_handle());
+            }
+            let signed_out = shared.sign_out().await;
+            assert_eq!(root.join("profile").exists(), held, "{case}: the profile");
+            assert!(root.join("layout").exists(), "{case}: the layout");
+            let why = "Chrome still holds the Legend profile; quit it and sign out again";
+            let expected = if held { Err(why.to_string()) } else { Ok(()) };
+            assert_eq!(signed_out, expected, "{case}");
+        }
     }
 
     /// The window on, over `chrome`, its task running.
@@ -4289,7 +4289,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_login_url_is_signed_out_and_shows_the_window_within_2_s() {
+    async fn a_login_url_is_signed_out_and_shown_within_2_s_and_reopen_brings_it_forward_once() {
         let chrome = Chrome::at(LOGIN);
         let (shared, _dir) = rig(&chrome);
         assert_eq!(
@@ -4298,11 +4298,27 @@ pub(crate) mod tests {
         );
         sleep(Duration::from_secs(2)).await;
         assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
+        assert_eq!(
+            shared.down().map(|down| down.state),
+            Some(DownState::SignIn)
+        );
         let set = chrome.of("Browser.setWindowBounds");
         assert_eq!(set.first().map(|s| &s.0), Some(&bounds(PARKED)));
         assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
         assert_eq!(chrome.of("Page.navigate")[0].0, json!({"url": LEGEND}));
         assert!(chrome.of("Network.enable").is_empty(), "the tap stays off");
+
+        let navigated = chrome.of("Page.navigate").len();
+        shared.reopen();
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(chrome.of("Page.bringToFront"), [(json!({}), json!("S1"))]);
+        assert_eq!(chrome.of("Page.navigate").len(), navigated, "not run again");
+        assert_eq!(
+            chrome.of("Browser.setWindowBounds").last().map(|s| &s.0),
+            Some(&bounds(SHOWN))
+        );
+        assert_eq!(chrome.anew.load(Ordering::SeqCst), 0);
+        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
     }
 
     #[test]
@@ -4328,28 +4344,6 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(state(Health::Ready), None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_signed_out_reopen_brings_the_shown_window_forward_once() {
-        let chrome = Chrome::at(LOGIN);
-        let (shared, _dir) = rig(&chrome);
-        sleep(Duration::from_secs(2)).await;
-        assert_eq!(
-            shared.down().map(|down| down.state),
-            Some(DownState::SignIn)
-        );
-        let navigated = chrome.of("Page.navigate").len();
-        shared.reopen();
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(chrome.of("Page.bringToFront"), [(json!({}), json!("S1"))]);
-        assert_eq!(chrome.of("Page.navigate").len(), navigated, "not run again");
-        assert_eq!(
-            chrome.of("Browser.setWindowBounds").last().map(|s| &s.0),
-            Some(&bounds(SHOWN))
-        );
-        assert_eq!(chrome.anew.load(Ordering::SeqCst), 0);
-        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
     }
 
     #[tokio::test(start_paused = true)]
@@ -4401,10 +4395,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn chrome_exiting_is_window_closed_and_lapses_the_stream() {
+    async fn chrome_exiting_lapses_the_stream_and_relaunches_5_s_later_each_change_told_once() {
         let chrome = Chrome::at(LOGIN);
-        let (shared, _dir) = rig(&chrome);
+        let (shared, _dir) = window(&chrome);
+        let moved = Arc::new(AtomicUsize::new(0));
+        start(&shared, &moved);
         sleep(Duration::from_secs(2)).await;
+        assert_eq!(moved.load(Ordering::SeqCst), 2, "starting, then signed out");
         let (stream, mut rx) = seated(&shared).await;
         chrome.say(Say::Quit);
         sleep(Duration::from_secs(1)).await;
@@ -4415,15 +4412,9 @@ pub(crate) mod tests {
         ));
         assert_eq!(stream.ended(&aapl()).as_deref(), Some(CLOSED));
         assert!(stream.chart_holds().bars.is_empty());
-    }
+        assert_eq!(moved.load(Ordering::SeqCst), 3, "closed");
 
-    #[tokio::test(start_paused = true)]
-    async fn a_closed_life_relaunches_5_s_later_with_no_reopen() {
-        let chrome = Chrome::at(LOGIN);
-        let (shared, _dir) = rig(&chrome);
-        sleep(Duration::from_secs(2)).await;
-        chrome.say(Say::Quit);
-        sleep(Duration::from_millis(4900)).await;
+        sleep(Duration::from_millis(3900)).await;
         assert_eq!(
             reason(&shared).as_deref(),
             Some(CLOSED),
@@ -4434,6 +4425,12 @@ pub(crate) mod tests {
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
         assert_eq!(chrome.anew.load(Ordering::SeqCst), 0, "no Reopen");
         assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
+        sleep(Duration::from_millis(900)).await;
+        assert_eq!(
+            moved.load(Ordering::SeqCst),
+            5,
+            "starting, then signed out again"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -4461,10 +4458,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_waits_grow_5_15_60_s() {
-        let chrome = refusing();
+    async fn a_refused_start_is_down_with_the_supervisors_words_and_asked_again_5_15_60_s_later() {
+        let off = "window is off after its 5th exit in 10 minutes, until you start it again";
+        let chrome = Arc::new(Chrome {
+            refuse: Some(off.into()),
+            ..Chrome::default()
+        });
+        let down = Some(format!("Robinhood's window closed: {off}"));
         let t0 = Instant::now();
         let (shared, _dir) = rig(&chrome);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(reason(&shared), down);
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 0);
         for (at_ms, asked) in [
             (4_900, 1),
             (5_100, 2),
@@ -4476,10 +4481,7 @@ pub(crate) mod tests {
             tokio::time::sleep_until(t0 + Duration::from_millis(at_ms)).await;
             assert_eq!(chrome.asked.load(Ordering::SeqCst), asked, "at {at_ms} ms");
         }
-        assert_eq!(
-            reason(&shared).as_deref(),
-            Some("Robinhood's window closed: off")
-        );
+        assert_eq!(reason(&shared), down);
     }
 
     #[tokio::test(start_paused = true)]
@@ -4519,22 +4521,47 @@ pub(crate) mod tests {
         );
     }
 
+    /// A new page opens in the Chrome still running, else in a new one: at once on Reopen, else after the wait.
     #[tokio::test(start_paused = true)]
-    async fn the_page_detaching_is_window_closed() {
-        let chrome = Chrome::at(LOGIN);
-        let (shared, _dir) = rig(&chrome);
-        sleep(Duration::from_secs(2)).await;
-        chrome.say(Say::Event(json!({"method": "Target.detachedFromTarget",
-            "params": {"sessionId": "S1", "targetId": "T1"}})));
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
-        sleep(Duration::from_secs(5)).await;
-        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "the same Chrome");
-        assert_eq!(
-            chrome.of("Target.createTarget").len(),
-            2,
-            "a new page in it, not the closed one's sign-in wait"
-        );
+    async fn a_page_or_chrome_gone_is_window_closed_and_then_a_new_page_opens() {
+        let crashed = json!({"method": "Inspector.targetCrashed", "params": {}, "sessionId": "S1"});
+        let detached = json!({"method": "Target.detachedFromTarget",
+            "params": {"sessionId": "S1", "targetId": "T1"}});
+        for (case, gone, reopened, starts) in [
+            ("Chrome exits, reopened", Say::Quit, true, 2),
+            ("the page crashes, reopened", Say::Event(crashed), true, 1),
+            ("the page detaches", Say::Event(detached), false, 1),
+        ] {
+            let chrome = Chrome::at(LOGIN);
+            let (shared, _dir) = rig(&chrome);
+            sleep(Duration::from_secs(2)).await;
+            chrome.say(gone);
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(reason(&shared).as_deref(), Some(CLOSED), "{case}");
+            if reopened {
+                shared.reopen();
+                sleep(Duration::from_secs(1)).await;
+            } else {
+                sleep(Duration::from_secs(5)).await;
+            }
+            assert_eq!(
+                chrome.starts.load(Ordering::SeqCst),
+                starts,
+                "{case}: the Chromes started"
+            );
+            assert_eq!(
+                chrome.of("Target.createTarget").len(),
+                2,
+                "{case}: a new page, not the closed one's sign-in wait"
+            );
+            assert_eq!(
+                chrome.anew.load(Ordering::SeqCst),
+                usize::from(reopened),
+                "{case}"
+            );
+            assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT), "{case}");
+            shared.stop();
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -4604,63 +4631,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_crashed_page_is_window_closed_and_reopen_makes_a_new_page() {
-        let chrome = Chrome::at(LOGIN);
-        let (shared, _dir) = rig(&chrome);
-        sleep(Duration::from_secs(2)).await;
-        chrome.say(Say::Event(
-            json!({"method": "Inspector.targetCrashed", "params": {}, "sessionId": "S1"}),
-        ));
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
-        shared.reopen();
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "the same Chrome");
-        assert_eq!(
-            chrome.of("Target.createTarget").len(),
-            2,
-            "a new page in it"
-        );
-        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn reopen_calls_anew_and_starts_again() {
-        let chrome = Chrome::at(LOGIN);
-        let (shared, _dir) = rig(&chrome);
-        sleep(Duration::from_secs(2)).await;
-        chrome.say(Say::Quit);
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(reason(&shared).as_deref(), Some(CLOSED));
-        shared.reopen();
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(chrome.anew.load(Ordering::SeqCst), 1);
-        assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
-        assert_eq!(reason(&shared).as_deref(), Some(SIGNED_OUT));
-        assert_eq!(
-            chrome.of("Target.createTarget").len(),
-            2,
-            "a new page in the new Chrome"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_refused_start_is_window_closed_with_the_supervisors_words() {
-        let off = "window is off after its 5th exit in 10 minutes, until you start it again";
-        let chrome = Arc::new(Chrome {
-            refuse: Some(off.into()),
-            ..Chrome::default()
-        });
-        let (shared, _dir) = rig(&chrome);
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(
-            reason(&shared),
-            Some(format!("Robinhood's window closed: {off}"))
-        );
-        assert_eq!(chrome.starts.load(Ordering::SeqCst), 0);
-    }
-
     #[test]
     fn a_stored_port_127_0_0_1_cannot_bind_is_replaced_and_stored() {
         let dir = tempfile::tempdir().unwrap();
@@ -4681,8 +4651,10 @@ pub(crate) mod tests {
         drop(listener);
     }
 
+    /// A build cut off after Legend made its layout, before its id was kept, leaves that layout to adopt: the one
+    /// Legend names untitled that the account did not list before the build.
     #[test]
-    fn tajis_layout_is_the_kept_id_else_the_accounts_layout_named_taji() {
+    fn tajis_layout_is_the_kept_id_else_the_one_named_taji_else_the_one_a_cut_off_build_made() {
         let dir = tempfile::tempdir().unwrap();
         let other = "1a2b3c4d-0000-4000-8000-000000000001";
         let layout = |id: &str, name: &str| Layout {
@@ -4690,14 +4662,20 @@ pub(crate) mod tests {
             name: name.into(),
             widgets: Vec::new(),
         };
-        let found = |layouts: &[Layout]| taji_layout(dir.path(), layouts).unwrap().map(|l| l.id);
+        let found = |dir: &tempfile::TempDir, layouts: &[Layout]| {
+            taji_layout(dir.path(), layouts).unwrap().map(|l| l.id)
+        };
         assert_eq!(
-            found(&[layout(LAYOUT_ID, "taji")]),
+            found(&dir, &[layout(LAYOUT_ID, "taji")]),
             None,
             "none kept or named Taji"
         );
         assert_eq!(
-            found(&[layout(LAYOUT_ID, "Untitled layout"), layout(other, TAJI)]).as_deref(),
+            found(
+                &dir,
+                &[layout(LAYOUT_ID, "Untitled layout"), layout(other, TAJI)]
+            )
+            .as_deref(),
             Some(other),
             "the account's layout named Taji, adopted"
         );
@@ -4708,15 +4686,39 @@ pub(crate) mod tests {
         );
         std::fs::write(dir.path().join("layout"), format!("{LAYOUT_ID}\n")).unwrap();
         assert_eq!(
-            found(&[layout(other, TAJI), layout(LAYOUT_ID, "my own name")]).as_deref(),
+            found(
+                &dir,
+                &[layout(other, TAJI), layout(LAYOUT_ID, "my own name")]
+            )
+            .as_deref(),
             Some(LAYOUT_ID),
             "the kept id first, whatever it is named"
         );
         assert_eq!(
-            found(&[layout(other, "spx")]),
+            found(&dir, &[layout(other, "spx")]),
             None,
             "a deleted layout is built anew"
         );
+
+        let dir = tempfile::tempdir().unwrap();
+        let made = "1a2b3c4d-0000-4000-8000-000000000003";
+        let listed = [
+            layout(other, "Untitled layout"),
+            layout(made, "Untitled layout 2"),
+        ];
+        assert_eq!(found(&dir, &listed), None, "no build was cut off");
+        std::fs::write(dir.path().join("building"), format!("{other}\n")).unwrap();
+        assert_eq!(
+            found(
+                &dir,
+                &[layout(other, "Untitled layout"), layout(made, "spx")]
+            ),
+            None,
+            "the layout made since is the person's"
+        );
+        assert_eq!(found(&dir, &listed).as_deref(), Some(made));
+        assert_eq!(stored_layout(dir.path()).as_deref(), Some(made), "kept");
+        assert!(!dir.path().join("building").exists());
     }
 
     #[tokio::test(start_paused = true)]
@@ -5145,27 +5147,11 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_empty_layout_is_built_with_the_chain_then_the_asset_insights_widget() {
-        let look = legend::tests::chain_build().then(9, legend::tests::snapshot_build());
-        let (shared, pressed) = built_on(&[], look).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        // The chain's build, then Add Widgets, the asset insights entry, its link button, the unlink item.
-        let ids = [5, 6, 40, 9, 43, 63, 64, 42, 70, 5, 7, 80, 9];
-        assert_eq!(pressed, ids.map(Value::from));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_asset_insights_widget_the_layout_lists_adds_none() {
-        let look = legend::tests::Look::of(|_| legend::tests::snapshotted(Some(UNLINKED)));
-        let (shared, pressed) = built_on(&[CHAIN, SNAPSHOT], look).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        assert!(pressed.is_empty(), "{pressed:?}");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_linked_asset_insights_widget_is_unlinked() {
-        use legend::tests::{node, snapshotted};
-        let look = legend::tests::Look::of(|sent| {
+    async fn a_build_presses_only_what_the_layout_lacks_and_reaches_ready() {
+        use legend::tests::{
+            EXPIRY_IV, Look, chain_build, chained, node, snapshot_build, snapshotted,
+        };
+        let linked = Look::of(|sent| {
             let presses = (sent.iter())
                 .filter(|m| m["params"]["type"] == "mousePressed")
                 .count();
@@ -5175,27 +5161,40 @@ pub(crate) mod tests {
             }
             ns
         });
-        let (shared, pressed) = built_on(&[CHAIN, SNAPSHOT], look).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        assert_eq!(
-            pressed,
-            [80, 9].map(Value::from),
-            "its link button, then the item"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_asset_insights_widget_that_is_not_added_still_reaches_ready() {
-        let look = legend::tests::Look::of(|_| {
-            legend::tests::chained(true, UNLINKED, legend::tests::EXPIRY_IV)
-        });
-        let (shared, pressed) = built_on(&[CHAIN], look).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        assert_eq!(
-            pressed,
-            [5].map(Value::from),
-            "Add Widgets, whose entry never shows"
-        );
+        for (case, kinds, look, presses) in [
+            // Its link button, then the item.
+            (
+                "a linked asset insights widget",
+                &[CHAIN, SNAPSHOT][..],
+                linked,
+                &[80_i64, 9][..],
+            ),
+            (
+                "both widgets listed",
+                &[CHAIN, SNAPSHOT][..],
+                Look::of(|_| snapshotted(Some(UNLINKED))),
+                &[][..],
+            ),
+            // The chain's build, then Add Widgets, the asset insights entry, its link button, the unlink item.
+            (
+                "an empty layout",
+                &[][..],
+                chain_build().then(9, snapshot_build()),
+                &[5, 6, 40, 9, 43, 63, 64, 42, 70, 5, 7, 80, 9][..],
+            ),
+            // Add Widgets, whose entry never shows.
+            (
+                "an asset insights widget that is not added",
+                &[CHAIN][..],
+                Look::of(|_| chained(true, UNLINKED, EXPIRY_IV)),
+                &[5][..],
+            ),
+        ] {
+            let (shared, pressed) = built_on(kinds, look).await;
+            assert_eq!(pressed, presses, "{case}");
+            assert!(shared.ready(), "{case}: {:?}", shared.down());
+            shared.stop();
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -5403,23 +5402,39 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn start_after_stop_launches_a_new_helper_and_reaches_ready() {
-        let chrome = Chrome::at(LAYOUT);
-        *chrome.symbol.lock().unwrap() = "AAPL".into();
-        let (shared, dir) = rig(&chrome);
-        keep_layout(&dir);
-        to_ready(&chrome).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        shared.stop();
-        sleep(Duration::from_secs(1)).await;
-        start(&shared, &Arc::default());
-        assert_eq!(
-            reason(&shared).as_deref(),
-            Some("Robinhood's window is starting")
-        );
-        to_ready(&chrome).await;
-        assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
-        assert!(shared.ready(), "{:?}", shared.down());
+    async fn a_restart_launches_a_new_helper_reaches_ready_and_steers_what_is_ordered_after_it() {
+        for (case, off) in [
+            ("at once", None),
+            ("1 s later", Some(Duration::from_secs(1))),
+        ] {
+            let chrome = Chrome::at(LAYOUT);
+            *chrome.symbol.lock().unwrap() = "MSFT".into();
+            let (shared, dir) = rig(&chrome);
+            keep_layout(&dir);
+            to_ready(&chrome).await;
+            assert!(shared.ready(), "{case}: {:?}", shared.down());
+            shared.stop();
+            if let Some(off) = off {
+                sleep(off).await;
+            }
+            start(&shared, &Arc::default());
+            assert_eq!(
+                reason(&shared).as_deref(),
+                Some("Robinhood's window is starting"),
+                "{case}"
+            );
+            to_ready(&chrome).await;
+            assert_eq!(chrome.starts.load(Ordering::SeqCst), 2, "{case}");
+            assert!(shared.ready(), "{case}: {:?}", shared.down());
+            let before = clicks(&chrome);
+            let (_stream, _rx) = seated(&shared).await;
+            sleep(Duration::from_secs(1)).await;
+            assert!(
+                clicks(&chrome) > before,
+                "{case}: steered within a second, before the ready tick: the order was read"
+            );
+            shared.stop();
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -5431,26 +5446,6 @@ pub(crate) mod tests {
         start(&shared, &Arc::default());
         sleep(Duration::from_secs(2)).await;
         assert_eq!(chrome.starts.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_subscription_ordered_after_a_restart_is_steered() {
-        let chrome = Chrome::at(LAYOUT);
-        *chrome.symbol.lock().unwrap() = "MSFT".into();
-        let (shared, dir) = rig(&chrome);
-        keep_layout(&dir);
-        to_ready(&chrome).await;
-        shared.stop();
-        start(&shared, &Arc::default());
-        to_ready(&chrome).await;
-        assert!(shared.ready(), "{:?}", shared.down());
-        let before = clicks(&chrome);
-        let (_stream, _rx) = seated(&shared).await;
-        sleep(Duration::from_secs(1)).await;
-        assert!(
-            clicks(&chrome) > before,
-            "steered within a second, before the ready tick: the order was read"
-        );
     }
 
     /// The source's plan, seated not ready, is seated again at each change of ready: Refused, Realtime, Refused.
@@ -5612,25 +5607,6 @@ pub(crate) mod tests {
         sleep(Duration::from_secs(1)).await;
         assert_eq!(chrome.asked.load(Ordering::SeqCst), 1, "in the 5 s wait");
         assert!(source.reopens(), "on and down");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn each_health_change_calls_moved_once() {
-        let chrome = Chrome::at(LOGIN);
-        let (shared, _dir) = window(&chrome);
-        let moved = Arc::new(AtomicUsize::new(0));
-        start(&shared, &moved);
-        sleep(Duration::from_secs(2)).await;
-        assert_eq!(moved.load(Ordering::SeqCst), 2, "starting, then signed out");
-        chrome.say(Say::Quit);
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(moved.load(Ordering::SeqCst), 3, "closed");
-        sleep(Duration::from_secs(5)).await;
-        assert_eq!(
-            moved.load(Ordering::SeqCst),
-            5,
-            "starting, then signed out again"
-        );
     }
 
     /// Legend's md socket opened.
@@ -5908,15 +5884,19 @@ pub(crate) mod tests {
         })
     }
 
-    /// `add_watchlists` on a page showing `shown`, its body counting `in_body`: what it bound, the lists made with
-    /// the presses sent before each, and the controls pressed.
+    /// `add_watchlists` on a page showing `shown` (`None`: [`newest_page`]), its body counting `in_body`: what it
+    /// bound, the lists made with the presses sent before each, and the controls pressed.
     async fn add_on(
-        shown: &[&str],
+        shown: Option<&[&str]>,
         in_body: usize,
         ok: bool,
     ) -> ([bool; 2], Vec<String>, Vec<usize>, Vec<Value>) {
         let made = Arc::new(Mutex::new(Vec::new()));
-        let (cdp, log) = legend::tests::rig(legend_page(made.clone(), shown)).await;
+        let look = match shown {
+            Some(shown) => legend_page(made.clone(), shown),
+            None => newest_page(),
+        };
+        let (cdp, log) = legend::tests::rig(look).await;
         let p = legend::tests::page(&cdp);
         let mut making = Making {
             made: made.clone(),
@@ -5937,13 +5917,67 @@ pub(crate) mod tests {
         (bound, made, making.at, pressed)
     }
 
+    /// A widget for each of Taji's two lists, in order, unless the page shows it or the body holds two: each list made
+    /// before its widget's first press, and picked in the widget's chooser where it opens on another.
     #[tokio::test(start_paused = true)]
-    async fn the_build_adds_two_watchlist_widgets_in_order_each_on_its_list() {
-        let (bound, made, at, pressed) = add_on(&[], 0, true).await;
-        assert_eq!(bound, [true, true]);
-        assert_eq!(made, ["Taji", "Taji 2"]);
-        assert_eq!(at, [0, 2], "each list made before its widget's first press");
-        assert_eq!(pressed, [json!(5), json!(6), json!(5), json!(6)]);
+    async fn the_build_adds_only_the_watchlist_widgets_missing_each_on_its_list_once_made() {
+        for (case, (shown, in_body, ok), bound, lists, before, presses) in [
+            (
+                "none yet",
+                (Some(&[][..]), 0, true),
+                [true, true],
+                &["Taji", "Taji 2"][..],
+                &[0, 2][..],
+                &[5_i64, 6, 5, 6][..],
+            ),
+            (
+                "both lists shown, whatever the body reads",
+                (Some(&["Taji", "Taji 2"][..]), 0, true),
+                [true, true],
+                &[][..],
+                &[][..],
+                &[][..],
+            ),
+            (
+                "two watchlist widgets in the body",
+                (Some(&[][..]), 2, true),
+                [false, false],
+                &[][..],
+                &[][..],
+                &[][..],
+            ),
+            (
+                "one on Taji's first list",
+                (Some(&["Taji"][..]), 1, true),
+                [true, true],
+                &["Taji 2"][..],
+                &[0][..],
+                &[5, 6][..],
+            ),
+            // Add Widgets, its entry, the new widget's chooser, then Taji.
+            (
+                "the new widget opens on another list",
+                (None, 1, true),
+                [true, false],
+                &["Taji"][..],
+                &[0][..],
+                &[5, 6, 102, 203][..],
+            ),
+            (
+                "its list is not made",
+                (Some(&[][..]), 0, false),
+                [false, false],
+                &[][..],
+                &[][..],
+                &[][..],
+            ),
+        ] {
+            let (got, made, at, pressed) = add_on(shown, in_body, ok).await;
+            assert_eq!(pressed, presses, "{case}: the controls pressed");
+            assert_eq!(made, lists, "{case}: the lists made");
+            assert_eq!(at, before, "{case}: the presses before each list was made");
+            assert_eq!(got, bound, "{case}: the lists a widget shows");
+        }
     }
 
     /// The futures list's widget is added beside Taji's two, opening on the list just made.
@@ -5969,23 +6003,6 @@ pub(crate) mod tests {
             [json!(5), json!(6)],
             "Add Widgets, its watchlist entry"
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_layout_that_already_has_them_adds_nothing() {
-        // Both lists shown, whatever the body reads.
-        let (bound, made, _, pressed) = add_on(&["Taji", "Taji 2"], 0, true).await;
-        assert_eq!(bound, [true, true]);
-        assert!(made.is_empty() && pressed.is_empty());
-        // Two watchlist widgets in the body.
-        let (bound, made, _, pressed) = add_on(&[], 2, true).await;
-        assert_eq!(bound, [false, false]);
-        assert!(made.is_empty() && pressed.is_empty());
-        // One on Taji's first list: only the second is added.
-        let (bound, made, _, pressed) = add_on(&["Taji"], 1, true).await;
-        assert_eq!(bound, [true, true]);
-        assert_eq!(made, ["Taji 2"]);
-        assert_eq!(pressed, [json!(5), json!(6)]);
     }
 
     /// Taji's layout with one widget in its body: Add Widgets, its entry, then a widget on the person's newest list,
@@ -6026,34 +6043,6 @@ pub(crate) mod tests {
             }
             ns
         })
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_new_widget_on_another_list_is_put_on_its_list_through_the_chooser() {
-        let made = Arc::new(Mutex::new(Vec::new()));
-        let (cdp, log) = legend::tests::rig(newest_page()).await;
-        let p = legend::tests::page(&cdp);
-        let mut making = Making {
-            made,
-            log: log.clone(),
-            at: Vec::new(),
-            ok: true,
-        };
-        let bound = add_watchlists(&p, 1, &mut making).await.unwrap();
-        assert_eq!(bound, [true, false]);
-        let pressed: Vec<Value> = legend::tests::aimed(&log);
-        assert_eq!(
-            pressed,
-            [json!(5), json!(6), json!(102), json!(203)],
-            "Add Widgets, its entry, the new widget's chooser, then Taji"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn no_widget_is_added_unless_its_list_is_made() {
-        let (bound, made, _, pressed) = add_on(&[], 0, false).await;
-        assert_eq!(bound, [false, false]);
-        assert!(made.is_empty() && pressed.is_empty());
     }
 
     /// Taji's layout after "Taji 2" was deleted and made again: widget A on "Taji", widget B fallen to the person's
@@ -6579,7 +6568,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_body_loaded_within_5_minutes_answers_with_no_steer() {
+    async fn a_body_loaded_within_5_minutes_answers_with_no_steer_and_an_older_one_steers_once() {
         let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
         let life = locked(&shared.snapshots)
             .as_ref()
@@ -6601,27 +6590,14 @@ pub(crate) mod tests {
 
         sleep(Duration::from_secs(300)).await;
         assert_eq!(ask(&shared, "AAPL").await.unwrap(), Ok(feed("AAPL")));
-        assert_eq!(
-            pressed(&chrome),
-            steered(ROW0),
-            "5 minutes old: steered once"
+        let presses = pressed(&chrome);
+        assert_eq!(presses, steered(ROW0), "5 minutes old: steered once");
+        // `snapshotted`'s headline as a link (86) and a button (87), and its related symbol's chip (88).
+        assert!(
+            presses.iter().all(|b| ![86, 87, 88].contains(b)),
+            "{presses:?}"
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn two_asks_steer_the_asset_insights_widget_one_after_the_other() {
-        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
-        let asked = Instant::now();
-        let first = ask(&shared, "AAPL");
-        sleep(Duration::from_millis(1)).await;
-        let second = ask(&shared, "MSFT");
-        assert_eq!(first.await.unwrap(), Ok(feed("AAPL")));
-        assert_eq!(second.await.unwrap(), Ok(feed("MSFT")));
-        assert!(asked.elapsed() >= STEER_GAP, "{:?}", asked.elapsed());
-        assert_eq!(
-            pressed(&chrome),
-            [steered(ROW0), steered(ROW0 + 1)].concat()
-        );
+        assert_eq!(clicks(&chrome), 3);
     }
 
     #[tokio::test(start_paused = true)]
@@ -6672,18 +6648,16 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_hidden_window_refuses_an_asset_insights_ask_naming_it() {
+    async fn a_hidden_or_capped_asset_insights_ask_clicks_nothing_and_its_refusal_names_why() {
         let (chrome, shared, _dir) = insights(Duration::from_secs(6), true).await;
         sleep(Duration::from_secs(36)).await;
         assert_eq!(
             ask(&shared, "AAPL").await.unwrap(),
             Err("Robinhood Legend is hidden and cannot switch symbols".into())
         );
-        assert!(pressed(&chrome).is_empty());
-    }
+        assert!(pressed(&chrome).is_empty(), "hidden");
+        shared.stop();
 
-    #[tokio::test(start_paused = true)]
-    async fn the_21st_steer_in_a_minute_refuses_an_asset_insights_ask_naming_the_cap() {
         let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
         for _ in 0..20 {
             locked(&shared.budget).spend(Instant::now()).unwrap();
@@ -6695,17 +6669,25 @@ pub(crate) mod tests {
             ),
             "{refused}"
         );
-        assert!(pressed(&chrome).is_empty());
+        assert!(pressed(&chrome).is_empty(), "capped");
     }
 
     #[tokio::test(start_paused = true)]
-    async fn ten_asset_insights_steers_do_not_trip_the_steer_backs() {
+    async fn asks_steer_the_asset_insights_widget_one_after_the_other_and_ten_trip_no_steer_back() {
         let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
-        let asks: Vec<_> = LISTED[..10].iter().map(|s| ask(&shared, s)).collect();
-        for (asked, symbol) in asks.into_iter().zip(LISTED) {
+        let asked = Instant::now();
+        let first = ask(&shared, "AAPL");
+        sleep(Duration::from_millis(1)).await;
+        let second = ask(&shared, "MSFT");
+        let rest: Vec<_> = LISTED[2..10].iter().map(|s| ask(&shared, s)).collect();
+        assert_eq!(first.await.unwrap(), Ok(feed("AAPL")));
+        assert_eq!(second.await.unwrap(), Ok(feed("MSFT")));
+        assert!(asked.elapsed() >= STEER_GAP, "{:?}", asked.elapsed());
+        for (asked, symbol) in rest.into_iter().zip(&LISTED[2..]) {
             assert_eq!(asked.await.unwrap(), Ok(feed(symbol)));
         }
-        assert_eq!(pressed(&chrome).len(), 30, "ten steers");
+        let steers: Vec<i64> = (ROW0..ROW0 + 10).flat_map(steered).collect();
+        assert_eq!(pressed(&chrome), steers, "ten steers, as asked");
         let now = Instant::now();
         for n in 1..10 {
             assert!(
@@ -6727,20 +6709,6 @@ pub(crate) mod tests {
             )
         );
         assert_eq!(pressed(&chrome), steered(ROW0));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_asset_insights_steer_clicks_no_headline() {
-        let (chrome, shared, _dir) = insights(Duration::from_millis(5_100), true).await;
-        assert_eq!(ask(&shared, "AAPL").await.unwrap(), Ok(feed("AAPL")));
-        let presses = pressed(&chrome);
-        assert_eq!(presses, steered(ROW0));
-        // `snapshotted`'s headline as a link (86) and a button (87), and its related symbol's chip (88).
-        assert!(
-            presses.iter().all(|b| ![86, 87, 88].contains(b)),
-            "{presses:?}"
-        );
-        assert_eq!(clicks(&chrome), 3);
     }
 
     #[tokio::test]
@@ -7407,9 +7375,9 @@ pub(crate) mod tests {
     }
 
     /// A dialog that opens while the layout is built is escaped once; one still open shows the window and waits for
-    /// Reopen, and one gone is drift, retried.
+    /// Reopen, though the person closes the window meanwhile, and one gone is drift, retried.
     #[tokio::test(start_paused = true)]
-    async fn a_dialog_during_the_build_is_escaped_once_then_needs_you() {
+    async fn a_dialog_during_the_build_is_escaped_once_then_needs_you_until_reopen() {
         let chrome = Chrome::at(LAYOUT);
         *chrome.look.lock().unwrap() = Some(a_dialog(false));
         let (shared, dir) = rig(&chrome);
@@ -7421,6 +7389,15 @@ pub(crate) mod tests {
         assert_eq!(chrome.of("Page.bringToFront").len(), 1);
         let set = chrome.of("Browser.setWindowBounds");
         assert_eq!(set.last().map(|s| &s.0), Some(&bounds(SHOWN)));
+
+        chrome.say(Say::Quit);
+        sleep(Duration::from_secs(600)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "no restart");
+        assert_eq!(shared.down().map(|d| d.state), Some(DownState::Stopped));
+        shared.reopen();
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
+        shared.stop();
 
         let chrome = Chrome::at(LAYOUT);
         *chrome.look.lock().unwrap() = Some(a_dialog(true));
@@ -7437,52 +7414,5 @@ pub(crate) mod tests {
         );
         assert_eq!(escapes(&chrome), 1);
         assert!(chrome.of("Page.bringToFront").is_empty());
-    }
-
-    /// The person closing the window while it waits for them leaves it closed until Reopen, which starts it again.
-    #[tokio::test(start_paused = true)]
-    async fn a_window_closed_while_it_needs_you_waits_for_reopen() {
-        let chrome = Chrome::at(LAYOUT);
-        *chrome.look.lock().unwrap() = Some(a_dialog(false));
-        let (shared, dir) = rig(&chrome);
-        keep_layout(&dir);
-        sleep(Duration::from_secs(10)).await;
-        assert_eq!(shared.down().map(|d| d.state), Some(DownState::Stopped));
-        chrome.say(Say::Quit);
-        sleep(Duration::from_secs(600)).await;
-        assert_eq!(chrome.starts.load(Ordering::SeqCst), 1, "no restart");
-        assert_eq!(shared.down().map(|d| d.state), Some(DownState::Stopped));
-        shared.reopen();
-        sleep(Duration::from_millis(100)).await;
-        assert_eq!(chrome.starts.load(Ordering::SeqCst), 2);
-    }
-
-    /// A build cut off after Legend made its layout, before its id was kept, leaves that layout to adopt: the one
-    /// Legend names untitled that the account did not list before the build.
-    #[test]
-    fn a_layout_made_by_a_cut_off_build_is_adopted() {
-        let dir = tempfile::tempdir().unwrap();
-        let other = "1a2b3c4d-0000-4000-8000-000000000001";
-        let made = "1a2b3c4d-0000-4000-8000-000000000003";
-        let layout = |id: &str, name: &str| Layout {
-            id: id.into(),
-            name: name.into(),
-            widgets: Vec::new(),
-        };
-        let found = |layouts: &[Layout]| taji_layout(dir.path(), layouts).unwrap().map(|l| l.id);
-        let listed = [
-            layout(other, "Untitled layout"),
-            layout(made, "Untitled layout 2"),
-        ];
-        assert_eq!(found(&listed), None, "no build was cut off");
-
-        std::fs::write(dir.path().join("building"), format!("{other}\n")).unwrap();
-        assert_eq!(
-            found(&[layout(other, "Untitled layout"), layout(made, "spx")]),
-            None
-        );
-        assert_eq!(found(&listed).as_deref(), Some(made));
-        assert_eq!(stored_layout(dir.path()).as_deref(), Some(made), "kept");
-        assert!(!dir.path().join("building").exists());
     }
 }

@@ -280,8 +280,16 @@ mod tests {
     }
 
     #[test]
-    fn with_lays_the_kernels_fixtures_a_version_reads_over_its_own() {
+    fn with_lays_the_kernels_fixtures_a_version_reads_over_its_own_and_refuses_what_neither_holds()
+    {
         let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            with(tmp.path(), &reading(&[])).unwrap_err(),
+            format!(
+                "FAIL rows: no fixture in {} — write fixtures/<product>.jsonl for a product its manifest reads",
+                tmp.path().join("fixtures").display()
+            )
+        );
         let alone = with(tmp.path(), &reading(&["bars"])).unwrap();
         assert_eq!(alone.0.keys().collect::<Vec<_>>(), ["bars"]);
         assert_eq!(alone.0["bars"], kernel().0["bars"]);
@@ -315,6 +323,20 @@ mod tests {
                 .unwrap_err()
                 .starts_with("FAIL rows: fixtures/trades.jsonl: `trades` is not a product taji-plugin.toml reads"),
         );
+
+        // Its own file of a product the kernel lays is not even read.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("fixtures")).unwrap();
+        for product in ["bars", "chains"] {
+            std::fs::write(
+                tmp.path().join(format!("fixtures/{product}.jsonl")),
+                "{\"item\":\"equity:TOY\"}\nnot a batch\n",
+            )
+            .unwrap();
+        }
+        let laid = with(tmp.path(), &reading(&["bars", "chains"])).unwrap();
+        assert_eq!(laid.0["bars"], kernel().0["bars"]);
+        assert_eq!(laid.0["chains"], kernel().0["chains"]);
     }
 
     #[test]
@@ -330,33 +352,5 @@ mod tests {
                 "no {product} batch at or before {last}"
             );
         }
-    }
-
-    #[test]
-    fn with_refuses_a_version_that_reads_nothing_and_holds_no_fixture() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(
-            with(tmp.path(), &reading(&[])).unwrap_err(),
-            format!(
-                "FAIL rows: no fixture in {} — write fixtures/<product>.jsonl for a product its manifest reads",
-                tmp.path().join("fixtures").display()
-            )
-        );
-    }
-
-    #[test]
-    fn with_reads_no_own_fixture_of_a_product_the_kernel_lays() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join("fixtures")).unwrap();
-        for product in ["bars", "chains"] {
-            std::fs::write(
-                tmp.path().join(format!("fixtures/{product}.jsonl")),
-                "{\"item\":\"equity:TOY\"}\nnot a batch\n",
-            )
-            .unwrap();
-        }
-        let laid = with(tmp.path(), &reading(&["bars", "chains"])).unwrap();
-        assert_eq!(laid.0["bars"], kernel().0["bars"]);
-        assert_eq!(laid.0["chains"], kernel().0["chains"]);
     }
 }

@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_span_is_answered_ascending_and_whole() {
+    async fn a_span_is_answered_ascending_and_whole_or_clamped_past_ten_thousand_prints() {
         // 2,500 prints 100 ms apart from 1,000 s: [1,050, 1,200) holds ids 501 to 2,000.
         let (rest, asks) = fake(tape(1000, 2500, 100), 0).await;
         let start = Instant::now();
@@ -293,13 +293,10 @@ mod tests {
         // Pages from id 501 and 1,500 (which holds 2,001, past `to`), a second apart.
         assert_eq!(asks.load(Ordering::SeqCst), 2);
         assert!(start.elapsed() >= GAP);
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn past_ten_thousand_prints_a_read_is_clamped() {
         let (rest, _) = fake(tape(1000, 12_000, 10), 0).await;
         let (prints, clamped) = rest.trades("BTC/USD", 1000, 1200).await.unwrap();
-        assert!(clamped);
+        assert!(clamped, "12,000 prints in the span");
         assert_eq!(prints.len(), CAP);
         assert_eq!(
             prints.last().unwrap().ts_event,
@@ -308,17 +305,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn too_many_requests_is_retried_after_two_seconds() {
+    async fn a_busy_answer_is_retried_after_two_seconds_and_the_fourth_is_rate_limited() {
         let (rest, asks) = fake(tape(1000, 10, 100), 2).await;
         let start = Instant::now();
         let (prints, _) = rest.trades("BTC/USD", 1000, 1001).await.unwrap();
         assert_eq!(prints.len(), 10);
         assert_eq!(asks.load(Ordering::SeqCst), 3);
         assert!(start.elapsed() >= RETRY * 2);
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_fourth_busy_answer_is_rate_limited() {
         let (rest, asks) = fake(tape(1000, 10, 100), 4).await;
         let refused = rest.trades("BTC/USD", 1000, 1001).await;
         assert!(matches!(refused, Err(VendorError::RateLimited { .. })));

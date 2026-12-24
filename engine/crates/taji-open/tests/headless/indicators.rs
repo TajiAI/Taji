@@ -8,9 +8,18 @@ use serde_json::json;
 use super::*;
 
 pub const COVERS: &[(&str, fn())] = &[
-    ("desk/{desk}/indicators/check", check),
-    ("desk/{desk}/indicators/write", writes_versions),
-    ("desk/{desk}/indicators/{name}/seat", writes_versions),
+    (
+        "desk/{desk}/indicators/check",
+        a_check_stores_nothing_and_each_changed_write_stores_a_version,
+    ),
+    (
+        "desk/{desk}/indicators/write",
+        a_check_stores_nothing_and_each_changed_write_stores_a_version,
+    ),
+    (
+        "desk/{desk}/indicators/{name}/seat",
+        a_check_stores_nothing_and_each_changed_write_stores_a_version,
+    ),
     ("/get/indicators", draws_and_relaunches),
     ("/read/desk/{desk}/chart/indicators", draws_and_relaunches),
 ];
@@ -135,36 +144,11 @@ pub(super) fn quit(mut kernel: Kernel) -> tempfile::TempDir {
 }
 
 /// Check answers without storing: a good source reports its plot, a bad one
-/// its error position, a failing test is in the report, and the Desk's catalog
-/// holds none of them.
+/// its error position, and the Desk's catalog holds neither. Write stores
+/// versions: the same source stores nothing, a changed one is the next, a seated
+/// older one is what the bare name reads, an uncompilable source is refused.
 #[test]
-fn check() {
-    let kernel = boot();
-    let desk = active_desk(&kernel);
-
-    let (code, said) = indicators(&kernel, &desk, "check", json!({ "source": script("") }));
-    assert_eq!(code, 200, "{said}");
-    assert_eq!(said["errors"], json!([]), "{said}");
-    assert_eq!(said["report"]["plots"][0]["name"], "v", "{said}");
-
-    let (code, said) = indicators(&kernel, &desk, "check", json!({ "source": BROKEN }));
-    assert_eq!(code, 200, "{said}");
-    assert!(said["report"].is_null(), "{said}");
-    assert!(said["errors"][0]["line"].as_u64().unwrap() >= 1, "{said}");
-
-    let (code, _) = kernel.json(
-        "GET",
-        &format!("/read/desk/{desk}/catalog/indicator/close_line"),
-        "",
-    );
-    assert_eq!(code, 404, "check stored a definition");
-}
-
-/// Write stores versions: the same source stores nothing, a changed one is
-/// the next, a seated older one is what the bare name reads, an uncompilable
-/// source is refused.
-#[test]
-fn writes_versions() {
+fn a_check_stores_nothing_and_each_changed_write_stores_a_version() {
     let kernel = boot();
     let desk = active_desk(&kernel);
     let catalog = |definition: &str| {
@@ -174,6 +158,16 @@ fn writes_versions() {
             "",
         )
     };
+
+    let (code, said) = indicators(&kernel, &desk, "check", json!({ "source": script("") }));
+    assert_eq!(code, 200, "{said}");
+    assert_eq!(said["errors"], json!([]), "{said}");
+    assert_eq!(said["report"]["plots"][0]["name"], "v", "{said}");
+    let (code, said) = indicators(&kernel, &desk, "check", json!({ "source": BROKEN }));
+    assert_eq!(code, 200, "{said}");
+    assert!(said["report"].is_null(), "{said}");
+    assert!(said["errors"][0]["line"].as_u64().unwrap() >= 1, "{said}");
+    assert_eq!(catalog("close_line").0, 404, "check stored a definition");
 
     let (code, said) = indicators(
         &kernel,

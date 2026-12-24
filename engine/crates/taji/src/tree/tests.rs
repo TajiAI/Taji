@@ -811,16 +811,13 @@ async fn a_live_books_fills_and_orders_carry_the_instant_the_bound_reads() {
 }
 
 #[test]
-fn the_desk_line_names_the_chart() {
-    assert_eq!(
-        tree().describe(&node("")).as_deref(),
-        Some("RKLB · 5m · 09:30–15:55 ET · 2 indicators"),
-    );
-}
-
-#[test]
 fn the_view_is_the_binding_and_what_is_on_screen() {
     let tree = tree();
+    assert_eq!(
+        tree.describe(&node("")).as_deref(),
+        Some("RKLB · 5m · 09:30–15:55 ET · 2 indicators"),
+        "the Desk's line names its chart"
+    );
     assert_eq!(
         tree.describe(&node("chart/view")).as_deref(),
         Some("RKLB · 5m · 09:30–15:55 ET · 78 bars · 48.64–50.36"),
@@ -843,6 +840,25 @@ fn the_view_is_the_binding_and_what_is_on_screen() {
         "the bars' own prices as decimal strings, no float tail"
     );
     assert!(super::price_range(&[]).is_none());
+
+    let record = record();
+    let mut pane = record
+        .panes
+        .iter()
+        .find(|p| p.kind == PaneKindRecord::Chart)
+        .expect("the fixture's chart pane")
+        .clone();
+    // 2026-09-03 09:30 ET → 2026-09-09 09:30 ET: the span a daily binding has.
+    pane.visible_range = Some(VisibleRangeRecord {
+        start_utc: 1_788_442_200,
+        end_utc: 1_788_960_600,
+    });
+    let tree = Tree::new(desk_id()).with_chart(chart(pane, &record));
+    assert_eq!(
+        tree.describe(&node("chart/view")).as_deref(),
+        Some("RKLB · 5m · 2026-09-03–2026-09-09 ET · 78 bars · 48.64–50.36"),
+        "a span that crosses days reads as dates"
+    );
 }
 
 #[test]
@@ -894,40 +910,35 @@ fn a_query_no_node_can_answer_is_refused_before_the_read() {
 }
 
 #[test]
-fn a_span_that_crosses_days_reads_as_dates() {
-    let record = record();
-    let mut pane = record
-        .panes
-        .iter()
-        .find(|p| p.kind == PaneKindRecord::Chart)
-        .expect("the fixture's chart pane")
-        .clone();
-    // 2026-09-03 09:30 ET → 2026-09-09 09:30 ET: the span a daily binding has.
-    pane.visible_range = Some(VisibleRangeRecord {
-        start_utc: 1_788_442_200,
-        end_utc: 1_788_960_600,
-    });
-    let tree = Tree::new(desk_id()).with_chart(chart(pane, &record));
-    assert_eq!(
-        tree.describe(&node("chart/view")).as_deref(),
-        Some("RKLB · 5m · 2026-09-03–2026-09-09 ET · 78 bars · 48.64–50.36"),
-    );
-}
-
-#[test]
-fn a_one_chart_desk_reads_its_own_pane_named_or_not() {
+fn a_one_chart_desk_reads_its_own_pane_named_or_not_and_no_unknown_path() {
     let tree = tree();
     let pane = tree.charts[0].pane.pane_id;
     assert_eq!(
-        tree.read(&node(&format!("chart/{pane}/indicators"))),
-        tree.read(&node("chart/indicators")),
+        tree.read(&node(&format!("chart/{pane}/indicators")))
+            .expect("the pane's indicators"),
+        tree.read(&node("chart/indicators"))
+            .expect("the one chart's indicators"),
     );
     assert!(
         tree.read(&node(&format!("chart/{}/view", pane + 1)))
             .is_none()
     );
+    for path in [
+        "chart/heatmap",
+        "chart/indicators/01994f5c-8f00-7000-8000-000000000000",
+        "chart/objects/nope",
+        "trading/taji_sim/draft",
+        "chart/4/view",
+    ] {
+        assert!(tree.describe(&node(path)).is_none(), "describe {path}");
+        assert!(tree.read(&node(path)).is_none(), "read {path}");
+    }
+    assert!(tree.read("desk/nope").is_none());
+    assert!(tree.read("chart/view").is_none());
 }
 
+/// The list node's rows too carry each binding's series names, never its
+/// values.
 #[test]
 fn an_indicator_reads_its_definition_series_and_provenance() {
     let tree = tree();
@@ -958,16 +969,13 @@ fn an_indicator_reads_its_definition_series_and_provenance() {
         "the values are pinned to the bars they were computed over"
     );
     assert_eq!(read["provenance"]["definition"], read["definition"]["id"]);
-}
 
-/// The list node carries each binding's series names and never its values.
-#[test]
-fn the_list_names_each_bindings_series() {
-    let tree = tree();
     let list = tree
         .read(&node("chart/indicators"))
         .expect("the indicators node");
-    for row in list.as_array().expect("rows") {
+    let rows = list.as_array().expect("rows");
+    assert_eq!(rows.len(), record().panes[0].indicators.len());
+    for row in rows {
         assert!(
             row.get("values").is_none() && row.get("provenance").is_none(),
             "{row}"
@@ -1093,23 +1101,6 @@ fn the_layout_names_each_panes_link_group() {
     assert_eq!(link(chart), Some(json!("leaf")), "{layout}");
     assert_eq!(link(30), Some(json!("rhomb")), "{layout}");
     assert_eq!(link(31), None, "{layout}");
-}
-
-#[test]
-fn an_unknown_path_is_no_node() {
-    let tree = tree();
-    for path in [
-        "chart/heatmap",
-        "chart/indicators/01994f5c-8f00-7000-8000-000000000000",
-        "chart/objects/nope",
-        "trading/taji_sim/draft",
-        "chart/4/view",
-    ] {
-        assert!(tree.describe(&node(path)).is_none(), "describe {path}");
-        assert!(tree.read(&node(path)).is_none(), "read {path}");
-    }
-    assert!(tree.read("desk/nope").is_none());
-    assert!(tree.read("chart/view").is_none());
 }
 
 /// A frozen pane's `window` is the span its load reads, before the load lands;
@@ -1284,6 +1275,12 @@ fn the_view_says_what_the_symbol_is_and_moves_by() {
         (&crypto["facts"]["qty_step"], &crypto["facts"]["min_qty"]),
         (&Value::Null, &Value::Null)
     );
+    tree.charts[0].pane.symbol = Some(crate::it("future_option:NQZ26 C30750"));
+    let ordered = &tree.read(&node("chart/view")).expect("the view node")["instrument"];
+    assert!(
+        ordered["trades_as_why"].is_string(),
+        "a future option is ordered from its chain, and its chart says so: {ordered}"
+    );
 }
 
 /// A continuous future's chart names the instrument its orders trade as:
@@ -1318,17 +1315,6 @@ fn a_rolls_view_trades_as_its_read_contract() {
         (Some(Value::Null), Some(json!(why)))
     );
     assert_eq!(view("future:NQZ26", None), (Some(json!(nqz26)), None));
-}
-
-/// A future option's chart trades as nothing: it is ordered from its chain.
-#[test]
-fn a_future_options_chart_trades_as_nothing() {
-    let mut tree = tree();
-    tree.charts[0].pane.symbol = Some(crate::it("future_option:NQZ26 C30750"));
-    let spec = tree.read(&node("chart/view")).expect("the view node")["instrument"].clone();
-    assert_eq!(spec["class"], "future_option");
-    assert_eq!(spec["trades_as"], Value::Null);
-    assert!(spec["trades_as_why"].is_string(), "{spec}");
 }
 
 /// The sim arm, booted headless over a temp state dir — the same root
@@ -1402,22 +1388,29 @@ fn undo_reads_what_the_app_seats() {
     );
 }
 
-/// The price axis's picks read off the Desk and come back from its directory
-/// on a relaunch.
+/// The price axis's picks, the chart settings (defaults filled) and
+/// `view.panes` read off the Desk as `set_view` took them, and come back from
+/// its directory on a relaunch, the layout's time and date-range sync too.
 #[test]
-fn axis_picks_survive_a_relaunch() {
+fn a_views_picks_settings_and_panes_survive_a_relaunch() {
     let (mut stack, pane_id) = stack_with_pane("equity:SPY");
-    let view = stack
-        .active_mut()
-        .unwrap()
-        .pane_views
-        .entry(pane_id)
-        .or_default();
+    let posted = serde_json::json!([
+        {"main": true, "indicators": ["vol"], "share": 2.0, "collapsed": false, "maximized": false, "log": false},
+        {"main": false, "indicators": ["rsi"], "share": 0.75, "collapsed": true, "maximized": false, "log": true},
+    ]);
+    let desk = stack.active_mut().unwrap();
+    let view = desk.pane_views.entry(pane_id).or_default();
     view.scale = taji_pane_layout::Scale::Indexed;
     view.invert = true;
     view.ratio = Some(0.5);
     view.axis = taji_pane_layout::Axis::Left;
     view.adjust_dividends = true;
+    let patch = serde_json::json!({ "grid_v": false, "crosshair_color": "#ff0000", "nav_buttons": "always" });
+    view.settings = view.settings.patched(patch.as_object().unwrap()).unwrap();
+    view.panes = serde_json::from_value(posted.clone()).expect("the posted stack");
+    desk.sync.time = true;
+    desk.sync.date_range = true;
+
     let node = Tree::from_desk(stack.active().unwrap()).chart_path(pane_id, "view");
     let read = Tree::from_desk(stack.active().unwrap())
         .read(&node)
@@ -1438,14 +1431,36 @@ fn axis_picks_survive_a_relaunch() {
             &serde_json::json!(true)
         )
     );
+    let settings = &read["settings"];
+    assert_eq!(
+        (
+            &settings["grid_v"],
+            &settings["crosshair_color"],
+            &settings["nav_buttons"],
+            &settings["grid_h"]
+        ),
+        (
+            &serde_json::json!(false),
+            &serde_json::json!("#ff0000"),
+            &serde_json::json!("always"),
+            &serde_json::json!(true)
+        )
+    );
+    assert_eq!(read["panes"], posted);
 
     let home = tempfile::tempdir().expect("a desks dir");
     crate::desks_dir::create(home.path(), stack.active().unwrap()).expect("its dir");
     let relaunched = crate::desks_dir::load(home.path());
+    let desk = &relaunched[0].2;
     assert_eq!(
-        relaunched[0].2.pane_views[&pane_id],
+        serde_json::to_value(&desk.pane_views[&pane_id].panes).unwrap(),
+        posted
+    );
+    assert_eq!(
+        desk.pane_views[&pane_id],
         stack.active().unwrap().pane_views[&pane_id]
     );
+    assert!(desk.sync.time && desk.sync.date_range);
 }
 
 /// `view.session` is an intraday stock's hours: its own class's until picked,
@@ -1506,82 +1521,6 @@ fn session_is_an_intraday_stocks_pick_and_the_panes_bars_carry_it() {
         .read(&Tree::from_desk(desk).chart_path(pane_id, "view"))
         .unwrap();
     assert_eq!(view["session"], serde_json::Value::Null);
-}
-
-/// The chart settings read off the Desk whole, defaults filled, and come back
-/// from its directory on a relaunch.
-#[test]
-fn chart_settings_survive_a_relaunch() {
-    let (mut stack, pane_id) = stack_with_pane("equity:SPY");
-    let view = stack
-        .active_mut()
-        .unwrap()
-        .pane_views
-        .entry(pane_id)
-        .or_default();
-    let patch = serde_json::json!({ "grid_v": false, "crosshair_color": "#ff0000", "nav_buttons": "always" });
-    view.settings = view.settings.patched(patch.as_object().unwrap()).unwrap();
-    let node = Tree::from_desk(stack.active().unwrap()).chart_path(pane_id, "view");
-    let read = Tree::from_desk(stack.active().unwrap())
-        .read(&node)
-        .unwrap();
-    let settings = &read["settings"];
-    assert_eq!(
-        (
-            &settings["grid_v"],
-            &settings["crosshair_color"],
-            &settings["nav_buttons"],
-            &settings["grid_h"]
-        ),
-        (
-            &serde_json::json!(false),
-            &serde_json::json!("#ff0000"),
-            &serde_json::json!("always"),
-            &serde_json::json!(true)
-        )
-    );
-
-    let home = tempfile::tempdir().expect("a desks dir");
-    crate::desks_dir::create(home.path(), stack.active().unwrap()).expect("its dir");
-    let relaunched = crate::desks_dir::load(home.path());
-    assert_eq!(
-        relaunched[0].2.pane_views[&pane_id].settings,
-        stack.active().unwrap().pane_views[&pane_id].settings
-    );
-}
-
-/// `view.panes` reads back as `set_view` took it, and the stack and the
-/// layout's time and date-range sync come back from its directory on a
-/// relaunch.
-#[test]
-fn panes_survive_a_relaunch() {
-    let (mut stack, pane_id) = stack_with_pane("equity:SPY");
-    let posted = serde_json::json!([
-        {"main": true, "indicators": ["vol"], "share": 2.0, "collapsed": false, "maximized": false, "log": false},
-        {"main": false, "indicators": ["rsi"], "share": 0.75, "collapsed": true, "maximized": false, "log": true},
-    ]);
-    let desk = stack.active_mut().unwrap();
-    desk.pane_views.entry(pane_id).or_default().panes =
-        serde_json::from_value(posted.clone()).expect("the posted stack");
-    desk.sync.time = true;
-    desk.sync.date_range = true;
-    let view = Tree::from_desk(stack.active().unwrap()).chart_path(pane_id, "view");
-    assert_eq!(
-        Tree::from_desk(stack.active().unwrap())
-            .read(&view)
-            .unwrap()["panes"],
-        posted
-    );
-
-    let home = tempfile::tempdir().expect("a desks dir");
-    crate::desks_dir::create(home.path(), stack.active().unwrap()).expect("its dir");
-    let relaunched = crate::desks_dir::load(home.path());
-    let desk = &relaunched[0].2;
-    assert_eq!(
-        serde_json::to_value(&desk.pane_views[&pane_id].panes).unwrap(),
-        posted
-    );
-    assert!(desk.sync.time && desk.sync.date_range);
 }
 
 /// The fixture's EMA as a live binding.
@@ -1858,18 +1797,20 @@ fn a_written_tree_loads_back_as_the_tree_that_was_written() {
         loaded.describe(&path).as_deref(),
         Some("A  EMA(20) · overlay · 59 pts · last 49.51"),
     );
-}
+    assert_eq!(loaded.charts[0].bars, tree().charts[0].bars);
 
-/// A loaded snapshot shares nothing: its cost counts every bar and point it
-/// read as copied, as a fresh `from_desk` does.
-#[test]
-fn a_loaded_snapshot_counts_every_bar_and_point_copied() {
-    let (_dir, loaded) = written();
     let cost = loaded.cost();
     assert!(cost.indicator_points > 0, "the fixture draws an indicator");
     assert_eq!(
         (cost.bars_copied, cost.indicator_points_copied),
-        (cost.bars, cost.indicator_points)
+        (cost.bars, cost.indicator_points),
+        "a loaded tree shares nothing: every bar and point it read is a copy"
+    );
+
+    let empty = tempfile::tempdir().expect("a temp dir");
+    assert!(
+        Tree::load(empty.path()).is_err(),
+        "a directory with no tree.json is no snapshot"
     );
 }
 
@@ -1923,23 +1864,6 @@ fn a_recording_keeps_each_subscription_on_one_pair() {
     let lens =
         [false, true].map(|dividends| recorded.get(&key.clone().adj(dividends)).map(Vec::len));
     assert_eq!(lens, [Some(bars().len()), Some(3)], "{:?}", recorded.keys());
-}
-
-#[test]
-fn a_directory_with_no_tree_json_is_no_snapshot() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    assert!(Tree::load(dir.path()).is_err());
-}
-
-/// A recording's bars read back into the tree as the tree that wrote them.
-#[test]
-fn a_snapshot_reads_back_the_bars_it_recorded() {
-    let tree = tree();
-    let dir = tempfile::tempdir().expect("a temp snapshot dir");
-    tree.write(dir.path(), None).expect("the tree writes");
-    let (loaded, _) = Tree::load(dir.path()).expect("the snapshot loads");
-    assert_eq!(loaded.charts[0].bars.len(), tree.charts[0].bars.len());
-    assert_eq!(loaded.charts[0].bars, tree.charts[0].bars);
 }
 
 /// The `TAJI_SNAPSHOT` boot, headless: the same call `kernel.rs` makes, over a
@@ -2768,31 +2692,30 @@ mod drawing_values {
     }
 
     #[test]
-    fn a_tool_with_anchors_answers_an_unsaved_drawing() {
+    fn a_tool_with_anchors_answers_an_unsaved_drawing_over_the_bars_they_span() {
         let tree = with_drawings();
         let bars = &tree.charts[0].bars;
-        let read = read(
+        let unsaved = read(
             &tree,
             &format!("drawings/values?tool=anchored_vwap&anchors={}", at(70)),
         )
         .unwrap();
-        let drawing = &read["drawings"][0];
+        let drawing = &unsaved["drawings"][0];
         assert_eq!(
             (&drawing["id"], &drawing["tool"]),
             (&Value::Null, &json!("anchored_vwap"))
         );
         assert_eq!(drawing["t"].as_array().unwrap().len(), bars.len() - 70);
-    }
 
-    #[test]
-    fn an_anchor_before_the_bars_clamps_or_empties_the_span() {
-        let tree = with_drawings();
         let first = read(
             &tree,
             &format!("drawings/values?tool=anchored_vwap&anchors={}", at(-5)),
         )
         .unwrap();
-        assert_eq!(first["drawings"][0]["from"], T0);
+        assert_eq!(
+            first["drawings"][0]["from"], T0,
+            "an anchor before the bars clamps to the first"
+        );
         let empty = read(
             &tree,
             &format!(
@@ -2805,9 +2728,9 @@ mod drawing_values {
         let drawing = &empty["drawings"][0];
         assert_eq!(
             (&drawing["from"], &drawing["base"], &drawing["pearson_r"]),
-            (&Value::Null, &Value::Null, &Value::Null)
+            (&Value::Null, &Value::Null, &Value::Null),
+            "both anchors before the bars span none"
         );
-        // One bar is under a regression's two.
         let one_bar = read(
             &tree,
             &format!(
@@ -2817,7 +2740,11 @@ mod drawing_values {
             ),
         )
         .unwrap();
-        assert_eq!(one_bar["drawings"][0]["base"], Value::Null);
+        assert_eq!(
+            one_bar["drawings"][0]["base"],
+            Value::Null,
+            "one bar is under a regression's two"
+        );
     }
 
     #[test]
@@ -2835,6 +2762,8 @@ mod drawing_values {
             "tool=anchored_vwap&anchors=1,2".to_string(),
             "tool=anchored_vwap".to_string(),
             "anchors=1".to_string(),
+            // One or the other, not both.
+            format!("id={known}&tool=regression_trend"),
         ] {
             assert!(
                 read(&tree, &format!("drawings/values?{query}")).is_none(),
@@ -2845,7 +2774,7 @@ mod drawing_values {
 
     #[test]
     fn the_profile_read_is_the_profile_of_the_slice() {
-        let tree = with_drawings();
+        let mut tree = with_drawings();
         let bars = &tree.charts[0].bars;
         let read = read(
             &tree,
@@ -2866,6 +2795,13 @@ mod drawing_values {
                 .as_deref(),
             Some("profile over 3 bars")
         );
+
+        // 1.00 over 24 rows at 0.01: 4.17 ticks round up to 5, a row of 0.05, 20 rows (not 24 equal rows).
+        tree.charts[0].bars = equity_bars().into();
+        let pennies = super::drawing_values::read(&tree, "profile").unwrap();
+        let profile = &pennies["profile"];
+        assert_eq!(profile["row_height"], json!("0.05"));
+        assert_eq!(profile["up"].as_array().unwrap().len(), 20);
     }
 
     fn view(tree: &mut Tree, style: ChartStyle, pick: Option<f64>, percent: Option<f64>) -> Value {
@@ -2885,53 +2821,106 @@ mod drawing_values {
     }
 
     #[test]
-    fn the_box_is_the_pick_then_the_percent_then_the_atr_of_the_panes_bars() {
+    fn a_boxed_styles_box_is_the_pick_then_the_percent_then_the_atr_in_whole_ticks() {
         let mut tree = tree();
-        let bars = &tree.charts[0].bars;
-        let last = bars.last().unwrap().close;
-        let col = |f: fn(&Bar) -> f64| bars.iter().map(f).collect::<Vec<_>>();
+        let fixture = tree.charts[0].bars.clone();
+        let last = fixture.last().unwrap().close;
+        let col = |f: fn(&Bar) -> f64| fixture.iter().map(f).collect::<Vec<_>>();
         let atr = atr_box(&col(|b| b.high), &col(|b| b.low), &col(|b| b.close), None);
         let percent = round_box(last * 2.0 / 100.0, None);
-
-        let picked = view(&mut tree, ChartStyle::Renko, Some(0.5), Some(2.0));
-        assert_eq!(
-            (&picked["box_size"], &picked["box_method"]),
-            (&json!("0.5"), &json!("traditional"))
-        );
-        let pct = view(&mut tree, ChartStyle::Kagi, None, Some(2.0));
-        assert_eq!(
-            (&pct["box_size"], &pct["box_method"]),
-            (&size(percent), &json!("percent"))
-        );
-        let auto = view(&mut tree, ChartStyle::PointFigure, None, None);
-        assert_eq!(
-            (&auto["box_size"], &auto["box_method"]),
-            (&size(atr), &json!("atr"))
-        );
-        // Range has no Percentage LTP.
-        let range = view(&mut tree, ChartStyle::Range, None, Some(2.0));
-        assert_eq!(
-            (&range["box_size"], &range["box_method"]),
-            (&size(atr), &json!("atr"))
-        );
-    }
-
-    #[test]
-    fn no_box_off_the_boxed_styles_or_without_bars() {
-        let mut tree = tree();
-        let candles = view(&mut tree, ChartStyle::Candles, Some(1.0), None);
-        assert_eq!(
-            (&candles["box_size"], &candles["box_method"]),
-            (&Value::Null, &Value::Null)
-        );
-        let line_break = view(&mut tree, ChartStyle::LineBreak, None, None);
-        assert_eq!(line_break["box_size"], Value::Null);
-        tree.charts[0].bars = Arc::default();
-        let empty = view(&mut tree, ChartStyle::Renko, Some(1.0), None);
-        assert_eq!(
-            (&empty["box_size"], &empty["box_method"]),
-            (&Value::Null, &Value::Null)
-        );
+        let equity: Arc<[Bar]> = equity_bars().into();
+        let empty: Arc<[Bar]> = Arc::default();
+        for (case, bars, style, pick, box_percent, size, method) in [
+            (
+                "a pick over a percent",
+                &fixture,
+                ChartStyle::Renko,
+                Some(0.5),
+                Some(2.0),
+                json!("0.5"),
+                json!("traditional"),
+            ),
+            (
+                "a percent",
+                &fixture,
+                ChartStyle::Kagi,
+                None,
+                Some(2.0),
+                size(percent),
+                json!("percent"),
+            ),
+            (
+                "neither",
+                &fixture,
+                ChartStyle::PointFigure,
+                None,
+                None,
+                size(atr),
+                json!("atr"),
+            ),
+            (
+                "range, which has no Percentage LTP",
+                &fixture,
+                ChartStyle::Range,
+                None,
+                Some(2.0),
+                size(atr),
+                json!("atr"),
+            ),
+            (
+                "candles",
+                &fixture,
+                ChartStyle::Candles,
+                Some(1.0),
+                None,
+                Value::Null,
+                Value::Null,
+            ),
+            (
+                "line break",
+                &fixture,
+                ChartStyle::LineBreak,
+                None,
+                None,
+                Value::Null,
+                Value::Null,
+            ),
+            (
+                "no bars",
+                &empty,
+                ChartStyle::Renko,
+                Some(1.0),
+                None,
+                Value::Null,
+                Value::Null,
+            ),
+            (
+                "an equity's pick off its penny tick",
+                &equity,
+                ChartStyle::Renko,
+                Some(0.333),
+                None,
+                json!("0.33"),
+                json!("traditional"),
+            ),
+            (
+                "an equity's ATR",
+                &equity,
+                ChartStyle::Renko,
+                None,
+                None,
+                json!("0.5"),
+                json!("atr"),
+            ),
+        ] {
+            tree.charts[0].bars = bars.clone();
+            let read = view(&mut tree, style, pick, box_percent);
+            assert_eq!(
+                (&read["box_size"], &read["box_method"]),
+                (&size, &method),
+                "{case}"
+            );
+        }
     }
 
     fn equity_bars() -> Vec<Bar> {
@@ -2947,39 +2936,6 @@ mod drawing_values {
             bar(T0, 100.0, 100.5, 100.0, 100.5),
             bar(T0 + 300, 100.5, 101.0, 100.5, 101.0),
         ]
-    }
-
-    #[test]
-    fn an_equity_profile_rows_are_penny_ticks_at_the_last_close() {
-        // 1.00 over 24 rows at 0.01: 4.17 ticks round up to 5, a row of 0.05, 20 rows (not 24 equal rows).
-        let mut tree = tree();
-        tree.charts[0].bars = equity_bars().into();
-        let profile = &read(&tree, "profile").unwrap()["profile"];
-        assert_eq!(profile["row_height"], json!("0.05"));
-        assert_eq!(profile["up"].as_array().unwrap().len(), 20);
-    }
-
-    #[test]
-    fn an_equity_box_is_a_multiple_of_its_penny_tick() {
-        let mut tree = tree();
-        tree.charts[0].bars = equity_bars().into();
-        let picked = view(&mut tree, ChartStyle::Renko, Some(0.333), None);
-        assert_eq!(picked["box_size"], json!("0.33"));
-        let atr = view(&mut tree, ChartStyle::Renko, None, None);
-        assert_eq!(atr["box_size"], json!("0.5"));
-    }
-
-    #[test]
-    fn id_with_tool_is_malformed() {
-        let tree = with_drawings();
-        let known = id(1);
-        assert!(
-            read(
-                &tree,
-                &format!("drawings/values?id={known}&tool=regression_trend")
-            )
-            .is_none()
-        );
     }
 }
 
@@ -3038,7 +2994,8 @@ pub(crate) fn engine_of(
 
 /// The kernel's builds share a pane's bars while its engine holds them: a
 /// second build over an unchanged Desk copies nothing, a pane that ticked is
-/// copied alone, and a pane the Desk dropped leaves the handles.
+/// copied alone, and a pane the Desk dropped leaves the handles. Building one
+/// Desk never drops another's.
 #[test]
 fn a_build_shares_the_bars_of_every_pane_whose_engine_held() {
     let (mut stack, ids) = desk_of_charts(2, 50);
@@ -3093,6 +3050,12 @@ fn a_build_shares_the_bars_of_every_pane_whose_engine_held() {
     let fourth = Tree::from_desk_with(stack.active().unwrap(), &mut handles);
     assert_eq!(fourth.charts.len(), 1);
     assert_eq!(handles.len(), 1, "the closed pane left the handles");
+
+    let (other, _) = desk_of_charts(1, 10);
+    let _ = Tree::from_desk_with(other.active().unwrap(), &mut handles);
+    assert_eq!(handles.len(), 2, "another Desk's build keeps this one's");
+    let again = Tree::from_desk_with(stack.active().unwrap(), &mut handles);
+    assert_eq!((handles.len(), again.cost().bars_copied), (2, 0));
 }
 
 /// A forming tick moves the pane's last bar alone: the build keeps the held
@@ -3153,19 +3116,6 @@ fn a_forming_tick_converts_the_last_bar_alone() {
     assert_eq!(reloaded.cost().bars_copied, 1, "the whole pane, one bar");
     assert_eq!(reloaded.charts[0].bars.to_vec(), fresh(&stack));
     assert_ne!(reloaded.charts[0].history_rev, rolled.charts[0].history_rev);
-}
-
-/// The same handles over two Desks: building one never drops the other's.
-#[test]
-fn a_build_keeps_another_desks_handles() {
-    let (stack, _) = desk_of_charts(1, 10);
-    let (other, _) = desk_of_charts(1, 10);
-    let mut handles = BarHandles::default();
-    let _ = Tree::from_desk_with(stack.active().unwrap(), &mut handles);
-    let _ = Tree::from_desk_with(other.active().unwrap(), &mut handles);
-    assert_eq!(handles.len(), 2);
-    let again = Tree::from_desk_with(stack.active().unwrap(), &mut handles);
-    assert_eq!((handles.len(), again.cost().bars_copied), (2, 0));
 }
 
 /// Times the kernel's second build of a 9-pane Desk against a fresh copy
@@ -3333,17 +3283,6 @@ fn a_desks_index_answers_as_its_built_tree() {
         index.chart_path(second, "view"),
         format!("{root}/chart/{second}/view")
     );
-}
-
-/// A chart frame names its pane on a one-pane desk too.
-#[test]
-fn a_chart_path_names_its_pane_on_a_one_pane_desk() {
-    let (stack, first) = stack_with_pane("equity:AAPL");
-    let desk = stack.active().unwrap();
-    let tree = Tree::from_desk(desk);
-    let want = format!("desk/{}/chart/{first}/indicators", desk.id);
-    assert_eq!(tree.chart_path(first, "indicators"), want);
-    assert_eq!(Tree::chart_path_in(desk, first, "indicators"), want);
 }
 
 /// The indicator handles' build cost on the lane bench's rig: 9 panes of

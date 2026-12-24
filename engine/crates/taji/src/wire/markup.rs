@@ -403,13 +403,18 @@ mod tests {
                 "unclosed **bold and `tick",
                 "unclosed \\*\\*bold and \\`tick",
             ),
+            (
+                "before\n| a | b |\n|---|---|\n| 1 | 2 |\nafter",
+                "before\n```\n| a | b |\n|---|---|\n| 1 | 2 |\n```\nafter",
+            ),
+            ("a | b\n| lone", "a \\| b\n\\| lone"),
         ] {
             assert_eq!(render(md, Markup::Discord), discord, "{md}");
         }
     }
 
     #[test]
-    fn markdown_becomes_plain_text() {
+    fn markdown_becomes_plain_text_or_stays_markdown_unscanned() {
         for (md, plain) in [
             (
                 "**bold** and __bold__ and *it* and _it_ and ~~gone~~",
@@ -439,25 +444,8 @@ mod tests {
         ] {
             assert_eq!(render(md, Markup::Plain), plain, "{md}");
         }
-    }
-
-    #[test]
-    fn markdown_is_not_scanned() {
         let md = "**b** snake_case | x";
         assert_eq!(render(md, Markup::Markdown), md);
-    }
-
-    #[test]
-    fn a_table_is_fenced() {
-        let table = "| a | b |\n|---|---|\n| 1 | 2 |";
-        assert_eq!(
-            render(&format!("before\n{table}\nafter"), Markup::Discord),
-            format!("before\n```\n{table}\n```\nafter")
-        );
-        assert_eq!(
-            render("a | b\n| lone", Markup::Discord),
-            "a \\| b\n\\| lone"
-        );
     }
 
     #[test]
@@ -473,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn chunks_hold_the_limit_and_cut_at_a_newline_then_a_space() {
+    fn chunks_hold_the_limit_cut_at_a_newline_then_a_space_and_reopen_a_cut_fence() {
         assert!(chunk("", 10).is_empty());
         assert_eq!(chunk("short", 10), ["short"]);
         assert_eq!(
@@ -489,10 +477,7 @@ mod tests {
                 .iter()
                 .all(|c| c.chars().count() <= TEXT_LIMIT)
         );
-    }
 
-    #[test]
-    fn a_fence_cut_by_the_limit_is_closed_and_reopened() {
         let text = "intro\n```rust\naaaa\nbbbb\ncccc\ndddd\n```\nafter";
         let pieces = chunk(text, 24);
         assert_eq!(

@@ -5466,21 +5466,42 @@ mod tests {
         }
     }
 
-    /// A buy inside a call on a Desk is bought, its pull naming the plugin
-    /// and that desk, and counted in the plugin's spend.
+    /// Inside a call on a Desk, a quote answers the price and reserves nothing: no pull, no
+    /// spend. The buy after it, at exactly the budget, is bought: its pull names the plugin
+    /// and that desk, the plugin's spend counts it, and its span is the next scan's rows,
+    /// where before it was the scan's `missing` entry.
     #[test]
     fn a_buys_pull_names_its_calls_desk() {
-        let buying = Buying::new(rust_decimal::Decimal::ONE);
-        let (status, body) = buying.buy(false);
-        assert_eq!(status, 200, "{body}");
+        use taji_trading::hub::fake::{FAKE_COST, MINUTE};
+        let buying = Buying::new(FAKE_COST);
+        let body = json!({ "product": "bars", "symbols": ["future:ESZ26"], "at": MINUTE + 3_599,
+            "from": MINUTE, "timeframe": "1m", "provider": "databento" });
+        let scanned =
+            || scan_pages(&buying.runtime, &buying.asks.scan, body.clone()).expect("a scan");
+        let before = scanned();
+        assert!(
+            matches!(before.as_slice(), [Ok(taji_host::Scanned::Missing(_))]),
+            "{before:?}"
+        );
+        let (status, quote) = buying.buy(true);
+        assert_eq!(status, 200, "{quote}");
+        assert_eq!(quote["cost_usd"], json!("0.25"), "{quote}");
+        assert_eq!(buying.paid_pulls(), [], "the quote's");
+        assert_eq!(
+            buying.store.spend_of("gex"),
+            rust_decimal::Decimal::ZERO,
+            "the quote's"
+        );
+        let (status, bought) = buying.buy(false);
+        assert_eq!(status, 200, "{bought}");
         assert_eq!(
             buying.paid_pulls(),
             [(Some("gex".to_string()), Some(buying.desk.clone()))]
         );
-        assert_eq!(
-            buying.store.spend_of("gex"),
-            taji_trading::hub::fake::FAKE_COST
-        );
+        assert_eq!(buying.store.spend_of("gex"), FAKE_COST);
+        let after = parts(scanned());
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert!(after[0].count > 0, "{:?}", after[0]);
     }
 
     /// A buy past the plugin's own budget, the device's well above it, is
@@ -5515,42 +5536,6 @@ mod tests {
             );
         }
         assert_eq!(buying.paid_pulls(), []);
-    }
-
-    /// A quote inside a call answers the price and reserves nothing: no pull,
-    /// no spend, and a buy at exactly the budget passes after it.
-    #[test]
-    fn a_dry_run_inside_a_call_quotes_and_reserves_nothing() {
-        let buying = Buying::new(taji_trading::hub::fake::FAKE_COST);
-        let (status, quote) = buying.buy(true);
-        assert_eq!(status, 200, "{quote}");
-        assert_eq!(quote["cost_usd"], json!("0.25"), "{quote}");
-        assert_eq!(buying.paid_pulls(), []);
-        assert_eq!(buying.store.spend_of("gex"), rust_decimal::Decimal::ZERO);
-        let (status, body) = buying.buy(false);
-        assert_eq!(status, 200, "{body}");
-    }
-
-    /// The span a buy bought is the next scan's rows, where before it was
-    /// the scan's `missing` entry.
-    #[test]
-    fn a_bought_span_is_seen_by_the_next_scan() {
-        use taji_trading::hub::fake::MINUTE;
-        let buying = Buying::new(rust_decimal::Decimal::ONE);
-        let body = json!({ "product": "bars", "symbols": ["future:ESZ26"], "at": MINUTE + 3_599,
-            "from": MINUTE, "timeframe": "1m", "provider": "databento" });
-        let scanned =
-            || scan_pages(&buying.runtime, &buying.asks.scan, body.clone()).expect("a scan");
-        let before = scanned();
-        assert!(
-            matches!(before.as_slice(), [Ok(taji_host::Scanned::Missing(_))]),
-            "{before:?}"
-        );
-        let (status, bought) = buying.buy(false);
-        assert_eq!(status, 200, "{bought}");
-        let after = parts(scanned());
-        assert_eq!(after.len(), 1, "{after:?}");
-        assert!(after[0].count > 0, "{:?}", after[0]);
     }
 
     /// A desks dir holding one Desk, and that Desk's id and directory.
@@ -5618,30 +5603,22 @@ mod tests {
         assert_eq!((status, &body["error"]), (404, &json!("desk")), "{body}");
     }
 
-    /// A process's hello lists the registry's desks as they stand when it
-    /// greets: those seeded, then each made or deleted since.
-    #[test]
-    fn a_process_hello_lists_the_registrys_desks() {
-        let registry = crate::plugin::Registry::default();
-        registry.seed(["D1".to_string()]);
-        let asks = process_asks(Wired::default(), None, registry.listed());
-        assert_eq!((asks.desks)(), ["D1"]);
-        registry.desk(&taji_plugin::DeskMove::Made("D2".into()));
-        registry.desk(&taji_plugin::DeskMove::Deleted("D1".into()));
-        assert_eq!((asks.desks)(), ["D2"]);
-    }
-
-    /// A process's hello says records are kept only where the kernel booted
-    /// with a desks root: on a snapshot or stateless boot, a desk's folder an
+    /// A process's hello lists the registry's desks as they stand when it greets: those
+    /// seeded, then each made or deleted since. It says records are kept only where the
+    /// kernel booted with a desks root: on a snapshot or stateless boot, a desk's folder an
     /// earlier boot made is not its records.
     #[test]
-    fn a_process_hears_records_are_kept_only_with_a_desks_root() {
+    fn a_process_hello_lists_the_registrys_desks_and_keeps_records_only_with_a_desks_root() {
         let (desks, _, _) = one_desk();
         for (root, kept) in [(Some(desks.path().to_path_buf()), true), (None, false)] {
-            assert_eq!(
-                process_asks(Wired::default(), root, Arc::new(Vec::new)).records,
-                kept
-            );
+            let registry = crate::plugin::Registry::default();
+            registry.seed(["D1".to_string()]);
+            let asks = process_asks(Wired::default(), root, registry.listed());
+            assert_eq!(asks.records, kept);
+            assert_eq!((asks.desks)(), ["D1"], "records kept: {kept}");
+            registry.desk(&taji_plugin::DeskMove::Made("D2".into()));
+            registry.desk(&taji_plugin::DeskMove::Deleted("D1".into()));
+            assert_eq!((asks.desks)(), ["D2"], "records kept: {kept}");
         }
     }
 
@@ -6033,37 +6010,22 @@ mod tests {
         assert!(!origin_ok(Some("http://127.0.0.1:1"), addr.port()));
     }
 
+    /// The token is read first: a wrong one is closed 4401 whatever else its
+    /// message says, a good one whose message the kernel does not read 4400
+    /// naming what is wrong. A message past [`CLIENT_MAX`] is not read at all.
     #[test]
-    fn a_wrong_token_is_closed_4401() {
+    fn a_first_message_is_closed_4401_on_its_token_then_4400_on_its_members() {
         let addr = quiet();
-        let mut wrong = dial(addr, None).unwrap();
-        wrong
-            .send(Message::text(
-                json!({ "type": "auth", "token": "nope" }).to_string(),
-            ))
-            .unwrap();
-        assert_eq!(closed(&mut wrong), (4401, "unauthorized".into()));
-        // The token's length, which the compare's time must not tell apart.
-        let mut same_length = dial(addr, None).unwrap();
-        same_length
-            .send(Message::text(
-                json!({ "type": "auth", "token": "test-tokem" }).to_string(),
-            ))
-            .unwrap();
-        assert_eq!(closed(&mut same_length), (4401, "unauthorized".into()));
-    }
-
-    /// The token is read first: a good one whose message the kernel does not
-    /// read is closed 4400 naming what is wrong, a bad one 4401 whatever else
-    /// it says.
-    #[test]
-    fn a_good_token_with_a_wrong_member_is_closed_4400_naming_it() {
-        let addr = quiet();
-        let closes = |auth: Value| {
+        let closes = |auth: &Value| {
             let mut socket = dial(addr, None).unwrap();
-            socket.send(Message::text(auth.to_string())).unwrap();
+            ask(&mut socket, auth);
             closed(&mut socket)
         };
+        // The second is the token's length, which the compare's time must not tell apart.
+        for token in ["nope", "test-tokem"] {
+            let auth = json!({ "type": "auth", "token": token });
+            assert_eq!(closes(&auth), (4401, "unauthorized".into()), "{token}");
+        }
         let long = "m".repeat(200);
         for (member, value, named) in [
             ("sinse", json!(4), "unknown field `sinse`"),
@@ -6075,27 +6037,28 @@ mod tests {
         ] {
             let mut auth = json!({ "type": "auth", "token": TOKEN });
             auth[member] = value;
-            let (code, reason) = closes(auth.clone());
+            let (code, reason) = closes(&auth);
             assert_eq!(code, 4400, "{auth}: {reason}");
             assert!(reason.contains(named), "{auth}: {reason}");
             auth["token"] = json!("nope");
-            assert_eq!(closes(auth), (4401, "unauthorized".into()));
+            assert_eq!(closes(&auth), (4401, "unauthorized".into()), "{auth}");
         }
+        let over = json!({ "type": "auth", "token": "x".repeat(CLIENT_MAX) });
+        assert_eq!(closes(&over), (4400, "unparseable".into()), "over 64 KiB");
         let mut socket = dial(addr, None).unwrap();
         let auth = json!({ "type": "auth", "token": TOKEN, "api": super::super::routes::API });
-        socket.send(Message::text(auth.to_string())).unwrap();
+        ask(&mut socket, &auth);
         assert_eq!(next(&mut socket)["type"], "hello");
     }
 
     /// A socket that sends nothing within `within` is closed 4401, not before.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_late_first_message_is_closed_4401() {
-        const WITHIN: Duration = Duration::from_millis(200);
         let (mut server, mut client) = socket_pair().await;
         // Before the socket is served, so before its timer starts.
-        let opened = std::time::Instant::now();
+        let opened = tokio::time::Instant::now();
         let task = tokio::spawn(async move {
-            super::authed(&mut server, &tokens(), &Door::Local, WITHIN)
+            super::authed(&mut server, &tokens(), &Door::Local, AUTH_WITHIN)
                 .await
                 .is_none()
         });
@@ -6103,7 +6066,7 @@ mod tests {
             panic!("a close frame");
         };
         assert!(
-            opened.elapsed() >= WITHIN,
+            opened.elapsed() >= AUTH_WITHIN,
             "no close before its wait: {:?}",
             opened.elapsed()
         );
@@ -6111,8 +6074,7 @@ mod tests {
             (u16::from(close.code), &*close.reason),
             (4401, "unauthorized")
         );
-        // Answers the close, so the server's closing handshake ends at once.
-        assert!(client.next().await.is_none());
+        drop(client);
         assert!(task.await.unwrap(), "no auth");
     }
 
@@ -6154,27 +6116,6 @@ mod tests {
         assert_eq!(
             dial_with(addr, "/ws/market", None, Some("nope")).err(),
             Some(401)
-        );
-    }
-
-    #[test]
-    fn hello_then_each_change_numbered() {
-        let changes = Stamper::booted();
-        let (mut socket, boot) = begun(wire(|_| Reply::json(200, &json!({})), changes.clone()));
-        let _ = changes.send(ModelEvent::Changed {
-            path: "trading/taji_sim/orders".into(),
-        });
-        let _ = changes.send(ModelEvent::Link {
-            record: "alpaca_paper".into(),
-            err: Some("refused".into()),
-        });
-        assert_eq!(
-            next(&mut socket),
-            json!({ "type": "changed", "seq": boot + 1, "paths": [{ "path": "trading/taji_sim/orders" }] })
-        );
-        assert_eq!(
-            next(&mut socket),
-            json!({ "type": "failed", "seq": boot + 2, "path": "link", "err": "refused", "record": "alpaca_paper" })
         );
     }
 
@@ -6287,44 +6228,70 @@ mod tests {
     }
 
     /// A run of changes is one envelope flushed ahead of the frame that ends
-    /// it, each path once at its newest place; `failed` and a link record
-    /// are their own frames, in the order they came.
+    /// it, each path once at its newest place, a `link` carrying the cell's
+    /// value at the drain, the newest the loop composed; `failed` and a link
+    /// record are their own frames, in the order they came.
     #[test]
-    fn failed_and_link_record_frames_never_merge_and_keep_their_order() {
-        let mut unsent = Unsent::default();
-        for (seq, event) in [
-            changed("desk/a"),
-            changed("desk/c"),
-            ModelEvent::Failed {
-                path: "desk/a".into(),
-                err: "nope".into(),
-            },
-            changed("desk/a"),
-            ModelEvent::Link {
-                record: "alpaca_paper".into(),
-                err: None,
-            },
-            changed("desk/b"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            unsent.hear(Stamped(seq as u64 + 2, event));
+    fn a_drain_is_an_envelope_a_run_of_changes_each_path_once_at_its_newest() {
+        let newest = json!({ "rows": [{ "id": "taji_sim", "state": "bound" }] });
+        for (case, first, heard, lagged, small, framed) in [
+            (
+                "frames that never merge",
+                2,
+                vec![
+                    changed("desk/a"),
+                    changed("desk/c"),
+                    ModelEvent::Failed {
+                        path: "desk/a".into(),
+                        err: "nope".into(),
+                    },
+                    changed("desk/a"),
+                    ModelEvent::Link {
+                        record: "alpaca_paper".into(),
+                        err: None,
+                    },
+                    changed("desk/b"),
+                ],
+                &[8, 9][..],
+                Small::default(),
+                vec![
+                    json!({ "type": "changed", "seq": 3, "paths": [{ "path": "desk/c" }] }),
+                    json!({ "type": "failed", "seq": 4, "path": "desk/a", "err": "nope" }),
+                    json!({ "type": "changed", "seq": 5, "paths": [{ "path": "desk/a" }] }),
+                    json!({ "type": "changed", "seq": 6, "path": "link", "record": "alpaca_paper" }),
+                    json!({ "type": "changed", "seq": 7, "paths": [{ "path": "desk/b" }] }),
+                    json!({ "type": "lagged", "seq": 9 }),
+                ],
+            ),
+            (
+                "a link changed twice",
+                7,
+                vec![changed("link"), changed("desk/d1"), changed("link")],
+                &[][..],
+                Small {
+                    link: Some((0, newest.clone())),
+                    ..Small::default()
+                },
+                vec![json!({
+                    "type": "changed",
+                    "seq": 9,
+                    "paths": [
+                        { "path": "desk/d1" },
+                        { "path": "link", "node": "link", "value": newest },
+                    ],
+                })],
+            ),
+        ] {
+            let mut unsent = Unsent::default();
+            for (seq, event) in (first..).zip(heard) {
+                unsent.hear(Stamped(seq, event));
+            }
+            for &seq in lagged {
+                unsent.lagged(seq);
+            }
+            assert_eq!(headers(unsent.drain(&small)), framed, "{case}");
+            assert!(unsent.drain(&small).is_empty(), "{case}: drained once");
         }
-        unsent.lagged(8);
-        unsent.lagged(9);
-        assert_eq!(
-            headers(unsent.drain(&Small::default())),
-            [
-                json!({ "type": "changed", "seq": 3, "paths": [{ "path": "desk/c" }] }),
-                json!({ "type": "failed", "seq": 4, "path": "desk/a", "err": "nope" }),
-                json!({ "type": "changed", "seq": 5, "paths": [{ "path": "desk/a" }] }),
-                json!({ "type": "changed", "seq": 6, "path": "link", "record": "alpaca_paper" }),
-                json!({ "type": "changed", "seq": 7, "paths": [{ "path": "desk/b" }] }),
-                json!({ "type": "lagged", "seq": 9 }),
-            ]
-        );
-        assert!(unsent.drain(&Small::default()).is_empty(), "drained once");
     }
 
     /// A chart verb's 200 names its undo frame's `seq`: drained together the
@@ -6483,8 +6450,28 @@ mod tests {
         assert!(found.is_empty(), "an unstamped change channel: {found:?}");
     }
 
+    /// Each change and each link failure is a frame at the kernel's next
+    /// number, the same number on every socket.
     #[test]
     fn seq_is_global_across_live_sockets_and_rises_per_socket() {
+        let changes = Stamper::booted();
+        let addr = wire(|_| Reply::json(200, &json!({})), changes.clone());
+        let (mut first, boot) = begun(addr);
+        let _ = changes.send(changed("trading/taji_sim/orders"));
+        let _ = changes.send(ModelEvent::Link {
+            record: "alpaca_paper".into(),
+            err: Some("refused".into()),
+        });
+        assert_eq!(
+            next(&mut first),
+            json!({ "type": "changed", "seq": boot + 1, "paths": [{ "path": "trading/taji_sim/orders" }] })
+        );
+        assert_eq!(
+            next(&mut first),
+            json!({ "type": "failed", "seq": boot + 2, "path": "link", "err": "refused", "record": "alpaca_paper" })
+        );
+
+        // Its own counter: a link's change is followed by another of the wire's.
         let changes = Stamper::booted();
         let addr = wire(|_| Reply::json(200, &json!({})), changes.clone());
         let (mut first, boot) = begun(addr);
@@ -6519,22 +6506,71 @@ mod tests {
         }
     }
 
+    /// A reconnect's `since` hears each distinct path stamped after it, by its
+    /// newest stamp, or a resync where the ring cannot tell: one older than it
+    /// keeps, one newer than the counter, or a previous run's on the same
+    /// port, under the counter of a run that has framed more.
     #[test]
-    fn a_reconnect_with_since_hears_the_distinct_paths_since() {
-        let changes = Stamper::booted();
-        let addr = wire(|_| Reply::json(200, &json!({})), changes.clone());
-        let (mut socket, boot) = begun(addr);
-        for path in ["desk/p", "desk/q", "desk/p", "desk/r"] {
-            let _ = changes.send(changed(path));
+    fn a_since_hears_the_distinct_paths_after_it_or_a_resync_where_the_ring_cannot_tell() {
+        // A run's address and its boot, once a first socket has heard every one of `paths`.
+        let run = |changes: &Stamper, paths: &[String]| {
+            let addr = wire(|_| Reply::json(200, &json!({})), changes.clone());
+            let (mut socket, boot) = begun(addr);
+            for path in paths {
+                let _ = changes.send(changed(path));
+            }
+            if !paths.is_empty() {
+                through(&mut socket, boot + paths.len() as u64);
+            }
+            (addr, boot)
+        };
+        let desks = |n: usize| -> Vec<String> { (0..n).map(|at| format!("desk/{at}")).collect() };
+        let few = ["desk/p", "desk/q", "desk/p", "desk/r"].map(String::from);
+        let many = desks(RING + 10);
+        let kept = many[10..].to_vec();
+        for (case, sent, asks) in [
+            ("nothing stamped", Vec::new(), vec![(5, None)]),
+            (
+                "four stamped",
+                few.to_vec(),
+                vec![
+                    (
+                        1,
+                        Some(["desk/q", "desk/p", "desk/r"].map(String::from).to_vec()),
+                    ),
+                    (3, Some(vec!["desk/r".to_string()])),
+                ],
+            ),
+            (
+                "ten more than the ring keeps",
+                many,
+                vec![(9, None), (10, Some(kept))],
+            ),
+        ] {
+            let (addr, boot) = run(&Stamper::booted(), &sent);
+            for (since, paths) in asks {
+                let mut hello = json!({ "type": "hello", "seq": boot + sent.len() as u64 });
+                match paths {
+                    Some(paths) => hello["paths"] = json!(paths),
+                    None => hello["resync"] = json!(true),
+                }
+                assert_eq!(
+                    resumed(addr, boot + since).1,
+                    hello,
+                    "{case}: boot + {since}"
+                );
+            }
         }
-        through(&mut socket, boot + 4);
-        assert_eq!(
-            resumed(addr, boot + 1).1,
-            json!({ "type": "hello", "seq": boot + 4, "paths": ["desk/q", "desk/p", "desk/r"] })
+        let (_, boot) = run(
+            &Stamper::booted_at(1_800_000_000_000_000),
+            &["desk/a".to_string()],
         );
+        let (addr, booted) = run(&Stamper::booted_at(1_800_000_000_001_000), &desks(10));
+        assert!(booted > boot + 1, "{booted} after {boot}");
         assert_eq!(
-            resumed(addr, boot + 3).1,
-            json!({ "type": "hello", "seq": boot + 4, "paths": ["desk/r"] })
+            resumed(addr, boot + 1).1["resync"],
+            true,
+            "a previous run's"
         );
     }
 
@@ -6549,58 +6585,6 @@ mod tests {
         assert!(changes.newest(other), "another path's frame does not count");
         assert!(!changes.newest(first - 1), "before the ring");
         assert!(!changes.newest(other + 10), "never stamped");
-    }
-
-    #[test]
-    fn a_since_older_than_the_ring_is_a_resync() {
-        let changes = Stamper::booted();
-        let addr = wire(|_| Reply::json(200, &json!({})), changes.clone());
-        let (mut socket, boot) = begun(addr);
-        let sent = RING as u64 + 10;
-        for at in 0..sent {
-            let _ = changes.send(changed(&format!("desk/{at}")));
-        }
-        while next(&mut socket)["seq"].as_u64() < Some(boot + sent) {}
-        assert_eq!(
-            resumed(addr, boot + 9).1,
-            json!({ "type": "hello", "seq": boot + sent, "resync": true })
-        );
-        let (_, kept) = resumed(addr, boot + 10);
-        assert_eq!(
-            kept["paths"].as_array().map(Vec::len),
-            Some(RING),
-            "the ring whole"
-        );
-    }
-
-    #[test]
-    fn a_since_newer_than_the_current_seq_is_a_resync() {
-        let addr = quiet();
-        let (_, boot) = begun(addr);
-        let (_, hello) = resumed(addr, boot + 5);
-        assert_eq!(
-            hello,
-            json!({ "type": "hello", "seq": boot, "resync": true })
-        );
-    }
-
-    /// A client from a previous run of the kernel on the same port, whose
-    /// `since` is under the counter of a run that has framed more.
-    #[test]
-    fn a_since_from_a_previous_run_is_a_resync() {
-        let before = Stamper::booted_at(1_800_000_000_000_000);
-        let (mut socket, boot) = begun(wire(|_| Reply::json(200, &json!({})), before.clone()));
-        let _ = before.send(changed("desk/a"));
-        through(&mut socket, boot + 1);
-        let now = Stamper::booted_at(1_800_000_000_001_000);
-        let addr = wire(|_| Reply::json(200, &json!({})), now.clone());
-        let (mut socket, booted) = begun(addr);
-        for at in 0..10 {
-            let _ = now.send(changed(&format!("desk/{at}")));
-        }
-        through(&mut socket, booted + 10);
-        assert!(booted > boot + 1, "{booted} after {boot}");
-        assert_eq!(resumed(addr, boot + 1).1["resync"], true);
     }
 
     /// Sockets opening while changes stream each hear every change after
@@ -6684,6 +6668,24 @@ mod tests {
         small.lock().unwrap().link = Some((1, json!({ "rows": "x".repeat(CARRY_MAX) })));
         let _ = changes.send(changed("link"));
         assert_eq!(next(&mut socket)["paths"], json!([{ "path": "link" }]));
+        // A switch written while the loop composes `link` leaves what it stores stale.
+        carry_link(&small, || {
+            small.lock().unwrap().generation += 1;
+            json!({ "rows": [] })
+        });
+        let _ = changes.send(changed("link"));
+        assert_eq!(
+            next(&mut socket)["paths"],
+            json!([{ "path": "link" }]),
+            "composed across a switch"
+        );
+        carry_link(&small, || json!({ "rows": [] }));
+        let _ = changes.send(changed("link"));
+        assert_eq!(
+            next(&mut socket)["paths"],
+            json!([{ "path": "link", "node": "link", "value": { "rows": [] } }]),
+            "composed since the switch"
+        );
     }
 
     /// A socket over a hub hears its logins' rate scopes on the first tick, a
@@ -6736,19 +6738,28 @@ mod tests {
     }
 
     /// A silent `/ws/live` socket hears a `beat` with no `seq` once its beat
-    /// interval passes, and subsequent changes keep their numbered sequence.
-    /// Real time on a short beat: paused time would auto-advance while the
-    /// socket's I/O is pending.
-    #[tokio::test]
+    /// interval passes, not before, and the changes either side of it keep
+    /// their numbered sequence.
+    #[tokio::test(start_paused = true)]
     async fn a_live_socket_hears_a_beat_with_no_seq_after_its_interval_of_silence() {
-        const BEAT: Duration = Duration::from_millis(200);
+        // A blocking task held to the end stops tokio's auto-advance, which
+        // would pass the beat while the socket's I/O is pending.
+        let (_held, hold) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || hold.recv());
         let changes = Stamper::booted();
         let live = Live::new(changes.clone(), Carried::default());
         let (mut server, mut client) = socket_pair().await;
-        // Before the socket is served, so before its beat timer starts.
-        let opened = std::time::Instant::now();
         let task = tokio::spawn(async move {
-            serve_live(&mut server, "test", None, &live, None, &Door::Local, BEAT).await;
+            serve_live(
+                &mut server,
+                "test",
+                None,
+                &live,
+                None,
+                &Door::Local,
+                BEAT_TICK,
+            )
+            .await;
         });
         let read_header = |message: Option<Result<Message, tungstenite::Error>>| {
             let Message::Binary(bytes) = message.unwrap().unwrap() else {
@@ -6764,80 +6775,30 @@ mod tests {
         assert_eq!(hello["type"], "hello");
         let boot = hello["seq"].as_u64().unwrap();
 
-        let beat = read_header(
-            tokio::time::timeout(HANG, client.next())
-                .await
-                .expect("a beat"),
-        );
-        assert!(
-            opened.elapsed() >= BEAT,
-            "no beat before its interval: {:?}",
-            opened.elapsed()
-        );
-        assert_eq!(beat, json!({ "type": "beat" }));
-        assert!(beat.get("seq").is_none(), "{beat}");
-
-        // A change after the beat keeps the numbered run undisturbed; on a
-        // short beat, more beats may come first.
+        let tick = Duration::from_millis(1);
+        tokio::time::advance(BEAT_TICK - tick).await;
         let _ = changes.send(changed("ui"));
-        let change = loop {
-            let frame = read_header(
-                tokio::time::timeout(HANG, client.next())
-                    .await
-                    .expect("change frame"),
-            );
-            if frame != json!({ "type": "beat" }) {
-                break frame;
-            }
-        };
         assert_eq!(
-            change,
-            json!({ "type": "changed", "seq": boot + 1, "paths": [{ "path": "ui" }] })
+            read_header(client.next().await),
+            json!({ "type": "changed", "seq": boot + 1, "paths": [{ "path": "ui" }] }),
+            "no beat before its interval"
+        );
+        tokio::time::advance(tick).await;
+        assert_eq!(
+            read_header(client.next().await),
+            json!({ "type": "beat" }),
+            "no seq"
+        );
+        // Past the changes' own pace.
+        tokio::time::advance(FRAME).await;
+        let _ = changes.send(changed("link"));
+        let after = read_header(client.next().await);
+        assert_eq!(
+            (&after["type"], &after["seq"]),
+            (&json!("changed"), &json!(boot + 2)),
+            "{after}"
         );
         task.abort();
-    }
-
-    /// Two `link` frames in one drain are one path carrying the cell's value
-    /// at the drain, the newest the loop composed, never the first's.
-    #[test]
-    fn a_merged_link_frame_carries_the_newest_value() {
-        let mut unsent = Unsent::default();
-        for seq in [7, 8, 9] {
-            let path = if seq == 8 { "desk/d1" } else { "link" };
-            unsent.hear(Stamped(seq, changed(path)));
-        }
-        let newest = json!({ "rows": [{ "id": "taji_sim", "state": "bound" }] });
-        let small = Small {
-            link: Some((0, newest.clone())),
-            ..Small::default()
-        };
-        assert_eq!(
-            headers(unsent.drain(&small)),
-            [json!({
-                "type": "changed",
-                "seq": 9,
-                "paths": [
-                    { "path": "desk/d1" },
-                    { "path": "link", "node": "link", "value": newest },
-                ],
-            })]
-        );
-    }
-
-    /// A switch written while the loop composes `link` leaves what it stores
-    /// stale: its frame goes path-only, never the value composed before the write.
-    #[test]
-    fn a_link_composed_across_a_settings_switch_frames_path_only() {
-        let small = Carried::default();
-        carry_link(&small, || {
-            small.lock().unwrap().generation += 1;
-            json!({ "rows": [] })
-        });
-        let held = small.lock().unwrap();
-        assert_eq!(
-            to_wire(change("link".into(), &held)),
-            json!({ "path": "link" })
-        );
     }
 
     /// A socket opening is subscribed before it waits on the ring's lock, so
@@ -6857,30 +6818,6 @@ mod tests {
         let seq = held.seq;
         drop(held);
         assert_eq!(opener.join().unwrap(), seq);
-    }
-
-    #[test]
-    fn an_unparseable_message_closes_4400() {
-        let mut socket = authed(quiet());
-        socket.send(Message::text("{")).unwrap();
-        assert_eq!(closed(&mut socket).0, 4400);
-    }
-
-    /// Chats are `/ws/agent`'s alone.
-    #[test]
-    fn a_subscribe_on_ws_live_closes_4400() {
-        let mut socket = authed(quiet());
-        let ask = json!({ "type": "subscribe", "id": "c1", "agent": "s1" });
-        socket.send(Message::text(ask.to_string())).unwrap();
-        assert_eq!(closed(&mut socket), (4400, "unparseable".into()));
-    }
-
-    #[test]
-    fn an_auth_message_over_64_kib_closes_4400() {
-        let mut socket = dial(quiet(), None).unwrap();
-        let auth = json!({ "type": "auth", "token": "x".repeat(CLIENT_MAX) });
-        socket.send(Message::text(auth.to_string())).unwrap();
-        assert_eq!(closed(&mut socket), (4400, "unparseable".into()));
     }
 
     #[cfg(unix)]
@@ -7212,41 +7149,106 @@ mod tests {
         assert!(times.windows(2).all(|w| w[0] < w[1]), "oldest first");
     }
 
-    /// A bucket re-folded twice before one drain (a fill's minutes, each a
-    /// `HistoricalExtension`) goes out as its last fold, not its first (SPY
-    /// 15:40, 2026-11-02: one minute's 298,026 for the bucket's 1,151,798).
+    /// A drain sends each bar once, by the last row heard of it, a history row
+    /// closed once its bucket has ended: a bucket a fill re-folds minute by
+    /// minute, each a `HistoricalExtension` (SPY 15:40, 2026-11-02: one
+    /// minute's 298,026 for the bucket's 1,151,798), a forming bar's later
+    /// rows, and a load whose tail still runs.
     #[test]
-    fn a_bucket_folded_twice_before_a_drain_sends_its_last_fold() {
-        let pending = Conflated::default();
-        let key = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::FiveMinute);
-        pending
-            .lock()
-            .unwrap()
-            .insert(1, Pending::new("b1".into(), key.clone(), None));
-        for volume in [298_026.0, 1_151_798.0] {
-            let fold = DataMessage::HistoricalExtension {
-                bars: vec![crate::data::static_pipeline_tests::minute(
-                    1_800, 750.0, volume,
-                )],
-                request_id: 1,
-                key: key.clone(),
-            };
-            assert!(conflate(&pending, 1, fold, None));
-        }
-        let out = drained(&pending, i64::MAX / 2);
-        let [(header, Some(arrow))] = out.as_slice() else {
-            panic!("one history frame: {out:?}");
+    fn a_drain_sends_each_bar_once_by_its_last_row_closed_once_its_bucket_has_ended() {
+        use crate::data::static_pipeline_tests::minute;
+        let spy = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::FiveMinute);
+        let aapl = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute);
+        let fold = |volume: f64| DataMessage::HistoricalExtension {
+            bars: vec![minute(1_800, 750.0, volume)],
+            request_id: 1,
+            key: spy.clone(),
         };
-        assert_eq!(header["history"], true);
-        let volumes: Vec<_> = ipc_bars(arrow).into_iter().map(|row| row.2).collect();
-        assert_eq!(volumes, [Some(rust_decimal::Decimal::from(1_151_798))]);
+        let update = |time: i64, close: f64, closed: bool| DataMessage::BarUpdate {
+            snapshots: vec![taji_types::BarSnapshot {
+                symbol: "AAPL".into(),
+                timeframe: aapl.timeframe,
+                bar: minute(time, close, 100.0),
+                is_closed: closed,
+            }],
+            request_id: 1,
+            key: aapl.clone(),
+            provider: taji_alpaca::provider(),
+        };
+        let at = 1_790_279_700; // 2026-09-24 15:55 ET, the session's last 5m bucket
+        let load = DataMessage::AtomicLoad {
+            bars: [at - 600, at - 300, at]
+                .map(|time| minute(time, 1.0, 1.0))
+                .to_vec(),
+            source: crate::data::BarSource::Store,
+            request_id: 1,
+            key: aapl.clone(),
+        };
+        for (case, key, messages, now, header, rows) in [
+            (
+                "a bucket folded twice",
+                &spy,
+                vec![fold(298_026.0), fold(1_151_798.0)],
+                i64::MAX / 2,
+                json!({ "type": "rows", "id": "b1", "history": true }),
+                vec![(1_800, "750", "1151798", true)],
+            ),
+            (
+                "a forming bar's later rows, and the next bar",
+                &aapl,
+                vec![
+                    update(600, 0.1, false),
+                    update(600, 187.25, false),
+                    update(600, 187.5, true),
+                    update(900, 1.0, false),
+                ],
+                0,
+                json!({ "type": "rows", "id": "b1", "history": false }),
+                vec![(600, "187.5", "100", true), (900, "1", "100", false)],
+            ),
+            (
+                "a load's tail still running",
+                &aapl,
+                vec![load],
+                at + 120,
+                json!({ "type": "rows", "id": "b1", "history": true, "load": true }),
+                vec![
+                    (at - 600, "1", "1", true),
+                    (at - 300, "1", "1", true),
+                    (at, "1", "1", false),
+                ],
+            ),
+        ] {
+            let pending = Conflated::default();
+            pending
+                .lock()
+                .unwrap()
+                .insert(1, Pending::new("b1".into(), key.clone(), None));
+            for message in messages {
+                assert!(conflate(&pending, 1, message, None), "{case}");
+            }
+            let out = drained(&pending, now);
+            let [(said, Some(arrow))] = out.as_slice() else {
+                panic!("{case}: one frame: {out:?}");
+            };
+            assert_eq!(*said, header, "{case}");
+            let decimal = |text: &str| Some(text.parse::<rust_decimal::Decimal>().unwrap());
+            let rows: Vec<_> = (rows.into_iter())
+                .map(|(start, close, volume, closed)| {
+                    (start, decimal(close), decimal(volume), closed)
+                })
+                .collect();
+            assert_eq!(ipc_bars(arrow), rows, "{case}");
+            assert!(drained(&pending, now).is_empty(), "{case}: drained once");
+        }
     }
 
     /// The status says `older: "none"` once an older read found nothing,
     /// `"refused"` with the hub's words once one was refused, and neither
-    /// after older rows land or a load afresh.
+    /// after older rows land or a load afresh; and `"partial": true` while a
+    /// daily equity's day is off the minutes alone, until a vendor's day lands.
     #[test]
-    fn the_status_says_where_older_history_ends() {
+    fn a_status_says_where_older_history_ends_and_that_its_day_is_partial() {
         let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute);
         let source = crate::data::BarSource::Store;
         let older = |bars: Vec<taji_types::OHLCV>, exhausted, refused: Option<&str>| {
@@ -7288,6 +7290,18 @@ mod tests {
         };
         assert!(record.note(&load, 0));
         assert_eq!(said(&record), (None, None));
+
+        let spy = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily);
+        let mut record = Provenance::default();
+        for (partial, said) in [(true, Some(json!(true))), (false, None)] {
+            let message = DataMessage::Partial {
+                partial,
+                request_id: 1,
+                key: spy.clone(),
+            };
+            assert!(record.note(&message, 0), "partial: {partial}");
+            assert_eq!(to_wire(status(&record)).get("partial").cloned(), said);
+        }
     }
 
     /// A load's first history frame says `load`, which a client replaces its
@@ -7415,31 +7429,6 @@ mod tests {
         assert_eq!(drained(&pending, 0)[0].0["history"], false);
     }
 
-    /// The key takes `get/bars`' four adjustment words, the provider's own
-    /// when absent; any other is a `bad_ask` naming them.
-    #[test]
-    fn a_stream_takes_the_four_adjustment_words() {
-        let key = |word: Option<&str>| {
-            let mut ask = json!({ "product": "bars", "symbols": ["equity:AAPL"], "timeframe": "D", "session": "regular" });
-            if let Some(word) = word {
-                ask["adjustment"] = word.into();
-            }
-            keys_of(ask)
-        };
-        assert_eq!(key(None).unwrap()[0].adjustment, None);
-        for word in ["raw", "split", "split-spinoff", "split-dividend-spinoff"] {
-            let adjustment = key(Some(word)).unwrap()[0].adjustment;
-            assert_eq!(adjustment.map(taji_brokerage::adjustment_word), Some(word));
-        }
-        let ReadError::BadAsk { reason } = key(Some("foo")).unwrap_err() else {
-            panic!("a bad_ask");
-        };
-        assert_eq!(
-            reason,
-            "adjustment foo: one of raw split split-spinoff split-dividend-spinoff"
-        );
-    }
-
     #[test]
     fn a_folded_stream_takes_a_figure_word_and_sends_it_to_no_plugin() {
         let product = super::super::data::tests::footprint("stream");
@@ -7465,69 +7454,6 @@ mod tests {
             panic!("a bad_ask");
         };
         assert_eq!(reason, "unknown field `rows`");
-    }
-
-    #[test]
-    fn a_later_row_for_a_start_replaces_the_forming_one_and_none_is_dropped() {
-        let pending = Conflated::default();
-        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute);
-        pending
-            .lock()
-            .unwrap()
-            .insert(1, Pending::new("b1".into(), key.clone(), None));
-        let update = |time: i64, close: f64, closed: bool| DataMessage::BarUpdate {
-            snapshots: vec![taji_types::BarSnapshot {
-                symbol: "AAPL".into(),
-                timeframe: key.timeframe,
-                bar: crate::data::static_pipeline_tests::minute(time, close, 100.0),
-                is_closed: closed,
-            }],
-            request_id: 1,
-            key: key.clone(),
-            provider: taji_alpaca::provider(),
-        };
-        for (time, close, closed) in [
-            (600, 0.1, false),
-            (600, 187.25, false),
-            (600, 187.5, true),
-            (900, 1.0, false),
-        ] {
-            assert!(conflate(&pending, 1, update(time, close, closed), None));
-        }
-        let out = drained(&pending, 0);
-        assert_eq!(out.len(), 1, "one frame");
-        assert_eq!(
-            out[0].0,
-            json!({ "type": "rows", "id": "b1", "history": false })
-        );
-        let decimal = |text: &str| Some(text.parse::<rust_decimal::Decimal>().unwrap());
-        assert_eq!(
-            ipc_bars(out[0].1.as_ref().unwrap()),
-            [
-                (600, decimal("187.5"), decimal("100"), true),
-                (900, decimal("1"), decimal("100"), false)
-            ]
-        );
-        assert!(drained(&pending, 0).is_empty(), "drained once");
-    }
-
-    /// A daily equity's day off the minutes alone is `"partial": true` on the
-    /// status frame; once a vendor's day lands the field is gone.
-    #[test]
-    fn a_partial_day_is_said_on_the_status_frame() {
-        let key = SubscriptionKey::new(crate::it("equity:SPY"), Timeframe::Daily);
-        let mut record = Provenance::default();
-        let said = |record: &mut Provenance, partial| {
-            let message = DataMessage::Partial {
-                partial,
-                request_id: 1,
-                key: key.clone(),
-            };
-            assert!(record.note(&message, 0));
-            to_wire(status(record)).get("partial").cloned()
-        };
-        assert_eq!(said(&mut record, true), Some(json!(true)));
-        assert_eq!(said(&mut record, false), None);
     }
 
     /// A status's `session` is what the load read: an intraday stock's or
@@ -7591,35 +7517,6 @@ mod tests {
                 assert_eq!(said(key), "regular", "{symbol} {tf:?} {session:?}");
             }
         }
-    }
-
-    /// A load's tail whose bucket still runs goes out forming; the rows
-    /// before it closed.
-    #[test]
-    fn a_history_tail_still_forming_is_not_closed() {
-        let pending = Conflated::default();
-        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::FiveMinute);
-        pending
-            .lock()
-            .unwrap()
-            .insert(1, Pending::new("b1".into(), key.clone(), None));
-        let at = 1_790_279_700; // 2026-09-24 15:55 ET, the session's last 5m bucket
-        let bars = [at - 600, at - 300, at]
-            .map(|time| crate::data::static_pipeline_tests::minute(time, 1.0, 1.0))
-            .to_vec();
-        let load = DataMessage::AtomicLoad {
-            bars,
-            source: crate::data::BarSource::Store,
-            request_id: 1,
-            key,
-        };
-        assert!(conflate(&pending, 1, load, None));
-        let out = drained(&pending, at + 120);
-        let closed: Vec<_> = ipc_bars(out[0].1.as_ref().unwrap())
-            .into_iter()
-            .map(|row| (row.0, row.3))
-            .collect();
-        assert_eq!(closed, [(at - 600, true), (at - 300, true), (at, false)]);
     }
 
     /// A month of ES minutes drains reading the calendar about once a
@@ -7714,84 +7611,76 @@ mod tests {
     }
 
     /// A subscription whose sink the pipeline drops while the socket still
-    /// holds it (the pipeline died) says so, rather than standing on `live`.
+    /// holds it is a failed status, never the `live` it stood on: that the
+    /// pipeline stopped, or a refused first load's reason and its tag.
     #[test]
-    fn a_dropped_sink_is_a_failed_status() {
-        let pending = Conflated::default();
-        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute);
-        pending
-            .lock()
-            .unwrap()
-            .insert(1, Pending::new("b1".into(), key.clone(), None));
-        let (sink, messages) = mpsc::unbounded_channel();
-        sink.send(DataMessage::LivenessUpdate {
-            state: taji_types::LivenessState::Live,
-            delay_s: None,
-            last_event_wall_secs: 0,
-            session: taji_types::Session::Open,
-            request_id: 1,
-            key,
-        })
-        .unwrap();
-        drop(sink);
-        runtime().block_on(heed(
-            1,
-            messages,
-            (pending.clone(), Arc::new(Notify::new())),
-            None,
-            crate::data::now_secs,
-        ));
-        let out = drained(&pending, 0);
-        let status = &out.last().unwrap().0;
-        assert_eq!(
-            (&status["provider"], &status["liveness"]),
-            (&json!("failed"), &json!("disconnected")),
-            "{status}"
-        );
-        assert!(status["error"].is_string(), "{status}");
-    }
-
-    /// A refused first load is a failed status whose `error` is the reason
-    /// and whose `code` is the refusal's tag.
-    #[test]
-    fn a_refused_load_is_a_status_with_its_code() {
-        let pending = Conflated::default();
-        let key = SubscriptionKey::new(crate::it("equity:NOPE"), Timeframe::Daily);
-        pending
-            .lock()
-            .unwrap()
-            .insert(1, Pending::new("b1".into(), key.clone(), None));
-        let (sink, messages) = mpsc::unbounded_channel();
-        sink.send(DataMessage::Error {
-            error: ReadError::NotServed {
-                tried: Vec::new(),
-                product: DataProduct::Bars,
-                class: Some(InstrumentClass::Equity),
-                skipped: Vec::new(),
-                reason: "alpaca: not linked".into(),
-            },
-            request_id: 1,
-            key,
-        })
-        .unwrap();
-        drop(sink);
-        runtime().block_on(heed(
-            1,
-            messages,
-            (pending.clone(), Arc::new(Notify::new())),
-            None,
-            crate::data::now_secs,
-        ));
-        let status = &drained(&pending, 0).last().unwrap().0.clone();
-        assert_eq!(
-            (&status["provider"], &status["error"], &status["code"]),
+    fn a_dropped_sink_is_a_failed_status_with_its_refusals_reason_and_code() {
+        let aapl = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute);
+        let nope = SubscriptionKey::new(crate::it("equity:NOPE"), Timeframe::Daily);
+        for (key, message, error, code) in [
             (
-                &json!("failed"),
-                &json!("alpaca: not linked"),
-                &json!("not_served")
+                &aapl,
+                DataMessage::LivenessUpdate {
+                    state: taji_types::LivenessState::Live,
+                    delay_s: None,
+                    last_event_wall_secs: 0,
+                    session: taji_types::Session::Open,
+                    request_id: 1,
+                    key: aapl.clone(),
+                },
+                "the data pipeline stopped",
+                "bad_ask",
             ),
-            "{status}"
-        );
+            (
+                &nope,
+                DataMessage::Error {
+                    error: ReadError::NotServed {
+                        tried: Vec::new(),
+                        product: DataProduct::Bars,
+                        class: Some(InstrumentClass::Equity),
+                        skipped: Vec::new(),
+                        reason: "alpaca: not linked".into(),
+                    },
+                    request_id: 1,
+                    key: nope.clone(),
+                },
+                "alpaca: not linked",
+                "not_served",
+            ),
+        ] {
+            let pending = Conflated::default();
+            pending
+                .lock()
+                .unwrap()
+                .insert(1, Pending::new("b1".into(), key.clone(), None));
+            let (sink, messages) = mpsc::unbounded_channel();
+            sink.send(message).unwrap();
+            drop(sink);
+            runtime().block_on(heed(
+                1,
+                messages,
+                (pending.clone(), Arc::new(Notify::new())),
+                None,
+                crate::data::now_secs,
+            ));
+            let out = drained(&pending, 0);
+            let status = &out.last().unwrap().0;
+            assert_eq!(
+                (
+                    &status["provider"],
+                    &status["liveness"],
+                    &status["error"],
+                    &status["code"]
+                ),
+                (
+                    &json!("failed"),
+                    &json!("disconnected"),
+                    &json!(error),
+                    &json!(code)
+                ),
+                "{status}"
+            );
+        }
     }
 
     /// A drain takes its frames out under the socket's lock and encodes them
@@ -7800,42 +7689,37 @@ mod tests {
     fn a_drain_encodes_outside_the_sockets_lock() {
         let pending = Conflated::default();
         let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute);
-        let mut sub = Pending::new("b1".into(), key, None);
-        if let Pending::Bars { history, .. } = &mut sub {
-            *history = (0..4 * 4096_i64)
-                .map(|n| Row {
-                    bar: crate::data::static_pipeline_tests::minute(
-                        1_700_000_040 + n * 60,
-                        1.0,
-                        1.0,
-                    ),
-                    closed: true,
-                    provider: None,
-                })
-                .collect();
-        }
+        let mut sub = Pending::new("b1".into(), key, Some(ChartType::Heikin));
+        let Pending::Bars {
+            history,
+            chart: Some(fold),
+            ..
+        } = &mut sub
+        else {
+            panic!("a styled subscription");
+        };
+        *history = (0..4 * 4096_i64)
+            .map(|n| Row {
+                bar: crate::data::static_pipeline_tests::minute(1_700_000_040 + n * 60, 1.0, 1.0),
+                closed: true,
+                provider: None,
+            })
+            .collect();
+        // The encode folds its rows under this lock, so it waits until it is let go.
+        let fold = fold.clone();
+        let encode = fold.lock().unwrap();
         pending.lock().unwrap().insert(1, sub);
-        let started = std::time::Instant::now();
         let draining = {
             let pending = pending.clone();
-            std::thread::spawn(move || (drain(&pending, 0).len(), std::time::Instant::now()))
+            std::thread::spawn(move || drain(&pending, i64::MAX).len())
         };
-        // The first instant the lock is free with the history taken.
-        let taken = loop {
-            if let Ok(held) = pending.try_lock()
-                && matches!(held.get(&1), Some(Pending::Bars { history, .. }) if history.is_empty())
-            {
-                break std::time::Instant::now();
-            }
-            std::hint::spin_loop();
-        };
-        let (frames, drained) = draining.join().unwrap();
-        assert_eq!(frames, 4, "four history chunks");
-        let (taken, drained) = (taken - started, drained - started);
-        assert!(
-            taken < drained / 2,
-            "the lock came free at {taken:?} of the drain's {drained:?}"
-        );
+        until("the history taken and the socket's lock free", || {
+            pending.try_lock().is_ok_and(|held| {
+                matches!(held.get(&1), Some(Pending::Bars { history, .. }) if history.is_empty())
+            })
+        });
+        drop(encode);
+        assert_eq!(draining.join().unwrap(), 4, "four history chunks");
     }
 
     /// A status only a tick moved names the hub's sources as they stand: a
@@ -8250,55 +8134,45 @@ mod tests {
         assert_eq!(*plane.0.lock().unwrap(), ["equity:AAPL"]);
     }
 
+    /// The recording of the pane that streamed the ask's words, ADJ on or off.
     #[test]
     fn a_snapshot_boots_stream_is_the_recording_then_its_status() {
-        let mut socket = market_authed(market_wire(recording(), |_| {
-            Reply::refusal(Code::Internal, "no read")
-        }));
-        market_ask(
-            &mut socket,
-            &json!({ "type": "stream", "id": "b1", "product": "bars", "symbols": ["equity:aapl"], "timeframe": "1m", "session": "extended" }),
-        );
-        let (mut history, mut status) = (Vec::new(), Value::Null);
-        while status["provider"] != "store" || status["liveness"] != "not_connected" {
-            let (header, arrow) = market_next_with(&mut socket);
-            match header["type"].as_str() {
-                Some("rows") => {
-                    assert_eq!(header["history"], true, "{header}");
-                    history.extend(ipc_bars(&arrow).into_iter().map(|row| (row.0, row.3)));
+        for (asked, recorded) in [
+            (
+                json!({ "type": "stream", "id": "b1", "product": "bars", "symbols": ["equity:aapl"], "timeframe": "1m", "session": "extended" }),
+                vec![(600, true), (660, true), (720, true)],
+            ),
+            (
+                json!({ "type": "stream", "id": "b1", "product": "bars", "symbols": ["equity:AAPL"], "timeframe": "1m", "session": "extended", "adjustment": "split-dividend-spinoff" }),
+                vec![(600, true)],
+            ),
+        ] {
+            let mut socket = market_authed(market_wire(recording(), |_| {
+                Reply::refusal(Code::Internal, "no read")
+            }));
+            market_ask(&mut socket, &asked);
+            let (mut history, mut status) = (Vec::new(), Value::Null);
+            while status["provider"] != "store" || status["liveness"] != "not_connected" {
+                let (header, arrow) = market_next_with(&mut socket);
+                match header["type"].as_str() {
+                    Some("rows") => {
+                        assert_eq!(header["history"], true, "{header}");
+                        history.extend(ipc_bars(&arrow).into_iter().map(|row| (row.0, row.3)));
+                    }
+                    Some("status") => status = header,
+                    other => panic!("{other:?}"),
                 }
-                Some("status") => status = header,
-                other => panic!("{other:?}"),
             }
+            assert_eq!(history, recorded, "{asked}");
+            assert!(status["error"].is_null(), "{status}");
         }
-        assert_eq!(history, [(600, true), (660, true), (720, true)]);
-        assert!(status["error"].is_null(), "{status}");
     }
 
-    /// A stream with ADJ on hears the recording of the pane that had it on.
+    /// A recorded `get` keeps `at`, `limit` and every word beside its span, so
+    /// `at=T` never answers bars closing after T. Each word is the wire's:
+    /// honoured, else a 400 naming it. Its page has no cursor.
     #[test]
-    fn a_snapshot_boots_stream_keeps_its_adjustment() {
-        let mut socket = market_authed(market_wire(recording(), |_| {
-            Reply::refusal(Code::Internal, "no read")
-        }));
-        market_ask(
-            &mut socket,
-            &json!({ "type": "stream", "id": "b1", "product": "bars", "symbols": ["equity:AAPL"], "timeframe": "1m", "session": "extended", "adjustment": "split-dividend-spinoff" }),
-        );
-        // The recording's status may come first.
-        let arrow = loop {
-            let (header, arrow) = market_next_with(&mut socket);
-            if header["type"] == "rows" {
-                break arrow;
-            }
-            assert_eq!(header["type"], "status", "{header}");
-        };
-        let times: Vec<_> = ipc_bars(&arrow).into_iter().map(|row| row.0).collect();
-        assert_eq!(times, [600]);
-    }
-
-    #[test]
-    fn a_snapshot_boots_get_is_the_recording_in_the_span() {
+    fn a_snapshot_boots_get_honours_or_refuses_each_word() {
         let mut socket = market_authed(market_wire(recording(), |_| {
             Reply::refusal(Code::Internal, "no read")
         }));
@@ -8313,16 +8187,6 @@ mod tests {
         );
         let times: Vec<_> = ipc_bars(&arrow).into_iter().map(|row| row.0).collect();
         assert_eq!(times, [660, 720]);
-    }
-
-    /// A recorded `get` keeps `at`, `limit` and every word beside its span, so
-    /// `at=T` never answers bars closing after T. Each word is the wire's:
-    /// honoured, else a 400 naming it.
-    #[test]
-    fn a_snapshot_boots_get_honours_or_refuses_each_word() {
-        let mut socket = market_authed(market_wire(recording(), |_| {
-            Reply::refusal(Code::Internal, "no read")
-        }));
         let mut get = |query: &str| {
             // A get naming no session reads the equity's default, regular: the recording's extended rows are asked for.
             let session = if query.contains("session=") {
@@ -8430,24 +8294,7 @@ mod tests {
         assert!(status["last_tick_utc"].is_i64(), "{status}");
     }
 
-    #[test]
-    fn a_get_takes_the_products_the_http_route_takes() {
-        let mut socket = market_authed(market_wire(Subscriber::none(), |request| {
-            Reply::json(200, &json!({ "path": request.path }))
-        }));
-        for (seq, product) in ["economic", "ipos", "series"].into_iter().enumerate() {
-            market_ask(
-                &mut socket,
-                &json!({ "type": "get", "id": product, "product": product, "query": "from=1" }),
-            );
-            let (frame, _) = market_next_with(&mut socket);
-            assert_eq!(
-                frame,
-                json!({ "type": "json", "seq": seq + 1, "id": product, "body": { "path": format!("/get/{product}?from=1") } })
-            );
-        }
-    }
-
+    /// A `get` takes the products the HTTP route takes and answers as it does.
     #[test]
     fn a_get_is_the_reads_arrow_page_and_a_refusal_its_body() {
         let page = {
@@ -8475,6 +8322,8 @@ mod tests {
                 }
             } else if request.path == "/get/statistics?symbols=equity:AAPL" {
                 Reply::json(200, &json!({ "rows": [{ "kind": "high" }] }))
+            } else if request.path.ends_with("?from=1") {
+                Reply::json(200, &json!({ "path": request.path }))
             } else {
                 Reply::json(
                     409,
@@ -8581,6 +8430,16 @@ mod tests {
                 .is_some_and(|why| why.contains("statistics") && why.contains("bars")),
             "{frame}"
         );
+        for (seq, product) in (9..).zip(["economic", "ipos", "series"]) {
+            market_ask(
+                &mut socket,
+                &json!({ "type": "get", "id": product, "product": product, "query": "from=1" }),
+            );
+            assert_eq!(
+                market_next(&mut socket),
+                json!({ "type": "json", "seq": seq, "id": product, "body": { "path": format!("/get/{product}?from=1") } })
+            );
+        }
     }
 
     /// A plane whose tick streams are the feeds it holds, the last first; then
@@ -9248,28 +9107,29 @@ mod tests {
             EquitySession::H24,
             taji_databento::provider(),
         );
+        let trade = |n| {
+            TickEvent::Trade(taji_brokerage::TradeTick {
+                symbol: "AAPL".into(),
+                class: InstrumentClass::Equity,
+                provider: taji_databento::provider(),
+                price: rust_decimal::Decimal::new(2135, 1),
+                size: None,
+                exchange: None,
+                conditions: Vec::new(),
+                ts_event: Some(n),
+                ts_init: n,
+                delayed: Some(false),
+                last_eligible: None,
+                aggressor: None,
+                off_exchange: None,
+                bid: None,
+                ask: None,
+                side: None,
+            })
+        };
         let sent = 2000;
         for n in 1..=sent {
-            prints
-                .send(TickEvent::Trade(taji_brokerage::TradeTick {
-                    symbol: "AAPL".into(),
-                    class: InstrumentClass::Equity,
-                    provider: taji_databento::provider(),
-                    price: rust_decimal::Decimal::new(2135, 1),
-                    size: None,
-                    exchange: None,
-                    conditions: Vec::new(),
-                    ts_event: Some(n),
-                    ts_init: n,
-                    delayed: Some(false),
-                    last_eligible: None,
-                    aggressor: None,
-                    off_exchange: None,
-                    bid: None,
-                    ask: None,
-                    side: None,
-                }))
-                .unwrap();
+            prints.send(trade(n)).unwrap();
         }
         let plane = Arc::new(Ticking(Mutex::new(vec![feed])));
         let views = views::Host::new(Vec::new, plane, Stamper::booted(), runtime());
@@ -9281,9 +9141,20 @@ mod tests {
             &json!({ "type": "stream", "id": "t1", "product": "trades", "symbols": ["equity:AAPL"], "session": "24h" }),
         );
         let (rows, arrow) = next_of(&mut socket, "t1");
-        assert_eq!(rows["type"], "rows", "{rows}");
         let kept = read::decode_ipc(&arrow).unwrap().num_rows();
-        assert!(kept < sent as usize, "{kept}");
+        assert!(0 < kept && kept < sent as usize, "{kept}");
+        // A marker: what came before it is all that was said.
+        prints.send(trade(sent + 1)).unwrap();
+        let (status, _) = next_of(&mut socket, "t1");
+        let (marker, arrow) = next_of(&mut socket, "t1");
+        let rows_of = |seq| json!({ "type": "rows", "id": "t1", "history": false, "seq": seq });
+        assert_eq!((rows, marker), (rows_of(1), rows_of(3)));
+        assert_eq!(read::decode_ipc(&arrow).unwrap().num_rows(), 1);
+        assert_eq!(
+            (&status["type"], &status["liveness"], &status["error"]),
+            (&json!("status"), &json!("live"), &Value::Null),
+            "{status}"
+        );
         drop(prints);
     }
 
@@ -9454,55 +9325,51 @@ mod tests {
         now - now.rem_euclid(every) + 3600
     }
 
+    /// `every` or `timeframe` alike: each push frames the open slice, each
+    /// price's value the largest, or the sum where the fold declares it, and a
+    /// push past the slice's end that slice final before the next.
     #[test]
-    fn a_cells_stream_with_every_frames_its_open_slice_then_each_it_closes() {
-        use super::super::data::tests::heat_rows;
-        use taji_trading::hub::TickEvent;
-        let (product, tx, mut socket) = heat_socket("ws-every", &[]);
-        ask_every(&mut socket, product.wire(), json!(5));
-        let push = |rows: &[super::super::data::tests::HeatRow]| {
-            tx.send(TickEvent::Batch(heat_rows(product, rows))).unwrap();
-        };
-        let t0 = next_slice(5);
-        push(&[(t0 * 1000, 1000, vec![(100.0, 1.0), (100.25, 4.0)])]);
-        assert_eq!(next_folded(&mut socket), [(t0, vec![1.0, 4.0], true)]);
-        push(&[((t0 + 1) * 1000, 1000, vec![(100.25, 2.0), (100.5, 7.0)])]);
-        assert_eq!(next_folded(&mut socket), [(t0, vec![1.0, 4.0, 7.0], true)]);
-        push(&[((t0 + 5) * 1000, 1000, vec![(100.0, 3.0)])]);
-        assert_eq!(
-            next_folded(&mut socket),
-            [(t0, vec![1.0, 4.0, 7.0], false), (t0 + 5, vec![3.0], true)]
-        );
-        drop(tx);
-    }
-
-    #[test]
-    fn a_cells_stream_with_timeframe_sums_each_bar_and_frames_the_newest_forming() {
+    fn a_cells_stream_frames_its_open_slice_then_each_it_closes() {
         use super::super::data::tests::{heat, heat_rows};
         use taji_trading::hub::TickEvent;
-        let product = heat("ws-bars");
-        crate::plugin::declare_fold(product.wire(), taji_trading::fold::Fold::Cells, &["value"]);
-        let item = "crypto:BTC/USD";
-        let (tx, mut socket) = fold_socket(product, heat_rows(product, &[]), item);
-        market_ask(
-            &mut socket,
-            &json!({ "type": "stream", "id": "h1", "product": product.wire(), "symbols": [item], "timeframe": "1m" }),
-        );
-        let push = |rows: &[super::super::data::tests::HeatRow]| {
-            tx.send(TickEvent::Batch(heat_rows(product, rows))).unwrap();
-        };
-        // A crypto pair's 1m bars open on UTC minutes.
-        let t0 = next_slice(60);
-        push(&[(t0 * 1000, 1000, vec![(100.0, 1.0), (100.25, 4.0)])]);
-        assert_eq!(next_folded(&mut socket), [(t0, vec![1.0, 4.0], true)]);
-        push(&[((t0 + 1) * 1000, 1000, vec![(100.25, 2.0), (100.5, 7.0)])]);
-        assert_eq!(next_folded(&mut socket), [(t0, vec![1.0, 6.0, 7.0], true)]);
-        push(&[((t0 + 60) * 1000, 1000, vec![(100.0, 3.0)])]);
-        assert_eq!(
-            next_folded(&mut socket),
-            [(t0, vec![1.0, 6.0, 7.0], false), (t0 + 60, vec![3.0], true)]
-        );
-        drop(tx);
+        let (largest, summed) = (heat("ws-every"), heat("ws-bars"));
+        crate::plugin::declare_fold(summed.wire(), taji_trading::fold::Fold::Cells, &["value"]);
+        for (product, item, word, slice, seconds, twice) in [
+            (largest, "index:$TOY", "every", json!(5), 5, 4.0),
+            // A crypto pair's 1m bars open on UTC minutes.
+            (summed, "crypto:BTC/USD", "timeframe", json!("1m"), 60, 6.0),
+        ] {
+            let (tx, mut socket) = fold_socket(product, heat_rows(product, &[]), item);
+            market_ask(
+                &mut socket,
+                &json!({ "type": "stream", "id": "h1", "product": product.wire(), "symbols": [item], word: slice }),
+            );
+            let push = |rows: &[super::super::data::tests::HeatRow]| {
+                tx.send(TickEvent::Batch(heat_rows(product, rows))).unwrap();
+            };
+            let t0 = next_slice(seconds);
+            push(&[(t0 * 1000, 1000, vec![(100.0, 1.0), (100.25, 4.0)])]);
+            assert_eq!(
+                next_folded(&mut socket),
+                [(t0, vec![1.0, 4.0], true)],
+                "{word}"
+            );
+            push(&[((t0 + 1) * 1000, 1000, vec![(100.25, 2.0), (100.5, 7.0)])]);
+            assert_eq!(
+                next_folded(&mut socket),
+                [(t0, vec![1.0, twice, 7.0], true)],
+                "{word}"
+            );
+            push(&[((t0 + seconds) * 1000, 1000, vec![(100.0, 3.0)])]);
+            assert_eq!(
+                next_folded(&mut socket),
+                [
+                    (t0, vec![1.0, twice, 7.0], false),
+                    (t0 + seconds, vec![3.0], true)
+                ],
+                "{word}"
+            );
+        }
     }
 
     /// A process source's product, live and read on futures with no session declared, is served
@@ -9693,30 +9560,19 @@ mod tests {
         assert_eq!(next_marks(&mut socket), [(at, a, 1, 5.0, false)]);
     }
 
+    /// The first frame holds the stored rows of the open slice alone. A push is typed off its
+    /// JSON rows as a plugin's are ([`DataProduct::batch`]), not as the store's answer is.
     #[test]
-    fn a_cells_streams_first_frame_holds_the_stored_rows_of_its_open_slice() {
+    fn a_seeded_cells_stream_folds_the_next_push_into_its_open_slice() {
+        use taji_trading::hub::TickEvent;
         let now = taji_types::clock::now().as_second();
         let hour = now - now.rem_euclid(3600);
         let stored = [
             ((hour - 1) * 1000, 1000, vec![(100.0, 9.0)]),
             (hour * 1000, 1000, vec![(100.0, 1.0), (100.25, 4.0)]),
         ];
-        let (product, tx, mut socket) = heat_socket("ws-seed", &stored);
-        ask_every(&mut socket, product.wire(), json!("3600"));
-        assert_eq!(next_folded(&mut socket), [(hour, vec![1.0, 4.0], true)]);
-        drop(tx);
-    }
-
-    /// A push is typed off its JSON rows as a plugin's are ([`DataProduct::batch`]), not as the
-    /// store's answer is.
-    #[test]
-    fn a_seeded_cells_stream_folds_the_next_push_into_its_open_slice() {
-        use taji_trading::hub::TickEvent;
-        let now = taji_types::clock::now().as_second();
-        let hour = now - now.rem_euclid(3600);
-        let stored = [(hour * 1000, 1000, vec![(100.0, 1.0), (100.25, 4.0)])];
         let (product, tx, mut socket) = heat_socket("ws-seed-push", &stored);
-        ask_every(&mut socket, product.wire(), json!(3600));
+        ask_every(&mut socket, product.wire(), json!("3600"));
         assert_eq!(next_folded(&mut socket), [(hour, vec![1.0, 4.0], true)]);
         let push = |ts: i64, prices: Value, values: Value| {
             let rows = json!([{
@@ -9913,50 +9769,75 @@ mod tests {
         drop(tx);
     }
 
-    /// A two-symbol tick stream opens each symbol's status on its own provider.
+    /// Each symbol of a tick stream opens on its own provider's status and
+    /// delay: a delayed future beside a real-time equity leaves the equity `live`.
     #[test]
-    fn a_tick_streams_opening_status_names_each_symbols_provider() {
-        let (aapl, aapl_feed) = Feed::fed(
-            DataProduct::Trades,
-            &crate::it("equity:AAPL"),
-            EquitySession::H24,
-            taji_databento::provider(),
-        );
-        let (msft, msft_feed) = Feed::fed(
-            DataProduct::Trades,
-            &crate::it("equity:MSFT"),
-            EquitySession::H24,
-            taji_alpaca::provider(),
-        );
-        let plane = Arc::new(Ticking(Mutex::new(vec![aapl_feed.and(msft_feed)])));
-        let views = views::Host::new(Vec::new, plane, Stamper::booted(), runtime());
-        let mut socket = market_authed(market_wire_over(Subscriber::none(), views, |_| {
-            Reply::json(200, &json!({}))
-        }));
-        market_ask(
-            &mut socket,
-            &json!({ "type": "stream", "id": "t1", "product": "trades", "symbols": ["equity:AAPL", "equity:MSFT"], "session": "24h" }),
-        );
-        let said: Vec<(Value, Value)> = (0..2)
-            .map(|_| {
-                let (status, _) = next_of(&mut socket, "t1");
-                assert_eq!(status["type"], "status", "{status}");
-                (status["symbol"].clone(), status["provider"].clone())
-            })
-            .collect();
-        assert_eq!(
-            said,
-            [
-                (json!("equity:AAPL"), json!("databento")),
-                (json!("equity:MSFT"), json!("alpaca"))
-            ]
-        );
-        drop((aapl, msft));
+    fn a_tick_streams_opening_status_names_each_symbols_provider_and_delay() {
+        let fed = |product, item: &str, provider| {
+            Feed::fed(product, &crate::it(item), EquitySession::H24, provider)
+        };
+        let (trades, quotes) = (DataProduct::Trades, DataProduct::Quotes);
+        let (_aapl_prints, aapl_prints) = fed(trades, "equity:AAPL", taji_databento::provider());
+        let (_msft_prints, msft_prints) = fed(trades, "equity:MSFT", taji_alpaca::provider());
+        let (_aapl_book, aapl_book) = fed(quotes, "equity:AAPL", taji_tradestation::provider());
+        let (_es_book, es_book) = fed(quotes, "future:ESZ26", taji_yahoo::provider());
+        for (id, product, feed, said) in [
+            (
+                "t1",
+                "trades",
+                aapl_prints.and(msft_prints),
+                [
+                    ("equity:AAPL", "databento", "live", None),
+                    ("equity:MSFT", "alpaca", "live", None),
+                ],
+            ),
+            (
+                "q1",
+                "quotes",
+                aapl_book.beside_late(es_book, 600),
+                [
+                    ("equity:AAPL", "tradestation", "live", None),
+                    ("future:ESZ26", "yahoo", "delayed", Some(600)),
+                ],
+            ),
+        ] {
+            let plane = Arc::new(Ticking(Mutex::new(vec![feed])));
+            let views = views::Host::new(Vec::new, plane, Stamper::booted(), runtime());
+            let mut socket = market_authed(market_wire_over(Subscriber::none(), views, |_| {
+                Reply::json(200, &json!({}))
+            }));
+            let symbols = said.map(|(symbol, ..)| symbol);
+            market_ask(
+                &mut socket,
+                &json!({ "type": "stream", "id": id, "product": product, "symbols": symbols, "session": "24h" }),
+            );
+            for (symbol, provider, liveness, delay_s) in said {
+                let (status, _) = next_of(&mut socket, id);
+                assert_eq!(
+                    (
+                        &status["type"],
+                        &status["symbol"],
+                        &status["provider"],
+                        &status["liveness"],
+                        &status["delay_s"]
+                    ),
+                    (
+                        &json!("status"),
+                        &json!(symbol),
+                        &json!(provider),
+                        &json!(liveness),
+                        &json!(delay_s)
+                    ),
+                    "{status}"
+                );
+            }
+        }
     }
 
     /// A `stream` is one key per symbol, each once after canonicalising, over
     /// the session asked: required of an equity, a future's `extended` when
-    /// absent, another class's ignored.
+    /// absent, another class's ignored. An unknown session's refusal names
+    /// every word a session takes.
     #[test]
     fn a_stream_is_one_key_per_symbol_canonical_and_once() {
         let keys = keys_of(json!({
@@ -10022,26 +9903,61 @@ mod tests {
                 "{ask}: {error:?}"
             );
         }
+        let words = ["regular", "extended", "24h", "pre", "post"];
+        let unknown = keys_of(json!({
+            "product": "bars", "symbols": ["equity:AAPL"], "timeframe": "1m", "session": "rth",
+        }));
+        assert_eq!(
+            unknown.unwrap_err(),
+            ReadError::BadAsk {
+                reason: format!("session rth: one of {}", words.join(" "))
+            }
+        );
+        for word in words {
+            assert!(EquitySession::of_wire(word).is_some(), "{word}");
+        }
     }
 
-    /// A bars `stream`'s `provider` pins every key, as a read's: one not
-    /// linked here is 422 `not_linked`, a word off the providers 400.
+    /// A bars `stream` takes a read's words: `get/bars`' four adjustments, the
+    /// provider's own when absent, any other a `bad_ask` naming them; and a
+    /// `provider` pinning every key, one not linked here 422 `not_linked`, a
+    /// word off the providers 400.
     #[test]
-    fn a_bars_stream_takes_a_pin_as_a_read_does() {
+    fn a_bars_stream_takes_an_adjustment_and_a_pin_as_a_read_does() {
         let _vendors = crate::wire::fixture::composed();
-        let ask = |provider: Value| {
+        let adjusted = |word: Option<&str>| {
+            let mut ask = json!({ "product": "bars", "symbols": ["equity:AAPL"], "timeframe": "D", "session": "regular" });
+            if let Some(word) = word {
+                ask["adjustment"] = word.into();
+            }
+            keys_of(ask)
+        };
+        assert_eq!(adjusted(None).unwrap()[0].adjustment, None);
+        for word in ["raw", "split", "split-spinoff", "split-dividend-spinoff"] {
+            let adjustment = adjusted(Some(word)).unwrap()[0].adjustment;
+            assert_eq!(adjustment.map(taji_brokerage::adjustment_word), Some(word));
+        }
+        let ReadError::BadAsk { reason } = adjusted(Some("foo")).unwrap_err() else {
+            panic!("a bad_ask");
+        };
+        assert_eq!(
+            reason,
+            "adjustment foo: one of raw split split-spinoff split-dividend-spinoff"
+        );
+
+        let pinned = |provider: Value| {
             keys_of(json!({
                 "product": "bars", "symbols": ["equity:AAPL", "equity:MSFT"], "timeframe": "5m", "session": "extended", "provider": provider,
             }))
         };
         let pins =
             |keys: Vec<SubscriptionKey>| keys.iter().map(|key| key.provider).collect::<Vec<_>>();
-        assert_eq!(pins(ask(Value::Null).unwrap()), [None, None]);
+        assert_eq!(pins(pinned(Value::Null).unwrap()), [None, None]);
         let edgar = Some(taji_edgar::provider());
-        assert_eq!(pins(ask(json!("edgar")).unwrap()), [edgar, edgar]);
-        let refused = ask(json!("synthetic")).unwrap_err();
+        assert_eq!(pins(pinned(json!("edgar")).unwrap()), [edgar, edgar]);
+        let refused = pinned(json!("synthetic")).unwrap_err();
         assert_eq!((refused.status(), refused.code()), (422, "not_linked"));
-        assert_eq!(ask(json!("nope")).unwrap_err().status(), 400);
+        assert_eq!(pinned(json!("nope")).unwrap_err().status(), 400);
     }
 
     /// A bars status names each provider that answered in `draws`, the
@@ -10088,24 +10004,38 @@ mod tests {
         );
     }
 
-    /// A bars status carries each down provider as the hub names it,
-    /// `reopen` false where the provider does not reopen.
+    /// A bars status carries each down provider as the hub names it: who acts,
+    /// as its source's state words it, and `reopen` false where the provider
+    /// does not reopen.
     #[test]
     fn a_bars_status_carries_each_down_provider() {
-        let row = |provider, reopen| taji_trading::hub::source::Down {
+        use taji_plugin::vendor::DownState;
+        let row = |provider, state, reason: &str, reopen| taji_trading::hub::source::Down {
             provider,
-            state: taji_plugin::vendor::DownState::Retrying,
-            reason: "its window closed".into(),
+            state,
+            reason: reason.into(),
             reopen,
             products: None,
         };
+        let signed_out = ProviderId::register("down-wire").unwrap();
         let bars = to_wire(sourced(
             status(&Provenance::default()),
             Vec::new(),
             Vec::new(),
             [
-                row(taji_alpaca::provider(), true),
-                row(taji_tradestation::provider(), false),
+                row(
+                    taji_alpaca::provider(),
+                    DownState::Retrying,
+                    "its window closed",
+                    true,
+                ),
+                row(
+                    taji_tradestation::provider(),
+                    DownState::Retrying,
+                    "its window closed",
+                    false,
+                ),
+                row(signed_out, DownState::SignIn, "Sign in", true),
             ]
             .iter()
             .map(down)
@@ -10117,6 +10047,7 @@ mod tests {
             json!([
                 {"provider": "alpaca", "state": "retrying", "reason": "its window closed", "reopen": true},
                 {"provider": "tradestation", "state": "retrying", "reason": "its window closed", "reopen": false},
+                {"provider": "down-wire", "state": "sign_in", "reason": "Sign in", "reopen": true},
             ])
         );
         assert!(
@@ -10157,31 +10088,6 @@ mod tests {
         let mut bad = spy;
         bad["session"] = json!(1);
         assert_eq!(session(quotes, bad).unwrap_err().status(), 400);
-    }
-
-    /// An unknown session's refusal names every word a session takes.
-    #[test]
-    fn a_bad_session_names_every_session_word() {
-        let ReadError::BadAsk { reason: error } = keys_of(json!({
-            "product": "bars", "symbols": ["equity:AAPL"], "timeframe": "1m", "session": "rth",
-        }))
-        .unwrap_err() else {
-            panic!("a bad_ask");
-        };
-        let words: Vec<&str> = error
-            .split_once("one of ")
-            .map(|(_, words)| words.split(' ').collect())
-            .unwrap_or_default();
-        assert_eq!(
-            words,
-            ["regular", "extended", "24h", "pre", "post"],
-            "{error}"
-        );
-        assert!(
-            words
-                .iter()
-                .all(|word| EquitySession::of_wire(word).is_some())
-        );
     }
 
     /// Two symbols under one id: a subscription each, every frame naming its
@@ -10350,53 +10256,6 @@ mod tests {
             }
         });
         hop
-    }
-
-    /// Each symbol of one quotes stream states its own provider's delay: a
-    /// delayed future beside a real-time equity leaves the equity `live`.
-    #[test]
-    fn a_tick_streams_symbols_each_state_their_own_delay() {
-        let (_aapl, aapl) = Feed::fed(
-            DataProduct::Quotes,
-            &crate::it("equity:AAPL"),
-            EquitySession::H24,
-            taji_tradestation::provider(),
-        );
-        let (_es, es) = Feed::fed(
-            DataProduct::Quotes,
-            &crate::it("future:ESZ26"),
-            EquitySession::H24,
-            taji_yahoo::provider(),
-        );
-        let views = views::Host::new(
-            Vec::new,
-            Arc::new(Ticking(Mutex::new(vec![aapl.beside_late(es, 600)]))),
-            Stamper::booted(),
-            runtime(),
-        );
-        let addr = market_wire_over(Subscriber::none(), views, |_| Reply::json(200, &json!({})));
-        let mut socket = market_authed(addr);
-        market_ask(
-            &mut socket,
-            &json!({ "type": "stream", "id": "q1", "product": "quotes", "symbols": ["equity:AAPL", "future:ESZ26"], "session": "24h" }),
-        );
-        let mut said = BTreeMap::new();
-        while said.len() < 2 {
-            let (header, _) = next_of(&mut socket, "q1");
-            if header["type"] == "status" {
-                said.insert(
-                    header["symbol"].as_str().unwrap().to_string(),
-                    (header["liveness"].clone(), header["delay_s"].clone()),
-                );
-            }
-        }
-        assert_eq!(
-            said,
-            BTreeMap::from([
-                ("equity:AAPL".to_string(), (json!("live"), Value::Null)),
-                ("future:ESZ26".to_string(), (json!("delayed"), json!(600))),
-            ])
-        );
     }
 
     /// A delayed print's row says how late, as the stream's status does: a
@@ -10626,10 +10485,13 @@ mod tests {
     /// What is heard inside one [`FRAME`] of the last drain (rows at t, t+2 ms
     /// and t+4 ms) drains as one, at `drained + FRAME`; a row heard after that
     /// drain waits for the next; the first after a quiet frame goes at once.
+    /// So does a new socket's: its open is no drain, or a tick stream's opening
+    /// status would be held a frame for its first rows to overtake.
     #[test]
     fn rows_inside_one_frame_drain_as_one() {
         let ms = Duration::from_millis;
         let t = tokio::time::Instant::now();
+        assert!(Pace::new(t).heard() <= t, "a new socket's first change");
         let mut pace = Pace::new(t);
         pace.drained(t);
         for at in [t, t + ms(2), t + ms(4)] {
@@ -10642,15 +10504,6 @@ mod tests {
         pace.drained(t + FRAME * 2);
         let quiet = t + ms(500);
         assert!(pace.heard() <= quiet, "due at once");
-    }
-
-    /// A socket's open is no drain: what it first hears goes at once, so a
-    /// tick stream's opening status is not held a frame for its first rows
-    /// to overtake.
-    #[test]
-    fn a_new_sockets_first_change_goes_at_once() {
-        let t = tokio::time::Instant::now();
-        assert!(Pace::new(t).heard() <= t, "due at once");
     }
 
     /// An account's change refires every row of its view, in order.
@@ -10681,68 +10534,24 @@ mod tests {
         assert_eq!(ids(&fired).len(), 3, "{fired}");
     }
 
-    /// A `quotes` stream says each symbol's status as it opens, before any
-    /// quote: a symbol that never quotes reads live on its provider, as a
-    /// `trades` or `depth` symbol does, not silent. Its first quote's rows
-    /// come after.
-    #[test]
-    fn a_quotes_stream_says_its_status_before_its_first_quote() {
-        use taji_trading::hub::TickEvent;
-        let (aapl, feed) = Feed::fed(
-            DataProduct::Quotes,
-            &crate::it("equity:AAPL"),
-            EquitySession::H24,
-            taji_tradestation::provider(),
-        );
-        let plane = Arc::new(Ticking(Mutex::new(vec![feed])));
-        let views = views::Host::new(Vec::new, plane, Stamper::booted(), runtime());
-        let mut socket = market_authed(market_wire_over(Subscriber::none(), views, |_| {
-            Reply::json(200, &json!({}))
-        }));
-        market_ask(
-            &mut socket,
-            &json!({ "type": "stream", "id": "q1", "product": "quotes", "symbols": ["equity:AAPL"], "session": "24h" }),
-        );
-        let (opened, _) = next_of(&mut socket, "q1");
-        assert_eq!(
-            (&opened["type"], &opened["provider"], &opened["liveness"]),
-            (&json!("status"), &json!("tradestation"), &json!("live")),
-            "{opened}"
-        );
-        aapl.send(TickEvent::Quote(taji_brokerage::QuoteTick {
-            volume: None,
-            symbol: "AAPL".into(),
-            class: InstrumentClass::Equity,
-            provider: taji_tradestation::provider(),
-            bid_price: Some(rust_decimal::Decimal::new(2134, 1)),
-            ask_price: None,
-            bid_size: None,
-            ask_size: None,
-            ts_event: None,
-            ts_init: 1,
-            delayed: Some(false),
-            halted: Some(false),
-            session: None,
-        }))
-        .unwrap();
-        assert_eq!(next_of(&mut socket, "q1").0["type"], "rows");
-    }
-
     /// A `quotes` stream is the symbol's status, then Arrow `rows` on
     /// `quotes_schema`, its newest book beside its newest print (an option's
-    /// alike); no symbols, or an item naming no kind, is 400.
+    /// alike). The status comes before any quote: a symbol that never quotes
+    /// reads live on its provider, as a `trades` or `depth` symbol does, not
+    /// silent. No symbols, or an item naming no kind, is 400.
     #[test]
     fn a_quotes_stream_is_its_status_then_arrow_rows_of_its_book_and_print() {
         use taji_trading::hub::TickEvent;
         const CALL: &str = "AAPL261218C00200000";
         let d = rust_decimal::Decimal::new;
-        let book = |symbol: &str, class| taji_brokerage::QuoteTick {
+        let offer = Some(d(2136, 1));
+        let book = |symbol: &str, class, ask_price| taji_brokerage::QuoteTick {
             volume: None,
             symbol: symbol.into(),
             class,
             provider: taji_tradestation::provider(),
             bid_price: Some(d(2134, 1)),
-            ask_price: Some(d(2136, 1)),
+            ask_price,
             bid_size: None,
             ask_size: None,
             ts_event: None,
@@ -10751,6 +10560,12 @@ mod tests {
             halted: Some(false),
             session: None,
         };
+        let (quiet, quiet_feed) = Feed::fed(
+            DataProduct::Quotes,
+            &crate::it("equity:AAPL"),
+            EquitySession::H24,
+            taji_tradestation::provider(),
+        );
         let (aapl, aapl_feed) = Feed::fed(
             DataProduct::Quotes,
             &crate::it("equity:AAPL"),
@@ -10782,18 +10597,20 @@ mod tests {
             side: None,
         }))
         .unwrap();
-        aapl.send(TickEvent::Quote(book("AAPL", InstrumentClass::Equity)))
+        let equity = InstrumentClass::Equity;
+        aapl.send(TickEvent::Quote(book("AAPL", equity, offer)))
             .unwrap();
-        call.send(TickEvent::Quote(book(CALL, InstrumentClass::Option)))
+        call.send(TickEvent::Quote(book(CALL, InstrumentClass::Option, offer)))
             .unwrap();
-        let plane = Arc::new(Ticking(Mutex::new(vec![call_feed, aapl_feed])));
+        let plane = Arc::new(Ticking(Mutex::new(vec![call_feed, aapl_feed, quiet_feed])));
         let views = views::Host::new(Vec::new, plane, Stamper::booted(), runtime());
         let mut socket = market_authed(market_wire_over(Subscriber::none(), views, |_| {
             Reply::json(200, &json!({}))
         }));
-        for (id, symbol, class, last) in [
-            ("q1", "AAPL", "equity", Some(d(2135, 1))),
-            ("q2", CALL, "option", None),
+        for (id, symbol, class, quoted_later, ask, last) in [
+            ("q0", "AAPL", "equity", true, None, None),
+            ("q1", "AAPL", "equity", false, offer, Some(d(2135, 1))),
+            ("q2", CALL, "option", false, offer, None),
         ] {
             market_ask(
                 &mut socket,
@@ -10815,6 +10632,11 @@ mod tests {
                 ),
                 "{said}"
             );
+            if quoted_later {
+                quiet
+                    .send(TickEvent::Quote(book("AAPL", equity, ask)))
+                    .unwrap();
+            }
             let (header, arrow) = next_of(&mut socket, id);
             assert_eq!(
                 (&header["type"], &header["history"]),
@@ -10833,15 +10655,8 @@ mod tests {
                     row.last,
                     row.halted
                 ),
-                (
-                    1,
-                    symbol,
-                    Some(d(2134, 1)),
-                    Some(d(2136, 1)),
-                    last,
-                    Some(false)
-                ),
-                "the newest book beside the newest print"
+                (1, symbol, Some(d(2134, 1)), ask, last, Some(false)),
+                "{id}: the newest book beside the newest print"
             );
         }
         for (asked, reason) in [
@@ -10879,7 +10694,7 @@ mod tests {
                 "{refused}"
             );
         }
-        drop((aapl, call));
+        drop((quiet, aapl, call));
     }
 
     #[test]
@@ -11006,9 +10821,10 @@ mod tests {
 
     /// A Renko stream: its load is the whole series; a forming bar a `from` frame of its projection; that
     /// bar closing short of a box a `from` frame with no rows; an older chunk the whole series again,
-    /// numbered from 0. Every history frame is what `get/bars?style=renko` answers over the same bars.
+    /// numbered from 0; a load afresh (a reload to another vendor) folded alone, the last load's bars gone.
+    /// Every history frame is what `get/bars?style=renko` answers over the same bars.
     #[test]
-    fn a_renko_stream_is_whole_series_then_from_frames_and_rebuilds_on_an_older_chunk() {
+    fn a_renko_stream_is_whole_series_then_from_frames_and_rebuilds_on_an_older_chunk_or_a_load() {
         let bars = renko_minutes();
         let pending = Conflated::default();
         let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute);
@@ -11101,41 +10917,19 @@ mod tests {
             rebuilt.iter().map(|row| row.0).collect::<Vec<_>>(),
             [0, 1, 2]
         );
-    }
 
-    /// A styled stream's load afresh (a reload to another vendor) is folded alone: the last load's
-    /// bars never stay in the series.
-    #[test]
-    fn a_styled_reload_folds_the_new_load_alone() {
-        let bars = renko_minutes();
-        let pending = Conflated::default();
-        let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute);
-        pending.lock().unwrap().insert(
-            1,
-            Pending::new(
-                "b1".into(),
-                key.clone(),
-                Some(ChartType::Renko(rust_decimal::Decimal::ONE)),
-            ),
-        );
-        let source = crate::data::BarSource::Store;
-        let load = |held: &[OHLCV]| DataMessage::AtomicLoad {
-            bars: held.to_vec(),
+        let reload = DataMessage::AtomicLoad {
+            bars: bars[..2].to_vec(),
             source,
             request_id: 1,
             key: key.clone(),
         };
-        assert!(conflate(&pending, 1, load(&bars[2..]), None));
-        drained(&pending, STYLED_NOW);
-        assert!(conflate(&pending, 1, load(&bars[..2]), None));
+        assert!(conflate(&pending, 1, reload, None));
         let out = drained(&pending, STYLED_NOW);
-        let reply = styled_get(
-            &bars[..2],
-            "symbols=equity:AAPL&timeframe=1m&limit=100&style=renko&box=1",
-        );
         assert_eq!(
             ipc_bricks(out[0].1.as_ref().unwrap()),
-            ipc_bricks(&reply.body)
+            get(&bars[..2]),
+            "the new load alone"
         );
     }
 
@@ -11318,9 +11112,6 @@ mod tests {
         }
     }
 
-    /// `path`'s socket, past its `hello`, on a runtime whose clock then moves
-    /// only while the socket waits, so its pings and its deadline pass at once;
-    /// the client answers nothing more. The receiver hears the socket end.
     /// A client gone without a close: once `gone`, what it writes (tungstenite's
     /// own pong to each ping) never reaches the socket; `written` counts what does.
     #[derive(Debug)]
@@ -11350,6 +11141,9 @@ mod tests {
         }
     }
 
+    /// `path`'s socket, past its `hello`, on a runtime whose clock then moves
+    /// only while the socket waits, so its pings and its deadline pass at once;
+    /// the client answers nothing more. The receiver hears the socket end.
     fn on_a_paused_clock(path: &'static str) -> (WebSocket<Silent>, std::sync::mpsc::Receiver<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -11450,10 +11244,11 @@ mod tests {
         }
     }
 
-    /// A frame no WebSocket allows closes 1002 (RFC 6455 section 7.4.1), and a
-    /// message past [`CLIENT_MAX`] closes 4400 in fragments as sent whole.
+    /// A frame no WebSocket allows closes 1002 (RFC 6455 section 7.4.1), and any
+    /// message to `/ws/live` 4400: chats are `/ws/agent`'s alone, and one past
+    /// [`CLIENT_MAX`] closes in fragments as sent whole.
     #[test]
-    fn a_protocol_violation_closes_1002_and_a_fragmented_long_message_4400() {
+    fn a_protocol_violation_closes_1002_and_any_message_on_ws_live_4400() {
         // A client frame masked with the zero key, so its payload goes as is.
         let masked = |head: u8, payload: &[u8]| {
             let mut frame = vec![head];
@@ -11478,8 +11273,11 @@ mod tests {
                 masked(head, &[b'x'; 1024])
             })
             .collect();
+        let chat = json!({ "type": "subscribe", "id": "c1", "agent": "s1" }).to_string();
         let addr = quiet();
         for (said, sent, code) in [
+            ("no JSON", masked(0x81, b"{"), 4400),
+            ("a chat's subscribe", masked(0x81, chat.as_bytes()), 4400),
             ("unmasked", vec![0x81, 0x02, b'h', b'i'], 1002),
             ("reserved opcode", masked(0x83, b""), 1002),
             ("continuation with no start", masked(0x80, b"x"), 1002),
@@ -11492,7 +11290,11 @@ mod tests {
         ] {
             let mut socket = authed(addr);
             socket.get_mut().write_all(&sent).unwrap();
-            assert_eq!(closed(&mut socket).0, code, "{said}");
+            let (closed_with, reason) = closed(&mut socket);
+            assert_eq!(closed_with, code, "{said}");
+            if code == 4400 {
+                assert_eq!(reason, "unparseable", "{said}");
+            }
         }
     }
 
@@ -11793,7 +11595,6 @@ mod tests {
         assert!(heard.recv_timeout(HANG).unwrap());
     }
 
-    /// A down provider on the wire says who acts, as its source's state words it.
     static WINDOW: [taji_plugin::vendor::SourceOption; 1] = [taji_plugin::vendor::SourceOption {
         key: "window",
         label: "The window",
@@ -11949,20 +11750,5 @@ mod tests {
             "{statuses:?}"
         );
         assert_eq!(statuses["equity:AAPL"].get("down"), None, "{statuses:?}");
-    }
-
-    #[test]
-    fn a_down_provider_carries_its_state() {
-        let one = taji_trading::hub::source::Down {
-            provider: ProviderId::register("down-wire").unwrap(),
-            state: taji_plugin::vendor::DownState::SignIn,
-            reason: "Sign in".into(),
-            reopen: true,
-            products: None,
-        };
-        assert_eq!(
-            serde_json::to_value(down(&one)).unwrap(),
-            json!({"provider": "down-wire", "state": "sign_in", "reason": "Sign in", "reopen": true})
-        );
     }
 }

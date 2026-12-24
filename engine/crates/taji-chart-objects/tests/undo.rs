@@ -3,10 +3,10 @@
 
 use taji_chart_objects::{
     Anchor, Annotation, AnnotationAnchors, AnnotationPatch, AnnotationPrimitive, AnnotationScope,
-    AnnotationStyle, ChartAabb, ChartCommand, ChartObjectSnapshot, ChartObjectSnapshotPayload,
-    ChartObjectSource, ChartObjectState, ClearableLabel, DeskId, FibRetracementV1,
-    IndicatorBindingSnapshot, LineStyle, ObjectId, ObjectOwner, PositionSide, PositionV1, TextV1,
-    UndoAct, UndoStack, VerticalV1,
+    AnnotationStyle, ChartAabb, ChartCommand, ChartCommandError, ChartObjectSnapshot,
+    ChartObjectSnapshotPayload, ChartObjectSource, ChartObjectState, ClearableLabel, DeskId,
+    FibRetracementV1, IndicatorBindingSnapshot, LineStyle, ObjectId, ObjectOwner, PositionSide,
+    PositionV1, TextV1, UndoAct, UndoStack, VerticalV1,
 };
 
 fn mk_source() -> ChartObjectSource {
@@ -39,76 +39,76 @@ fn mk_snapshot(id: ObjectId, z_index: i16) -> ChartObjectSnapshot {
 }
 
 #[test]
-fn undo_stack_empty_initial_state() {
-    let stack = UndoStack::new();
-    assert_eq!(stack.len(), 0);
-    assert!(stack.is_empty());
-    assert_eq!(stack.cursor(), 0);
-}
+fn record_undo_and_redo_move_the_cursor_and_keep_the_entry() {
+    for (case, cmd) in [
+        (
+            "show",
+            ChartCommand::SetVisible {
+                id: ObjectId::new(),
+                visible: true,
+            },
+        ),
+        (
+            "lock",
+            ChartCommand::SetLocked {
+                id: ObjectId::new(),
+                locked: true,
+            },
+        ),
+        (
+            "hide",
+            ChartCommand::SetVisible {
+                id: ObjectId::new(),
+                visible: false,
+            },
+        ),
+    ] {
+        let mut stack = UndoStack::new();
+        let mut state = ChartObjectState::new();
+        assert_eq!(stack.len(), 0, "{case}");
+        assert!(stack.is_empty(), "{case}");
+        assert_eq!(stack.cursor(), 0, "{case}");
 
-#[test]
-fn undo_record_advances_cursor() {
-    let mut stack = UndoStack::new();
-    let cmd = ChartCommand::SetVisible {
-        id: ObjectId::new(),
-        visible: true,
-    };
-    stack.record(cmd, mk_source());
-    assert_eq!(stack.len(), 1);
-    assert_eq!(stack.cursor(), 1);
-}
+        stack.record(cmd, mk_source());
+        assert_eq!(stack.len(), 1, "{case}");
+        assert_eq!(stack.cursor(), 1, "{case}");
 
-#[test]
-fn undo_record_then_undo_decrements_cursor() {
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let cmd = ChartCommand::SetLocked {
-        id: ObjectId::new(),
-        locked: true,
-    };
-    stack.record(cmd, mk_source());
-    assert_eq!(stack.cursor(), 1);
-    // apply may error on missing id — the stub branch returns UnknownObject;
-    // the cursor must still decrement to keep redo accounting consistent.
-    let _ = stack.undo(&mut state, None);
-    assert_eq!(stack.cursor(), 0);
-    assert_eq!(stack.len(), 1, "undo decrements cursor but does NOT pop");
-}
-
-#[test]
-fn undo_then_redo_returns_cursor_to_post_state() {
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let cmd = ChartCommand::SetVisible {
-        id: ObjectId::new(),
-        visible: false,
-    };
-    stack.record(cmd, mk_source());
-    let _ = stack.undo(&mut state, None);
-    assert_eq!(stack.cursor(), 0);
-    let _ = stack.redo(&mut state, None);
-    assert_eq!(stack.cursor(), 1);
+        // The object is not in `state`, so the apply errors; the cursor must
+        // still move to keep redo accounting consistent.
+        let _ = stack.undo(&mut state, None);
+        assert_eq!(stack.cursor(), 0, "{case}");
+        assert_eq!(
+            stack.len(),
+            1,
+            "{case}: undo decrements cursor but does NOT pop"
+        );
+        let _ = stack.redo(&mut state, None);
+        assert_eq!(stack.cursor(), 1, "{case}");
+    }
 }
 
 #[test]
 fn undo_bounded_at_capacity() {
     let mut stack = UndoStack::new();
+    let mut recorded = Vec::new();
     for i in 0..(taji_chart_objects::UNDO_STACK_CAPACITY + 50) {
         let cmd = ChartCommand::SetVisible {
             id: ObjectId::new(),
             visible: i % 2 == 0,
         };
-        stack.record(cmd, mk_source());
+        recorded.push(stack.record(cmd, mk_source()));
     }
+    let kept: Vec<_> = stack.entries().map(|e| e.hlc).collect();
     assert_eq!(
-        stack.len(),
+        kept.len(),
         taji_chart_objects::UNDO_STACK_CAPACITY,
         "ring should evict oldest past capacity"
     );
+    assert_eq!(kept, recorded[50..], "the oldest 50 went");
 }
 
 #[test]
-fn undo_hlc_strictly_increases() {
+fn each_record_is_stamped_with_a_later_hlc_and_edit_seq_than_the_one_before() {
     let mut stack = UndoStack::new();
     let mut prev_hlc = None;
     for _ in 0..50 {
@@ -122,24 +122,10 @@ fn undo_hlc_strictly_increases() {
         }
         prev_hlc = Some(hlc);
     }
-}
-
-#[test]
-fn edit_seq_strictly_increases_within_a_stack() {
-    // Every recorded entry carries a process-global
-    // EditSeq; within one stack the stamps are strictly increasing in record
-    // order (values need not be contiguous: other stacks/tests share the
-    // global counter).
-    let mut stack = UndoStack::new();
-    for _ in 0..10 {
-        let cmd = ChartCommand::SetVisible {
-            id: ObjectId::new(),
-            visible: true,
-        };
-        stack.record(cmd, mk_source());
-    }
+    // Increasing, not contiguous: every stack in the process mints from one
+    // counter.
     let seqs: Vec<_> = stack.entries().map(|e| e.seq).collect();
-    assert_eq!(seqs.len(), 10);
+    assert_eq!(seqs.len(), 50);
     for w in seqs.windows(2) {
         assert!(
             w[0] < w[1],
@@ -172,81 +158,44 @@ fn edit_seq_total_order_across_stacks() {
 }
 
 #[test]
-fn undo_set_zorder_with_snapshot_carries_pre_state() {
-    // `record_with_snapshot` stores the snapshot on the
-    // entry so the future undo() can synthesize SetZOrder{ id, z_index: pre.z_index }.
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
+fn undo_reads_the_recorded_snapshot_and_steps_back_even_when_its_inverse_fails() {
     let id = ObjectId::new();
-    let snapshot = mk_snapshot(id, 2); // pre-state z_index = 2
-    let _hlc = stack.record_with_snapshot(
-        ChartCommand::SetZOrder { id, z_index: 5 },
-        mk_source(),
-        Some(snapshot.clone()),
-    );
-    assert_eq!(stack.cursor(), 1);
-    // Snapshot survives on the entry intact (asserted directly rather than
-    // assuming the implementation preserves it).
-    let stored = stack
-        .entries()
-        .next()
-        .and_then(|e| e.pre_state.as_ref())
-        .expect("recorded entry must carry pre_state");
-    assert_eq!(stored.id, snapshot.id);
-    assert_eq!(stored.z_index, 2);
-    // undo() on SetZOrder synthesizes SetZOrder{ id, z_index: 2 } and applies
-    // it. The apply path errors with UnknownObject (since `id` is not in
-    // state.objects).
-    let result = stack.undo(&mut state, None);
-    assert!(result.is_err(), "apply against empty state must error");
-    assert_eq!(
-        stack.cursor(),
-        0,
-        "undo decrements cursor even when apply errors on missing object"
-    );
-}
-
-#[test]
-fn undo_delete_with_indicator_snapshot_requires_registry() {
-    // Delete on an indicator-payload snapshot synthesizes
-    // `AddIndicator { ... }` (per the truth table in undo.rs's module doc).
-    // The inverse's apply() needs an `IndicatorRegistry` — when undo() is
-    // called with `None`, the apply path short-circuits to
-    // `RegistryRequired`. Cursor still decrements.
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let id = ObjectId::new();
-    let snapshot = mk_snapshot(id, 0);
-    stack.record_with_snapshot(ChartCommand::Delete { id }, mk_source(), Some(snapshot));
-    assert_eq!(stack.cursor(), 1);
-    let result = stack.undo(&mut state, None);
-    assert!(
-        matches!(
-            result,
-            Err(taji_chart_objects::ChartCommandError::RegistryRequired)
+    for (case, op, z_index, refusal) in [
+        (
+            // Synthesizes SetZOrder{ id, z_index: 2 }; `id` is not in state.objects.
+            "a reorder of an object that is gone",
+            ChartCommand::SetZOrder { id, z_index: 5 },
+            2,
+            ChartCommandError::UnknownObject { id },
         ),
-        "indicator-payload Delete undo without a registry must surface RegistryRequired"
-    );
-    assert_eq!(
-        stack.cursor(),
-        0,
-        "cursor decrements even when apply errors"
-    );
-}
+        (
+            // Synthesizes AddIndicator, whose apply needs an `IndicatorRegistry`.
+            "an indicator's delete, undone without a registry",
+            ChartCommand::Delete { id },
+            0,
+            ChartCommandError::RegistryRequired,
+        ),
+    ] {
+        let mut stack = UndoStack::new();
+        let mut state = ChartObjectState::new();
+        stack.record_with_snapshot(op, mk_source(), Some(mk_snapshot(id, z_index)));
+        assert_eq!(stack.cursor(), 1, "{case}");
+        let stored = stack
+            .entries()
+            .next()
+            .and_then(|e| e.pre_state.as_ref())
+            .expect("recorded entry must carry pre_state");
+        assert_eq!(stored.id, id, "{case}");
+        assert_eq!(stored.z_index, z_index, "{case}");
 
-#[test]
-fn undo_set_zorder_without_snapshot_is_graceful_noop() {
-    // Backward-compat shim: record() (no snapshot) on SetZOrder must NOT
-    // panic at undo time — the inverse synthesizes to None and the cursor
-    // still decrements.
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let id = ObjectId::new();
-    stack.record(ChartCommand::SetZOrder { id, z_index: 9 }, mk_source());
-    assert_eq!(stack.cursor(), 1);
-    let result = stack.undo(&mut state, None);
-    assert!(result.is_ok());
-    assert_eq!(stack.cursor(), 0);
+        let error = stack.undo(&mut state, None).expect_err(case);
+        assert_eq!(format!("{error:?}"), format!("{refusal:?}"), "{case}");
+        assert_eq!(
+            stack.cursor(),
+            0,
+            "{case}: undo decrements cursor even when apply errors"
+        );
+    }
 }
 
 #[test]
@@ -361,27 +310,38 @@ fn obj_json(state: &ChartObjectState, id: ObjectId) -> serde_json::Value {
 }
 
 #[test]
-fn undo_add_annotation_synthesizes_delete() {
-    // AddAnnotation undo → Delete{id}; no snapshot required. Apply AddAnnotation
-    // then undo: the object is removed from state.
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let ann = mk_annotation(50.0);
-    let id = ann.id;
-    ChartCommand::AddAnnotation {
-        annotation: ann.clone(),
-    }
-    .apply(&mut state, None)
-    .expect("add applied");
-    stack.record(ChartCommand::AddAnnotation { annotation: ann }, mk_source());
-    assert!(state.objects.contains_key(&id), "present after add");
+fn undo_of_an_added_drawing_removes_it_and_redo_restores_it_byte_identically() {
+    for (case, ann) in [
+        ("a price line", mk_annotation(50.0)),
+        ("a position", mk_position()),
+        ("a fib", mk_fib()),
+    ] {
+        let mut stack = UndoStack::new();
+        let mut state = ChartObjectState::new();
+        let id = ann.id;
+        let add = ChartCommand::AddAnnotation {
+            annotation: ann.clone(),
+        };
+        add.apply(&mut state, None).expect(case);
+        stack.record(add, mk_source());
+        assert!(state.objects.contains_key(&id), "{case}: present after add");
+        let added = obj_json(&state, id);
+        assert_eq!(added, serde_json::to_value(&ann).unwrap(), "{case}");
 
-    stack.undo(&mut state, None).expect("undo add → delete");
-    assert!(
-        !state.objects.contains_key(&id),
-        "AddAnnotation undo removes the object"
-    );
-    assert_eq!(stack.cursor(), 0);
+        stack.undo(&mut state, None).expect(case);
+        assert!(
+            !state.objects.contains_key(&id),
+            "{case}: undo removes the drawing"
+        );
+        assert_eq!(stack.cursor(), 0, "{case}");
+
+        stack.redo(&mut state, None).expect(case);
+        assert_eq!(
+            obj_json(&state, id),
+            added,
+            "{case}: redo restores it byte-identically"
+        );
+    }
 }
 
 fn mk_fib() -> Annotation {
@@ -416,73 +376,7 @@ fn mk_position() -> Annotation {
 }
 
 #[test]
-fn undo_add_position_removes_it_and_redo_restores_it_byte_identically() {
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let ann = mk_position();
-    let id = ann.id;
-    ChartCommand::AddAnnotation {
-        annotation: ann.clone(),
-    }
-    .apply(&mut state, None)
-    .expect("add position");
-    stack.record(
-        ChartCommand::AddAnnotation {
-            annotation: ann.clone(),
-        },
-        mk_source(),
-    );
-    let added = obj_json(&state, id);
-    assert_eq!(added, serde_json::to_value(&ann).unwrap());
-
-    stack.undo(&mut state, None).expect("undo add position");
-    assert!(
-        !state.objects.contains_key(&id),
-        "undo removes the position"
-    );
-    stack.redo(&mut state, None).expect("redo add position");
-    assert_eq!(
-        obj_json(&state, id),
-        added,
-        "redo restores it byte-identically"
-    );
-}
-
-#[test]
-fn undo_add_fib_removes_it_and_redo_restores_it_byte_identically() {
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let ann = mk_fib();
-    let id = ann.id;
-    ChartCommand::AddAnnotation {
-        annotation: ann.clone(),
-    }
-    .apply(&mut state, None)
-    .expect("add fib");
-    stack.record(
-        ChartCommand::AddAnnotation {
-            annotation: ann.clone(),
-        },
-        mk_source(),
-    );
-    let added = obj_json(&state, id);
-    assert_eq!(added, serde_json::to_value(&ann).unwrap());
-
-    stack.undo(&mut state, None).expect("undo add fib");
-    assert!(!state.objects.contains_key(&id), "undo removes the fib");
-    stack.redo(&mut state, None).expect("redo add fib");
-    assert_eq!(
-        obj_json(&state, id),
-        added,
-        "redo restores it byte-identically"
-    );
-}
-
-#[test]
-fn undo_delete_annotation_revives_full_annotation() {
-    // Delete on an annotation-payload snapshot synthesizes AddAnnotation
-    // reconstructing the FULL prior annotation (no registry needed — contrast
-    // with the indicator-payload Delete, which needs a registry).
+fn undo_of_a_deleted_drawing_revives_all_of_it_and_redo_deletes_it_again() {
     let mut stack = UndoStack::new();
     let mut state = ChartObjectState::new();
     let mut ann = mk_annotation(50.0);
@@ -490,6 +384,7 @@ fn undo_delete_annotation_revives_full_annotation() {
     ann.z_index = 6;
     let id = ann.id;
     state.add(Box::new(ann.clone())).expect("seed");
+    let before = obj_json(&state, id);
 
     // Capture snapshot BEFORE delete (the caller contract), apply, record.
     let snapshot = state.objects[&id].snapshot();
@@ -499,300 +394,19 @@ fn undo_delete_annotation_revives_full_annotation() {
     stack.record_with_snapshot(ChartCommand::Delete { id }, mk_source(), Some(snapshot));
     assert!(!state.objects.contains_key(&id), "deleted");
 
-    // Undo (no registry) revives the annotation byte-for-byte.
+    // No registry: contrast the indicator-payload Delete, which needs one.
     stack
         .undo(&mut state, None)
         .expect("annotation Delete undo needs no registry");
     assert!(state.objects.contains_key(&id), "revived");
+    let revived = obj_json(&state, id);
     assert_eq!(
-        obj_json(&state, id),
+        revived,
         serde_json::to_value(&ann).unwrap(),
         "revived annotation is byte-identical to the original"
     );
-}
+    assert_eq!(revived, before, "revive is byte-identical");
 
-#[test]
-fn undo_redo_update_annotation_is_byte_identical() {
-    // Record an UpdateAnnotation with a snapshot, apply it, undo (restores
-    // prior), redo (re-applies). Assert byte-identical state before/after via
-    // serde_json::to_value.
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let mut ann = mk_annotation(50.0);
-    ann.label = Some("before".to_string());
-    ann.z_index = 1;
-    let id = ann.id;
-    state.add(Box::new(ann.clone())).expect("seed");
-
-    let before = obj_json(&state, id);
-
-    let patch = AnnotationPatch {
-        label: Some(ClearableLabel::Set("after".to_string())),
-        z_index: Some(99),
-        visible: Some(false),
-        ..Default::default()
-    };
-    // Snapshot BEFORE apply (caller contract).
-    let snapshot = state.objects[&id].snapshot();
-    ChartCommand::UpdateAnnotation {
-        id,
-        patch: patch.clone(),
-    }
-    .apply(&mut state, None)
-    .expect("update applied");
-    stack.record_with_snapshot(
-        ChartCommand::UpdateAnnotation { id, patch },
-        mk_source(),
-        Some(snapshot),
-    );
-    let after_update = obj_json(&state, id);
-    assert_ne!(before, after_update, "update changed the state");
-
-    // Undo restores the prior state byte-for-byte.
-    stack.undo(&mut state, None).expect("undo update");
-    assert_eq!(
-        obj_json(&state, id),
-        before,
-        "UpdateAnnotation undo restores the prior state byte-identically"
-    );
-
-    // Redo re-applies the forward patch byte-for-byte.
-    stack.redo(&mut state, None).expect("redo update");
-    assert_eq!(
-        obj_json(&state, id),
-        after_update,
-        "UpdateAnnotation redo re-applies byte-identically"
-    );
-}
-
-// ── SetAnchors snapshot-based undo ───────────────────────────────────────
-
-/// Seed `ann`, apply `SetAnchors(new_anchors)` with a pre-state snapshot, then
-/// assert undo restores the prior geometry byte-identically and redo re-applies
-/// the new geometry byte-identically.
-fn assert_set_anchors_round_trips(ann: Annotation, new_anchors: AnnotationAnchors) {
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed");
-    let before = obj_json(&state, id);
-
-    // Snapshot BEFORE apply (caller contract — needs_snapshot is true).
-    let snapshot = state.objects[&id].snapshot();
-    ChartCommand::SetAnchors {
-        id,
-        anchors: new_anchors.clone(),
-    }
-    .apply(&mut state, None)
-    .expect("set_anchors applied");
-    stack.record_with_snapshot(
-        ChartCommand::SetAnchors {
-            id,
-            anchors: new_anchors,
-        },
-        mk_source(),
-        Some(snapshot),
-    );
-    let after = obj_json(&state, id);
-    assert_ne!(before, after, "SetAnchors changed the geometry");
-
-    stack.undo(&mut state, None).expect("undo set_anchors");
-    assert_eq!(
-        obj_json(&state, id),
-        before,
-        "SetAnchors undo restores the prior anchors byte-identically"
-    );
-
-    stack.redo(&mut state, None).expect("redo set_anchors");
-    assert_eq!(
-        obj_json(&state, id),
-        after,
-        "SetAnchors redo re-applies byte-identically"
-    );
-}
-
-#[test]
-fn undo_redo_set_anchors_is_byte_identical_all_primitives() {
-    assert_set_anchors_round_trips(
-        mk_annotation(50.0),
-        AnnotationAnchors::Horizontal {
-            anchor: Anchor::PriceOnly { price: 123.0 },
-        },
-    );
-    assert_set_anchors_round_trips(
-        mk_trendline(),
-        AnnotationAnchors::Trendline {
-            a: tp(5.0, 50.0),
-            b: tp(99.0, 88.0),
-        },
-    );
-    assert_set_anchors_round_trips(
-        mk_rectangle(),
-        AnnotationAnchors::Rectangle {
-            a: tp(1.0, 2.0),
-            b: tp(3.0, 4.0),
-        },
-    );
-    assert_set_anchors_round_trips(
-        Annotation::from_primitive(
-            AnnotationPrimitive::Vertical(VerticalV1 {
-                anchor: Anchor::TimeOnly { time: 60.0 },
-            }),
-            None,
-            mk_style(),
-            AnnotationScope::Desk,
-            mk_source(),
-        ),
-        AnnotationAnchors::Vertical {
-            anchor: Anchor::TimeOnly { time: 120.0 },
-        },
-    );
-    assert_set_anchors_round_trips(
-        mk_fib(),
-        AnnotationAnchors::FibRetracement {
-            a: tp(5.0, 50.0),
-            b: tp(99.0, 88.0),
-        },
-    );
-    assert_set_anchors_round_trips(
-        Annotation::from_primitive(
-            AnnotationPrimitive::Text(TextV1 {
-                anchor: tp(30.0, 15.0),
-            }),
-            Some("Breakout?".to_string()),
-            mk_style(),
-            AnnotationScope::Desk,
-            mk_source(),
-        ),
-        AnnotationAnchors::Text {
-            anchor: tp(90.0, 16.0),
-        },
-    );
-    assert_set_anchors_round_trips(
-        mk_position(),
-        AnnotationAnchors::Position {
-            entry: tp(30.0, 101.0),
-            end: Anchor::TimeOnly { time: 120.0 },
-            stop: 100.5,
-            target: 104.0,
-        },
-    );
-}
-
-#[test]
-fn undo_set_anchors_rectangle_edge_crossing_restores_exactly() {
-    // The original rect has a.time < b.time AND
-    // a.price < b.price. This SetAnchors flips BOTH orderings (a.time > b.time,
-    // a.price > b.price) — a configuration a human Resize reaches only by
-    // dragging a corner PAST the opposite edge (an "edge crossing"). A
-    // negated-delta `Resize` inverse does NOT restore the original across such a
-    // crossing — it moves the now-other anchor (see the EDGE-CROSSING note +
-    // `rectangle_manipulate_edge_crossing_*` in annotation/chart_object.rs). The
-    // snapshot-based `SetAnchors` inverse restores the EXACT prior anchors.
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let ann = mk_rectangle(); // a = tp(0, 10), b = tp(60, 20)
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed rectangle");
-    let before = obj_json(&state, id);
-
-    // Flip BOTH axes vs the original (a.time 0<60 → 100>40; a.price 10<20 → 25>5)
-    // so the crossing the comment describes is actually exercised on each axis.
-    let crossed = AnnotationAnchors::Rectangle {
-        a: tp(100.0, 25.0),
-        b: tp(40.0, 5.0),
-    };
-    let snapshot = state.objects[&id].snapshot();
-    ChartCommand::SetAnchors {
-        id,
-        anchors: crossed.clone(),
-    }
-    .apply(&mut state, None)
-    .expect("crossing set_anchors applied");
-    stack.record_with_snapshot(
-        ChartCommand::SetAnchors {
-            id,
-            anchors: crossed,
-        },
-        mk_source(),
-        Some(snapshot),
-    );
-    assert_ne!(before, obj_json(&state, id), "geometry changed (crossed)");
-
-    stack
-        .undo(&mut state, None)
-        .expect("undo crossed set_anchors");
-    assert_eq!(
-        obj_json(&state, id),
-        before,
-        "snapshot-based inverse restores the exact prior rectangle across an \
-         edge crossing — the gap a negated-delta Resize inverse leaves open"
-    );
-}
-
-#[test]
-fn undo_set_anchors_without_snapshot_is_graceful_noop() {
-    // The SetAnchors inverse is snapshot-based. Recorded WITHOUT one (caller bug),
-    // `synthesize_inverse` returns None → undo decrements the cursor and applies
-    // nothing (state unchanged, no panic). Mirrors the other snapshot arms.
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let ann = mk_rectangle();
-    let id = ann.id;
-    state.add(Box::new(ann)).expect("seed");
-
-    let new = AnnotationAnchors::Rectangle {
-        a: tp(1.0, 2.0),
-        b: tp(3.0, 4.0),
-    };
-    ChartCommand::SetAnchors {
-        id,
-        anchors: new.clone(),
-    }
-    .apply(&mut state, None)
-    .expect("apply");
-    let after = obj_json(&state, id);
-    stack.record_with_snapshot(
-        ChartCommand::SetAnchors { id, anchors: new },
-        mk_source(),
-        None, // missing snapshot
-    );
-
-    stack
-        .undo(&mut state, None)
-        .expect("undo without snapshot is a graceful no-op");
-    assert_eq!(
-        obj_json(&state, id),
-        after,
-        "no synthesizable inverse → state unchanged"
-    );
-    assert_eq!(stack.cursor(), 0, "cursor still decremented");
-}
-
-#[test]
-fn undo_redo_delete_annotation_revive_then_re_delete() {
-    // Delete → undo (revives) → redo (re-deletes), all byte-identical at each
-    // step.
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let mut ann = mk_annotation(50.0);
-    ann.label = Some("roundtrip".to_string());
-    let id = ann.id;
-    state.add(Box::new(ann.clone())).expect("seed");
-    let before = obj_json(&state, id);
-
-    let snapshot = state.objects[&id].snapshot();
-    ChartCommand::Delete { id }
-        .apply(&mut state, None)
-        .expect("delete");
-    stack.record_with_snapshot(ChartCommand::Delete { id }, mk_source(), Some(snapshot));
-    assert!(!state.objects.contains_key(&id));
-
-    // Undo revives byte-identically.
-    stack.undo(&mut state, None).expect("undo delete revives");
-    assert_eq!(obj_json(&state, id), before, "revive is byte-identical");
-
-    // Redo re-deletes.
     stack.redo(&mut state, None).expect("redo re-deletes");
     assert!(
         !state.objects.contains_key(&id),
@@ -801,29 +415,241 @@ fn undo_redo_delete_annotation_revive_then_re_delete() {
 }
 
 #[test]
-fn undo_update_annotation_payload_mismatch_against_indicator_snapshot_is_noop() {
-    // UpdateAnnotation recorded against an INDICATOR snapshot (caller bug) →
-    // synthesize_inverse returns None → undo is a graceful cursor-only no-op
-    // (state untouched, no panic, no error).
-    let mut stack = UndoStack::new();
-    let mut state = ChartObjectState::new();
-    let id = ObjectId::new();
-    // Indicator-payload snapshot deliberately paired with an annotation command.
-    let indicator_snapshot = mk_snapshot(id, 0);
-    stack.record_with_snapshot(
+fn undo_of_an_edited_drawing_restores_it_and_redo_reapplies_the_edit_byte_identically() {
+    let mut labelled = mk_annotation(50.0);
+    labelled.label = Some("before".to_string());
+    labelled.z_index = 1;
+    let update = ChartCommand::UpdateAnnotation {
+        id: labelled.id,
+        patch: AnnotationPatch {
+            label: Some(ClearableLabel::Set("after".to_string())),
+            z_index: Some(99),
+            visible: Some(false),
+            ..Default::default()
+        },
+    };
+    let vertical = Annotation::from_primitive(
+        AnnotationPrimitive::Vertical(VerticalV1 {
+            anchor: Anchor::TimeOnly { time: 60.0 },
+        }),
+        None,
+        mk_style(),
+        AnnotationScope::Desk,
+        mk_source(),
+    );
+    let text = Annotation::from_primitive(
+        AnnotationPrimitive::Text(TextV1 {
+            anchor: tp(30.0, 15.0),
+        }),
+        Some("Breakout?".to_string()),
+        mk_style(),
+        AnnotationScope::Desk,
+        mk_source(),
+    );
+    let move_to = |ann: Annotation, anchors: AnnotationAnchors| {
+        let op = ChartCommand::SetAnchors {
+            id: ann.id,
+            anchors,
+        };
+        (ann, op)
+    };
+    for (case, (ann, op)) in [
+        ("an update", (labelled, update)),
+        (
+            "a price line moved",
+            move_to(
+                mk_annotation(50.0),
+                AnnotationAnchors::Horizontal {
+                    anchor: Anchor::PriceOnly { price: 123.0 },
+                },
+            ),
+        ),
+        (
+            "a trendline moved",
+            move_to(
+                mk_trendline(),
+                AnnotationAnchors::Trendline {
+                    a: tp(5.0, 50.0),
+                    b: tp(99.0, 88.0),
+                },
+            ),
+        ),
+        (
+            "a rectangle moved",
+            move_to(
+                mk_rectangle(),
+                AnnotationAnchors::Rectangle {
+                    a: tp(1.0, 2.0),
+                    b: tp(3.0, 4.0),
+                },
+            ),
+        ),
+        (
+            // Both axes flip against the original (time 0 < 60 to 100 > 40, price
+            // 10 < 20 to 25 > 5), which a negated-delta inverse would not restore.
+            "a rectangle moved past its opposite edges",
+            move_to(
+                mk_rectangle(),
+                AnnotationAnchors::Rectangle {
+                    a: tp(100.0, 25.0),
+                    b: tp(40.0, 5.0),
+                },
+            ),
+        ),
+        (
+            "a vertical moved",
+            move_to(
+                vertical,
+                AnnotationAnchors::Vertical {
+                    anchor: Anchor::TimeOnly { time: 120.0 },
+                },
+            ),
+        ),
+        (
+            "a fib moved",
+            move_to(
+                mk_fib(),
+                AnnotationAnchors::FibRetracement {
+                    a: tp(5.0, 50.0),
+                    b: tp(99.0, 88.0),
+                },
+            ),
+        ),
+        (
+            "a text moved",
+            move_to(
+                text,
+                AnnotationAnchors::Text {
+                    anchor: tp(90.0, 16.0),
+                },
+            ),
+        ),
+        {
+            let ann = mk_rectangle();
+            let op = ChartCommand::SetZOrder {
+                id: ann.id,
+                z_index: 7,
+            };
+            ("a rectangle reordered", (ann, op))
+        },
+        (
+            "a position moved",
+            move_to(
+                mk_position(),
+                AnnotationAnchors::Position {
+                    entry: tp(30.0, 101.0),
+                    end: Anchor::TimeOnly { time: 120.0 },
+                    stop: 100.5,
+                    target: 104.0,
+                },
+            ),
+        ),
+    ] {
+        let mut stack = UndoStack::new();
+        let mut state = ChartObjectState::new();
+        let id = ann.id;
+        state.add(Box::new(ann)).expect("seed");
+        let before = obj_json(&state, id);
+
+        // Snapshot BEFORE apply (caller contract).
+        let snapshot = state.objects[&id].snapshot();
+        op.apply(&mut state, None).expect(case);
+        stack.record_with_snapshot(op, mk_source(), Some(snapshot));
+        let after = obj_json(&state, id);
+        assert_ne!(before, after, "{case}: the edit changed the drawing");
+
+        stack.undo(&mut state, None).expect(case);
+        assert_eq!(
+            obj_json(&state, id),
+            before,
+            "{case}: undo restores the prior state byte-identically"
+        );
+
+        stack.redo(&mut state, None).expect(case);
+        assert_eq!(
+            obj_json(&state, id),
+            after,
+            "{case}: redo re-applies byte-identically"
+        );
+    }
+}
+
+#[test]
+fn undo_without_a_fitting_snapshot_applies_nothing_and_still_steps_back() {
+    let absent = ObjectId::new();
+    let mut reorder = UndoStack::new();
+    reorder.record(
+        ChartCommand::SetZOrder {
+            id: absent,
+            z_index: 9,
+        },
+        mk_source(),
+    );
+
+    let mut update = UndoStack::new();
+    update.record_with_snapshot(
         ChartCommand::UpdateAnnotation {
-            id,
+            id: absent,
             patch: AnnotationPatch {
                 visible: Some(false),
                 ..Default::default()
             },
         },
         mk_source(),
-        Some(indicator_snapshot),
+        Some(mk_snapshot(absent, 0)),
     );
-    let result = stack.undo(&mut state, None);
-    assert!(result.is_ok(), "payload-mismatch undo is a graceful no-op");
-    assert_eq!(stack.cursor(), 0, "cursor still decrements");
+
+    let mut moved = ChartObjectState::new();
+    let ann = mk_rectangle();
+    let held = ann.id;
+    moved.add(Box::new(ann)).expect("seed");
+    let new_anchors = ChartCommand::SetAnchors {
+        id: held,
+        anchors: AnnotationAnchors::Rectangle {
+            a: tp(1.0, 2.0),
+            b: tp(3.0, 4.0),
+        },
+    };
+    new_anchors.apply(&mut moved, None).expect("apply");
+    let mut anchors = UndoStack::new();
+    anchors.record_with_snapshot(new_anchors, mk_source(), None);
+
+    let drawings = |state: &ChartObjectState| -> Vec<serde_json::Value> {
+        state
+            .objects
+            .keys()
+            .map(|id| obj_json(state, *id))
+            .collect()
+    };
+    for (case, id, mut state, mut stack) in [
+        (
+            "a reorder without one",
+            absent,
+            ChartObjectState::new(),
+            reorder,
+        ),
+        (
+            "a drawing's update with an indicator's",
+            absent,
+            ChartObjectState::new(),
+            update,
+        ),
+        ("new anchors without one", held, moved, anchors),
+    ] {
+        let before = drawings(&state);
+        assert_eq!(stack.cursor(), 1, "{case}");
+        // On an object the state does not hold, any inverse applied would error.
+        stack.undo(&mut state, None).expect(case);
+        assert_eq!(drawings(&state), before, "{case}: state unchanged");
+        assert_eq!(stack.cursor(), 0, "{case}: cursor still decremented");
+
+        stack.record(ChartCommand::SetVisible { id, visible: true }, mk_source());
+        let applied = stack.undo(&mut state, None);
+        assert!(
+            applied.is_err() || drawings(&state) != before,
+            "{case}: an inverse that is applied shows"
+        );
+    }
 }
 
 #[test]

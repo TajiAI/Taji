@@ -118,13 +118,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_write_replaces_the_file_whole_and_leaves_no_temp() {
+    fn an_atomic_write_replaces_the_file_whole_or_leaves_it_as_it_was() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let target = dir.path().join("deep/er/state.json");
         write_atomic(&target, b"one").expect("creates its directory");
         write_atomic(&target, b"two").expect("replaces");
         assert_eq!(fs::read(&target).unwrap(), b"two");
         assert!(!target.with_extension("json.tmp").exists());
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let target = dir.path().join("state.json");
+        fs::create_dir(&target).unwrap();
+        assert!(write_atomic(&target, b"x").is_err());
+        assert!(target.is_dir());
     }
 
     #[cfg(unix)]
@@ -139,15 +145,6 @@ mod tests {
         write_owner_only(&target, b"x").expect("writes");
         let mode = fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-    }
-
-    #[test]
-    fn a_target_that_cannot_be_replaced_is_left_as_it_was() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let target = dir.path().join("state.json");
-        fs::create_dir(&target).unwrap();
-        assert!(write_atomic(&target, b"x").is_err());
-        assert!(target.is_dir());
     }
 
     #[test]

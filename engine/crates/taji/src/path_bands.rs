@@ -354,70 +354,48 @@ mod tests {
     }
 
     /// The `desk-study` fixture's card, forming at its last line: the nearest
-    /// days' lines lead each row, in the card's order.
+    /// days' lines lead each row, in the card's order. Where its lines times
+    /// offsets pass the layer's instance cap, the far end is cut; `n` and
+    /// `inside` still count every one.
     #[test]
-    fn the_nearest_days_lines_come_first() {
+    fn the_nearest_days_lines_come_first_and_the_layer_cap_cuts_from_the_far_end() {
         let fixture: Value =
             serde_json::from_str(include_str!("../tests/fixtures/wire/desk-study.json")).unwrap();
-        let mut card: Card = serde_json::from_value(fixture["card"].clone()).unwrap();
-        let paths = card.rows[0].paths.as_mut().unwrap();
-        let at = paths.lines.last().unwrap().at;
-        paths.today = Some(crate::study::path::Today {
-            symbol: "equity:AAPL".into(),
-            at,
-            offset: 0,
-            price: 100.0,
-            ret: 0.0,
-            through_utc: at,
-            percentile: None,
-        });
-        let paths = card.rows[0].paths.clone().unwrap();
-        let days = &card.near.as_ref().unwrap().days;
-        let bands = bands(&card, &crate::it("equity:AAPL"));
-        assert_eq!(bands.len(), 7);
-        for (k, band) in bands.iter().enumerate() {
-            assert_eq!((band.near, band.inside), (5, 23));
-            assert_eq!(band.lines.len(), paths.lines.len());
-            for (day, got) in days.iter().zip(&band.lines) {
-                let line = paths.lines.iter().find(|l| l.at == day.at).unwrap();
-                assert!((got - 100.0 * (1.0 + line.returns[k])).abs() < 1e-9);
+        for (case, at_least) in [("its own lines", 0), ("lines past the cap", 150_000)] {
+            let mut card: Card = serde_json::from_value(fixture["card"].clone()).unwrap();
+            let paths = card.rows[0].paths.as_mut().unwrap();
+            let at = paths.lines.last().unwrap().at;
+            paths.today = Some(crate::study::path::Today {
+                symbol: "equity:AAPL".into(),
+                at,
+                offset: 0,
+                price: 100.0,
+                ret: 0.0,
+                through_utc: at,
+                percentile: None,
+            });
+            let first = paths.lines.clone();
+            while paths.lines.len() < at_least {
+                paths.lines.extend(first.iter().cloned());
             }
-        }
-    }
-
-    /// A study whose lines times offsets pass the layer's instance cap keeps
-    /// the nearest days' lines that fit; `n` and `inside` still count every one.
-    #[test]
-    fn lines_past_the_layer_cap_are_cut_from_the_far_end() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/wire/desk-study.json")).unwrap();
-        let mut card: Card = serde_json::from_value(fixture["card"].clone()).unwrap();
-        let paths = card.rows[0].paths.as_mut().unwrap();
-        let at = paths.lines.last().unwrap().at;
-        paths.today = Some(crate::study::path::Today {
-            symbol: "equity:AAPL".into(),
-            at,
-            offset: 0,
-            price: 100.0,
-            ret: 0.0,
-            through_utc: at,
-            percentile: None,
-        });
-        let first = paths.lines.clone();
-        while paths.lines.len() < 150_000 {
-            paths.lines.extend(first.iter().cloned());
-        }
-        let (n, whole) = (paths.n, paths.lines.len());
-        let days = card.near.as_ref().unwrap().days.clone();
-        let bands = bands(&card, &crate::it("equity:AAPL"));
-        assert_eq!(bands.len(), 7);
-        for (k, band) in bands.iter().enumerate() {
-            assert!(band.lines.len() < whole);
-            assert!(band.lines.len() * bands.len() <= 500_000);
-            assert_eq!((band.n, band.near), (n, 5));
-            for (day, got) in days.iter().zip(&band.lines) {
-                let line = first.iter().find(|l| l.at == day.at).unwrap();
-                assert!((got - 100.0 * (1.0 + line.returns[k])).abs() < 1e-9);
+            let (n, whole) = (paths.n, paths.lines.len());
+            let days = card.near.as_ref().unwrap().days.clone();
+            let bands = bands(&card, &crate::it("equity:AAPL"));
+            assert_eq!(bands.len(), 7, "{case}");
+            for (k, band) in bands.iter().enumerate() {
+                assert_eq!((band.n, band.near, band.inside), (n, 5, 23), "{case}");
+                if at_least == 0 {
+                    assert_eq!(band.lines.len(), whole, "{case}");
+                } else {
+                    assert_eq!(band.lines.len(), 499_000 / bands.len(), "{case}");
+                }
+                for (day, got) in days.iter().zip(&band.lines) {
+                    let line = first.iter().find(|l| l.at == day.at).unwrap();
+                    assert!(
+                        (got - 100.0 * (1.0 + line.returns[k])).abs() < 1e-9,
+                        "{case}: offset {k}"
+                    );
+                }
             }
         }
     }

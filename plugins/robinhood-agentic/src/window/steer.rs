@@ -87,48 +87,35 @@ mod tests {
     const S: Duration = Duration::from_secs(1);
 
     #[test]
-    fn the_21st_steer_in_a_minute_is_capped_until_the_first_ages_out() {
-        let t0 = Instant::now();
-        let mut budget = Budget::default();
-        for i in 0..20 {
-            assert_eq!(budget.spend(t0 + i * S), Ok(()), "steer {i}");
+    fn the_21st_steer_in_a_minute_and_the_1001st_in_a_day_are_capped_until_the_first_ages_out() {
+        for (cap, steers, every, refused_at, span) in [
+            (Cap::Minute, 20, S, 30 * S, 60 * S),
+            (Cap::Day, 1000, 3 * S, 3600 * S, 24 * 3600 * S),
+        ] {
+            let t0 = Instant::now();
+            let mut budget = Budget::default();
+            for i in 0..steers {
+                assert_eq!(budget.spend(t0 + i * every), Ok(()), "{cap:?}: steer {i}");
+            }
+            let capped = |until| Blocked::Capped { cap, until };
+            let first = capped(t0 + span);
+            assert_eq!(budget.spend(t0 + refused_at), Err(first), "{cap:?}");
+            assert_eq!(
+                budget.capped(t0 + span - S),
+                Some(first),
+                "{cap:?}: refused, not spent"
+            );
+            assert_eq!(
+                budget.spend(t0 + span),
+                Ok(()),
+                "{cap:?}: the first aged out"
+            );
+            assert_eq!(
+                budget.spend(t0 + span),
+                Err(capped(t0 + every + span)),
+                "{cap:?}: the second ages out next"
+            );
         }
-        let capped = Blocked::Capped {
-            cap: Cap::Minute,
-            until: t0 + 60 * S,
-        };
-        assert_eq!(budget.spend(t0 + 30 * S), Err(capped));
-        assert_eq!(
-            budget.capped(t0 + 59 * S),
-            Some(capped),
-            "refused, not spent"
-        );
-        assert_eq!(budget.spend(t0 + 60 * S), Ok(()), "the first aged out");
-        assert_eq!(
-            budget.spend(t0 + 60 * S),
-            Err(Blocked::Capped {
-                cap: Cap::Minute,
-                until: t0 + 61 * S
-            }),
-            "the second ages out next"
-        );
-    }
-
-    #[test]
-    fn the_1001st_steer_in_a_day_is_capped_until_the_first_ages_out() {
-        let t0 = Instant::now();
-        let mut budget = Budget::default();
-        for i in 0..1000 {
-            assert_eq!(budget.spend(t0 + i * 3 * S), Ok(()), "steer {i}");
-        }
-        let day = 24 * 3600 * S;
-        let capped = Blocked::Capped {
-            cap: Cap::Day,
-            until: t0 + day,
-        };
-        assert_eq!(budget.spend(t0 + 3600 * S), Err(capped));
-        assert_eq!(budget.capped(t0 + day - S), Some(capped));
-        assert_eq!(budget.spend(t0 + day), Ok(()), "the first aged out");
     }
 
     #[test]

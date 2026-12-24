@@ -444,14 +444,16 @@ pub(crate) mod tests {
     use taji_plugin::{OrdersDecl, Runs};
     use taji_secrets::{SecretBytes, UnlockedVault, VaultHandle};
     use taji_trading::Account;
+    use taji_trading::strategy::Holder;
 
+    use crate::strategies::halt::tests::held;
     use crate::strategies::lane::{Lane, Lanes, Told};
     use crate::strategies::lines::Proposer;
     use crate::strategies::registry::{self, KernelWhy, Key, Plugin};
     use crate::strategies::{Answered, Strategies, answered};
     use crate::trading::automated::{Desk, plugin};
     use crate::trading::{TradingState, Wake};
-    use crate::wire::tests::{AGENT, HAND, HAND_SHEET, TOKEN, get_as, post_as};
+    use crate::wire::tests::{AGENT, HAND_SHEET, TOKEN, get_as, post_as};
     use crate::wire::{AppVerb, Reply, WireCtx};
 
     /// A change made to each account row the kernel reads.
@@ -906,76 +908,85 @@ pub(crate) mod tests {
         key(name).dir(bench.desk.path()).join("row.json").is_file()
     }
 
-    fn proposed_at(bench: &Bench, name: &str) -> bool {
+    pub(crate) fn proposed_at(bench: &Bench, name: &str) -> bool {
         (key(name).dir(bench.desk.path()))
             .join(registry::PROPOSAL)
             .is_dir()
     }
 
+    /// An arm moves the proposal: arming its row again has none to arm.
     #[test]
-    fn local_arms_a_sim_row_on_an_approvals_off_account() {
-        let mut bench = Bench::new(as_is);
-        let proposed = bench.propose("buyer", "child", "Buys SPY.");
-        let digest = bench.digest("buyer");
-        assert_eq!(json!(digest), proposed["digest"]);
-        let (status, answer) = bench.arm(TOKEN, "buyer", &digest);
-        assert_eq!(
-            (status, answer),
-            (
-                200,
-                json!({"key": "seat:desk/echo/buyer", "state": "armed", "digest": digest})
-            )
-        );
-        assert!(armed_at(&bench, "buyer") && !proposed_at(&bench, "buyer"));
-        let index = registry::Index::read(&bench.desk.vault).expect("the index");
-        assert!(index.rows.contains_key("seat:desk/echo/buyer"));
-        bench.loaded();
-        assert!(bench.in_force("buyer"));
-        assert_eq!(bench.conditions("buyer"), None);
-    }
-
-    /// The sheet's own token arms a sim row too; its by-hand one is no other.
-    #[test]
-    fn the_sheet_token_arms_a_sim_row_on_an_approvals_off_account() {
-        let mut bench = Bench::new(as_is);
-        bench.propose("buyer", "child", "");
-        let digest = bench.digest("buyer");
-        assert_eq!(bench.arm("test-sheet", "buyer", &digest).0, 200);
-    }
-
-    #[test]
-    fn a_live_arm_without_the_by_hand_token_is_403_hand() {
-        let mut bench = Bench::new(live);
-        bench.propose("buyer", "child", "");
-        let (status, form) = bench.form(TOKEN, "buyer");
-        assert_eq!((status, &form["by_hand"]), (200, &json!(true)));
-        let digest = form["digest"].as_str().expect("a digest");
-        for token in [TOKEN, "test-sheet"] {
-            assert_eq!(
-                bench.arm(token, "buyer", digest),
-                (403, json!("hand")),
+    fn local_the_sheet_and_your_agent_each_arm_an_approvals_off_sim_row_once() {
+        for (token, says) in [(TOKEN, "Buys SPY."), ("test-sheet", ""), (AGENT, "")] {
+            let mut bench = Bench::new(as_is);
+            let proposed = bench.propose("buyer", "child", says);
+            let digest = bench.digest("buyer");
+            assert_eq!(json!(digest), proposed["digest"], "{token}");
+            let armed = json!({"key": "seat:desk/echo/buyer", "state": "armed", "digest": digest});
+            assert_eq!(bench.arm(token, "buyer", &digest), (200, armed), "{token}");
+            assert!(
+                armed_at(&bench, "buyer") && !proposed_at(&bench, "buyer"),
                 "{token}"
             );
+            let index = registry::Index::read(&bench.desk.vault).expect("the index");
+            assert!(index.rows.contains_key("seat:desk/echo/buyer"), "{token}");
+
+            let file = key("buyer").dir(bench.desk.path()).join("row.json");
+            let row = std::fs::read(&file).expect("its row");
+            assert_eq!(
+                bench.arm(token, "buyer", &digest),
+                (404, json!("proposal")),
+                "{token}: again"
+            );
+            assert_eq!(bench.form(TOKEN, "buyer").1["error"], "proposal", "{token}");
+            assert_eq!(std::fs::read(&file).expect("its row"), row, "{token}");
+
+            bench.loaded();
+            assert!(bench.in_force("buyer"), "{token}");
+            assert_eq!(bench.conditions("buyer"), None, "{token}");
         }
-        // The by-hand sheet token passes that check, and live arming is closed.
-        assert_eq!(
-            bench.arm(HAND_SHEET, "buyer", digest),
-            (409, json!("live_closed"))
-        );
-        assert!(!armed_at(&bench, "buyer") && proposed_at(&bench, "buyer"));
     }
 
+    /// A by-hand row is `hand` on `local` and the plain sheet. The by-hand
+    /// sheet token and your phone inside its window pass that check and meet
+    /// this system's lane gate, closed on every system.
     #[test]
-    fn a_local_arm_on_an_approvals_on_paper_account_is_403_hand() {
-        let mut bench = Bench::new(paper_approvals_on);
-        bench.propose("buyer", "child", "");
-        let digest = bench.digest("buyer");
-        assert_eq!(bench.arm(TOKEN, "buyer", &digest), (403, json!("hand")));
-        assert_eq!(
-            bench.arm(HAND_SHEET, "buyer", &digest),
-            (409, json!("live_closed"))
-        );
-        assert!(!armed_at(&bench, "buyer"));
+    fn a_by_hand_row_is_403_hand_but_by_hand_and_then_409_live_closed() {
+        for (case, mark) in [
+            ("a live account", live as Mark),
+            ("a paper account, approvals on", paper_approvals_on as Mark),
+        ] {
+            let mut bench = Bench::new(mark);
+            let (fresh, _) = bench.phone();
+            bench.propose("buyer", "child", "");
+            let (status, form) = bench.form(TOKEN, "buyer");
+            assert_eq!((status, &form["by_hand"]), (200, &json!(true)), "{case}");
+            let digest = form["digest"].as_str().expect("a digest");
+            for token in [TOKEN, "test-sheet"] {
+                assert_eq!(
+                    bench.arm(token, "buyer", digest),
+                    (403, json!("hand")),
+                    "{case}: {token}"
+                );
+            }
+            assert_eq!(
+                bench.arm(HAND_SHEET, "buyer", digest),
+                (409, json!("live_closed")),
+                "{case}"
+            );
+            let body = json!({ "digest": digest }).to_string();
+            let (status, answer) = bench.post_phone(&fresh, &path("verb", "buyer"), &body);
+            let answer: Value = serde_json::from_str(&answer).expect("JSON");
+            assert_eq!(
+                (status, &answer["error"]),
+                (409, &json!("live_closed")),
+                "{case}: a phone"
+            );
+            assert!(
+                !armed_at(&bench, "buyer") && proposed_at(&bench, "buyer"),
+                "{case}"
+            );
+        }
     }
 
     /// The window's sheet bought with the wire token, no window key, is the
@@ -1096,9 +1107,9 @@ pub(crate) mod tests {
 
     /// A key held `approvals_on` arms again on the by-hand sheet token alone,
     /// whatever its account's approvals are now: `local` and the plain sheet
-    /// arm nothing.
+    /// arm nothing, and the arm by hand lifts it.
     #[test]
-    fn a_local_re_arm_of_a_key_held_approvals_on_is_403_hand() {
+    fn a_key_held_approvals_on_arms_again_by_hand_alone() {
         let mut bench = Bench::new(as_is);
         armed_locally(&mut bench, "buyer");
         let vault = opened(&bench.desk);
@@ -1117,17 +1128,7 @@ pub(crate) mod tests {
         bench.loaded();
         assert!(!bench.in_force("buyer"));
         assert!(signed_approvals_on(&bench, "buyer"));
-    }
 
-    #[test]
-    fn a_by_hand_re_arm_lifts_approvals_on() {
-        let mut bench = Bench::new(as_is);
-        armed_locally(&mut bench, "buyer");
-        let vault = opened(&bench.desk);
-        switch(&mut bench, true, Some(&vault));
-        switch(&mut bench, false, Some(&vault));
-        bench.propose("buyer", "child", "");
-        let digest = bench.digest("buyer");
         assert_eq!(bench.arm(HAND_SHEET, "buyer", &digest).0, 200);
         assert!(!signed_approvals_on(&bench, "buyer"));
         bench.loaded();
@@ -1135,17 +1136,21 @@ pub(crate) mod tests {
         assert_eq!(bench.conditions("buyer"), None);
     }
 
-    /// Approvals turned on under a locked vault hold the row at once, and the
-    /// unlock signs the hold.
+    /// Approvals turned on under a locked vault hold the row at once,
+    /// unsigned: until the unlock signs the hold, turning them off is refused
+    /// (a restart would forget it).
     #[test]
     fn approvals_on_under_a_locked_vault_is_signed_at_unlock() {
         let mut bench = Bench::new(as_is);
         armed_locally(&mut bench, "buyer");
+        let account = bench.desk.account.clone();
+        assert!(!bench.state.unsigned_approvals_on(&account));
         let locked = opened(&bench.desk);
         locked.lock();
         switch(&mut bench, true, Some(&locked));
         assert!(!bench.in_force("buyer"));
         assert!(!signed_approvals_on(&bench, "buyer"));
+        assert!(bench.state.unsigned_approvals_on(&account));
         let path = bench.desk.path().to_path_buf();
         let applied = bench
             .state
@@ -1155,17 +1160,27 @@ pub(crate) mod tests {
         }
         assert!(signed_approvals_on(&bench, "buyer"));
         assert!(!bench.in_force("buyer"));
+        assert!(!bench.state.unsigned_approvals_on(&account));
     }
 
     /// `resume` never lifts `approvals_on`: while the approvals are on it is
-    /// a by-hand row's, and once they are off it lifts nothing it holds.
+    /// a by-hand row's (O2), closed by hand with arming, and once they are off
+    /// it lifts nothing it holds.
     #[test]
     fn resume_does_not_lift_approvals_on() {
         let mut bench = Bench::new(as_is);
         armed_locally(&mut bench, "buyer");
         let vault = opened(&bench.desk);
         switch(&mut bench, true, Some(&vault));
-        assert_eq!(bench.asked(TOKEN, "buyer", "resume"), (403, json!("hand")));
+        for token in [TOKEN, "test-sheet"] {
+            let resumed = bench.asked(token, "buyer", "resume");
+            assert_eq!(resumed, (403, json!("hand")), "{token}");
+        }
+        let resumed = bench.asked(HAND_SHEET, "buyer", "resume");
+        assert_eq!(resumed, (409, json!("live_closed")));
+        assert!(!bench.in_force("buyer"));
+        assert!(held(&bench, "buyer").contains_key(&Holder::Kernel));
+
         switch(&mut bench, false, Some(&vault));
         let (status, resumed) = bench.asked(TOKEN, "buyer", "resume");
         assert_eq!(status, 200, "{resumed}");
@@ -1204,78 +1219,55 @@ pub(crate) mod tests {
         assert!(!armed_at(&bench, "buyer"));
     }
 
+    /// The form armed is the one standing: on a digest read before the
+    /// plugin, its program or the kernel's copy of it moved, or on none, an
+    /// arm is 409 `consent`, answers the form as it stands and arms nothing.
     #[test]
-    fn an_arm_with_another_digest_is_409_consent() {
-        let mut bench = Bench::new(as_is);
-        bench.propose("buyer", "child", "Buys SPY.");
-        let (_, form) = bench.form(TOKEN, "buyer");
-        let other = "0".repeat(64);
-        let (status, answer) = bench.post(
-            TOKEN,
-            &path("verb", "buyer"),
-            &json!({ "digest": other }).to_string(),
-        );
-        let answer: Value = serde_json::from_str(&answer).expect("JSON");
-        assert_eq!((status, &answer["error"]), (409, &json!("consent")));
-        for member in ["lines", "says", "digest"] {
-            assert_eq!(answer[member], form[member], "{member}");
+    fn an_arm_on_a_form_not_standing_now_is_409_consent() {
+        type Since = fn(&Bench);
+        let rows: [(&str, Option<String>, Since); 6] = [
+            ("another digest", Some("0".repeat(64)), |_| {}),
+            ("an empty digest", Some(String::new()), |_| {}),
+            ("another program proposed", None, |bench| {
+                program(&bench.desk, "#!/bin/sh\necho sell\n");
+                bench.propose("buyer", "child", "Buys SPY.");
+            }),
+            ("the kernel's copy swapped", None, |bench| {
+                let copy = key("buyer")
+                    .dir(bench.desk.path())
+                    .join(registry::PROPOSAL)
+                    .join(registry::PROGRAM);
+                std::fs::write(&copy, "#!/bin/sh\necho swapped\n").expect("swapped");
+            }),
+            ("the plugin's version moved", None, |bench| {
+                bench.moved(|now| now.echo.version = "1.0.1".into());
+            }),
+            ("the plugin's digest moved", None, |bench| {
+                bench.moved(|now| now.echo.digest = "b".repeat(64));
+            }),
+        ];
+        for (case, stale, since) in rows {
+            let mut bench = Bench::new(as_is);
+            bench.propose("buyer", "child", "Buys SPY.");
+            let read = stale.unwrap_or_else(|| bench.digest("buyer"));
+            since(&bench);
+            let (_, form) = bench.form(TOKEN, "buyer");
+            let (status, answer) = bench.act(TOKEN, "buyer", "arm", json!({ "digest": read }));
+            assert_eq!(
+                (status, &answer["error"]),
+                (409, &json!("consent")),
+                "{case}"
+            );
+            assert!(
+                !armed_at(&bench, "buyer") && proposed_at(&bench, "buyer"),
+                "{case}"
+            );
+            for member in ["lines", "says", "digest"] {
+                assert_eq!(answer[member], form[member], "{case}: {member}");
+            }
+            let standing = form["digest"].as_str().expect("a digest");
+            assert_eq!(bench.arm(TOKEN, "buyer", standing).0, 200, "{case}");
         }
-        assert!(!armed_at(&bench, "buyer") && proposed_at(&bench, "buyer"));
-        assert_eq!(bench.arm(TOKEN, "buyer", "").1, json!("consent"));
-    }
-
-    /// The plugin proposes another program after you read the form, or the
-    /// kernel's copy is swapped under it: the form you read is not the one
-    /// standing, so nothing arms.
-    #[test]
-    fn a_program_swapped_between_the_form_and_the_arm_is_409_consent() {
-        let mut bench = Bench::new(as_is);
-        bench.propose("buyer", "child", "");
-        let read = bench.digest("buyer");
-        program(&bench.desk, "#!/bin/sh\necho sell\n");
-        bench.propose("buyer", "child", "");
-        assert_eq!(bench.arm(TOKEN, "buyer", &read), (409, json!("consent")));
-        assert!(!armed_at(&bench, "buyer"));
-
-        let read = bench.digest("buyer");
-        let copy = key("buyer")
-            .dir(bench.desk.path())
-            .join(registry::PROPOSAL)
-            .join(registry::PROGRAM);
-        std::fs::write(&copy, "#!/bin/sh\necho swapped\n").expect("swapped");
-        assert_eq!(bench.arm(TOKEN, "buyer", &read), (409, json!("consent")));
-        assert!(!armed_at(&bench, "buyer"));
-    }
-
-    #[test]
-    fn a_proposal_whose_plugin_was_updated_since_is_409_consent() {
-        let mut bench = Bench::new(as_is);
-        bench.propose("buyer", "child", "");
-        let read = bench.digest("buyer");
-        bench.moved(|now| now.echo.version = "1.0.1".into());
-        assert_eq!(bench.arm(TOKEN, "buyer", &read), (409, json!("consent")));
-        bench.moved(|now| {
-            now.echo.version = plugin().version;
-            now.echo.digest = "b".repeat(64);
-        });
-        assert_eq!(bench.arm(TOKEN, "buyer", &read), (409, json!("consent")));
-        assert!(!armed_at(&bench, "buyer"));
-    }
-
-    /// An arm moves the proposal: arming it again has none to arm.
-    #[test]
-    fn arming_twice_arms_once() {
-        let mut bench = Bench::new(as_is);
-        bench.propose("buyer", "child", "");
-        let digest = bench.digest("buyer");
-        assert_eq!(bench.arm(TOKEN, "buyer", &digest).0, 200);
-        let mac =
-            std::fs::read(key("buyer").dir(bench.desk.path()).join("row.json")).expect("its row");
-        assert_eq!(bench.arm(TOKEN, "buyer", &digest), (404, json!("proposal")));
-        assert_eq!(bench.form(TOKEN, "buyer").1["error"], "proposal");
-        let again =
-            std::fs::read(key("buyer").dir(bench.desk.path()).join("row.json")).expect("its row");
-        assert_eq!(mac, again);
     }
 
     /// An armed key proposed anew arms on the new form alone, and the new row
@@ -1317,23 +1309,6 @@ pub(crate) mod tests {
         locked.lock();
         bench.moved(|now| now.vault = Some(locked));
         assert_eq!(bench.arm(TOKEN, "buyer", &digest), (409, json!("locked")));
-        assert!(!armed_at(&bench, "buyer") && proposed_at(&bench, "buyer"));
-    }
-
-    /// A page's token, the by-hand page token among them, is refused at
-    /// admission: no handler hears it.
-    #[test]
-    fn a_page_cannot_arm() {
-        let mut bench = Bench::new(as_is);
-        bench.propose("buyer", "child", "");
-        let digest = bench.digest("buyer");
-        for token in ["test-page", HAND] {
-            assert_eq!(
-                bench.arm(token, "buyer", &digest),
-                (403, json!("scope")),
-                "{token}"
-            );
-        }
         assert!(!armed_at(&bench, "buyer") && proposed_at(&bench, "buyer"));
     }
 

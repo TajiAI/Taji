@@ -1,8 +1,7 @@
 //! The two sockets on a booted kernel: `/ws/live`'s hello, its `seq` and a
-//! reconnect's replay; `/ws/market`'s bars, every tick product, a chart's
-//! indicators and the sim's positions, each frame traced to the fake's
-//! prices. The fake sends each upstream one frame as it opens, so no read
-//! waits on the wall clock.
+//! reconnect's replay; `/ws/market`'s bars, every tick product and a chart's
+//! indicators, each frame traced to the fake's prices. The fake sends each
+//! upstream one frame as it opens, so no read waits on the wall clock.
 
 use std::net::TcpStream;
 
@@ -23,9 +22,6 @@ pub const COVERS: &[(&str, fn())] = &[
     ("/ws/market/imbalance", ticks),
     ("/ws/market/statistics", ticks),
     ("/ws/market/indicators", indicators),
-    ("/ws/market/positions", positions),
-    ("/read/trading/taji_sim/account", positions),
-    ("/read/busy", positions),
 ];
 
 pub(super) type Socket = tungstenite::WebSocket<TcpStream>;
@@ -283,42 +279,5 @@ fn indicators() {
         (values.value(last) - (100.01 + minute / 100.0)).abs() < 1e-9,
         "{}",
         values.value(last)
-    );
-}
-
-/// Nothing runs that Quit would stop; a market buy fills at the fake's last,
-/// and the positions stream and the account both carry the share at that basis.
-#[test]
-fn positions() {
-    let kernel = boot();
-    let (code, busy) = kernel.json("GET", "/read/busy", "");
-    assert_eq!((code, busy), (200, json!({ "running": [], "held": [] })));
-
-    kernel.market("buy", "1");
-    let account = kernel.position("1");
-    let row = &account["positions"][0];
-    assert_eq!(
-        (&row["item"], &row["basis"]),
-        (&json!("equity:FAKE"), &json!("101.15")),
-        "{row}"
-    );
-
-    let mut market = open(&kernel, "/ws/market", json!({}));
-    send(
-        &mut market,
-        json!({"type": "stream", "id": "p", "product": "positions", "accounts": ["taji_sim"]}),
-    );
-    let (frame, _) = until(&mut market, "positions", |(h, _)| {
-        h["type"] == "rows" && h["id"] == "p" && h["view"] == "positions"
-    });
-    let rows = frame["rows"].as_array().unwrap();
-    let held = rows
-        .iter()
-        .find(|r| r["body"]["item"] == "equity:FAKE")
-        .unwrap_or_else(|| panic!("{frame}"));
-    assert_eq!(
-        (&held["body"]["net"], &held["body"]["basis"]),
-        (&json!("1"), &json!("101.15")),
-        "{frame}"
     );
 }

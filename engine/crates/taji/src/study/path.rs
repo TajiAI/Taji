@@ -519,32 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lines_lows_and_highs_are_stored_and_not_served() {
-        let (bars, entries) = planted(3);
-        let dir = tempfile::tempdir().unwrap();
-        let host = IndicatorHost::of(defs::DEFS);
-        let read = |_: &crate::data::SubscriptionKey, _: i64, _: i64| Ok(bars.to_vec().into());
-        let cx = context(dir.path(), &host, &read, bars.last().unwrap().time + 86_400);
-        let ran = run::run(
-            spec(
-                json!({"events": {"list": listed(&bars, &entries)}, "measure": {"path": {"span": [5, 10]}}}),
-            ),
-            &cx,
-        )
-        .expect("runs");
-        let stored = crate::study::runs::study(dir.path(), ran.id.parse().unwrap()).unwrap();
-        let card = stored.card.as_ref().unwrap();
-        let line = &card.rows[0].paths.as_ref().unwrap().lines[2];
-        // Each bar ranges 0.1% either side of its close.
-        for (k, ret) in line.returns.iter().enumerate() {
-            assert!((line.reach.highs[k] - ((1.0 + ret) * 1.001 - 1.0)).abs() < 1e-9);
-            assert!((line.reach.lows[k] - ((1.0 + ret) * 0.999 - 1.0)).abs() < 1e-9);
-        }
-        assert!(!serde_json::to_string(&stored).unwrap().contains("reach"));
-    }
-
-    #[test]
-    fn a_kept_file_with_a_line_missing_its_reach_is_refused() {
+    fn a_lines_lows_and_highs_are_stored_not_served_and_a_file_missing_one_is_refused() {
         let (bars, entries) = planted(3);
         let dir = tempfile::tempdir().unwrap();
         let host = IndicatorHost::of(defs::DEFS);
@@ -558,7 +533,17 @@ mod tests {
         )
         .expect("runs");
         let read = || crate::study::runs::study(dir.path(), ran.id.parse().unwrap()).unwrap();
-        assert_eq!(read().refused, None);
+        let stored = read();
+        assert_eq!(stored.refused, None);
+        let card = stored.card.as_ref().unwrap();
+        let line = &card.rows[0].paths.as_ref().unwrap().lines[2];
+        // Each bar ranges 0.1% either side of its close.
+        for (k, ret) in line.returns.iter().enumerate() {
+            assert!((line.reach.highs[k] - ((1.0 + ret) * 1.001 - 1.0)).abs() < 1e-9);
+            assert!((line.reach.lows[k] - ((1.0 + ret) * 0.999 - 1.0)).abs() < 1e-9);
+        }
+        assert!(!serde_json::to_string(&stored).unwrap().contains("reach"));
+
         let path = (dir.path().join(crate::desks_dir::STUDIES)).join(format!("{}.json", ran.id));
         let mut body: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -669,51 +654,45 @@ mod tests {
         );
     }
 
+    /// Under the floor a path has no quantiles, and the text lists each case
+    /// by its day and figure, as the card's cases do.
     #[test]
     fn under_the_floor_a_path_lists_its_cases_without_quantiles_or_distribution() {
-        let (bars, entries) = planted(29);
-        let card = card(
-            spec(
-                json!({"events": {"list": listed(&bars, &entries)}, "measure": {"path": {"span": [5, 10]}}}),
-            ),
-            &bars,
-        );
-        let row = &card.rows[0];
-        assert!(matches!(row.scored.finding, Finding::Insufficient { .. }));
-        let paths = row.paths.as_ref().expect("a path study");
-        assert_eq!(
-            (paths.n, paths.quantiles.as_ref(), &row.distribution),
-            (29, None, &None)
-        );
-        assert_eq!(paths.cases.len(), 29);
-        assert_eq!((paths.lines.len(), paths.inside), (29, None));
-        assert_eq!(paths.cases[3].returns.len(), 16);
-        assert_eq!(paths.today.as_ref().and_then(|t| t.percentile), None);
-        assert!(
-            card.text()
-                .contains("29 periods, under 30, each case listed singly")
-        );
-    }
-
-    /// Under the floor, the text lists each case by its day and figure, as
-    /// the card's cases do.
-    #[test]
-    fn under_the_floor_the_text_lists_each_case_by_its_day() {
-        let (bars, entries) = planted(12);
-        let card = card(
-            spec(
-                json!({"events": {"list": listed(&bars, &entries)}, "measure": {"path": {"span": [5, 10]}}}),
-            ),
-            &bars,
-        );
-        let text = card.text();
-        for &e in &entries[..12] {
-            let day = crate::study::card::date(bars[e].time);
-            assert!(
-                text.lines()
-                    .any(|line| line.contains(&day) && line.contains('%')),
-                "{day}: {text}"
+        for n in [29, 12] {
+            let (bars, entries) = planted(n);
+            let card = card(
+                spec(
+                    json!({"events": {"list": listed(&bars, &entries)}, "measure": {"path": {"span": [5, 10]}}}),
+                ),
+                &bars,
             );
+            let row = &card.rows[0];
+            assert!(
+                matches!(row.scored.finding, Finding::Insufficient { .. }),
+                "{n} periods"
+            );
+            let paths = row.paths.as_ref().expect("a path study");
+            assert_eq!(
+                (paths.n, paths.quantiles.as_ref(), &row.distribution),
+                (n, None, &None)
+            );
+            assert_eq!(paths.cases.len(), n);
+            assert_eq!((paths.lines.len(), paths.inside), (n, None));
+            assert_eq!(paths.cases[3].returns.len(), 16);
+            assert_eq!(paths.today.as_ref().and_then(|t| t.percentile), None);
+            let text = card.text();
+            assert!(
+                text.contains(&format!("{n} periods, under 30, each case listed singly")),
+                "{text}"
+            );
+            for &e in &entries[..n] {
+                let day = crate::study::card::date(bars[e].time);
+                assert!(
+                    text.lines()
+                        .any(|line| line.contains(&day) && line.contains('%')),
+                    "{day}: {text}"
+                );
+            }
         }
     }
 
@@ -823,13 +802,22 @@ mod tests {
         }))
     }
 
+    /// A session whose last bar held ends before its close is still forming:
+    /// it is no outcome and no period but a path's `today`, which a stored
+    /// study places among its periods' mean paths at the offset it has
+    /// reached.
     #[test]
-    fn a_path_over_the_session_horizon_counts_closed_sessions_and_forms_today() {
+    fn over_the_session_horizon_a_forming_session_is_today_and_no_period() {
         let (bars, list) = hourly(40, 3);
+        let forward = card(
+            spec(json!({"events": {"list": list, "timeframe": "1h"}, "horizons": "session"})),
+            &bars,
+        );
+        assert_eq!(forward.rows[0].scored.events, 40, "{}", forward.text());
+
         let card = card(session_path(list), &bars);
         let row = &card.rows[0];
         assert_eq!(row.scored.horizon, Horizon::Session);
-        // The forming session has not closed: no outcome, no period.
         assert_eq!((row.scored.events, row.scored.all.n), (40, 40));
         let paths = row.paths.as_ref().expect("a path study");
         assert_eq!(paths.n, 40);
@@ -847,20 +835,12 @@ mod tests {
             text.contains("Session: returns at the session's end in 1% bins from "),
             "{text}"
         );
-    }
 
-    /// A stored study places `today` among its periods' mean paths at the offset it has reached.
-    #[test]
-    fn a_stored_study_places_today_among_its_periods_at_its_offset() {
-        let (bars, list) = hourly(40, 3);
-        let card = card(session_path(list), &bars);
-        let paths = card.rows[0].paths.as_ref().expect("a path study");
-        let today = paths.today.clone().expect("the forming session");
         let moved = Today {
             offset: 1,
             ret: 0.0,
             percentile: None,
-            ..today
+            ..today.clone()
         };
         let placed = placed(&moved, &paths.lines, paths.span[0]);
         let column: Vec<f64> = paths
@@ -870,7 +850,6 @@ mod tests {
             .collect();
         assert_eq!(placed.percentile, Some(stat::percentile(0.0, &column)));
         assert_eq!((placed.offset, placed.ret), (1, 0.0));
-        assert_eq!(paths.lines.len(), 40);
     }
 
     /// An entry whose span runs past its session's close scores to the close
@@ -890,18 +869,6 @@ mod tests {
         let opens: Vec<i64> = (10..40).map(|i| bars[7 * i].time).collect();
         let ats: Vec<i64> = paths.lines.iter().map(|line| line.at).collect();
         assert_eq!(ats, opens);
-    }
-
-    /// A session whose last bar held ends before its close is still forming:
-    /// no outcome to its close, and no base bar.
-    #[test]
-    fn a_session_still_forming_scores_nothing_to_its_close() {
-        let (bars, list) = hourly(40, 3);
-        let card = card(
-            spec(json!({"events": {"list": list, "timeframe": "1h"}, "horizons": "session"})),
-            &bars,
-        );
-        assert_eq!(card.rows[0].scored.events, 40, "{}", card.text());
     }
 
     /// A read moves `today` through its session, never past the span.

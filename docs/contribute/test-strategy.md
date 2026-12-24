@@ -54,9 +54,17 @@ Noon in New York on Wednesday 16 December 2026, always. No test runs on the real
 
 A test that fails at some hour is fixed by pinning what it reads. Never rerun it at a better hour, skip it by the clock, or step around the refusal that caught it.
 
+## When is a new check a new test?
+
+When it proves a new rule. A new input to a rule that a test already proves is a row of that test's table; one more fact of an act a test already performs is an assertion in it. The suite reached 12,000 Rust tests by writing one function per input: 20 of them refused an unknown member, each on another route. Every test is compiled into one program per crate on one core, so a copy costs each pull request, not just its reader.
+
+- A row carries a short name, and every assertion in the loop prints it: a failure must say which row. Where a row waits on something, print the name before the wait, since a hang prints nothing after.
+- Each row holds its own exact expected value. Never weaken `assert_eq!(err, X)` to `is_err()` so that rows share a shape.
+- A test stays apart when its failure would mean something else: another rule, another stage, another process-wide state (a `static`, an environment variable, a notice given once).
+
 ## How do you know a test still tests something?
 
-A bug fix lands with a regression test seen failing before the fix. A test you rewrite to wait on an event, or to drive a field instead of a clock, is checked the same way: break the behaviour it covers for one run, watch it fail, put it back. A test that cannot fail proves nothing, and one that asserted the wrong value locks the bug in: the intent-id test asserted the polluted id 3, so it passed over the bug it was written to catch.
+A bug fix lands with a regression test, or a row of one, seen failing before the fix. A test you rewrite to wait on an event, or to drive a field instead of a clock, is checked the same way: break the behaviour it covers for one run, watch it fail, put it back. A test that cannot fail proves nothing, and one that asserted the wrong value locks the bug in: the intent-id test asserted the polluted id 3, so it passed over the bug it was written to catch.
 
 ## What happens when a test flakes?
 

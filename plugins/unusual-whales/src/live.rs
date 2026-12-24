@@ -465,20 +465,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_drop_says_shut_and_the_redial_joins_again() {
-        let (stream, queue) = queued();
-        let mut first = listen(&queue);
-        let mut spy = stream.subscribe("SPY");
-        assert_eq!(first.hears().await, joined("SPY"));
-        let mut second = listen(&queue);
-        drop(first);
-        assert_eq!(spy.recv().await, Ok(Heard::Shut(RECONNECTING.into())));
-        assert_eq!(second.hears().await, joined("SPY"));
-        second.say(print("SPY", "a"));
-        assert!(matches!(spy.recv().await, Ok(Heard::Print(p)) if p["id"] == "a"));
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_refused_handshake_is_the_plans_refusal() {
         let (stream, queue) = queued();
         queue
@@ -522,19 +508,38 @@ mod tests {
         assert!(matches!(qqq.recv().await, Ok(Heard::Print(p)) if p["id"] == "b"));
     }
 
+    /// Silence is a ping, then a drop once no pong answers it.
     #[tokio::test(start_paused = true)]
-    async fn a_silent_socket_is_pinged_then_redialled() {
-        let (stream, queue) = queued();
-        let mut first = listen(&queue);
-        let mut spy = stream.subscribe("SPY");
-        assert_eq!(first.hears().await, joined("SPY"));
-        let start = Instant::now();
-        assert!(matches!(first.hears().await, Message::Ping(_)));
-        assert_eq!(start.elapsed(), PING_AFTER);
-        let mut second = listen(&queue);
-        assert_eq!(spy.recv().await, Ok(Heard::Shut(RECONNECTING.into())));
-        assert_eq!(start.elapsed(), PING_AFTER + PONG_WITHIN);
-        assert_eq!(second.hears().await, joined("SPY"));
+    async fn a_silent_or_dropped_socket_says_shut_and_the_redial_joins_again() {
+        for (case, silent) in [("silent", true), ("dropped", false)] {
+            let (stream, queue) = queued();
+            let mut first = listen(&queue);
+            let mut spy = stream.subscribe("SPY");
+            assert_eq!(first.hears().await, joined("SPY"), "{case}");
+            let start = Instant::now();
+            if silent {
+                assert!(matches!(first.hears().await, Message::Ping(_)));
+                assert_eq!(start.elapsed(), PING_AFTER);
+            }
+            let mut second = listen(&queue);
+            if !silent {
+                drop(first);
+            }
+            assert_eq!(
+                spy.recv().await,
+                Ok(Heard::Shut(RECONNECTING.into())),
+                "{case}"
+            );
+            if silent {
+                assert_eq!(start.elapsed(), PING_AFTER + PONG_WITHIN);
+            }
+            assert_eq!(second.hears().await, joined("SPY"), "{case}");
+            second.say(print("SPY", "a"));
+            assert!(
+                matches!(spy.recv().await, Ok(Heard::Print(p)) if p["id"] == "a"),
+                "{case}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

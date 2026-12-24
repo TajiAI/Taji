@@ -114,45 +114,96 @@ fn of(def: &str) -> jsonschema::Validator {
 
 #[test]
 fn a_read_its_rows_and_its_refusal_validate() {
-    let read = json!({ "id": 7, "read": {
-        "source": "outsider", "product": "index_daily", "class": "index", "asked": "$TOY",
-        "from": 1_704_067_200, "to": null, "limit": null, "words": {},
-    }});
-    if let Err(e) = of("KernelMessage").validate(&read) {
-        panic!("{e}");
+    let read = |product: &str, class: &str, asked: &str| {
+        json!({ "id": 7, "read": {
+            "source": "outsider", "product": product, "class": class, "asked": asked,
+            "from": 1_704_067_200, "to": null, "limit": null, "words": {},
+        }})
+    };
+    for message in [
+        read("index_daily", "index", "$TOY"),
+        read("earnings", "equity", "TOY"),
+    ] {
+        if let Err(e) = of("KernelMessage").validate(&message) {
+            panic!("{message}: {e}");
+        }
     }
-    let rows = [
+    let days = [
         json!({ "symbol": "$TOY", "ts_utc": 1_704_153_600, "open": "10.0", "high": "11.0",
             "low": "9.5", "close": "10.5", "knowable_utc": 1_704_254_400 }),
         json!({ "symbol": "$TOY", "ts_utc": 1_704_240_000, "open": null, "high": null,
             "low": null, "close": "10.75", "knowable_utc": 1_704_340_800 }),
     ];
-    let answer = json!({ "id": 7, "ok": { "rows": rows } });
+    let answer = json!({ "id": 7, "ok": { "rows": days } });
     let refusal = json!({ "id": 8, "refusal":
         { "status": 404, "error": "not_listed", "reason": "outsider lists no $NOPE" } });
     for message in [&answer, &refusal] {
         if let Err(e) = of("PluginMessage").validate(message) {
-            panic!("{e}");
+            panic!("{message}: {e}");
         }
     }
-    let row = of("IndexDailyRow");
-    for one in &rows {
-        if let Err(e) = row.validate(one) {
-            panic!("{e}");
+    let reports = [
+        json!({ "symbol": "TOY", "ts_utc": 1_706_140_800, "report_date": "2024-01-25",
+            "knowable_utc": 1_706_216_700, "timing": "amc", "fiscal_year": 2023, "fiscal_period": "Q4",
+            "eps_estimate": "2.00", "eps_actual": "2.10", "revenue_estimate": "2150000000",
+            "revenue_actual": "2210000000", "verified": true }),
+        json!({ "symbol": "TOY", "ts_utc": 1_714_003_200, "report_date": "2024-04-25",
+            "knowable_utc": 1_706_216_700, "eps_actual": null }),
+    ];
+    let with = |row: &Value, key: &str, value: Value| {
+        let mut one = row.clone();
+        one[key] = value;
+        one
+    };
+    let without = |row: &Value, key: &str| {
+        let mut one = row.clone();
+        one.as_object_mut().unwrap().remove(key);
+        one
+    };
+    let (day, report) = (&days[0], &reports[0]);
+    for (def, rows, bad) in [
+        (
+            "IndexDailyRow",
+            &days,
+            vec![
+                (with(day, "volume", json!(1)), "an extra key"),
+                (with(day, "close", json!(10.5)), "a price as a JSON number"),
+                (without(day, "knowable_utc"), "no knowable_utc"),
+            ],
+        ),
+        (
+            "EarningsRow",
+            &reports,
+            vec![
+                (
+                    with(report, "eps_surprise", json!("0.10")),
+                    "a kernel column",
+                ),
+                (
+                    with(report, "eps_actual", json!(2.1)),
+                    "a decimal as a JSON number",
+                ),
+                (without(report, "ts_utc"), "no ts_utc"),
+                (without(report, "report_date"), "no report_date"),
+                (with(report, "knowable_utc", json!(0)), "knowable_utc 0"),
+                (
+                    with(report, "fiscal_period", json!("FY")),
+                    "fiscal_period FY",
+                ),
+                (with(report, "timing", json!("dmh")), "timing dmh"),
+            ],
+        ),
+    ] {
+        let validator = of(def);
+        for row in rows {
+            if let Err(e) = validator.validate(row) {
+                panic!("{def}: {e}");
+            }
+        }
+        for (row, why) in bad {
+            assert!(validator.validate(&row).is_err(), "{def}: {why}");
         }
     }
-    let mut extra = rows[0].clone();
-    extra["volume"] = json!(1);
-    assert!(row.validate(&extra).is_err(), "a row with an extra key");
-    let mut float = rows[0].clone();
-    float["close"] = json!(10.5);
-    assert!(row.validate(&float).is_err(), "a price as a JSON number");
-    let mut missing = rows[0].clone();
-    missing.as_object_mut().unwrap().remove("knowable_utc");
-    assert!(
-        row.validate(&missing).is_err(),
-        "a row without knowable_utc"
-    );
 }
 
 #[test]
@@ -186,50 +237,6 @@ fn a_throws_refusal_carries_its_place_as_at() {
             of("PluginMessage").validate(&message).is_err(),
             "an at with {what}"
         );
-    }
-}
-
-#[test]
-fn an_earnings_read_and_its_rows_validate() {
-    let read = json!({ "id": 7, "read": {
-        "source": "outsider", "product": "earnings", "class": "equity", "asked": "TOY",
-        "from": 1_704_067_200, "to": null, "limit": null, "words": {},
-    }});
-    if let Err(e) = of("KernelMessage").validate(&read) {
-        panic!("{e}");
-    }
-    let reported = json!({ "symbol": "TOY", "ts_utc": 1_706_140_800, "report_date": "2024-01-25",
-        "knowable_utc": 1_706_216_700, "timing": "amc", "fiscal_year": 2023, "fiscal_period": "Q4",
-        "eps_estimate": "2.00", "eps_actual": "2.10", "revenue_estimate": "2150000000",
-        "revenue_actual": "2210000000", "verified": true });
-    let scheduled = json!({ "symbol": "TOY", "ts_utc": 1_714_003_200, "report_date": "2024-04-25",
-        "knowable_utc": 1_706_216_700, "eps_actual": null });
-    let row = of("EarningsRow");
-    for one in [&reported, &scheduled] {
-        if let Err(e) = row.validate(one) {
-            panic!("{e}");
-        }
-    }
-    let with = |key: &str, value: Value| {
-        let mut one = reported.clone();
-        one[key] = value;
-        one
-    };
-    let without = |key: &str| {
-        let mut one = reported.clone();
-        one.as_object_mut().unwrap().remove(key);
-        one
-    };
-    for (bad, why) in [
-        (with("eps_surprise", json!("0.10")), "a kernel column"),
-        (with("eps_actual", json!(2.1)), "a decimal as a JSON number"),
-        (without("ts_utc"), "no ts_utc"),
-        (without("report_date"), "no report_date"),
-        (with("knowable_utc", json!(0)), "knowable_utc 0"),
-        (with("fiscal_period", json!("FY")), "fiscal_period FY"),
-        (with("timing", json!("dmh")), "timing dmh"),
-    ] {
-        assert!(row.validate(&bad).is_err(), "{why}");
     }
 }
 
@@ -456,74 +463,30 @@ fn a_link_step_refuses_the_kernels_ids() {
 }
 
 #[test]
-fn an_ask_and_its_answers_validate() {
+fn each_ask_and_its_answers_validate() {
     let get = json!({ "ask": 0, "get": { "product": "bars", "query": "symbols=index:$TOY" } });
-    if let Err(e) = of("PluginMessage").validate(&get) {
-        panic!("{e}");
-    }
-    let ok = json!({ "ask": 0, "ok": {
-        "status": 200, "content_type": "application/vnd.apache.arrow.stream", "body_b64": "QUJD",
-    }});
-    let refusal = json!({ "ask": 1, "refusal": { "status": 403, "error": "not_granted",
-        "reason": "p's manifest does not grant reads of `bars`: add it to [grants] reads" } });
-    let kernel = of("KernelMessage");
-    for message in [&ok, &refusal] {
-        if let Err(e) = kernel.validate(message) {
-            panic!("{e}");
-        }
-    }
-    assert!(
-        of("PluginMessage")
-            .validate(&json!({ "ask": 0, "get": { "product": "bars" } }))
-            .is_err(),
-        "a get without its query"
-    );
-}
-
-#[test]
-fn a_scan_its_frames_and_its_end_validate() {
-    let plugin = of("PluginMessage");
-    let ask = json!({ "ask": 2, "scan": { "product": "chains", "symbols": ["equity:SPY"],
+    let scan = json!({ "ask": 2, "scan": { "product": "chains", "symbols": ["equity:SPY"],
         "at": 1_791_470_000, "from": 1_791_000_000, "provider": "alpaca", "credit": 16 } });
+    let held = json!({ "ask": 3, "held": { "product": "chains", "symbols": ["equity:SPY"] } });
+    let buy = json!({ "ask": 4, "buy": { "call": 12, "product": "chains", "dry_run": true,
+        "query": { "symbols": "equity:SPY", "from": "2026-10-01" } } });
+    let document = json!({ "ask": 5, "document": { "desk": "D1", "name": "plan.md" } });
+    let plugin = of("PluginMessage");
     for message in [
-        &ask,
+        &get,
+        &scan,
         &json!({ "more": { "scan": 2, "credit": 4 } }),
         &json!({ "stop": { "scan": 2 } }),
+        &held,
+        &buy,
+        &document,
     ] {
         if let Err(e) = plugin.validate(message) {
             panic!("{message}: {e}");
         }
     }
-    let mut past = ask.clone();
-    past["scan"]["credit"] = json!(17);
-    assert!(plugin.validate(&past).is_err(), "a credit past 16");
-    let kernel = of("KernelMessage");
     let missing = json!({ "product": "chains", "symbol": "equity:QQQ", "timeframe": null,
         "error": { "error": "fetch_first", "reason": "not held" }, "status": 409 });
-    for message in [
-        json!({ "ask": 2, "ok": { "scan": 2 } }),
-        json!({ "scan": 2, "seq": 1, "symbol": "equity:SPY", "knowable_utc": 1_791_470_000,
-            "rows": [{ "contract": "SPY261120C00500000" }] }),
-        json!({ "scan": 2, "end": null, "missing": [missing] }),
-        json!({ "scan": 2, "end": { "status": 409, "error": "moving", "reason": "scan again" },
-            "missing": [] }),
-    ] {
-        if let Err(e) = kernel.validate(&message) {
-            panic!("{message}: {e}");
-        }
-    }
-}
-
-#[test]
-fn a_held_ask_and_its_answer_validate() {
-    let plugin = of("PluginMessage");
-    let ask = json!({ "ask": 3, "held": { "product": "chains", "symbols": ["equity:SPY"] } });
-    if let Err(e) = plugin.validate(&ask) {
-        panic!("{ask}: {e}");
-    }
-    let mut unknown = ask.clone();
-    unknown["held"]["at"] = json!(1_791_470_000);
-    assert!(plugin.validate(&unknown).is_err(), "a held naming at");
     let chain = json!({ "dataset": "chains:alpaca:equity:SPY",
         "product": "chains", "provider": "alpaca", "symbol": "equity:SPY", "timeframe": null,
         "adjustment": "raw", "rows": 2,
@@ -531,74 +494,76 @@ fn a_held_ask_and_its_answer_validate() {
     let series = json!({ "dataset": "series:edge@2", "product": "series",
         "provider": null, "symbol": "series:edge@2", "timeframe": null, "adjustment": null,
         "rows": 12, "spans": [{ "from": 1_767_225_600, "to": 1_768_262_401, "session": null }] });
-    let mut stamped = chain.clone();
-    stamped["version"] = json!(7);
-    let answer = json!({ "ask": 3, "ok": { "rows": [chain, series] } });
+    let sha = "4b7d2a0e8e6e3d1f7c9f8a1b2c3d4e5f60718293a4b5c6d7e8f90123456789ab";
+    let file = json!({ "ask": 5, "ok": { "name": "plan.md", "sha256": sha, "bytes_b64": "QUJD" } });
     let kernel = of("KernelMessage");
-    if let Err(e) = kernel.validate(&answer) {
-        panic!("{answer}: {e}");
+    for message in [
+        &json!({ "ask": 0, "ok": { "status": 200,
+            "content_type": "application/vnd.apache.arrow.stream", "body_b64": "QUJD" } }),
+        &json!({ "ask": 1, "refusal": { "status": 403, "error": "not_granted",
+            "reason": "p's manifest does not grant reads of `bars`: add it to [grants] reads" } }),
+        &json!({ "ask": 2, "ok": { "scan": 2 } }),
+        &json!({ "scan": 2, "seq": 1, "symbol": "equity:SPY", "knowable_utc": 1_791_470_000,
+            "rows": [{ "contract": "SPY261120C00500000" }] }),
+        &json!({ "scan": 2, "end": null, "missing": [missing] }),
+        &json!({ "scan": 2, "end": { "status": 409, "error": "moving", "reason": "scan again" },
+            "missing": [] }),
+        &json!({ "ask": 3, "ok": { "rows": [chain, series] } }),
+        &json!({ "ask": 4, "ok": { "fetched": { "cost_usd": "1.5", "spent_usd": "0" } } }),
+        &file,
+    ] {
+        if let Err(e) = kernel.validate(message) {
+            panic!("{message}: {e}");
+        }
     }
-    let stamped = json!({ "ask": 3, "ok": { "rows": [stamped] } });
-    assert!(
-        kernel.validate(&stamped).is_err(),
-        "a held row naming a version"
-    );
-}
-
-#[test]
-fn a_buy_ask_and_its_answer_validate() {
-    let plugin = of("PluginMessage");
-    let ask = json!({ "ask": 4, "buy": { "call": 12, "product": "chains", "dry_run": true,
-        "query": { "symbols": "equity:SPY", "from": "2026-10-01" } } });
-    if let Err(e) = plugin.validate(&ask) {
-        panic!("{ask}: {e}");
+    let with = |message: &Value, part: &str, key: &str, value: Value| {
+        let mut one = message.clone();
+        one[part][key] = value;
+        one
+    };
+    let without = |message: &Value, part: &str, key: &str| {
+        let mut one = message.clone();
+        one[part].as_object_mut().unwrap().remove(key);
+        one
+    };
+    for (bad, what) in [
+        (without(&get, "get", "query"), "a get without its query"),
+        (with(&scan, "scan", "credit", json!(17)), "a credit past 16"),
+        (
+            with(&held, "held", "at", json!(1_791_470_000)),
+            "a held naming at",
+        ),
+        (without(&buy, "buy", "call"), "a buy naming no call"),
+        (
+            with(&document, "document", "path", json!("documents/plan.md")),
+            "a document naming a path",
+        ),
+        (
+            without(&document, "document", "name"),
+            "a document naming no file",
+        ),
+    ] {
+        assert!(plugin.validate(&bad).is_err(), "{what}");
     }
     for word in ["desk_id", "product", "dry_run"] {
-        let mut named = ask.clone();
+        let mut named = buy.clone();
         named["buy"]["query"][word] = json!("D2");
         assert!(plugin.validate(&named).is_err(), "a query naming {word}");
     }
-    let mut callless = ask.clone();
-    callless["buy"].as_object_mut().unwrap().remove("call");
-    assert!(plugin.validate(&callless).is_err(), "a buy naming no call");
-    let answer = json!({ "ask": 4, "ok": { "fetched": { "cost_usd": "1.5", "spent_usd": "0" } } });
-    if let Err(e) = of("KernelMessage").validate(&answer) {
-        panic!("{answer}: {e}");
+    let mut stamped = chain.clone();
+    stamped["version"] = json!(7);
+    for (bad, what) in [
+        (
+            json!({ "ask": 3, "ok": { "rows": [stamped] } }),
+            "a held row naming a version",
+        ),
+        (
+            with(&file, "ok", "sha256", json!(sha.to_uppercase())),
+            "a sha256 not lowercase hex",
+        ),
+    ] {
+        assert!(kernel.validate(&bad).is_err(), "{what}");
     }
-}
-
-#[test]
-fn a_document_ask_and_its_answer_validate() {
-    let plugin = of("PluginMessage");
-    let ask = json!({ "ask": 5, "document": { "desk": "D1", "name": "plan.md" } });
-    if let Err(e) = plugin.validate(&ask) {
-        panic!("{ask}: {e}");
-    }
-    let mut pathed = ask.clone();
-    pathed["document"]["path"] = json!("documents/plan.md");
-    assert!(
-        plugin.validate(&pathed).is_err(),
-        "a document naming a path"
-    );
-    let mut nameless = ask.clone();
-    nameless["document"].as_object_mut().unwrap().remove("name");
-    assert!(
-        plugin.validate(&nameless).is_err(),
-        "a document naming no file"
-    );
-    let sha = "4b7d2a0e8e6e3d1f7c9f8a1b2c3d4e5f60718293a4b5c6d7e8f90123456789ab";
-    let answer =
-        json!({ "ask": 5, "ok": { "name": "plan.md", "sha256": sha, "bytes_b64": "QUJD" } });
-    let kernel = of("KernelMessage");
-    if let Err(e) = kernel.validate(&answer) {
-        panic!("{answer}: {e}");
-    }
-    let mut upper = answer.clone();
-    upper["ok"]["sha256"] = json!(sha.to_uppercase());
-    assert!(
-        kernel.validate(&upper).is_err(),
-        "a sha256 not lowercase hex"
-    );
 }
 
 #[test]

@@ -467,21 +467,20 @@ pub(crate) mod tests {
     }
 
     /// A Desk may write again the custom it already holds, though a built-in
-    /// of that name came since; no other Desk may take the name.
+    /// of that name came since; no other Desk may take the name, nor one a
+    /// plugin's script has, switched off or not.
     #[test]
-    fn a_desk_writes_its_own_again_under_a_registered_name() {
+    fn a_name_is_the_desks_own_or_free_else_refused_naming_who_has_it() {
+        let script = |name: &str| Version {
+            name: name.into(),
+            n: 1,
+            source: "".into(),
+            manifest: Some(manifest()),
+            held: None,
+        };
         let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
         let desk = DeskId::new();
-        host.customs.insert(
-            Some(desk),
-            Version {
-                name: "ema".into(),
-                n: 1,
-                source: "".into(),
-                manifest: Some(manifest()),
-                held: None,
-            },
-        );
+        host.customs.insert(Some(desk), script("ema"));
         assert_eq!(named(&host, desk, "ema"), Ok(()));
         assert_eq!(named(&host, desk, "pulse"), Ok(()));
         let taken = |name| {
@@ -498,20 +497,8 @@ pub(crate) mod tests {
                 "{name}"
             );
         }
-    }
-
-    /// A name a plugin's script has is refused naming the plugin, switched off
-    /// or not.
-    #[test]
-    fn a_plugins_indicator_name_is_refused_naming_the_plugin() {
-        let script = Version {
-            name: "hello_rsi".into(),
-            n: 1,
-            source: "".into(),
-            manifest: Some(manifest()),
-            held: None,
-        };
         for enabled in [Ok(()), Err("disabled".to_string())] {
+            let case = format!("the plugin's switch: {enabled:?}");
             let owner = taji_indicators_host::Owner {
                 plugin: "hello".into(),
                 version: "0.1.0".into(),
@@ -519,12 +506,13 @@ pub(crate) mod tests {
             };
             let host = taji_indicators_host::IndicatorHost::new(
                 Vec::new(),
-                vec![(script.clone(), owner)],
+                vec![(script("hello_rsi"), owner)],
                 Vec::new(),
             );
             assert_eq!(
                 named(&host, DeskId::new(), "hello_rsi"),
-                Err("hello_rsi is an indicator of the plugin hello: choose another".into())
+                Err("hello_rsi is an indicator of the plugin hello: choose another".into()),
+                "{case}"
             );
         }
     }
@@ -545,65 +533,43 @@ pub(crate) mod tests {
         assert_eq!(customs.latest(Some(desk.id), "pulse").map(|v| v.n), Some(2));
     }
 
+    /// After a seat of an older version, a write runs the head it answers and
+    /// clears the seat: a new source's own version, or the head it repeats.
     #[test]
-    fn a_write_after_a_seat_runs_the_new_head() {
-        let (dir, customs, desk) = (
-            tempfile::tempdir().unwrap(),
-            Customs::default(),
-            DeskId::new(),
-        );
-        let at = dir.path().join(desks_dir::INDICATORS).join("pulse");
-        assert_eq!(
-            store_as(&customs, desk, dir.path(), "one"),
-            ("pulse@1".into(), true)
-        );
-        assert_eq!(
-            store_as(&customs, desk, dir.path(), "two"),
-            ("pulse@2".into(), true)
-        );
-        let seated = seat(&customs, desk, dir.path(), "pulse", 1).expect("seated");
-        assert_eq!((seated.head, seated.seated), (Some(2), Some(1)));
-        assert_eq!(running(&customs, desk), Some(1));
+    fn a_write_after_a_seat_runs_the_head() {
+        for (case, source, head) in [("a new source", "three", 3_u32), ("the head's", "two", 2)] {
+            let (dir, customs, desk) = (
+                tempfile::tempdir().unwrap(),
+                Customs::default(),
+                DeskId::new(),
+            );
+            let at = dir.path().join(desks_dir::INDICATORS).join("pulse");
+            for (source, definition, changed) in [
+                ("one", "pulse@1", true),
+                ("two", "pulse@2", true),
+                ("two", "pulse@2", false),
+            ] {
+                assert_eq!(
+                    store_as(&customs, desk, dir.path(), source),
+                    (definition.to_string(), changed),
+                    "{case}"
+                );
+            }
+            let seated = seat(&customs, desk, dir.path(), "pulse", 1).expect("seated");
+            assert_eq!((seated.head, seated.seated), (Some(2), Some(1)), "{case}");
+            assert_eq!(running(&customs, desk), Some(1), "{case}");
 
-        assert_eq!(
-            store_as(&customs, desk, dir.path(), "three"),
-            ("pulse@3".into(), true)
-        );
-        assert_eq!(running(&customs, desk), Some(3));
-        assert_eq!(desks_dir::seated(&at), None);
-        assert_eq!(
-            desks_dir::versions(&at, desks_dir::INDICATOR_FILES).seated,
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn a_write_identical_to_the_head_clears_the_seat() {
-        let (dir, customs, desk) = (
-            tempfile::tempdir().unwrap(),
-            Customs::default(),
-            DeskId::new(),
-        );
-        let at = dir.path().join(desks_dir::INDICATORS).join("pulse");
-        store_as(&customs, desk, dir.path(), "one");
-        store_as(&customs, desk, dir.path(), "two");
-        assert_eq!(
-            store_as(&customs, desk, dir.path(), "two"),
-            ("pulse@2".into(), false)
-        );
-        seat(&customs, desk, dir.path(), "pulse", 1).expect("seated");
-
-        assert_eq!(
-            store_as(&customs, desk, dir.path(), "two"),
-            ("pulse@2".into(), true)
-        );
-        assert_eq!(running(&customs, desk), Some(2));
-        assert_eq!(desks_dir::seated(&at), None);
-        assert_eq!(
-            desks_dir::kept(&at, desks_dir::INDICATOR_FILES).len(),
-            2,
-            "nothing stored"
-        );
+            assert_eq!(
+                store_as(&customs, desk, dir.path(), source),
+                (format!("pulse@{head}"), true),
+                "{case}"
+            );
+            assert_eq!(running(&customs, desk), Some(head), "{case}");
+            assert_eq!(desks_dir::seated(&at), None, "{case}");
+            let held = desks_dir::versions(&at, desks_dir::INDICATOR_FILES);
+            assert_eq!(held.seated, Some(head), "{case}");
+            assert_eq!(held.versions.len(), head as usize, "{case}: what is stored");
+        }
     }
 
     #[test]

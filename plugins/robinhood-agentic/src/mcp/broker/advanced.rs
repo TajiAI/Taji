@@ -421,11 +421,14 @@ pub(super) mod tests {
     /// arguments, byte for byte.
     const SEAT_ARGUMENTS: &str = r#"{"account_number":"RH1EXAMPLE01","market_hours":"regular_hours","quantity":"10","ref_id":"01900000-0000-7000-8000-000000000001","side":"sell","stop_loss_stop_price":"90","symbol":"AAPL","take_profit_limit_price":"120","time_in_force":"gtc"}"#;
 
-    /// Each of the tool's rules refuses locally, naming what it refused.
+    /// Each of the tool's rules refuses locally, naming what it refused. Long
+    /// only: a buy closing or a sell opening is a short's OCO.
     #[test]
     fn an_oco_outside_the_tools_rules_is_refused_before_it_is_a_request() {
+        use taji_plugin::vendor::brokerage::PositionIntentEffect;
         let refusals = [
             (
+                "a part share",
                 edited(|kind| {
                     if let OrderKind::Order { qty, .. } = kind {
                         *qty = px("1.5");
@@ -435,10 +438,12 @@ pub(super) mod tests {
                 "whole positive share count",
             ),
             (
+                "a stop-limit stop-loss",
                 edited(|kind| exit_of(kind).stop.limit = Some(px("89"))),
                 "stop-market",
             ),
             (
+                "a sell's stop above its take",
                 edited(|kind| {
                     let exit = exit_of(kind);
                     (exit.take, exit.stop.price) = (Some(px("90")), px("120"));
@@ -446,6 +451,7 @@ pub(super) mod tests {
                 "take-profit is above its stop-loss",
             ),
             (
+                "the extended session",
                 edited(|kind| {
                     if let OrderKind::Order { session, .. } = kind {
                         *session = EquitySession::Extended;
@@ -454,6 +460,7 @@ pub(super) mod tests {
                 "regular_hours only",
             ),
             (
+                "an ioc",
                 edited(|kind| {
                     if let OrderKind::Order { tif, .. } = kind {
                         *tif = Tif::Ioc;
@@ -462,15 +469,36 @@ pub(super) mod tests {
                 "tif ioc",
             ),
             (
+                "no take-profit",
                 edited(|kind| exit_of(kind).take = None),
                 "take_profit_limit_price",
             ),
+            (
+                "a buy closing a short",
+                edited(|kind| {
+                    if let OrderKind::Order { side, effect, .. } = kind {
+                        (*side, *effect) = (Side::Buy, Some(PositionIntentEffect::Close));
+                    }
+                    let exit = exit_of(kind);
+                    (exit.take, exit.stop.price) = (Some(px("90")), px("120"));
+                }),
+                "does not send",
+            ),
+            (
+                "a sell opening a short",
+                edited(|kind| {
+                    if let OrderKind::Order { side, effect, .. } = kind {
+                        (*side, *effect) = (Side::Sell, Some(PositionIntentEffect::Open));
+                    }
+                }),
+                "does not send",
+            ),
         ];
-        for (intent, words) in refusals {
-            let err = order(&account(), &intent).expect_err(words);
+        for (case, intent, words) in refusals {
+            let err = order(&account(), &intent).expect_err(case);
             assert!(
                 matches!(&err, BrokerageError::Unsupported(text) if text.contains(words)),
-                "{words}: {err:?}"
+                "{case}: {err:?}"
             );
         }
         let buy = edited(|kind| {
@@ -484,35 +512,6 @@ pub(super) mod tests {
             order(&account(), &buy).is_ok(),
             "a buy's stop is above its take"
         );
-    }
-
-    /// Long only: a buy closing or a sell opening is a short's OCO, refused
-    /// before it is a request.
-    #[test]
-    fn an_oco_naming_a_short_is_refused_unsent() {
-        use taji_plugin::vendor::brokerage::PositionIntentEffect;
-        for (to, effect) in [
-            (Side::Buy, PositionIntentEffect::Close),
-            (Side::Sell, PositionIntentEffect::Open),
-        ] {
-            let intent = edited(|kind| {
-                if let OrderKind::Order {
-                    side, effect: e, ..
-                } = kind
-                {
-                    (*side, *e) = (to, Some(effect));
-                }
-                if to == Side::Buy {
-                    let exit = exit_of(kind);
-                    (exit.take, exit.stop.price) = (Some(px("90")), px("120"));
-                }
-            });
-            let err = order(&account(), &intent).expect_err("a short");
-            assert!(
-                matches!(&err, BrokerageError::Unsupported(text) if text.contains("does not send")),
-                "{to:?} {effect:?}: {err:?}"
-            );
-        }
     }
 
     /// Day is `gfd`; the pair is asked as its take limit and its stop.
@@ -594,164 +593,187 @@ pub(super) mod tests {
         groups[0].snapshot(&equity)
     }
 
-    /// A `failed` pair and its legs read as the `rejected` stadium knows, so the pair ends.
+    /// The group's word where the books use it, `failed` as the `rejected`
+    /// stadium knows; an unknown one, or none, leaves the legs to decide. The
+    /// fills are the filled leg's either way.
     #[test]
-    fn a_failed_pair_reads_as_finished() {
-        let links = [
-            linked(leg("leg-take", "failed", false, "0.00000000")),
-            linked(leg("leg-stop", "failed", true, "0.00000000")),
-        ];
-        let snap = read(pair("adv-1", Some("failed"), links), &[]).expect("a pair");
-        assert_eq!(snap.state, "rejected");
-        assert!((snap.legs.iter()).all(|leg| leg.state.as_deref() == Some("rejected")));
-    }
-
-    #[test]
-    fn a_hydrated_working_pair_is_working_and_cancelable_under_its_own_id() {
-        let snap = read(
-            pair(
-                "adv-1",
+    fn a_finished_pairs_state_is_its_groups_word_or_its_legs() {
+        const NONE: &str = "0.00000000";
+        const ALL: &str = "10.00000000";
+        const PART: &str = "2.00000000";
+        let failed = [("failed", NONE), ("failed", NONE)];
+        let take_filled = [("filled", ALL), ("cancelled", NONE)];
+        let cancelled = [("cancelled", NONE), ("cancelled", NONE)];
+        let part_filled = [("cancelled", PART), ("cancelled", NONE)];
+        for (case, group, [take, stop], state, leg_states, filled) in [
+            (
+                "both failed",
+                Some("failed"),
+                failed,
+                "rejected",
+                ["rejected", "rejected"],
                 None,
-                [
-                    linked(leg("leg-take", "confirmed", false, "0.00000000")),
-                    linked(leg("leg-stop", "confirmed", true, "0.00000000")),
-                ],
             ),
-            &[],
-        )
-        .expect("a pair");
-        assert_eq!(snap.order_id, "adv-1");
-        assert_eq!(snap.state, "confirmed", "no group state: the legs'");
-        assert!(snap.cancelable);
-        let asked = snap.asked.expect("asked");
-        assert_eq!(
-            (asked.qty, asked.limit, asked.stop),
-            (px("10"), Some(px("120")), Some(px("90")))
-        );
-        let roles: Vec<_> = snap
-            .legs
-            .iter()
-            .map(|leg| (leg.role, leg.order_id.as_deref(), leg.price))
-            .collect();
-        assert_eq!(
-            roles,
-            [
-                (Some(LegRole::Take), Some("leg-take"), Some(px("120"))),
-                (Some(LegRole::Stop), Some("leg-stop"), Some(px("90"))),
-            ]
-        );
-    }
-
-    /// A link naming its order by id alone takes its leg from the equity rows;
-    /// with none listed, the pair is loud rather than one-legged.
-    #[test]
-    fn an_id_only_link_takes_its_leg_from_the_equity_rows() {
-        let group = || {
-            pair(
-                "adv-1",
-                Some("confirmed"),
-                [
-                    linked(leg("leg-take", "confirmed", false, "0.00000000")),
-                    by_id("leg-stop"),
-                ],
-            )
-        };
-        let snap =
-            read(group(), &[leg("leg-stop", "confirmed", true, "0.00000000")]).expect("a pair");
-        let legs: Vec<_> = snap
-            .legs
-            .iter()
-            .map(|leg| (leg.role, leg.order_id.as_deref(), leg.price))
-            .collect();
-        assert_eq!(
-            legs,
-            [
-                (Some(LegRole::Take), Some("leg-take"), Some(px("120"))),
-                (Some(LegRole::Stop), Some("leg-stop"), Some(px("90"))),
-            ]
-        );
-        let err = read(group(), &[]).unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::Provider(text) if text.contains("leg-stop")),
-            "{err:?}"
-        );
-    }
-
-    /// The group's word where the books use it; an unknown one leaves the legs
-    /// to decide, and the fills are the filled leg's either way.
-    #[test]
-    fn a_pair_one_leg_of_which_filled_is_filled_for_that_leg() {
-        let legs = || {
-            [
-                linked(leg("leg-take", "filled", false, "10.00000000")),
-                linked(leg("leg-stop", "cancelled", true, "0.00000000")),
-            ]
-        };
-        for group in [Some("filled"), Some("triggered"), None] {
-            let snap = read(pair("adv-1", group, legs()), &[]).expect("a pair");
-            assert_eq!(snap.state, "filled", "{group:?}");
-            assert!(!snap.cancelable, "{group:?}");
+            (
+                "the take filled",
+                Some("filled"),
+                take_filled,
+                "filled",
+                ["filled", "cancelled"],
+                Some("10"),
+            ),
+            (
+                "the take filled, the group's word unknown",
+                Some("triggered"),
+                take_filled,
+                "filled",
+                ["filled", "cancelled"],
+                Some("10"),
+            ),
+            (
+                "the take filled, no group word",
+                None,
+                take_filled,
+                "filled",
+                ["filled", "cancelled"],
+                Some("10"),
+            ),
+            (
+                "both cancelled",
+                Some("cancelled"),
+                cancelled,
+                "cancelled",
+                ["cancelled", "cancelled"],
+                None,
+            ),
+            (
+                "both cancelled, no group word",
+                None,
+                cancelled,
+                "cancelled",
+                ["cancelled", "cancelled"],
+                None,
+            ),
+            (
+                "one cancelled and one rejected, no group word",
+                None,
+                [("cancelled", NONE), ("rejected", NONE)],
+                "rejected",
+                ["cancelled", "rejected"],
+                None,
+            ),
+            (
+                "cancelled after its take filled 2 of 10",
+                Some("cancelled"),
+                part_filled,
+                "cancelled",
+                ["cancelled", "cancelled"],
+                Some("2"),
+            ),
+            (
+                "cancelled after its take filled 2 of 10, no group word",
+                None,
+                part_filled,
+                "cancelled",
+                ["cancelled", "cancelled"],
+                Some("2"),
+            ),
+        ] {
+            let links = [
+                linked(leg("leg-take", take.0, false, take.1)),
+                linked(leg("leg-stop", stop.0, true, stop.1)),
+            ];
+            let snap = read(pair("adv-1", group, links), &[]).expect(case);
+            assert_eq!(snap.state, state, "{case}");
+            assert!(!snap.cancelable, "{case}");
+            let said: Vec<_> = snap.legs.iter().map(|leg| leg.state.as_deref()).collect();
+            assert_eq!(said, leg_states.map(Some), "{case}");
             let fills: Vec<_> = snap
                 .legs
                 .iter()
                 .flat_map(|leg| &leg.executions)
                 .map(|fill| (fill.quantity, fill.price, fill.execution_id.clone()))
                 .collect();
-            assert_eq!(fills, [(px("10"), px("120"), Some("leg-take".to_string()))]);
+            let want: Vec<_> = filled
+                .map(|qty| (px(qty), px("120"), Some("leg-take".to_string())))
+                .into_iter()
+                .collect();
+            assert_eq!(fills, want, "{case}");
         }
     }
 
+    /// A link naming its order by id alone takes its leg from the equity rows.
     #[test]
-    fn a_pair_both_legs_of_which_are_cancelled_is_cancelled() {
-        let cancelled = || {
-            [
-                linked(leg("leg-take", "cancelled", false, "0.00000000")),
-                linked(leg("leg-stop", "cancelled", true, "0.00000000")),
-            ]
-        };
-        for group in [Some("cancelled"), None] {
-            let snap = read(pair("adv-1", group, cancelled()), &[]).expect("a pair");
-            assert_eq!(snap.state, "cancelled", "{group:?}");
-            assert!(!snap.cancelable, "{group:?}");
-        }
-        let rejected = read(
-            pair(
-                "adv-1",
+    fn a_working_pair_is_cancelable_under_its_own_id_its_legs_off_its_links_or_the_equity_rows() {
+        let stop = || leg("leg-stop", "confirmed", true, "0.00000000");
+        for (case, group, stop_link, equity) in [
+            (
+                "both legs hydrated, no group state: the legs'",
                 None,
-                [
-                    linked(leg("leg-take", "cancelled", false, "0.00000000")),
-                    linked(leg("leg-stop", "rejected", true, "0.00000000")),
-                ],
+                linked(stop()),
+                Vec::new(),
             ),
-            &[],
-        )
-        .expect("a pair");
-        assert_eq!(rejected.state, "rejected");
-    }
-
-    /// A pair cancelled after its take filled 2 of 10 says cancelled, whether
-    /// the group or its legs say it.
-    #[test]
-    fn a_pair_cancelled_over_a_part_fill_says_cancelled() {
-        let legs = || {
-            [
-                linked(leg("leg-take", "cancelled", false, "2.00000000")),
-                linked(leg("leg-stop", "cancelled", true, "0.00000000")),
-            ]
-        };
-        for group in [Some("cancelled"), None] {
-            let snap = read(pair("adv-1", group, legs()), &[]).expect("a pair");
-            assert_eq!(snap.state, "cancelled", "{group:?}");
-            assert!(!snap.cancelable, "{group:?}");
+            (
+                "the stop by its id alone",
+                Some("confirmed"),
+                by_id("leg-stop"),
+                vec![stop()],
+            ),
+        ] {
+            let take_link = linked(leg("leg-take", "confirmed", false, "0.00000000"));
+            let snap = read(pair("adv-1", group, [take_link, stop_link]), &equity).expect(case);
+            assert_eq!(snap.order_id, "adv-1", "{case}");
+            assert_eq!(snap.state, "confirmed", "{case}");
+            assert!(snap.cancelable, "{case}");
+            let asked = snap.asked.expect("asked");
+            assert_eq!(
+                (asked.qty, asked.limit, asked.stop),
+                (px("10"), Some(px("120")), Some(px("90"))),
+                "{case}"
+            );
+            let legs: Vec<_> = snap
+                .legs
+                .iter()
+                .map(|leg| (leg.role, leg.order_id.as_deref(), leg.price))
+                .collect();
+            assert_eq!(
+                legs,
+                [
+                    (Some(LegRole::Take), Some("leg-take"), Some(px("120"))),
+                    (Some(LegRole::Stop), Some("leg-stop"), Some(px("90"))),
+                ],
+                "{case}"
+            );
         }
     }
 
+    /// Loud rather than one-legged.
     #[test]
-    fn a_group_with_no_links_is_loud() {
-        let err = groups(&json!({"advanced_orders": [{"id": "adv-1"}]})).unwrap_err();
-        assert!(
-            matches!(&err, BrokerageError::Provider(text) if text.contains("no advanced_order_links")),
-            "{err:?}"
+    fn a_pair_with_no_links_or_a_leg_no_equity_row_lists_is_loud() {
+        let unlisted = pair(
+            "adv-1",
+            Some("confirmed"),
+            [
+                linked(leg("leg-take", "confirmed", false, "0.00000000")),
+                by_id("leg-stop"),
+            ],
         );
+        for (case, got, words) in [
+            (
+                "no links",
+                groups(&json!({"advanced_orders": [{"id": "adv-1"}]})).map(drop),
+                "no advanced_order_links",
+            ),
+            (
+                "a leg no equity row lists",
+                read(unlisted, &[]).map(drop),
+                "leg-stop",
+            ),
+        ] {
+            assert!(
+                matches!(&got, Err(BrokerageError::Provider(text)) if text.contains(words)),
+                "{case}: {got:?}"
+            );
+        }
     }
 }

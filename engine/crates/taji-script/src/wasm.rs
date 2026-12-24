@@ -1360,58 +1360,44 @@ pub(crate) mod heavy_tests {
             .expect("the mark")
     }
 
-    /// A source or anchor input is fed per bar: a `{binding, plot}` param is no value to bind.
-    #[test]
-    fn a_source_param_naming_a_plot_instantiates() {
-        let d = def(&script(
-            "out: Plot,\n    src: Source,",
-            "let src = d.source(\"src\", \"close\");\n        let _ = d.length(\"length\", 9);\n        S { out: d.plot(\"out\", Kind::Line), src }",
-            "out.set(self.out, ctx.source(self.src));",
-        ))
-        .unwrap_or_else(|d| panic!("{d:?}"));
-        bound(
-            &d,
-            &json!({"src": {"binding": "b", "plot": "p"}, "length": 9}),
-        )
-        .unwrap();
-    }
-
     #[test]
     fn a_panic_in_the_authors_file_is_a_fault_at_its_bar_and_line() {
-        let source = plain("if ctx.index == 2 { panic!(\"stop\"); }");
-        let (line, column) = place(&source, "panic!");
         let bars = &fixture()[..5];
-        let f = instance(&source).history(bars, &[], false).unwrap_err();
-        assert_eq!(
-            f,
-            Fault {
-                kind: FaultKind::Threw,
-                message: "stop".into(),
-                at: Some(bars[2].time),
-                line: Some(line),
-                column: Some(column),
-            }
-        );
-    }
-
-    #[test]
-    fn an_overflow_in_next_faults_at_its_line() {
-        let source = plain(
-            "let big = core::hint::black_box(i64::MAX);\n        if ctx.index == 1 { out.set(self.out, (big + 1) as f64); }",
-        );
-        let (line, column) = place(&source, "(big + 1)");
-        let bars = &fixture()[..5];
-        let f = instance(&source).history(bars, &[], false).unwrap_err();
-        assert_eq!(
-            (f.kind, f.message.as_str(), f.at, f.line, f.column),
+        for (body, mark, bar, message) in [
             (
-                FaultKind::Threw,
+                "if ctx.index == 2 { panic!(\"stop\"); }",
+                "panic!",
+                2,
+                "stop",
+            ),
+            (
+                "let big = core::hint::black_box(i64::MAX);\n        if ctx.index == 1 { out.set(self.out, (big + 1) as f64); }",
+                "(big + 1)",
+                1,
                 "attempt to add with overflow",
-                Some(bars[1].time),
-                Some(line),
-                Some(column)
-            )
-        );
+            ),
+            // rustc places an index's panic at its brackets.
+            (
+                "let a = vec![0.0; 2];\n        out.set(self.out, a[ctx.index + 2]);",
+                "[ctx.index + 2]",
+                0,
+                "index out of bounds: the len is 2 but the index is 2",
+            ),
+        ] {
+            let source = plain(body);
+            let (line, column) = place(&source, mark);
+            let f = instance(&source).history(bars, &[], false).unwrap_err();
+            assert_eq!(
+                f,
+                Fault {
+                    kind: FaultKind::Threw,
+                    message: message.into(),
+                    at: Some(bars[bar].time),
+                    line: Some(line),
+                    column: Some(column),
+                }
+            );
+        }
     }
 
     const HOST: &str = r#"use taji::*;
@@ -1506,6 +1492,13 @@ taji::export!(Host);
             assert_eq!((row.values, row.paints), (values, paints));
         }
         assert_eq!(stepped.history(bars, &source, false).unwrap(), batch);
+
+        // A source input is fed per bar: a `{binding, plot}` param is no value to bind.
+        bound(
+            &d,
+            &json!({"src": {"binding": "b", "plot": "p"}, "length": 9}),
+        )
+        .unwrap();
     }
 
     const PRODUCT: &str = r#"use taji::*;
@@ -1532,11 +1525,13 @@ impl Indicator for P {
 taji::export!(P);
 "#;
 
-    /// A column handle is bound to the columns the host gives after the instance, and one the product does
-    /// not serve faults there.
+    /// A column handle is bound to the columns the host gives after the instance, none checked before; one the
+    /// product does not serve, or serves as another kind, faults there.
     #[test]
     fn a_column_handle_binds_to_the_columns_given_after_the_instance() {
-        let mut i = instance(PRODUCT);
+        let d = def(PRODUCT).unwrap_or_else(|d| panic!("{d:?}"));
+        let unset = || bound(&d, &Value::Null).unwrap();
+        let mut i = unset();
         i.columns(&json!({"p": [["m", "number"], ["n", "number"]]}))
             .unwrap();
         let bars = &fixture()[..2];
@@ -1549,9 +1544,19 @@ taji::export!(P);
         ];
         assert_eq!(i.history(bars, &feeds, false).unwrap().values, [[2.0, 4.0]]);
 
-        let mut gone = instance(PRODUCT);
-        let fault = gone.columns(&json!({"p": [["m", "number"]]})).unwrap_err();
-        assert_eq!(fault.message, "data p: toy.levels serves no column n");
+        for (columns, message) in [
+            (
+                json!({"p": [["m", "number"]]}),
+                "data p: toy.levels serves no column n",
+            ),
+            (
+                json!({"p": [["n", "list"]]}),
+                "data p: column n is a list, not a number",
+            ),
+        ] {
+            let fault = unset().columns(&columns).unwrap_err();
+            assert_eq!(fault.message, message);
+        }
     }
 
     /// A bar closing at `close`: the scripts below read no other field.
@@ -1651,56 +1656,52 @@ taji::export!(B);
         ))
     }
 
+    /// A finer series serves only intrabars and a coarser none; `.at` stops at the depth, and a bar that does not
+    /// nest has no `.forming`.
     #[test]
-    fn a_finer_series_serves_only_intrabars_and_a_coarser_none() {
-        let mut finer = series(
-            ".interval(\"1m\")",
-            "out.set(self.p, ctx.intrabars(self.a).len() as f64);\n        out.set(self.p, ctx.last(self.a).close);",
-        );
-        let mut feed = vec![NAN; 15];
-        feed[14] = 0.0;
-        threw(
-            &mut finer,
-            1.0,
-            &feed,
-            "ctx.last(a): 1m is finer than the interval it computes on: read ctx.intrabars(a)",
-        );
-        let mut coarse = series("", "out.set(self.p, ctx.intrabars(self.a).len() as f64);");
-        threw(
-            &mut coarse,
-            1.0,
-            &[NAN; 15],
-            "ctx.intrabars(a): the chart's interval is not finer than the interval it computes on",
-        );
-    }
-
-    #[test]
-    fn at_past_depth_and_a_forming_bar_that_does_not_nest_panic() {
-        let reach = || {
-            series(
+    fn a_series_read_past_what_it_serves_panics_naming_the_read() {
+        let mut finer = [NAN; 15];
+        finer[14] = 0.0;
+        let mut unnested = vec![1.0; 6];
+        unnested.extend([0.0; 8]);
+        unnested.push(NAN);
+        let reach = "if bar.close == 1.0 { out.set(self.p, ctx.at(self.a, 1).close); } else { out.set(self.p, ctx.forming(self.a).close); }";
+        for (spec, body, close, feed, message) in [
+            (
+                ".interval(\"1m\")",
+                "out.set(self.p, ctx.intrabars(self.a).len() as f64);\n        out.set(self.p, ctx.last(self.a).close);",
+                1.0,
+                &finer[..],
+                "ctx.last(a): 1m is finer than the interval it computes on: read ctx.intrabars(a)",
+            ),
+            (
                 "",
-                "if bar.close == 1.0 { out.set(self.p, ctx.at(self.a, 1).close); } else { out.set(self.p, ctx.forming(self.a).close); }",
-            )
-        };
-        let mut feed = vec![1.0; 6];
-        feed.extend([0.0; 8]);
-        feed.push(NAN);
-        threw(
-            &mut reach(),
-            1.0,
-            &feed,
-            "ctx.at(a, 1): k outside 0..0; .depth(n) on d.bars reaches further",
-        );
-        threw(
-            &mut reach(),
-            2.0,
-            &feed,
-            "ctx.forming(a): the chart's bars do not nest in the chart's interval",
-        );
+                "out.set(self.p, ctx.intrabars(self.a).len() as f64);",
+                1.0,
+                &[NAN; 15][..],
+                "ctx.intrabars(a): the chart's interval is not finer than the interval it computes on",
+            ),
+            (
+                "",
+                reach,
+                1.0,
+                &unnested[..],
+                "ctx.at(a, 1): k outside 0..0; .depth(n) on d.bars reaches further",
+            ),
+            (
+                "",
+                reach,
+                2.0,
+                &unnested[..],
+                "ctx.forming(a): the chart's bars do not nest in the chart's interval",
+            ),
+        ] {
+            threw(&mut series(spec, body), close, feed, message);
+        }
     }
 
     #[test]
-    fn an_events_entry_reads_its_date_fields_and_change() {
+    fn an_events_entry_reads_its_date_fields_and_change_and_an_unserved_field_panics_at_setup() {
         let d = def(&script(
             "p: Plot,\n    s: Events,\n    from: EventNumber,\n    to: EventNumber,",
             "let s = d.events(\"s\", Event::Splits);\n        let from = d.event_number(s, \"ratio_from\");\n        let to = d.event_number(s, \"ratio_to\");\n        S { p: d.plot(\"p\", Kind::Line), s, from, to }",
@@ -1715,10 +1716,7 @@ taji::export!(B);
         let mut i = bound(&d, &Value::Null).unwrap();
         let row = i.step(&closing(1.0), &[1.0, 2.0, 3.0, 1.0], true).unwrap();
         assert_eq!(row.values, [10000.0 + 200.0 + 3.0 + 0.5]);
-    }
 
-    #[test]
-    fn an_event_field_the_host_does_not_serve_panics_at_setup() {
         let d = def(&script(
             "",
             "let s = d.events(\"s\", Event::Dividends);\n        let _ = d.event_number(s, \"bogus\");\n        S {}",
@@ -1848,28 +1846,6 @@ taji::export!(P);
             .step(&closing(1.0), &[0.0, 0.0, 2.0, 7.0, 7.0], false)
             .unwrap();
         assert_eq!(row.values, [3.0]);
-    }
-
-    fn column(name: &str) -> Instance {
-        instance(&script(
-            "",
-            &format!(
-                "let g = d.product(\"g\", \"gex.levels\").done();\n        let _ = d.number(g, \"{name}\");\n        S {{}}"
-            ),
-            "",
-        ))
-    }
-
-    #[test]
-    fn a_setup_before_the_host_gives_columns_checks_none_and_a_column_of_another_kind_panics() {
-        column("net");
-        let fault = column("walls")
-            .columns(&json!({"g": [["walls", "list"]]}))
-            .unwrap_err();
-        assert_eq!(
-            fault.message,
-            "data g: column walls is a list, not a number"
-        );
     }
 
     const TA: &str = r#"use taji::*;
@@ -2025,30 +2001,31 @@ taji::export!(I);
         feeds
     }
 
+    /// A pool past the memory's cap runs in chunks that each end at their pool budget, and any chunks answer the
+    /// same.
     #[test]
-    fn an_intrabar_pool_past_the_cap_in_all_runs_chunk_by_chunk() {
+    fn an_intrabar_pool_past_the_cap_runs_chunk_by_chunk() {
+        let d = def(INTRABARS).unwrap_or_else(|d| panic!("{d:?}"));
+        let fresh = || bound(&d, &Value::Null).unwrap();
         let bars = walk(20_480);
         let feeds = intrabars(bars.len(), 30);
         assert!(feeds[15].len() * 8 > CAP, "{} values", feeds[15].len());
-        let batch = instance(INTRABARS).history(&bars, &feeds, false).unwrap();
+        let batch = fresh().history(&bars, &feeds, false).unwrap();
         for (i, v) in batch.values[0].iter().enumerate() {
             let n = (1 + i % 30) as f64;
             assert_eq!(*v, n * i as f64 + n * 1e6, "bar {i}");
         }
 
         let (bars, feeds) = (&bars[..1_000], intrabars(1_000, 7));
-        let one = instance(INTRABARS)
+        let one = fresh()
             .chunked(bars, &feeds, false, 1_000, Budget::History(1_000))
             .unwrap();
-        let twenty = instance(INTRABARS)
+        let twenty = fresh()
             .chunked(bars, &feeds, false, 50, Budget::History(1_000))
             .unwrap();
         assert_eq!(bits(&one.values), bits(&twenty.values));
-    }
 
-    /// 300 daily bars of 390 one-minute intrabars: 256 of them are 4.8 MB of pool, past the memory's cap.
-    #[test]
-    fn a_chunk_ends_at_its_pool_budget_so_a_days_intrabars_fit() {
+        // 300 daily bars of 390 one-minute intrabars: 256 of them are 4.8 MB of pool.
         let bars = walk(300);
         let mut feeds = vec![vec![NAN; 300]; 14];
         feeds.push(vec![390.0; 300]);
@@ -2058,11 +2035,11 @@ taji::export!(I);
                 .collect(),
         );
         assert!(feeds[15].len() / 300 * 256 * 8 > CAP);
-        let batch = instance(INTRABARS).history(&bars, &feeds, false).unwrap();
+        let batch = fresh().history(&bars, &feeds, false).unwrap();
         for (i, v) in batch.values[0].iter().enumerate() {
-            assert_eq!(*v, 390.0 * i as f64 + 390.0 * 1e6, "bar {i}");
+            assert_eq!(*v, 390.0 * i as f64 + 390.0 * 1e6, "daily bar {i}");
         }
-        let one = instance(INTRABARS)
+        let one = fresh()
             .chunked(&bars, &feeds, false, 1, Budget::History(300))
             .unwrap();
         assert_eq!(bits(&batch.values), bits(&one.values));
@@ -2379,25 +2356,6 @@ taji::export!(Forming);
         );
     }
 
-    #[test]
-    fn an_index_out_of_bounds_is_a_fault_at_the_authors_line() {
-        let source = plain("let a = vec![0.0; 2];\n        out.set(self.out, a[ctx.index + 2]);");
-        // rustc places an index's panic at its brackets.
-        let (line, column) = place(&source, "[ctx.index + 2]");
-        let bars = &fixture()[..5];
-        let f = instance(&source).history(bars, &[], false).unwrap_err();
-        assert_eq!(
-            (f.kind, f.message.as_str(), f.at, f.line, f.column),
-            (
-                FaultKind::Threw,
-                "index out of bounds: the len is 2 but the index is 2",
-                Some(bars[0].time),
-                Some(line),
-                Some(column)
-            )
-        );
-    }
-
     /// A trap that is no panic names the trap, and no line.
     #[test]
     fn a_trap_without_a_panic_is_a_fault_named_by_its_trap() {
@@ -2484,8 +2442,20 @@ taji::export!(Forming);
     }
 
     #[test]
-    fn a_module_of_two_memories_is_refused() {
+    fn a_module_of_relaxed_simd_or_of_two_memories_is_refused() {
         use wasm_encoder::{MemorySection, MemoryType};
+        let wasm = module(None, |f| {
+            f.v128_const(0)
+                .v128_const(0)
+                .v128_const(0)
+                .f32x4_relaxed_madd()
+                .drop();
+        });
+        wasmtime::Module::new(&Engine::default(), &wasm).expect("the default engine takes it");
+        let d = Def::new(&wasm).err().expect("relaxed SIMD is refused");
+        assert!(d[0].message.contains("relaxed SIMD"), "{d:?}");
+        assert_eq!((d.len(), d[0].line), (1, 0));
+
         let mut memories = MemorySection::new();
         for _ in 0..2 {
             memories.memory(MemoryType {
@@ -2500,21 +2470,6 @@ taji::export!(Forming);
         wasm.section(&memories);
         let d = compiled(&wasm.finish()).expect_err("two memories are refused");
         assert!(d[0].message.contains("multiple memories"), "{d:?}");
-    }
-
-    #[test]
-    fn a_relaxed_simd_module_is_refused() {
-        let wasm = module(None, |f| {
-            f.v128_const(0)
-                .v128_const(0)
-                .v128_const(0)
-                .f32x4_relaxed_madd()
-                .drop();
-        });
-        wasmtime::Module::new(&Engine::default(), &wasm).expect("the default engine takes it");
-        let d = Def::new(&wasm).err().expect("relaxed SIMD is refused");
-        assert!(d[0].message.contains("relaxed SIMD"), "{d:?}");
-        assert_eq!((d.len(), d[0].line), (1, 0));
     }
 
     /// A module of one function of `locals` i32s that `body` builds, and a custom section of `pad` bytes.
@@ -2545,45 +2500,9 @@ taji::export!(Forming);
         module.finish()
     }
 
-    /// Past a cap is refused with its sentence; at it, wasmtime compiles the module.
-    fn capped(past: Vec<u8>, at: Vec<u8>, sentence: &str) {
-        let d = Def::new(&past).err().expect("past the cap is refused");
-        assert_eq!(
-            (d.len(), d[0].line, d[0].message.as_str()),
-            (1, 0, sentence)
-        );
-        compiled(&at).expect("at the cap compiles");
-    }
-
+    /// Past a cap a module is refused with its sentence; at it, wasmtime compiles it.
     #[test]
-    fn a_module_past_2_mib_is_refused() {
-        let base = shaped_module(0, 0, |_| {}).len();
-        // A custom section's header at this size: its id, its size (3), and its name (4).
-        let at = shaped_module(0, MODULE_CAP - base - 8, |_| {});
-        assert_eq!(at.len(), MODULE_CAP);
-        let past = shaped_module(0, MODULE_CAP - base - 7, |_| {});
-        capped(past, at, "taji: the module: 2097153 bytes, past 2097152");
-    }
-
-    #[test]
-    fn a_function_body_past_256_kib_is_refused() {
-        // A body's bytes: its one locals declaration (3), the nops, and `end`.
-        let nops = |n: usize| {
-            shaped_module(1, 0, move |f| {
-                for _ in 0..n {
-                    f.nop();
-                }
-            })
-        };
-        capped(
-            nops(BODY_CAP - 3),
-            nops(BODY_CAP - 4),
-            "taji: the module: a function body of 262145 bytes, past 262144",
-        );
-    }
-
-    #[test]
-    fn a_br_table_past_4096_targets_is_refused() {
+    fn a_module_past_a_shape_cap_is_refused_naming_the_cap() {
         let table = |n: usize| {
             shaped_module(0, 0, move |f| {
                 f.block(wasm_encoder::BlockType::Empty)
@@ -2592,20 +2511,48 @@ taji::export!(Forming);
                     .end();
             })
         };
-        capped(
-            table(4097),
-            table(4096),
-            "taji: the module: a br_table of 4097 targets, past 4096",
-        );
-    }
-
-    #[test]
-    fn a_function_past_50000_locals_is_refused() {
-        capped(
-            shaped_module(50_001, 0, |_| {}),
-            shaped_module(50_000, 0, |_| {}),
-            "taji: the module: a function of 50001 locals, past 50000",
-        );
+        let base = shaped_module(0, 0, |_| {}).len();
+        // A custom section's header at this size: its id, its size (3), and its name (4).
+        let sized = |n: usize| shaped_module(0, n - base - 8, |_| {});
+        assert_eq!(sized(MODULE_CAP).len(), MODULE_CAP);
+        // A body's bytes: its one locals declaration (3), the nops, and `end`.
+        let body = |n: usize| {
+            shaped_module(1, 0, move |f| {
+                for _ in 0..n - 4 {
+                    f.nop();
+                }
+            })
+        };
+        let locals = |n: u32| shaped_module(n, 0, |_| {});
+        for (past, at, sentence) in [
+            (
+                table(4097),
+                table(4096),
+                "taji: the module: a br_table of 4097 targets, past 4096",
+            ),
+            (
+                sized(MODULE_CAP + 1),
+                sized(MODULE_CAP),
+                "taji: the module: 2097153 bytes, past 2097152",
+            ),
+            (
+                body(BODY_CAP + 1),
+                body(BODY_CAP),
+                "taji: the module: a function body of 262145 bytes, past 262144",
+            ),
+            (
+                locals(50_001),
+                locals(50_000),
+                "taji: the module: a function of 50001 locals, past 50000",
+            ),
+        ] {
+            let d = Def::new(&past).err().expect(sentence);
+            assert_eq!(
+                (d.len(), d[0].line, d[0].message.as_str()),
+                (1, 0, sentence)
+            );
+            compiled(&at).unwrap_or_else(|d| panic!("at that cap: {sentence}: {d:?}"));
+        }
     }
 
     /// A module with the shim's exports, each answering a sound value but `lie`, which answers `value`; a

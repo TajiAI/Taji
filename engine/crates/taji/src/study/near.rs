@@ -301,28 +301,19 @@ mod tests {
             rank(&candidates, &[2.0]),
             [(4, 1), (2, 1), (3, 0), (1, 0), (0, 0)]
         );
-    }
 
-    #[test]
-    fn a_feature_with_no_spread_matches_only_its_equal() {
-        let candidates = vec![vec![5.0, 1.0], vec![5.0, 2.0], vec![5.0, 3.0]];
-        // Feature 0 has sd 0: 5 matches 5 at no cost, so all match it.
-        let ranked = rank(&candidates, &[5.0, 2.0]);
-        assert_eq!(ranked[0], (1, 2));
-        let off = rank(&candidates, &[4.0, 2.0]);
-        assert_eq!(off[0], (1, 1));
-    }
+        // Feature 0 has sd 0: 5 matches 5 at no cost, so all match it, and none matches 4.
+        let flat = vec![vec![5.0, 1.0], vec![5.0, 2.0], vec![5.0, 3.0]];
+        assert_eq!(rank(&flat, &[5.0, 2.0])[0], (1, 2), "no spread: its equal");
+        assert_eq!(rank(&flat, &[4.0, 2.0])[0], (1, 1), "no spread: another");
 
-    #[test]
-    fn a_day_missing_a_feature_never_ranks_above_an_equal_day_that_has_it() {
         // The earlier day has the feature; the later, else identical, lacks it.
-        let candidates = vec![vec![1.0, 10.0], vec![1.0, f64::NAN], vec![3.0, 30.0]];
-        let ranked = rank(&candidates, &[1.0, 15.0]);
-        let place = |i: usize| ranked.iter().position(|&(c, _)| c == i).unwrap();
-        assert!(place(0) < place(1), "{ranked:?}");
+        let missing = vec![vec![1.0, 10.0], vec![1.0, f64::NAN], vec![3.0, 30.0]];
         // Today's value far off costs the penalty, as missing does: the tie goes to the read day.
-        let far = rank(&candidates, &[1.0, 1e9]);
-        let place = |i: usize| far.iter().position(|&(c, _)| c == i).unwrap();
-        assert!(place(0) < place(1), "{far:?}");
+        for today in [15.0, 1e9] {
+            let ranked = rank(&missing, &[1.0, today]);
+            let place = |i: usize| ranked.iter().position(|&(c, _)| c == i).unwrap();
+            assert!(place(0) < place(1), "today at {today}: {ranked:?}");
+        }
     }
 }

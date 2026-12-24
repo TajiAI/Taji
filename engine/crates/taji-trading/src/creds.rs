@@ -504,18 +504,12 @@ mod tests {
         assert_ne!(device(&new("p", "s", None).0), device(&first));
         let (garbled, _) = new("p", "s", Some(r#"{"key":"k","secret":"s"}"#));
         assert_ne!(device(&garbled), device(&first));
-    }
 
-    /// A typed login seals as the bytes its record has always held: the four
-    /// words and the previous record's device id.
-    #[test]
-    fn a_typed_login_seals_as_the_record_it_was() {
+        // The bytes its record has always held: the four words and the previous
+        // record's device id.
         let previous = r#"{"method":"login","name":"u","password":"p0","cid":"7","sec":"s","device_id":"device-test"}"#;
         assert_eq!(
-            login_record(
-                &[("name", "u"), ("password", "p"), ("cid", "7"), ("sec", "s")],
-                Some(previous)
-            ),
+            new("p", "s", Some(previous)).1,
             r#"{"cid":"7","device_id":"device-test","method":"login","name":"u","password":"p","sec":"s"}"#
         );
     }

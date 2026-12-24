@@ -571,65 +571,77 @@ impl Reloads for Shown<'_> {
     }
 }
 
+/// Each row's Legend lists Level 2 or not, lists it once added or not, and its page streams `Order` rows or not.
 #[tokio::test(start_paused = true)]
-async fn level_two_is_added_then_the_page_reloaded_once_and_confirmed() {
-    let legend = indicators(false, true, vec![]);
-    let page = shown(&legend, true);
-    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(true));
-    assert_eq!(*legend.adds.lock().unwrap(), ["chart-1"]);
-    assert_eq!(*page.reloads.lock().unwrap(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn level_two_listed_is_neither_added_nor_reloaded() {
-    let legend = indicators(true, true, vec![]);
-    let page = shown(&legend, true);
-    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(true));
-    assert!(legend.adds.lock().unwrap().is_empty());
-    assert_eq!(*page.reloads.lock().unwrap(), 0);
-}
-
-/// An unread list may hold Level 2 already: no add, which would put a second on the chart.
-#[tokio::test(start_paused = true)]
-async fn level_two_unread_is_not_added() {
-    let legend = Indicators {
-        unread: true,
-        ..indicators(true, true, vec![])
-    };
-    let page = shown(&legend, true);
-    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(false));
-    assert!(legend.adds.lock().unwrap().is_empty());
-    assert_eq!(*page.reloads.lock().unwrap(), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_busy_or_paused_lane_is_waited_out_before_the_add() {
-    let until = Instant::now() + Duration::from_secs(20);
-    let legend = indicators(false, true, vec![Lane::Paused(until), Lane::Busy]);
-    let page = shown(&legend, true);
-    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(true));
-    assert!(Instant::now() >= until, "not ready meanwhile");
-    assert_eq!(legend.adds.lock().unwrap().len(), 1);
-    assert_eq!(*page.reloads.lock().unwrap(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn level_two_unconfirmed_is_tried_once_more_then_noted() {
-    // Listed, but no `Order` within 30 s of either reload: one add, two reloads.
-    let legend = indicators(false, true, vec![]);
-    let page = shown(&legend, false);
-    let started = Instant::now();
-    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(false));
-    assert_eq!(legend.adds.lock().unwrap().len(), 1);
-    assert_eq!(*page.reloads.lock().unwrap(), 2);
-    assert!(started.elapsed() >= 2 * LEVEL_TWO_CONFIRM);
-
-    // Never listed: added again on the retry.
-    let legend = indicators(false, false, vec![]);
-    let page = shown(&legend, true);
-    assert_eq!(level_two(&legend, &page, TAJI).await, Ok(false));
-    assert_eq!(legend.adds.lock().unwrap().len(), 2);
-    assert_eq!(*page.reloads.lock().unwrap(), 2);
+async fn level_two_is_added_where_unlisted_and_confirmed_or_tried_once_more_then_noted() {
+    for (case, legend, busy, streams, at_least, (adds, reloads, has)) in [
+        (
+            "not listed: added, reloaded once, confirmed",
+            indicators(false, true, vec![]),
+            false,
+            true,
+            Duration::ZERO,
+            (1, 1, true),
+        ),
+        (
+            "listed: neither added nor reloaded",
+            indicators(true, true, vec![]),
+            false,
+            true,
+            Duration::ZERO,
+            (0, 0, true),
+        ),
+        (
+            "unread: it may hold Level 2 already, and an add would put a second on the chart",
+            Indicators {
+                unread: true,
+                ..indicators(true, true, vec![])
+            },
+            false,
+            true,
+            Duration::ZERO,
+            (0, 0, false),
+        ),
+        (
+            "a busy, then paused lane: waited out before the add",
+            indicators(false, true, vec![]),
+            true,
+            true,
+            Duration::from_secs(20),
+            (1, 1, true),
+        ),
+        (
+            "listed, but no `Order` within 30 s of either reload: one add, two reloads",
+            indicators(false, true, vec![]),
+            false,
+            false,
+            2 * LEVEL_TWO_CONFIRM,
+            (1, 2, false),
+        ),
+        (
+            "never listed: added again on the retry",
+            indicators(false, false, vec![]),
+            false,
+            true,
+            Duration::ZERO,
+            (2, 2, false),
+        ),
+    ] {
+        let started = Instant::now();
+        if busy {
+            *legend.lane.lock().unwrap() = vec![Lane::Paused(started + at_least), Lane::Busy];
+        }
+        let page = shown(&legend, streams);
+        let answer = level_two(&legend, &page, TAJI).await;
+        assert_eq!(
+            *legend.adds.lock().unwrap(),
+            vec!["chart-1"; adds],
+            "{case}"
+        );
+        assert_eq!(*page.reloads.lock().unwrap(), reloads, "{case}");
+        assert_eq!(answer, Ok(has), "{case}");
+        assert!(started.elapsed() >= at_least, "{case}: too soon");
+    }
 
     assert_eq!(
         with_level_two(true, Some("a list note".into())).as_deref(),

@@ -311,8 +311,11 @@ mod tests {
     #[test]
     fn the_snapshot_and_its_updates_are_one_book_once_per_change() {
         let mut feed = Feed::new(Channel::Level2, "BTC/USD");
+        feed.take(&l2(1, "update", &[("bid", "100", "1")]), 7);
+        assert!(feed.flush(8).is_none(), "an update before any snapshot");
+        assert!(feed.book().best_bid().is_none());
         let snapshot = l2(
-            1,
+            2,
             "snapshot",
             &[
                 ("bid", "100.5", "2"),
@@ -327,7 +330,7 @@ mod tests {
         );
         assert!(feed.flush(10).is_none(), "unchanged: no frame");
         let update = l2(
-            2,
+            3,
             "update",
             &[("bid", "100.5", "0"), ("offer", "100.75", "0.5")],
         );
@@ -374,14 +377,6 @@ mod tests {
     }
 
     #[test]
-    fn an_update_before_any_snapshot_is_dropped() {
-        let mut feed = Feed::new(Channel::Level2, "BTC/USD");
-        feed.take(&l2(1, "update", &[("bid", "100", "1")]), 7);
-        assert!(feed.flush(8).is_none());
-        assert!(feed.book().best_bid().is_none());
-    }
-
-    #[test]
     fn a_sequence_gap_resubscribes_and_drops_the_book_until_a_snapshot() {
         let mut feed = Feed::new(Channel::Level2, "BTC/USD");
         feed.take(&l2(4, "snapshot", &[("bid", "100", "1")]), 7);
@@ -423,10 +418,15 @@ mod tests {
             .collect()
     }
 
+    /// A snapshot's prints came before the stream opened; another pair's are not this stream's.
     #[test]
-    fn a_print_states_the_taker_opposite_the_makers_side() {
+    fn a_print_states_the_taker_opposite_the_makers_side_and_only_this_pairs_updates_are_prints() {
         let mut feed = Feed::new(Channel::MarketTrades, "BTC/USD");
-        let sold = prints(feed.take(&trades(1, "update", "BTC-USD", "BUY"), 7));
+        let snapshot = trades(1, "snapshot", "BTC-USD", "BUY");
+        assert!(prints(feed.take(&snapshot, 7)).is_empty(), "a snapshot's");
+        let other = trades(2, "update", "ETH-USD", "BUY");
+        assert!(prints(feed.take(&other, 7)).is_empty(), "another pair's");
+        let sold = prints(feed.take(&trades(3, "update", "BTC-USD", "BUY"), 7));
         holds(DataProduct::Trades, &sold);
         let [print] = sold.as_slice() else {
             panic!("{sold:?}")
@@ -448,16 +448,8 @@ mod tests {
             )
         );
         assert_eq!(print.aggressor, Some(Aggressor::Sell));
-        let bought = prints(feed.take(&trades(2, "update", "BTC-USD", "SELL"), 7));
+        let bought = prints(feed.take(&trades(4, "update", "BTC-USD", "SELL"), 7));
         assert_eq!(bought[0].aggressor, Some(Aggressor::Buy));
-    }
-
-    /// A snapshot's prints came before the stream opened; another pair's are not this stream's.
-    #[test]
-    fn a_snapshot_and_another_pairs_prints_are_no_ticks() {
-        let mut feed = Feed::new(Channel::MarketTrades, "BTC/USD");
-        assert!(prints(feed.take(&trades(1, "snapshot", "BTC-USD", "BUY"), 7)).is_empty());
-        assert!(prints(feed.take(&trades(2, "update", "ETH-USD", "BUY"), 7)).is_empty());
     }
 
     #[test]

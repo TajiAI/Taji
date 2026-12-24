@@ -300,40 +300,6 @@ mod tests {
         TickEvent::Shut("closed".into())
     }
 
-    #[test]
-    fn a_lag_counts_the_prints_it_dropped_alone() {
-        let (tx, mut rx) = tick_channel(4);
-        // 3 prints and 3 shuts dropped; the 4 kept start at a shut.
-        for event in [print(), shut(), print(), shut(), shut(), print()] {
-            tx.send(event).unwrap();
-        }
-        for event in [shut(), print(), print(), shut()] {
-            tx.send(event).unwrap();
-        }
-        assert_eq!(rx.try_recv(), Err(error::TryRecvError::Lagged(3)));
-        assert_eq!(rx.try_recv(), Ok(shut()));
-        assert_eq!(rx.try_recv(), Ok(print()));
-    }
-
-    #[test]
-    fn a_lag_over_other_frames_alone_says_nothing() {
-        let (tx, mut rx) = tick_channel(2);
-        for event in [shut(), shut(), shut(), print()] {
-            tx.send(event).unwrap();
-        }
-        assert_eq!(rx.try_recv(), Ok(shut()));
-        assert_eq!(rx.try_recv(), Ok(print()));
-    }
-
-    #[test]
-    fn a_relays_lost_prints_are_counted_at_the_next_frame() {
-        let (tx, mut rx) = tick_channel(4);
-        tx.lost(5);
-        tx.send(print()).unwrap();
-        assert_eq!(rx.try_recv(), Err(error::TryRecvError::Lagged(5)));
-        assert_eq!(rx.try_recv(), Ok(print()));
-    }
-
     fn option_print() -> TickEvent {
         TickEvent::OptionPrint(taji_brokerage::read::OptionPrint {
             symbol: "SPY".into(),
@@ -352,19 +318,71 @@ mod tests {
     }
 
     #[test]
-    fn a_lag_over_option_prints_says_how_many() {
-        let (tx, mut rx) = tick_channel(2);
-        for event in [
-            option_print(),
-            shut(),
-            option_print(),
-            option_print(),
-            shut(),
+    fn a_receiver_counts_the_prints_it_lost_since_its_subscribe_and_no_other_frame() {
+        let lagged = |prints| Err(error::TryRecvError::Lagged(prints));
+        for (case, capacity, relay_lost, sent, want) in [
+            (
+                "3 prints and 3 shuts dropped, the 4 kept starting at a shut",
+                4,
+                0,
+                vec![
+                    print(),
+                    shut(),
+                    print(),
+                    shut(),
+                    shut(),
+                    print(),
+                    shut(),
+                    print(),
+                    print(),
+                    shut(),
+                ],
+                vec![lagged(3), Ok(shut()), Ok(print())],
+            ),
+            (
+                "other frames alone dropped",
+                2,
+                0,
+                vec![shut(), shut(), shut(), print()],
+                vec![Ok(shut()), Ok(print())],
+            ),
+            (
+                "a relay's lost prints, at the next frame",
+                4,
+                5,
+                vec![print()],
+                vec![lagged(5), Ok(print())],
+            ),
+            (
+                "2 option prints dropped",
+                2,
+                0,
+                vec![
+                    option_print(),
+                    shut(),
+                    option_print(),
+                    option_print(),
+                    shut(),
+                ],
+                vec![lagged(2), Ok(option_print())],
+            ),
         ] {
-            tx.send(event).unwrap();
+            let (tx, mut rx) = tick_channel(capacity);
+            if relay_lost > 0 {
+                tx.lost(relay_lost);
+            }
+            for event in sent {
+                tx.send(event).unwrap();
+            }
+            let got: Vec<_> = want.iter().map(|_| rx.try_recv()).collect();
+            assert_eq!(got, want, "{case}");
         }
-        assert_eq!(rx.try_recv(), Err(error::TryRecvError::Lagged(2)));
-        assert_eq!(rx.try_recv(), Ok(option_print()));
+
+        let (tx, _rx) = tick_channel(4);
+        tx.send(print()).unwrap();
+        let mut late = tx.subscribe();
+        tx.send(print()).unwrap();
+        assert_eq!(late.try_recv(), Ok(print()), "a print before the subscribe");
     }
 
     fn event(order_id: u64) -> OrderEvent {
@@ -380,7 +398,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn order_events_arrive_in_the_order_sent() {
+    async fn order_events_arrive_in_the_order_sent_a_full_channel_waiting_not_dropping() {
         let (tx, _rx) = tick_channel(4);
         let (tx, mut orders) = tx.with_orders(4);
         for id in 1..=3 {
@@ -389,6 +407,16 @@ mod tests {
         for id in 1..=3 {
             assert_eq!(orders.recv().await, Some(event(id)));
         }
+
+        let (tx, _rx) = tick_channel(4);
+        let (tx, mut orders) = tx.with_orders(1);
+        tx.order(event(1)).await.unwrap();
+        let mut second = Box::pin(tx.order(event(2)));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(orders.recv().await, Some(event(1)));
+        second.await.unwrap();
+        assert_eq!(orders.recv().await, Some(event(2)));
     }
 
     #[tokio::test]
@@ -403,21 +431,8 @@ mod tests {
         assert!(weak.upgrade().unwrap().order(event(1)).await.is_err());
     }
 
-    #[tokio::test]
-    async fn a_full_book_channel_makes_order_wait_not_drop() {
-        let (tx, _rx) = tick_channel(4);
-        let (tx, mut orders) = tx.with_orders(1);
-        tx.order(event(1)).await.unwrap();
-        let mut second = Box::pin(tx.order(event(2)));
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(second.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(orders.recv().await, Some(event(1)));
-        second.await.unwrap();
-        assert_eq!(orders.recv().await, Some(event(2)));
-    }
-
     #[test]
-    fn heard_is_none_until_a_hear_and_keeps_the_max() {
+    fn heard_is_the_newest_hear_of_any_sender_and_none_before_the_first() {
         let (tx, rx) = tick_channel(4);
         assert_eq!(rx.heard(), None);
         tx.hear(7);
@@ -425,27 +440,15 @@ mod tests {
         assert_eq!(rx.heard(), Some(7));
         tx.hear(9);
         assert_eq!(rx.heard(), Some(9));
-    }
 
-    #[test]
-    fn a_subscriber_a_weak_upgrade_and_an_orders_sender_share_heard() {
         let (tx, _rx) = tick_channel(4);
         let sub = tx.subscribe();
         let weak = tx.downgrade();
         let (with, _orders) = tx.with_orders(4);
         weak.upgrade().unwrap().hear(5);
-        assert_eq!(sub.heard(), Some(5));
+        assert_eq!(sub.heard(), Some(5), "off a weak upgrade");
         with.hear(8);
-        assert_eq!(sub.heard(), Some(8));
-        assert_eq!(with.subscribe().heard(), Some(8));
-    }
-
-    #[test]
-    fn a_late_receiver_counts_from_its_subscribe() {
-        let (tx, _rx) = tick_channel(4);
-        tx.send(print()).unwrap();
-        let mut late = tx.subscribe();
-        tx.send(print()).unwrap();
-        assert_eq!(late.try_recv(), Ok(print()));
+        assert_eq!(sub.heard(), Some(8), "off an orders sender");
+        assert_eq!(with.subscribe().heard(), Some(8), "by a later subscriber");
     }
 }

@@ -20,6 +20,7 @@ use taji_plugin::vendor::{Source as _, Unit, VendorError};
 use taji_trading::hub::fake::{self, key, store as a_store};
 use taji_trading::hub::store::{Store, layout, product_id};
 use taji_trading::hub::{Hub, Vendors};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -272,71 +273,50 @@ async fn a_top_up_adds_only_the_released_day_and_a_restated_row_replaces_the_spa
     );
 }
 
-/// A redirect is Cboe's refusal: its status, and nothing asked where it
-/// points.
+/// A redirect is Cboe's refusal in its status, and where it points is never
+/// asked: a 302 on the same host, and a 307 to another, as `cdn.cboe.com`
+/// answers (measured 2026-11-11).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_redirect_is_the_vendors_refusal_and_is_never_followed() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path(VIX))
-        .respond_with(
-            ResponseTemplate::new(302)
-                .insert_header("Location", format!("{}/elsewhere", server.uri()).as_str()),
+    for (status, elsewhere) in [(302_u16, false), (307, true)] {
+        let moved = vendor(csv(&[day("2026-09-08")], |_| 1.0)).await;
+        let server = MockServer::start().await;
+        let location = if elsewhere {
+            format!("{}{VIX}", moved.uri())
+        } else {
+            format!("{}/elsewhere", server.uri())
+        };
+        Mock::given(method("GET"))
+            .and(path(VIX))
+            .respond_with(
+                ResponseTemplate::new(status).insert_header("Location", location.as_str()),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/elsewhere"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(csv(&[day("2026-09-08")], |_| 1.0)),
+            )
+            .mount(&server)
+            .await;
+        let (_tmp, store) = a_store();
+        let hub = hub(&server, &store);
+        let refused = fake::serve_product(
+            &hub,
+            cboe_daily::provider(),
+            &unit(day("2026-09-01"), day("2026-09-15")),
+            &store,
         )
-        .mount(&server)
         .await;
-    Mock::given(path("/elsewhere"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_string(csv(&[day("2026-09-08")], |_| 1.0)),
-        )
-        .mount(&server)
-        .await;
-    let (_tmp, store) = a_store();
-    let hub = hub(&server, &store);
-    let refused = fake::serve_product(
-        &hub,
-        cboe_daily::provider(),
-        &unit(day("2026-09-01"), day("2026-09-15")),
-        &store,
-    )
-    .await;
-    let Err(e) = refused else {
-        panic!("a refusal: {refused:?}")
-    };
-    assert!(e.to_string().contains("302"), "{e}");
-    let heard = server.received_requests().await.expect("recorded");
-    let paths: Vec<&str> = heard.iter().map(|r| r.url.path()).collect();
-    assert_eq!(paths, [VIX]);
-}
-
-/// A 307 to another host, as `cdn.cboe.com` answers (measured 2026-11-11), is
-/// Cboe's refusal: the host it names is never asked.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_307_to_another_host_is_the_vendors_refusal_and_that_host_is_never_asked() {
-    let moved = vendor(csv(&[day("2026-09-08")], |_| 1.0)).await;
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path(VIX))
-        .respond_with(
-            ResponseTemplate::new(307)
-                .insert_header("Location", format!("{}{VIX}", moved.uri()).as_str()),
-        )
-        .mount(&server)
-        .await;
-    let (_tmp, store) = a_store();
-    let hub = hub(&server, &store);
-    let refused = fake::serve_product(
-        &hub,
-        cboe_daily::provider(),
-        &unit(day("2026-09-01"), day("2026-09-15")),
-        &store,
-    )
-    .await;
-    let Err(VendorError::Vendor(why)) = &refused else {
-        panic!("the vendor's refusal: {refused:?}")
-    };
-    assert!(why.contains("307"), "{why}");
-    assert_eq!((asked(&server).await, asked(&moved).await), (1, 0));
+        let heard = server.received_requests().await.expect("recorded");
+        let paths: Vec<&str> = heard.iter().map(|r| r.url.path()).collect();
+        assert_eq!(paths, [VIX], "{status}");
+        assert_eq!(asked(&moved).await, 0, "{status}");
+        let Err(VendorError::Vendor(why)) = &refused else {
+            panic!("{status}: the vendor's refusal: {refused:?}")
+        };
+        assert!(why.contains(&status.to_string()), "{status}: {why}");
+    }
 }
 
 /// A row is knowable 28 hours after its stamp: 00:00 in New York while it
@@ -479,7 +459,17 @@ fn a_lagged_range_asked_to_now_costs_one_fetch_a_released_day() {
     let body = read(SATURDAY);
     assert_eq!(*log.borrow(), [(from, RELEASED)], "the first read");
     assert_eq!(stamps(&body).last(), Some(&(RELEASED - DAY)), "{body}");
-    read(SATURDAY + 60);
+    // Asked a minute on, past the release, the store holds the whole of it.
+    let now = SATURDAY + 60;
+    let again = cboe(from, now);
+    assert_eq!(
+        fake::uncovered(&again, cboe_daily::provider(), &store, now),
+        None
+    );
+    let held = fake::held_range(&again, Some(cboe_daily::provider()), &store).expect("held");
+    assert_eq!(held["source"], "cache", "{held}");
+    assert_eq!(stamps(&held).last(), Some(&(RELEASED - DAY)), "{held}");
+    read(now);
     read(SATURDAY + DAY);
     read(SATURDAY + 2 * DAY);
     assert_eq!(
@@ -497,32 +487,6 @@ fn a_lagged_range_asked_to_now_costs_one_fetch_a_released_day() {
     );
     assert_eq!(log.borrow().len(), 2);
     assert_eq!(stamps(&body).last(), Some(&(next - DAY)), "{body}");
-}
-
-/// A read to now past the release finds the store holding the whole of it.
-#[test]
-fn a_lagged_ask_past_the_release_is_answered_by_the_store() {
-    let (_tmp, store) = a_store();
-    let log = std::cell::RefCell::new(Vec::new());
-    let from = RELEASED - 18 * DAY;
-    let first = cboe(from, SATURDAY);
-    serve_range(
-        &first,
-        cboe_daily::provider(),
-        &store,
-        SATURDAY,
-        &daily_rows(&log),
-    )
-    .expect("first");
-    let now = SATURDAY + 60;
-    let again = cboe(from, now);
-    assert_eq!(
-        fake::uncovered(&again, cboe_daily::provider(), &store, now),
-        None
-    );
-    let held = fake::held_range(&again, Some(cboe_daily::provider()), &store).expect("held");
-    assert_eq!(held["source"], "cache", "{held}");
-    assert_eq!(stamps(&held).last(), Some(&(RELEASED - DAY)), "{held}");
 }
 
 /// An ask from past the newest released day holds no row any vendor may
@@ -660,15 +624,44 @@ async fn heard(what: &str, heard: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
     .expect(what);
 }
 
-/// Answers its template and says so on its sender as each request arrives:
-/// before the template's delay.
-struct Arrives(ResponseTemplate, tokio::sync::mpsc::UnboundedSender<()>);
-
-impl wiremock::Respond for Arrives {
-    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
-        let _ = self.1.send(());
-        self.0.clone()
-    }
+/// A vendor at the base it answers, which says as each GET arrives and answers
+/// `body` to none until released.
+async fn held_vendor(
+    body: String,
+) -> (
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<()>,
+    tokio::sync::watch::Sender<bool>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback port");
+    let base = format!("http://{}", listener.local_addr().expect("its address"));
+    let (arrived, arrival) = tokio::sync::mpsc::unbounded_channel();
+    let (release, held) = tokio::sync::watch::channel(false);
+    let page = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (arrived, mut held, page) = (arrived.clone(), held.clone(), page.clone());
+            tokio::spawn(async move {
+                let (mut head, mut buf) = (Vec::new(), [0u8; 1024]);
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut buf).await {
+                        Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                        _ => return,
+                    }
+                }
+                let _ = arrived.send(());
+                if held.wait_for(|go| *go).await.is_ok() {
+                    let _ = socket.write_all(page.as_bytes()).await;
+                }
+            });
+        }
+    });
+    (base, arrival, release)
 }
 
 /// A hub over Cboe's source gates it with the 4 permits its facts name: four
@@ -706,23 +699,12 @@ async fn a_hub_over_cboe_gates_it_with_its_four_permits() {
 }
 
 /// A read past Cboe's 4 permits waits through the source itself: four GETs
-/// reach the vendor, and the fifth only once one is answered.
+/// reach the vendor before it answers any, and the fifth only once it has.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_past_the_sources_permits_waits_for_one() {
-    let server = MockServer::start().await;
-    let (arrived, mut arrival) = tokio::sync::mpsc::unbounded_channel();
-    Mock::given(method("GET"))
-        .and(path(VIX))
-        .respond_with(Arrives(
-            ResponseTemplate::new(200)
-                .set_body_string(csv(&[day("2026-09-08")], |_| 1.0))
-                .set_delay(Duration::from_millis(1_000)),
-            arrived,
-        ))
-        .mount(&server)
-        .await;
+    let (base, mut arrival, release) = held_vendor(csv(&[day("2026-09-08")], |_| 1.0)).await;
     let (_tmp, store) = a_store();
-    let source = Arc::new(Cboe::at(server.uri()));
+    let source = Arc::new(Cboe::at(base));
     let hub = Hub::sourced(
         Vec::new(),
         vec![source.clone()],
@@ -738,9 +720,11 @@ async fn a_read_past_the_sources_permits_waits_for_one() {
         })
         .collect();
     heard("four GETs reached the vendor", &mut arrival, 4).await;
-    assert_eq!(asked(&server).await, 4);
+    assert!(arrival.try_recv().is_err(), "a fifth GET is out");
+    release.send(true).expect("held GETs");
     for read in reads {
         read.await.expect("joined").expect("answered");
     }
-    assert_eq!(asked(&server).await, 5);
+    heard("the fifth GET", &mut arrival, 1).await;
+    assert!(arrival.try_recv().is_err(), "one GET a read");
 }

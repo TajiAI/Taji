@@ -198,13 +198,13 @@ No exchange with OpenAI's real endpoint has been captured: the crate has no `tes
  "risk": "Voice sessions are billed to your OpenAI key.", …}
 ```
 
-**Linking a key** (`link_maps_401_to_invalid_key_and_quota_to_no_credit`, `plugins/openai/tests/scripted.rs`). `GET /v1/models` with `Authorization: Bearer <key>` answers `200 {"data": []}`, and `link` returns `Ok`. A 401 answers:
+**Linking a key** (`link_maps_a_401_to_invalid_key_and_each_billing_stop_to_no_credit`, `plugins/openai/tests/scripted.rs`). `GET /v1/models` with `Authorization: Bearer <key>` answers `200 {"data": []}`, and `link` returns `Ok`. A 401 answers:
 
 ```json
 {"error": {"message": "Incorrect API key provided: …", "type": "invalid_request_error", "code": "invalid_api_key"}}
 ```
 
-`link` returns the word `invalid_key`. A 429 whose body carries `"type": "insufficient_quota"` gives `no_credit`, and so does a 429 carrying any of the five billing codes whatever its type (`link_maps_each_billing_code_to_no_credit_whatever_its_type`).
+`link` returns the word `invalid_key`. A 429 whose body carries `"type": "insufficient_quota"` gives `no_credit`, and so does a 429 carrying any of the five billing codes whatever its type (`link_maps_a_401_to_invalid_key_and_each_billing_stop_to_no_credit`).
 
 **The session Taji asks for** (`session_update_frame`, as asserted by `the_open_frame_turns_on_semantic_vad_and_audio_is_always_appended`, with each tool's description and parameters trimmed):
 
@@ -275,7 +275,7 @@ The model calls `send` with `{"text": "Buy 1 AAPL"}`, and the chat receives the 
 
 The window's captions are `you` "buy one apple", `voice` "Sending." and `agent` "a" from `Claude Code`.
 
-**A told answer** (`a_tell_begins_a_told_turn_with_its_text_and_one_response`):
+**A told answer** (`a_tell_begins_a_told_turn_with_its_text_and_the_next_waits_for_its_done`):
 
 ```json
 {"type": "conversation.item.create", "item": {"type": "message", "role": "user",

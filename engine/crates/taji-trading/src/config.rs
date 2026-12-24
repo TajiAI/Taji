@@ -851,140 +851,203 @@ mod tests {
         }
     }
 
+    /// A row with no position limit on its own account lists no underlying, and
+    /// without `capped_only` rule 5 lets an unlisted one through uncapped, so
+    /// nothing would bound what it trades. Every actor holds every row, keyed by
+    /// its source alone, so an allow entry or a limit on another account would
+    /// trade that account judged on this one's arm.
     #[test]
-    fn a_gate_row_gates_only_a_seat() {
-        let gate = SourceConfig {
-            kill: true,
-            ..listed(SIM).gate
-        };
-        let row = |source: OrderSource| SeatGate {
-            source,
-            account: SIM.to_string(),
-            gate: gate.clone(),
-        };
-        let rows = [
-            row(OrderSource::Human),
-            row(OrderSource::Agent("agent".into())),
-            row(OrderSource::Seat("desk/breakout".into())),
-        ];
-        let sources = (config_on(&[(SIM, Arm::Sim)]).gate_config(&rows, |_| true, now()))
-            .expect("a gate")
-            .sources;
-        assert_eq!(
-            sources.keys().cloned().collect::<Vec<_>>(),
-            [source_key(&OrderSource::Seat("desk/breakout".into()))]
-        );
-    }
-
-    /// A row with no position limit on its own account lists no underlying,
-    /// so nothing would bound what it trades there.
-    #[test]
-    fn a_row_without_an_instrument_list_is_refused() {
-        assert!(listed(SIM).bounds(&Arm::Sim, now()).is_ok());
-        let mut unlisted = listed(SIM);
-        unlisted.gate.position_limits.clear();
-        assert!(unlisted.bounds(&Arm::Sim, now()).is_err());
-        let mut elsewhere = listed(SIM);
-        elsewhere.gate.position_limits = listed(LIVE).gate.position_limits;
-        assert!(elsewhere.bounds(&Arm::Sim, now()).is_err());
-    }
-
-    /// Every actor holds every row, keyed by its source alone, so an allow
-    /// entry or a limit on another account would trade that account judged
-    /// on this one's arm.
-    #[test]
-    fn a_row_naming_another_account_is_refused() {
-        let mut allowed = listed(SIM);
-        allowed
-            .gate
-            .allow
-            .push(allow_entry(LIVE, InstrumentClass::Equity));
-        assert!(allowed.bounds(&Arm::Sim, now()).is_err());
-        let mut limited = listed(SIM);
-        (limited.gate.position_limits).extend(listed(LIVE).gate.position_limits);
-        assert!(limited.bounds(&Arm::Sim, now()).is_err());
-        let mut both = allowed;
-        both.gate.position_limits = limited.gate.position_limits;
-        both.gate.expires = None;
-        let sources =
-            (config_on(&[(SIM, Arm::Sim), (LIVE, live())]).gate_config(&[both], |_| true, now()))
-                .expect("a gate")
-                .sources;
-        assert!(sources.is_empty());
-    }
-
-    /// Without `capped_only` rule 5 lets an unlisted underlying through
-    /// uncapped, so a list is no list.
-    #[test]
-    fn bounds_refuses_a_row_with_capped_only_false() {
-        let mut row = listed(SIM);
-        row.gate.capped_only = false;
-        assert!(row.bounds(&Arm::Sim, now()).is_err());
-        assert!(row.bounds(&live(), now()).is_err());
-    }
-
-    #[test]
-    fn a_live_row_without_hours_or_expiry_is_refused() {
-        assert!(listed(LIVE).bounds(&live(), now()).is_ok());
-        let mut open_hours = listed(LIVE);
-        open_hours.gate.hours = None;
-        assert!(open_hours.bounds(&live(), now()).is_err());
-        let mut no_expiry = listed(LIVE);
-        no_expiry.gate.expires = None;
-        assert!(no_expiry.bounds(&live(), now()).is_err());
-        let mut sim = listed(SIM);
-        (sim.gate.hours, sim.gate.expires) = (None, None);
-        assert!(sim.bounds(&Arm::Sim, now()).is_ok());
-    }
-
-    /// Live is the arm of the row's own account as the config brings it up:
-    /// the same row is in force on a sim account and never on a live one.
-    #[test]
-    fn a_live_row_without_expiry_is_refused_whatever_the_caller_says() {
-        let config = config_on(&[(SIM, Arm::Sim), (LIVE, live())]);
-        let mut on_sim = listed(SIM);
-        on_sim.gate.expires = None;
-        let mut on_live = listed(LIVE);
-        on_live.gate.expires = None;
-        let key = source_key(&on_sim.source);
-        let sources = |row: &SeatGate| {
-            (config.gate_config(std::slice::from_ref(row), |_| true, now()))
-                .expect("a gate")
-                .sources
-        };
-        assert!(sources(&on_sim).contains_key(&key));
-        assert!(sources(&on_live).is_empty());
-    }
-
-    #[test]
-    fn a_live_row_expiring_past_30_days_is_refused() {
-        let at = |days: i64, secs: i64| {
-            let mut row = listed(LIVE);
-            row.gate.expires = Some(
+    fn bounds_refuses_a_row_by_the_bound_it_fails() {
+        fn expires(days: i64, secs: i64) -> Option<jiff::Timestamp> {
+            Some(
                 now()
                     + jiff::SignedDuration::from_hours(24 * days)
                     + jiff::SignedDuration::from_secs(secs),
-            );
-            row.bounds(&live(), now())
-        };
-        assert!(at(LIVE_ROW_DAYS, 0).is_ok());
-        assert!(at(LIVE_ROW_DAYS, 1).is_err());
-        // Kept, for rule 1 to refuse and the expiry to cancel its entries.
-        assert!(at(0, -1).is_ok());
+            )
+        }
+        const UNLISTED: Option<&str> = Some("lists no underlying");
+        const ELSEWHERE: Option<&str> = Some("is not on taji_sim");
+        type Change = fn(&mut SourceConfig);
+        let rows: [(&str, &str, Arm, Change, Option<&str>); 16] = [
+            ("a sim row", SIM, Arm::Sim, |_| {}, None),
+            ("a live row", LIVE, live(), |_| {}, None),
+            (
+                "a sim row with no hours or expiry",
+                SIM,
+                Arm::Sim,
+                |g| (g.hours, g.expires) = (None, None),
+                None,
+            ),
+            (
+                "no limit",
+                SIM,
+                Arm::Sim,
+                |g| g.position_limits.clear(),
+                UNLISTED,
+            ),
+            (
+                "a limit on another account alone",
+                SIM,
+                Arm::Sim,
+                |g| g.position_limits = listed(LIVE).gate.position_limits,
+                UNLISTED,
+            ),
+            (
+                "not capped_only",
+                SIM,
+                Arm::Sim,
+                |g| g.capped_only = false,
+                UNLISTED,
+            ),
+            (
+                "not capped_only, on a live arm",
+                SIM,
+                live(),
+                |g| g.capped_only = false,
+                UNLISTED,
+            ),
+            (
+                "an allow entry on another account",
+                SIM,
+                Arm::Sim,
+                |g| g.allow.push(allow_entry(LIVE, InstrumentClass::Equity)),
+                ELSEWHERE,
+            ),
+            (
+                "a limit on another account too",
+                SIM,
+                Arm::Sim,
+                |g| g.position_limits.extend(listed(LIVE).gate.position_limits),
+                ELSEWHERE,
+            ),
+            (
+                "a live row with no hours",
+                LIVE,
+                live(),
+                |g| g.hours = None,
+                Some("a live row names no hours"),
+            ),
+            (
+                "a live row with no expiry",
+                LIVE,
+                live(),
+                |g| g.expires = None,
+                Some("a live row names no expiry"),
+            ),
+            (
+                "30 days out",
+                LIVE,
+                live(),
+                |g| g.expires = expires(LIVE_ROW_DAYS, 0),
+                None,
+            ),
+            (
+                "a second past 30 days",
+                LIVE,
+                live(),
+                |g| g.expires = expires(LIVE_ROW_DAYS, 1),
+                Some("more than 30 days out"),
+            ),
+            // Kept, for rule 1 to refuse and the expiry to cancel its entries.
+            (
+                "expired",
+                LIVE,
+                live(),
+                |g| g.expires = expires(0, -1),
+                None,
+            ),
+            (
+                "a live row with no notional",
+                LIVE,
+                live(),
+                |g| g.notional_cap = Decimal::ZERO,
+                Some("notional_cap must be > 0"),
+            ),
+            (
+                "a live row with no contracts",
+                LIVE,
+                live(),
+                |g| g.max_contracts = Decimal::ZERO,
+                Some("max_contracts must be > 0"),
+            ),
+        ];
+        for (case, account, arm, change, refused) in rows {
+            let mut row = listed(account);
+            change(&mut row.gate);
+            let judged = row.bounds(&arm, now()).map_err(|e| e.to_string());
+            match refused {
+                None => assert_eq!(judged, Ok(()), "{case}"),
+                Some(why) => assert!(
+                    judged.as_ref().is_err_and(|e| e.contains(why)),
+                    "{case}: {judged:?}"
+                ),
+            }
+        }
     }
 
+    /// The gate keys a row by its source alone, so a second account's row for
+    /// one key would replace the first's on every account.
     #[test]
-    fn a_live_row_with_a_zero_cap_is_refused() {
-        let mut row = listed(LIVE);
-        row.gate.notional_cap = Decimal::ZERO;
-        assert!(row.bounds(&live(), now()).is_err());
-        let mut row = listed(LIVE);
-        row.gate.max_contracts = Decimal::ZERO;
-        assert!(row.bounds(&live(), now()).is_err());
+    fn the_gate_holds_a_seats_row_alone_in_bounds_and_on_one_account() {
+        const OTHER: &str = "other_sim";
+        let config = config_on(&[(SIM, Arm::Sim), (OTHER, Arm::Sim), (LIVE, live())]);
+        let seat = OrderSource::Seat("desk/breakout".into());
+        let killed = |source: OrderSource| SeatGate {
+            source,
+            account: SIM.to_string(),
+            gate: SourceConfig {
+                kill: true,
+                ..listed(SIM).gate
+            },
+        };
+        let unexpiring = |account: &str| {
+            let mut row = listed(account);
+            row.gate.expires = None;
+            row
+        };
+        let mut both = unexpiring(SIM);
+        (both.gate.allow).push(allow_entry(LIVE, InstrumentClass::Equity));
+        (both.gate.position_limits).extend(listed(LIVE).gate.position_limits);
+        for (case, rows, held) in [
+            (
+                "a person's, an agent's and a seat's",
+                vec![
+                    killed(OrderSource::Human),
+                    killed(OrderSource::Agent("agent".into())),
+                    killed(seat.clone()),
+                ],
+                Some(SIM),
+            ),
+            ("one naming a live account too", vec![both], None),
+            ("a sim row with no expiry", vec![unexpiring(SIM)], Some(SIM)),
+            ("a live row", vec![listed(LIVE)], None),
+            (
+                "one key on two accounts",
+                vec![listed(SIM), listed(OTHER)],
+                Some(SIM),
+            ),
+            (
+                "one account named twice",
+                vec![listed(SIM), listed(SIM)],
+                Some(SIM),
+            ),
+        ] {
+            let sources = (config.gate_config(&rows, |_| true, now()))
+                .expect("a gate")
+                .sources;
+            let held: Vec<_> = (held.into_iter())
+                .map(|on| (source_key(&seat), listed(on).gate.position_limits))
+                .collect();
+            let got: Vec<_> = (sources.into_iter())
+                .map(|(key, row)| (key, row.position_limits))
+                .collect();
+            assert_eq!(got, held, "{case}");
+        }
     }
 
-    /// No row on a live account is in force yet, whatever it bounds; the
-    /// same row on a sim is.
+    /// No row on a live account is in force yet, whatever it bounds, and one
+    /// failing a live row's bounds is refused for that; the same row on a sim is
+    /// in force.
     #[test]
     fn a_row_on_a_live_account_is_not_in_force() {
         let (gate, refused) = gate_rows(&[listed(LIVE)], |_| Some(live()), now());
@@ -993,28 +1056,17 @@ mod tests {
             matches!(refused.as_slice(), [RowsError::Live { account, .. }] if account == LIVE),
             "{refused:?}"
         );
+        let mut unexpiring = listed(LIVE);
+        unexpiring.gate.expires = None;
+        let (gate, refused) = gate_rows(&[unexpiring], |_| Some(live()), now());
+        assert!(gate.sources.is_empty());
+        assert!(
+            matches!(refused.as_slice(), [RowsError::Bounds(why)] if why.contains("names no expiry")),
+            "{refused:?}"
+        );
         let (gate, refused) = gate_rows(&[listed(SIM)], |_| Some(Arm::Sim), now());
         assert_eq!(gate.sources.len(), 1);
         assert!(refused.is_empty());
-    }
-
-    /// The gate keys a row by its source alone, so a second account's row
-    /// for one key would replace the first's on every account.
-    #[test]
-    fn a_second_account_for_one_source_key_is_refused() {
-        const OTHER: &str = "other_sim";
-        let config = config_on(&[(SIM, Arm::Sim), (OTHER, Arm::Sim)]);
-        let first = listed(SIM);
-        let sources = (config.gate_config(&[first.clone(), listed(OTHER)], |_| true, now()))
-            .expect("a gate")
-            .sources;
-        let [(key, row)] = sources.into_iter().collect::<Vec<_>>().try_into().unwrap();
-        assert_eq!(key, source_key(&first.source));
-        assert_eq!(row.position_limits, first.gate.position_limits);
-        let again = (config.gate_config(&[first.clone(), first.clone()], |_| true, now()))
-            .expect("a gate")
-            .sources;
-        assert_eq!(again.len(), 1, "one account named twice is one account");
     }
 
     /// A venue's declaration is every constructed adapter's, not the bound
@@ -1035,6 +1087,12 @@ mod tests {
             ts.protection.get(InstrumentClass::Future).native_bracket,
             NativeBracket::BracketNative
         );
+        // The equity cell is the equity adapter's own: a bracket on an entry and
+        // a resting stop, measured on SIM.
+        let equity = *ts.protection.get(InstrumentClass::Equity);
+        assert_eq!(equity.native_bracket, NativeBracket::BracketNative);
+        assert_eq!(equity.bracket_depth, Some(1));
+        assert!(equity.oco);
 
         // The Agentic credential trades and serves bars, and pairs its exits on a held position.
         let agentic = venue_declaration(taji_robinhood::venue());
@@ -1054,18 +1112,6 @@ mod tests {
                 .native_bracket,
             NativeBracket::None
         );
-    }
-
-    /// The equity cell is the equity adapter's own: a bracket on an entry and
-    /// a resting stop, measured on SIM.
-    #[test]
-    fn tradestation_equity_declares_the_measured_bracket() {
-        let equity = *venue_declaration(taji_tradestation::venue())
-            .protection
-            .get(InstrumentClass::Equity);
-        assert_eq!(equity.native_bracket, NativeBracket::BracketNative);
-        assert_eq!(equity.bracket_depth, Some(1));
-        assert!(equity.oco);
     }
 
     /// The coverage map's `paper`/`live` columns are this: which env this build

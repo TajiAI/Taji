@@ -826,32 +826,28 @@ mod tests {
     }
 
     #[test]
-    fn a_bun_row_runs_its_script_beside_the_kernel_on_the_bun_beside_it() {
+    fn a_compiled_in_row_runs_its_file_beside_the_kernel_under_the_sidecar_ceiling() {
         let dir = tempfile::tempdir().unwrap();
         let exe = std::env::consts::EXE_SUFFIX;
-        std::fs::write(dir.path().join(format!("bun{exe}")), "").unwrap();
-        std::fs::write(dir.path().join("chat.js"), "").unwrap();
-        let row = row(dir.path(), "chat.js", Some(SidecarRuntime::Bun), None);
-        let text = |p: PathBuf| p.to_string_lossy().into_owned();
-        let mut argv = vec![text(dir.path().join(format!("bun{exe}")))];
-        argv.extend(taji_bun::GUARDS.map(String::from));
-        argv.extend([
-            text(dir.path().join("chat.js")),
-            "--fixed".into(),
-            "-v".into(),
-        ]);
-        assert_eq!(row.argv(vec!["-v".into()]), Ok(argv));
-    }
-
-    #[test]
-    fn a_compiled_in_row_runs_under_the_sidecar_ceiling() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = std::env::consts::EXE_SUFFIX;
-        std::fs::write(dir.path().join(format!("helper{exe}")), "").unwrap();
-        let start = row(dir.path(), "helper", None, None)
-            .run(Vec::new())
-            .unwrap();
-        assert_eq!(start.ceiling, Some(Ceiling::SIDECAR));
+        let beside = |file: String| {
+            let file = dir.path().join(file);
+            std::fs::write(&file, "").unwrap();
+            file.to_string_lossy().into_owned()
+        };
+        let mut on_bun = vec![beside(format!("bun{exe}"))];
+        on_bun.extend(taji_bun::GUARDS.map(String::from));
+        on_bun.push(beside("chat.js".into()));
+        let program = vec![beside(format!("helper{exe}"))];
+        for (run0, runtime, mut argv) in [
+            ("chat.js", Some(SidecarRuntime::Bun), on_bun),
+            ("helper", None, program),
+        ] {
+            argv.extend(["--fixed", "-v"].map(String::from));
+            let row = row(dir.path(), run0, runtime, None);
+            let start = row.run(vec!["-v".into()]).unwrap();
+            assert_eq!(start.argv, argv, "{run0}");
+            assert_eq!(start.ceiling, Some(Ceiling::SIDECAR), "{run0}");
+        }
     }
 
     /// A breach of its ceiling reaches the plugin as its run's `why`.

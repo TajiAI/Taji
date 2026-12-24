@@ -527,28 +527,6 @@ mod tests {
         );
     }
 
-    /// A frozen load ends as `get/bars` does: a bucket its `to` ends inside
-    /// is no bar, and a whole minute a `to` reaches into is.
-    #[test]
-    fn a_frozen_load_holds_no_bucket_its_to_ends_inside() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (store, span, _) = simai_store(tmp.path());
-        let first = span.0 + 14 * 3600 + 1800; // 14:30 UTC
-        let times = |tf, to| {
-            load(&store, &it("equity:SIMAI"), tf, first, to)
-                .expect("loads")
-                .iter()
-                .map(|b| b.time)
-                .collect::<Vec<_>>()
-        };
-        let inside = first + 720 + 1; // a second into 14:42, inside the 14:40 bucket
-        assert_eq!(times(Timeframe::FiveMinute, inside), [first, first + 300]);
-        assert_eq!(
-            times(Timeframe::OneMinute, inside).last(),
-            Some(&(first + 720))
-        );
-    }
-
     /// A snapshot boot's frozen load reads the in-memory store: none of the
     /// store's files appears under `TAJI_STORE_DIR`, and no lock is taken.
     #[test]
@@ -588,8 +566,10 @@ mod tests {
         }
     }
 
+    /// A frozen load ends as `get/bars` does: a bucket its `to` ends inside
+    /// is no bar, and a whole minute a `to` reaches into is.
     #[test]
-    fn a_frozen_load_reads_the_held_series() {
+    fn a_frozen_load_reads_the_held_series_and_no_bucket_its_to_ends_inside() {
         let tmp = tempfile::tempdir().unwrap();
         let (store, span, bars) = simai_store(tmp.path());
         let (from, to) = (span.0 + DAY, span.0 + 3 * DAY);
@@ -624,7 +604,23 @@ mod tests {
                 span.0,
                 span.1
             )
-            .is_err()
+            .is_err(),
+            "a symbol the store does not hold"
+        );
+
+        let first = span.0 + 14 * 3600 + 1800; // 14:30 UTC
+        let times = |tf, to| {
+            load(&store, &it("equity:SIMAI"), tf, first, to)
+                .expect("loads")
+                .iter()
+                .map(|b| b.time)
+                .collect::<Vec<_>>()
+        };
+        let inside = first + 720 + 1; // a second into 14:42, inside the 14:40 bucket
+        assert_eq!(times(Timeframe::FiveMinute, inside), [first, first + 300]);
+        assert_eq!(
+            times(Timeframe::OneMinute, inside).last(),
+            Some(&(first + 720))
         );
     }
 
@@ -648,87 +644,82 @@ mod tests {
         assert_eq!(frozen_anchor_end(w, 1000, 500), 1000);
     }
 
+    /// An upper bound: an intraday day counts its full 16 h ETH session (960
+    /// minutes).
     #[test]
-    fn estimate_counts_trading_days_not_calendar_days() {
-        // Mon..Sun (7 calendar days, 5 trading days), daily bars.
-        let est = estimated_max_bars(Timeframe::Daily, MON, MON + 6 * DAY);
-        assert_eq!(est, 5, "weekend days do not count");
-    }
+    fn the_estimate_bounds_a_spans_bars_by_its_trading_days_not_its_calendar_days() {
+        let week = estimated_max_bars(Timeframe::Daily, MON, MON + 6 * DAY);
+        assert_eq!(week, 5, "Mon..Sun, daily: weekend days do not count");
 
-    #[test]
-    fn estimate_intraday_uses_full_eth_session_upper_bound() {
-        // One trading day at 1m: 16 h ETH = 960 bars max.
-        let est = estimated_max_bars(Timeframe::OneMinute, MON, MON + DAY - 1);
-        // Mon..Tue date span counts 2 trading days (UTC-edge inclusive
-        // upper bound) — still an upper bound, never an undercount.
-        assert!(est >= 960, "at least one full ETH day: {est}");
-        assert!(est <= 1920, "no more than the 2-day date-span bound: {est}");
-    }
+        let day = estimated_max_bars(Timeframe::OneMinute, MON, MON + DAY - 1);
+        assert_eq!(day, 960, "one full ETH day");
 
-    #[test]
-    fn weekend_spanning_intraday_window_is_not_overcounted() {
-        // Fri 00:00 .. Mon 23:59 — 4 calendar days but only 2 trading days,
-        // so a 1m window crossing a weekend stays renderable. (This is the
-        // case a naive calendar-seconds estimate falsely rejects.)
+        // 4 calendar days, 2 of them trading days: a 1m window crossing a
+        // weekend stays renderable, where calendar seconds would refuse it.
         let fri = MON - 3 * DAY;
-        let est = estimated_max_bars(Timeframe::OneMinute, fri, MON + DAY - 1);
-        assert!(est <= 3 * 960, "weekend days must not count: {est}");
-    }
-
-    #[test]
-    fn validate_rejects_empty_window() {
-        let w = HistoricalWindow::new(MON, MON);
+        let weekend = estimated_max_bars(Timeframe::OneMinute, fri, MON + DAY - 1);
         assert_eq!(
-            validate_frozen_window(w, Timeframe::Daily, Some((0, i64::MAX / 2))),
-            Err(FrozenWindowError::EmptyWindow)
+            weekend,
+            2 * 960,
+            "Fri..Mon at 1m: weekend days do not count"
         );
     }
 
+    /// Rejected, never clamped: an out-of-extent refusal carries the extent.
     #[test]
-    fn validate_rejects_a_series_the_store_does_not_hold() {
-        let w = HistoricalWindow::new(MON, MON + DAY);
-        assert_eq!(
-            validate_frozen_window(w, Timeframe::Daily, None),
-            Err(FrozenWindowError::RangeUnavailable { extent: None })
-        );
-    }
+    fn a_window_is_taken_inside_the_held_extent_and_refused_empty_outside_or_over_the_ceiling() {
+        let held = (MON, MON + 10 * DAY);
+        let outside = Err(FrozenWindowError::RangeUnavailable { extent: Some(held) });
+        for (case, (start, end), tf, extent, want) in [
+            (
+                "empty",
+                (MON, MON),
+                Timeframe::Daily,
+                Some((0, i64::MAX / 2)),
+                Err(FrozenWindowError::EmptyWindow),
+            ),
+            (
+                "a series the store does not hold",
+                (MON, MON + DAY),
+                Timeframe::Daily,
+                None,
+                Err(FrozenWindowError::RangeUnavailable { extent: None }),
+            ),
+            (
+                "a start before the held extent",
+                (MON - 5 * DAY, MON + DAY),
+                Timeframe::Daily,
+                Some(held),
+                outside.clone(),
+            ),
+            (
+                "an end past the last bar's coverage",
+                (MON, MON + 12 * DAY),
+                Timeframe::Daily,
+                Some(held),
+                outside,
+            ),
+            (
+                "an end inside the last daily bar's [last, last + 1D)",
+                (MON, MON + 10 * DAY + 3600),
+                Timeframe::Daily,
+                Some(held),
+                Ok(()),
+            ),
+            (
+                "an analog exhibit: 2 trading days of 5m bars and the pad",
+                (MON, MON + 2 * DAY),
+                Timeframe::FiveMinute,
+                Some((MON - 365 * DAY, MON + 365 * DAY)),
+                Ok(()),
+            ),
+        ] {
+            let window = HistoricalWindow::new(start, end);
+            assert_eq!(validate_frozen_window(window, tf, extent), want, "{case}");
+        }
 
-    #[test]
-    fn validate_rejects_out_of_extent_carrying_the_extent_never_clamps() {
-        let extent = (MON, MON + 10 * DAY);
-        // Start before the held extent.
-        let w = HistoricalWindow::new(MON - 5 * DAY, MON + DAY);
-        assert_eq!(
-            validate_frozen_window(w, Timeframe::Daily, Some(extent)),
-            Err(FrozenWindowError::RangeUnavailable {
-                extent: Some(extent)
-            })
-        );
-        // End past the held extent (beyond the last bar's coverage).
-        let w = HistoricalWindow::new(MON, MON + 12 * DAY);
-        assert_eq!(
-            validate_frozen_window(w, Timeframe::Daily, Some(extent)),
-            Err(FrozenWindowError::RangeUnavailable {
-                extent: Some(extent)
-            })
-        );
-    }
-
-    #[test]
-    fn validate_accepts_window_ending_inside_the_last_bars_coverage() {
-        let extent = (MON, MON + 10 * DAY);
-        // End lands inside the last daily bar's [last, last + 1D) coverage.
-        let w = HistoricalWindow::new(MON, MON + 10 * DAY + 3600);
-        assert_eq!(
-            validate_frozen_window(w, Timeframe::Daily, Some(extent)),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn validate_rejects_over_render_ceiling_with_estimate() {
-        // ~12 years of daily bars ≈ 3000 trading days > 2000 ceiling
-        // (window + 1× forward pad doubles the span; use ~6y window).
+        // About 6 years of daily bars, doubled by the pad: near 3000 trading
+        // days, over the 2000 ceiling.
         let extent = (0, MON + 20_000 * DAY);
         let w = HistoricalWindow::new(MON, MON + 2200 * DAY);
         match validate_frozen_window(w, Timeframe::Daily, Some(extent)) {
@@ -738,17 +729,6 @@ mod tests {
             }
             other => panic!("expected TooManyBars, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn validate_accepts_typical_analog_window() {
-        // An analog exhibit: 2 trading days of 5m bars + pad.
-        let extent = (MON - 365 * DAY, MON + 365 * DAY);
-        let w = HistoricalWindow::new(MON, MON + 2 * DAY);
-        assert_eq!(
-            validate_frozen_window(w, Timeframe::FiveMinute, Some(extent)),
-            Ok(())
-        );
     }
 
     #[test]

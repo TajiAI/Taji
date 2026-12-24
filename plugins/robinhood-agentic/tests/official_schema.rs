@@ -749,24 +749,6 @@ fn examples() -> Vec<(&'static str, Value)> {
     out
 }
 
-/// Every example dispatches through its OWN list and neither of the others — the
-/// tripwire, over the same instances the schema checks use.
-#[test]
-fn every_variant_dispatches_through_exactly_one_list() {
-    for (name, _) in examples() {
-        let membership = [
-            ALLOWED_TOOLS.contains(&name),
-            ORDER_TOOLS.contains(&name),
-            AGENT_TOOLS.contains(&name),
-        ];
-        assert_eq!(
-            membership.iter().filter(|m| **m).count(),
-            1,
-            "{name} is in {membership:?} of (reads, orders, agent); it must be in exactly one"
-        );
-    }
-}
-
 fn schema() -> Vec<Value> {
     serde_json::from_str(include_str!("fixtures/tools-list.json"))
         .expect("the server's own tools/list parses")
@@ -1014,10 +996,23 @@ fn every_declared_property_is_one_this_crate_can_send() {
     assert!(unsent.is_empty(), "never sent: {unsent:?}");
 }
 
-/// The three dispatch lists are the server's names, disjoint, and with the
-/// Legend tools (in none of them) cover the whole list.
+/// The tripwire: every example dispatches through its own list and neither of the others. The three dispatch lists are
+/// the server's names, disjoint, and with the Legend tools (in none of them) cover the whole list.
 #[test]
 fn the_three_lists_partition_the_servers_own_list() {
+    for (name, _) in examples() {
+        let membership = [
+            ALLOWED_TOOLS.contains(&name),
+            ORDER_TOOLS.contains(&name),
+            AGENT_TOOLS.contains(&name),
+        ];
+        assert_eq!(
+            membership.iter().filter(|m| **m).count(),
+            1,
+            "{name} is in {membership:?} of (reads, orders, agent); it must be in exactly one"
+        );
+    }
+
     let listed = names(&schema());
     let mut union: BTreeSet<&str> = BTreeSet::new();
     for (label, list) in [

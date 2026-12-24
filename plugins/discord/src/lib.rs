@@ -384,23 +384,6 @@ mod tests {
         assert_eq!(id, "777");
     }
 
-    #[tokio::test]
-    async fn typing_opens_the_dm_then_triggers_its_indicator() {
-        let server = MockServer::start().await;
-        dm_opened(&server).await;
-        Mock::given(method("POST"))
-            .and(path("/channels/900/typing"))
-            .and(header("Authorization", "Bot t0k"))
-            .respond_with(ResponseTemplate::new(204))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Discord::at(&server.uri())
-            .typing(&secret(), "42")
-            .await
-            .unwrap();
-    }
-
     fn opened_dms(requests: &[wiremock::Request]) -> usize {
         requests
             .iter()
@@ -408,6 +391,7 @@ mod tests {
             .count()
     }
 
+    /// Typing, the first to need the DM, opens it.
     #[tokio::test]
     async fn the_dm_opens_once_per_owner_until_a_new_link() {
         let server = MockServer::start().await;
@@ -419,7 +403,9 @@ mod tests {
             .await;
         Mock::given(method("POST"))
             .and(path("/channels/900/typing"))
+            .and(header("Authorization", "Bot t0k"))
             .respond_with(ResponseTemplate::new(204))
+            .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -524,40 +510,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_to_a_user_discord_will_not_let_the_bot_dm_is_refused() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/users/@me/channels"))
-            .respond_with(
-                ResponseTemplate::new(403).set_body_json(json!({ "message": "Missing Access" })),
-            )
-            .mount(&server)
-            .await;
-        match Discord::at(&server.uri())
-            .send(&secret(), "42", &text("x"))
-            .await
-        {
-            Err(Failed::Refused(why)) => assert!(why.contains("Missing Access"), "{why}"),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn send_to_an_owner_who_shares_no_server_is_no_dm() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/users/@me/channels"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(
+    async fn a_dm_discord_will_not_open_is_no_dm_with_no_shared_server_else_refused() {
+        for (case, status, body, want) in [
+            (
+                "no shared server",
+                400_u16,
                 json!({ "code": 50007, "message": "Cannot send messages to this user" }),
-            ))
-            .mount(&server)
-            .await;
-        match Discord::at(&server.uri())
-            .send(&secret(), "42", &text("x"))
-            .await
-        {
-            Err(Failed::Word(word)) => assert_eq!(word, "no_dm"),
-            other => panic!("{other:?}"),
+                ("word", "no_dm"),
+            ),
+            (
+                "a reason of Discord's own",
+                403,
+                json!({ "message": "Missing Access" }),
+                ("refused", "Discord answered 403 Forbidden: Missing Access"),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/users/@me/channels"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .mount(&server)
+                .await;
+            let sent = Discord::at(&server.uri())
+                .send(&secret(), "42", &text("x"))
+                .await;
+            let got = match &sent {
+                Err(Failed::Word(word)) => ("word", word.as_str()),
+                Err(Failed::Refused(why)) => ("refused", why.as_str()),
+                other => panic!("{case}: {other:?}"),
+            };
+            assert_eq!(got, want, "{case}");
         }
     }
 

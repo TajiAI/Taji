@@ -116,82 +116,42 @@ fn each_style_setting_patches() {
     }
 }
 
-/// A boolean pane setting the agent sets: one test per field.
-fn sets_a_bool(field: &str, default: bool) {
-    let Ok(AppVerb::SetView {
-        settings: Some(fields),
-        ..
-    }) = set(json!({ "settings": { field: !default } }))
-    else {
-        panic!("{field} refused");
-    };
-    let back = serde_json::to_value(ChartSettings::default().patched(&fields).unwrap()).unwrap();
-    assert_eq!(back[field], json!(!default), "{field}");
-    assert_eq!(
-        serde_json::to_value(ChartSettings::default()).unwrap()[field],
-        json!(default),
-        "{field}"
-    );
-    assert_eq!(
-        set(json!({ "settings": { field: "no" } })).unwrap_err().0,
-        400,
-        "{field}"
-    );
-}
-
 #[test]
-fn ext_value_is_set_by_the_agent() {
-    sets_a_bool("ext_value", true);
-}
-
-#[test]
-fn ext_line_is_set_by_the_agent() {
-    sets_a_bool("ext_line", true);
-}
-
-#[test]
-fn session_breaks_is_set_by_the_agent() {
-    sets_a_bool("session_breaks", false);
-}
-
-#[test]
-fn symbol_label_is_set_by_the_agent() {
-    sets_a_bool("symbol_label", false);
-}
-
-#[test]
-fn prev_close_value_is_set_by_the_agent() {
-    sets_a_bool("prev_close_value", false);
-}
-
-#[test]
-fn prev_close_line_is_set_by_the_agent() {
-    sets_a_bool("prev_close_line", false);
-}
-
-#[test]
-fn bid_ask_value_is_set_by_the_agent() {
-    sets_a_bool("bid_ask_value", false);
-}
-
-#[test]
-fn bid_ask_line_is_set_by_the_agent() {
-    sets_a_bool("bid_ask_line", false);
-}
-
-#[test]
-fn indicator_labels_is_set_by_the_agent() {
-    sets_a_bool("indicator_labels", false);
-}
-
-#[test]
-fn indicator_value_labels_is_set_by_the_agent() {
-    sets_a_bool("indicator_value_labels", true);
-}
-
-#[test]
-fn no_overlap_is_set_by_the_agent() {
-    sets_a_bool("no_overlap", true);
+fn every_boolean_setting_is_set_by_the_agent_and_refuses_another_type() {
+    for (field, default) in [
+        ("ext_value", true),
+        ("ext_line", true),
+        ("session_breaks", false),
+        ("symbol_label", false),
+        ("prev_close_value", false),
+        ("prev_close_line", false),
+        ("bid_ask_value", false),
+        ("bid_ask_line", false),
+        ("indicator_labels", false),
+        ("indicator_value_labels", true),
+        ("no_overlap", true),
+    ] {
+        let Ok(AppVerb::SetView {
+            settings: Some(fields),
+            ..
+        }) = set(json!({ "settings": { field: !default } }))
+        else {
+            panic!("{field} refused");
+        };
+        let back =
+            serde_json::to_value(ChartSettings::default().patched(&fields).unwrap()).unwrap();
+        assert_eq!(back[field], json!(!default), "{field}");
+        assert_eq!(
+            serde_json::to_value(ChartSettings::default()).unwrap()[field],
+            json!(default),
+            "{field}"
+        );
+        assert_eq!(
+            set(json!({ "settings": { field: "no" } })).unwrap_err().0,
+            400,
+            "{field}"
+        );
+    }
 }
 
 /// ADJ is a view word the agent and the window post alike: a bool, alone enough.

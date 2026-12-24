@@ -441,7 +441,8 @@ mod tests {
     /// A tail dumped while its range is fetched is refused, as a dataset whose own
     /// fetch is in flight is: the fetch would write the tail back past the dump,
     /// where a rebuild of the log drops it. Once the fetch lands the dump goes
-    /// through, and the live store drops the tail as the rebuild does.
+    /// through, and the live store drops the tail as the rebuild does: a tail is its
+    /// own dataset, so the range comes back without it.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_tail_dump_waits_out_its_ranges_fetch_so_live_and_rebuild_drop_it() {
         let now = taji_types::clock::now().as_second();
@@ -479,6 +480,8 @@ mod tests {
             tokio::runtime::Handle::current(),
             store.clone(),
         );
+        // Past tomorrow: after a close, today is complete through UTC midnight,
+        // and an ask ending before that keeps no tail.
         let ask = unit(
             DataProduct::News,
             InstrumentClass::Equity,
@@ -490,9 +493,10 @@ mod tests {
             .await
             .expect("answered");
         store.settled().expect("landed");
+        let key = super::super::products::key(&ask, taji_alpaca::provider());
         let tail = store::ProductKey {
             asked: Some("tail=1".into()),
-            ..super::super::products::key(&ask, taji_alpaca::provider())
+            ..key.clone()
         };
         let dataset = store::layout::dataset_id(&store::product_id(&tail));
         assert!(store.newest(&tail, i64::MAX).is_some(), "its tail is held");
@@ -516,42 +520,6 @@ mod tests {
         store.dump(dataset).expect("landed, it dumps");
         assert!(store.newest(&tail, i64::MAX).is_none());
         store.assert_rebuilds();
-    }
-
-    /// A range's tail is its own dataset: dumped, a rebuild of the range's pull
-    /// leaves it gone and brings the range back.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_rebuild_does_not_resurrect_a_dumped_tail() {
-        let now = taji_types::clock::now().as_second();
-        let server = vendor(now).await;
-        let (_tmp, store) = a_store();
-        let hub = seated(
-            &server.uri(),
-            tokio::runtime::Handle::current(),
-            store.clone(),
-        );
-        // Past tomorrow: after a close, today is complete through UTC midnight,
-        // and an ask ending before that keeps no tail.
-        let ask = unit(
-            DataProduct::News,
-            InstrumentClass::Equity,
-            Some("AAPL"),
-            Some((JAN_2, now + 2 * 86_400)),
-            &[],
-        );
-        hub.serve_product(taji_alpaca::provider(), &ask, &store)
-            .await
-            .expect("answered");
-        store.settled().expect("landed");
-        let key = super::super::products::key(&ask, taji_alpaca::provider());
-        let tail = store::ProductKey {
-            asked: Some("tail=1".into()),
-            ..key.clone()
-        };
-        assert!(store.newest(&tail, i64::MAX).is_some(), "its tail is held");
-        store
-            .dump(store::layout::dataset_id(&store::product_id(&tail)))
-            .expect("dumped");
         let (_held, again) = rebuilt(&store);
         assert!(
             again.newest(&tail, i64::MAX).is_none(),
@@ -985,36 +953,47 @@ mod tests {
         );
     }
 
-    /// A held roster a day old is read again once on the next ask, and the
+    /// A store holding a roster a day old, or written before the `assets` table
+    /// (which it gains on open), reads the roster once on the next ask, and the
     /// read's answer is the one narrowed.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_day_old_roster_is_topped_up_once() {
+    async fn a_store_with_no_roster_of_the_day_reads_it_once() {
         let now = taji_types::clock::now().as_second();
-        let server = vendor(now).await;
-        let (_tmp, store) = a_store();
+        let (_aged, aged) = a_store();
         let old = [json!({"symbol": "OLD", "tradable": true})];
-        super::super::assets::keep(&store, taji_alpaca::provider(), &old, now - DAY - 1)
+        super::super::assets::keep(&aged, taji_alpaca::provider(), &old, now - DAY - 1)
             .expect("held");
-        store.settled().expect("landed");
-        let hub = seated(
-            &server.uri(),
-            tokio::runtime::Handle::current(),
-            store.clone(),
-        );
-        assert!(
-            taji_alpaca::source::asset(&hub.cx(taji_alpaca::provider()), "AAPL")
-                .await
-                .expect("read")
-                .is_some()
-        );
-        store.settled().expect("landed");
-        assert!(
-            taji_alpaca::source::asset(&hub.cx(taji_alpaca::provider()), "OLD")
-                .await
-                .expect("read")
-                .is_none()
-        );
-        assert_eq!(roster_reads(&server).await, 1);
+        aged.settled().expect("landed");
+        let tmp = tempfile::tempdir().expect("a root");
+        let root = tmp.path().join("store");
+        std::fs::create_dir_all(&root).expect("the root");
+        {
+            let c = duckdb::Connection::open(root.join(store::db::FILE)).expect("the file");
+            c.execute_batch(include_str!("store/schema.sql"))
+                .expect("the schema");
+            c.execute_batch("DROP TABLE assets; INSERT INTO meta VALUES (16)")
+                .expect("schema 16, no assets");
+        }
+        for (case, store) in [
+            ("a roster a day old", aged),
+            ("no assets table", Store::new(root)),
+        ] {
+            eprintln!("case: {case}");
+            let server = vendor(now).await;
+            let hub = seated(
+                &server.uri(),
+                tokio::runtime::Handle::current(),
+                store.clone(),
+            );
+            for (symbol, listed) in [("AAPL", true), ("OLD", false)] {
+                let row = taji_alpaca::source::asset(&hub.cx(taji_alpaca::provider()), symbol)
+                    .await
+                    .expect("read");
+                assert_eq!(row.is_some(), listed, "{case}: {symbol}");
+                store.settled().expect("landed");
+            }
+            assert_eq!(roster_reads(&server).await, 1, "{case}");
+        }
     }
 
     /// A cold roster's `instrument` and search answer off the rows the read
@@ -1064,32 +1043,5 @@ mod tests {
                 .expect("read")
                 .is_some()
         );
-    }
-
-    /// A store written before the `assets` table opens and gains it: one roster
-    /// read, then `instrument` answers.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_store_without_the_assets_table_opens_and_gains_it() {
-        let now = taji_types::clock::now().as_second();
-        let server = vendor(now).await;
-        let tmp = tempfile::tempdir().expect("a root");
-        let root = tmp.path().join("store");
-        std::fs::create_dir_all(&root).expect("the root");
-        {
-            let c = duckdb::Connection::open(root.join(store::db::FILE)).expect("the file");
-            c.execute_batch(include_str!("store/schema.sql"))
-                .expect("the schema");
-            c.execute_batch("DROP TABLE assets; INSERT INTO meta VALUES (16)")
-                .expect("schema 16, no assets");
-        }
-        let store = Store::new(root);
-        let hub = seated(&server.uri(), tokio::runtime::Handle::current(), store);
-        assert!(
-            taji_alpaca::source::asset(&hub.cx(taji_alpaca::provider()), "AAPL")
-                .await
-                .expect("read")
-                .is_some()
-        );
-        assert_eq!(roster_reads(&server).await, 1);
     }
 }

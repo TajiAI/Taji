@@ -3292,7 +3292,8 @@ pub(crate) mod tests {
     }
 
     /// A 4-for-1 split is 1 to 4, a 1-for-10 is 10 to 1; each at its
-    /// ex-date's end, or when fetched if sooner.
+    /// ex-date's end, or when fetched if sooner. The market calendar's split is
+    /// Yahoo's share counts as stated: a 3-for-2 is 2 to 3, a 1-for-8 is 8 to 1.
     #[test]
     fn dividends_and_splits_map_to_corporate_actions() {
         use reference::Caev;
@@ -3370,19 +3371,11 @@ pub(crate) mod tests {
             DataProduct::CorporateActions,
             &rows,
         );
-    }
-
-    /// The market calendar's split is Yahoo's share counts as stated: a
-    /// 3-for-2 is 2 to 3, a 1-for-8 is 8 to 1.
-    #[test]
-    fn a_market_split_keeps_yahoos_share_counts() {
-        use reference::Caev;
         let body = json!({ "rows": [
             { "ts_utc": 1, "kind": "split", "symbol": "ABC", "day": "2026-10-26", "old": 2.0, "new": 3.0 },
             { "ts_utc": 1, "kind": "split", "symbol": "XYZ", "day": "2026-10-26", "old": 8.0, "new": 1.0 },
         ]});
-        let rows = corporate_actions_rows(&body, 2_000_000_000);
-        let d = |s: &str| s.parse::<Decimal>().unwrap();
+        let rows = corporate_actions_rows(&body, seen);
         let split = |i: usize| (rows[i].caev, rows[i].ratio_from, rows[i].ratio_to);
         assert_eq!(split(0), (Some(Caev::Splf), Some(d("2")), Some(d("3"))));
         assert_eq!(split(1), (Some(Caev::Splr), Some(d("8")), Some(d("1"))));
@@ -3536,9 +3529,12 @@ pub(crate) mod tests {
         holds(InstrumentClass::Crypto, DataProduct::Instrument, &rows[3..]);
     }
 
-    /// `float` is `floatShares` as one snapshot, known when fetched.
+    /// `float` is `floatShares` as one snapshot, known when fetched. The month's
+    /// short interest and the one before are each dated by its settlement and
+    /// known two weeks after it (never at it), `days_to_cover` a line of the
+    /// month's own row and `percent_of_float` its vendor property.
     #[test]
-    fn float_is_one_snapshot_known_when_fetched() {
+    fn float_is_known_when_fetched_and_short_interest_after_publication() {
         use reference::Unit;
         let body = json!({ "symbol": "AAPL", "kind": "float", "float": 15_000_000_000_i64 });
         let rows = fundamentals_rows(&body, 11);
@@ -3556,13 +3552,7 @@ pub(crate) mod tests {
         );
         assert_eq!(r.value, Some(Decimal::from(15_000_000_000_i64)));
         assert!(reference::fundamentals::to_batch(&rows).is_ok());
-    }
 
-    /// The month's short interest and the one before, each dated by its
-    /// settlement and known two weeks after it (never at it), `days_to_cover`
-    /// a line of the month's own row and `percent_of_float` its vendor property.
-    #[test]
-    fn short_interest_is_two_dated_rows_known_after_publication() {
         let body = json!({ "symbol": "AAPL", "kind": "short_interest", "shares": 120_000_000.0,
             "day": "2026-09-30", "prior_shares": 140_000_000.0, "prior_day": "2026-08-31",
             "days_to_cover": 2.5, "percent_of_float": 0.01 });
@@ -3593,7 +3583,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             (rows[1].value, rows[1].unit),
-            (Some(Decimal::new(25, 1)), Some(reference::Unit::Ratio))
+            (Some(Decimal::new(25, 1)), Some(Unit::Ratio))
         );
         // Never later than the fetch.
         assert_eq!(fundamentals_rows(&body, 5)[0].knowable_utc, 5);
@@ -4128,11 +4118,14 @@ pub(crate) mod tests {
 
     /// The balance sheet's and cash flow's keys of JPM's FY2025, their figures made up:
     /// treasury stock, given positive, negative; a buyback and a dividend as
-    /// Yahoo signs them, negative; a subtotal of Yahoo's own unmapped.
+    /// Yahoo signs them, negative; a subtotal of Yahoo's own unmapped. Other
+    /// income is pretax less operating income, its net interest in, not Yahoo's
+    /// `OtherIncomeExpense`. A money line is in the reporting currency Yahoo
+    /// states (TM's JPY); none stated, its value is null.
     #[test]
-    fn balance_and_cash_flow_keys_map_signed() {
-        let lines = |kind: &str, lines: Value| {
-            let body = json!({ "symbol": "JPM", "kind": kind, "currency": "USD", "quarterly": [],
+    fn a_statements_keys_map_to_signed_lines_in_its_currency() {
+        let lines = |symbol: &str, kind: &str, lines: Value| {
+            let body = json!({ "symbol": symbol, "kind": kind, "currency": "USD", "quarterly": [],
                 "annual": [{ "end": "2025-12-31", "lines": lines }] });
             fundamentals_rows(&body, 9)
                 .into_iter()
@@ -4140,6 +4133,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>()
         };
         let sheet = lines(
+            "JPM",
             "balance",
             json!({ "AccountsReceivable": 100_000_000_000.0, "TreasuryStock": 150_000_000_000.0,
                 "StockholdersEquity": 300_000_000_000.0, "PreferredStock": 20_000_000_000.0,
@@ -4159,6 +4153,7 @@ pub(crate) mod tests {
             ]
         );
         let flow = lines(
+            "JPM",
             "cash_flow",
             json!({ "CommonStockPayments": -30_000_000_000.0, "CashDividendsPaid": -16_000_000_000.0,
                 "IssuanceOfCapitalStock": 3_000_000_000.0, "DeferredIncomeTax": 5_000_000_000.0,
@@ -4174,27 +4169,20 @@ pub(crate) mod tests {
                 (Line::DividendsPaid, "-16000000000".into()),
             ]
         );
-    }
-
-    /// Other income is pretax less operating income, its net interest in
-    /// (pretax less operating income), not Yahoo's `OtherIncomeExpense`.
-    #[test]
-    fn other_income_is_pretax_less_operating_income() {
-        let body = json!({ "symbol": "XOM", "kind": "income", "currency": "USD", "quarterly": [],
-            "annual": [{ "end": "2025-12-31", "lines": { "OperatingIncome": 30_000_000_000.0,
-                "PretaxIncome": 40_000_000_000.0, "OtherIncomeExpense": 5_000_000_000.0 } }] });
-        let other: Vec<_> = fundamentals_rows(&body, 9)
-            .into_iter()
-            .filter(|r| r.line == Some(Line::TotalOtherIncomeExpense))
-            .map(|r| r.value.unwrap().to_string())
-            .collect();
-        assert_eq!(other, ["10000000000"]);
-    }
-
-    /// A money line is in the reporting currency Yahoo states (TM's JPY);
-    /// none stated, its value is null.
-    #[test]
-    fn statements_are_in_the_reporting_currency() {
+        let income = lines(
+            "XOM",
+            "income",
+            json!({ "OperatingIncome": 30_000_000_000.0, "PretaxIncome": 40_000_000_000.0,
+                "OtherIncomeExpense": 5_000_000_000.0 }),
+        );
+        assert_eq!(
+            income,
+            [
+                (Line::OperatingIncome, "30000000000".into()),
+                (Line::IncomeBeforeIncomeTaxes, "40000000000".into()),
+                (Line::TotalOtherIncomeExpense, "10000000000".into()),
+            ]
+        );
         let body = |currency: Value| {
             json!({ "symbol": "TM", "kind": "income", "currency": currency, "annual": [],
                 "quarterly": [{ "end": "2026-06-30", "lines": { "TotalRevenue": 12.0 } }] })

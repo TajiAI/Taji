@@ -650,10 +650,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn records_within_budget_returns_true() {
-        let h = LatencyHistogram::new("test", 100);
-        assert!(h.record(Duration::from_millis(50)));
-        assert!(h.record(Duration::from_millis(100)));
+    fn a_sample_is_within_budget_up_to_its_target() {
+        for (target, samples) in [
+            (100, &[(50, true), (100, true)][..]),
+            (50, &[(100, false)][..]),
+        ] {
+            let h = LatencyHistogram::new("test", target);
+            for &(ms, within) in samples {
+                let took = Duration::from_millis(ms);
+                assert_eq!(h.record(took), within, "{ms} ms of {target}");
+            }
+        }
     }
 
     /// A step held past the threshold is named once, path without its query;
@@ -679,12 +686,6 @@ mod tests {
             watch.stuck(after(611), STUCK).as_deref(),
             Some("loop: stuck 10 s in turn")
         );
-    }
-
-    #[test]
-    fn records_over_budget_returns_false() {
-        let h = LatencyHistogram::new("test", 50);
-        assert!(!h.record(Duration::from_millis(100)));
     }
 
     /// A turn over the frame warns with what it drained by kind; one within
@@ -737,48 +738,62 @@ mod tests {
     }
 
     /// A pending reply has no bytes yet; a settled one names its length.
-    #[test]
-    fn a_wire_line_names_bytes_or_pending() {
-        let timing = WireTiming {
-            root: RootTiming::of(Duration::from_millis(3), 3, Duration::from_millis(4)),
-            ..WireTiming::default()
-        };
-        assert!((timing.root.rest_ms - 1.0).abs() < 1e-9, "{timing:?}");
-        let reply = crate::wire::Reply::json(200, &serde_json::json!({ "a": 1 }));
-        let line = timing.line("GET", "/read/ui", &reply);
-        assert!(line.starts_with("wire GET /read/ui root=4.00 "), "{line}");
-        assert!(line.ends_with("bytes=7 pending=false"), "{line}");
-        let later = crate::wire::Reply::later(std::sync::mpsc::sync_channel(1).1);
-        let line = timing.line("POST", "/verb/link", &later);
-        assert!(line.ends_with("ms pending=true"), "{line}");
-    }
-
     /// `GET /`'s timed line splits its answer into the root's fields, the
     /// Desk's node and the serializing; any other line carries none of them.
     #[test]
-    fn a_get_root_line_splits_its_answer() {
-        let mut timing = WireTiming {
+    fn a_wire_line_names_bytes_or_pending_and_splits_get_roots_answer() {
+        let reply = crate::wire::Reply::json(200, &serde_json::json!({ "a": 1 }));
+        let later = crate::wire::Reply::later(std::sync::mpsc::sync_channel(1).1);
+        let read = WireTiming {
+            root: RootTiming::of(Duration::from_millis(3), 3, Duration::from_millis(4)),
+            ..WireTiming::default()
+        };
+        assert!((read.root.rest_ms - 1.0).abs() < 1e-9, "{read:?}");
+        let unsplit = WireTiming {
             answer_ms: 36.0,
+            total_ms: 36.5,
+            ..WireTiming::default()
+        };
+        let root = WireTiming {
             body: Some(BodyTiming::of(
                 Duration::from_micros(1_250),
                 Duration::from_micros(4_500),
                 Duration::from_micros(30_250),
             )),
-            total_ms: 36.5,
-            ..WireTiming::default()
+            ..unsplit
         };
-        let reply = crate::wire::Reply::json(200, &serde_json::json!({ "a": 1 }));
-        let line = timing.line("GET", "/", &reply);
-        assert!(
-            line.contains(" answer=36.00 (fields=1.25 desk=4.50 serialize=30.25) total=36.50 ms "),
-            "{line}"
-        );
-        timing.body = None;
-        assert!(
-            !timing
-                .line("GET", "/read/ui", &reply)
-                .contains("serialize=")
-        );
+        for (timing, method, path, reply, line) in [
+            (
+                read,
+                "GET",
+                "/read/ui",
+                &reply,
+                "wire GET /read/ui root=4.00 (linked=3.00 captures=3 rest=1.00) tree=0.00 (no tree) answer=0.00 total=0.00 ms bytes=7 pending=false",
+            ),
+            (
+                read,
+                "POST",
+                "/verb/link",
+                &later,
+                "wire POST /verb/link root=4.00 (linked=3.00 captures=3 rest=1.00) tree=0.00 (no tree) answer=0.00 total=0.00 ms pending=true",
+            ),
+            (
+                root,
+                "GET",
+                "/",
+                &reply,
+                "wire GET / root=0.00 (linked=0.00 captures=0 rest=0.00) tree=0.00 (no tree) answer=36.00 (fields=1.25 desk=4.50 serialize=30.25) total=36.50 ms bytes=7 pending=false",
+            ),
+            (
+                unsplit,
+                "GET",
+                "/read/ui",
+                &reply,
+                "wire GET /read/ui root=0.00 (linked=0.00 captures=0 rest=0.00) tree=0.00 (no tree) answer=36.00 total=36.50 ms bytes=7 pending=false",
+            ),
+        ] {
+            assert_eq!(timing.line(method, path, reply), line);
+        }
     }
 
     /// A timed tree's line splits it by stage, only the stages over 0.05 ms;

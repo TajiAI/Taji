@@ -356,67 +356,84 @@ mod tests {
     }
 
     #[test]
-    fn loops_of_every_spelling_are_refused_at_their_line() {
-        let looped = "fn shade(in: ShadeIn) -> vec4f {\n  var c = in.base;\n  for (var i = 0; i < 4; i++) { c *= 0.9; }\n  return c;\n}\n";
-        assert_eq!(refusal(looped), format!("line 3: {LOOPS}"));
-        let whiled = "fn shade(in: ShadeIn) -> vec4f {\n  var c = in.base;\n  var i = 0;\n  while (i < 4) { c *= 0.9; i++; }\n  return c;\n}\n";
-        assert_eq!(refusal(whiled), format!("line 4: {LOOPS}"));
-        let bare = "fn shade(in: ShadeIn) -> vec4f {\n  var c = in.base;\n  if (in.t > 0.5) {\n    loop { c *= 0.9; if (c.a < 0.1) { break; } }\n  }\n  return c;\n}\n";
-        assert_eq!(refusal(bare), format!("line 4: {LOOPS}"));
-    }
-
-    #[test]
-    fn bindings_globals_overrides_and_entry_points_are_the_hosts() {
-        for decl in [
-            "var<private> k: f32 = 1.0;",
-            "@group(0) @binding(0) var<uniform> k: f32;",
-            "@fragment fn main() -> @location(0) vec4f { return vec4f(1.0); }",
-            "override k: f32 = 1.0;",
-        ] {
-            assert_eq!(refusal(&format!("{PLAIN}{decl}\n")), HOST_OWNS, "{decl}");
-        }
-    }
-
-    #[test]
-    fn directives_are_refused_by_the_two_orders_alone() {
-        for directive in [
-            "enable f16;",
-            "requires readonly_and_readwrite_storage_textures;",
-            "diagnostic(off, derivative_uniformity);",
-        ] {
-            assert_eq!(
-                refusal(&format!("{directive}\n{PLAIN}")),
-                HOST_OWNS,
-                "{directive}"
-            );
-        }
-    }
-
-    #[test]
-    fn textures_atomics_and_barriers_are_refused() {
-        let texture = format!("{PLAIN}fn f(t: texture_2d<f32>) -> f32 {{ return 0.0; }}\n");
-        assert_eq!(refusal(&texture), ALONE);
-        let atomic = format!("{PLAIN}struct A {{ n: atomic<u32> }}\n");
-        assert_eq!(refusal(&atomic), ALONE);
-        let barrier = format!("{PLAIN}fn f() {{\n  workgroupBarrier();\n}}\n");
-        assert_eq!(refusal(&barrier), format!("line 5: {ALONE}"));
-    }
-
-    #[test]
-    fn shade_is_required_with_its_signature() {
+    fn a_source_that_is_more_or_less_than_one_plain_shade_is_refused_in_its_own_sentence() {
         let signature = "write exactly `fn shade(in: ShadeIn) -> vec4f`.";
-        assert_eq!(
-            refusal("fn paint(in: ShadeIn) -> vec4f { return in.base; }\n"),
-            format!("no `shade` function: {signature}")
-        );
-        assert_eq!(
-            refusal("fn shade(in: ShadeIn, k: f32) -> vec4f { return in.base * k; }\n"),
-            format!("`shade` has the wrong signature: {signature}")
-        );
+        let after = |decl: &str| format!("{PLAIN}{decl}\n");
+        let before = |directive: &str| format!("{directive}\n{PLAIN}");
+        for (case, source, sentence) in [
+            (
+                "a for loop",
+                "fn shade(in: ShadeIn) -> vec4f {\n  var c = in.base;\n  for (var i = 0; i < 4; i++) { c *= 0.9; }\n  return c;\n}\n".to_owned(),
+                format!("line 3: {LOOPS}"),
+            ),
+            (
+                "a while loop",
+                "fn shade(in: ShadeIn) -> vec4f {\n  var c = in.base;\n  var i = 0;\n  while (i < 4) { c *= 0.9; i++; }\n  return c;\n}\n".to_owned(),
+                format!("line 4: {LOOPS}"),
+            ),
+            (
+                "a bare loop inside an if",
+                "fn shade(in: ShadeIn) -> vec4f {\n  var c = in.base;\n  if (in.t > 0.5) {\n    loop { c *= 0.9; if (c.a < 0.1) { break; } }\n  }\n  return c;\n}\n".to_owned(),
+                format!("line 4: {LOOPS}"),
+            ),
+            ("a global", after("var<private> k: f32 = 1.0;"), HOST_OWNS.to_owned()),
+            (
+                "a binding",
+                after("@group(0) @binding(0) var<uniform> k: f32;"),
+                HOST_OWNS.to_owned(),
+            ),
+            (
+                "an entry point",
+                after("@fragment fn main() -> @location(0) vec4f { return vec4f(1.0); }"),
+                HOST_OWNS.to_owned(),
+            ),
+            ("an override", after("override k: f32 = 1.0;"), HOST_OWNS.to_owned()),
+            ("enable", before("enable f16;"), HOST_OWNS.to_owned()),
+            (
+                "requires",
+                before("requires readonly_and_readwrite_storage_textures;"),
+                HOST_OWNS.to_owned(),
+            ),
+            (
+                "diagnostic",
+                before("diagnostic(off, derivative_uniformity);"),
+                HOST_OWNS.to_owned(),
+            ),
+            (
+                "a texture",
+                after("fn f(t: texture_2d<f32>) -> f32 { return 0.0; }"),
+                ALONE.to_owned(),
+            ),
+            ("an atomic", after("struct A { n: atomic<u32> }"), ALONE.to_owned()),
+            (
+                "a barrier",
+                after("fn f() {\n  workgroupBarrier();\n}"),
+                format!("line 5: {ALONE}"),
+            ),
+            (
+                "no shade",
+                "fn paint(in: ShadeIn) -> vec4f { return in.base; }\n".to_owned(),
+                format!("no `shade` function: {signature}"),
+            ),
+            (
+                "a shade of two arguments",
+                "fn shade(in: ShadeIn, k: f32) -> vec4f { return in.base * k; }\n".to_owned(),
+                format!("`shade` has the wrong signature: {signature}"),
+            ),
+        ] {
+            assert_eq!(refusal(&source), sentence, "{case}");
+        }
     }
 
     #[test]
-    fn functions_and_expressions_are_capped() {
+    fn a_sources_bytes_functions_and_expressions_are_capped() {
+        let source = format!("{PLAIN}//{}\n", "x".repeat(MAX_SOURCE));
+        let error = refusal(&source);
+        assert!(
+            error.starts_with(&format!("the shader is {} bytes (cap 65536)", source.len())),
+            "{error}"
+        );
+
         let helpers: String = (0..16)
             .map(|i| format!("fn h{i}(x: f32) -> f32 {{ return x; }}\n"))
             .collect();
@@ -465,26 +482,6 @@ mod tests {
     }
 
     #[test]
-    fn a_keyword_column_is_refused_by_name() {
-        let (layer, mut product) = gex();
-        product.columns[2].name = "loop".into();
-        assert_eq!(
-            module(&layer, &product, PLAIN).unwrap_err(),
-            "column `loop` is a WGSL keyword: rename it to shade this layer"
-        );
-    }
-
-    #[test]
-    fn a_source_over_the_cap_is_refused_before_naga_reads_it() {
-        let source = format!("{PLAIN}//{}\n", "x".repeat(MAX_SOURCE));
-        let error = refusal(&source);
-        assert!(
-            error.starts_with(&format!("the shader is {} bytes (cap 65536)", source.len())),
-            "{error}"
-        );
-    }
-
-    #[test]
     fn a_long_chain_is_refused_not_a_stack_overflow() {
         // A default test thread (2 MB) aborts on 700 terms parsed in place.
         let chain = |terms: usize| {
@@ -499,37 +496,50 @@ mod tests {
     }
 
     #[test]
-    fn a_product_with_nothing_to_read_refuses_a_shader() {
-        let (layer, mut product) = gex();
-        for c in &mut product.columns {
+    fn a_product_whose_columns_cannot_be_a_shaders_row_is_refused() {
+        let (layer, product) = gex();
+        let mut keyword = product.clone();
+        keyword.columns[2].name = "loop".into();
+        let mut unreadable = product.clone();
+        for c in &mut unreadable.columns {
             c.r#type = ColumnType::String;
         }
-        assert_eq!(
-            module(&layer, &product, PLAIN).unwrap_err(),
-            "product `strikes` has no non-nullable number column for a shader to read: add one, or drop `shader`"
-        );
-    }
-
-    #[test]
-    fn the_row_is_capped_at_what_webgpus_attributes_hold() {
-        let (layer, mut product) = gex();
-        let template = product.columns[0].clone();
-        product.columns = (0..=MAX_ROW_FIELDS)
+        let mut wide = product.clone();
+        wide.columns = (0..=MAX_ROW_FIELDS)
             .map(|i| {
-                let mut c = template.clone();
+                let mut c = product.columns[0].clone();
                 c.name = format!("c{i}");
                 c
             })
             .collect();
-        let mut at_cap = product.clone();
+        let mut at_cap = wide.clone();
         at_cap.columns.truncate(MAX_ROW_FIELDS);
         assert_eq!(
             module(&layer, &at_cap, PLAIN).unwrap().row.len(),
             MAX_ROW_FIELDS
         );
-        assert_eq!(
-            module(&layer, &product, PLAIN).unwrap_err(),
-            "too many row fields: 32 (cap 31): a shader reads every non-nullable number column of its product, at most 31: serve the shaded layer a product with fewer, or combine columns in the backend."
-        );
+        for (case, product, sentence) in [
+            (
+                "a keyword column",
+                keyword,
+                "column `loop` is a WGSL keyword: rename it to shade this layer",
+            ),
+            (
+                "nothing to read",
+                unreadable,
+                "product `strikes` has no non-nullable number column for a shader to read: add one, or drop `shader`",
+            ),
+            (
+                "one over the cap",
+                wide,
+                "too many row fields: 32 (cap 31): a shader reads every non-nullable number column of its product, at most 31: serve the shaded layer a product with fewer, or combine columns in the backend.",
+            ),
+        ] {
+            assert_eq!(
+                module(&layer, &product, PLAIN).unwrap_err(),
+                sentence,
+                "{case}"
+            );
+        }
     }
 }

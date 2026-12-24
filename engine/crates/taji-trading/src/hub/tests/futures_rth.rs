@@ -376,43 +376,10 @@ fn a_futures_rth_view_follows_its_calendar() {
     );
 }
 
-/// An RTH 30m tail of 14 ending after a full day is that day's 14 bars,
-/// through [`Hub::get`] and [`Hub::fetch`], off a tape asked `regular` at 5m.
-#[test]
-fn an_rth_tail_is_its_days_bars() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let tail = Get {
-        timeframe: Some(Timeframe::ThirtyMinute),
-        session: Some(EquitySession::Regular),
-        limit: Some(14),
-        ..Get::new(
-            DataProduct::Bars,
-            vec![it("future:ESZ26")],
-            et("2026-09-15", 20, 0),
-        )
-    };
-    let mut want = every("2026-09-15", (9, 30), 30, 13);
-    want.push(et("2026-09-15", 16, 0));
-    let (_tmp, hub, vendor) = week_hub(&runtime);
-    assert_eq!(stamps(&bars(&hub, &tail)), want, "get");
-    let (_tmp, fetched, _) = week_hub(&runtime);
-    let answer = fetched
-        .fetch_at(&tail, &Policy::default(), &Paid::default(), now())
-        .block()
-        .expect("fetched");
-    assert_eq!(stamps(&bars_of(&answer.parts[0])), want, "fetch");
-    assert!(
-        vendor
-            .asks()
-            .iter()
-            .all(|ask| *ask == (Timeframe::FiveMinute, EquitySession::Regular)),
-        "{:?}",
-        vendor.asks()
-    );
-}
-
-/// Off the store alone ([`held_bars`]) and on a chart's first paint, ES's
-/// RTH 30m ends on its 16:00 bar.
+/// ES's RTH 30m ends on its 16:00 bar at every entry: read off the vendor, off
+/// the store alone ([`held_bars`]), on a chart off the store alone
+/// ([`Series::stored`], its offline fallback) and on its first paint. A 20:30
+/// minute is no RTH bar's ([`Series::kept`]), a 10:05 one is.
 #[test]
 fn every_entry_reads_the_rth_view() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -431,16 +398,24 @@ fn every_entry_reads_the_rth_view() {
         fetched.last().map(|bar| bar.time),
         Some(et("2026-09-15", 16, 0))
     );
-    at(&hub, et("2026-09-15", 20, 0));
-    let ask = series::SeriesAsk {
+    let ask = |from| series::SeriesAsk {
         symbol: it("future:ESZ26"),
         timeframe: Timeframe::ThirtyMinute,
         adjustment: None,
         session: EquitySession::Regular,
-        from: et("2026-09-14", 9, 0),
+        from,
     };
+    let minute = |time| OHLCV { time, ..fetched[0] };
+    runtime.block_on(async {
+        let series = hub.series(&ask(tuesday().0), &Policy::default());
+        let stored = (series.stored(tuesday().0, tuesday().1).await).expect("held");
+        assert_eq!(stored, fetched);
+        assert!(!series.kept(&minute(et("2026-09-15", 20, 30))));
+        assert!(series.kept(&minute(et("2026-09-15", 10, 5))));
+    });
+    at(&hub, et("2026-09-15", 20, 0));
     let painted = runtime.block_on(async {
-        let mut series = hub.series(&ask, &Policy::default());
+        let mut series = hub.series(&ask(et("2026-09-14", 9, 0)), &Policy::default());
         loop {
             if let series::SeriesEvent::History { bars, .. } = series.recv().await {
                 return bars;
@@ -492,15 +467,21 @@ fn tail(symbol: &str, to: i64, limit: usize) -> Get {
     }
 }
 
-/// A cut RTH tail past the close holds the short last bar once it closed:
-/// ES 30m at 16:20 ends on 16:00 (16:00-16:15), at 16:10 on 15:30, a half
-/// day at 13:20 on 13:00 (13:00-13:15); through [`Hub::get`] and the store.
+/// An RTH 30m tail ending after a full day is that day's 14 bars, and one cut
+/// past the close holds the short last bar once it closed: at 16:20 it ends on
+/// 16:00 (16:00-16:15), at 16:10 on 15:30, a half day at 13:20 on 13:00
+/// (13:00-13:15); through [`Hub::get`], the store and [`Hub::fetch`], off a
+/// tape asked `regular` at 5m.
 #[test]
-fn a_cut_rth_tail_keeps_its_short_last_bar() {
+fn an_rth_tail_is_its_days_bars_to_its_short_last_one() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let mut day = every("2026-09-15", (9, 30), 30, 13);
     day.push(et("2026-09-15", 16, 0));
     let cases = [
+        (
+            tail("future:ESZ26", et("2026-09-15", 20, 0), 14),
+            day.clone(),
+        ),
         (tail("future:ESZ26", et("2026-09-15", 16, 20), 14), day),
         (
             tail("future:ESZ26", et("2026-09-15", 16, 10), 13),
@@ -512,12 +493,29 @@ fn a_cut_rth_tail_keeps_its_short_last_bar() {
         ),
     ];
     for (g, want) in cases {
-        let (_tmp, hub, _) = week_hub(&runtime);
+        let (_tmp, hub, vendor) = week_hub(&runtime);
         assert_eq!(stamps(&bars(&hub, &g)), want, "get to {}", g.to);
         let held =
             super::read::held_bars_at(&hub.store, &g, &store_only(), true, &hub.grants(), now())
                 .expect("held");
         assert_eq!(stamps(&bars_of(&held.parts[0])), want, "held to {}", g.to);
+        let asks = vendor.asks();
+        assert!(
+            (asks.iter()).all(|ask| *ask == (Timeframe::FiveMinute, EquitySession::Regular)),
+            "to {}: {asks:?}",
+            g.to
+        );
+        let (_tmp, fetched, _) = week_hub(&runtime);
+        let answer = fetched
+            .fetch_at(&g, &Policy::default(), &Paid::default(), now())
+            .block()
+            .expect("fetched");
+        assert_eq!(
+            stamps(&bars_of(&answer.parts[0])),
+            want,
+            "fetch to {}",
+            g.to
+        );
     }
 }
 
@@ -622,33 +620,6 @@ fn a_running_rth_bar_is_kept_uncut_alone() {
     let part = &read(&paged, &page)[0];
     assert_eq!(stamps(&bars_of(part)), every("2026-09-15", (9, 30), 30, 3));
     assert!(part.clamped);
-}
-
-/// A chart off the store alone ([`Series::stored`], its offline fallback)
-/// folds the held Globex tape into RTH bars, ending on 16:00; a 20:30 minute
-/// is no RTH bar's ([`Series::kept`]), a 10:05 one is.
-#[test]
-fn a_series_reads_its_rth_view_off_the_store() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, hub, _) = week_hub(&runtime);
-    let es = "future:ESZ26";
-    let regular = Some(EquitySession::Regular);
-    let fetched = bars(&hub, &span(es, Timeframe::ThirtyMinute, regular, tuesday()));
-    let ask = series::SeriesAsk {
-        symbol: it(es),
-        timeframe: Timeframe::ThirtyMinute,
-        adjustment: None,
-        session: EquitySession::Regular,
-        from: tuesday().0,
-    };
-    let minute = |time| OHLCV { time, ..fetched[0] };
-    runtime.block_on(async {
-        let series = hub.series(&ask, &Policy::default());
-        let stored = (series.stored(tuesday().0, tuesday().1).await).expect("held");
-        assert_eq!(stored, fetched);
-        assert!(!series.kept(&minute(et("2026-09-15", 20, 30))));
-        assert!(series.kept(&minute(et("2026-09-15", 10, 5))));
-    });
 }
 
 /// ETH, RTH, ETH, RTH over a week at 30m, 1h, 4h and D: each view asks the

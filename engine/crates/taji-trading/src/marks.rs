@@ -654,40 +654,43 @@ mod tests {
         marks
     }
 
-    /// The daily close is held and not read again that day; the next ET day
-    /// reads afresh.
+    /// A daily close is held and not read again that day; with none served
+    /// nothing is held and it is read again on the retry's clock. The next ET
+    /// day, whose prior close is not Tuesday's, reads afresh.
     #[tokio::test]
-    async fn a_daily_close_is_held_for_its_et_day() {
-        let dir = tempfile::tempdir().expect("a state dir");
-        let marks = holding_es(dir.path());
-        let me = Arc::downgrade(&marks);
-        let plane = Tuesday::new(true);
-        let mut read = DayRead::NEW;
-        Marks::read_day(&me, &plane, &es(), &mut read, wednesday(0)).await;
-        Marks::read_day(&me, &plane, &es(), &mut read, wednesday(60)).await;
-        assert_eq!(plane.reads.load(Ordering::Relaxed), 1);
-        assert_eq!(
-            marks.prior_close(&es(), wednesday(60)),
-            Some(Decimal::from(6810))
-        );
-        Marks::read_day(&me, &plane, &es(), &mut read, wednesday(1440)).await;
-        assert_eq!(plane.reads.load(Ordering::Relaxed), 2, "a new ET day");
-    }
-
-    /// No daily close served: nothing held, read again on the retry's clock.
-    #[tokio::test]
-    async fn a_future_with_no_daily_close_stays_none_and_retries() {
-        let dir = tempfile::tempdir().expect("a state dir");
-        let marks = holding_es(dir.path());
-        let me = Arc::downgrade(&marks);
-        let plane = Tuesday::new(false);
-        let mut read = DayRead::NEW;
-        Marks::read_day(&me, &plane, &es(), &mut read, wednesday(0)).await;
-        assert_eq!(marks.prior_close(&es(), wednesday(0)), None);
-        Marks::read_day(&me, &plane, &es(), &mut read, wednesday(0)).await;
-        assert_eq!(plane.reads.load(Ordering::Relaxed), 1, "inside the wait");
-        Marks::read_day(&me, &plane, &es(), &mut read, wednesday(1)).await;
-        assert_eq!(plane.reads.load(Ordering::Relaxed), 2, "past the wait");
-        assert_eq!(marks.prior_close(&es(), wednesday(1)), None);
+    async fn a_daily_close_is_held_for_its_et_day_and_a_missing_one_retried() {
+        // Each look: minutes past Wednesday 11:00 ET, the reads by then, the close then.
+        for (case, served, looks) in [
+            (
+                "served",
+                true,
+                [(0, 1, Some(6810)), (60, 1, Some(6810)), (1440, 2, None)],
+            ),
+            (
+                "none served, inside the wait and past it",
+                false,
+                [(0, 1, None), (0, 1, None), (1, 2, None)],
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("a state dir");
+            let marks = holding_es(dir.path());
+            let me = Arc::downgrade(&marks);
+            let plane = Tuesday::new(served);
+            let mut read = DayRead::NEW;
+            for (n, (minutes, reads, close)) in looks.into_iter().enumerate() {
+                let now = wednesday(minutes);
+                Marks::read_day(&me, &plane, &es(), &mut read, now).await;
+                assert_eq!(
+                    plane.reads.load(Ordering::Relaxed),
+                    reads,
+                    "{case}: look {n}"
+                );
+                assert_eq!(
+                    marks.prior_close(&es(), now),
+                    close.map(Decimal::from),
+                    "{case}: look {n}"
+                );
+            }
+        }
     }
 }

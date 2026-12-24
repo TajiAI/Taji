@@ -423,10 +423,28 @@ mod m;
         .map(|(l, c, n)| (l, c, n.to_owned()))
         .collect();
         assert_eq!(found, want);
-    }
-
-    #[test]
-    fn the_refusal_names_what_it_found() {
+        for (case, source, column, name) in [
+            (
+                "a raw identifier",
+                "fn f() { r#include_str!(\"x\"); }\n",
+                10,
+                "include_str",
+            ),
+            (
+                "a renaming use, at the use",
+                "use core::include_str as inc;\nfn f() { inc!(\"x\"); }\n",
+                11,
+                "include_str",
+            ),
+            (
+                "an inner attribute",
+                "#![debugger_visualizer(gdb_script_file = \"x\")]\n",
+                4,
+                "debugger_visualizer",
+            ),
+        ] {
+            assert_eq!(at(source), one(1, column, name), "{case}");
+        }
         let found = refused("#[r#path = \"x\"]\nmod m;\n");
         assert_eq!(found.len(), 1);
         assert_eq!(
@@ -456,20 +474,6 @@ fn f() {
 }
 ";
         assert_eq!(at(source), vec![]);
-    }
-
-    #[test]
-    fn a_raw_identifier_is_refused() {
-        assert_eq!(
-            at("fn f() { r#include_str!(\"x\"); }\n"),
-            one(1, 10, "include_str")
-        );
-    }
-
-    #[test]
-    fn a_renaming_use_is_refused_at_the_use() {
-        let source = "use core::include_str as inc;\nfn f() { inc!(\"x\"); }\n";
-        assert_eq!(at(source), one(1, 11, "include_str"));
     }
 
     #[test]
@@ -514,25 +518,9 @@ m! {
         }
     }
 
+    /// What rustc strips or reads before the first token: a shebang line is skipped, a frontmatter block refused.
     #[test]
-    fn debugger_visualizer_is_refused() {
-        let source = "#![debugger_visualizer(gdb_script_file = \"x\")]\n";
-        assert_eq!(at(source), one(1, 4, "debugger_visualizer"));
-    }
-
-    #[test]
-    fn a_name_between_two_lifetimes_is_refused() {
-        let source = "fn f<'a>(x: &'a str) -> &'a str {
-    let _ = include_str!(\"x\");
-    x
-}
-fn g<'b>() {}
-";
-        assert_eq!(at(source), one(2, 13, "include_str"));
-    }
-
-    #[test]
-    fn a_shebang_line_is_skipped_as_rustc_skips_it() {
+    fn a_shebang_line_is_skipped_as_rustc_skips_it_and_a_frontmatter_block_is_refused() {
         for source in [
             "#!x\"\nconst S: &str = include_str!(\"x\");\n",
             "#!x/*\nconst S: &str = include_str!(\"x\");\n",
@@ -545,10 +533,7 @@ fn g<'b>() {}
             one(2, 2, "path")
         );
         assert_eq!(at("#!/usr/bin/env path\n"), vec![]);
-    }
 
-    #[test]
-    fn a_frontmatter_block_is_refused() {
         assert_eq!(
             at("---\n\"\n---\n#[path = \"x\"] mod k;\n"),
             one(1, 1, "---")
@@ -596,33 +581,76 @@ fn g<'b>() {}
         );
     }
 
+    /// Whether a `'` opens a lifetime or a char literal, and what suffix a literal takes, is as rustc decides, so
+    /// no name after one is hidden.
     #[test]
-    fn a_quote_is_a_lifetime_or_a_char_literal_as_rustc_decides() {
-        assert_eq!(
-            at("pub fn f() { let _c = ' x'\\\\ ; } #[path = \"x\"] mod leak;\n"),
-            one(1, 36, "path")
-        );
-        assert_eq!(
-            at("pub fn f() { let _c = 'ab'\\\\ ; } #[path = \"x\"] mod leak;\n"),
-            one(1, 36, "path")
-        );
-        assert_eq!(
-            at("pub fn f() { let _c = 'ab'; } #[path = \"x\"] mod leak;\n"),
-            one(1, 33, "path")
-        );
-        assert_eq!(
-            at("pub const B: u8 = b'x\"';\n#[path = \"x\"] mod leak; // \"\n"),
-            one(2, 3, "path")
-        );
-        assert_eq!(
-            at("const C: [char; 2] = ['\\'', '\\u{41}']; #[path = \"x\"] mod leak;\n"),
-            one(1, 42, "path")
-        );
-    }
-
-    #[test]
-    fn a_literals_suffix_is_eaten_as_rustc_eats_it() {
-        let source = |literal: &str| {
+    fn a_lifetime_or_literal_ends_where_rustc_ends_it() {
+        for (case, source, line, column, name) in [
+            (
+                "a name between two lifetimes",
+                "fn f<'a>(x: &'a str) -> &'a str {
+    let _ = include_str!(\"x\");
+    x
+}
+fn g<'b>() {}
+",
+                2,
+                13,
+                "include_str",
+            ),
+            (
+                "a blank and a letter in quotes",
+                "pub fn f() { let _c = ' x'\\\\ ; } #[path = \"x\"] mod leak;\n",
+                1,
+                36,
+                "path",
+            ),
+            (
+                "two letters in quotes, then backslashes",
+                "pub fn f() { let _c = 'ab'\\\\ ; } #[path = \"x\"] mod leak;\n",
+                1,
+                36,
+                "path",
+            ),
+            (
+                "two letters in quotes",
+                "pub fn f() { let _c = 'ab'; } #[path = \"x\"] mod leak;\n",
+                1,
+                33,
+                "path",
+            ),
+            (
+                "a double quote second in a byte literal",
+                "pub const B: u8 = b'x\"';\n#[path = \"x\"] mod leak; // \"\n",
+                2,
+                3,
+                "path",
+            ),
+            (
+                "escapes",
+                "const C: [char; 2] = ['\\'', '\\u{41}']; #[path = \"x\"] mod leak;\n",
+                1,
+                42,
+                "path",
+            ),
+            (
+                "a double quote in a char literal",
+                "let q = '\"';\nlet _ = env!(\"HOME\");\n",
+                2,
+                9,
+                "env",
+            ),
+            (
+                "a double quote in a byte literal",
+                "let q = b'\"';\nlet _ = env!(\"HOME\");\n",
+                2,
+                9,
+                "env",
+            ),
+        ] {
+            assert_eq!(at(source), one(line, column, name), "{case}");
+        }
+        let suffixed = |literal: &str| {
             format!(
                 "macro_rules! m {{ ($($t:tt)*) => {{}} }}\nm!({literal}#\" \");\nconst S: &str = include_str!(\"x\"); // \"#\n"
             )
@@ -639,22 +667,10 @@ fn g<'b>() {}
             "1.5E-r",
             "0x1r",
         ] {
-            let source = source(literal);
+            let source = suffixed(literal);
             assert_eq!(at(&source), one(3, 17, "include_str"), "{source}");
         }
         // A `'` closing a lifetime's name makes a char literal with no suffix: `r#"` opens a raw string.
-        assert_eq!(at(&source("'ab'r")), vec![]);
-    }
-
-    #[test]
-    fn a_quote_in_a_char_literal_hides_nothing() {
-        assert_eq!(
-            at("let q = '\"';\nlet _ = env!(\"HOME\");\n"),
-            one(2, 9, "env")
-        );
-        assert_eq!(
-            at("let q = b'\"';\nlet _ = env!(\"HOME\");\n"),
-            one(2, 9, "env")
-        );
+        assert_eq!(at(&suffixed("'ab'r")), vec![]);
     }
 }

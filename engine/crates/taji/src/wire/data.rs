@@ -5784,30 +5784,33 @@ pub(super) mod tests {
     }
 
     /// A refused day read blanks the row's change only until its retry, 60 s
-    /// on, not until the next session.
+    /// on, not until the next session; a second consecutive refusal waits
+    /// 120 s. Each step: the seconds after the first ask, whether the row has
+    /// its change, and the day reads made by then.
     #[test]
-    fn a_refused_day_is_read_again_after_a_minute() {
-        let (plane, mut days) = (Flaky::refusing(1), Days::default());
-        assert_eq!(change_pct_at(&mut days, &plane, 0), None);
-        assert_eq!(change_pct_at(&mut days, &plane, 30), None);
-        assert_eq!(plane.reads(), 1, "no reread inside the minute");
-        assert!(change_pct_at(&mut days, &plane, 61).is_some());
-        assert_eq!(plane.reads(), 2);
-        assert!(change_pct_at(&mut days, &plane, 62).is_some());
-        assert_eq!(plane.reads(), 2, "a read day waits for its next session");
-    }
-
-    /// A second consecutive refusal waits 120 s.
-    #[test]
-    fn a_second_refusal_waits_twice_as_long() {
-        let (plane, mut days) = (Flaky::refusing(2), Days::default());
-        assert_eq!(change_pct_at(&mut days, &plane, 0), None);
-        assert_eq!(change_pct_at(&mut days, &plane, 61), None);
-        assert_eq!(plane.reads(), 2);
-        assert_eq!(change_pct_at(&mut days, &plane, 61 + 61), None);
-        assert_eq!(plane.reads(), 2, "120 s not yet up");
-        assert!(change_pct_at(&mut days, &plane, 61 + 121).is_some());
-        assert_eq!(plane.reads(), 3);
+    fn a_refused_day_is_read_again_after_a_minute_and_a_second_refusal_after_two() {
+        for (refusals, steps) in [
+            (
+                1,
+                [(0, false, 1), (30, false, 1), (61, true, 2), (62, true, 2)],
+            ),
+            (
+                2,
+                [
+                    (0, false, 1),
+                    (61, false, 2),
+                    (61 + 61, false, 2),
+                    (61 + 121, true, 3),
+                ],
+            ),
+        ] {
+            let (plane, mut days) = (Flaky::refusing(refusals), Days::default());
+            for (after, read, reads) in steps {
+                let change = change_pct_at(&mut days, &plane, after);
+                assert_eq!(change.is_some(), read, "{refusals} refused, {after} s on");
+                assert_eq!(plane.reads(), reads, "{refusals} refused, {after} s on");
+            }
+        }
     }
 
     /// A plane serving bars alone, each read logged by its symbols and
@@ -6057,60 +6060,11 @@ pub(super) mod tests {
         );
     }
 
-    /// A composed part's `segments` are its page's metadata, keyed by symbol.
+    /// Each part's `segments` and `gaps` are its page's metadata, keyed by
+    /// symbol; a part stating none is left out.
     #[test]
-    fn a_composed_parts_segments_are_in_its_pages_metadata() {
-        let segment = |provider, from_utc, to_utc| taji_brokerage::Segment {
-            provider,
-            from_utc,
-            to_utc,
-        };
-        let segments = vec![
-            segment(taji_tradestation::provider(), 0, 60),
-            segment(taji_alpaca::provider(), 60, 120),
-        ];
-        let part = Part {
-            tried: Vec::new(),
-            symbol: Some(crate::it("equity:AAPL")),
-            class: Some(InstrumentClass::Equity),
-            provider: Some(taji_alpaca::provider()),
-            source: Source::Store,
-            fetched_at_utc: None,
-            through_utc: None,
-            count: 0,
-            clamped: false,
-            rows: Rows::Batch(RecordBatch::new_empty(taji_brokerage::read::bars_schema())),
-            error: None,
-            cost_usd: None,
-            segments: segments.clone(),
-        };
-        let answer = Answer {
-            product: DataProduct::Bars,
-            parts: vec![part],
-            missing: Vec::new(),
-        };
-        let reply = arrow_reply(
-            DataProduct::Bars,
-            Ok(Ok(Page {
-                answer,
-                cursor: None,
-            })),
-            Meta {
-                asked: Some((Some(Timeframe::OneMinute), None)),
-                basis: Adjustment::SplitSpinoff,
-            },
-        );
-        assert_eq!(reply.status, 200);
-        let batch = taji_brokerage::read::decode_ipc(&reply.body).unwrap();
-        let said: Value = serde_json::from_str(&batch.schema().metadata()["segments"]).unwrap();
-        assert_eq!(said, json!({ "equity:AAPL": segments }));
-    }
-
-    /// Each part's `gaps` are its page's metadata, keyed by symbol; a part
-    /// stating none is left out.
-    #[test]
-    fn each_parts_gaps_are_in_its_pages_metadata() {
-        let part = |symbol: &str, gaps: Option<&str>| {
+    fn each_parts_segments_and_gaps_are_in_its_pages_metadata() {
+        let part = |symbol: &str, segments: &[taji_brokerage::Segment], gaps: Option<&str>| {
             let stated: std::collections::HashMap<String, String> = (gaps.into_iter())
                 .map(|said| ("gaps".to_string(), said.to_string()))
                 .collect();
@@ -6129,7 +6083,7 @@ pub(super) mod tests {
                 rows: Rows::Batch(RecordBatch::new_empty(std::sync::Arc::new(schema))),
                 error: None,
                 cost_usd: None,
-                segments: Vec::new(),
+                segments: segments.to_vec(),
             }
         };
         let answer = |parts| Answer {
@@ -6137,7 +6091,32 @@ pub(super) mod tests {
             parts,
             missing: Vec::new(),
         };
-        let said = |answer: &Answer| -> Option<Value> {
+        let segment = |provider, from_utc, to_utc| taji_brokerage::Segment {
+            provider,
+            from_utc,
+            to_utc,
+        };
+        let segments = [
+            segment(taji_tradestation::provider(), 0, 60),
+            segment(taji_alpaca::provider(), 60, 120),
+        ];
+        let reply = arrow_reply(
+            DataProduct::Bars,
+            Ok(Ok(Page {
+                answer: answer(vec![part("equity:AAPL", &segments, None)]),
+                cursor: None,
+            })),
+            Meta {
+                asked: Some((Some(Timeframe::OneMinute), None)),
+                basis: Adjustment::SplitSpinoff,
+            },
+        );
+        assert_eq!(reply.status, 200);
+        let batch = taji_brokerage::read::decode_ipc(&reply.body).unwrap();
+        let said: Value = serde_json::from_str(&batch.schema().metadata()["segments"]).unwrap();
+        assert_eq!(said, json!({ "equity:AAPL": segments }));
+
+        let gaps = |answer: &Answer| -> Option<Value> {
             let meta = Meta {
                 asked: Some((Some(Timeframe::OneHour), None)),
                 basis: Adjustment::SplitSpinoff,
@@ -6148,14 +6127,14 @@ pub(super) mod tests {
         };
         let hour = r#"[{"from_utc":3600,"to_utc":5400}]"#;
         let two = answer(vec![
-            part("equity:AAPL", Some(hour)),
-            part("equity:MSFT", None),
+            part("equity:AAPL", &[], Some(hour)),
+            part("equity:MSFT", &[], None),
         ]);
         assert_eq!(
-            said(&two),
+            gaps(&two),
             Some(json!({ "equity:AAPL": [{ "from_utc": 3_600, "to_utc": 5_400 }] }))
         );
-        assert_eq!(said(&answer(vec![part("equity:MSFT", None)])), None);
+        assert_eq!(gaps(&answer(vec![part("equity:MSFT", &[], None)])), None);
     }
 
     /// The span `query` asks of `get/bars`.
@@ -6165,29 +6144,8 @@ pub(super) mod tests {
         Ok(g)
     }
 
-    /// `series:` on `get/bars` is refused: a registered table is read as
-    /// `get/series`.
-    #[test]
-    fn a_custom_symbol_on_get_bars_is_refused() {
-        let cache = tempfile::tempdir().unwrap();
-        let store = Store::new(cache.path().to_path_buf());
-        let reply = intercept(
-            &get("/get/bars?symbols=series:pair&timeframe=D&from=1&to=200"),
-            &store,
-            &plane_of(taji_trading::hub::Local),
-            NOW,
-            &|_| None,
-        )
-        .expect("a data route");
-        assert_eq!(reply.status, 400, "{}", body(&reply));
-        assert!(
-            body(&reply).to_string().contains("get/series"),
-            "{}",
-            body(&reply)
-        );
-    }
-
-    /// Every form a typed item replaced is a 400 naming the item that says it.
+    /// Every form a typed item replaced is a 400 naming the item that says it,
+    /// and `series:` on `get/bars` one naming `get/series`, which reads it.
     #[test]
     fn each_replaced_form_is_refused_naming_its_typed_item() {
         let cache = tempfile::tempdir().unwrap();
@@ -6210,6 +6168,7 @@ pub(super) mod tests {
             (format!("bars?symbols=future:@ES&{span}"), "continuous:@ES"),
             (format!("bars?symbols=future:ESZ6&{span}"), "future:ESZ26"),
             ("series?names=vix&from=0".to_string(), "series:"),
+            (format!("bars?symbols=series:pair&{span}"), "get/series"),
         ] {
             let reply = intercept(
                 &get(&format!("/get/{query}")),
@@ -6489,58 +6448,13 @@ pub(super) mod tests {
         }
     }
 
-    /// `contracts` lists a future root's contracts, class `future` unnamed,
-    /// over `from`/`to` when given; a range without it, or on another class,
-    /// is refused.
-    #[test]
-    fn a_search_of_contracts_is_a_futures_and_takes_a_range() {
-        let (ask, _) = parse_product(
-            DataProduct::Search,
-            "contracts=MNQ&from=2025-10-01&to=2025-12-31",
-            NOW,
-            no_state(),
-        )
-        .expect("the ask");
-        assert_eq!(ask.class, Some(InstrumentClass::Future));
-        assert_eq!(ask.words.get("contracts").map(String::as_str), Some("MNQ"));
-        assert!(ask.from.is_some());
-        for query in [
-            "symbols=equity:PFE&from=2025-10-01",
-            "class=equity&contracts=MNQ",
-            "limit=5",
-        ] {
-            let reply =
-                parse_product(DataProduct::Search, query, NOW, no_state()).expect_err("a refusal");
-            assert_eq!(reply.status, 400, "{query}");
-        }
-    }
-
-    /// `members` and `lists` list equities alone: neither with text, another
-    /// class, another listing word or each other.
-    #[test]
-    fn a_symbol_list_is_an_equity_listing_of_its_own() {
-        let parse = |query| parse_product(DataProduct::Search, query, NOW, no_state());
-        for query in ["members=SP500", "lists=all"] {
-            let (ask, _) = parse(query).expect("a listing");
-            assert_eq!(ask.class, Some(InstrumentClass::Equity), "{query}");
-        }
-        for query in [
-            "class=equity&search=aa&members=SP500",
-            "class=index&members=SP500",
-            "members=SP500&exchanges=NYSE",
-            "members=SP500&lists=all",
-            "lists=sem&contracts=ES",
-        ] {
-            let reply = parse(query).expect_err("a refusal");
-            assert_eq!(reply.status, 400, "{query}");
-        }
-    }
-
     /// A search with text finds (class unnamed is every class, so a parsed
     /// ask names one) and keeps its own cut; none lists, equity unnamed, and
-    /// takes `limit`. The words of the other mode are refused.
+    /// takes `limit`. `contracts` lists a future root's, class `future`
+    /// unnamed, over `from`/`to` when given; `members` and `lists` list
+    /// equities alone. The words of another mode are refused.
     #[test]
-    fn a_search_finds_with_text_and_lists_without() {
+    fn a_search_finds_with_text_lists_without_and_refuses_another_modes_words() {
         let parse = |query| parse_product(DataProduct::Search, query, NOW, no_state());
         let (found, _) = parse("class=equity&search=aa").expect("a find");
         parse("class=index&search=aa&exact=1").expect("an exact find");
@@ -6552,6 +6466,18 @@ pub(super) mod tests {
         let (listing, _) = parse("symbols=equity:KO,equity:PFE").expect("a listing");
         assert_eq!(listing.class, Some(InstrumentClass::Equity));
         assert_eq!(listing.limit, Some(DEFAULT_LIMIT));
+        let (contracts, _) =
+            parse("contracts=MNQ&from=2025-10-01&to=2025-12-31").expect("a root's contracts");
+        assert_eq!(contracts.class, Some(InstrumentClass::Future));
+        assert_eq!(
+            contracts.words.get("contracts").map(String::as_str),
+            Some("MNQ")
+        );
+        assert!(contracts.from.is_some());
+        for query in ["members=SP500", "lists=all"] {
+            let (ask, _) = parse(query).expect("a symbol list");
+            assert_eq!(ask.class, Some(InstrumentClass::Equity), "{query}");
+        }
         for query in [
             "search=aa&symbols=equity:KO",
             "class=future&search=ES&contracts=ES",
@@ -6559,8 +6485,18 @@ pub(super) mod tests {
             "class=equity",
             "symbols=equity:KO&exact=1",
             "class=equity&search=aa&exact=yes",
+            "symbols=equity:PFE&from=2025-10-01",
+            "class=equity&contracts=MNQ",
+            "limit=5",
+            "class=equity&search=aa&members=SP500",
+            "class=index&members=SP500",
+            "members=SP500&exchanges=NYSE",
+            "members=SP500&lists=all",
+            "lists=sem&contracts=ES",
         ] {
-            let reply = parse(query).expect_err("a refusal");
+            let Err(reply) = parse(query) else {
+                panic!("{query} is refused");
+            };
             assert_eq!(reply.status, 400, "{query}");
         }
         let reply = parse("class=equity&search=aa&exact=1&provider=alpaca").expect_err("a refusal");
@@ -6595,38 +6531,58 @@ pub(super) mod tests {
     }
 
     /// News, earnings and corporate actions without `symbols` are the
-    /// market's; `ipos` takes no class.
+    /// market's, and so are `ipos`, which take no class; a market calendar
+    /// spans 31 days at most, refused before any provider; a symbol's
+    /// corporate actions keep their five years.
     #[test]
-    fn news_and_earnings_without_symbols_are_the_markets() {
+    fn a_read_without_symbols_is_the_markets_and_a_calendar_a_month_at_most() {
         let _vendors = crate::wire::fixture::composed();
-        for product in [
-            DataProduct::News,
-            DataProduct::Earnings,
-            DataProduct::CorporateActions,
+        let week = "class=equity&from=2026-10-13&to=2026-10-20";
+        for (product, query) in [
+            (DataProduct::News, week),
+            (DataProduct::Earnings, week),
+            (DataProduct::CorporateActions, week),
+            (
+                DataProduct::Earnings,
+                "class=equity&from=2027-01-01&to=2027-01-31",
+            ),
+            (DataProduct::Ipos, "from=2026-10-26&to=2026-11-02"),
         ] {
-            let query = "class=equity&from=2026-10-13&to=2026-10-20";
             let (ask, _) = parse_product(product, query, NOW, no_state()).expect("the ask");
-            assert!(ask.symbols.is_empty(), "{product:?}");
+            assert_eq!(
+                (ask.class, ask.symbols.len()),
+                (Some(InstrumentClass::Equity), 0),
+                "{product:?} {query}"
+            );
         }
-        let (ask, _) = parse_product(
-            DataProduct::Ipos,
-            "from=2026-10-26&to=2026-11-02",
-            NOW,
-            no_state(),
-        )
-        .expect("the ask");
-        assert_eq!(
-            (ask.class, ask.symbols.len()),
-            (Some(InstrumentClass::Equity), 0)
-        );
-        let reply = parse_product(
-            DataProduct::Ipos,
-            "class=equity&from=2026-10-26&to=2026-11-02",
-            NOW,
-            no_state(),
-        )
-        .expect_err("a refusal");
-        assert_eq!(reply.status, 400);
+        let span = "from=2027-01-01&to=2027-02-09";
+        for (product, query, why) in [
+            (
+                DataProduct::Earnings,
+                format!("class=equity&{span}"),
+                "31 days",
+            ),
+            (
+                DataProduct::CorporateActions,
+                format!("class=equity&{span}"),
+                "31 days",
+            ),
+            (DataProduct::Ipos, span.to_string(), "31 days"),
+            (
+                DataProduct::Ipos,
+                "class=equity&from=2026-10-26&to=2026-11-02".to_string(),
+                "get/ipos takes no class",
+            ),
+        ] {
+            let reply = parse_product(product, &query, NOW, no_state()).expect_err("a refusal");
+            assert_eq!(reply.status, 400, "{product:?} {query}");
+            assert!(
+                body(&reply)["reason"].as_str().unwrap().contains(why),
+                "{product:?} {query}"
+            );
+        }
+        let symbol = format!("symbols=equity:AAPL&{span}");
+        assert!(parse_product(DataProduct::CorporateActions, &symbol, NOW, no_state()).is_ok());
     }
 
     /// Yahoo's market calendar rows at their dates' UTC midnight: the IPOs of
@@ -6717,33 +6673,6 @@ pub(super) mod tests {
         );
     }
 
-    /// A market calendar spans 31 days at most, refused before any provider;
-    /// a symbol's corporate actions keep their five years.
-    #[test]
-    fn a_market_calendar_spans_a_month_at_most() {
-        let _vendors = crate::wire::fixture::composed();
-        let span = "from=2027-01-01&to=2027-02-09";
-        for (product, query) in [
-            (DataProduct::Earnings, format!("class=equity&{span}")),
-            (
-                DataProduct::CorporateActions,
-                format!("class=equity&{span}"),
-            ),
-            (DataProduct::Ipos, span.to_string()),
-        ] {
-            let reply = parse_product(product, &query, NOW, no_state()).expect_err("too long");
-            assert_eq!(reply.status, 400, "{product:?}");
-            assert!(
-                body(&reply)["reason"].as_str().unwrap().contains("31 days"),
-                "{product:?}"
-            );
-        }
-        let month = "class=equity&from=2027-01-01&to=2027-01-31";
-        assert!(parse_product(DataProduct::Earnings, month, NOW, no_state()).is_ok());
-        let symbol = format!("symbols=equity:AAPL&{span}");
-        assert!(parse_product(DataProduct::CorporateActions, &symbol, NOW, no_state()).is_ok());
-    }
-
     /// A future option's chain is asked by its dated future; its quote by the
     /// contract, the space percent-decoded.
     #[test]
@@ -6778,22 +6707,12 @@ pub(super) mod tests {
         assert_eq!(texts(&ask.symbols), ["future_option:NQZ26 C30750"]);
     }
 
-    /// A held chain's page spans `from` to `at`, never to now: a page from the
-    /// second after a snapshot of now, at an instant to come, is an ask.
-    #[test]
-    fn a_chain_page_from_after_now_reads_to_its_at() {
-        let (ask, _) = parse_chains(
-            &format!("symbols=index:$GEX&from={}&at={}", NOW + 1, NOW + 60),
-            NOW,
-        )
-        .expect("the ask");
-        assert_eq!((ask.from, ask.to), (Some(NOW + 1), NOW + 60));
-    }
-
     /// A span with `at` and no `to` reads through `at`'s second, as one
-    /// without reads through now's; a named `to` is kept.
+    /// without reads through now's; a named `to` is kept. A held chain's page
+    /// spans `from` to `at` itself, never to now: a page from the second after
+    /// a snapshot of now, at an instant to come, is an ask.
     #[test]
-    fn an_at_span_with_no_to_reads_through_ats_second() {
+    fn a_read_at_an_instant_ends_there_unless_to_is_named() {
         let at = NOW - 3_600;
         let from = at - 3_600;
         let bars = |more: &str| {
@@ -6815,6 +6734,16 @@ pub(super) mod tests {
         )
         .expect("the ask");
         assert_eq!(ticks.to, open_end(at));
+        let (page, _) = parse_chains(
+            &format!("symbols=index:$GEX&from={}&at={}", NOW + 1, NOW + 60),
+            NOW,
+        )
+        .expect("the ask");
+        assert_eq!(
+            (page.from, page.to),
+            (Some(NOW + 1), NOW + 60),
+            "a chain's page"
+        );
     }
 
     /// A fetch's `to` ends through now's second, as a read's does; a bar
@@ -6836,7 +6765,8 @@ pub(super) mod tests {
         assert_eq!(end(Some(NOW - 60)), NOW - 60);
     }
 
-    /// `symbol` is no word of any product, and a fetch takes `symbols` of one.
+    /// `symbol` is no word of any product, `/held` or the options reads, and a
+    /// fetch takes `symbols` of one.
     #[test]
     fn symbols_is_the_one_symbol_word_on_every_product_and_fetch() {
         let (ask, _) = parse_product(DataProduct::Details, "symbols=equity:aapl", NOW, no_state())
@@ -6852,7 +6782,7 @@ pub(super) mod tests {
             .expect_err("a refusal");
             assert_eq!(reply.status, 400, "{product:?}");
         }
-        let body = |extra: Value| {
+        let fetch = |extra: Value| {
             let mut ask = json!({"desk_id": "d", "timeframe": "D", "from": 1_704_153_600});
             ask.as_object_mut()
                 .unwrap()
@@ -6862,44 +6792,116 @@ pub(super) mod tests {
                 NOW,
             )
         };
-        assert!(body(json!({"symbols": "equity:AAPL"})).is_ok());
+        assert!(fetch(json!({"symbols": "equity:AAPL"})).is_ok());
         for refused in [
             json!({"symbol": "equity:AAPL"}),
             json!({"symbols": "equity:AAPL,equity:MSFT"}),
             json!({"symbols": "AAPL"}),
         ] {
-            let reply = body(refused).err().expect("a refusal");
-            assert_eq!(reply.status, 400);
+            let case = refused.to_string();
+            let reply = fetch(refused).err().expect("a refusal");
+            assert_eq!(reply.status, 400, "{case}");
+        }
+
+        let singular = "symbol";
+        let cache = tempfile::tempdir().unwrap();
+        let store = Store::new(cache.path().to_path_buf());
+        let said = |path: &str| {
+            intercept(
+                &get(path),
+                &store,
+                &plane_of(taji_trading::hub::Local),
+                NOW,
+                &|_| None,
+            )
+            .unwrap_or_else(|| panic!("{path} is no data route"))
+            .status
+        };
+        for product in DataProduct::ALL {
+            let path = format!(
+                "/get/{}?class=equity&{singular}=AAPL&from=1&to=2",
+                product.wire()
+            );
+            assert_eq!(said(&path), 400, "{path}");
+        }
+        assert_eq!(said(&format!("/held?{singular}=AAPL")), 400, "/held");
+        for (route, rest) in [
+            ("payoff", ""),
+            ("presets", "&width=1"),
+            ("finder", "&expiry_from=2026-10-08&expiry_to=2026-10-31"),
+            ("surface", ""),
+        ] {
+            let path = format!("/read/options/{route}?{singular}=SPY{rest}");
+            let reply = super::super::options::intercept(
+                &get(&path),
+                &super::super::fixture::ChainPlane,
+                super::super::fixture::CHAIN_AT,
+            )
+            .expect("an options route");
+            assert_eq!(reply.status, 400, "{path}");
         }
     }
 
-    /// A filings `text` without `symbols` searches every company, and a
-    /// filings page is 100 rows unless `limit` names more.
+    /// Without `limit` a filings page and a stakes page, the market's too, are
+    /// 100 rows (at 5,000 the stakes feed read every schedule of weeks of the
+    /// index: 3,261 rows in 284 s), an insider feed leaves the count to its
+    /// source (100 filings), and a fund's holdings are its whole report, past
+    /// [`MAX_LIMIT`] (Citadel's 13,572 lines), a symbol's the default. A
+    /// filings `text` without `symbols` searches every company.
     #[test]
-    fn a_filings_text_needs_no_symbols_and_a_page_is_a_hundred() {
-        let read = |query: &str| match parse_reference(DataProduct::Filings, query, NOW) {
-            Ok((g, _)) => (g.symbols, g.limit, g.words.get("text").cloned()),
-            _ => panic!("a filings get"),
-        };
+    fn a_disclosure_reads_limit_is_its_own_unless_named() {
+        for (product, query, limit) in [
+            (DataProduct::Filings, "class=equity&text=tariff", Some(100)),
+            (
+                DataProduct::Filings,
+                "symbols=equity:AAPL&limit=500",
+                Some(500),
+            ),
+            (
+                DataProduct::OwnershipStakes,
+                "class=equity&forms=13D",
+                Some(100),
+            ),
+            (
+                DataProduct::OwnershipStakes,
+                "symbols=equity:AAPL",
+                Some(100),
+            ),
+            (
+                DataProduct::OwnershipStakes,
+                "class=equity&forms=13D&limit=10",
+                Some(10),
+            ),
+            (DataProduct::InsiderTrades, "kinds=buy", None),
+            (DataProduct::InsiderTrades, "limit=7", Some(7)),
+            (DataProduct::Holdings, "class=equity&filer=1423053", None),
+            (
+                DataProduct::Holdings,
+                "class=equity&filer=1423053&limit=7",
+                Some(7),
+            ),
+            (
+                DataProduct::Holdings,
+                "symbols=equity:AAPL",
+                Some(DEFAULT_LIMIT),
+            ),
+        ] {
+            let parsed = match product {
+                DataProduct::Filings | DataProduct::OwnershipStakes => {
+                    parse_reference(product, query, NOW)
+                }
+                _ => parse_product(product, query, NOW, no_state()),
+            };
+            let (ask, _) = parsed.expect("the ask");
+            assert_eq!(ask.limit, limit, "{product:?} {query}");
+        }
+        let (g, _) = parse_reference(DataProduct::Filings, "class=equity&text=tariff", NOW)
+            .expect("a text search");
         assert_eq!(
-            read("class=equity&text=tariff"),
-            (vec![], Some(100), Some("tariff".into()))
+            (g.symbols, g.words.get("text").cloned()),
+            (vec![], Some("tariff".into()))
         );
-        assert_eq!(read("symbols=equity:AAPL&limit=500").1, Some(500));
         assert!(parse_reference(DataProduct::Filings, "class=equity", NOW).is_err());
-    }
-
-    /// A stakes page is 100 rows, the market's too: at 5,000 the market feed
-    /// read every schedule of weeks of the index (3,261 rows in 284 s).
-    #[test]
-    fn a_stakes_page_is_a_hundred_rows() {
-        let limit = |query: &str| match parse_reference(DataProduct::OwnershipStakes, query, NOW) {
-            Ok((g, _)) => g.limit,
-            _ => panic!("a stakes get"),
-        };
-        assert_eq!(limit("class=equity&forms=13D"), Some(100));
-        assert_eq!(limit("symbols=equity:AAPL"), Some(100));
-        assert_eq!(limit("class=equity&forms=13D&limit=10"), Some(10));
     }
 
     /// Details of mixed kinds name no class: the hub reads each item as its
@@ -7270,10 +7272,13 @@ pub(super) mod tests {
         ts.as_primitive::<Int64Type>().values().to_vec()
     }
 
-    /// `min_size` keeps rows by size, then `where` and `sort_by` screen what it kept, a
-    /// Decimal128 column among them.
+    /// A plugin product's rows are screened whichever path serves them: those
+    /// `min_size` keeps, a Decimal128 column among them; those `store_only`
+    /// serves of a written product; a fold's, on its folded values. A read the
+    /// hub clamps pages on by a cursor, whose pages take no other word: a
+    /// screen over it is 422, never one page screened and the rest not.
     #[test]
-    fn a_sized_plugin_read_is_screened() {
+    fn a_plugin_read_is_screened_whichever_path_serves_it_and_never_in_pages() {
         let rows = prints_of(
             "screen-sized",
             &[
@@ -7283,25 +7288,48 @@ pub(super) mod tests {
                 ((T0 + 3) * 1000, 103 * 10_000_000_000, 2.0, -1),
             ],
         );
-        let read = |words: &str| {
-            heat_read(
+        let sized = |words: &str| {
+            stamps(&heat_read(
                 rows.clone(),
                 &format!(
                     "/get/toy-heat.screen-sized?symbols=index:$TOY&from={T0}&min_size=2{words}"
                 ),
-            )
+            ))
         };
-        assert_eq!(stamps(&read("")), [T0, T0 + 1, T0 + 3]);
+        assert_eq!(sized(""), [T0, T0 + 1, T0 + 3], "sized");
         assert_eq!(
-            stamps(&read("&where=price.gt.100&sort_by=size.desc")),
-            [T0, T0 + 3]
+            sized("&where=price.gt.100&sort_by=size.desc"),
+            [T0, T0 + 3],
+            "sized"
         );
-        assert_eq!(stamps(&read("&where=side.gt.0")), [T0, T0 + 1]);
-    }
+        assert_eq!(sized("&where=side.gt.0"), [T0, T0 + 1], "sized");
 
-    /// `store_only` serves a written product's kept rows screened.
-    #[test]
-    fn a_store_only_plugin_read_is_screened() {
+        let rows = prints_of(
+            "screen-fold",
+            &[
+                (T0 * 1000, 100 * 10_000_000_000, 1.0, 1),
+                ((T0 + 1) * 1000, 100 * 10_000_000_000, 2.0, 1),
+                ((T0 + 70) * 1000, 100 * 10_000_000_000, 5.0, 1),
+                ((T0 + 130) * 1000, 100 * 10_000_000_000, 1.0, 1),
+            ],
+        );
+        let folded = |words: &str| {
+            stamps(&heat_read(
+                rows.clone(),
+                &format!(
+                    "/get/toy-heat.screen-fold?symbols=index:$TOY&from={T0}&to={}&every=60{words}",
+                    T0 + 180
+                ),
+            ))
+        };
+        assert_eq!(folded(""), [T0, T0 + 60, T0 + 120], "folded");
+        assert_eq!(folded("&where=size.gt.2"), [T0, T0 + 60], "folded");
+        assert_eq!(
+            folded("&sort_by=size.desc"),
+            [T0 + 60, T0, T0 + 120],
+            "folded"
+        );
+
         use arrow::datatypes::{DataType, Field, Schema};
         let schema = std::sync::Arc::new(Schema::new(vec![
             Field::new("ts_utc", DataType::Int64, false),
@@ -7309,12 +7337,13 @@ pub(super) mod tests {
             Field::new("rank", DataType::Int64, true),
             Field::new("knowable_utc", DataType::Int64, false),
         ]));
-        let kept = DataProduct::register("toy-screen.kept", "Kept scores.", &[], schema).unwrap();
+        let written =
+            DataProduct::register("toy-screen.kept", "Kept scores.", &[], schema).unwrap();
         let state = tempfile::tempdir().unwrap();
-        let (g, policy) = parse_own(kept, "symbols=index:$TOY", NOW).unwrap();
+        let (g, policy) = parse_own(written, "symbols=index:$TOY", NOW).unwrap();
         let unit = taji_trading::hub::unit(&g, g.symbols.first(), &policy).unwrap();
         let read = taji_host::ReadAsk {
-            product: kept.wire().to_string(),
+            product: written.wire().to_string(),
             class: unit.class.wire().to_string(),
             asked: unit.symbol(),
             words: unit.words.clone(),
@@ -7327,52 +7356,22 @@ pub(super) mod tests {
             row(T0 + 3, 1.5, Some(2)),
         ];
         crate::written::served::keep(state.path(), &read.into(), &rows);
-        let reply = |words: &str| {
-            product(
-                kept,
+        let kept = |words: &str| {
+            stamps(&product(
+                written,
                 &format!("symbols=index:$TOY&store_only=1{words}"),
                 &streaming(unasked()),
                 NOW,
                 Some(state.path()),
-            )
+            ))
         };
-        assert_eq!(stamps(&reply("")), [T0, T0 + 1, T0 + 2, T0 + 3]);
+        assert_eq!(kept(""), [T0, T0 + 1, T0 + 2, T0 + 3], "kept");
         assert_eq!(
-            stamps(&reply("&where=score.gt.1&sort_by=rank.desc")),
-            [T0, T0 + 3, T0 + 2]
+            kept("&where=score.gt.1&sort_by=rank.desc"),
+            [T0, T0 + 3, T0 + 2],
+            "kept"
         );
-    }
 
-    /// A fold's rows, on its product's columns, are screened on its folded values.
-    #[test]
-    fn a_folded_plugin_read_is_screened() {
-        let rows = prints_of(
-            "screen-fold",
-            &[
-                (T0 * 1000, 100 * 10_000_000_000, 1.0, 1),
-                ((T0 + 1) * 1000, 100 * 10_000_000_000, 2.0, 1),
-                ((T0 + 70) * 1000, 100 * 10_000_000_000, 5.0, 1),
-                ((T0 + 130) * 1000, 100 * 10_000_000_000, 1.0, 1),
-            ],
-        );
-        let read = |words: &str| {
-            heat_read(
-                rows.clone(),
-                &format!(
-                    "/get/toy-heat.screen-fold?symbols=index:$TOY&from={T0}&to={}&every=60{words}",
-                    T0 + 180
-                ),
-            )
-        };
-        assert_eq!(stamps(&read("")), [T0, T0 + 60, T0 + 120]);
-        assert_eq!(stamps(&read("&where=size.gt.2")), [T0, T0 + 60]);
-        assert_eq!(stamps(&read("&sort_by=size.desc")), [T0 + 60, T0, T0 + 120]);
-    }
-
-    /// A read the hub clamps pages on by a cursor, whose pages take no other word: a
-    /// screen over it is 422, never one page screened and the rest not.
-    #[test]
-    fn a_paged_plugin_read_refuses_a_screen() {
         let rows = deltas_of(
             "screen-paged",
             &[(T0, Some(1.0)), (T0 + 1, Some(2.0)), (T0 + 2, Some(3.0))],
@@ -7390,49 +7389,6 @@ pub(super) mod tests {
             body(&refused)["reason"],
             "too many rows to filter or sort; narrow from/to"
         );
-    }
-
-    /// The singular word is 400 on every product, `/held` and the options
-    /// reads.
-    #[test]
-    fn symbol_is_refused_on_every_read() {
-        let singular = "symbol";
-        let cache = tempfile::tempdir().unwrap();
-        let store = Store::new(cache.path().to_path_buf());
-        let said = |path: &str| {
-            intercept(
-                &get(path),
-                &store,
-                &plane_of(taji_trading::hub::Local),
-                NOW,
-                &|_| None,
-            )
-            .unwrap_or_else(|| panic!("{path} is no data route"))
-            .status
-        };
-        for product in DataProduct::ALL {
-            let path = format!(
-                "/get/{}?class=equity&{singular}=AAPL&from=1&to=2",
-                product.wire()
-            );
-            assert_eq!(said(&path), 400, "{path}");
-        }
-        assert_eq!(said(&format!("/held?{singular}=AAPL")), 400);
-        for (route, rest) in [
-            ("payoff", ""),
-            ("presets", "&width=1"),
-            ("finder", "&expiry_from=2026-10-08&expiry_to=2026-10-31"),
-            ("surface", ""),
-        ] {
-            let path = format!("/read/options/{route}?{singular}=SPY{rest}");
-            let reply = super::super::options::intercept(
-                &get(&path),
-                &super::super::fixture::ChainPlane,
-                super::super::fixture::CHAIN_AT,
-            )
-            .expect("an options route");
-            assert_eq!(reply.status, 400, "{path}");
-        }
     }
 
     /// `data-words.json` lists only words the wire parses back.
@@ -7602,42 +7558,39 @@ pub(super) mod tests {
         }
     }
 
-    /// Robinhood's words reach the ask the source reads them off.
-    #[test]
-    fn screener_and_fundamentals_take_robinhoods_words() {
-        let (ask, _) = parse_product(
-            DataProduct::Screener,
-            "class=equity&scan=scan-9",
-            NOW,
-            no_state(),
-        )
-        .expect("the ask");
-        assert_eq!(ask.words.get("scan").map(String::as_str), Some("scan-9"));
-        let (ask, _) = parse_product(
-            DataProduct::Fundamentals,
-            "symbols=equity:AAPL&kind=balance",
-            NOW,
-            no_state(),
-        )
-        .expect("the ask");
-        assert_eq!(ask.words.get("kind").map(String::as_str), Some("balance"));
-        assert_eq!(
-            parse_product(
-                DataProduct::Screener,
-                "class=equity&kind=x",
-                NOW,
-                no_state()
-            )
-            .err()
-            .map(|r| r.status),
-            Some(400)
-        );
-    }
-
     /// A `fundamentals` get names one `FundamentalKind` word: none, or any
-    /// other, is a 400 `bad_ask` before any provider is asked.
+    /// other, is a 400 `bad_ask` before any provider is asked, and a screener
+    /// takes no kind. A `kind` and a screener's `scan`, Robinhood's words,
+    /// reach the ask the source reads them off.
     #[test]
-    fn fundamentals_need_a_kind_of_the_one_vocabulary() {
+    fn a_fundamentals_kind_and_a_screeners_scan_ride_and_a_wrong_kind_is_refused() {
+        for (product, query, word, value) in [
+            (
+                DataProduct::Screener,
+                "class=equity&scan=scan-9",
+                "scan",
+                "scan-9",
+            ),
+            (
+                DataProduct::Fundamentals,
+                "symbols=equity:AAPL&kind=balance",
+                "kind",
+                "balance",
+            ),
+            (
+                DataProduct::Fundamentals,
+                "symbols=equity:AAPL&kind=float",
+                "kind",
+                "float",
+            ),
+        ] {
+            let (ask, _) = parse_product(product, query, NOW, no_state()).expect("the ask");
+            assert_eq!(
+                ask.words.get(word).map(String::as_str),
+                Some(value),
+                "{query}"
+            );
+        }
         for query in [
             "symbols=equity:AAPL",
             "symbols=equity:AAPL&kind=technicals",
@@ -7653,20 +7606,53 @@ pub(super) mod tests {
                 "kind: one of income balance cash_flow ratios analyst short_interest short_volume float"
             );
         }
-        assert!(
+        assert_eq!(
             parse_product(
-                DataProduct::Fundamentals,
-                "symbols=equity:AAPL&kind=float",
+                DataProduct::Screener,
+                "class=equity&kind=x",
                 NOW,
                 no_state()
             )
-            .is_ok()
+            .err()
+            .map(|r| r.status),
+            Some(400)
         );
     }
 
-    /// A continuous or parent future is its own kind.
+    /// A continuous future is its own kind, and Databento's roll rule is lower
+    /// case (`ES.c.0`), its symbology case-sensitive: a continuous item keeps
+    /// its case, on a read and on a fetch; a parent and a dated future are
+    /// upper-cased.
     #[test]
-    fn a_continuous_or_parent_item_is_its_own_kind() {
+    fn a_continuous_item_is_its_own_kind_and_keeps_its_case() {
+        let query = |item: &str| format!("symbols={item}&from={}&to={NOW}", NOW - 60);
+        for (product, item, shown) in [
+            (
+                DataProduct::Trades,
+                "continuous:ES.c.0",
+                "continuous:ES.c.0",
+            ),
+            (DataProduct::Statistics, "parent:es.fut", "parent:ES.FUT"),
+            (DataProduct::Trades, "future:esz26", "future:ESZ26"),
+        ] {
+            let (ask, _) = parse_list(product, &query(item), NOW, no_state()).expect("the ask");
+            assert_eq!(texts(&ask.symbols), [shown]);
+        }
+        let body = |item: &str| {
+            format!(
+                r#"{{"desk_id":"d","symbols":"{item}","timeframe":"1m","from":{},"adjustment":"raw"}}"#,
+                NOW - 3_600
+            )
+        };
+        for (item, shown) in [
+            ("continuous:ES.c.0", "continuous:ES.c.0"),
+            ("future:esz26", "future:ESZ26"),
+        ] {
+            let fetch =
+                parse_fetch(&fetching(body(item).as_bytes()).unwrap(), NOW).expect("the fetch");
+            assert_eq!(fetch.request.item.to_string(), shown);
+        }
+
         let _vendors = crate::wire::fixture::composed();
         let span = format!("from={}&to={NOW}", NOW - 60);
         let (ask, policy) = parse_list(
@@ -7717,10 +7703,17 @@ pub(super) mod tests {
         }
     }
 
-    /// A later rank's `get/instrument` is 400 at the parse, before any
-    /// provider is asked: only the front contract trades.
+    /// A continuous future's and a parent's `get/instrument` are asked: the
+    /// first says the contract it trades as. A later rank's is 400 at the
+    /// parse, before any provider is asked: only the front contract trades.
     #[test]
-    fn a_later_ranks_instrument_is_refused_unasked() {
+    fn a_continuous_instrument_is_asked_and_a_later_rank_refused_unasked() {
+        for symbols in ["symbols=continuous:ES.c.0", "symbols=parent:ES.FUT"] {
+            assert!(
+                parse_product(DataProduct::Instrument, symbols, NOW, no_state()).is_ok(),
+                "{symbols}"
+            );
+        }
         for item in ["continuous:NQ2!", "continuous:NQ.c.1"] {
             let refused = parse_product(
                 DataProduct::Instrument,
@@ -7743,23 +7736,14 @@ pub(super) mod tests {
         }
     }
 
-    /// A continuous future's and a parent's `get/instrument` are asked: the
-    /// first says the contract it trades as.
-    #[test]
-    fn a_continuous_instrument_is_asked() {
-        for symbols in ["symbols=continuous:ES.c.0", "symbols=parent:ES.FUT"] {
-            assert!(
-                parse_product(DataProduct::Instrument, symbols, NOW, no_state()).is_ok(),
-                "{symbols}"
-            );
-        }
-    }
-
     /// A `from`/`to` date is the New York session date, `to` taking the whole
     /// day: a daily bar's stamp is its date's UTC midnight, an intraday one's
-    /// day starts at New York's.
+    /// day starts at New York's. A corporate action stamped at its ex-date's
+    /// New York midnight, and a story published at 10:00 New York, are in
+    /// `from=D&to=D`; the neighbouring days' are not. An instant `to` is
+    /// exclusive.
     #[test]
-    fn a_bars_range_takes_session_dates() {
+    fn a_date_in_a_span_is_that_whole_new_york_session_day() {
         const JUN_3_2024_UTC: i64 = 1_717_372_800;
         const JUN_3_2024_ET: i64 = JUN_3_2024_UTC + 4 * 3_600;
         const DAY: i64 = 86_400;
@@ -7783,43 +7767,46 @@ pub(super) mod tests {
             span_of(&seconds).ok().map(|g| (g.from, g.to)),
             Some((Some(JUN_3_2024_UTC), JUN_3_2024_UTC + DAY))
         );
-        let bad = parse_bars(&query("D", "2024-13-01", "2024-06-03"), NOW).expect_err("a refusal");
-        assert_eq!(bad.status, 400);
-    }
-
-    /// Databento's continuous roll rule is lower case (`ES.c.0`) and its
-    /// symbology is case-sensitive: a continuous item keeps its case, on a
-    /// read and on a fetch; a dated future is upper-cased.
-    #[test]
-    fn a_continuous_item_keeps_its_case() {
-        let query = |item: &str| format!("symbols={item}&from={}&to={NOW}", NOW - 60);
-        for (product, item, shown) in [
-            (
-                DataProduct::Trades,
-                "continuous:ES.c.0",
-                "continuous:ES.c.0",
-            ),
-            (DataProduct::Statistics, "parent:es.fut", "parent:ES.FUT"),
-            (DataProduct::Trades, "future:esz26", "future:ESZ26"),
-        ] {
-            let (ask, _) = parse_list(product, &query(item), NOW, no_state()).expect("the ask");
-            assert_eq!(texts(&ask.symbols), [shown]);
-        }
-        let body = |item: &str| {
-            format!(
-                r#"{{"desk_id":"d","symbols":"{item}","timeframe":"1m","from":{},"adjustment":"raw"}}"#,
-                NOW - 3_600
-            )
-        };
-        let fetch = parse_fetch(
-            &fetching(body("continuous:ES.c.0").as_bytes()).unwrap(),
+        let (g, _) = parse_bars(
+            "symbols=equity:AAPL&timeframe=1m&from=1800000000&to=1800000600",
             NOW,
         )
-        .expect("the fetch");
-        assert_eq!(fetch.request.item.to_string(), "continuous:ES.c.0");
-        let fetch = parse_fetch(&fetching(body("future:esz26").as_bytes()).unwrap(), NOW)
-            .expect("the fetch");
-        assert_eq!(fetch.request.item.to_string(), "future:ESZ26");
+        .expect("the ask");
+        assert_eq!((g.from, g.to), (Some(1_800_000_000), 1_800_000_600));
+        let bad = parse_bars(&query("D", "2024-13-01", "2024-06-03"), NOW).expect_err("a refusal");
+        assert_eq!(bad.status, 400);
+
+        let ny = |date: &str, hour: i64| {
+            let day: jiff::civil::Date = date.parse().unwrap();
+            day.in_tz("America/New_York")
+                .unwrap()
+                .timestamp()
+                .as_second()
+                + hour * 3600
+        };
+        for product in [DataProduct::CorporateActions, DataProduct::News] {
+            let (ask, _) = parse_product(
+                product,
+                "symbols=equity:AAPL&from=2026-03-08&to=2026-03-08",
+                NOW,
+                no_state(),
+            )
+            .expect("the ask");
+            let day = ask.from.unwrap()..ask.to;
+            assert!(
+                day.contains(&ny("2026-03-08", 0)),
+                "{product:?} ex-date midnight"
+            );
+            assert!(day.contains(&ny("2026-03-08", 10)), "{product:?} 10:00");
+            assert!(
+                !day.contains(&ny("2026-03-07", 10)),
+                "{product:?} the day before"
+            );
+            assert!(
+                !day.contains(&ny("2026-03-09", 0)),
+                "{product:?} the day after"
+            );
+        }
     }
 
     /// A plane whose one feed, or refusal, is handed out once.
@@ -7863,6 +7850,14 @@ pub(super) mod tests {
             std::sync::Mutex::new(None),
             std::sync::Mutex::new(None),
         )
+    }
+
+    /// A live read of `query` over a hub that refuses it, and the ask that reached the hub.
+    fn held_ask(product: DataProduct, query: &str) -> (Reply, Option<StreamAsk>) {
+        let held = streaming(unasked());
+        let reply = live(product, query, &held);
+        let asked = held.1.lock().expect("the ask").take();
+        (reply, asked)
     }
 
     fn body(reply: &Reply) -> Value {
@@ -7930,57 +7925,59 @@ pub(super) mod tests {
     }
 
     /// A frame's trade, sent before its quote, rides in its quote's row along
-    /// a `limit=1` quotes read; the next frame's does not.
+    /// a `limit=1` quotes read; the next frame's does not. An index streams
+    /// trades only: the read answers at its first trade, not at the bound.
     #[test]
-    fn a_quotes_live_read_keeps_the_frames_trade() {
-        let (tx, ticks) = fed(DataProduct::Quotes, taji_tradestation::provider());
-        for n in 0..2 {
-            tx.send(TickEvent::Trade(trade_tick(n))).expect("held");
-            tx.send(TickEvent::Quote(quote_tick(n))).expect("held");
-        }
-        let reply = live(
-            DataProduct::Quotes,
-            "symbols=equity:AAPL&hold=60000&session=24h",
-            &streaming(Ok(ticks)),
-        );
-        let (rows, _) = quoted(&reply);
-        let first = taji_brokerage::read::QuoteRow::of_ticks(
-            "AAPL",
-            Some(taji_tradestation::provider()),
-            Some(&quote_tick(0)),
-            Some(&trade_tick(0)),
-        );
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(
+    fn a_quotes_live_read_answers_a_frames_trade_with_its_quote_or_alone() {
+        for (case, query, quote) in [
             (
-                rows[0].ask,
-                rows[0].last,
-                rows[0].last_ts,
-                &rows[0].last_conditions
+                "a quote after each trade",
+                "symbols=equity:AAPL&hold=60000&session=24h",
+                Some(quote_tick(0)),
             ),
-            (first.ask, first.last, first.last_ts, &first.last_conditions)
-        );
-    }
-
-    /// An index streams trades only: a `limit=1` quotes read answers at its
-    /// first trade, not at the bound.
-    #[test]
-    fn a_trades_only_quotes_read_answers_at_its_first_trade() {
-        let (tx, ticks) = fed(DataProduct::Quotes, taji_tradestation::provider());
-        for n in 0..2 {
-            tx.send(TickEvent::Trade(trade_tick(n))).expect("held");
+            (
+                "trades only",
+                "symbols=equity:AAPL&hold=2000&session=24h",
+                None,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (tx, ticks) = fed(DataProduct::Quotes, taji_tradestation::provider());
+            for n in 0..2 {
+                tx.send(TickEvent::Trade(trade_tick(n))).expect("held");
+                if quote.is_some() {
+                    tx.send(TickEvent::Quote(quote_tick(n))).expect("held");
+                }
+            }
+            let reply = live(DataProduct::Quotes, query, &streaming(Ok(ticks)));
+            let (rows, _) = quoted(&reply);
+            let first = taji_brokerage::read::QuoteRow::of_ticks(
+                "AAPL",
+                Some(taji_tradestation::provider()),
+                quote.as_ref(),
+                Some(&trade_tick(0)),
+            );
+            assert_eq!(rows.len(), 1, "{case}: {rows:?}");
+            assert_eq!(
+                (rows[0].ask, rows[0].last, rows[0].last_ts),
+                (
+                    quote.and_then(|quote| quote.ask_price),
+                    Some(trade_tick(0).price),
+                    Some(0)
+                ),
+                "{case}"
+            );
+            assert_eq!(
+                (
+                    rows[0].ask,
+                    rows[0].last,
+                    rows[0].last_ts,
+                    &rows[0].last_conditions
+                ),
+                (first.ask, first.last, first.last_ts, &first.last_conditions),
+                "{case}"
+            );
         }
-        let reply = live(
-            DataProduct::Quotes,
-            "symbols=equity:AAPL&hold=2000&session=24h",
-            &streaming(Ok(ticks)),
-        );
-        let (rows, _) = quoted(&reply);
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(
-            (rows[0].ask, rows[0].last, rows[0].last_ts),
-            (None, Some(trade_tick(0).price), Some(0))
-        );
     }
 
     /// `live` answers at `limit` frames (1 for a quote) or at `ms` (every
@@ -8214,205 +8211,62 @@ pub(super) mod tests {
         )
     }
 
-    /// `ticks=5` sums a book onto rows of five ticks, a row's `step` its width.
+    /// `ticks=5` sums a book onto rows of five ticks, a row's `step` its width;
+    /// `levels` with no `ticks` keeps the first rows a side as sent. A tape read folds and cuts
+    /// its own frames, pulled rows and peaks kept: the read's fold stands aside.
     #[test]
-    fn a_depth_live_read_with_ticks_folds_the_book() {
-        let reply = depth_read("ticks=5");
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        let rows = book_rows(&taji_brokerage::read::decode_ipc(&reply.body).expect("Arrow"));
-        let (step, dec) = (Some(Decimal::new(5, 2)), |hundredths| {
-            Decimal::new(hundredths, 2)
-        });
-        let row =
-            |side: &str, price, size| (side.to_string(), dec(price), Decimal::from(size), step);
-        assert_eq!(
-            rows,
-            [
-                row("bid", 10000, 3),
-                row("bid", 9995, 4),
-                row("ask", 10005, 8),
-                row("ask", 10010, 48),
-            ]
-        );
-    }
-
-    /// `levels` with no `ticks` keeps the first rows a side as sent.
-    #[test]
-    fn a_depth_live_read_with_levels_keeps_that_many_rows_a_side() {
-        let reply = depth_read("levels=2");
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        let rows = book_rows(&taji_brokerage::read::decode_ipc(&reply.body).expect("Arrow"));
-        let prices: Vec<(&str, Decimal)> = rows.iter().map(|r| (r.0.as_str(), r.1)).collect();
-        let dec = |hundredths| Decimal::new(hundredths, 2);
-        assert_eq!(
-            prices,
-            [
-                ("bid", dec(10004)),
-                ("bid", dec(10001)),
-                ("ask", dec(10006)),
-                ("ask", dec(10011)),
-            ]
-        );
-        assert!(
-            rows.iter().all(|r| r.3.is_none()),
-            "an unfolded book has no step"
-        );
-    }
-
-    /// A tape read folds and cuts its own frames, pulled rows and peaks kept: the read's fold stands aside.
-    #[test]
-    fn a_depth_tape_read_is_not_folded_again() {
+    fn a_depth_read_folds_by_ticks_or_cuts_by_levels_and_a_tape_does_neither() {
+        let dec = |hundredths: i64| Decimal::new(hundredths, 2);
+        let row = |side: &str, price: i64, size: i64, step: Option<Decimal>| {
+            (side.to_string(), dec(price), Decimal::from(size), step)
+        };
+        let step = Some(dec(5));
+        for (words, want) in [
+            (
+                "ticks=5",
+                [
+                    row("bid", 10000, 3, step),
+                    row("bid", 9995, 4, step),
+                    row("ask", 10005, 8, step),
+                    row("ask", 10010, 48, step),
+                ],
+            ),
+            (
+                "levels=2",
+                [
+                    row("bid", 10004, 1, None),
+                    row("bid", 10001, 2, None),
+                    row("ask", 10006, 8, None),
+                    row("ask", 10011, 16, None),
+                ],
+            ),
+        ] {
+            let reply = depth_read(words);
+            assert_eq!(
+                reply.status,
+                200,
+                "{words}: {}",
+                String::from_utf8_lossy(&reply.body)
+            );
+            let rows = book_rows(&taji_brokerage::read::decode_ipc(&reply.body).expect("Arrow"));
+            assert_eq!(rows, want, "{words}");
+        }
         let asked = Words::new("symbols=crypto:BTC/USD&tape=1s&ticks=1&levels=5");
         assert!(
             DepthFold::asked(DataProduct::Depth, &asked)
                 .expect("asked")
-                .is_none()
+                .is_none(),
+            "a tape"
         );
     }
 
-    /// A stored depth answer folds by symbol, its metadata kept.
+    /// A stored depth answer folds each book apart, its metadata kept. A span's snapshots are
+    /// books apart: two of one symbol with a level at one price fold to a row each, not one
+    /// summed row. Two records of one packet share `ts_init` and each states a bid at level 0:
+    /// a repeated (side, level) starts a book. A book's rows may each carry their own
+    /// `ts_event`: they stay one book.
     #[test]
-    fn a_depth_answer_folds_by_symbol_and_keeps_its_metadata() {
-        let item = crate::it("equity:AAPL");
-        let asked = Words::new("symbols=equity:AAPL&ticks=5");
-        let fold = DepthFold::asked(DataProduct::Depth, &asked)
-            .expect("asked")
-            .expect("a fold");
-        let schema = std::sync::Arc::new(
-            aapl_book()
-                .schema()
-                .as_ref()
-                .clone()
-                .with_metadata([("provider".to_string(), "kept".to_string())]),
-        );
-        let held = aapl_book().with_schema(schema).expect("the same columns");
-        let reply = fold_reply(
-            Reply {
-                status: 200,
-                content_type: ARROW,
-                body: taji_brokerage::read::encode_ipc(&held),
-                pending: None,
-                served: Vec::new(),
-                data_origin: Vec::new(),
-            },
-            &[item],
-            fold,
-        );
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        let book = taji_brokerage::read::decode_ipc(&reply.body).expect("Arrow");
-        assert_eq!(book_rows(&book).len(), 4);
-        assert_eq!(
-            book.schema().metadata().get("provider").map(String::as_str),
-            Some("kept")
-        );
-    }
-
-    /// A stored span's snapshots are books apart: two of one symbol with a level at one price
-    /// fold to a row each, not one summed row.
-    #[test]
-    fn a_stored_span_folds_each_snapshot_apart() {
-        let asked = Words::new("symbols=equity:AAPL&ticks=5");
-        let fold = DepthFold::asked(DataProduct::Depth, &asked)
-            .expect("asked")
-            .expect("a fold");
-        let (first, second) = (aapl_book_at(1), aapl_book_at(2));
-        let span = arrow::compute::concat_batches(&first.schema(), &[first, second]).unwrap();
-        let reply = fold_reply(
-            Reply {
-                status: 200,
-                content_type: ARROW,
-                body: taji_brokerage::read::encode_ipc(&span),
-                pending: None,
-                served: Vec::new(),
-                data_origin: Vec::new(),
-            },
-            &[crate::it("equity:AAPL")],
-            fold,
-        );
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        let rows = book_rows(&taji_brokerage::read::decode_ipc(&reply.body).expect("Arrow"));
-        let sizes: Vec<_> = rows.iter().map(|r| r.2).collect();
-        let one = [3, 4, 8, 48].map(Decimal::from);
-        assert_eq!(sizes, [one, one].concat());
-    }
-
-    /// A stored depth `rows` folded at `ticks=5`, as a reply's book rows.
-    fn folded_rows(rows: &[taji_brokerage::reference::depth::Row]) -> Vec<(Decimal, Decimal)> {
-        let fold = DepthFold::asked(
-            DataProduct::Depth,
-            &Words::new("symbols=equity:AAPL&ticks=5"),
-        )
-        .expect("asked")
-        .expect("a fold");
-        let reply = fold_reply(
-            Reply {
-                status: 200,
-                content_type: ARROW,
-                body: taji_brokerage::read::encode_ipc(
-                    &taji_brokerage::reference::depth::to_batch(rows).expect("rows"),
-                ),
-                pending: None,
-                served: Vec::new(),
-                data_origin: Vec::new(),
-            },
-            &[crate::it("equity:AAPL")],
-            fold,
-        );
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        let book = taji_brokerage::read::decode_ipc(&reply.body).expect("Arrow");
-        book_rows(&book).iter().map(|r| (r.1, r.2)).collect()
-    }
-
-    /// Two records of one packet share `ts_init` and each states a bid at level 0: a repeated
-    /// (side, level) starts a book, so their sizes are not summed.
-    #[test]
-    fn records_of_one_packet_are_books_apart() {
-        use taji_brokerage::reference::depth::Row;
-        let bid = |ts_event| Row {
-            symbol: "AAPL".into(),
-            ts_event,
-            ts_init: 7,
-            side: Some("bid".into()),
-            level: 0,
-            price: Some(Decimal::new(500_000, 2)),
-            size: Some(Decimal::from(3)),
-            count: None,
-            ..Default::default()
-        };
-        let [same, other] = [[bid(5), bid(5)], [bid(5), bid(6)]].map(|rows| folded_rows(&rows));
-        let one = (Decimal::new(500_000, 2), Decimal::from(3));
-        assert_eq!(same, [one, one]);
-        assert_eq!(other, [one, one]);
-    }
-
-    /// A book's rows may each carry their own `ts_event`: they stay one book.
-    #[test]
-    fn rows_of_one_book_with_their_own_event_times_fold_together() {
+    fn a_stored_depth_answer_folds_each_book_apart_and_keeps_its_metadata() {
         use taji_brokerage::reference::depth::Row;
         let bid = |level, ts_event, price| Row {
             symbol: "AAPL".into(),
@@ -8425,8 +8279,83 @@ pub(super) mod tests {
             count: None,
             ..Default::default()
         };
-        let rows = folded_rows(&[bid(0, 1, 10004), bid(1, 2, 10001)]);
-        assert_eq!(rows, [(Decimal::new(10000, 2), Decimal::from(6))]);
+        let packet = |rows: &[Row]| taji_brokerage::reference::depth::to_batch(rows).expect("rows");
+        let (first, second) = (aapl_book_at(1), aapl_book_at(2));
+        let span = arrow::compute::concat_batches(&first.schema(), &[first, second]).unwrap();
+        let book: [(i64, i64); 4] = [(10000, 3), (9995, 4), (10005, 8), (10010, 48)];
+        let one: (i64, i64) = (500_000, 3);
+        for (case, stored, want) in [
+            ("one book", aapl_book(), book.to_vec()),
+            ("two snapshots", span, [book, book].concat()),
+            (
+                "two records of one packet",
+                packet(&[bid(0, 5, 500_000), bid(0, 5, 500_000)]),
+                vec![one, one],
+            ),
+            (
+                "two records with their own event times",
+                packet(&[bid(0, 5, 500_000), bid(0, 6, 500_000)]),
+                vec![one, one],
+            ),
+            (
+                "rows of one book with their own event times",
+                packet(&[bid(0, 1, 10004), bid(1, 2, 10001)]),
+                vec![(10000, 6)],
+            ),
+        ] {
+            let rows: Vec<(Decimal, Decimal)> = (book_rows(&folded_book(&stored)).iter())
+                .map(|r| (r.1, r.2))
+                .collect();
+            let want: Vec<(Decimal, Decimal)> = (want.into_iter())
+                .map(|(price, size)| (Decimal::new(price, 2), Decimal::from(size)))
+                .collect();
+            assert_eq!(rows, want, "{case}");
+        }
+        let schema = std::sync::Arc::new(
+            aapl_book()
+                .schema()
+                .as_ref()
+                .clone()
+                .with_metadata([("provider".to_string(), "kept".to_string())]),
+        );
+        let held = aapl_book().with_schema(schema).expect("the same columns");
+        assert_eq!(
+            folded_book(&held)
+                .schema()
+                .metadata()
+                .get("provider")
+                .map(String::as_str),
+            Some("kept")
+        );
+    }
+
+    /// `stored`, a depth answer of AAPL, folded at `ticks=5`.
+    fn folded_book(stored: &RecordBatch) -> RecordBatch {
+        let fold = DepthFold::asked(
+            DataProduct::Depth,
+            &Words::new("symbols=equity:AAPL&ticks=5"),
+        )
+        .expect("asked")
+        .expect("a fold");
+        let reply = fold_reply(
+            Reply {
+                status: 200,
+                content_type: ARROW,
+                body: taji_brokerage::read::encode_ipc(stored),
+                pending: None,
+                served: Vec::new(),
+                data_origin: Vec::new(),
+            },
+            &[crate::it("equity:AAPL")],
+            fold,
+        );
+        assert_eq!(
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        taji_brokerage::read::decode_ipc(&reply.body).expect("Arrow")
     }
 
     /// A plane answering depth with `book`, cut at `clamp` rows (the part clamped) or the ask's `limit`.
@@ -8468,19 +8397,20 @@ pub(super) mod tests {
         }
     }
 
-    /// `limit` counts the folded rows served: the fold sees every raw row first.
+    /// `limit` counts the folded rows served: the fold sees every raw row first. So a read the
+    /// hub clamps is refused, never paged unfolded.
     #[test]
-    fn a_folded_stored_read_limits_the_folded_rows() {
-        let plane = Books {
-            book: aapl_book(),
-            clamp: usize::MAX,
+    fn a_folded_stored_read_limits_its_folded_rows_and_is_never_paged() {
+        let read = |clamp: usize, query: &str| {
+            let plane = Books {
+                book: aapl_book(),
+                clamp,
+            };
+            product(DataProduct::Depth, query, &plane, NOW, None)
         };
-        let reply = product(
-            DataProduct::Depth,
+        let reply = read(
+            usize::MAX,
             "symbols=equity:AAPL&from=1799990000&ticks=5&limit=2",
-            &plane,
-            NOW,
-            None,
         );
         assert_eq!(
             reply.status,
@@ -8491,22 +8421,7 @@ pub(super) mod tests {
         let rows = book_rows(&taji_brokerage::read::decode_ipc(&reply.body).expect("Arrow"));
         let sizes: Vec<_> = rows.iter().map(|r| r.2).collect();
         assert_eq!(sizes, [3, 4].map(Decimal::from));
-    }
-
-    /// A fold needs every row: a read the hub clamps is refused, never paged unfolded.
-    #[test]
-    fn a_folded_stored_read_the_hub_clamps_is_refused_not_paged() {
-        let plane = Books {
-            book: aapl_book(),
-            clamp: 3,
-        };
-        let reply = product(
-            DataProduct::Depth,
-            "symbols=equity:AAPL&from=1799990000&ticks=5",
-            &plane,
-            NOW,
-            None,
-        );
+        let reply = read(3, "symbols=equity:AAPL&from=1799990000&ticks=5");
         assert_eq!(
             reply.status,
             422,
@@ -8516,10 +8431,27 @@ pub(super) mod tests {
         assert_eq!(body(&reply)["error"], "too_many_rows");
     }
 
-    /// A word out of range is refused naming it, its range and what was said, on a held read
-    /// and on a stored one, before any provider is asked.
+    /// Each word a depth read cannot take is refused in its own sentence, before any provider
+    /// is asked: `ticks` or `levels` out of range, naming its range and what was said, on a
+    /// held read and on a stored one; `by_order` and `composite` but 0 or 1, or on a stored
+    /// read; `composite` with a word it cannot join; `extended`, a sliced plugin stream's word.
     #[test]
-    fn a_depth_read_refuses_ticks_and_levels_out_of_range() {
+    fn a_depth_read_refuses_each_word_it_cannot_take_in_its_own_sentence() {
+        let stored = |words: &str| {
+            product(
+                DataProduct::Depth,
+                &format!("symbols=equity:AAPL&from=1799990000&{words}"),
+                &streaming(unasked()),
+                NOW,
+                None,
+            )
+        };
+        let refused = |reply: &Reply, sentence: &str| {
+            assert_eq!(reply.status, 400, "{sentence}");
+            let said = body(reply);
+            assert_eq!(said["error"], "bad_ask", "{said}");
+            assert_eq!(said["reason"], json!(sentence), "{said}");
+        };
         for (word, raw) in [
             ("ticks", "0"),
             ("ticks", "1001"),
@@ -8527,148 +8459,87 @@ pub(super) mod tests {
             ("levels", "x"),
         ] {
             let sentence = format!("{word} is a whole number 1 to 1000: not {raw}");
-            let held = depth_read(&format!("{word}={raw}"));
-            let stored = product(
-                DataProduct::Depth,
-                &format!("symbols=equity:AAPL&from=1799990000&{word}={raw}"),
-                &streaming(unasked()),
-                NOW,
-                None,
-            );
-            for reply in [held, stored] {
-                assert_eq!(reply.status, 400, "{word}={raw}");
-                let said = body(&reply);
-                assert_eq!(said["error"], "bad_ask", "{said}");
-                assert_eq!(said["reason"], json!(sentence), "{said}");
-            }
+            let words = format!("{word}={raw}");
+            refused(&depth_read(&words), &sentence);
+            refused(&stored(&words), &sentence);
         }
-    }
-
-    /// `by_order=1` on a live book asks the hub for one built order by order; `0` or no word
-    /// asks none; another value, or the word on a stored read, is refused before any provider.
-    #[test]
-    fn a_live_depth_read_carries_by_order_to_the_hub() {
-        let asked = |words: &str| {
-            let (tx, feed) = fed(DataProduct::Depth, taji_tradestation::provider());
-            tx.send(TickEvent::Batch(aapl_book())).expect("held");
-            let held = streaming(Ok(feed));
-            let query = format!("symbols=equity:AAPL&hold=5000&session=24h{words}");
-            assert_eq!(
-                live(DataProduct::Depth, &query, &held).status,
-                200,
-                "{words}"
-            );
-            let policy = held.2.lock().expect("the policy").expect("asked");
-            policy.by_order
-        };
-        assert!(asked("&by_order=1"));
-        assert!(!asked("&by_order=0"));
-        assert!(!asked(""));
-        let refused = [
-            (depth_read("by_order=yes"), "by_order is 0 or 1: not yes"),
+        let extended = "extended: a plugin's sliced depth stream's word, with every and ticks";
+        for (words, sentence) in [
+            ("by_order=yes", "by_order is 0 or 1: not yes"),
+            ("composite=yes", "composite is 0 or 1: not yes"),
             (
-                product(
-                    DataProduct::Depth,
-                    "symbols=equity:AAPL&from=1799990000&by_order=1",
-                    &streaming(unasked()),
-                    NOW,
-                    None,
-                ),
-                "by_order: a live book's word, read with hold",
+                "composite=1&provider=alpaca",
+                "composite joins every provider's book: not with provider",
             ),
-        ];
-        for (reply, sentence) in refused {
-            assert_eq!(reply.status, 400, "{sentence}");
-            assert_eq!(body(&reply)["reason"], json!(sentence));
-        }
-    }
-
-    /// `extended` is a sliced plugin stream's word: a hold read and a stored read refuse it,
-    /// and a value but 0 or 1 is refused as such.
-    #[test]
-    fn a_hold_read_refuses_extended() {
-        let word = "extended: a plugin's sliced depth stream's word, with every and ticks";
-        let refused = [
-            (depth_read("extended=1&ticks=1"), word),
-            (depth_read("extended=0"), word),
             (
-                product(
-                    DataProduct::Depth,
-                    "symbols=equity:AAPL&from=1799990000&extended=1",
-                    &streaming(unasked()),
-                    NOW,
-                    None,
-                ),
-                "get/depth takes class, provider, refresh, wait, hold (with session on quotes and trades), symbols, from, to, limit, at, ticks, levels, tape; not extended",
+                "composite=1&by_order=1",
+                "composite joins books by level: not with by_order",
             ),
-            (depth_read("extended=yes"), "extended is 0 or 1: not yes"),
             (
-                depth_read("kept=1"),
+                "composite=1&extended=1",
+                "extended keeps one provider's levels: not with composite",
+            ),
+            (
+                "composite=1&from=1799990000",
+                "composite: a live book's word; no replay",
+            ),
+            ("extended=1&ticks=1", extended),
+            ("extended=0", extended),
+            ("extended=yes", "extended is 0 or 1: not yes"),
+            (
+                "kept=1",
                 "get/depth with hold takes provider, symbols, from, limit, session, ticks, levels, by_order, extended, composite; not kept",
             ),
-        ];
-        for (reply, sentence) in refused {
-            assert_eq!(reply.status, 400, "{sentence}");
-            assert_eq!(body(&reply)["reason"], json!(sentence));
+        ] {
+            refused(&depth_read(words), sentence);
+        }
+        for (words, sentence) in [
+            ("by_order=1", "by_order: a live book's word, read with hold"),
+            (
+                "composite=1",
+                "composite: a live book's word, read with hold",
+            ),
+            (
+                "extended=1",
+                "get/depth takes class, provider, refresh, wait, hold (with session on quotes and trades), symbols, from, to, limit, at, ticks, levels, tape; not extended",
+            ),
+        ] {
+            refused(&stored(words), sentence);
         }
     }
 
-    /// `composite=1` on a live book asks the hub for every provider's book summed, answered as
-    /// `composite`'s with no scope; `0` or no word asks none. Each word it cannot join is refused
-    /// before any provider.
+    /// `by_order=1` on a live book asks the hub for one built order by order; `composite=1` for
+    /// every provider's book summed, answered as `composite`'s with no scope; `0` or no word
+    /// asks neither.
     #[test]
-    fn a_live_depth_read_carries_composite_to_the_hub() {
-        let asked = |words: &str| {
-            let (tx, feed) = fed(DataProduct::Depth, ProviderId::COMPOSITE);
+    fn a_live_depth_read_carries_by_order_and_composite_to_the_hub() {
+        let one = taji_tradestation::provider();
+        for (provider, words, by_order, composite) in [
+            (one, "&by_order=1", true, false),
+            (one, "&by_order=0", false, false),
+            (one, "", false, false),
+            (ProviderId::COMPOSITE, "&composite=1", false, true),
+            (ProviderId::COMPOSITE, "&composite=0", false, false),
+            (ProviderId::COMPOSITE, "", false, false),
+        ] {
+            let (tx, feed) = fed(DataProduct::Depth, provider);
             tx.send(TickEvent::Batch(aapl_book())).expect("held");
             let held = streaming(Ok(feed));
             let query = format!("symbols=equity:AAPL&hold=5000&session=24h{words}");
             let reply = live(DataProduct::Depth, &query, &held);
             assert_eq!(reply.status, 200, "{words}");
-            let rows = taji_brokerage::read::decode_ipc(&reply.body).expect("arrow");
-            let meta = rows.schema().metadata().clone();
-            assert_eq!(meta.get("provider").map(String::as_str), Some("composite"));
-            assert_eq!(meta.get(read_meta::SCOPE), None);
             let policy = held.2.lock().expect("the policy").expect("asked");
-            policy.composite
-        };
-        assert!(asked("&composite=1"));
-        assert!(!asked("&composite=0"));
-        assert!(!asked(""));
-        let refused = [
-            (depth_read("composite=yes"), "composite is 0 or 1: not yes"),
-            (
-                product(
-                    DataProduct::Depth,
-                    "symbols=equity:AAPL&from=1799990000&composite=1",
-                    &streaming(unasked()),
-                    NOW,
-                    None,
-                ),
-                "composite: a live book's word, read with hold",
-            ),
-            (
-                depth_read("composite=1&provider=alpaca"),
-                "composite joins every provider's book: not with provider",
-            ),
-            (
-                depth_read("composite=1&by_order=1"),
-                "composite joins books by level: not with by_order",
-            ),
-            (
-                depth_read("composite=1&extended=1"),
-                "extended keeps one provider's levels: not with composite",
-            ),
-            (
-                depth_read("composite=1&from=1799990000"),
-                "composite: a live book's word; no replay",
-            ),
-        ];
-        for (reply, sentence) in refused {
-            assert_eq!(reply.status, 400, "{sentence}");
-            let said = body(&reply);
-            assert_eq!(said["error"], "bad_ask", "{said}");
-            assert_eq!(said["reason"], json!(sentence));
+            assert_eq!(
+                (policy.by_order, policy.composite),
+                (by_order, composite),
+                "{words}"
+            );
+            if provider == ProviderId::COMPOSITE {
+                let rows = taji_brokerage::read::decode_ipc(&reply.body).expect("arrow");
+                let meta = rows.schema().metadata().clone();
+                assert_eq!(meta.get("provider").map(String::as_str), Some("composite"));
+                assert_eq!(meta.get(read_meta::SCOPE), None);
+            }
         }
     }
 
@@ -8783,71 +8654,72 @@ pub(super) mod tests {
         assert!(missing.is_null(0));
     }
 
-    /// A symbol asked twice is asked once: its one lapse ends the read.
+    /// A live read ends once each symbol it asked has, each named with its own reason. A symbol
+    /// asked twice is asked once: its one lapse ends the read. One symbol refused and another
+    /// lapsed, before any row, is a 200 with `lapsed`: the refusal's status answers only a list
+    /// refused whole.
     #[test]
-    fn a_symbol_asked_twice_ends_on_its_lapse() {
-        let (tx, ticks) = fed(DataProduct::Quotes, taji_tradestation::provider());
-        tx.send(TickEvent::Lapsed("tradestation ended AAPL".into()))
-            .expect("held");
-        let held = streaming(Ok(ticks));
-        let reply = live(
-            DataProduct::Quotes,
-            "symbols=equity:AAPL,equity:aapl&hold=5000&session=24h",
-            &held,
-        );
-        let asked = held.1.lock().expect("the ask").take().expect("an ask");
-        assert_eq!(texts(&asked.symbols), ["equity:AAPL"]);
-        assert_eq!(quoted(&reply).1["source"], r#"{"equity:AAPL":"live"}"#);
-    }
-
-    /// Each lapsed symbol of a list is named with its own reason.
-    #[test]
-    fn a_list_lapse_names_each_symbol() {
-        let (aapl, feed) = fed(DataProduct::Quotes, taji_tradestation::provider());
-        let (msft, other) = Feed::fed(
-            DataProduct::Quotes,
-            &crate::it("equity:MSFT"),
-            EquitySession::H24,
-            taji_tradestation::provider(),
-        );
-        aapl.send(TickEvent::Lapsed("closed".into())).expect("held");
-        msft.send(TickEvent::Lapsed("refused".into()))
-            .expect("held");
-        let reply = live(
-            DataProduct::Quotes,
-            "symbols=equity:AAPL,equity:MSFT&hold=5000&session=24h",
-            &streaming(Ok(feed.and(other))),
-        );
-        assert_eq!(
-            quoted(&reply).1["lapsed"],
-            "equity:AAPL: closed; equity:MSFT: refused"
-        );
-    }
-
-    /// One symbol refused and another lapsed, before any row, is a 200 with
-    /// `lapsed`: the refusal's status answers only a list refused whole.
-    #[test]
-    fn a_list_refused_in_part_answers_200() {
-        let (aapl, feed) = fed(DataProduct::Quotes, taji_tradestation::provider());
-        let (msft, other) = Feed::fed(
-            DataProduct::Quotes,
-            &crate::it("equity:MSFT"),
-            EquitySession::H24,
-            taji_tradestation::provider(),
-        );
-        aapl.send(TickEvent::Refused {
-            status: 400,
-            why: "narrow it".into(),
-        })
-        .expect("held");
-        msft.send(TickEvent::Lapsed("tradestation ended MSFT".into()))
-            .expect("held");
-        let reply = live(
-            DataProduct::Quotes,
-            "symbols=equity:AAPL,equity:MSFT&hold=5000&session=24h",
-            &streaming(Ok(feed.and(other))),
-        );
-        assert!(quoted(&reply).1.contains_key("lapsed"));
+    fn a_live_read_ends_when_each_symbol_asked_has_and_names_each_reason() {
+        let ended = |why: &str| TickEvent::Lapsed(why.into());
+        let both = "symbols=equity:AAPL,equity:MSFT&hold=5000&session=24h";
+        for (case, query, (aapl, msft), lapsed, source) in [
+            (
+                "one symbol asked twice",
+                "symbols=equity:AAPL,equity:aapl&hold=5000&session=24h",
+                (ended("tradestation ended AAPL"), None),
+                "tradestation ended AAPL",
+                r#"{"equity:AAPL":"live"}"#,
+            ),
+            (
+                "both lapsed",
+                both,
+                (ended("closed"), Some(ended("refused"))),
+                "equity:AAPL: closed; equity:MSFT: refused",
+                r#"{"equity:AAPL":"live","equity:MSFT":"live"}"#,
+            ),
+            (
+                "one refused, one lapsed",
+                both,
+                (
+                    TickEvent::Refused {
+                        status: 400,
+                        why: "narrow it".into(),
+                    },
+                    Some(ended("tradestation ended MSFT")),
+                ),
+                "equity:AAPL: narrow it; equity:MSFT: tradestation ended MSFT",
+                r#"{"equity:AAPL":"live","equity:MSFT":"live"}"#,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (one, mut feed) = fed(DataProduct::Quotes, taji_tradestation::provider());
+            one.send(aapl).expect("held");
+            let mut want = vec!["equity:AAPL"];
+            let mut two = None;
+            if let Some(event) = msft {
+                let (tx, other) = Feed::fed(
+                    DataProduct::Quotes,
+                    &crate::it("equity:MSFT"),
+                    EquitySession::H24,
+                    taji_tradestation::provider(),
+                );
+                tx.send(event).expect("held");
+                feed = feed.and(other);
+                want.push("equity:MSFT");
+                two = Some(tx);
+            }
+            let held = streaming(Ok(feed));
+            let reply = live(DataProduct::Quotes, query, &held);
+            let asked = held.1.lock().expect("the ask").take().expect("an ask");
+            assert_eq!(texts(&asked.symbols), want, "{case}");
+            let (_, said) = quoted(&reply);
+            assert_eq!(
+                (&*said["lapsed"], &*said["source"]),
+                (lapsed, source),
+                "{case}"
+            );
+            drop((one, two));
+        }
     }
 
     /// A lapse the source marks as the ask's refusal, before any row, answers
@@ -8882,114 +8754,64 @@ pub(super) mod tests {
         );
     }
 
-    /// A live chain's `right` and strike bounds reach the hub's ask; a bad
-    /// one, or one on quotes, is 400 before it.
+    /// A live read's words reach the hub's ask: every one of its `symbols`; its `session`, the
+    /// ask's own, another class's absent being every session it trades; a chain's `expiry`,
+    /// `right` and strike bounds.
     #[test]
-    fn a_live_chain_takes_its_filter_words() {
-        let chain = |product, query: &str| {
-            let held = streaming(unasked());
-            let reply = live(product, query, &held);
-            let asked = held.1.lock().expect("the ask").take();
-            let word = |ask: &StreamAsk, word: &str| ask.words.get(word).cloned();
+    fn a_live_read_carries_its_symbols_session_and_words_to_the_hub() {
+        let (quotes, chains) = (DataProduct::Quotes, DataProduct::Chains);
+        for (product, query, symbols, session, words) in [
             (
-                reply.status,
-                asked.map(|ask| {
-                    (
-                        word(&ask, "right"),
-                        word(&ask, "strike_min"),
-                        word(&ask, "strike_max"),
-                    )
-                }),
-            )
-        };
-        let asked = "symbols=equity:AAPL&hold=500&expiry=2026-12-18";
-        assert_eq!(
-            chain(
-                DataProduct::Chains,
-                &format!("{asked}&right=put&strike_min=190&strike_max=210.12345678901234567")
+                chains,
+                "symbols=equity:SPY&hold=500&expiry=2026-10-02",
+                &["equity:SPY"][..],
+                None,
+                &[("expiry", "2026-10-02")][..],
             ),
             (
-                502,
-                Some((
-                    Some("put".to_string()),
-                    Some("190".to_string()),
+                quotes,
+                "symbols=equity:aapl,equity:MSFT&hold=500&session=24h",
+                &["equity:AAPL", "equity:MSFT"],
+                Some(EquitySession::H24),
+                &[],
+            ),
+            (
+                quotes,
+                "symbols=equity:SPY&hold=500&session=regular",
+                &["equity:SPY"],
+                Some(EquitySession::Regular),
+                &[],
+            ),
+            (
+                quotes,
+                "symbols=future:ESZ26&hold=500",
+                &["future:ESZ26"],
+                None,
+                &[],
+            ),
+            (
+                chains,
+                "symbols=equity:AAPL&hold=500&expiry=2026-12-18&right=put&strike_min=190&strike_max=210.12345678901234567",
+                &["equity:AAPL"],
+                None,
+                &[
+                    ("expiry", "2026-12-18"),
+                    ("right", "put"),
                     // Exact past f64's 17 digits.
-                    Some("210.12345678901234567".to_string())
-                ))
-            )
-        );
-        for bad in [
-            "right=both",
-            "strike_min=-1",
-            "strike_min=0",
-            "strike_max=x",
-        ] {
-            assert_eq!(
-                chain(DataProduct::Chains, &format!("{asked}&{bad}")),
-                (400, None),
-                "{bad}"
-            );
-        }
-        assert_eq!(
-            chain(
-                DataProduct::Quotes,
-                "symbols=equity:A&hold=500&right=call&session=24h"
+                    ("strike_max", "210.12345678901234567"),
+                    ("strike_min", "190"),
+                ],
             ),
-            (400, None)
-        );
-    }
-
-    /// A live quotes read takes `symbols`, every one reaching the stream's
-    /// ask; `symbol` is refused.
-    #[test]
-    fn quotes_live_takes_symbols() {
-        let held = streaming(unasked());
-        let reply = live(
-            DataProduct::Quotes,
-            "symbols=equity:aapl,equity:MSFT&hold=500&session=24h",
-            &held,
-        );
-        assert_eq!(reply.status, 502);
-        let asked = held.1.lock().expect("the ask").take().expect("an ask");
-        assert_eq!(texts(&asked.symbols), ["equity:AAPL", "equity:MSFT"]);
-        let held = streaming(unasked());
-        let reply = live(
-            DataProduct::Quotes,
-            "class=equity&symbol=AAPL&hold=500",
-            &held,
-        );
-        assert_eq!(reply.status, 400);
-        assert!(held.1.lock().expect("the ask").is_none());
-    }
-
-    /// A live read's `session` is the stream's: the ask's own, required on an
-    /// equity's quotes, prints and book; another class's, absent, is every
-    /// session it trades.
-    #[test]
-    fn a_live_read_carries_its_session() {
-        let asked = |query: &str| {
-            let held = streaming(unasked());
-            live(DataProduct::Quotes, query, &held);
-            let ask = held.1.lock().expect("the ask").take();
-            ask.map(|ask| ask.session)
-        };
-        assert_eq!(
-            asked("symbols=equity:SPY&hold=500&session=regular"),
-            Some(Some(EquitySession::Regular))
-        );
-        assert_eq!(asked("symbols=future:ESZ26&hold=500"), Some(None));
-        for product in [DataProduct::Quotes, DataProduct::Trades, DataProduct::Depth] {
-            let held = streaming(unasked());
-            let reply = live(product, "symbols=equity:SPY&hold=500", &held);
-            assert_eq!(reply.status, 400, "{product:?}");
-            assert!(
-                body(&reply)["reason"]
-                    .as_str()
-                    .is_some_and(|why| why.starts_with("session: required")),
-                "{product:?}: {}",
-                body(&reply)
-            );
-            assert!(held.1.lock().expect("the ask").is_none(), "{product:?}");
+        ] {
+            let (reply, asked) = held_ask(product, query);
+            assert_eq!(reply.status, 502, "{query}");
+            let asked = asked.expect("an ask");
+            assert_eq!(texts(&asked.symbols), symbols, "{query}");
+            assert_eq!(asked.session, session, "{query}");
+            let carried: Vec<(&str, &str)> = (asked.words.iter())
+                .map(|(word, value)| (word.as_str(), value.as_str()))
+                .collect();
+            assert_eq!(carried, words, "{query}");
         }
     }
 
@@ -9109,17 +8931,113 @@ pub(super) mod tests {
         assert!(body.to_string().contains("does not take from"), "{body}");
     }
 
-    /// `live=` is no word: the read names the ones it takes.
+    /// A live read refuses, 400 before the hub is asked, a `hold` or `limit` out of its bound, a
+    /// word that is not its product's, an item that names no kind, a chain's word it cannot
+    /// read, and an equity's quotes, prints or book with no `session`. `live=` is no word: the
+    /// read names the ones it takes.
     #[test]
-    fn live_is_no_word() {
+    fn a_live_read_refuses_a_word_it_cannot_take_before_the_hub() {
+        let (quotes, chains) = (DataProduct::Quotes, DataProduct::Chains);
+        let no_session = "session: required, one of regular extended 24h pre post";
+        let words = "get/quotes with hold takes provider, symbols, from, limit, session; not";
+        let asked = "symbols=equity:AAPL&hold=500&expiry=2026-12-18";
+        for (product, query, why) in [
+            (
+                quotes,
+                "symbols=equity:A&hold=99&session=24h".to_string(),
+                "hold: 100..60000 ms".to_string(),
+            ),
+            (
+                quotes,
+                "symbols=equity:A&hold=60001&session=24h".into(),
+                "hold: 100..60000 ms".into(),
+            ),
+            (
+                quotes,
+                "symbols=equity:A&hold=500&to=9&session=24h".into(),
+                format!("{words} to"),
+            ),
+            (
+                quotes,
+                "symbols=equity:A&hold=500&limit=1001&session=24h".into(),
+                "limit 1001: 1..1000".into(),
+            ),
+            (
+                quotes,
+                "symbols=A&hold=500".into(),
+                "A: name its kind, as equity:A".into(),
+            ),
+            (
+                quotes,
+                "symbols=equity:A&hold=500&expiry=2026-10-02&session=24h".into(),
+                format!("{words} expiry"),
+            ),
+            (
+                quotes,
+                "symbols=equity:A&hold=500&right=call&session=24h".into(),
+                format!("{words} right"),
+            ),
+            (
+                quotes,
+                "class=equity&symbol=AAPL&hold=500".into(),
+                format!("{words} class"),
+            ),
+            (
+                chains,
+                "symbols=equity:SPY&hold=500&expiry=10-02-2026".into(),
+                "expiry is YYYY-MM-DD: 10-02-2026".into(),
+            ),
+            (
+                chains,
+                format!("{asked}&right=both"),
+                "right is call or put: both".into(),
+            ),
+            (
+                chains,
+                format!("{asked}&strike_min=-1"),
+                "strike_min is a positive decimal: -1".into(),
+            ),
+            (
+                chains,
+                format!("{asked}&strike_min=0"),
+                "strike_min is a positive decimal: 0".into(),
+            ),
+            (
+                chains,
+                format!("{asked}&strike_max=x"),
+                "strike_max is a positive decimal: x".into(),
+            ),
+            (
+                quotes,
+                "symbols=equity:SPY&hold=500".into(),
+                no_session.into(),
+            ),
+            (
+                DataProduct::Trades,
+                "symbols=equity:SPY&hold=500".into(),
+                no_session.into(),
+            ),
+            (
+                DataProduct::Depth,
+                "symbols=equity:SPY&hold=500".into(),
+                no_session.into(),
+            ),
+        ] {
+            let (reply, asked) = held_ask(product, &query);
+            assert_eq!(reply.status, 400, "{product:?} {query}");
+            assert!(asked.is_none(), "{product:?} {query}");
+            let said = body(&reply);
+            assert!(
+                (said["reason"].as_str()).is_some_and(|said| said.starts_with(&why)),
+                "{product:?} {query}: {said}"
+            );
+        }
+
+        let (reply, asked) = held_ask(quotes, "symbols=equity:A&hold=500&session=24h");
+        assert_eq!((reply.status, asked.is_some()), (502, true), "one it takes");
+
         let held = streaming(unasked());
-        let reply = product(
-            DataProduct::Quotes,
-            "symbols=equity:A&live=500",
-            &held,
-            0,
-            None,
-        );
+        let reply = product(quotes, "symbols=equity:A&live=500", &held, 0, None);
         assert_eq!(reply.status, 400);
         let body = body(&reply);
         let reason = body["reason"].as_str().expect("a reason");
@@ -9130,53 +9048,11 @@ pub(super) mod tests {
         assert!(held.1.lock().expect("the ask").is_none());
     }
 
+    /// The hub's own refusal of a live read is a stored read's: no replay 422, not served 501
+    /// with every provider passed over, a vendor's 502.
     #[test]
-    fn a_live_read_takes_its_bound_and_refuses_in_the_reads_words() {
+    fn a_live_read_the_hub_refuses_answers_its_status_and_words() {
         let refused = |query: &str, held| live(DataProduct::Quotes, query, &streaming(held));
-        let none = unasked;
-        assert_eq!(
-            refused("symbols=equity:A&hold=99&session=24h", none()).status,
-            400
-        );
-        assert_eq!(
-            refused("symbols=equity:A&hold=60001&session=24h", none()).status,
-            400
-        );
-        assert_eq!(
-            refused("symbols=equity:A&hold=500&to=9&session=24h", none()).status,
-            400
-        );
-        assert_eq!(
-            refused("symbols=equity:A&hold=500&limit=1001&session=24h", none()).status,
-            400
-        );
-        assert_eq!(refused("symbols=A&hold=500", none()).status, 400);
-        assert_eq!(
-            refused(
-                "symbols=equity:A&hold=500&expiry=2026-10-02&session=24h",
-                none()
-            )
-            .status,
-            400
-        );
-        let chain = |query: &str| {
-            let held = streaming(unasked());
-            let reply = live(DataProduct::Chains, query, &held);
-            let asked = held.1.lock().expect("the ask").take();
-            (
-                reply.status,
-                asked.and_then(|ask| ask.words.get("expiry").cloned()),
-            )
-        };
-        assert_eq!(
-            chain("symbols=equity:SPY&hold=500&expiry=2026-10-02"),
-            (502, Some("2026-10-02".to_string()))
-        );
-        assert_eq!(
-            chain("symbols=equity:SPY&hold=500&expiry=10-02-2026"),
-            (400, None)
-        );
-
         let reply = refused(
             "symbols=equity:A&hold=500&from=1&session=24h",
             Err(ReadError::NoReplay {
@@ -9573,10 +9449,12 @@ pub(super) mod tests {
         assert_eq!(none.status, 501, "nothing linked is not_served");
     }
 
-    /// `roster` is the hub's own word for Alpaca's whole `/v2/assets` read: a
-    /// search carrying it is refused before any provider is asked.
+    /// `roster` is the hub's own word for Alpaca's whole `/v2/assets` read, and
+    /// `first` a text search's alone: a search carrying either otherwise is
+    /// refused before any provider is asked. A text search's `first` is the
+    /// policy's, never sent to a vendor.
     #[test]
-    fn a_search_naming_the_roster_is_refused() {
+    fn a_search_takes_first_with_text_alone_and_never_the_roster() {
         let cache = tempfile::tempdir().expect("a temp cache");
         let store = Store::new(cache.path().to_path_buf());
         let searching = std::sync::Arc::new(Searching(std::sync::Mutex::new(Vec::new())));
@@ -9586,6 +9464,7 @@ pub(super) mod tests {
             "class=equity&roster=us_equity",
             "class=equity&search=AA&roster=us_equity",
             "symbols=equity:AAPL&roster=us_equity",
+            "class=equity&first=1",
         ] {
             let reply = intercept(
                 &get(&format!("/get/search?{query}")),
@@ -9600,6 +9479,11 @@ pub(super) mod tests {
             assert_eq!(body["error"], "bad_ask", "{query}: {body}");
         }
         assert!(searching.0.lock().unwrap().is_empty(), "no provider asked");
+        let (read, policy) =
+            parse_reference(DataProduct::Search, "class=equity&search=AA&first=1", NOW)
+                .expect("a read");
+        assert!(policy.first);
+        assert!(!read.words.contains_key("first"));
     }
 
     /// A listing (no text) answers JSON rows, each naming its item off the
@@ -9698,9 +9582,10 @@ pub(super) mod tests {
     }
 
     /// A class that answers after the deadline is left out of All's answer,
-    /// and the call returns before it answers.
+    /// and the call returns before it answers. The only class that serves
+    /// being late is a timeout, not the other classes' `not_served`.
     #[test]
-    fn a_slow_class_does_not_delay_the_search() {
+    fn a_class_past_the_deadline_is_left_out_and_alone_is_a_504() {
         let (reply, took) = slow_search(InstrumentClass::Crypto, false);
         assert!(took < SLOW, "answered in {took:?}");
         assert_eq!(reply.status, 200);
@@ -9708,12 +9593,7 @@ pub(super) mod tests {
         rows.sort();
         let symbols: Vec<&str> = rows.iter().map(|(symbol, _, _)| symbol.as_str()).collect();
         assert_eq!(symbols, ["$SPX", "$VIX", "AAPL", "AAPU"]);
-    }
 
-    /// The only class that serves being late is a timeout, not the other
-    /// classes' `not_served`.
-    #[test]
-    fn a_late_only_server_is_a_504_not_a_not_served() {
         let (reply, took) = slow_search(InstrumentClass::Equity, true);
         assert!(took < SLOW, "answered in {took:?}");
         assert_eq!(reply.status, 504, "{}", body(&reply));
@@ -9746,18 +9626,6 @@ pub(super) mod tests {
             let _permit = self.permits.acquire().await.expect("an open semaphore");
             self.under.fetch(ask, policy, paid).await
         }
-    }
-
-    /// `first` is a text search's word alone, the policy's, never sent to a vendor.
-    #[test]
-    fn first_is_a_policy_of_a_text_search() {
-        let (read, policy) =
-            parse_reference(DataProduct::Search, "class=equity&search=AA&first=1", NOW)
-                .expect("a read");
-        assert!(policy.first);
-        assert!(!read.words.contains_key("first"));
-        let refused = parse_reference(DataProduct::Search, "class=equity&first=1", NOW);
-        assert_eq!(refused.expect_err("no text").status, 400);
     }
 
     /// A search past its deadline drops its classes' waits: once the permits
@@ -10184,37 +10052,6 @@ pub(super) mod tests {
         }
     }
 
-    /// An `insider_trades` ask without `limit` leaves the count to the
-    /// source (the feed's 100 filings); a named one is the ask's.
-    #[test]
-    fn an_insider_feed_keeps_its_own_count_unless_limit_is_named() {
-        let parse = |query| parse_product(DataProduct::InsiderTrades, query, NOW, no_state());
-        assert_eq!(parse("kinds=buy").expect("a feed").0.limit, None);
-        assert_eq!(parse("limit=7").expect("a feed").0.limit, Some(7));
-    }
-
-    /// A fund's `holdings` without `limit` is its whole report, past
-    /// [`MAX_LIMIT`] (Citadel's 13,572 lines); a symbol's keeps the default.
-    #[test]
-    fn a_funds_holdings_are_its_whole_report_unless_limit_is_named() {
-        let parse = |query| parse_product(DataProduct::Holdings, query, NOW, no_state());
-        assert_eq!(
-            parse("class=equity&filer=1423053").expect("a fund").0.limit,
-            None
-        );
-        assert_eq!(
-            parse("class=equity&filer=1423053&limit=7")
-                .expect("a fund")
-                .0
-                .limit,
-            Some(7)
-        );
-        assert_eq!(
-            parse("symbols=equity:AAPL").expect("a symbol").0.limit,
-            Some(DEFAULT_LIMIT)
-        );
-    }
-
     /// `get/economic` takes a span of at most 31 New York days, the release
     /// keys and the country codes it names; each refusal is 400 before any
     /// provider is asked.
@@ -10286,54 +10123,6 @@ pub(super) mod tests {
         }
         let (_, said, _) = read("from=2026-10-01&to=2026-10-31&releases=cpi,gdpp");
         assert!(said["reason"].as_str().unwrap().contains("nfp"), "{said}");
-    }
-
-    /// A date is a New York session date, `to` the next day's start: a
-    /// corporate action stamped at its ex-date's New York midnight, and a story
-    /// published at 10:00 New York, are in `from=D&to=D`; the neighbouring days'
-    /// are not; an instant `to` is exclusive.
-    #[test]
-    fn a_date_span_holds_that_new_york_day_whole() {
-        let ny = |date: &str, hour: i64| {
-            let day: jiff::civil::Date = date.parse().unwrap();
-            day.in_tz("America/New_York")
-                .unwrap()
-                .timestamp()
-                .as_second()
-                + hour * 3600
-        };
-        let span = |product, other: &str| {
-            let (ask, _) = parse_product(
-                product,
-                &format!("symbols=equity:AAPL&from=2026-03-08&to=2026-03-08{other}"),
-                NOW,
-                no_state(),
-            )
-            .expect("the ask");
-            ask.from.unwrap()..ask.to
-        };
-        for product in [DataProduct::CorporateActions, DataProduct::News] {
-            let day = span(product, "");
-            assert!(
-                day.contains(&ny("2026-03-08", 0)),
-                "{product:?} ex-date midnight"
-            );
-            assert!(day.contains(&ny("2026-03-08", 10)), "{product:?} 10:00");
-            assert!(
-                !day.contains(&ny("2026-03-07", 10)),
-                "{product:?} the day before"
-            );
-            assert!(
-                !day.contains(&ny("2026-03-09", 0)),
-                "{product:?} the day after"
-            );
-        }
-        let (g, _) = parse_bars(
-            "symbols=equity:AAPL&timeframe=1m&from=1800000000&to=1800000600",
-            NOW,
-        )
-        .expect("the ask");
-        assert_eq!((g.from, g.to), (Some(1_800_000_000), 1_800_000_600));
     }
 
     /// A delayed feed's chain states how many seconds late it runs, keyed by underlying beside
@@ -11151,49 +10940,92 @@ pub(super) mod tests {
         ]
     }
 
+    /// A cells fold is a row a slice, a price's value its greatest, or its total where it sums:
+    /// of `every`, from a tenth of a second up, a clamped piece read on from its `through_utc`
+    /// and folded whole; of a `timeframe`'s bars, from the start of the bar holding `from`, an
+    /// equity's `1h` bars from the open with no premarket row.
     #[test]
-    fn every_folds_each_slice_to_the_max_per_price() {
-        let product = heat("forming");
-        let reply = heat_read(
-            heat_rows(product, &four_rows()),
-            &format!("/get/toy-heat.forming?symbols=index:$TOY&from={T0}&every=5"),
-        );
-        assert_eq!(
-            heat_answer(&reply),
-            [
-                (T0, 5000, vec![1.0, 4.0, 7.0], false),
-                (T0 + 5, 5000, vec![3.0], false),
-            ]
-        );
-    }
-
-    #[test]
-    fn every_folds_from_a_tenth_of_a_second() {
-        let product = heat("tenth");
-        let rows = heat_rows(
-            product,
-            &[
-                (T0 * 1000, 100, vec![(100.0, 1.0)]),
-                (T0 * 1000 + 100, 100, vec![(100.25, 2.0)]),
-            ],
-        );
-        let ask = |every| {
-            let to = T0 + 1;
-            format!("/get/toy-heat.tenth?symbols=index:$TOY&from={T0}&to={to}&every={every}")
-        };
-        let folded = heat_read(rows.clone(), &ask("0.1"));
-        assert_eq!(
-            heat_answer(&folded),
-            [(T0, 100, vec![1.0], false), (T0, 100, vec![2.0], false),]
-        );
-        let refused = heat_read(rows, &ask("0.099"));
-        assert_eq!(
-            (refused.status, body(&refused)["reason"].clone()),
+    fn a_cells_fold_is_a_row_a_slice_of_its_every_or_its_timeframes_bars() {
+        let n = i64::try_from(MAX_LIMIT).unwrap();
+        let dense: Vec<HeatRow> = (0..=n)
+            .map(|i| (T0 * 1000 + i * 100, 100, vec![(100.0, i as f64)]))
+            .collect();
+        let mut greatest: HeatAnswer = (0..n / 10)
+            .map(|s| (T0 + s, 1000, vec![(s * 10 + 9) as f64], false))
+            .collect();
+        greatest.push((T0 + n / 10, 1000, vec![n as f64], false));
+        for (case, product, rows, path, want) in [
             (
-                400,
-                json!("every is seconds to the millisecond, 0.1 to 3600: not `0.099`")
-            )
-        );
+                "every 5 s",
+                heat("forming"),
+                four_rows(),
+                format!("/get/toy-heat.forming?symbols=index:$TOY&from={T0}&every=5"),
+                vec![
+                    (T0, 5000, vec![1.0, 4.0, 7.0], false),
+                    (T0 + 5, 5000, vec![3.0], false),
+                ],
+            ),
+            (
+                "every tenth of a second",
+                heat("tenth"),
+                vec![
+                    (T0 * 1000, 100, vec![(100.0, 1.0)]),
+                    (T0 * 1000 + 100, 100, vec![(100.25, 2.0)]),
+                ],
+                format!(
+                    "/get/toy-heat.tenth?symbols=index:$TOY&from={T0}&to={}&every=0.1",
+                    T0 + 1
+                ),
+                vec![(T0, 100, vec![1.0], false), (T0, 100, vec![2.0], false)],
+            ),
+            (
+                "a clamped piece",
+                heat("dense"),
+                dense,
+                format!("/get/toy-heat.dense?symbols=index:$TOY&from={T0}&every=1"),
+                greatest,
+            ),
+            (
+                "1m bars",
+                summed("bars-1m"),
+                vec![
+                    (OPEN * 1000, 1000, vec![(100.0, 1.0), (100.25, 4.0)]),
+                    ((OPEN + 30) * 1000, 1000, vec![(100.25, 2.0), (100.5, 7.0)]),
+                    ((OPEN + 65) * 1000, 1000, vec![(100.0, 3.0)]),
+                    ((OPEN + 66) * 1000, 1000, vec![(100.0, 1.0)]),
+                ],
+                format!(
+                    "/get/toy-heat.bars-1m?symbols=equity:AAPL&from={}&timeframe=1m&session=regular",
+                    OPEN + 20
+                ),
+                vec![
+                    (OPEN, 60_000, vec![1.0, 6.0, 7.0], false),
+                    (OPEN + 60, 60_000, vec![4.0], false),
+                ],
+            ),
+            (
+                "1h bars of rows at 09:00, 09:45, 10:15 and 10:45 ET",
+                summed("bars-1h"),
+                vec![
+                    ((OPEN - 1_800) * 1000, 1000, vec![(100.0, 9.0)]),
+                    ((OPEN + 900) * 1000, 1000, vec![(100.0, 1.0)]),
+                    ((OPEN + 2_700) * 1000, 1000, vec![(100.0, 2.0)]),
+                    ((OPEN + 4_500) * 1000, 1000, vec![(100.0, 5.0)]),
+                ],
+                format!(
+                    "/get/toy-heat.bars-1h?symbols=equity:AAPL&from={}&timeframe=1h&session=regular",
+                    OPEN - 3_600
+                ),
+                vec![
+                    (OPEN, 3_600_000, vec![3.0], false),
+                    (OPEN + 3_600, 3_600_000, vec![5.0], false),
+                ],
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let reply = heat_read(heat_rows(product, &rows), &path);
+            assert_eq!(heat_answer(&reply), want, "{case}");
+        }
     }
 
     /// A [`heat`] product whose `value` sums.
@@ -11206,86 +11038,127 @@ pub(super) mod tests {
     /// Thursday 2027-01-14 09:30 ET, a regular open.
     const OPEN: i64 = NOW - 63_000;
 
+    /// A fold takes one of `every`, an intraday `timeframe` or `grid`; `every` a step in its
+    /// range, no finer than the columns; `running` is 1 beside a step, on a series; a product
+    /// with no shape takes none, a read without `from` none, and one of too many slices is 422.
     #[test]
-    fn timeframe_sums_each_bars_rows_per_price_from_the_start_of_the_bar_holding_from() {
-        let product = summed("bars-1m");
-        let rows = [
-            (OPEN * 1000, 1000, vec![(100.0, 1.0), (100.25, 4.0)]),
-            ((OPEN + 30) * 1000, 1000, vec![(100.25, 2.0), (100.5, 7.0)]),
-            ((OPEN + 65) * 1000, 1000, vec![(100.0, 3.0)]),
-            ((OPEN + 66) * 1000, 1000, vec![(100.0, 1.0)]),
-        ];
-        let reply = heat_read(
-            heat_rows(product, &rows),
-            &format!(
-                "/get/toy-heat.bars-1m?symbols=equity:AAPL&from={}&timeframe=1m&session=regular",
-                OPEN + 20
-            ),
+    fn a_fold_word_a_read_cannot_fold_by_is_refused_in_its_own_words() {
+        let refused = |rows: &RecordBatch, path: &str| {
+            let reply = heat_read(rows.clone(), path);
+            let body = body(&reply);
+            (reply.status, body["error"].clone(), body["reason"].clone())
+        };
+        let summed = heat_rows(summed("bars-refused"), &four_rows());
+        let cells = heat_rows(heat("refused"), &four_rows());
+        let deltas = deltas_of("running-refused", &[(T0, Some(1.0))]);
+        let marks = prints_of(
+            "running-marks",
+            &[(T0 * 1000, 100 * 10_000_000_000, 1.0, 1)],
         );
-        assert_eq!(
-            heat_answer(&reply),
-            [
-                (OPEN, 60_000, vec![1.0, 6.0, 7.0], false),
-                (OPEN + 60, 60_000, vec![4.0], false),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_equity_1h_regular_fold_starts_its_bars_at_the_open_and_drops_premarket_rows() {
-        let product = summed("bars-1h");
-        // 09:00, 09:45, 10:15 and 10:45 ET.
-        let rows = [
-            ((OPEN - 1_800) * 1000, 1000, vec![(100.0, 9.0)]),
-            ((OPEN + 900) * 1000, 1000, vec![(100.0, 1.0)]),
-            ((OPEN + 2_700) * 1000, 1000, vec![(100.0, 2.0)]),
-            ((OPEN + 4_500) * 1000, 1000, vec![(100.0, 5.0)]),
-        ];
-        let reply = heat_read(
-            heat_rows(product, &rows),
-            &format!(
-                "/get/toy-heat.bars-1h?symbols=equity:AAPL&from={}&timeframe=1h&session=regular",
-                OPEN - 3_600
-            ),
-        );
-        assert_eq!(
-            heat_answer(&reply),
-            [
-                (OPEN, 3_600_000, vec![3.0], false),
-                (OPEN + 3_600, 3_600_000, vec![5.0], false),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_fold_takes_one_of_every_an_intraday_timeframe_or_grid() {
-        let product = summed("bars-refused");
-        let rows = heat_rows(product, &four_rows());
-        for (words, why) in [
+        let of_bars = |words: &str| {
+            format!("/get/toy-heat.bars-refused?symbols=equity:AAPL&from={T0}&{words}")
+        };
+        let of_cells = |words: &str| format!("/get/toy-heat.refused?symbols=index:$TOY&{words}");
+        let of_deltas = |words: &str| {
+            format!("/get/toy-heat.running-refused?symbols=index:$TOY&from={T0}&{words}")
+        };
+        for (rows, path, why) in [
             (
-                "every=5&timeframe=1m",
+                &summed,
+                of_bars("every=5&timeframe=1m"),
                 "a fold takes one of `every`, `timeframe` and `grid`: not `every` and `timeframe`",
             ),
             (
-                "every=5&grid=session",
+                &summed,
+                of_bars("every=5&grid=session"),
                 "a fold takes one of `every`, `timeframe` and `grid`: not `every` and `grid`",
             ),
             (
-                "timeframe=1m&grid=range",
+                &summed,
+                of_bars("timeframe=1m&grid=range"),
                 "a fold takes one of `every`, `timeframe` and `grid`: not `timeframe` and `grid`",
             ),
-            ("timeframe=D", "timeframe folds to intraday bars: not `D`"),
             (
-                "every=session",
+                &summed,
+                of_bars("timeframe=D"),
+                "timeframe folds to intraday bars: not `D`",
+            ),
+            (
+                &summed,
+                of_bars("every=session"),
                 "every is seconds to the millisecond, 0.1 to 3600: not `session`",
             ),
-            ("grid=5", "grid is `session` or `range`: not `5`"),
+            (
+                &summed,
+                of_bars("grid=5"),
+                "grid is `session` or `range`: not `5`",
+            ),
+            (
+                &deltas,
+                of_deltas("running=1"),
+                "running needs every, timeframe or grid",
+            ),
+            (
+                &deltas,
+                of_deltas("every=60&running=yes"),
+                "running is 1: not `yes`",
+            ),
+            (
+                &marks,
+                format!(
+                    "/get/toy-heat.running-marks?symbols=index:$TOY&from={T0}&every=60&running=1"
+                ),
+                "running totals a series: `toy-heat.running-marks` folds to marks",
+            ),
+            (
+                &cells,
+                "/get/bars?symbols=equity:AAPL&from=1&every=5".into(),
+                "`every` folds a feature product's rows: `bars` has no shape",
+            ),
+            (
+                &cells,
+                "/get/bars?symbols=equity:AAPL&from=1&grid=session".into(),
+                "`grid` folds a feature product's rows: `bars` has no shape",
+            ),
+            (
+                &cells,
+                of_cells(&format!("from={T0}&every=0.5")),
+                "a fold's step of 500 ms is under `toy-heat.refused`'s column span of 1000 ms",
+            ),
+            (
+                &cells,
+                of_cells("every=5"),
+                "get/toy-heat.refused needs from",
+            ),
         ] {
-            let path = format!("/get/toy-heat.bars-refused?symbols=equity:AAPL&from={T0}&{words}");
-            let reply = heat_read(rows.clone(), &path);
-            assert_eq!(reply.status, 400, "{words}");
-            assert_eq!(body(&reply)["reason"], why);
+            assert_eq!(
+                refused(rows, &path),
+                (400, json!("bad_ask"), json!(why)),
+                "{path}"
+            );
         }
+        for every in ["0.099", "3601", "1.0005", "x", ".5"] {
+            assert_eq!(
+                refused(&cells, &of_cells(&format!("from={T0}&every={every}"))),
+                (
+                    400,
+                    json!("bad_ask"),
+                    json!(format!(
+                        "every is seconds to the millisecond, 0.1 to 3600: not `{every}`"
+                    ))
+                ),
+                "{every}"
+            );
+        }
+        let day = of_cells(&format!("from={}&every=1", NOW - 86_400));
+        assert_eq!(
+            refused(&cells, &day),
+            (
+                422,
+                json!("too_many_rows"),
+                json!("narrow from/to or raise every")
+            )
+        );
     }
 
     /// A [`heat`] product taking a `span_ms` word of 100 to 60,000, stored or not.
@@ -11354,59 +11227,56 @@ pub(super) mod tests {
         (heat_answer(&reply), asked)
     }
 
-    #[test]
-    fn every_asks_an_unstored_cells_product_at_its_step_where_span_ms_admits_it() {
-        let (rows, asked) = sliced_read("at-step", false, "every=60");
-        assert_eq!(
-            rows,
-            [
-                (T0, 60_000, vec![60_000.0], false),
-                (T0 + 60, 60_000, vec![60_000.0], false),
-            ]
-        );
-        assert!(
-            asked.iter().all(|a| a.as_deref() == Some("60000")),
-            "{asked:?}"
-        );
-        let (rows, asked) = sliced_read("over-max", false, "every=120");
-        assert_eq!(rows, [(T0, 120_000, vec![1000.0], false)]);
-        assert!(asked.iter().all(Option::is_none), "{asked:?}");
-    }
-
-    #[test]
-    fn every_asks_a_stored_product_or_a_named_span_ms_at_its_step_as_before() {
-        let (rows, asked) = sliced_read("stored", true, "every=60");
-        assert_eq!(
-            rows,
-            [
-                (T0, 60_000, vec![1000.0], false),
-                (T0 + 60, 60_000, vec![1000.0], false),
-            ]
-        );
-        assert!(asked.iter().all(Option::is_none), "{asked:?}");
-        let (_, asked) = sliced_read("named", false, "every=60&span_ms=60000");
-        assert!(
-            asked.iter().all(|a| a.as_deref() == Some("60000")),
-            "{asked:?}"
-        );
-    }
-
+    /// `every` asks an unstored cells product at its step where `span_ms` admits it, over a
+    /// finer `span_ms` the query names; a stored one, or a step past the word's bound, at none.
     /// The window names its heatmap's default `span_ms`, 1000: a read at a minute's step then
     /// asked 60 one-second columns a slice, ~1,000 tape calls for a zoomed-out view.
     #[test]
-    fn every_asks_a_named_span_ms_finer_than_its_step_at_the_step() {
-        let (rows, asked) = sliced_read("finer", false, "every=60&span_ms=1000");
-        assert_eq!(
-            rows,
-            [
-                (T0, 60_000, vec![60_000.0], false),
-                (T0 + 60, 60_000, vec![60_000.0], false),
+    fn every_asks_span_ms_at_its_step_where_the_product_admits_it() {
+        let minutes = |value: f64| -> HeatAnswer {
+            vec![
+                (T0, 60_000, vec![value], false),
+                (T0 + 60, 60_000, vec![value], false),
             ]
-        );
-        assert!(
-            asked.iter().all(|a| a.as_deref() == Some("60000")),
-            "{asked:?}"
-        );
+        };
+        for (name, stored, query, want, span) in [
+            (
+                "at-step",
+                false,
+                "every=60",
+                minutes(60_000.0),
+                Some("60000"),
+            ),
+            (
+                "over-max",
+                false,
+                "every=120",
+                vec![(T0, 120_000, vec![1000.0], false)],
+                None,
+            ),
+            ("stored", true, "every=60", minutes(1000.0), None),
+            (
+                "named",
+                false,
+                "every=60&span_ms=60000",
+                minutes(60_000.0),
+                Some("60000"),
+            ),
+            (
+                "finer",
+                false,
+                "every=60&span_ms=1000",
+                minutes(60_000.0),
+                Some("60000"),
+            ),
+        ] {
+            let (rows, asked) = sliced_read(name, stored, query);
+            assert_eq!(rows, want, "{name}");
+            assert!(
+                asked.iter().all(|a| a.as_deref() == span),
+                "{name}: {asked:?}"
+            );
+        }
     }
 
     /// A `values` product `toy-heat.<name>` of a `bid`, seated so `every` folds it.
@@ -11544,35 +11414,10 @@ pub(super) mod tests {
         );
     }
 
+    /// `min_size`, an integer of 1 or more on a product with a size, keeps the rows that large
+    /// before `limit` counts them.
     #[test]
-    fn running_needs_a_fold_step_and_is_1() {
-        let rows = deltas_of("running-refused", &[(T0, Some(1.0))]);
-        for (words, why) in [
-            ("running=1", "running needs every, timeframe or grid"),
-            ("every=60&running=yes", "running is 1: not `yes`"),
-        ] {
-            let path =
-                format!("/get/toy-heat.running-refused?symbols=index:$TOY&from={T0}&{words}");
-            let reply = heat_read(rows.clone(), &path);
-            assert_eq!(reply.status, 400, "{words}");
-            assert_eq!(body(&reply)["reason"], why);
-        }
-        let prints = prints_of(
-            "running-marks",
-            &[(T0 * 1000, 100 * 10_000_000_000, 1.0, 1)],
-        );
-        let path =
-            format!("/get/toy-heat.running-marks?symbols=index:$TOY&from={T0}&every=60&running=1");
-        let reply = heat_read(prints, &path);
-        assert_eq!(reply.status, 400);
-        assert_eq!(
-            body(&reply)["reason"],
-            "running totals a series: `toy-heat.running-marks` folds to marks"
-        );
-    }
-
-    #[test]
-    fn min_size_keeps_the_large_rows_then_the_limit() {
+    fn min_size_is_an_integer_and_keeps_the_large_rows_then_the_limit() {
         use arrow::array::AsArray;
         use arrow::datatypes::Float64Type;
         let price = 100 * 10_000_000_000;
@@ -11596,33 +11441,24 @@ pub(super) mod tests {
         assert_eq!(sizes("min_size=5&limit=2"), [5.0, 8.0]);
         assert_eq!(sizes(&format!("min_size=5&limit=2&from={T0}")), [7.0, 9.0]);
         assert_eq!(sizes("min_size=10"), Vec::<f64>::new());
-    }
 
-    #[test]
-    fn min_size_is_an_integer_on_a_product_with_a_size() {
-        let heat = heat_rows(heat("min-size-unsized"), &four_rows());
-        let reply = heat_read(
-            heat,
-            "/get/toy-heat.min-size-unsized?symbols=index:$TOY&min_size=5",
-        );
-        assert_eq!(reply.status, 400);
-        assert_eq!(
-            body(&reply)["reason"],
-            "min_size keeps rows by size: `toy-heat.min-size-unsized` has no size column"
-        );
-        let prints = prints_of(
-            "min-size-zero",
-            &[(T0 * 1000, 100 * 10_000_000_000, 1.0, 1)],
-        );
-        let reply = heat_read(
-            prints,
-            "/get/toy-heat.min-size-zero?symbols=index:$TOY&min_size=0",
-        );
-        assert_eq!(reply.status, 400);
-        assert_eq!(
-            body(&reply)["reason"],
-            "min_size is an integer of 1 or more: not `0`"
-        );
+        let unsized_rows = heat_rows(heat("min-size-unsized"), &four_rows());
+        for (rows, path, why) in [
+            (
+                &unsized_rows,
+                "/get/toy-heat.min-size-unsized?symbols=index:$TOY&min_size=5",
+                "min_size keeps rows by size: `toy-heat.min-size-unsized` has no size column",
+            ),
+            (
+                &rows,
+                "/get/toy-heat.min-size?symbols=index:$TOY&min_size=0",
+                "min_size is an integer of 1 or more: not `0`",
+            ),
+        ] {
+            let reply = heat_read(rows.clone(), path);
+            assert_eq!(reply.status, 400, "{path}");
+            assert_eq!(body(&reply)["reason"], why);
+        }
     }
 
     /// A `marks` product `toy-heat.<name>`, seated so `every` folds it, of `(ms, price at 10
@@ -11684,8 +11520,10 @@ pub(super) mod tests {
             .collect()
     }
 
+    /// A marks fold sums each price and side of a slice, past a clamped piece, and serves the
+    /// slices ended by now alone: one with no row after it too, not the one holding now.
     #[test]
-    fn every_sums_marks_per_price_and_side_a_closed_slice_past_a_clamped_piece() {
+    fn every_sums_marks_per_price_and_side_in_each_slice_ended_by_now() {
         // 12,000 prints in 10 minutes at 4 prices, the last half minute in the minute holding now.
         let start = NOW - 570;
         let prints: Vec<(i64, i128, f64, i64)> = (0..12_000_i64)
@@ -11712,10 +11550,7 @@ pub(super) mod tests {
         let got = sums(&reply);
         assert_eq!(got.len(), 10 * 4 * 2);
         assert_eq!(got, want);
-    }
 
-    #[test]
-    fn a_marks_slice_ended_by_now_is_final_with_no_row_after_it() {
         let price = 100 * 10_000_000_000;
         let prints = [(T0 * 1000 + 30_000, price, 2.0, 1)];
         let reply = heat_read(
@@ -11725,39 +11560,32 @@ pub(super) mod tests {
         assert_eq!(sums(&reply), BTreeMap::from([((T0, price, 1), 2.0)]));
     }
 
+    /// A folded slice is final once it ends by `at`, which leaves out the slice holding it, else
+    /// by now, a row after it or none; until then it is forming.
     #[test]
-    fn the_newest_slice_is_final_once_a_row_at_its_end_is_recorded() {
-        let product = heat("final");
-        let mut rows = four_rows();
-        rows.push(((T0 + 10) * 1000, 1000, vec![(100.0, 9.0)]));
-        let reply = heat_read(
-            heat_rows(product, &rows),
-            &format!(
-                "/get/toy-heat.final?symbols=index:$TOY&from={T0}&to={}&every=5",
-                T0 + 10
-            ),
-        );
-        let forming: Vec<bool> = heat_answer(&reply).into_iter().map(|r| r.3).collect();
-        assert_eq!(forming, [false, false]);
-    }
-
-    #[test]
-    fn at_leaves_out_the_slice_holding_it_and_finalises_those_ending_by_it() {
-        let product = heat("at");
-        let mut rows = four_rows();
-        rows.push(((T0 + 10) * 1000, 1000, vec![(100.0, 9.0)]));
-        let rows = heat_rows(product, &rows);
-        let read = |at: i64| {
-            let path = format!("/get/toy-heat.at?symbols=index:$TOY&from={T0}&at={at}&every=5");
-            let folded = heat_answer(&heat_read(rows.clone(), &path));
+    fn a_folded_slice_is_final_once_it_ends_by_at_else_by_now() {
+        let read = |rows: &RecordBatch, path: &str, now: i64| {
+            let cache = tempfile::tempdir().unwrap();
+            let store = Store::new(cache.path().to_path_buf());
+            let plane = plane_of(Heat(rows.clone()));
+            let reply = intercept(&get(path), &store, &plane, now, &|_| None);
+            let folded = heat_answer(&reply.expect("a data route"));
             folded.into_iter().map(|r| (r.0, r.3)).collect::<Vec<_>>()
         };
-        assert_eq!(read(T0 + 8), [(T0, false)]);
-        assert_eq!(read(T0 + 11), [(T0, false), (T0 + 5, false)]);
-    }
 
-    #[test]
-    fn a_folded_slice_with_no_row_after_it_is_final_once_now_passes_its_end() {
+        let mut rows = four_rows();
+        rows.push(((T0 + 10) * 1000, 1000, vec![(100.0, 9.0)]));
+        let rows = heat_rows(heat("at"), &rows);
+        let both = vec![(T0, false), (T0 + 5, false)];
+        for (words, want) in [
+            (format!("to={}", T0 + 10), both.clone()),
+            (format!("at={}", T0 + 8), vec![(T0, false)]),
+            (format!("at={}", T0 + 11), both),
+        ] {
+            let path = format!("/get/toy-heat.at?symbols=index:$TOY&from={T0}&{words}&every=5");
+            assert_eq!(read(&rows, &path, NOW), want, "{words}");
+        }
+
         let (minute, future) = (OPEN, NOW - 600);
         let cases = [
             ("equity:AAPL", minute, "timeframe=1m&session=regular"),
@@ -11771,92 +11599,23 @@ pub(super) mod tests {
                 ((minute + 20) * 1000, 1000, vec![(100.25, 2.0)]),
             ];
             let rows = heat_rows(heat(&name), &rows);
-            let read = |to: i64, now: i64| {
+            for (to, now, forming) in [
+                (minute + 60, minute + 60, false),
+                (minute + 60, minute + 61, false),
+                (minute + 120, minute + 60, false),
+                (minute + 120, minute + 61, false),
+                (minute + 30, minute + 30, true),
+                (minute + 60, minute + 59, true),
+            ] {
                 let path =
                     format!("/get/toy-heat.{name}?symbols={item}&from={minute}&to={to}&{fold}");
-                let cache = tempfile::tempdir().unwrap();
-                let store = Store::new(cache.path().to_path_buf());
-                let reply = intercept(
-                    &get(&path),
-                    &store,
-                    &plane_of(Heat(rows.clone())),
-                    now,
-                    &|_| None,
+                assert_eq!(
+                    read(&rows, &path, now),
+                    [(minute, forming)],
+                    "{fold} to {to} at {now}"
                 );
-                let folded = heat_answer(&reply.expect("a data route"));
-                folded.into_iter().map(|r| (r.0, r.3)).collect::<Vec<_>>()
-            };
-            for to in [minute + 60, minute + 120] {
-                assert_eq!(read(to, minute + 60), [(minute, false)], "{fold} to {to}");
-                assert_eq!(read(to, minute + 61), [(minute, false)], "{fold} to {to}");
             }
-            assert_eq!(read(minute + 30, minute + 30), [(minute, true)], "{fold}");
-            assert_eq!(read(minute + 60, minute + 59), [(minute, true)], "{fold}");
         }
-    }
-
-    #[test]
-    fn every_is_refused_off_a_shapeless_product_out_of_range_under_the_span_or_over_the_rows() {
-        let product = heat("refused");
-        let rows = heat_rows(product, &four_rows());
-        let refused = |path: &str| {
-            let reply = heat_read(rows.clone(), path);
-            let body = body(&reply);
-            (reply.status, body["error"].clone(), body["reason"].clone())
-        };
-        let ask = |words: &str| format!("/get/toy-heat.refused?symbols=index:$TOY&{words}");
-        assert_eq!(
-            refused("/get/bars?symbols=equity:AAPL&from=1&every=5"),
-            (
-                400,
-                json!("bad_ask"),
-                json!("`every` folds a feature product's rows: `bars` has no shape")
-            )
-        );
-        assert_eq!(
-            refused("/get/bars?symbols=equity:AAPL&from=1&grid=session").2,
-            json!("`grid` folds a feature product's rows: `bars` has no shape")
-        );
-        for every in ["0.099", "3601", "1.0005", "x", ".5"] {
-            let (status, _, reason) = refused(&ask(&format!("from={T0}&every={every}")));
-            assert_eq!(status, 400, "{every}");
-            assert!(reason.as_str().unwrap().contains("0.1 to 3600"), "{reason}");
-        }
-        assert_eq!(
-            refused(&ask(&format!("from={T0}&every=0.5"))),
-            (
-                400,
-                json!("bad_ask"),
-                json!(
-                    "a fold's step of 500 ms is under `toy-heat.refused`'s column span of 1000 ms"
-                )
-            )
-        );
-        assert_eq!(refused(&ask("every=5")).0, 400);
-        let (status, error, reason) = refused(&ask(&format!("from={}&every=1", NOW - 86_400)));
-        assert_eq!((status, error), (422, json!("too_many_rows")));
-        assert!(
-            (reason.as_str().unwrap()).contains("narrow from/to or raise every"),
-            "{reason}"
-        );
-    }
-
-    #[test]
-    fn a_fold_whose_piece_is_clamped_reads_on_from_its_through_and_folds_it_whole() {
-        let product = heat("dense");
-        let n = i64::try_from(MAX_LIMIT).unwrap();
-        let rows: Vec<HeatRow> = (0..=n)
-            .map(|i| (T0 * 1000 + i * 100, 100, vec![(100.0, i as f64)]))
-            .collect();
-        let reply = heat_read(
-            heat_rows(product, &rows),
-            &format!("/get/toy-heat.dense?symbols=index:$TOY&from={T0}&every=1"),
-        );
-        let mut want: Vec<_> = (0..n / 10)
-            .map(|s| (T0 + s, 1000, vec![(s * 10 + 9) as f64], false))
-            .collect();
-        want.push((T0 + n / 10, 1000, vec![n as f64], false));
-        assert_eq!(heat_answer(&reply), want);
     }
 
     /// A 23-hour day of one row a second, 80 prices a row, read at `every=60`: the time printed.
@@ -12136,8 +11895,10 @@ pub(super) mod tests {
         );
     }
 
+    /// The same stored rows answer two row sizes; a figure word off its declaration, or past
+    /// what the kernel holds, is a 400; on an unfolded read a figure word changes nothing.
     #[test]
-    fn the_same_stored_rows_answer_two_row_sizes() {
+    fn a_figure_word_shapes_a_fold_alone_and_is_held_to_its_declaration() {
         let product = footprint("rows");
         let rows = foot_rows(product, &two_minutes());
         let read = |row: &str| {
@@ -12164,20 +11925,6 @@ pub(super) mod tests {
             read("0.02"),
             [(vec![100.0, 100.02], vec![11.0, 3.0], Some(0.02))]
         );
-        let refused = heat_read(
-            rows,
-            &format!(
-                "/get/{}?symbols=equity:AAPL&from={OPEN}&timeframe=1m&session=regular&stack=1",
-                product.wire()
-            ),
-        );
-        assert_eq!(refused.status, 400, "{}", body(&refused));
-    }
-
-    #[test]
-    fn a_figure_word_the_kernel_cannot_hold_is_a_bad_ask() {
-        let product = footprint("held");
-        let rows = foot_rows(product, &two_minutes());
         for word in ["row=1e30", "stack=1", "imbalance_min=1e300"] {
             let path = format!(
                 "/get/{}?symbols=equity:AAPL&from={OPEN}&timeframe=1m&session=regular&{word}",
@@ -12186,12 +11933,6 @@ pub(super) mod tests {
             let reply = heat_read(rows.clone(), &path);
             assert_eq!(reply.status, 400, "{word}: {}", body(&reply));
         }
-    }
-
-    #[test]
-    fn a_figure_word_on_an_unfolded_read_changes_nothing() {
-        let product = footprint("unfolded");
-        let rows = foot_rows(product, &two_minutes());
         let path = format!("/get/{}?symbols=equity:AAPL&from={OPEN}", product.wire());
         let plain = heat_read(rows.clone(), &path);
         let worded = heat_read(rows, &format!("{path}&row=0.5&stack=4"));
@@ -12231,25 +11972,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn grid_range_is_one_row_over_the_span() {
+    fn grid_range_is_one_row_over_a_read_of_seven_days_at_most() {
         let product = footprint("range");
-        let (from, to) = (OPEN - 600, OPEN + 65);
-        let reply = heat_read(
-            foot_rows(product, &two_minutes()),
-            &format!(
-                "/get/{}?symbols=equity:AAPL&from={from}&to={to}&grid=range",
-                product.wire()
-            ),
-        );
-        let served: Vec<_> = (figured(&reply).into_iter())
-            .map(|(t, s, _, v, _, [volume, ..])| (t, s, v, volume))
-            .collect();
-        assert_eq!(served, [(from, 665_000, vec![6.0, 5.0, 3.0], Some(14.0))]);
-    }
-
-    #[test]
-    fn a_range_over_seven_days_is_refused() {
-        let product = footprint("range-long");
         let rows = foot_rows(product, &two_minutes());
         let ask = |words: &str| {
             heat_read(
@@ -12260,6 +11984,13 @@ pub(super) mod tests {
                 ),
             )
         };
+        let (from, to) = (OPEN - 600, OPEN + 65);
+        let reply = ask(&format!("from={from}&to={to}"));
+        let served: Vec<_> = (figured(&reply).into_iter())
+            .map(|(t, s, _, v, _, [volume, ..])| (t, s, v, volume))
+            .collect();
+        assert_eq!(served, [(from, 665_000, vec![6.0, 5.0, 3.0], Some(14.0))]);
+
         let long = ask(&format!("from={}&to={OPEN}", OPEN - 7 * 86_400 - 1));
         assert_eq!(long.status, 422, "{}", body(&long));
         assert_eq!(

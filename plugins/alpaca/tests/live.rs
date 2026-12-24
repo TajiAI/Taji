@@ -102,33 +102,29 @@ async fn hour_starts(
 }
 
 /// SPY on `sip`, extended: clock hours 04:00 to 19:00 (no 09:30 break) and a
-/// refused 4h.
+/// refused 4h. BTC/USD: the UTC clock and the UTC 4h grid.
 #[tokio::test]
 #[ignore = "needs ALPACA_API_KEY"]
-async fn equity_extended_1h_4h() {
-    hour_starts(
-        ("equity", "equity:SPY"),
-        EquitySession::Extended,
-        "America/New_York",
-        (&CLOCK_24[4..20], None),
-    )
-    .await;
-}
-
-/// BTC/USD: the UTC clock and the UTC 4h grid.
-#[tokio::test]
-#[ignore = "needs ALPACA_API_KEY"]
-async fn crypto_1h_4h() {
-    hour_starts(
-        ("crypto", "crypto:BTC/USD"),
-        EquitySession::Regular,
-        "UTC",
+async fn equity_extended_and_crypto_1h_4h_start_on_the_hubs_hours() {
+    for (item, session, zone, starts) in [
         (
-            &CLOCK_24,
-            Some(&["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"]),
+            ("equity", "equity:SPY"),
+            EquitySession::Extended,
+            "America/New_York",
+            (&CLOCK_24[4..20], None),
         ),
-    )
-    .await;
+        (
+            ("crypto", "crypto:BTC/USD"),
+            EquitySession::Regular,
+            "UTC",
+            (
+                &CLOCK_24[..],
+                Some(&["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"][..]),
+            ),
+        ),
+    ] {
+        hour_starts(item, session, zone, starts).await;
+    }
 }
 
 fn client() -> Option<AlpacaClient> {

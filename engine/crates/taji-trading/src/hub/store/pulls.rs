@@ -1450,22 +1450,6 @@ mod tests {
         assert_eq!(spent, Decimal::new(25, 2));
     }
 
-    /// An in-memory store's log is a memdb database, no file under its root.
-    #[test]
-    fn a_memory_stores_log_is_no_file() {
-        let store = crate::hub::store::Store::memory();
-        store.pull(&ask("bars:memory")).expect("begun").answered(1);
-        let dataset = crate::hub::store::layout::dataset_id("bars:memory");
-        assert!(
-            store
-                .pull_rows()
-                .expect("the log")
-                .iter()
-                .any(|row| row.dataset == dataset && row.status == "ok")
-        );
-        assert!(!store.root.join(FILE).exists());
-    }
-
     #[test]
     fn the_schema_is_strict_and_pages_are_sixteen_k() {
         let tmp = tempfile::tempdir().expect("a root");
