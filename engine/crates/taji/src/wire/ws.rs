@@ -1838,9 +1838,9 @@ pub struct Get {
     /// That product's query string, `cursor=<id>` included.
     #[serde(default)]
     query: Option<String>,
-    /// The products the pane that asks was granted, said by the window that frames it: a get of another, itself or under a sum (`calc`), is 403 `scope`, and so is one with `refresh`. Absent, the socket's own token alone bounds it.
+    /// The plugin whose pane asks, said by the window that frames it, as `x-taji-pane` is (403 `scope` on any other's token, and for no seated plugin with a `[ui]`): a get of a product its panes were not granted, itself or under a sum (`calc`), is 403 `scope`, and so is one with `refresh`. Absent, the socket's own token alone bounds it.
     #[serde(default)]
-    reads: Option<Vec<String>>,
+    pane: Option<String>,
 }
 
 /// A client's end of its subscription `id`.
@@ -2869,10 +2869,21 @@ fn agent_written(product: &str) -> Reply {
     )
 }
 
-/// Why a pane granted `granted` alone may not make a get of `product`, which
-/// makes `reads`.
-fn ungranted(product: &str, reads: &[super::sums::Asked], granted: &[String]) -> Option<Reply> {
+/// Why the pane of plugin `pane` may not make a get of `product` on a token of
+/// `scope`, which makes `reads`.
+fn ungranted(
+    plugins: &crate::plugin::Registry,
+    (pane, scope): (&str, Scope),
+    product: &str,
+    reads: &[super::sums::Asked],
+) -> Option<Reply> {
     let refused = |why: String| Some(Reply::refusal(Code::Scope, why));
+    if scope != Scope::Page {
+        return refused("a get's pane is the window's to name".into());
+    }
+    let Some(granted) = plugins.pane_reads(pane) else {
+        return refused(format!("no seated plugin {pane} has a [ui] table"));
+    };
     let mut products =
         std::iter::once(product).chain(reads.iter().map(super::sums::Asked::product));
     if let Some(other) = products.find(|read| !granted.iter().any(|granted| granted == read)) {
@@ -4439,7 +4450,7 @@ pub(super) async fn market(
                             Ok(reads) => reads,
                             Err(refused) => break 'heard vec![(refusal(&id, &refused), None)],
                         };
-                        if let Some(refused) = (asked.reads.as_deref()).and_then(|granted| ungranted(&asked.product, &reads, granted)) {
+                        if let Some(refused) = (asked.pane.as_deref()).and_then(|pane| ungranted(&plugins, (pane, scope), &asked.product, &reads)) {
                             break 'heard vec![(refusal(&id, &refused), None)];
                         }
                         // The agent reads a written product where it can be marked (decision 16).
@@ -8152,16 +8163,28 @@ mod tests {
 
     /// A sum's reads are judged as the asker's own gets are: the agent's
     /// token is refused a written product under one, and a pane every product
-    /// its `reads` do not name and any refresh, itself or in a bracket's sum.
+    /// its plugin was not granted and any refresh, itself or in a bracket's sum.
     #[test]
     fn a_read_under_a_sockets_sum_is_refused_whom_it_is_refused_alone() {
-        use crate::plugin::tests::{levels, of, written_at_two};
+        use crate::plugin::tests::{levels, of, windowed, written_at_two};
         let (wake, _) = crate::data::wake_lanes();
         let registry = crate::plugin::Registry::new(&wake, None);
         let manifest = levels("sum-mine");
         taji_host::register_products(&taji_plugin::Manifest::parse(&manifest))
             .expect("its product");
-        (registry.seat(of(&manifest), None, None, written_at_two())).expect("seated");
+        // With no icon, whose file a package directory would hold.
+        let paned = |id: &str, reads: &str| {
+            windowed(id, &format!("[grants]\nreads = [{reads}]\n"))
+                .replace("icon = \"ui/levels.svg\"\n", "")
+        };
+        for manifest in [
+            manifest,
+            paned("some", r#""calc", "bars", "details""#),
+            paned("one", r#""bars""#),
+            paned("all", r#""calc", "bars", "quotes""#),
+        ] {
+            (registry.seat(of(&manifest), None, None, written_at_two())).expect("seated");
+        }
         let plugins = Arc::new(registry);
         let asked = Arc::new(AtomicUsize::new(0));
         let socket = |scope: Scope| {
@@ -8185,14 +8208,14 @@ mod tests {
             socket
         };
         // The frame's status and reason, 200 where the read went on.
-        let get = |socket: &mut Client, product: &str, calc: &str, reads: Option<&[&str]>| {
+        let get = |socket: &mut Client, product: &str, calc: &str, pane: Option<&str>| {
             let query = format!(
                 "calc={}",
                 percent_encoding::utf8_percent_encode(calc, percent_encoding::NON_ALPHANUMERIC)
             );
             let mut sent = json!({ "type": "get", "id": "g", "product": product, "query": query });
-            if let Some(reads) = reads {
-                sent["reads"] = json!(reads);
+            if let Some(pane) = pane {
+                sent["pane"] = json!(pane);
             }
             market_ask(socket, &sent);
             let (frame, _) = market_next_with(socket);
@@ -8210,36 +8233,42 @@ mod tests {
             assert!(reason.contains("GET /get/sum-mine.levels"), "{reason}");
         }
         assert_eq!(get(&mut agent, "calc", "x = 1", None), went());
+        assert_eq!(
+            get(&mut agent, "calc", "x = 1", Some("all")),
+            (403, "a get's pane is the window's to name".to_owned())
+        );
 
         let mut page = socket(Scope::Page);
         let quotes = "x = quotes[symbols=equity:SPY].last";
         let deep = "x = bars[symbols=equity:SPY&calc=y = close / quotes.last].y";
-        let granted: &[&str] = &["calc", "bars", "details"];
-        for (product, calc, reads, refused) in [
-            ("calc", quotes, granted, "the pane may not read quotes"),
-            ("calc", deep, granted, "the pane may not read quotes"),
+        let refresh = "x = bars[symbols=equity:SPY&refresh=1].close";
+        for (product, calc, pane, refused) in [
+            ("calc", quotes, "some", "the pane may not read quotes"),
+            ("calc", deep, "some", "the pane may not read quotes"),
             (
                 "details",
                 "x = quotes.last",
-                granted,
+                "some",
                 "the pane may not read quotes",
             ),
-            ("calc", "x = 1", &["bars"], "the pane may not read calc"),
+            ("calc", "x = 1", "one", "the pane may not read calc"),
+            ("quotes", "x = last", "some", "the pane may not read quotes"),
+            ("calc", refresh, "some", "the pane may not refresh bars"),
             (
-                "quotes",
-                "x = last",
-                granted,
-                "the pane may not read quotes",
+                "calc",
+                "x = 1",
+                "gone",
+                "no seated plugin gone has a [ui] table",
             ),
             (
                 "calc",
-                "x = bars[symbols=equity:SPY&refresh=1].close",
-                granted,
-                "the pane may not refresh bars",
+                "x = 1",
+                "sum-mine",
+                "no seated plugin sum-mine has a [ui] table",
             ),
         ] {
             assert_eq!(
-                get(&mut page, product, calc, Some(reads)),
+                get(&mut page, product, calc, Some(pane)),
                 (403, refused.to_owned()),
                 "{product} {calc}"
             );
@@ -8254,10 +8283,9 @@ mod tests {
             went(),
             "the window's own"
         );
-        let all: &[&str] = &["calc", "bars", "quotes"];
-        assert_eq!(get(&mut page, "calc", deep, Some(all)), went());
+        assert_eq!(get(&mut page, "calc", deep, Some("all")), went());
         assert_eq!(
-            get(&mut page, "calc", "x = ", Some(all)).0,
+            get(&mut page, "calc", "x = ", Some("all")).0,
             400,
             "a sum off the language is refused before it is read"
         );

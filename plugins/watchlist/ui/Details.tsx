@@ -11,7 +11,7 @@ import { shortInterestOf, type ShortInterest } from "@taji/kit/financials/rows";
 import { DetailsMenus, KeyRows, useChecked } from "./Sections";
 import Volume from "./Volume";
 import { Slot } from "@taji/plugin/window";
-import { type DockProps, QUOTED, Refused, useDayQuote, useDisplayTz, useNode, useProduct, type DetailsRow } from "@taji/plugin";
+import { type DockProps, QUOTED, Refused, useDayQuote, useDetails, useDisplayTz, useNode, useProduct, type DetailsRow } from "@taji/plugin";
 import { decimalNumber } from "@taji/kit/state/arrow";
 import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
 import { extendedWords, priceOf } from "@taji/kit/state/quote";
@@ -227,10 +227,7 @@ export default function Details({ deskId, chart }: DockProps) {
     [extra, target, instrument, day],
   );
   const row = listed ?? unlisted ?? rows[0] ?? null;
-  const read = useProduct<DetailsRow>(
-    "details",
-    row ? symbolsWord(row.symbol) : null,
-  );
+  const read = useDetails(row && row.symbol);
   const body = read.data ?? null;
   // The sections read options and years of bars: they wait on the details saying what the symbol is (a refusal says
   // nothing, so a stock is assumed).

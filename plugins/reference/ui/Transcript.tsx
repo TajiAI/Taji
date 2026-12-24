@@ -2,7 +2,7 @@
 // filing in: the company, the call and its day, then each turn in order, its speaker over what they said.
 import { dayWords, providersOf, rowsOf } from "@taji/kit/filings/rows";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
-import { SourceMark, Unserved, useProduct, useRows, type DetailsRow } from "@taji/plugin";
+import { SourceMark, Unserved, useDetails, useRows } from "@taji/plugin";
 import { Overlay } from "./filings/Viewer";
 
 /** A `get/transcripts` row (`taji_brokerage::reference` `transcripts`): a turn of a call, or on a list of calls the call,
@@ -18,7 +18,7 @@ const FIRST = 12;
 export default function Transcript({ item, call, onClose }: { item: string; call: Call; onClose: () => void }) {
   const answer = useRows("transcripts", `${symbolsWord(item)}&call=${call.fiscal_year}Q${call.fiscal_quarter}`);
   const turns = rowsOf<Call>(answer.data).filter((row) => row.text !== null);
-  const company = useProduct<DetailsRow | null>("details", symbolsWord(item)).data?.name ?? textOf(item);
+  const company = useDetails(item).data?.name ?? textOf(item);
   const name = `${company}, ${callName(call)}`;
   return (
     <Overlay label={name} drawer word="Earnings call" eid="financials.transcript" closeEid="financials.transcript.close" onClose={onClose}>

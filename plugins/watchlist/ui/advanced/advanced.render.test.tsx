@@ -30,7 +30,7 @@ function view(seeded: Record<string, unknown>, tab: string | null = null): strin
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
   for (const [path, answer] of Object.entries(seeded)) {
     if (answer instanceof Error) client.getQueryCache().build(client, { queryKey: ["read", path] }).setState({ status: "error", error: answer, data: undefined, fetchStatus: "idle" });
-    else client.setQueryData(["read", path], answer);
+    else client.setQueryData(["read", path], { rows: [answer] });
   }
   opening = tab;
   try {

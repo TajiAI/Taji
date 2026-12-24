@@ -150,7 +150,7 @@ test("the details name whose their figures are once, the quote's provider first 
   const [first] = fixture.rows as Record<string, unknown>[];
   const held = client({ node: { ...fixture, rows: [{ ...first, source: "one", refused: null, delayed: true, delay: { provider: "one", delay_s: 900 } }] } });
   const sources = [{ column: "name", provider: "two" }, { column: "cusip", provider: "unseen" }, { column: "market_cap", provider: "one" }, { column: "pe", provider: "two" }, { column: "float", provider: "taji" }];
-  held.setQueryData(["read", `get/details?symbols=${encodeURIComponent("equity:AAPL")}`], { symbol: "AAPL", kind: "stock", name: "Apple Inc.", market_cap: "3000000000000", pe: "30", float: "1000000", sources });
+  held.setQueryData(["read", `get/details?symbols=${encodeURIComponent("equity:AAPL")}`], { rows: [{ symbol: "AAPL", kind: "stock", name: "Apple Inc.", market_cap: "3000000000000", pe: "30", float: "1000000", sources }] });
   const markup = render(held);
   setProviders([]);
   const mark = markup.match(/(<\w+ [^>]*data-eid="details.source".*?)<\/div>/s)![1]!;

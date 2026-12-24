@@ -100,7 +100,8 @@ name = "score"
 description = "Where each bar closed in its range: 0 at its low, 1 at its high."
 shape = "values"
 needs = [{ product = "bars", span = "history" }]   # what it reads; optional = true for an input it computes without
-columns = [{ name = "ts_utc", type = "int" }, { name = "score", type = "float" }]
+columns = [{ name = "ts_utc", type = "int" }, { name = "score", type = "float", unit = "ratio" }]
+# state each figure's `unit` (price, usd, shares, contracts, ratio, percent, count) from version 1: sums are worked out by it, so a later version that starts or stops saying `percent` is refused
 # words = [{ name = "days", type = "int", default = 20, min = 5, max = 60 }]   # inputs of its own, each with a type (int, float, bool, string) and a default: `ask`'s `words`, and what a view's slider sets
 
 [[ui.layers]]             # optional: a stock renderer draws it on the chart

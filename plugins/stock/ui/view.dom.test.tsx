@@ -978,7 +978,7 @@ test("a day served as text prints as a date does, and a table sorts it by the da
 });
 
 test("a figure of a symbol's details is its one row's, by the source of that column", async () => {
-  node(`get/details?${new URLSearchParams(SPY)}`, { symbol: "SPY", knowable_utc: NOW - 60, high_52w: "212.19", market_cap: "4560000000000", sources: [{ column: "high_52w", provider: "yahoo" }, { column: "market_cap", provider: "fred" }] });
+  node(`get/details?${new URLSearchParams(SPY)}`, { rows: [{ symbol: "SPY", knowable_utc: NOW - 60, high_52w: "212.19", market_cap: "4560000000000", sources: [{ column: "high_52w", provider: "yahoo" }, { column: "market_cap", provider: "fred" }] }] });
   const at = (column: string, format: "price" | "dollars"): ViewNode => ({ type: "stat", label: column, format, value: { ...of("details"), column } });
   const host = await mount(root({ type: "stack", children: [at("high_52w", "price"), at("market_cap", "dollars")] }));
   expect([stat(host, "high_52w"), stat(host, "market_cap")]).toEqual(["212.19", "$4.56T"]);
@@ -1084,7 +1084,7 @@ test("a figure of no format prints in its column's unit, else a decimal with sep
   const fields = { market_cap: { unit: "usd", decimal: true }, float: { unit: "shares", decimal: true }, eps_ttm: { unit: "price", decimal: true }, enterprise_value: { decimal: true } } as const;
   const row = { symbol: "SPY", market_cap: "3318000123904", float: "24350000000", eps_ttm: "6.1", enterprise_value: "-3318000123904.0123456789", employees: 164000, cik: "0000320193", fiscal_year_end: "2026" };
   const at = (column: string): ViewNode => ({ type: "stat", label: column, value: { ...of("details"), column } });
-  node(`get/details?${new URLSearchParams(SPY)}`, { ...row, knowable_utc: NOW - 60, sources: [], fields });
+  node(`get/details?${new URLSearchParams(SPY)}`, { rows: [{ ...row, knowable_utc: NOW - 60, sources: [] }], fields });
   const columns = Object.keys(row).filter((column) => column !== "symbol");
   const printed = ["$3.32T", "24.35B", "6.10", "−3,318,000,123,904.0123456789", "164,000", "0000320193", "2026"];
   const host = await mount(root({ type: "stack", children: columns.map(at) }));

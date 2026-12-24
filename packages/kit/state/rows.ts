@@ -29,8 +29,8 @@ export const followed = (read: { product: string; words?: Record<string, string>
 /** Whether a sum is among `body`'s columns. */
 export const summed = ({ fields = {} }: Pick<RowsBody, "fields">): boolean => Object.values(fields).some(({ calc }) => calc);
 
-/** `get/details`'s one flat row, composed per column off the linked sources; decimals exact text, dates `YYYY-MM-DD`,
- *  null where no source states it. `sources` is each stated column and its provider, in column order; `fields` as `RowsBody`'s. */
+/** `get/details`'s row of a symbol, composed per column off the linked sources; decimals exact text, dates `YYYY-MM-DD`,
+ *  null where no source states it. `sources` is each stated column and its provider, in column order. */
 export type DetailsRow = {
   symbol: string;
   knowable_utc: number;
@@ -85,7 +85,6 @@ export type DetailsRow = {
   ex_dividend_date: string | null;
   next_earnings: string | null;
   sources: { column: string; provider: string }[];
-  fields?: RowsBody["fields"];
 };
 
 /** One `get/fundamentals` line: `kind` income|balance|cash_flow|ratios|…, `period` annual|quarterly|ttm|snapshot|day,

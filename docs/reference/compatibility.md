@@ -33,6 +33,7 @@ Nothing compares two schemas for you: whoever makes a change classes it by this 
 |---|---|---|
 | A route, product, word, frame, member or `$defs` entry added | additive | additive |
 | One removed, or a member renamed (a removal and an addition) | breaking | breaking |
+| A product column's `unit` added, changed or removed: a stored sum (`calc`) is worked out by it | additive | breaking |
 | A member's `type` changed | breaking | breaking |
 | A member becoming `required`, or added `required` | breaking | additive |
 | A `required` member becoming optional | additive | breaking |

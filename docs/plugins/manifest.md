@@ -442,7 +442,7 @@ A product read at `history` declares `ts_utc`, a non-nullable `int` column of ep
 | `name` | string | required | `^[a-z0-9_]+$`, declared once; never `knowable_utc`, `recorded`, `version`, `stated` (the kernel serves them on every row) or `forming` (an `every`, `timeframe` or `grid` read adds it) |
 | `type` | string | required | `string`, `int`, `float`, `decimal`, `bool`, `date` (`YYYY-MM-DD`), `list<float>`, `list<decimal>` or `list<int>` |
 | `nullable` | bool | `false` | whether a row may hold `null` |
-| `unit` | string | none | `price`, `usd`, `shares`, `contracts`, `ratio`, `percent` or `count`; on an `int`, `float`, `decimal` or list column alone |
+| `unit` | string | none | `price`, `usd`, `shares`, `contracts`, `ratio`, `percent` or `count`; on an `int`, `float`, `decimal` or list column alone. A [sum](../reference/wire.md#sums) is worked out by it, so a written plugin's next version that starts or stops stating `percent` on a column is refused |
 | `estimated` | bool | `false` | computed under the product's `model`, not observed |
 | `fold` | `sum` | none | a `cells` product's `int`, `float` or list column, or a `values` product's `int` or `float` column, other than `ts_utc`, `ts_ms`, `span_ms`, `step` and `price`; the kernel sums it over a time slice, a list per price and a scalar over the slice, where it takes the max per price (`cells`) and the last row's scalars otherwise ([What a layer reads](layer.md#what-a-layer-reads)) |
 | `doc` | string | none | one sentence on what the column holds |

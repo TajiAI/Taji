@@ -2987,6 +2987,15 @@ impl Registry {
         ))
     }
 
+    /// What the panes of the seated plugin `id` were granted to read
+    /// ([`Manifest::ui_reads`]); none for one not seated or with no `[ui]`.
+    #[must_use]
+    pub fn pane_reads(&self, id: &str) -> Option<Vec<String>> {
+        let t = read(&self.tables);
+        let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
+        p.manifest.ui.is_some().then(|| p.manifest.ui_reads())
+    }
+
     /// Every plugin's `(id, about)` where its manifest declares one, in slot order.
     #[must_use]
     pub fn abouts(&self) -> Vec<(String, String)> {

@@ -3,9 +3,8 @@
 // latest 13Ds.
 import { ExternalLink } from "lucide-react";
 import { figure } from "@taji/kit/financials/Chart";
-import { detailsQuery } from "../news/NewsPage";
 import { itemOf, symbolsWord } from "@taji/kit/state/item";
-import { useProduct, useRows, type DetailsRow } from "@taji/plugin";
+import { useDetails, useRows } from "@taji/plugin";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import { Stock } from "./Holdings";
 import { dayWords } from "@taji/kit/filings/rows";
@@ -88,7 +87,7 @@ function Filer({ rows, all }: { rows: Stake[]; all: Stake[] }) {
 }
 
 export function StakesPage({ symbol }: { symbol: string }) {
-  const name = useProduct<DetailsRow | null>("details", detailsQuery(symbol)).data?.name ?? symbol;
+  const name = useDetails(symbol && itemOf("equity", symbol)).data?.name ?? symbol;
   const stakes = useRows("ownership_stakes", symbolsWord(itemOf("equity", symbol)));
   return (
     <Page

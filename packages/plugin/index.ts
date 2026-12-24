@@ -11,7 +11,7 @@ export { DIVIDENDS, settled, useBarsPick, useChartBars, useStyledBars, type Bars
 export type { Row } from "@taji/kit/chart/row";
 export type { DayQuote } from "@taji/kit/state/quote";
 export type { ArrowRow, DetailsRow, FundamentalRow, RowsBody } from "@taji/kit/state/rows";
-export { getProduct, getRows, PaneSource, rowsBodyOf, rowsFromArrow, useBars, useBarsEach, useChain, useChainEach, usePin, usePinnedNode, useProduct, rereadChain, rereadSearches, useProductEach, useQuote, useRows, useRowsEach, type BarRow, type BarsQuery, type ChainBody, type ChainQuery, type ChainRow, type Expiry, type Product, type RowProduct, type SearchRow } from "./state/data";
+export { getProduct, getRows, PaneSource, rowsBodyOf, rowsFromArrow, useBars, useBarsEach, useChain, useChainEach, usePin, usePinnedNode, useProduct, rereadChain, rereadSearches, detailsOf, useDetails, useProductEach, useQuote, useRows, useRowsEach, type BarRow, type BarsQuery, type ChainBody, type ChainQuery, type ChainRow, type Expiry, type Product, type RowProduct, type SearchRow } from "./state/data";
 export { useTicks, useTicksEach, type Ticks, type TickWords } from "./state/ticks";
 export { ACK_MS, act, written, type Patch } from "./state/act";
 export { schedule } from "./state/frame";

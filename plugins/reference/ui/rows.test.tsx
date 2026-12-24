@@ -23,7 +23,7 @@ const fundamentals = fixture<Fixture & { rows: number }>("wire/data-fundamentals
 /** `page` over a kernel that names AAPL a stock; every other read pending. */
 const client = (page: ReactNode) => {
   const seeded = new QueryClient();
-  seeded.setQueryData(["read", `get/details?symbols=${encodeURIComponent("equity:AAPL")}`], { name: "Apple Inc.", kind: "stock" });
+  seeded.setQueryData(["read", `get/details?symbols=${encodeURIComponent("equity:AAPL")}`], { rows: [{ name: "Apple Inc.", kind: "stock" }] });
   return renderToStaticMarkup(<QueryClientProvider client={seeded}>{page}</QueryClientProvider>);
 };
 const read = (answer: unknown, error: Error | null = null): Read => ({ income: incomeOf(answer), pending: false, error });

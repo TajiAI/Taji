@@ -54,7 +54,7 @@ One `MessagePort` joins the frame and the window. The window posts it on load wi
 | `FrameHostCall` | A call of a name the window serves ([below](#calls-the-window-serves)) |
 | `FrameCall` | A call of a name the frame serves ([below](#calls-the-frame-serves)) |
 | `FrameAsk` | A message a frame sends on `/ws/market`: `get`, `stream`, `unsubscribe` |
-| `FrameRefusal` | The window's answer to a `FrameAsk` it does not send: the kernel's error frame under the ask's id, `403` with `error` `grant` or `scope`, no `seq` |
+| `FrameRefusal` | The window's answer to a `FrameAsk` it does not send: the kernel's error frame under the ask's id, `403` `scope`, no `seq` |
 
 `packages/plugin/frame/surface.test.ts` pins each name, its fewest and most arguments, and every message against the schema. A change to any of them raises the schema's `version`, by its minor while it is 0.x. `hello` names the major alone (`API` in `packages/plugin/frame/channel.ts`, `0` today), so it does not tell one 0.x from another.
 
@@ -97,12 +97,12 @@ One `MessagePort` joins the frame and the window. The window posts it on load wi
 
 ### Asks on `/ws/market`
 
-`FrameAsk`. A `get` or `stream` the window refuses is answered a `FrameRefusal` and never sent.
+`FrameAsk`. A `stream` the window refuses is answered a `FrameRefusal` and never sent; a `get` goes on under your plugin's id, and the kernel refuses it.
 
 | Ask | Fields | Refused when |
 |---|---|---|
-| `get` | `id`, `product`, `query` | The product is neither the plugin's own `[[products]]` nor in `[grants] reads` (`grant`); it is `positions` without `[ui] trades` (with it, `positions` needs no listing), or another chart's `indicators`, or the ask carries `refresh` (`scope`); or its `calc` reads a product not granted, which the kernel refuses (`scope`) |
-| `stream` | `id`, `product`, and the product's words | The same |
+| `get` | `id`, `product`, `query` | The product, or one its `calc` reads, is neither the plugin's own `[[products]]` nor in `[grants] reads`, or the ask carries `refresh` |
+| `stream` | `id`, `product`, and the product's words | The same; or it is `positions` without `[ui] trades` (with it, `positions` needs no listing), or another chart's `indicators` |
 | `unsubscribe` | `id` | Never |
 
 ## `@taji/plugin` exports
@@ -113,6 +113,7 @@ Frames import `packages/plugin/index.ts`. `packages/plugin/entries.test.ts` list
 |---|---|
 | `definePlugin` | `(p: Plugin) => Plugin`; the default export of `<dir>/ui/plugin.tsx`. An installed plugin contributes `FramePlugin`, `{id, panes?, items?}`: write `definePlugin({…} satisfies FramePlugin)` to have the compiler hold it there |
 | `useProduct`, `getProduct` | `<T>(product: Product, query: string \| null) => {data, error, pending, at}`, `at` the millisecond the answer or refusal landed; `getProduct<T>(product, query, signal?)` reads once. An own product is `<plugin>.<name>`, e.g. `useProduct<RowsBody>("acme.levels", "symbols=index:%24PULSE&from=…")` |
+| `useRows`, `getRows` | `useProduct` and `getProduct` typed to a `RowsBody`: every product of Taji's answers one, however many symbols it is asked for and whether or not a sum is among its columns. `useDetails(item)` reads one symbol's `details` row, `detailsOf(body)` its row in a body held |
 | `useTicks` | `(product: TickProduct, item: string \| null, words?: {ticks?: number}) => {rows: ArrowRow[]; lapsed: string \| null; provider?: string; refused?: Refused}`, `provider` who serves it and `refused` what refused the stream, e.g. `useTicks("acme.levels", "index:$PULSE")`; `TickProduct` is `depth`, `trades` or an own product; `ticks` folds a depth book to rows of that many ticks. It holds each frame's newest row, `depth` excepted (the book whole); a pane that lists rows as they stream accumulates them itself |
 | `useNode`, `useNodes` | `<T>(path: string \| null, select?) => {data, error, pending}`; the same over `paths: string[]` |
 | `read`, `verb`, `verbOnLeave` | `read(path, signal?)`; `verb(path, body, signal?) => Promise<{status, body}>`; `verbOnLeave(path, body?)` posts as the pane closes. `Refused` is the error of a refusal: `path`, `status`, `body`, its `message` the refusal as one sentence |
@@ -127,13 +128,13 @@ Frames import `packages/plugin/index.ts`. `packages/plugin/entries.test.ts` list
 | `usePaneState`, `useScrollRegion` | `<T>(key: string, initial: T \| (() => T)) => [T, set]`, a `useState` whose JSON value the pane's next frame starts from; `(label?: string)`, the props of a focusable scroll region, whose offset a `label` keeps for the next frame. Outside a frame, `useState` and the kit's region |
 | `SourceMark`, `TAJI` | `({eid, product, item?, by, delay?, plain?}) => ReactElement \| null`: who served a pane's figures, `by` the providers its answers name and `TAJI` what the kernel worked out. In Taji's own panes a press lists who could answer; in a frame it is words alone |
 | `PaneSource`, `SourceRefused` | The pane's pin as a React context, `{deskId, paneId, product, provider, tell}`, `null` outside one; `({error}) => ReactElement \| null`, the line over a pane whose pinned provider refused, with the way back to Auto. Set by the window, `null` in a frame |
-| `useBars`, `useQuote`, `useRows`, `useChain`, `useBook`, `usePositions`, `useQuotes`, … | Taji's own data hooks, with `*Each` forms. In a frame each reads through the floor, so one whose product or path the manifest does not grant is refused |
+| `useBars`, `useQuote`, `useChain`, `useBook`, `usePositions`, `useQuotes`, … | Taji's own data hooks, with `*Each` forms. In a frame each reads through the floor, so one whose product or path the manifest does not grant is refused |
 
 Three more entries are a frame's: `@taji/plugin/chart` (`Chart`, `treemap`, `stepped`, `Units`, `PlotTokens`: [Draw with `Chart`](#draw-with-chart); [a chart with no backend](pane.md#draw-a-chart-with-no-backend)), `@taji/plugin/kit` and `@taji/plugin/layer` (`defineLayer`, `columnsOf` and the layer contract's types: [a chart layer](layer.md)). `packages/plugin/entries.test.ts` holds the chart entry's names and that it reaches no window module.
 
 `@taji/plugin/kit` (`packages/plugin/kit/index.ts`) is Taji's own parts: `Table`, `Dropdown`, `Float`, `Said`, `Switch`, `Segmented`, `TabBar` and their helpers, the layout and trading parts a `taji.view` is drawn with (`Stack`, `Card`, `Stat`, `Slider`, `SymbolInput`, `Words`, `Candles`, `Listing`, `Payoff` and the rest, their props in [`view-kit.md`](../../agent/skills/taji/references/view-kit.md)), Base UI's `Dialog`, `Menu`, `Popover` and `Tabs`, and a set of lucide icons. `SymbolInput` takes `label`, `value`, `onValueChange` and `eid`; `Words` `text` and `figures`; `Candles` `of` and `levels`. The frame runtime serves the window's one copy of each, so a kit part and a pane's own Base UI part share one dismiss and focus context. A written pane's checker types it by `packages/plugin/pane/kit.d.ts`, whose props are the subset Taji's option pane passes.
 
-A pane adds nothing up itself. A part whose `words` hold `calc` draws a sum the kernel worked out ([Sums](../reference/wire.md#sums)): its figure, or its column's head, says the formula on hover, on focus and to a screen reader, its source line reads `Worked out by Taji` before the providers, and it is read again as a quote the sum read moves. A hook takes the word in its `query`, and `details` asked with one, or for several symbols, answers a `RowsBody`, never its one flat row. `[grants] reads` lists every product a sum reads beside the one it is asked on, `calc` among them where that is the product; a sum over another is refused (`scope`).
+A pane adds nothing up itself. A part whose `words` hold `calc` draws a sum the kernel worked out ([Sums](../reference/wire.md#sums)): its figure, or its column's head, says the formula on hover, on focus and to a screen reader, its source line reads `Worked out by Taji` before the providers, and it is read again as a quote the sum read moves. A hook takes the word in its `query`. `[grants] reads` lists every product a sum reads beside the one it is asked on, `calc` among them where that is the product; a sum over another is refused (`scope`).
 
 The rest (`act`, `setSymbol`, `setView`, the display-zone helpers) are Taji's own acts and types; the complete list is `INDEX` in `packages/plugin/entries.test.ts`.
 
@@ -263,7 +264,7 @@ The window holds every frame to its manifest and denies by default (`packages/pl
 |---|---|---|
 | `verb`, `verbOnLeave` | Its pane's chart's `set_symbol`; its own `plugin.<id>.*` settings; a route of its own `[[kernel.verbs]]`, none under `trading/`, `link/`, `agent/`, `ui/` or `plugins/`, and the verb's `scopes` must hold `page`; under `[ui] trades`, `trading/<acct>/draft/{stage,edit,clear,place}` of any account, only while the frame has focus | `403 scope` |
 | `read` | Every root but the private ones (`DENIED_ROOTS`: `agent`, `approvals`, `strategies`, `busy`, `channels`, `desk`, `desks`, `events`, `flows`, `link`, `plugins`, `recorder`, `remote`, `reports`, `trading`, `ui`, `voice`), so what Taji computes from market data reads as the agent reads it. Under a private root it reads `ui` itself, its chart and under it, and its claimed nodes directly or after `desk/<word>/`. `ui/settings` is answered with its own `plugin.<id>.*` keys and `taji.ticket.track`. Under `[ui] trades`, `trading/book` and `trading/<acct>/<read>` of any account, `<read>` one of `draft`, `ticket`, `account`, `capability`, `orders`, `fills`, `trades`, `groups`, `analytics`, `awaiting` (`TRADING_READS`); no other `trading/` read | `403 scope` |
-| `/ws/market` | `get` and `stream` of its own `[[products]]` and `[grants] reads`, and `positions` under `[ui] trades`; never with `refresh` | `403` `scope`, or `grant` for a product |
+| `/ws/market` | `get` and `stream` of its own `[[products]]` and `[grants] reads`, and a `stream` of `positions` under `[ui] trades`; never with `refresh` | `403` `scope` |
 | `/ws/live` | Headers naming only paths it may read; any other change arrives as the paths of its own reads it makes stale | none |
 | `run` | The six commands above | `403 scope` |
 | Rate | 50 calls a second, burst 100, of `read`, `verb`, `verbOnLeave`, `run`, `key`, `overlay`, `say`, `ask`, `setChartSymbol`, `state` and `fault` together | `429 rate` |

@@ -241,13 +241,13 @@ async function market(to = frame) {
   return { socket, heard };
 }
 
-test("a get or stream of a product its grant does not read, or carrying refresh, is answered an error frame and never sent", async () => {
+test("a stream of a product its grant does not read, or carrying refresh, or an ask of no kind the socket takes, is answered an error frame and never sent", async () => {
   const { socket, heard } = await market();
   const before = sent.length;
   const asks = [
-    { type: "get", id: "g1", product: "quotes", query: "symbols=equity:SPY" },
+    { type: "stream", id: "g1", product: "quotes", symbols: ["equity:SPY"] },
     { type: "stream", id: "s1", product: "positions", accounts: ["a"] },
-    { type: "get", id: "g2", product: "screener", query: "refresh=1" },
+    { type: new String("get"), id: "g2", product: "screener.rows", query: "symbols=equity:SPY" },
     { type: "stream", id: "s2", product: "screener.rows", symbols: ["equity:SPY"], refresh: true },
     { type: "get", id: "g3", product: "screener.rows", query: "symbols=equity:SPY" },
     { type: "unsubscribe", id: "s2" },
@@ -255,28 +255,28 @@ test("a get or stream of a product its grant does not read, or carrying refresh,
   for (const ask of asks) await socket.send(ask);
   await until(() => heard.length === 4);
   expect(heard).toEqual([
-    { type: "error", id: "g1", status: 403, error: { error: "grant", reason: "Screener may not read quotes" } },
+    { type: "error", id: "g1", status: 403, error: { error: "scope", reason: "Screener may not read quotes" } },
     { type: "error", id: "s1", status: 403, error: { error: "scope", reason: "A framed pane reads positions only under [ui] trades" } },
-    { type: "error", id: "g2", status: 403, error: { error: "scope", reason: "Screener may not refresh screener" } },
+    { type: "error", id: "g2", status: 403, error: { error: "scope", reason: "A framed pane may only stream, get and unsubscribe" } },
     { type: "error", id: "s2", status: 403, error: { error: "scope", reason: "Screener may not refresh screener.rows" } },
   ]);
   expect(sent.slice(before).map((ask) => ask.id)).toEqual(["g3", "s2"]);
 });
 
-test("a get goes on with its grant's reads beside it, whatever the frame put there, and a stream with none", async () => {
+test("a get goes on naming its plugin, whatever the frame put there, for the kernel to hold to its grant, and a stream naming none", async () => {
   const { socket } = await market();
   const before = sent.length;
   const query = "calc=" + encodeURIComponent("x = chains[symbols=equity:SPY].strike");
-  await socket.send({ type: "get", id: "g1", product: "screener.rows", query, reads: ["chains"] });
+  await socket.send({ type: "get", id: "g1", product: "screener.rows", query, pane: "other" });
   await socket.send({ type: "stream", id: "s1", product: "screener.rows", symbols: ["equity:SPY"] });
   await until(() => sent.length - before === 2);
   expect(sent.slice(before) as unknown[]).toEqual([
-    { type: "get", id: "g1", product: "screener.rows", query, reads: GRANT.reads },
+    { type: "get", id: "g1", product: "screener.rows", query, pane: "screener" },
     { type: "stream", id: "s1", product: "screener.rows", symbols: ["equity:SPY"] },
   ]);
 });
 
-test("a frame granted chains has its get and stream of chains sent on; one not granted is answered grant", async () => {
+test("a frame granted chains has its stream of chains sent on; one not granted is answered scope", async () => {
   const granted = open({ ...GRANT, reads: ["chains"] });
   await granted.frame.call("hello", { api: API, offer: OFFER });
   const { socket, heard } = await market(granted.frame);
@@ -291,9 +291,9 @@ test("a frame granted chains has its get and stream of chains sent on; one not g
   expect(heard.filter((one) => one.type === "error")).toEqual([]);
 
   const plain = await market();
-  await plain.socket.send({ type: "get", id: "g2", product: "chains", query: "symbols=equity:SPY" });
+  await plain.socket.send({ type: "stream", id: "g2", product: "chains", symbols: ["equity:SPY"], expiry: "2026-12-18" });
   await until(() => plain.heard.length === 1);
-  expect(plain.heard).toEqual([{ type: "error", id: "g2", status: 403, error: { error: "grant", reason: "Screener may not read chains" } }]);
+  expect(plain.heard).toEqual([{ type: "error", id: "g2", status: 403, error: { error: "scope", reason: "Screener may not read chains" } }]);
   expect(sent.length - before).toBe(2);
 });
 
@@ -304,34 +304,28 @@ test("positions without trades, and another chart's indicators, are refused scop
   const before = sent.length;
   const asks = [
     { type: "stream", id: "s1", product: "positions", accounts: ["a"] },
-    { type: "get", id: "g1", product: "positions", query: "accounts=a" },
     { type: "stream", id: "s2", product: "indicators", chart: "desk/d/chart/2" },
     { type: "stream", id: "s3", product: "indicators" },
     { type: "stream", id: "s4", product: "indicators", chart: CHART },
   ];
   for (const ask of asks) await socket.send(ask);
-  await until(() => heard.length === 4);
+  await until(() => heard.length === 3);
   expect(heard).toEqual([
     { type: "error", id: "s1", status: 403, error: { error: "scope", reason: "A framed pane reads positions only under [ui] trades" } },
-    { type: "error", id: "g1", status: 403, error: { error: "scope", reason: "A framed pane reads positions only under [ui] trades" } },
     { type: "error", id: "s2", status: 403, error: { error: "scope", reason: "A framed pane may read only its own chart's indicators" } },
     { type: "error", id: "s3", status: 403, error: { error: "scope", reason: "A framed pane may read only its own chart's indicators" } },
   ]);
   expect(sent.slice(before).map((ask) => ask.id)).toEqual(["s4"]);
 });
 
-test("with trades, positions' get and stream are sent on, unlisted in reads", async () => {
+test("with trades, positions' stream is sent on, unlisted in reads", async () => {
   const trading = open({ ...GRANT, trades: true });
   await trading.frame.call("hello", { api: API, offer: OFFER });
   const { socket, heard } = await market(trading.frame);
   const before = sent.length;
-  for (const ask of [
-    { type: "stream", id: "s1", product: "positions", accounts: ["a"] },
-    { type: "get", id: "g1", product: "positions", query: "accounts=a" },
-  ])
-    await socket.send(ask);
-  await until(() => sent.length - before === 2);
-  expect(sent.slice(before).map((ask) => ask.id)).toEqual(["s1", "g1"]);
+  await socket.send({ type: "stream", id: "s1", product: "positions", accounts: ["a"] });
+  await until(() => sent.length - before === 1);
+  expect(sent.slice(before).map((ask) => ask.id)).toEqual(["s1"]);
   expect(heard.filter((one) => one.type === "error")).toEqual([]);
 });
 

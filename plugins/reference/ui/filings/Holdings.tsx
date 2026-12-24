@@ -3,9 +3,8 @@
 import { useState } from "react";
 import { Chart, figure } from "@taji/kit/financials/Chart";
 import { signedPct } from "@taji/kit/financials/rows";
-import { detailsQuery } from "../news/NewsPage";
 import { itemOf, symbolsWord } from "@taji/kit/state/item";
-import { Unserved, useProduct, useRows, type DetailsRow } from "@taji/plugin";
+import { Unserved, useDetails, useRows } from "@taji/plugin";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import Logo from "@taji/kit/ui/Logo";
 import { dayWords, rowsOf, summaryOf } from "@taji/kit/filings/rows";
@@ -149,7 +148,7 @@ const STATUSES = [
 const FILLING = "Reading SEC's 13F data sets; on a new device the first read downloads them and takes a few minutes.";
 
 export function HoldingsPage({ symbol }: { symbol: string }) {
-  const name = useProduct<DetailsRow | null>("details", detailsQuery(symbol)).data?.name ?? symbol;
+  const name = useDetails(symbol && itemOf("equity", symbol)).data?.name ?? symbol;
   const [status, setStatus] = useState<(typeof STATUSES)[number][0]>("");
   // 10,000 is a page's most and holds every holder of the widest-held stock.
   const holders = useRows("holdings", `${symbolsWord(itemOf("equity", symbol))}&limit=10000`);

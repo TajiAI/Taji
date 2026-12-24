@@ -368,7 +368,7 @@ function linkedFresh({ rows, delays }: Freshness): Freshness {
   };
 }
 
-/** `get/details` on `symbol` as the kernel answers it: one flat row, every column the details schema holds (`kernel.ts`
+/** `get/details` on `symbol` as the kernel answers it: one row, every column the details schema holds (`kernel.ts`
  *  nulls the ones left out), decimals as text, `sources` naming who stated each column. */
 function details(symbol: string, of: Record<string, unknown>, stats: Record<string, string>, provider = "alpaca") {
   const row = { symbol, currency: "USD", country: "US", price_decimals: 2, ...of, ...stats };

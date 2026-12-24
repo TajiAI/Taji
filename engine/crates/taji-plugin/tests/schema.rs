@@ -26,7 +26,7 @@ fn api_moves_with_the_schema() {
         (API, sha.as_str()),
         (
             "0.4.0",
-            "75d23adb6f5c90489b2cba96133ac89546c640fd34410d15b196fae29ce8ea98"
+            "1ee5fda1d1e3ba9aed7b366c328ad7d470f103d1cb74a5a31ea99ba0f0c56811"
         ),
         "schema/taji.json moved: removing or retyping a member, or adding a required one, bumps API's minor while 0.x (and `version` with it); an optional addition re-pins the hash only"
     );

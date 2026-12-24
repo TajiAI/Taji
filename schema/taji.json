@@ -5576,7 +5576,7 @@
       ]
     },
     "FrameAsk": {
-      "description": "A message a framed half sends on its /ws/market: get, one read of product with query as GET /get/<product> takes it, or stream, a subscription, each answered under its id; unsubscribe ends one. A get or stream of a product neither its own [[products]] nor [grants] reads names, or one carrying refresh, is answered FrameRefusal and never sent.",
+      "description": "A message a framed half sends on its /ws/market: get, one read of product with query as GET /get/<product> takes it, or stream, a subscription, each answered under its id; unsubscribe ends one. A stream of a product neither its own [[products]] nor [grants] reads names, or one carrying refresh, is answered FrameRefusal and never sent; a get of one, itself or under a sum, the kernel refuses the same way.",
       "oneOf": [
         {
           "type": "object",
@@ -5654,10 +5654,7 @@
           "type": "object",
           "properties": {
             "error": {
-              "enum": [
-                "grant",
-                "scope"
-              ]
+              "const": "scope"
             },
             "reason": {
               "type": "string"

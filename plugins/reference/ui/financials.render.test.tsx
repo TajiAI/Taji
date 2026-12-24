@@ -25,7 +25,7 @@ function shown(page: ReactNode, answers: Record<string, unknown> = {}) {
 
 const ABOUT = `get/details?symbols=${encodeURIComponent(ITEM)}`;
 /** A stock, by the kernel's details. */
-const STOCK = { [ABOUT]: { name: "Apple Inc.", kind: "stock" } };
+const STOCK = { [ABOUT]: { rows: [{ name: "Apple Inc.", kind: "stock" }] } };
 const body = (tab: Tab, answer: Answer) => shown(<Body item={ITEM} answer={answer} tab={tab} statement="income" onStatement={() => {}} onTab={() => {}} />, STOCK);
 const PENDING: Answer = { data: undefined, pending: true, error: null };
 

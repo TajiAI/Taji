@@ -2606,7 +2606,10 @@ mod tests {
                 .collect();
             want.sort_unstable();
             states.sort_unstable();
-            assert_eq!(states, want, "{product}");
+            assert_eq!(
+                states, want,
+                "{product}: a stored sum is worked out by its columns' units, so moving one is breaking (docs/reference/compatibility.md)"
+            );
         }
         for product in DataProduct::ALL.iter().chain(&UNLISTED) {
             assert!(

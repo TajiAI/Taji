@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { providersOf, rowsOf, type Filing } from "@taji/kit/filings/rows";
 import { Overlay, Viewer } from "./filings/Viewer";
 import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
-import { Unserved, useProduct, useProductEach, useRows, type DetailsRow, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
+import { Unserved, useDetails, useProduct, useProductEach, useRows, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import Flip from "@taji/kit/ui/Flip";
 import Card from "@taji/kit/ui/Card";
@@ -285,7 +285,7 @@ function readsOf(tab: Tab, kind: string | null, item: string): { product: Produc
 /** `wanted` is the tab asked for: one the symbol lacks, a fund's Statements or a company's Holdings, shows its first. */
 export default function Financials({ item, chart = null, tab: wanted, onTab }: { item: string; chart?: string | null; tab: Tab; onTab?: (next: Tab) => void }) {
   const symbol = textOf(item);
-  const about = useProduct<DetailsRow | null>("details", symbolsWord(item)).data;
+  const about = useDetails(item).data;
   const tabs: readonly Tab[] = isFund(about?.kind) ? FUND_TABS : TABS;
   const tab = tabs.includes(wanted) ? wanted : tabs[0]!;
   const [statement, setStatement] = useState<Statement>("income");

@@ -23,7 +23,7 @@ const refused = (product: string) => new Refused(`get/${product}`, 501, { error:
 /** `page` about a stock over a kernel whose reads at the seeded keys answered (an `Error` refused it, `[rows, Error]` answered and then refused a reread); every other read pending. */
 function draw(page: ReactNode, answers: Record<string, unknown>) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
-  for (const [path, answer] of Object.entries({ [`get/details?${ASKED}`]: { name: "Quill Point", kind: "stock" }, ...answers })) {
+  for (const [path, answer] of Object.entries({ [`get/details?${ASKED}`]: { rows: [{ name: "Quill Point", kind: "stock" }] }, ...answers })) {
     if (Array.isArray(answer)) client.getQueryCache().build(client, { queryKey: ["read", path] }).setState({ status: "error", data: answer[0], error: answer[1], fetchStatus: "idle" });
     else if (answer instanceof Error) client.getQueryCache().build(client, { queryKey: ["read", path] }).setState({ status: "error", error: answer, fetchStatus: "idle" });
     else client.setQueryData(["read", path], answer);

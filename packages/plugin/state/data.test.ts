@@ -11,7 +11,7 @@ import { ARROW, barsArrow, chainsArrow, dataAnswer, quotesArrow, ROW_ARROWS } fr
 import { fixtureRows } from "@taji/kit/test/fixture";
 import { SCENES } from "../../../ui/mock/app/scenes";
 import details from "../../../engine/crates/taji/tests/fixtures/wire/data-details.json";
-import { barsFromArrow, chainFromArrow, chainMeta, getProduct, rereadChain, rowsBodyOf, rowsFromArrow, type SearchRow } from "./data";
+import { barsFromArrow, chainFromArrow, chainMeta, getProduct, getRows, rereadChain, rowsBodyOf, rowsFromArrow, type SearchRow } from "./data";
 import { queryClient } from "./store";
 import type { DetailsRow, FundamentalRow, RowsBody } from "@taji/kit/state/rows";
 import { quoteFromArrow } from "./quotes";
@@ -194,11 +194,11 @@ test("search, details, instrument and fundamentals read Arrow on the socket: det
       live().frame({ type: "rows", id, cursor: null }, new Uint8Array(await response.arrayBuffer()));
     });
   };
-  expect(await frame("details", "symbols=equity:AAPL")).toMatchObject({ symbol: "AAPL", name: "Apple Inc.", market_cap: "3000000000000" });
+  expect(await frame("details", "symbols=equity:AAPL")).toMatchObject({ rows: [{ symbol: "AAPL", name: "Apple Inc.", market_cap: "3000000000000" }] });
   expect(((await frame("search", "search=AAPL")) as { rows: SearchRow[] }).rows.map((row) => [row.symbol, row.name, row.provider])).toEqual([["AAPL", "Apple Inc.", "alpaca"]]);
   expect(((await frame("fundamentals", "symbols=equity:AAPL&kind=income")) as { rows: FundamentalRow[] }).rows[0]).toMatchObject({ line: "revenue", value: "400000000000" });
   answers.details = { rows: [] };
-  expect(await frame("details", "symbols=equity:ZZZQ")).toBeNull();
+  expect(await frame("details", "symbols=equity:ZZZQ")).toMatchObject({ rows: [] });
   expect(await answered(() => getProduct<{ rows: unknown[] }>("search", "class=equity&symbols=equity:AAPL"), (id) => live().frame({ type: "json", id, body: { rows: [{ symbol: "AAPL" }] } }))).toEqual({ rows: [{ symbol: "AAPL" }] });
 });
 
@@ -292,16 +292,16 @@ test("rowsBodyOf marks a decimal column, whose text is a number, and no text col
   expect(rowsBodyOf(new Table(new Schema(fields))).fields).toEqual({ volume: { decimal: true }, last: { unit: "price", decimal: true } });
 });
 
-test("details' one row keeps what each of its columns counts", async () => {
+test("details keeps what each of its columns counts", async () => {
   const answer = await reference("get/details", { rows: [{ symbol: "AAPL", market_cap: "3318000123904" }] });
   const { schema, batches } = answer;
   const stated = new Schema(schema.fields.map((field) => (field.name === "market_cap" ? field.clone({ metadata: new Map([["unit", "usd"]]) }) : field)), schema.metadata);
-  const read = getProduct<DetailsRow>("details", "symbols=equity:AAPL");
+  const read = getRows("details", "symbols=equity:AAPL");
   await until(() => sent.at(-1)?.product === "details");
   live().frame({ type: "rows", id: sent.at(-1)!.id, cursor: null }, tableToIPC(new Table(stated, batches.map((batch) => new RecordBatch(stated, batch.data)))));
-  const row = await read;
-  expect(row).toMatchObject({ symbol: "AAPL", market_cap: "3318000123904" });
-  expect([row.fields?.market_cap, row.fields?.pe, row.fields?.name]).toEqual([{ unit: "usd", decimal: true }, { decimal: true }, undefined]);
+  const { rows, fields } = await read;
+  expect(rows).toMatchObject([{ symbol: "AAPL", market_cap: "3318000123904" }]);
+  expect([fields?.market_cap, fields?.pe, fields?.name]).toEqual([{ unit: "usd", decimal: true }, { decimal: true }, undefined]);
 });
 
 /** `rows` as Arrow, the last column a sum over quotes: its field says how it is worked out, the metadata who served it and whose quotes it read. */
@@ -321,18 +321,20 @@ test("rowsBodyOf keeps how a sum is worked out beside its unit, and the items wh
   expect(rowsBodyOf(new Table(new Schema([unit])))).not.toHaveProperty("follows");
 });
 
-test("a sum on details, fundamentals or alone keeps what the answer says of it; without one details is its one row and fundamentals {rows}", async () => {
-  const read = async (product: "details" | "fundamentals" | "calc", table: Table) => {
+test("every product answers one shape, whether or not a sum is among its columns", async () => {
+  const PRODUCTS = ["details", "search", "instrument", "fundamentals", "calc"] as const;
+  const read = async (product: (typeof PRODUCTS)[number], table: Table) => {
     const asked = sent.length;
-    const answer = getProduct<unknown>(product, `symbols=equity:NVDA&asked=${asked}`);
+    const answer = getRows(product, `symbols=equity:NVDA&asked=${asked}`);
     await until(() => sent.length > asked);
     live().frame({ type: "rows", id: sent.at(-1)!.id, cursor: null }, tableToIPC(table));
     return answer;
   };
   const row = { symbol: ["NVDA"], off_high: Float64Array.of(-0.05) };
-  for (const product of ["details", "fundamentals", "calc"] as const) expect([product, await read(product, summed(row))]).toMatchObject([product, { rows: [{ symbol: "NVDA", off_high: -0.05 }], fields: { off_high: { calc: "quotes.last / high_52w - 1" } }, follows: ["equity:NVDA"] }]);
-  expect(await read("details", tableFromArrays(row))).toMatchObject({ symbol: "NVDA", off_high: -0.05 });
-  expect(Object.keys((await read("fundamentals", tableFromArrays(row))) as object)).toEqual(["rows"]);
+  for (const product of PRODUCTS) {
+    expect([product, await read(product, summed(row))]).toMatchObject([product, { rows: [{ symbol: "NVDA", off_high: -0.05 }], fields: { off_high: { calc: "quotes.last / high_52w - 1" } }, follows: ["equity:NVDA"] }]);
+    expect([product, await read(product, tableFromArrays(row))]).toEqual([product, { rows: [{ symbol: "NVDA", off_high: -0.05 }], provider: null, lapsed: null, lost: 0 }]);
+  }
 });
 
 test("details of several symbols are a row each, and say which has none", async () => {

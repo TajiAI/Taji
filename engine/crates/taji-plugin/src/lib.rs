@@ -2132,6 +2132,33 @@ pub enum Unit {
     Count,
 }
 
+impl Unit {
+    /// Every unit.
+    pub const ALL: [Self; 7] = [
+        Self::Price,
+        Self::Usd,
+        Self::Shares,
+        Self::Contracts,
+        Self::Ratio,
+        Self::Percent,
+        Self::Count,
+    ];
+
+    /// Its word, in a manifest, in a field's metadata and in a sum.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Price => "price",
+            Self::Usd => "usd",
+            Self::Shares => "shares",
+            Self::Contracts => "contracts",
+            Self::Ratio => "ratio",
+            Self::Percent => "percent",
+            Self::Count => "count",
+        }
+    }
+}
+
 /// The columns the kernel serves on every product row, so none is declared.
 pub const KERNELS: [&str; 4] = ["knowable_utc", "recorded", "version", "stated"];
 
@@ -6876,6 +6903,10 @@ columns = [{ name = "price", type = "decimal" }]
 
     #[test]
     fn a_unit_is_a_numeric_or_list_columns() {
+        for unit in Unit::ALL {
+            let said = serde_json::to_value(unit).unwrap();
+            assert_eq!(said, unit.word(), "its word is what a manifest states");
+        }
         for r#type in ["string", "bool", "date"] {
             refused(
                 &feature(

@@ -108,6 +108,22 @@ pub fn items(rows: Rows<'_>) -> Result<Vec<String>, String> {
 /// are its underlying's.
 const SYMBOLS: [&str; 3] = ["symbol", "underlying", "series"];
 
+/// What else tells one row from another, by [`named`] and [`Read::clock`]: no
+/// sum takes one's name, whether or not its read has the column yet.
+const TOLD_BY: [&str; 11] = [
+    "item",
+    "start_dt",
+    "ts",
+    "ts_event",
+    "ts_init",
+    "ts_ms",
+    "ts_utc",
+    "report_date",
+    "ex_date",
+    "effective_date",
+    "knowable_utc",
+];
+
 /// Whether `schema`'s rows say whose they are.
 fn names_symbols(schema: &Schema) -> bool {
     schema.column_with_name("item").is_some()
@@ -165,30 +181,18 @@ enum Unit {
     Money(Currency),
 }
 
-const UNITS: [(&str, Word); 7] = [
-    ("price", Word::Price),
-    ("usd", Word::Usd),
-    ("shares", Word::Shares),
-    ("contracts", Word::Contracts),
-    ("ratio", Word::Ratio),
-    ("percent", Word::Percent),
-    ("count", Word::Count),
-];
-
 impl Unit {
     /// `None` for a word that is neither: it states nothing a sum can check.
     fn of_word(word: &str) -> Option<Self> {
         let word = word.to_ascii_lowercase();
-        (UNITS.iter().find(|(name, _)| *name == word))
-            .map(|(_, unit)| Self::Of(*unit))
+        (Word::ALL.into_iter().find(|unit| unit.word() == word))
+            .map(Self::Of)
             .or_else(|| Currency::of_code(&word).map(Self::Money))
     }
 
     fn word(&self) -> &str {
         match self {
-            Self::Of(unit) => {
-                (UNITS.iter().find(|(_, held)| held == unit)).map_or("a unit", |(name, _)| name)
-            }
+            Self::Of(unit) => unit.word(),
             Self::Money(currency) => currency.code(),
         }
     }
@@ -520,6 +524,10 @@ impl Parser<'_> {
             }
             if ["and", "or", "not"].contains(&name.as_str()) {
                 let how = "it joins tests, so name the sum another word";
+                return self.refuse(at, &format!("{name} is no name"), how);
+            }
+            if SYMBOLS.iter().chain(&TOLD_BY).any(|held| *held == name) {
+                let how = "it tells rows apart, so name the sum another word";
                 return self.refuse(at, &format!("{name} is no name"), how);
             }
             if self.sums.iter().any(|sum| sum.name == name) {
@@ -879,9 +887,9 @@ impl Parser<'_> {
             return self.over(word, *how, from);
         }
         // `count(x)` is the rows', above.
-        if let Some((word, unit)) = UNITS.iter().find(|(word, _)| *word == name) {
+        if let Some(unit) = Word::ALL.into_iter().find(|unit| unit.word() == name) {
             let lead = one(self)?;
-            self.push(Act::States(Some(Unit::Of(*unit))), word, from, from);
+            self.push(Act::States(Some(Unit::Of(unit))), unit.word(), from, from);
             return Ok(lead);
         }
         match name {
@@ -930,9 +938,9 @@ impl Parser<'_> {
                     .chain(["round", "min", "max", "if"])
                     .chain(OVERS.iter().map(|(word, _)| *word))
                     .chain(
-                        UNITS
-                            .iter()
-                            .map(|(word, _)| *word)
+                        Word::ALL
+                            .map(Word::word)
+                            .into_iter()
                             .filter(|w| *w != "count"),
                     )
                     .chain(["number"]);
@@ -1317,9 +1325,45 @@ impl Calc {
         self.others.iter().map(|other| &other.read)
     }
 
+    /// The sum that first names each of [`Self::reads`].
+    pub fn namers(&self) -> impl Iterator<Item = &str> {
+        (self.others.iter()).map(|other| self.sums[other.sum].name.as_str())
+    }
+
+    /// Each sum's name, a column of the answer.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.sums.iter().map(|sum| sum.name.as_str())
+    }
+
+    /// Refuses a sum named as a column its read serves. Asked where a view is
+    /// written: at a read the sum stands for the column, which its product may
+    /// have gained since.
+    ///
+    /// # Errors
+    /// The first such name, and where.
+    pub fn taken(
+        &self,
+        own: &Read,
+        schema: &dyn Fn(&Read) -> Option<SchemaRef>,
+    ) -> Result<(), String> {
+        let served = schema(own);
+        let is_served = |sum: &&Sum| {
+            (served.as_ref()).is_some_and(|served| served.column_with_name(&sum.name).is_some())
+        };
+        if let Some(Sum { name, at, .. }) = self.sums.iter().find(is_served) {
+            let what = format!("{name} is a column of {}", own.product);
+            let why = self.refuse(*at, &what, "name the sum another word");
+            return Err(format!("calc: {name}: {why}"));
+        }
+        (self.others.iter())
+            .filter_map(|other| Some((other, other.calc.as_ref()?)))
+            .try_for_each(|(other, calc)| calc.taken(&other.read, schema))
+    }
+
     /// The sums judged on `own`'s schema, nothing read: `schema` is a read's
     /// before its own `calc`, `None` for no product. Answers `own`'s schema
-    /// with a column a sum, whose unit is absent where its row will say.
+    /// with a column a sum, in place of its own of that name, whose unit is
+    /// absent where its row will say.
     ///
     /// # Errors
     /// The first name, column or unit refused, and where.
@@ -1376,7 +1420,8 @@ impl Calc {
             .collect())
     }
 
-    /// `rows`, `own`'s answer, with a nullable Float64 column a sum: its
+    /// `rows`, `own`'s answer, with a nullable Float64 column a sum, in place of
+    /// its own of that name: its
     /// field's metadata the sum's `unit`, where it has one, and `calc`, its
     /// formula as asked. `others` are the answers to [`Self::reads`], in order,
     /// a bracketed read's own `calc` worked out on its.
@@ -1425,7 +1470,8 @@ impl Calc {
             counts => counts,
         });
         let schema = self.widened(&rows.batch.schema(), counts);
-        let columns = (rows.batch.columns().iter().cloned())
+        let kept = self.kept(&rows.batch.schema()).into_iter();
+        let columns = (kept.map(|at| rows.batch.column(at).clone()))
             .chain(held.iter().map(|held| {
                 let values = held.cells[..n].iter().map(|cell| cell.value);
                 Arc::new(values.collect::<Float64Array>()) as ArrayRef
@@ -1435,9 +1481,18 @@ impl Calc {
         RecordBatch::try_new_with_options(schema, columns, &options).map_err(|e| e.to_string())
     }
 
+    /// The columns of `base` no sum stands for.
+    fn kept(&self, base: &Schema) -> Vec<usize> {
+        (base.fields().iter().enumerate())
+            .filter(|(_, field)| self.sums.iter().all(|sum| sum.name != *field.name()))
+            .map(|(at, _)| at)
+            .collect()
+    }
+
     /// `base` with each sum's field.
     fn widened(&self, base: &Schema, counts: impl Iterator<Item = Counts>) -> SchemaRef {
-        let mut fields = base.fields().iter().cloned().collect::<Vec<_>>();
+        let kept = self.kept(base).into_iter();
+        let mut fields = kept.map(|at| base.fields()[at].clone()).collect::<Vec<_>>();
         fields.extend(self.sums.iter().zip(counts).map(|(sum, counts)| {
             let mut said = std::collections::HashMap::new();
             if let Stated(unit) = counts {
@@ -1471,10 +1526,6 @@ impl Calc {
         others: &[Table<'_>],
         done: &[Held],
     ) -> Result<Held, String> {
-        if own.schema.column_with_name(&sum.name).is_some() {
-            let what = format!("{} is a column of {}", sum.name, own.read.product);
-            return Err(self.refuse(sum.at, &what, "name the sum another word"));
-        }
         let mut stack = Vec::<Held>::new();
         for step in &sum.steps {
             let held = self.step(step, own, others, done, &mut stack)?;
@@ -2337,6 +2388,18 @@ mod tests {
             assert_eq!(field.metadata().get("unit").unwrap(), "ratio");
         }
         assert_eq!(figures(&out, "b"), [Some(4.0), None]);
+
+        // A product may gain a column of a stored sum's name: the sum stands for it.
+        let nvda = |text: &str| got("details", "equity:NVDA", text).unwrap();
+        let out = nvda("beta = high_52w / 2; x = beta * 2; high_52w = beta");
+        let schema = out.schema();
+        let named = |name| schema.fields().iter().filter(|f| f.name() == name).count();
+        assert_eq!(["beta", "high_52w"].map(named), [1, 1]);
+        for (name, value) in [("beta", 9.0), ("x", 18.0), ("high_52w", 9.0)] {
+            assert_eq!(figures(&out, name), [Some(value)], "{name}");
+        }
+        let under = nvda("x = details[symbols=equity:NVDA&calc=beta = price(3)].beta");
+        assert_eq!(figures(&under, "x"), [Some(3.0)]);
     }
 
     #[test]
@@ -2473,8 +2536,13 @@ mod tests {
             ),
             (
                 "details",
-                "beta = 1",
-                "beta: beta is a column of details at 1: name the sum another word",
+                "item = 1",
+                "item is no name at 1: it tells rows apart, so name the sum another word",
+            ),
+            (
+                "details",
+                "ts_utc = 1",
+                "ts_utc is no name at 1: it tells rows apart, so name the sum another word",
             ),
             (
                 "details",

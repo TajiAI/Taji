@@ -15,7 +15,7 @@ afterAll(() => setProviders([]));
 const ITEM = "equity:QFND";
 const ASKED = `symbols=${encodeURIComponent(ITEM)}`;
 const [ABOUT, HELD, TEN] = [`get/details?${ASKED}`, `get/constituents?${ASKED}&limit=100`, `get/constituents?${ASKED}&limit=10`];
-const FUND = { [ABOUT]: { name: "Quill Technology Fund", kind: "etf" } };
+const FUND = { [ABOUT]: { rows: [{ name: "Quill Technology Fund", kind: "etf" }] } };
 const REFUSED = new Refused("get/constituents", 501, { error: "not_served", product: "constituents", class: "equity", skipped: [], reason: "" });
 
 /** `page` over a kernel whose reads at the seeded keys answered (an `Error` refused it); every other read pending. */
@@ -46,7 +46,7 @@ test("a fund has two tabs, and a tab it lacks shows its holdings; no statement i
 });
 
 test("until its kind is known the pane has a company's tabs, and Holdings, which no company has, shows the Overview", () => {
-  for (const answers of [{}, { [ABOUT]: { name: "Quill Point", kind: "stock" } }]) {
+  for (const answers of [{}, { [ABOUT]: { rows: [{ name: "Quill Point", kind: "stock" }] } }]) {
     const { html, asked } = pane("Holdings", answers);
     expect(tabs(html)).toEqual(["overview", "statements", "statistics", "dividends", "earnings", "forecast", "segments", "executives"]);
     expect(html).toContain("Growth and Profitability");
@@ -93,7 +93,7 @@ test("Details shows a fund its holdings after its dividends, and neither an inco
 });
 
 test("Details shows a company no holdings, and reads none", () => {
-  const { html, asked } = shown(<DetailsSections item={ITEM} keyStats={false} shown={EVERY} />, { [ABOUT]: { name: "Quill Point", kind: "stock" }, [`get/fundamentals?${ASKED}&kind=income`]: { rows: [] } });
+  const { html, asked } = shown(<DetailsSections item={ITEM} keyStats={false} shown={EVERY} />, { [ABOUT]: { rows: [{ name: "Quill Point", kind: "stock" }] }, [`get/fundamentals?${ASKED}&kind=income`]: { rows: [] } });
   expect(html).toContain("details.analysts");
   expect(html).not.toContain("details.holdings");
   expect(asked.filter((path) => path.startsWith("get/constituents?"))).toEqual([]);

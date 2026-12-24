@@ -7,8 +7,8 @@ import { ChevronDown, ChevronUp, Info, SquarePen } from "lucide-react";
 import { useMemo, useState } from "react";
 import { answered, typeOf } from "@taji/kit/advanced/rows";
 import { stampIn, addDays } from "@taji/kit/calendar/rows";
-import { symbolsWord, textOf } from "@taji/kit/state/item";
-import { Unserved, useNode, useProduct, type DetailsRow, run } from "@taji/plugin";
+import { textOf } from "@taji/kit/state/item";
+import { Unserved, useNode, useDetails, type DetailsRow, run } from "@taji/plugin";
 import * as G from "@taji/kit/ui/glyphs";
 import type { Spec } from "@taji/kit/chart/instrument";
 import { dayLine, hoursOf, hoursPath, tradingHours, type CalendarNode } from "./sessions";
@@ -60,7 +60,7 @@ export default function SymbolMore({ item, spec, exchange }: { item: string; spe
 function SymbolInfo({ item, spec, exchange, onClose }: { item: string; spec: Spec; exchange: string | null; onClose: () => void }) {
   const [all, setAll] = useState(false);
   // The details groups draw once the read answers, never "—" first; refused, its words stand in their place.
-  const details = useProduct<DetailsRow | null>("details", symbolsWord(item));
+  const details = useDetails(item);
   const read = answered([details]);
   const refused = details.data === undefined ? details.error : null;
   const body = (read?.[0] ?? null) as DetailsRow | null;

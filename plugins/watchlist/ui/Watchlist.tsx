@@ -37,7 +37,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { DASH, percent } from "@taji/kit/book/rows";
-import { setSymbol, setView, type DockProps, type LinkNode, act as actOn, getProduct, getRows, keep, onSettings, QUOTED, providerName, Refused, setting, SourceMark, TAJI, useDayQuote, useDisplayTz, useNode, useProductEach, useQuotes, type DayQuote, type DetailsRow } from "@taji/plugin";
+import { setSymbol, setView, type DockProps, type LinkNode, act as actOn, detailsOf, getProduct, getRows, keep, onSettings, QUOTED, providerName, Refused, setting, SourceMark, TAJI, useDayQuote, useDisplayTz, useNode, useQuotes, useRowsEach, type DayQuote } from "@taji/plugin";
 import { queryClient, SymbolSearch, send } from "@taji/plugin/window";
 import {
   fmtPrice,
@@ -694,7 +694,7 @@ export default function Watchlist({
   useEffect(() => {
     if (deskId && list) use(deskId, list.name);
   }, [deskId, list?.name]);
-  const names = useProductEach<DetailsRow | null>(
+  const names = useRowsEach(
     list && (compact || list.show === "name")
       ? list.rows
           .filter((row): row is WatchRow => !isSection(row))
@@ -911,7 +911,7 @@ export default function Watchlist({
   };
   // A figure's sort reads the days here; a row is still handed its plain row and reads its own.
   const plainOf = list === plain ? null : new Map(plain!.rows.map((row) => [row.symbol, row]));
-  const nameOf = (row: WatchRow) => names[symbols.findIndex((one) => one.symbol === row.symbol)]?.data?.name ?? null;
+  const nameOf = (row: WatchRow) => detailsOf(names[symbols.findIndex((one) => one.symbol === row.symbol)]?.data)?.name ?? null;
 
   // The Watchlist keys (its shortcuts dialog): ↓/Space and ↑/⇧Space step, ⇧↓/⇧↑ widen, ⌘A all, Esc none,
   // ⌥↵ flag, ⇧W the Watchlists dialog.

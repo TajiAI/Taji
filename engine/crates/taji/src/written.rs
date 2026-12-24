@@ -50,7 +50,7 @@ use taji_host::lint::{self, Step};
 use taji_host::registry::{Fail, Runs};
 use taji_host::supervise::Log;
 use taji_host::{npm, python};
-use taji_plugin::{Manifest, Start};
+use taji_plugin::{ColumnDecl, Manifest, ProductDecl, Start, Unit};
 
 use crate::install::{Held, Host, Installed, Made, Record, lock, reason};
 use crate::plugin::{Listed, PluginUpstreamRow, PluginWrittenRow, Registry};
@@ -589,6 +589,32 @@ pub fn admit(id: &str, files: &Files, registry: &Registry) -> Result<Manifest, S
     let m = rules(id, files)?;
     registry.beside(&m)?;
     Ok(m)
+}
+
+/// Refuses `m`, written on `held`, where a column of the same name starts or
+/// stops counting a percent: a sum stored over it ([`crate::calc`]) would divide
+/// it by 100 once more, or no longer, and answer in the same unit as before.
+///
+/// # Errors
+/// The product, the column, both units and what to do.
+fn rescaled(held: &Manifest, m: &Manifest) -> Result<(), String> {
+    let was = |product: &ProductDecl, column: &ColumnDecl| {
+        let was = held.products.iter().find(|p| p.name == product.name)?;
+        Some((was.columns.iter().find(|c| c.name == column.name)?).unit)
+    };
+    for product in &m.products {
+        for column in &product.columns {
+            let units = [was(product, column).unwrap_or(column.unit), column.unit];
+            if units[0] != units[1] && units.contains(&Some(Unit::Percent)) {
+                let [was, now] = units.map(|unit| unit.map_or("no unit", Unit::word));
+                return Err(format!(
+                    "product {}: `{}` states {now}, where the version before states {was}: a sum over it that a view holds would come out 100 times over or under, so serve the new figure as a column of another name",
+                    product.name, column.name
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether `id` is free for a written plugin on this build and launch:
@@ -1963,6 +1989,12 @@ impl Installed {
         let m = admit(id, &files, &self.registry).map_err(refused)?;
         m.runs_on(taji_plugin::API).map_err(refused)?;
         self.hosted(&m, &files).map_err(refused)?;
+        let head = self.written(id).and_then(|w| w.head());
+        if let Some(held) = head.and_then(|n| self.stored(id, n).ok())
+            && let Ok(held) = Manifest::try_parse(held.manifest())
+        {
+            rescaled(&held, &m).map_err(refused)?;
+        }
         Ok((files, m))
     }
 
@@ -3670,6 +3702,31 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 assert_eq!((status, error.as_str()), (409, "manifest"), "{body}");
             }
             assert!(rig.installed.versions("mine").is_err(), "nothing stored");
+
+            let level = |unit: &str| {
+                let text = manifest("mine", "").replace(
+                    "name = \"level\", type = \"float\"",
+                    &format!("name = \"level\", type = \"float\"{unit}"),
+                );
+                Files::parse(vec![file("main.ts", ""), file(MANIFEST, &text)]).unwrap()
+            };
+            let one = level("");
+            let m = Manifest::try_parse(one.manifest()).unwrap();
+            (rig.installed.store("mine", &one, &m, "", None)).unwrap();
+            let parsed = |unit: &str| {
+                let files = level(unit).0.into_iter();
+                let files = files.map(|(path, text)| File { path, text });
+                (rig.installed.parsed("mine", files.collect())).map(drop)
+            };
+            assert_eq!(parsed(", unit = \"ratio\"").map_err(|r| r.status), Ok(()));
+            let refusal =
+                parsed(", unit = \"percent\"").expect_err("a sum over it is 100 times under");
+            let body: Value = serde_json::from_slice(&refusal.body).unwrap();
+            assert_eq!(body["error"], "manifest");
+            assert_eq!(
+                body["reason"],
+                "product level: `level` states percent, where the version before states no unit: a sum over it that a view holds would come out 100 times over or under, so serve the new figure as a column of another name"
+            );
         }
 
         /// `mine` reaching `hosts`, a TOML array's items.

@@ -49,54 +49,12 @@ fn asks(query: &str) -> bool {
     Words::new(query).field(CALC).is_some()
 }
 
-/// A `calc` and its text.
-#[derive(Clone)]
-struct Sums {
-    calc: Calc,
-    text: String,
-}
-
-impl Sums {
-    /// The sum that first names each of [`Calc::reads`].
-    fn namers(&self) -> Vec<&str> {
-        let mut namers = Vec::new();
-        for (name, end) in sums(&self.text) {
-            let reads = Calc::parse(&self.text[..end]).map_or(0, |calc| calc.reads().len());
-            namers.resize(reads.max(namers.len()), name);
-        }
-        namers
-    }
-}
-
-/// Each sum of `text`, a `calc` that parses: its name, and where it ends.
-fn sums(text: &str) -> impl Iterator<Item = (&str, usize)> {
-    let mut deep = 0_usize;
-    let ends = text.char_indices().filter_map(move |(at, sign)| {
-        match sign {
-            '[' => deep += 1,
-            ']' => deep = deep.saturating_sub(1),
-            _ => {}
-        }
-        (sign == ';' && deep == 0).then_some(at)
-    });
-    let mut from = 0;
-    ends.chain([text.len()]).filter_map(move |end| {
-        let (name, _) = text[std::mem::replace(&mut from, end + 1)..end].split_once('=')?;
-        Some((name.trim(), end))
-    })
-}
-
-/// The names of `text`'s sums, each a column of its answer.
-pub(crate) fn names(text: &str) -> impl Iterator<Item = &str> {
-    sums(text).map(|(name, _)| name)
-}
-
 /// A read, its `calc` taken out of its words.
 #[derive(Clone)]
 pub(super) struct Asked {
     /// Its product, and its words unescaped but `calc`.
     read: Read,
-    sums: Option<Sums>,
+    sums: Option<Calc>,
 }
 
 impl Asked {
@@ -114,15 +72,7 @@ impl Asked {
         if calcs.next().is_some() {
             return Err(bad_ask("calc is there twice: join its sums with ;"));
         }
-        let sums = text
-            .map(|text| {
-                Ok(Sums {
-                    calc: Calc::parse(&text)?,
-                    text,
-                })
-            })
-            .transpose()
-            .map_err(|why: String| bad_ask(why))?;
+        let sums = (text.map(|text| Calc::parse(&text)).transpose()).map_err(bad_ask)?;
         Ok(Self {
             read: Read {
                 product: word.to_owned(),
@@ -208,7 +158,7 @@ impl Asked {
     /// its own instant or this read's: `None` for a product named bare.
     fn others(&self) -> Result<Vec<(&Read, Option<Self>)>, Reply> {
         let at = self.at()?;
-        (self.sums.iter().flat_map(|sums| sums.calc.reads()))
+        (self.sums.iter().flat_map(Calc::reads))
             .map(|read| {
                 let words = read.words.as_deref();
                 let bracketed = words.map(|words| Self::of(&read.product, &query_of(words)));
@@ -251,7 +201,7 @@ impl Asked {
         let Some(sums) = &self.sums else {
             return Ok(schema(&self.read));
         };
-        let schema = sums.calc.check(&self.read, &schema).map_err(bad_ask)?;
+        let schema = sums.check(&self.read, &schema).map_err(bad_ask)?;
         for (_, other) in self.others()? {
             if let Some(other) = other {
                 other.judged(at)?;
@@ -278,7 +228,7 @@ impl Asked {
     /// [`Self::each`] of the other reads, by the sum that first names each.
     fn under(&self) -> Result<Vec<(String, Vec<Self>)>, Reply> {
         let at = self.at()?;
-        let namers = self.sums.iter().flat_map(Sums::namers);
+        let namers = self.sums.iter().flat_map(Calc::namers);
         (self.others()?.into_iter().zip(namers))
             .map(|((read, other), name)| {
                 let reads = match other {
@@ -316,8 +266,8 @@ pub(super) fn count(path: &str) -> u32 {
     u32::try_from(reads).unwrap_or(u32::MAX)
 }
 
-/// Why no read of `query`, `word`'s with a sum in it, is ever answered, which
-/// sum and where in its text; else the columns it answers, `None` where a
+/// Why no read of `query`, `word`'s with a sum in it, is ever answered, or that
+/// a sum takes a served column's name, which sum and where in its text; else the columns it answers, `None` where a
 /// plugin's product under it is not here to say. The words of the read itself
 /// are not judged, nor of a plugin's product.
 ///
@@ -330,7 +280,10 @@ pub(super) fn never(word: &str, query: &str, now: i64) -> Result<Option<SchemaRe
     if (asked.each().map_err(|refused| reason(&refused))?.iter()).any(absent) {
         return Ok(None);
     }
-    let schema = asked.judged(None).map_err(|refused| reason(&refused))?;
+    let answered = asked.judged(None).map_err(|refused| reason(&refused))?;
+    if let Some(sums) = &asked.sums {
+        sums.taken(&asked.read, &schema)?;
+    }
     for (name, reads) in asked.under().map_err(|refused| reason(&refused))? {
         for mut read in reads {
             // One may be linked later.
@@ -348,7 +301,7 @@ pub(super) fn never(word: &str, query: &str, now: i64) -> Result<Option<SchemaRe
             }
         }
     }
-    Ok(schema)
+    Ok(answered)
 }
 
 fn reason(refused: &Reply) -> String {
@@ -571,7 +524,7 @@ impl Reading<'_> {
                 .map(|read| read.or_else(|read| read.join().expect("a read answers")))
                 .collect::<Result<Vec<_>, _>>()
         })?;
-        own.batch = worked(&sums.calc, asked, &own, &made)?;
+        own.batch = worked(sums, asked, &own, &made)?;
         for ((read, _), mut other) in others.iter().zip(made) {
             if quotes_now(read) {
                 let items = other.asked.iter().map(ToString::to_string);
@@ -1254,13 +1207,24 @@ mod tests {
             why("calc", "calc=x = gone-plugin.levels[symbols=equity:SPY].v"),
             Ok(())
         );
+        // Refused as a view is written alone: its product may gain the column later.
+        for (calc, taken) in [
+            ("beta = 1", "calc: beta: beta is a column of details at 1"),
+            (
+                "x = quotes[calc=y = 1; last = 2].last",
+                "calc: last: last is a column of quotes at 24",
+            ),
+        ] {
+            assert_eq!(
+                names("details", calc),
+                format!("{taken}: name the sum another word")
+            );
+        }
     }
 
-    /// [`sums`] cuts at the `;` between sums, none inside a bracket's own.
     #[test]
     fn each_read_is_told_by_the_sum_that_first_names_it() {
         let text = "a = quotes.last; b = bars[symbols=equity:SPY&calc=u = close; v = u / quotes.last].v / quotes.last; c = details.pe";
-        assert_eq!(names(text).collect::<Vec<_>>(), ["a", "b", "c"]);
         let words = BTreeMap::from([
             ("symbols".to_owned(), "equity:NVDA".to_owned()),
             (CALC.to_owned(), text.to_owned()),

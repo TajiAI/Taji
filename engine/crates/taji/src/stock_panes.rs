@@ -27,6 +27,7 @@ use taji_pane_layout::{ColumnRef, Desk, KindPane, PaneKindRecord, PaneLayout};
 use taji_plugin::Manifest;
 
 use crate::badge::Signal;
+use crate::calc::Calc;
 use crate::plugin::readiness::{self, NeedPlan, World};
 use crate::study::runs::Kept;
 use crate::study::shelf::Shelf;
@@ -1537,11 +1538,12 @@ impl ViewRead<'_> {
         let (m, decl) = (world.plugin(id))
             .and_then(|m| Some((m, m.products.iter().find(|p| p.name == name)?)))
             .ok_or_else(gone)?;
-        let sums = self.words.get(CALC).map_or("", String::as_str);
+        let sums = (self.words.get(CALC))
+            .and_then(|text| Calc::parse(&props.substituted(text).ok()?).ok());
         let held = |column: &&str| {
             taji_plugin::KERNELS.contains(column)
                 || decl.columns.iter().any(|one| one.name == **column)
-                || crate::wire::sums::names(sums).any(|name| name == *column)
+                || (sums.iter().flat_map(Calc::names)).any(|name| name == *column)
         };
         match self.columns.iter().find(|column| !held(column)) {
             Some(column) => Err(readiness::words::not_built(

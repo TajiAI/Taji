@@ -35,7 +35,7 @@ const turn = (n: number, speaker: string | null, text: string) => ({ symbol: "QL
 test("a call opens its transcript in the drawer: the company, the call and its day, then each speaker over their paragraphs, those past the first screen deferred", async () => {
   install();
   const item = "equity:QLPT";
-  read(`get/details?${asked(item)}`, { name: "Quill Point", kind: "stock" });
+  read(`get/details?${asked(item)}`, { rows: [{ name: "Quill Point", kind: "stock" }] });
   read(`get/transcripts?${asked(item)}`, { rows: [{ ...turn(1, null, ""), turn: null, text: null }] });
   const turns = [turn(1, null, "Welcome."), turn(2, "Mara Ellison", "First point.\nSecond point."), ...Array.from({ length: 18 }, (_, i) => turn(i + 3, i % 2 ? "Mara Ellison" : "Theo Brandt", `Answer ${i}.`))];
   read(`get/transcripts?${asked(item)}&call=2025Q3`, { rows: turns });
@@ -63,7 +63,7 @@ test("a holding pressed shows on the pane's chart; with no chart it is no button
   install();
   const item = "equity:QFND";
   const held = () => {
-    read(`get/details?${asked(item)}`, { name: "Quill Technology Fund", kind: "etf" });
+    read(`get/details?${asked(item)}`, { rows: [{ name: "Quill Technology Fund", kind: "etf" }] });
     read(`get/constituents?${asked(item)}&limit=100`, { rows: [{ symbol: "ZQA", name: "Zeta Quill", weight: "8" }, { symbol: "ZQB", name: null, weight: "4" }], provider: "one" });
     read(`${CHART}/view`, { symbol: item });
   };
@@ -88,7 +88,7 @@ test("the pane moved to another symbol closes the last one's call and draws its 
   const other = "equity:QMRW";
   const Shown = ({ item }: { item: string }) => <Financials item={item} chart={CHART} tab="Earnings" onTab={() => {}} />;
   for (const [item, symbol] of [["equity:QLPT", "QLPT"], [other, "QMRW"]] as const) {
-    read(`get/details?${asked(item)}`, { name: symbol, kind: "stock" });
+    read(`get/details?${asked(item)}`, { rows: [{ name: symbol, kind: "stock" }] });
     read(`get/earnings?${asked(item)}&from=2021-12-16&to=2027-04-15`, { rows: earningsAnswer(Array.from({ length: 9 }, (_, i) => ({ symbol, date: `2026-0${i + 1}-10`, estimate: 1, actual: i + 1 }))).rows.map((row) => ({ ...row, item })) });
     read(`get/transcripts?${asked(item)}`, { rows: [{ ...turn(1, null, ""), symbol, turn: null, text: null }] });
   }
@@ -115,7 +115,7 @@ test("the last price beside the target is marked late where it is, and while one
   sent.length = 0;
   const item = "equity:QLPT";
   const target = { rows: [["target_price", "120"], ["target_upside", "20"]].map(([line, value]) => ({ symbol: "QLPT", knowable_utc: 1, kind: "analyst", period: "snapshot", line, value, unit: "usd", provider: "one" })) };
-  read(`get/details?${asked(item)}`, { name: "Quill Point", kind: "stock" });
+  read(`get/details?${asked(item)}`, { rows: [{ name: "Quill Point", kind: "stock" }] });
   read("data/coverage/equity", { rows: [] });
   read(`get/fundamentals?${asked(item)}&kind=analyst`, target);
   for (const product of ["estimates", "ratings"]) read(`get/${product}?${asked(item)}${product === "ratings" ? "&limit=50" : ""}`, { rows: [] });

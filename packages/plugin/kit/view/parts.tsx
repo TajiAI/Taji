@@ -100,18 +100,10 @@ function useFollow(path: string | null, items: string[], every: number): void {
   );
 }
 
-/** `details` of one symbol answers its row flat. */
-function bodyOf(data: RowsBody | DetailsRow | null): RowsBody {
-  if (data && "rows" in data) return data;
-  const { fields, ...row } = data ?? {};
-  return { rows: data ? [row] : [], provider: null, lapsed: null, lost: 0, fields };
-}
-
 export function useSource(of: Source | null) {
   const { product = "", words = {} } = of ?? {};
   const query = new URLSearchParams(words).toString();
-  const { data, error, pending } = useRows(product as Parameters<typeof useRows>[0], of && query);
-  const body = useMemo(() => (data === undefined ? undefined : bodyOf(data)), [data]);
+  const { data: body, error, pending } = useRows(product as Parameters<typeof useRows>[0], of && query);
   const late = useMemo(() => body !== undefined && delayOf(body) !== null, [body]);
   const path = usePin(product)(`get/${product}${query && `?${query}`}`);
   const items = of ? followed(of, body?.follows) : [];

@@ -4,8 +4,7 @@
 import { ChevronDown } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { isFund } from "@taji/kit/advanced/rows";
-import { symbolsWord } from "@taji/kit/state/item";
-import { Unserved, useProduct, type DetailsRow } from "@taji/plugin";
+import { Unserved, useDetails, useProduct } from "@taji/plugin";
 import { Chart } from "@taji/kit/financials/Chart";
 import { Amounts, NoDividends, PastUnread, useDividends } from "./Dividends";
 import { NoReports, PerShare, useReports } from "./Earnings";
@@ -38,7 +37,7 @@ export function Section({ title, eid, more, children }: { title: ReactNode; eid:
 
 /** The checked sections for the equity `item`; Key stats only where the kernel stated none (`keyStats`). */
 export function DetailsSections({ item, keyStats, shown }: { item: string; keyStats: boolean; shown: ReadonlySet<string> }) {
-  const fund = isFund(useProduct<DetailsRow | null>("details", symbolsWord(item)).data?.kind);
+  const fund = isFund(useDetails(item).data?.kind);
   return <SectionsOf item={item} keyStats={keyStats} shown={shown} read={useFinancials(fund ? null : item)} fund={fund} />;
 }
 

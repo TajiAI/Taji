@@ -4,9 +4,8 @@
 import { Search, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@taji/kit/liquikit/button";
-import { detailsQuery } from "../news/NewsPage";
 import { classOf, itemOf, symbolsWord, textOf } from "@taji/kit/state/item";
-import { Unserved, useProduct, useRows, type DetailsRow, type PaneProps, type RowsBody } from "@taji/plugin";
+import { Unserved, useDetails, useRows, type PaneProps, type RowsBody } from "@taji/plugin";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import Flip from "@taji/kit/ui/Flip";
 import Card from "@taji/kit/ui/Card";
@@ -181,7 +180,7 @@ function useSettled(typed: string): string {
 }
 
 function SymbolFilings({ symbol }: { symbol: string }) {
-  const name = useProduct<DetailsRow | null>("details", detailsQuery(symbol)).data?.name ?? symbol;
+  const name = useDetails(symbol && itemOf("equity", symbol)).data?.name ?? symbol;
   const [view, setView] = useState<"events" | "table">("events");
   const [event, setEvent] = useState<(typeof EVENTS)[number][0]>("");
   const [document, setDocument] = useState<(typeof DOCUMENTS)[number][0]>("");

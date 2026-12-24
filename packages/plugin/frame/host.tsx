@@ -135,19 +135,21 @@ function faulted(plugin: string, grant: Grant, message: string, stack: string): 
   if (grant.written) void verb("ui/pane_fault", { plugin, message, stack });
 }
 
-/** A `/ws/market` ask the frame may not send, as the kernel's own refusal frame: a `get` or `stream` of a product its
- *  grant does not read, of `positions` without `[ui] trades` (with it, unlisted), of another chart's `indicators`, or one
- *  carrying `refresh`. The kernel serves these on the window's own token, so whatever a grant names, the host is their only gate;
- *  what a `get`'s sums read, the kernel holds to the grant's `reads` sent beside it. */
+/** A `/ws/market` ask the frame may not send, as the kernel's own refusal frame: a `stream` of a product its grant does
+ *  not read, of `positions` without `[ui] trades` (with it, unlisted), of another chart's `indicators`, or one carrying
+ *  `refresh`. The kernel serves a stream on the window's own token, so the host is its only gate; a `get` goes on naming
+ *  its plugin (`pane`), whose grant the kernel holds it to. */
 function refusedAsk(msg: object, grant: Grant, chart: string | null): { type: "error"; id: unknown; status: 403; error: { error: string; reason: string } } | null {
-  const ask = msg as { type?: unknown; id?: unknown; product?: unknown; query?: unknown; chart?: unknown };
-  if (ask.type === "unsubscribe") return null;
+  const ask = msg as { type?: unknown; id?: unknown; product?: unknown; chart?: unknown };
+  if (ask.type === "unsubscribe" || ask.type === "get") return null;
   const product = String(ask.product);
-  const refused = (error: string, reason: string) => ({ type: "error" as const, id: ask.id, status: 403 as const, error: { error, reason } });
-  if (product === "positions" && !grant.trades) return refused("scope", "A framed pane reads positions only under [ui] trades");
-  if (product !== "positions" && !grant.reads.includes(product)) return refused("grant", `${grant.name} may not read ${product}`);
-  if (product === "indicators" && (chart === null || ask.chart !== chart)) return refused("scope", "A framed pane may read only its own chart's indicators");
-  if ("refresh" in ask || new URLSearchParams(typeof ask.query === "string" ? ask.query : "").has("refresh")) return refused("scope", `${grant.name} may not refresh ${product}`);
+  const refused = (reason: string) => ({ type: "error" as const, id: ask.id, status: 403 as const, error: { error: "scope", reason } });
+  // A `String` object crosses the channel whole and is sent as its text: one spelling `get` would go on naming no pane.
+  if (ask.type !== "stream") return refused("A framed pane may only stream, get and unsubscribe");
+  if (product === "positions" && !grant.trades) return refused("A framed pane reads positions only under [ui] trades");
+  if (product !== "positions" && !grant.reads.includes(product)) return refused(`${grant.name} may not read ${product}`);
+  if (product === "indicators" && (chart === null || ask.chart !== chart)) return refused("A framed pane may read only its own chart's indicators");
+  if ("refresh" in ask) return refused(`${grant.name} may not refresh ${product}`);
   return null;
 }
 
@@ -262,7 +264,7 @@ export function serve(seat: Seat, sockets: Set<{ close(): void }>) {
         send(msg: object) {
           const refused = refusedAsk(msg, seat.grant, seat.chart());
           if (refused) to.frame(refused, null);
-          else socket.send((msg as { type?: unknown }).type === "get" ? { ...msg, reads: seat.grant.reads } : msg);
+          else socket.send((msg as { type?: unknown }).type === "get" ? { ...msg, pane: seat.plugin } : msg);
         },
         close: () => socket.close(),
       };

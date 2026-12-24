@@ -59,7 +59,7 @@ The typed data products (the header's `GET /get/<word>` rows, one per product) a
 
 ## Sums
 
-`calc` on any `GET /get/<product>` but `indicators` is `name = formula`, more joined by `;`. Each adds a number column to every row, and a later formula may use an earlier name. A name is `[a-z_][a-z0-9_]*` and no column of the product. `GET /get/calc?calc=…` answers one row of nothing but its sums. A formula is percent-encoded in the query as any value is, its `%`, `+` and `&` included:
+`calc` on any `GET /get/<product>` but `indicators` is `name = formula`, more joined by `;`. Each adds a number column to every row, and a later formula may use an earlier name. A name is `[a-z_][a-z0-9_]*`, but none that tells rows apart (`item`, `symbol`, a time); one a column of the product has stands for it, and is refused in a view being written. `GET /get/calc?calc=…` answers one row of nothing but its sums. A formula is percent-encoded in the query as any value is, its `%`, `+` and `&` included:
 
 ```sh
 curl -s -G -H "x-taji-token: $(cat "$TAJI_STATE_DIR/wire-token")" "http://127.0.0.1:$(cat "$TAJI_STATE_DIR/wire-port")/get/calc" \

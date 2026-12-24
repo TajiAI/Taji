@@ -130,7 +130,7 @@ test("every message on a frame's port, the asks its SDK sends on /ws/market and 
   const ready = new Promise<void>((done) => (opened = done));
   const socket = (await toHost.call("openSocket", "/ws/market", { frame: (header: unknown) => void heard.push(header), opened: () => opened(), down() {} })) as { send(msg: object): Promise<unknown> };
   await ready;
-  await socket.send({ type: "get", id: "g1", product: "quotes", query: "symbols=equity:SPY" });
+  await socket.send({ type: "stream", id: "s1", product: "quotes", symbols: ["equity:SPY"] });
   await toFrame.call("mount", "panes", "p.pane", { chart: null });
   await toFrame.call("props", { chart: null });
   await toFrame.call("closeTopmost");

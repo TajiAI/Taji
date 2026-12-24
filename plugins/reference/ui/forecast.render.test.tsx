@@ -18,7 +18,7 @@ const NONE = { [ANALYST]: refused("fundamentals"), [ESTIMATES]: refused("estimat
 /** A kernel whose reads at the seeded keys answered (an `Error` refused it); every other read pending. */
 function seeded(answers: Record<string, unknown>) {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
-  for (const [path, answer] of Object.entries({ [`get/details?${ASKED}`]: { name: "Quill Point", kind: "stock" }, ...answers })) {
+  for (const [path, answer] of Object.entries({ [`get/details?${ASKED}`]: { rows: [{ name: "Quill Point", kind: "stock" }] }, ...answers })) {
     if (answer instanceof Error) client.getQueryCache().build(client, { queryKey: ["read", path] }).setState({ status: "error", error: answer, fetchStatus: "idle" });
     else client.setQueryData(["read", path], answer);
   }

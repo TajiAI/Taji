@@ -6388,12 +6388,12 @@ export interface components {
         Get: {
             /** The client's own id for the read. */
             id: string;
+            /** The plugin whose pane asks, said by the window that frames it, as `x-taji-pane` is (403 `scope` on any other's token, and for no seated plugin with a `[ui]`): a get of a product its panes were not granted, itself or under a sum (`calc`), is 403 `scope`, and so is one with `refresh`. Absent, the socket's own token alone bounds it. */
+            pane: (string | null);
             /** Any `GET /get/<product>` product. */
             product: string;
             /** That product's query string, `cursor=<id>` included. */
             query: (string | null);
-            /** The products the pane that asks was granted, said by the window that frames it: a get of another, itself or under a sum (`calc`), is 403 `scope`, and so is one with `refresh`. Absent, the socket's own token alone bounds it. */
-            reads: (string[] | null);
             /** `get`. */
             type: "get";
         };

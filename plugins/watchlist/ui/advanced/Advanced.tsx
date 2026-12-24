@@ -10,7 +10,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Download, Moon, Sun, X } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
 import { addDays, stampIn } from "@taji/kit/calendar/rows";
-import { setSymbol, Refused, Unserved, useDisplayTz, useProductEach, useRowsEach, type DetailsRow, type Product, type RowProduct } from "@taji/plugin";
+import { setSymbol, Refused, Unserved, detailsOf, useDisplayTz, useRowsEach, type RowProduct } from "@taji/plugin";
 import { send } from "@taji/plugin/window";
 import { fmtPrice } from "@taji/kit/chart/instrument";
 import { FlagTab } from "@taji/kit/desk/flags";
@@ -156,16 +156,16 @@ export default function Advanced({
   const today = stampIn(now, zone).slice(0, 10);
   const rows = list.rows.filter((row): row is WatchRow => !isSection(row));
   // Each row names and sizes its symbol once its own details read answers; until then those cells are empty.
-  const detailsReads = useProductEach<DetailsRow | null>(rows.map((row) => ({ product: "details", query: symbolsWord(row.symbol) })));
-  const details = each(detailsReads);
-  const equities = <P extends Product | RowProduct>(product: P, query: (item: string) => string, on: boolean) =>
+  const detailsReads = useRowsEach(rows.map((row) => ({ product: "details", query: symbolsWord(row.symbol) })));
+  const details = each(detailsReads.map((one) => ({ ...one, data: detailsOf(one.data) })));
+  const equities = <P extends RowProduct>(product: P, query: (item: string) => string, on: boolean) =>
     on ? rows.flatMap((row) => (row.class === "equity" ? [{ product, query: query(row.symbol) }] : [])) : [];
   const earningsRead = useRowsEach(equities("earnings", (item) => earningsQuery(item, today), tab === "earnings"));
   const dividendsRead = useRowsEach(equities("corporate_actions", (item) => `${symbolsWord(item)}&from=${addDays(today, -1)}&to=${addDays(today, 30)}`, tab === "dividends"));
   const newsRead = useRowsEach(equities("news", (item) => latestNews(textOf(item), 50), tab === "news"));
   const [earningsReads, dividendsReads, newsReads] = [each(earningsRead), each(dividendsRead), each(newsRead)];
   /** The details of the listed item: undefined while its read pends. */
-  const detailsOf = (item: string) => {
+  const detailOf = (item: string) => {
     const at = rows.findIndex((row) => row.symbol === item);
     return at < 0 ? null : details[at];
   };
@@ -270,7 +270,7 @@ export default function Advanced({
             </thead>
             <tbody>
               {rows.map((row) => {
-                const body = detailsOf(row.symbol);
+                const body = detailOf(row.symbol);
                 const refused = body === null ? failure(detailsReads[rows.indexOf(row)]?.error ?? null) : null;
                 const currency = body?.currency ?? null;
                 const flag = list.flags[row.symbol] ?? null;
@@ -334,7 +334,7 @@ export default function Advanced({
   const rowOf = (key: string, item: string, name: string | null, cells: ReactNode[]) => (
     <tr key={key} className="adv-tr" tabIndex={0} onClick={() => chartTo(item)} onKeyDown={(event) => event.key === "Enter" && chartTo(item)}>
       <td className="adv-first">
-        <Symbol symbol={textOf(item)} cls={classOf(item)} name={name ?? nameOf(detailsOf(item))} />
+        <Symbol symbol={textOf(item)} cls={classOf(item)} name={name ?? nameOf(detailOf(item))} />
       </td>
       {cells.map((one, i) => (
         <td key={i}>{one ?? <span className="adv-none">{DASH}</span>}</td>
@@ -343,9 +343,9 @@ export default function Advanced({
   );
   const usd = (n: number | null) => (n === null ? null : <>{n.toFixed(2)}<Unit unit="USD" /></>);
   const cap = (item: string) => {
-    if (detailsOf(item) === undefined) return "";
-    const n = decimalNumber(detailsOf(item)?.market_cap);
-    return n === null ? null : <>{compact(n)}<Unit unit={detailsOf(item)?.currency ?? null} /></>;
+    if (detailOf(item) === undefined) return "";
+    const n = decimalNumber(detailOf(item)?.market_cap);
+    return n === null ? null : <>{compact(n)}<Unit unit={detailOf(item)?.currency ?? null} /></>;
   };
 
   const refused = tab === "earnings" ? refusal(earningsRead) : tab === "dividends" ? refusal(dividendsRead) : tab === "news" ? refusal(newsRead) : null;

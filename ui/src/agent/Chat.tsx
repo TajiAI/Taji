@@ -127,7 +127,7 @@ export function signalOf(deskId: string, layout: LayoutNode, chips: Chip[], item
 }
 
 /** A chip's node as the agent gets it: compact JSON, cut at `cap` bytes with where the rest is. A `get/<product>` read is
- *  decoded as the window reads it (details' Arrow its flat row), never parsed as JSON off the wire. */
+ *  decoded as the window reads it, never parsed as JSON off the wire. */
 export async function mentionText(path: string, cap = MENTION_MAX): Promise<string> {
   const [at, query = ""] = path.split("?") as [string, string?];
   const node = at.startsWith("get/") ? getProduct(at.slice(4) as Product, query) : read(path);

@@ -106,16 +106,7 @@ pub(crate) fn product(manifest: &Manifest, decl: &ProductDecl) -> Result<DataPro
         };
         let mut meta = std::collections::HashMap::new();
         if let Some(unit) = c.unit {
-            let word = match unit {
-                taji_plugin::Unit::Price => "price",
-                taji_plugin::Unit::Usd => "usd",
-                taji_plugin::Unit::Shares => "shares",
-                taji_plugin::Unit::Contracts => "contracts",
-                taji_plugin::Unit::Ratio => "ratio",
-                taji_plugin::Unit::Percent => "percent",
-                taji_plugin::Unit::Count => "count",
-            };
-            meta.insert("unit".to_string(), word.to_string());
+            meta.insert("unit".to_string(), unit.word().to_string());
         }
         if c.estimated {
             meta.insert("estimated".to_string(), "true".to_string());

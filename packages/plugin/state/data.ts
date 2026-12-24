@@ -6,12 +6,12 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useId } from "react";
 import { DataType, type Table } from "apache-arrow";
 import { decimalNumber, decimalString, num } from "@taji/kit/state/arrow";
-import { textOf } from "@taji/kit/state/item";
+import { symbolsWord, textOf } from "@taji/kit/state/item";
 import { said } from "@taji/kit/trade/refusal";
 import { socketGet } from "./get";
 import { NO_QUOTE, useStreamedQuote, type Quote } from "./quotes";
 import { Refused } from "./wire";
-import { summed, type ArrowRow, type RowsBody } from "@taji/kit/state/rows";
+import type { ArrowRow, DetailsRow, RowsBody } from "@taji/kit/state/rows";
 
 /** An answer's `missing` metadata: each symbol not served beside the served ones, with what it alone answers. */
 export function missingOf(table: Table): { symbol: string; status: number; error: unknown }[] {
@@ -27,13 +27,13 @@ function decoded<T>(path: string, table: Table, decode: (table: Table) => T): T 
 }
 
 /** `path`'s read on `/ws/market`, keyed by its queries at key 1 (`["data", path]` for bars and chains, `["read", path]` for `useProduct`'s) so the store's `/ws/live` invalidation matches it, as it does `useNode`'s: the socket's `error` frame a `Refused` of its status and body; a `json` frame resolves its body whole. */
-function getOnSocket<T>(path: string, decode?: (table: Table) => T, signal?: AbortSignal): Promise<T> {
+function getOnSocket<T>(path: string, decode: (table: Table) => T, signal?: AbortSignal): Promise<T> {
   const [route, query = ""] = path.split("?");
   return new Promise((resolve, reject) => {
     const stop = socketGet(route!.slice("get/".length), query, (table, refusal, json) => {
       try {
         if (refusal) throw new Refused(path, refusal.status, refusal.body);
-        resolve(json ? (json.body as T) : decoded(path, table, decode ?? (rowsBodyOf as (table: Table) => T)));
+        resolve(json ? (json.body as T) : decoded(path, table, decode));
       } catch (error) {
         reject(error);
       }
@@ -333,8 +333,8 @@ export type SearchRow = {
 
 // Row products.
 
-/** The products whose Arrow rows the window reads as plain rows: ticks, the book, a symbol's status, news, corporate actions, earnings, movers, SEC filings, IPOs, insider trades, executive pay, 13F holdings, 13D/13G stakes, an index's constituents, analysts' estimates and rating changes, earnings calls, and `calc`, sums alone. */
-export type RowProduct = "calc" | "trades" | "depth" | "status" | "news" | "corporate_actions" | "earnings" | "screener" | "economic" | "filings" | "filing_sections" | "ipos" | "insider_trades" | "executive_comp" | "holdings" | "ownership_stakes" | "constituents" | "estimates" | "ratings" | "transcripts";
+/** Taji's own products, each answered as a `RowsBody` however many symbols it is asked for and whether or not a sum is among its columns. */
+export type RowProduct = Exclude<Product, OwnProduct>;
 /** `provider` (a live read's word, or a page's by-symbol JSON), falling back to `source`, read as that one word
  *  where every symbol shares it, else its text. */
 function providerOf(meta: Map<string, string>): string | null {
@@ -379,46 +379,6 @@ export function rowsBodyOf(table: Table): RowsBody {
   return { rows, provider: providerOf(meta), lapsed: meta.get("lapsed") ?? null, lost: Number(meta.get("lost") ?? 0), ...(computedBy === undefined ? {} : { computed_by: JSON.parse(computedBy) as { plugin: string; version: string } }), ...(model === undefined ? {} : { model }), ...(providers === undefined ? {} : { providers: JSON.parse(providers) as string[] }), ...(summary === undefined ? {} : { summary: JSON.parse(summary) }), ...(missing.length === 0 ? {} : { missing }), ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(follows === undefined ? {} : { follows: JSON.parse(follows) as string[] }), ...(feed === undefined ? {} : { feed: JSON.parse(feed) as Record<string, string> }), ...(delay_s === undefined ? {} : { delay_s: JSON.parse(delay_s) as Record<string, number> }) };
 }
 
-/** An answer's `{rows}` alone, or its whole `RowsBody` where a sum is among them, whose reader says how it was worked out. */
-function bareOf(table: Table): { rows: ArrowRow[] } {
-  const body = rowsBodyOf(table);
-  return summed(body) ? body : { rows: body.rows };
-}
-
-/** The products that answer Arrow through `useProduct`, each as its readers take it: `bareOf`, details its one row
- *  (null where the answer holds none) or, of several symbols or with a sum, its `RowsBody`, a row product its `RowsBody`. */
-const DECODERS: Partial<Record<Product, (table: Table) => unknown>> = {
-  search: bareOf,
-  instrument: bareOf,
-  fundamentals: bareOf,
-  details: (table) => {
-    const body = rowsBodyOf(table);
-    if (summed(body) || body.rows.length + (body.missing?.length ?? 0) > 1) return body;
-    const [row] = body.rows;
-    return row ? { ...row, fields: body.fields ?? {} } : null;
-  },
-  calc: rowsBodyOf,
-  trades: rowsBodyOf,
-  depth: rowsBodyOf,
-  status: rowsBodyOf,
-  news: rowsBodyOf,
-  corporate_actions: rowsBodyOf,
-  earnings: rowsBodyOf,
-  screener: rowsBodyOf,
-  economic: rowsBodyOf,
-  filings: rowsBodyOf,
-  filing_sections: rowsBodyOf,
-  ipos: rowsBodyOf,
-  insider_trades: rowsBodyOf,
-  executive_comp: rowsBodyOf,
-  holdings: rowsBodyOf,
-  ownership_stakes: rowsBodyOf,
-  constituents: rowsBodyOf,
-  estimates: rowsBodyOf,
-  ratings: rowsBodyOf,
-  transcripts: rowsBodyOf,
-};
-
 // Every other product.
 
 /** A plugin's own product (`<plugin>.<name>`). */
@@ -457,15 +417,10 @@ export type Product =
 /** `query` is the URL query without its `?`. */
 const productPath = (product: Product, query: string) => `get/${product}${query ? `?${query}` : ""}`;
 
-/** `product`'s answer at `path`: its Arrow decoded where `DECODERS` names it, else the JSON body the kernel answers. */
-function answerOf(product: Product, path: string, signal?: AbortSignal): Promise<unknown> {
-  return getOnSocket(path, DECODERS[product], signal);
-}
-
 /** `product`'s query, keyed as `useNode` keys a read, so a `/ws/live` frame on its path rereads it. */
 const productQuery = (product: Product, query: string) => {
   const path = productPath(product, query);
-  return { queryKey: ["read", path], queryFn: ({ signal }: { signal: AbortSignal }) => answerOf(product, path, signal) };
+  return { queryKey: ["read", path], queryFn: ({ signal }: { signal: AbortSignal }) => getOnSocket(path, rowsBodyOf, signal) };
 };
 
 /** `product`'s answer to `query` (null reads none): the decoded Arrow, else the JSON; `at` when the client took the
@@ -497,12 +452,21 @@ export function rereadRanked(product: string): Promise<void> {
 
 /** One read outside React; throws `Refused`. */
 export function getProduct<T>(product: Product, query: string, signal?: AbortSignal): Promise<T> {
-  return answerOf(product, productPath(product, query), signal) as Promise<T>;
+  return getOnSocket(productPath(product, query), rowsBodyOf, signal) as Promise<T>;
 }
 
 /** `product`'s rows for `query` (null reads none): `useProduct` typed to a row product's body. */
 export function useRows(product: RowProduct, query: string | null): { data: RowsBody | undefined; error: Error | null; pending: boolean; at: number; reread: () => void } {
   return useProduct<RowsBody>(product, query);
+}
+
+/** `get/details`'s answer to one symbol as its one row, null where it holds none. */
+export const detailsOf = (body: RowsBody | undefined): DetailsRow | null | undefined => body && ((body.rows[0] ?? null) as DetailsRow | null);
+
+/** `item`'s details; no item reads none. */
+export function useDetails(item: string | null) {
+  const answer = useRows("details", item && symbolsWord(item));
+  return { ...answer, data: detailsOf(answer.data) };
 }
 
 /** `useRows` over several asks at once. */
