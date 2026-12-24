@@ -1656,9 +1656,11 @@ mod tests {
         let bars = daily();
         let now = bars[459].time + 86_400;
         let (base, read_ms) = (Instant::now(), Arc::new(AtomicU64::new(0)));
+        let (open, gate) = mpsc::channel::<()>();
         let read = {
             let read_ms = read_ms.clone();
             move |_: &SubscriptionKey, _, _| {
+                let _ = gate.recv_timeout(HANG);
                 read_ms.fetch_add(20, SeqCst);
                 Ok(bars.clone().into())
             }
@@ -1672,6 +1674,13 @@ mod tests {
             setup(desk, dir.path(), now, Box::new(read)),
             listed(at, None),
         );
+        until("the run is held", || !runs.list(desk, None).0.is_empty());
+        let running = runs.list(desk, None).0.remove(0);
+        assert_eq!(
+            (running.state, running.elapsed_ms),
+            (RunState::Running, None)
+        );
+        open.send(()).expect("the run waits in its read");
         let run: StudyRun = serde_json::from_slice(&reply.settled().body).expect("a run");
         let ended = ended(&runs, desk, &run.id);
         assert_eq!(ended.state, RunState::Done, "{:?}", ended.reason);

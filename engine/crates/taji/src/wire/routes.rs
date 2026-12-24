@@ -2055,7 +2055,8 @@ schema = { type = "object" }
     }
 
     /// A raw place carries no draft: the agent's is 403 `scope` naming its
-    /// draft's stage and place; `local`'s and the page's are admitted.
+    /// draft's stage and place, the sheet's 403 `scope`; `local`'s and the
+    /// page's are admitted.
     #[test]
     fn the_agent_places_only_its_draft() {
         let (addr, _) = counted();
@@ -2082,7 +2083,9 @@ schema = { type = "object" }
                             "{path} as {scope}"
                         );
                     }
-                    Sheet => {}
+                    Sheet => {
+                        assert_eq!((status, &body["error"]), (403, &json!("scope")), "{path}");
+                    }
                 }
             }
         }

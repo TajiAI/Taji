@@ -3371,10 +3371,13 @@ pub(crate) mod tests {
                 ("taji.path_fan".to_owned(), false),
             ]
         );
-        assert!(
-            streams(&gex).iter().all(|(_, on)| *on),
-            "{:?}",
-            streams(&gex)
+        assert_eq!(
+            streams(&gex),
+            [
+                ("taji-gex.walls".to_owned(), true),
+                ("taji-gex.profile".to_owned(), true),
+                ("taji-gex.curve".to_owned(), true),
+            ]
         );
     }
 
@@ -4344,7 +4347,18 @@ description = "the last text"
                         taji_plugin::API
                     ))
                 ),
-                ("unread".into(), false, rows[4]["reason"].clone()),
+                (
+                    "unread".into(),
+                    false,
+                    json!(format!(
+                        "{}: taji-plugin.toml: TOML parse error at line 2, column 7\n  |\n2 | name =\n  |       ^\nstring values must be quoted, expected literal string\n",
+                        plugins
+                            .path()
+                            .join("unread")
+                            .join("taji-plugin.toml")
+                            .display()
+                    ))
+                ),
             ]
         );
         assert_eq!(rows[0]["sandbox"], "unsandboxed (dev)");

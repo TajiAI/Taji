@@ -6052,14 +6052,13 @@ mod tests {
     }
 
     /// A socket that sends nothing within `within` is closed 4401, not before.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_late_first_message_is_closed_4401() {
-        const WITHIN: Duration = Duration::from_millis(200);
         let (mut server, mut client) = socket_pair().await;
         // Before the socket is served, so before its timer starts.
-        let opened = std::time::Instant::now();
+        let opened = tokio::time::Instant::now();
         let task = tokio::spawn(async move {
-            super::authed(&mut server, &tokens(), &Door::Local, WITHIN)
+            super::authed(&mut server, &tokens(), &Door::Local, AUTH_WITHIN)
                 .await
                 .is_none()
         });
@@ -6067,7 +6066,7 @@ mod tests {
             panic!("a close frame");
         };
         assert!(
-            opened.elapsed() >= WITHIN,
+            opened.elapsed() >= AUTH_WITHIN,
             "no close before its wait: {:?}",
             opened.elapsed()
         );
@@ -6075,8 +6074,7 @@ mod tests {
             (u16::from(close.code), &*close.reason),
             (4401, "unauthorized")
         );
-        // Answers the close, so the server's closing handshake ends at once.
-        assert!(client.next().await.is_none());
+        drop(client);
         assert!(task.await.unwrap(), "no auth");
     }
 
@@ -6740,19 +6738,28 @@ mod tests {
     }
 
     /// A silent `/ws/live` socket hears a `beat` with no `seq` once its beat
-    /// interval passes, and subsequent changes keep their numbered sequence.
-    /// Real time on a short beat: paused time would auto-advance while the
-    /// socket's I/O is pending.
-    #[tokio::test]
+    /// interval passes, not before, and the changes either side of it keep
+    /// their numbered sequence.
+    #[tokio::test(start_paused = true)]
     async fn a_live_socket_hears_a_beat_with_no_seq_after_its_interval_of_silence() {
-        const BEAT: Duration = Duration::from_millis(200);
+        // A blocking task held to the end stops tokio's auto-advance, which
+        // would pass the beat while the socket's I/O is pending.
+        let (_held, hold) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || hold.recv());
         let changes = Stamper::booted();
         let live = Live::new(changes.clone(), Carried::default());
         let (mut server, mut client) = socket_pair().await;
-        // Before the socket is served, so before its beat timer starts.
-        let opened = std::time::Instant::now();
         let task = tokio::spawn(async move {
-            serve_live(&mut server, "test", None, &live, None, &Door::Local, BEAT).await;
+            serve_live(
+                &mut server,
+                "test",
+                None,
+                &live,
+                None,
+                &Door::Local,
+                BEAT_TICK,
+            )
+            .await;
         });
         let read_header = |message: Option<Result<Message, tungstenite::Error>>| {
             let Message::Binary(bytes) = message.unwrap().unwrap() else {
@@ -6768,35 +6775,28 @@ mod tests {
         assert_eq!(hello["type"], "hello");
         let boot = hello["seq"].as_u64().unwrap();
 
-        let beat = read_header(
-            tokio::time::timeout(HANG, client.next())
-                .await
-                .expect("a beat"),
-        );
-        assert!(
-            opened.elapsed() >= BEAT,
-            "no beat before its interval: {:?}",
-            opened.elapsed()
-        );
-        assert_eq!(beat, json!({ "type": "beat" }));
-        assert!(beat.get("seq").is_none(), "{beat}");
-
-        // A change after the beat keeps the numbered run undisturbed; on a
-        // short beat, more beats may come first.
+        let tick = Duration::from_millis(1);
+        tokio::time::advance(BEAT_TICK - tick).await;
         let _ = changes.send(changed("ui"));
-        let change = loop {
-            let frame = read_header(
-                tokio::time::timeout(HANG, client.next())
-                    .await
-                    .expect("change frame"),
-            );
-            if frame != json!({ "type": "beat" }) {
-                break frame;
-            }
-        };
         assert_eq!(
-            change,
-            json!({ "type": "changed", "seq": boot + 1, "paths": [{ "path": "ui" }] })
+            read_header(client.next().await),
+            json!({ "type": "changed", "seq": boot + 1, "paths": [{ "path": "ui" }] }),
+            "no beat before its interval"
+        );
+        tokio::time::advance(tick).await;
+        assert_eq!(
+            read_header(client.next().await),
+            json!({ "type": "beat" }),
+            "no seq"
+        );
+        // Past the changes' own pace.
+        tokio::time::advance(FRAME).await;
+        let _ = changes.send(changed("link"));
+        let after = read_header(client.next().await);
+        assert_eq!(
+            (&after["type"], &after["seq"]),
+            (&json!("changed"), &json!(boot + 2)),
+            "{after}"
         );
         task.abort();
     }
@@ -7689,42 +7689,37 @@ mod tests {
     fn a_drain_encodes_outside_the_sockets_lock() {
         let pending = Conflated::default();
         let key = SubscriptionKey::new(crate::it("equity:AAPL"), Timeframe::OneMinute);
-        let mut sub = Pending::new("b1".into(), key, None);
-        if let Pending::Bars { history, .. } = &mut sub {
-            *history = (0..4 * 4096_i64)
-                .map(|n| Row {
-                    bar: crate::data::static_pipeline_tests::minute(
-                        1_700_000_040 + n * 60,
-                        1.0,
-                        1.0,
-                    ),
-                    closed: true,
-                    provider: None,
-                })
-                .collect();
-        }
+        let mut sub = Pending::new("b1".into(), key, Some(ChartType::Heikin));
+        let Pending::Bars {
+            history,
+            chart: Some(fold),
+            ..
+        } = &mut sub
+        else {
+            panic!("a styled subscription");
+        };
+        *history = (0..4 * 4096_i64)
+            .map(|n| Row {
+                bar: crate::data::static_pipeline_tests::minute(1_700_000_040 + n * 60, 1.0, 1.0),
+                closed: true,
+                provider: None,
+            })
+            .collect();
+        // The encode folds its rows under this lock, so it waits until it is let go.
+        let fold = fold.clone();
+        let encode = fold.lock().unwrap();
         pending.lock().unwrap().insert(1, sub);
-        let started = std::time::Instant::now();
         let draining = {
             let pending = pending.clone();
-            std::thread::spawn(move || (drain(&pending, 0).len(), std::time::Instant::now()))
+            std::thread::spawn(move || drain(&pending, i64::MAX).len())
         };
-        // The first instant the lock is free with the history taken.
-        let taken = loop {
-            if let Ok(held) = pending.try_lock()
-                && matches!(held.get(&1), Some(Pending::Bars { history, .. }) if history.is_empty())
-            {
-                break std::time::Instant::now();
-            }
-            std::hint::spin_loop();
-        };
-        let (frames, drained) = draining.join().unwrap();
-        assert_eq!(frames, 4, "four history chunks");
-        let (taken, drained) = (taken - started, drained - started);
-        assert!(
-            taken < drained / 2,
-            "the lock came free at {taken:?} of the drain's {drained:?}"
-        );
+        until("the history taken and the socket's lock free", || {
+            pending.try_lock().is_ok_and(|held| {
+                matches!(held.get(&1), Some(Pending::Bars { history, .. }) if history.is_empty())
+            })
+        });
+        drop(encode);
+        assert_eq!(draining.join().unwrap(), 4, "four history chunks");
     }
 
     /// A status only a tick moved names the hub's sources as they stand: a
@@ -9112,28 +9107,29 @@ mod tests {
             EquitySession::H24,
             taji_databento::provider(),
         );
+        let trade = |n| {
+            TickEvent::Trade(taji_brokerage::TradeTick {
+                symbol: "AAPL".into(),
+                class: InstrumentClass::Equity,
+                provider: taji_databento::provider(),
+                price: rust_decimal::Decimal::new(2135, 1),
+                size: None,
+                exchange: None,
+                conditions: Vec::new(),
+                ts_event: Some(n),
+                ts_init: n,
+                delayed: Some(false),
+                last_eligible: None,
+                aggressor: None,
+                off_exchange: None,
+                bid: None,
+                ask: None,
+                side: None,
+            })
+        };
         let sent = 2000;
         for n in 1..=sent {
-            prints
-                .send(TickEvent::Trade(taji_brokerage::TradeTick {
-                    symbol: "AAPL".into(),
-                    class: InstrumentClass::Equity,
-                    provider: taji_databento::provider(),
-                    price: rust_decimal::Decimal::new(2135, 1),
-                    size: None,
-                    exchange: None,
-                    conditions: Vec::new(),
-                    ts_event: Some(n),
-                    ts_init: n,
-                    delayed: Some(false),
-                    last_eligible: None,
-                    aggressor: None,
-                    off_exchange: None,
-                    bid: None,
-                    ask: None,
-                    side: None,
-                }))
-                .unwrap();
+            prints.send(trade(n)).unwrap();
         }
         let plane = Arc::new(Ticking(Mutex::new(vec![feed])));
         let views = views::Host::new(Vec::new, plane, Stamper::booted(), runtime());
@@ -9145,9 +9141,20 @@ mod tests {
             &json!({ "type": "stream", "id": "t1", "product": "trades", "symbols": ["equity:AAPL"], "session": "24h" }),
         );
         let (rows, arrow) = next_of(&mut socket, "t1");
-        assert_eq!(rows["type"], "rows", "{rows}");
         let kept = read::decode_ipc(&arrow).unwrap().num_rows();
-        assert!(kept < sent as usize, "{kept}");
+        assert!(0 < kept && kept < sent as usize, "{kept}");
+        // A marker: what came before it is all that was said.
+        prints.send(trade(sent + 1)).unwrap();
+        let (status, _) = next_of(&mut socket, "t1");
+        let (marker, arrow) = next_of(&mut socket, "t1");
+        let rows_of = |seq| json!({ "type": "rows", "id": "t1", "history": false, "seq": seq });
+        assert_eq!((rows, marker), (rows_of(1), rows_of(3)));
+        assert_eq!(read::decode_ipc(&arrow).unwrap().num_rows(), 1);
+        assert_eq!(
+            (&status["type"], &status["liveness"], &status["error"]),
+            (&json!("status"), &json!("live"), &Value::Null),
+            "{status}"
+        );
         drop(prints);
     }
 
@@ -11105,9 +11112,6 @@ mod tests {
         }
     }
 
-    /// `path`'s socket, past its `hello`, on a runtime whose clock then moves
-    /// only while the socket waits, so its pings and its deadline pass at once;
-    /// the client answers nothing more. The receiver hears the socket end.
     /// A client gone without a close: once `gone`, what it writes (tungstenite's
     /// own pong to each ping) never reaches the socket; `written` counts what does.
     #[derive(Debug)]
@@ -11137,6 +11141,9 @@ mod tests {
         }
     }
 
+    /// `path`'s socket, past its `hello`, on a runtime whose clock then moves
+    /// only while the socket waits, so its pings and its deadline pass at once;
+    /// the client answers nothing more. The receiver hears the socket end.
     fn on_a_paused_clock(path: &'static str) -> (WebSocket<Silent>, std::sync::mpsc::Receiver<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();

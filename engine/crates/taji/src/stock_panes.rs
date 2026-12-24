@@ -916,7 +916,7 @@ mod tests {
                     json!({"chart": 1, "levels": [{"label": "x", "tone": "up", "indicator": "vwap"}]}),
                     json!({"chart": 1, "levels": [{"label": "x", "tone": "up", "product": "p", "column": "c", "output": "o"}]}),
                     json!({"chart": 1, "levels": [{"label": "x", "tone": "up", "product": "p", "words": {"symbols": "equity:SPY"}, "column": "c"}]}),
-                    json!({"chart": 1, "levels": [], "symbol": "x"}),
+                    json!({"chart": 1, "levels": [column], "symbol": "x"}),
                 ],
             ),
         ];

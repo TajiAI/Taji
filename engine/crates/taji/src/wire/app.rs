@@ -529,7 +529,7 @@ impl Env {
         put(key, Some(value.as_ref()));
     }
 
-    pub(super) fn unset(&mut self, key: &'static str) {
+    pub(crate) fn unset(&mut self, key: &'static str) {
         self.save(key);
         put(key, None);
     }
@@ -835,8 +835,10 @@ mod tests {
         let mut env = Env::hold();
         env.set("TAJI_LOGO_URL", "");
         assert_eq!(logo_url(), "");
-        let (off, _) =
-            logo("logo/stocks/AAPL", &logo_url(), runtime.handle()).expect("a logo's path");
+        // A fetch blocks on the runtime, which panics from inside it.
+        let (off, _) = runtime
+            .block_on(async { logo("logo/stocks/AAPL", &logo_url(), runtime.handle()) })
+            .expect("a logo's path");
         assert_eq!(off.status, 404);
         env.unset("TAJI_LOGO_URL");
         assert_eq!(logo_url(), LOGO_URL);

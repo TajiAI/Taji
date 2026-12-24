@@ -1322,6 +1322,17 @@ mod tests {
         serde_json::to_value(kind).expect("an order")
     }
 
+    /// Alpaca's plan streams equity on `state`'s hub, so the sim rests a [`buy`].
+    fn streams(state: &TradingState) {
+        let realtime = taji_plugin::vendor::ClassGrant {
+            access: Some(taji_brokerage::data_request::Access::Realtime),
+            ..Default::default()
+        };
+        let root = &state.bridge.as_ref().expect("a root").root;
+        let equity = [(InstrumentClass::Equity, Some(realtime))].into();
+        root.hub().seat_grants(taji_alpaca::provider(), equity);
+    }
+
     /// `strategy`'s decision `id` naming `intent`, then its place of
     /// `order`, on the plugin lane of `id`.
     fn placed(
@@ -1499,16 +1510,11 @@ mod tests {
         Arm::of("echo", "buyer", "SPY").on(&desk);
         let ((state, _rx), lanes) = seated(&desk);
         let id = intent();
-        let placed = placed(
-            &desk,
-            &lanes,
-            ("echo", "desk/buyer"),
-            id,
-            buy(&state, "SPY"),
-        )
-        .expect("placed");
+        let order = buy(&state, "SPY");
+        streams(&state);
+        let placed = placed(&desk, &lanes, ("echo", "desk/buyer"), id, order).expect("placed");
         assert_eq!(placed["intent_id"], json!(id), "{placed}");
-        assert!(placed["outcome"].is_object(), "{placed}");
+        assert!(placed["outcome"]["Accepted"].is_object(), "{placed}");
         let facts = ask(
             &desk,
             &lanes,
@@ -1518,9 +1524,7 @@ mod tests {
         )
         .expect("facts");
         assert!(facts["through"]["n"].as_u64() > Some(0), "{facts}");
-        // Working, or already refused by the sim, which may rest no equity order.
-        let working = facts["working"].as_array().expect("its working orders");
-        assert!(working.iter().all(|w| *w == json!(id)), "{facts}");
+        assert_eq!(facts["working"], json!([id]), "{facts}");
 
         let undecided =
             json!({"decision": "none", "intent": intent(), "order": buy(&state, "SPY")});
@@ -2003,14 +2007,7 @@ mod tests {
         let ((state, _rx), lanes) = seated(&desk);
         told(&desk, &lanes, &[], as_is);
         let order = buy(&state, "SPY");
-        // Alpaca's plan streams equity on this root's hub, so the sim rests or fills the buy.
-        let realtime = taji_plugin::vendor::ClassGrant {
-            access: Some(taji_brokerage::data_request::Access::Realtime),
-            ..Default::default()
-        };
-        let root = &state.bridge.as_ref().expect("a root").root;
-        let equity = [(InstrumentClass::Equity, Some(realtime))].into();
-        root.hub().seat_grants(taji_alpaca::provider(), equity);
+        streams(&state);
         let placed = placed(&desk, &lanes, ("echo", "desk/buyer"), intent(), order);
         assert!(placed.expect("placed")["outcome"]["Rejected"].is_null());
         let propose = || {

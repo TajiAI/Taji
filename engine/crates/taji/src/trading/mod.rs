@@ -4825,6 +4825,21 @@ mod tests {
         app.echoed.as_mut().expect("an echo").at = Instant::now() - ECHO_LINGER;
         app.rebuild("AMD", desk_id, Some(213.10));
         assert!(app.echoed.is_none(), "it ages out on the next rebuild");
+
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        seated_with_a_resting_order(&mut app, &rx, &rt, &sim_only(dir.path()));
+        let model = app.models()[0].clone();
+        let id = model.orders()[0].intent_id;
+        let changed = ModelEvent::Changed {
+            path: format!("trading/taji_sim/orders/{id}"),
+        };
+        app.on_event(&changed);
+        let answered = app.echoed.take().expect("the sim's answer");
+        assert_eq!(Some(answered.text), model.answer(id));
+        app.on_event(&changed);
+        assert!(app.echoed.is_none(), "the same answer is not posted twice");
     }
 
     /// Only an order node names an intent; the account and the plan are not

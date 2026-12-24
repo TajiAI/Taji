@@ -345,7 +345,8 @@ mod tests {
         let index = Index::read(&bench.desk.vault).expect("the index");
         let entry = &index.rows[&key("buyer").source()];
         assert!(entry.kernel.contains(&KernelWhy::ApprovalsOn));
-        assert!(!bench.in_force("buyer") || held(&bench, "buyer").contains_key(&Holder::Kernel));
+        assert!(!bench.in_force("buyer"));
+        assert!(held(&bench, "buyer").contains_key(&Holder::Kernel));
         assert_eq!(
             bench.asked(AGENT, "buyer", "resume"),
             (409, json!("live_closed"))

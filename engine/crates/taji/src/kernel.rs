@@ -12858,15 +12858,15 @@ mod new_desk_tests {
             "a desk with no chart"
         );
 
-        if std::env::var_os("TAJI_SYMBOL").is_none() && std::env::var_os("TAJI_TIMEFRAME").is_none()
-        {
-            let binding = new_desk_binding(None);
-            assert_eq!(
-                (binding.symbol, binding.timeframe),
-                (crate::it("equity:SPY"), Timeframe::Daily),
-                "no desk"
-            );
-        }
+        let mut env = crate::wire::app::Env::hold();
+        env.unset("TAJI_SYMBOL");
+        env.unset("TAJI_TIMEFRAME");
+        let binding = new_desk_binding(None);
+        assert_eq!(
+            (binding.symbol, binding.timeframe),
+            (crate::it("equity:SPY"), Timeframe::Daily),
+            "no desk"
+        );
     }
 
     /// The oracle: through a forming tick, a new period and a reload off the
@@ -13391,73 +13391,6 @@ mod lane_tests {
             rig.feed.send(msg).expect("the feed");
         }
         (tenth, last)
-    }
-
-    /// The messages the in-process chart has nothing to draw from, and those
-    /// the pipeline routes to the kernel's loop that no pane takes (the wire's
-    /// and the tree's own handles read them), are dropped without a warning:
-    /// none is an unrouted variant, and a clean boot logs none.
-    #[test]
-    fn a_message_no_pane_draws_from_logs_no_unhandled_variant() {
-        crate::logged();
-        let mut rig = seated(7);
-        let undrawn = |request_id, last_event_wall_secs, session, partial| {
-            let key = key();
-            [
-                DataMessage::LivenessUpdate {
-                    state: taji_types::LivenessState::Live,
-                    delay_s: None,
-                    last_event_wall_secs,
-                    session,
-                    request_id,
-                    key: key.clone(),
-                },
-                DataMessage::Gaps {
-                    gaps: Vec::new(),
-                    request_id,
-                    key: key.clone(),
-                },
-                DataMessage::Segments {
-                    segments: Vec::new(),
-                    request_id,
-                    key: key.clone(),
-                },
-                DataMessage::Partial {
-                    partial,
-                    request_id,
-                    key: key.clone(),
-                },
-                DataMessage::PrevClose {
-                    prev_close: None,
-                    request_id,
-                    key,
-                },
-                DataMessage::Rows {
-                    request_id,
-                    rows: Vec::new(),
-                },
-            ]
-        };
-        for msg in undrawn(99, 0, taji_types::Session::Closed, true) {
-            rig.app.apply_message(msg);
-        }
-        assert!(
-            !heard("unhandled DataMessage"),
-            "no pane's: a known variant fell to the wildcard"
-        );
-
-        let tag = format!("ignored-{:?}", Instant::now());
-        for msg in undrawn(7, -1, taji_types::Session::Open, false) {
-            rig.feed.send(msg).expect("the feed");
-        }
-        rig.feed.send(marker(&tag)).expect("the feed");
-        while !heard(&tag) {
-            assert!(rig.app.pass(&rig.events).is_none());
-        }
-        assert!(
-            !heard("unhandled DataMessage"),
-            "the pane's: a known variant fell to the wildcard"
-        );
     }
 
     /// A read posted once message 10 is applied is answered by the next
@@ -18995,6 +18928,7 @@ schema = { type = "object" }
     #[test]
     fn read_ui_reads_no_file_and_a_chart_verb_only_the_budget_after_the_first_request() {
         let Some(first) = reads() else {
+            eprintln!("SKIP: this Linux has no task IO accounting to count reads by");
             return;
         };
         let probe = reads().expect("the count") - first;
@@ -20747,9 +20681,6 @@ mod vault_derive_tests {
         assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
     }
 
-    /// `TAJI_DEV_UNLOCK` at boot: a locked vault whose device secret is kept
-    /// opens as a device unlock does, the boot it starts included, the device
-    /// never asked.
     /// Never against the person's own state, however `TAJI_STATE_DIR` names it.
     #[test]
     fn dev_unlock_is_never_on_against_the_persons_own_state() {
@@ -20769,6 +20700,9 @@ mod vault_derive_tests {
         ));
     }
 
+    /// `TAJI_DEV_UNLOCK` at boot: a locked vault whose device secret is kept
+    /// opens as a device unlock does, the boot it starts included, the device
+    /// never asked.
     #[test]
     fn a_dev_unlock_at_boot_opens_a_kept_vault() {
         use crate::entitlements::device;

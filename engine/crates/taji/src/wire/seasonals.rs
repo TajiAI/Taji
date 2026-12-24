@@ -278,7 +278,11 @@ mod tests {
             assert_eq!(body(&reply)["error"], "bad_ask", "{path}");
         }
         let unheld = ask(&hub, "/read/seasonals?symbols=equity:MSFT");
-        assert_ne!(unheld.status, 200, "a span not held");
-        assert!(body(&unheld)["error"].is_string(), "{}", body(&unheld));
+        assert_eq!(
+            (unheld.status, &body(&unheld)["error"]),
+            (409, &json!("fetch_first")),
+            "{}",
+            body(&unheld)
+        );
     }
 }

@@ -2805,11 +2805,13 @@ mod tests {
     /// which must delete its no-adapter entry.
     #[test]
     fn no_adapter_words_have_no_adapter() {
+        let _vendors = crate::wire::fixture::composed();
         let built: Vec<&str> = venues()
             .into_iter()
             .map(Venue::wire)
             .chain(capped().into_iter().map(|(p, _)| p.wire()))
             .collect();
+        assert!(built.contains(&taji_alpaca::provider().wire()), "{built:?}");
         for word in no_adapter()
             .iter()
             .flat_map(|row| std::iter::once(row.word).chain(row.unclassed.iter().map(|u| u.1)))

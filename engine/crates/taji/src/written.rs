@@ -4982,16 +4982,20 @@ marks = [
                 refused(&alone),
                 "[[ui.panes]] `mine.board` is drawn by `ui/plugin.tsx`, which this write does not hold: write it, its default export `definePlugin(...)`"
             );
+            let packed = |path: &str| {
+                format!(
+                    "`{path}` is a packed pane's file: a written pane is `ui/plugin.tsx`, which the kernel transforms, so leave it out"
+                )
+            };
             for path in ["ui/index.js", "ui/index.css", "UI/Index.js"] {
                 assert_eq!(
                     admitted(&alone, &[ENTRY, (path, "")]).unwrap_err(),
-                    format!(
-                        "`{path}` is a packed pane's file: a written pane is `ui/plugin.tsx`, which the kernel transforms, so leave it out"
-                    ),
+                    packed(path)
                 );
             }
-            assert!(
-                admitted(&bun(""), &[("ui/index.js", "")]).is_err(),
+            assert_eq!(
+                admitted(&bun(""), &[("ui/index.js", "")]).unwrap_err(),
+                packed("ui/index.js"),
                 "with no pane too"
             );
         }

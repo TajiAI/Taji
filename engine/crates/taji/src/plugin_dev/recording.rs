@@ -600,8 +600,9 @@ mod tests {
             .collect()
     }
 
-    /// Every file under `recording/` holds only keys its `$def` declares.
-    fn lines_lie_within_their_defs(dir: &Path) {
+    /// `recording/` holds a file for each of `fixtures`' products and no
+    /// other, each only keys its `$def` declares.
+    fn lines_lie_within_their_defs(dir: &Path, fixtures: &[(&str, &str)]) {
         let index: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.join("recording/index.json")).unwrap(),
         )
@@ -612,10 +613,13 @@ mod tests {
             ("depth", "DepthRow"),
             ("chains", "ChainRow"),
         ] {
-            let Ok(text) = std::fs::read_to_string(dir.join(format!("recording/{product}.jsonl")))
-            else {
+            let path = dir.join(format!("recording/{product}.jsonl"));
+            let given = fixtures.iter().any(|(name, _)| *name == product);
+            assert_eq!(path.is_file(), given, "{product}");
+            if !given {
                 continue;
-            };
+            }
+            let text = std::fs::read_to_string(path).unwrap();
             let declared = schema()["$defs"][def]["properties"].as_object().unwrap();
             for line in text.lines() {
                 let line: Value = serde_json::from_str(line).unwrap();
@@ -729,7 +733,7 @@ mod tests {
                 "{case}"
             );
             assert!(tmp.path().join("replay.py").is_file(), "{case}");
-            lines_lie_within_their_defs(tmp.path());
+            lines_lie_within_their_defs(tmp.path(), &files);
             let held = std::fs::read_to_string(tmp.path().join("recording/index.json")).unwrap();
             assert_eq!(held, index, "{case}");
         }
@@ -755,9 +759,10 @@ mod tests {
             "\"rows\":[{\"side\":\"bid\",\"level\":0,\"price\":\"1.5\",\"size\":\"3\"}]}\n",
             "{\"knowable_utc\":120,\"shut\":\"gone\",\"rows\":[]}\n",
         );
-        let (tmp, m) = laid(&[("depth", depth), ("trades", PRINT)], "*");
+        let files = [("depth", depth), ("trades", PRINT)];
+        let (tmp, m) = laid(&files, "*");
         assert_eq!(by_order(&m), ["future depth live"]);
-        lines_lie_within_their_defs(tmp.path());
+        lines_lie_within_their_defs(tmp.path(), &files);
         let depth = std::fs::read_to_string(tmp.path().join("recording/depth.jsonl")).unwrap();
         let lines: Vec<Value> = depth
             .lines()

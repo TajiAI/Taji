@@ -4759,6 +4759,12 @@ mod tests {
             let mut seg = on(&trend, json!({"when": "crosses"}), &sets, FRI_1030).expect("binds");
             assert_eq!(seg.message(), "SPY, 1D Crossing trendline");
             assert_eq!(
+                level(&mut seg, &sets, &[open(2, 29), open(3, 1), open(3, 4)]),
+                Ok(Level::Price(102.0)),
+                "a trend line at b"
+            );
+            assert_eq!(trip(&mut seg, 101.0, &[], 1, &ny()), None, "seeds below");
+            assert_eq!(
                 level(&mut seg, &sets, &days()),
                 Err(Unready::Waiting(
                     "the forming bar is past the trendline's end".into()
@@ -4766,7 +4772,7 @@ mod tests {
             );
             assert_eq!(seg.level, None, "a trend line past b");
             assert_eq!(
-                trip(&mut seg, 1e9, &[], 1, &ny()),
+                trip(&mut seg, 1e9, &[], 2, &ny()),
                 None,
                 "no level, no fire"
             );
@@ -6023,16 +6029,35 @@ mod tests {
             defs::drawn(&col, (def.offsets)(&params).expect("offsets")[at])
         }
 
+        /// A store and a chart no pass has run over.
+        fn fresh() -> (crate::indicators::Store, taji_chart::ChartEngine) {
+            (
+                crate::indicators::Store::new(IndicatorHost::of(defs::DEFS)),
+                taji_chart::ChartEngine::new(800.0, 600.0),
+            )
+        }
+
         /// The instance store after a pass over a live chart on `w`'s series
         /// holding `bars`, `w`'s slots set as the kernel sets an active one's.
         fn computed(w: &Watch, bars: &[Bar]) -> crate::indicators::Store {
+            let (mut store, mut engine) = fresh();
+            compute(&mut store, &mut engine, w, bars);
+            store
+        }
+
+        /// [`computed`]'s pass, over a store and a chart kept between them.
+        fn compute(
+            store: &mut crate::indicators::Store,
+            engine: &mut taji_chart::ChartEngine,
+            w: &Watch,
+            bars: &[Bar],
+        ) {
             let active = Watch {
                 state: State::Active,
                 ..w.clone()
             };
             let watched = watched(DeskId::new(), std::slice::from_ref(&active));
             let series = watched.first().expect("a plot").series.clone();
-            let mut engine = taji_chart::ChartEngine::new(800.0, 600.0);
             engine.set_data(
                 bars.iter()
                     .map(|b| taji_types::OHLCV {
@@ -6047,16 +6072,16 @@ mod tests {
                     })
                     .collect(),
             );
-            let mut store = crate::indicators::Store::new(IndicatorHost::of(defs::DEFS));
             store.set_watched(watched);
+            let reload = crate::indicators::Event::Reload;
+            store.event(&series, &reload, engine.bars(), false);
             let pane = crate::indicators::Pane {
                 id: 1,
                 series,
-                engine: &engine,
+                engine,
                 live: true,
             };
             store.pass(&[pane], &[], std::time::Instant::now());
-            store
         }
 
         /// One poll over closed `bars` at `spot`, the slots read off the store:
@@ -6067,12 +6092,22 @@ mod tests {
             spot: f64,
             now: i64,
         ) -> (Option<Unready>, Option<Fired>) {
-            w.level = None;
             let store = computed(w, bars);
             // Each poll's store is built afresh, not a reload the kernel's
             // store would see: the side alone is judged.
             w.reloads = None;
-            let plots = slots(&store, w);
+            polled_off(&store, w, spot, now)
+        }
+
+        /// [`poll`] off `store` as it stands.
+        fn polled_off(
+            store: &crate::indicators::Store,
+            w: &mut Watch,
+            spot: f64,
+            now: i64,
+        ) -> (Option<Unready>, Option<Fired>) {
+            w.level = None;
+            let plots = slots(store, w);
             let (why, closes) = replot(
                 w,
                 plots,
@@ -6317,6 +6352,8 @@ mod tests {
             let mut w = watching(json!({"symbol": "equity:SPY", "when": "crosses", "price": ind("ema", json!({"period": 20}), "ema")}))
                 .expect("binds");
             let bars = daily(300);
+            assert_eq!(poll(&mut w, &bars, 1e9, 1), (None, None), "seeds above");
+            w.reloads = None;
             let store = computed(&w, &bars);
             let plots = slots(&store, &mut w);
             let (why, _) = replot(
@@ -6335,7 +6372,7 @@ mod tests {
                 other => panic!("{other:?}"),
             }
             assert_eq!(w.of_value, None);
-            assert_eq!(trip(&mut w, 1.0, &[], 1, &ny()), None);
+            assert_eq!(trip(&mut w, 1.0, &[], 2, &ny()), None);
         }
 
         #[test]
@@ -6553,15 +6590,19 @@ mod tests {
             assert_eq!(w.message(), "rsi (14) Greater Than 60.00 on SPY, 1D");
         }
 
-        /// A vendor's rewrite of a bar mid-history, the ends unchanged, recomputes the plot.
+        /// A vendor's rewrite of a bar mid-history, the ends unchanged, recomputes
+        /// the plot in the store that held it.
         #[test]
         fn a_mid_history_rewrite_recomputes_the_plot() {
             let mut w = watching(json!({"symbol": "equity:SPY", "when": "above", "of": ind("ema", json!({"period": 50}), "ema"), "price": 1}))
                 .expect("binds");
             let mut bars = daily(300);
-            assert_eq!(poll(&mut w, &bars, 100.0, 1).0, None);
+            let (mut store, mut engine) = fresh();
+            compute(&mut store, &mut engine, &w, &bars);
+            assert_eq!(polled_off(&store, &mut w, 100.0, 1).0, None);
             bars[280].close += 50.0;
-            assert_eq!(poll(&mut w, &bars, 100.0, 2).0, None);
+            compute(&mut store, &mut engine, &w, &bars);
+            assert_eq!(polled_off(&store, &mut w, 100.0, 2).0, None);
             let ema = *direct("ema", json!({"period": 50}), "ema", &bars)
                 .last()
                 .unwrap();

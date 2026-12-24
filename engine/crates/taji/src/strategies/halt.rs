@@ -503,6 +503,7 @@ pub(crate) mod tests {
             let mut bench = Bench::new(as_is);
             armed_locally(&mut bench, "buyer");
             let first = bench.act(TOKEN, "buyer", "halt", first);
+            assert_eq!(told_by(&bench, "person").len(), 1, "{stands}: at once");
             let second = bench.act(TOKEN, "buyer", "halt", json!({"reason": "second"}));
             assert_eq!((first.0, second.0), (200, 200), "{stands}");
             assert_eq!(second.1["reason"], stands);

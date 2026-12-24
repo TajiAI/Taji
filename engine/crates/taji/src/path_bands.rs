@@ -387,8 +387,7 @@ mod tests {
                 if at_least == 0 {
                     assert_eq!(band.lines.len(), whole, "{case}");
                 } else {
-                    assert!(band.lines.len() < whole, "{case}");
-                    assert!(band.lines.len() * bands.len() <= 500_000, "{case}");
+                    assert_eq!(band.lines.len(), 499_000 / bands.len(), "{case}");
                 }
                 for (day, got) in days.iter().zip(&band.lines) {
                     let line = first.iter().find(|l| l.at == day.at).unwrap();

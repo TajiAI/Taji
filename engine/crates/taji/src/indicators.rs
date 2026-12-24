@@ -13935,6 +13935,7 @@ value: NumberColumn = d.number(p, "value");"#,
     fn leads_with(store: &Store, id: ObjectId, want: &[Vec<f64>]) {
         let read = store.read(id).unwrap();
         assert_eq!(read.fault, None);
+        assert!(read.columns.len() >= want.len(), "a column missing");
         for (got, want) in read.columns.iter().zip(want) {
             bitwise(got, want);
         }
@@ -14797,10 +14798,6 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
             .collect()
     }
 
-    /// `engine` over `all[..200]` holding `macd`, a MACD binding over
-    /// `params`, and an alert on its hist crossing 0: the slot reads the
-    /// binding's instance, and over `all[200..]`'s ticks and closes fires on
-    /// the first event whose last hist changes sign, its `of_value` that hist.
     /// A study's series of a built-in and of a script equal the chart
     /// binding's rows over one span, bit for bit, and over a prefix are the
     /// whole span's prefix; a script reading an anchor is the named gap.
@@ -14972,6 +14969,10 @@ op: Series = d.bars("op").interval("1h").asof(Asof::Open).done();"#;
         assert!(why.ends_with("not yet"), "{why}");
     }
 
+    /// `engine` over `all[..200]` holding `macd`, a MACD binding over
+    /// `params`, and an alert on its hist crossing 0: the slot reads the
+    /// binding's instance, and over `all[200..]`'s ticks and closes fires on
+    /// the first event whose last hist changes sign, its `of_value` that hist.
     fn hist_alert_fires_on_its_sign_change(
         all: &[OHLCV],
         mut engine: ChartEngine,

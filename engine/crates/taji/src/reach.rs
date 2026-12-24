@@ -559,6 +559,7 @@ pub(crate) mod tests {
             .table(desk.desk, desk.dir.path(), &desk.id)
             .unwrap();
         assert_eq!(read.computed_utc, 2_000);
+        store(desk.dir.path(), &ranked("../x", 1, 1));
         assert!(
             desk.reach
                 .table(desk.desk, desk.dir.path(), "../x")

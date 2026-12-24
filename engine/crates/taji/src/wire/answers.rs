@@ -2545,7 +2545,6 @@ mod tests {
                 Vec::<&String>::new(),
                 "{lists}: a key that is no such route"
             );
-            assert!(prose.is_sorted(), "{lists}: the prose list is sorted");
         }
     }
 

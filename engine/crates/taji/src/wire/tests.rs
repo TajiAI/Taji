@@ -1972,8 +1972,6 @@ pub(super) fn head(addr: SocketAddr, request: &str) -> Vec<String> {
     }
 }
 
-/// A page on another origin that reaches the port through a rebound name
-/// carries that name as its `Host`.
 /// A frames host is one CSP- and DNS-safe label per plugin id: `_` and `-`
 /// escaped, so `gate_tick`'s host is `gate-0tick` and no two ids share one,
 /// and a label off that form names no plugin.
@@ -5820,8 +5818,8 @@ async fn a_models_refusal_is_answered_in_its_own_words() {
         "{body}",
     );
     assert_eq!(
-        json(&get(addr, &format!("/read/{draft}")).1)["stop"],
-        Value::Null,
+        json(&get(addr, &format!("/read/{draft}")).1)["pairs"],
+        json!([]),
         "a refused edit was applied anyway",
     );
 }
@@ -10673,6 +10671,8 @@ struct TestApp {
     notes: Vec<taji_pane_layout::Note>,
     /// The active Desk's watches, as `WatchAdd` seats them.
     watches: Vec<taji_pane_layout::Watch>,
+    /// The active Desk's bound columns, as `SeriesAdd` seats them.
+    series: Vec<(taji_pane_layout::SeriesRecord, crate::series::Bound)>,
     /// The active Desk's chart panes, row-major.
     panes: Vec<taji_chart::PaneId>,
     /// Every app verb the wire handed over, in order.
@@ -10977,16 +10977,41 @@ impl TestApp {
             }
             // The wire's half is the route and the body; what a registered
             // column resolves to and what a watch trips on are the app's.
-            AppVerb::SeriesAdd { desk, pane_id, .. } => {
+            // Every name binds to `pair_table`.
+            AppVerb::SeriesAdd {
+                desk,
+                pane_id,
+                dataset,
+                column,
+            } => {
                 self.row(desk)?;
-                Ok(super::to_wire(crate::tree::NewSeriesBinding {
-                    id: taji_types::ids::mint("series").to_string(),
-                    node: format!("desk/{desk}/chart/{pane_id}/indicators"),
+                let (provenance, table) = pair_table();
+                let record = taji_pane_layout::SeriesRecord {
+                    id: taji_chart_objects::ObjectId::new(),
+                    pane_id,
+                    dataset,
+                    column: column.unwrap_or_else(|| table.columns[0].clone()),
+                };
+                let answered = super::to_wire(crate::tree::NewSeriesBinding {
+                    id: record.id.0.to_string(),
+                    node: format!("desk/{desk}/chart/{pane_id}/indicators/{}", record.id.0),
                     aligned: 0,
-                }))
+                });
+                let bound = crate::series::Bound {
+                    dataset_id: provenance.id,
+                    available: None,
+                    arrived: Vec::new(),
+                    table,
+                    column: 0,
+                    released: Arc::default(),
+                    stepped: crate::series::Stepped::default(),
+                };
+                self.series.push((record, bound));
+                Ok(answered)
             }
-            AppVerb::SeriesRemove { desk, .. } => {
+            AppVerb::SeriesRemove { desk, id } => {
                 self.row(desk)?;
+                self.series.retain(|(record, _)| record.id != id);
                 Ok(json!({ "node": format!("desk/{desk}/series") }))
             }
             AppVerb::WatchAdd { desk, body } => {
@@ -11418,6 +11443,7 @@ fn app_wire(changes: &Stamper, id: Option<DeskId>) -> (SocketAddr, Arc<Mutex<Tes
         databento: Value::Null,
         notes: Vec::new(),
         watches: Vec::new(),
+        series: Vec::new(),
         panes: vec![1, 2],
         heard: Vec::new(),
         accounts: test_accounts(),
@@ -11435,6 +11461,7 @@ fn app_wire(changes: &Stamper, id: Option<DeskId>) -> (SocketAddr, Arc<Mutex<Tes
                     .with_meta(row.unwrap_or_else(|| meta(active)))
                     .with_notes(&app.notes)
                     .with_watches(&app.watches)
+                    .with_series(&app.series)
                     .with_path(app.paths.get(&active).cloned())
                     .with_data(
                         Store::new(app.dir.path().join("store")),
@@ -11703,15 +11730,22 @@ fn a_series_add_read_and_remove_answer_their_types() {
     let (status, body) = post(
         addr,
         &format!("/verb/desk/{id}/series/add"),
-        r#"{"pane_id":1,"dataset":"series:vix"}"#,
+        r#"{"pane_id":2,"dataset":"Series:PAIR","column":"low"}"#,
     );
     assert_eq!(status, 200, "{body}");
+    let added = json(&body);
     let (status, body) = get(addr, &format!("/read/desk/{id}/series"));
-    assert_eq!((status, json(&body)), (200, json!([])));
-    let body = json!({ "id": taji_types::ids::mint("series").to_string() }).to_string();
+    let row = json!({
+        "id": added["id"], "node": added["node"], "pane_id": 2,
+        "dataset": "series:pair", "column": "low", "dataset_id": "series:pair@1",
+    });
+    assert_eq!((status, json(&body)), (200, json!([row])));
+    let body = json!({ "id": added["id"] }).to_string();
     let (status, answered) = post(addr, &format!("/verb/desk/{id}/series/remove"), &body);
     assert_eq!(status, 200, "{answered}");
     assert_eq!(json(&answered)["node"], format!("desk/{id}/series"));
+    let (status, body) = get(addr, &format!("/read/desk/{id}/series"));
+    assert_eq!((status, json(&body)), (200, json!([])));
 }
 
 /// Symbol notes' three verbs reach the Desk's row: a 400 for an empty text, a
@@ -15044,7 +15078,7 @@ fn the_stage_is_set_over_the_wire_to_paper_or_live() {
 #[test]
 fn a_report_is_written_through_the_app_and_its_ask_checked_first() {
     let changes = Stamper::booted();
-    let (addr, _app) = app_wire(&changes, Some(desk_id()));
+    let (addr, app) = app_wire(&changes, Some(desk_id()));
 
     let (status, body) = post(
         addr,
@@ -15062,6 +15096,15 @@ fn a_report_is_written_through_the_app_and_its_ask_checked_first() {
     assert_eq!(status, 400, "{body}");
     let (status, body) = post(addr, "/verb/report/write", r#"{"kind":"bug","words":"x"}"#);
     assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        app.lock().expect("the app").heard,
+        [AppVerb::Report(crate::report::Report {
+            kind: crate::report::ReportKind::Issue,
+            words: "the chart is blank".into(),
+            diagnosis: None,
+            desk_id: None,
+        })]
+    );
 }
 
 /// A path that names no node is 404, never quietly answered: a word nothing
@@ -19119,22 +19162,26 @@ impl HistoryPlane for Instrumented {
 
 /// The sim row and an Alpaca paper row, over a sim model reading `plane`.
 async fn instrumented(plane: Instrumented) -> (tempfile::TempDir, WireRoot, TradingNode) {
-    let _vendors = crate::wire::fixture::composed();
     let (dir, mut model) = sim_model().await;
     model.set_quotes(Arc::new(plane));
+    (dir, beside_alpaca(), live(&model).expect("a node"))
+}
+
+/// The sim row and Alpaca's paper one, both bound.
+fn beside_alpaca() -> WireRoot {
+    let _vendors = crate::wire::fixture::composed();
     let mut link = sim_link();
     link["accounts"]
         .as_array_mut()
         .expect("the rows")
         .push(json!({ "id": "alpaca_paper_0000", "brokerage": "alpaca", "live": false, "alias": "a", "bound": true, "approved": true, "classes": classes("alpaca") }));
-    let root = WireRoot {
+    WireRoot {
         plugins: crate::plugin::Plugins(Vec::new()),
         abouts: Vec::new(),
         fields: Vec::new(),
         link,
         ..app_root(None)
-    };
-    (dir, root, live(&model).expect("a node"))
+    }
 }
 
 const NOTIONAL_BUY: &str = r#"{"kind":{"Order":{"instrument":{"Equity":{"symbol":"RKLB"}},"side":"Buy","qty":"0","entry":"Market","tif":"Day","notional":"100"}}}"#;
@@ -19604,9 +19651,10 @@ async fn an_order_its_own_words_or_its_row_rule_out_is_400_and_never_placed() {
 }
 
 /// A named row is weighed on its own venue's facts, once per order, and
-/// refused 409 `no_route` at every door in one sentence, never reaching a
-/// model: a notional order where Alpaca answers `fractionable: false`, a limit
-/// off its published ladder. A price on its 4-decimal rung under $1 passes.
+/// refused 409 `no_route` at every door in one sentence, never reaching the
+/// row's model: a notional order where Alpaca answers `fractionable: false`, a
+/// limit off its published ladder. One share, and a price on its 4-decimal
+/// rung under $1, pass: placed last, the row's journal holds that order alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_named_row_its_instrument_refuses_is_409_at_every_door_before_any_order() {
     let equity = taji_brokerage::InstrumentClass::Equity;
@@ -19627,26 +19675,30 @@ async fn a_named_row_its_instrument_refuses_is_409_at_every_door_before_any_orde
             Instrumented::new(),
             r#"{"account":"alpaca_paper_0000","kind":{"Order":{"instrument":{"Equity":{"symbol":"RKLB"}},"side":"Buy","qty":"0","entry":"Market","tif":"Day","notional":"100"}}}"#.to_string(),
             "this name trades whole shares only",
-            None,
+            ask("10.00"),
         ),
         (
             ladder,
             ask("10.005"),
             "10.005 is off the tick of 0.01",
-            Some(ask("0.5012")),
+            ask("0.5012"),
         ),
     ] {
         let reads = plane.reads.clone();
-        let (_dir, root, trading) = instrumented(plane).await;
+        let root = beside_alpaca();
+        let hub = taji_trading::hub::Hub::quiet(tokio::runtime::Handle::current());
+        let armed = taji_trading::config::Armed::sim(&hub);
+        let (_dir, orders, mut models) =
+            armed_models(&hub, vec![("alpaca_paper_0000", armed)]).await;
+        models[0].set_quotes(Arc::new(plane));
+        for symbol in ["F", "RKLB"] {
+            models[0].mark(symbol, Decimal::TEN, taji_types::clock::now());
+        }
+        let trading = TradingNode::live(models, BTreeMap::new());
         for verb in ["route", "preview", "place"] {
             let reply =
                 tokio::task::block_in_place(|| order_door(&root, &trading, equity, verb, &refused));
             assert_eq!(reply.status, 409, "{verb}: {reason}");
-            let orders = trading.read(&format!("trading/{ACCOUNT}/orders"));
-            assert!(
-                orders.is_none_or(|rows| rows.as_array().is_none_or(Vec::is_empty)),
-                "{verb}: {reason}: no order row"
-            );
             let said: Value = serde_json::from_slice(&reply.body).expect("json");
             assert_eq!(said["error"], "no_route", "{verb}: {said}");
             assert_eq!(said["reason"], reason, "{verb}: {said}");
@@ -19656,15 +19708,15 @@ async fn a_named_row_its_instrument_refuses_is_409_at_every_door_before_any_orde
             3,
             "{reason}: one read an order"
         );
-        if let Some(passes) = passes {
-            let reply = tokio::task::block_in_place(|| preview_of(&root, &trading, &passes));
-            assert_eq!(
-                reply.status,
-                200,
-                "{}",
-                String::from_utf8_lossy(&reply.body)
-            );
+        let mut placed = Value::Null;
+        for (verb, status) in [("preview", 200), ("place", 202)] {
+            let reply =
+                tokio::task::block_in_place(|| order_door(&root, &trading, equity, verb, &passes));
+            placed = serde_json::from_slice(&reply.body).expect("json");
+            assert_eq!(reply.status, status, "{reason}: {verb}: {placed}");
         }
+        let held = journaled(&orders, "alpaca_paper_0000").await;
+        assert_eq!(json!(held), json!([placed["intent_id"]]), "{reason}");
     }
 }
 
@@ -29009,6 +29061,20 @@ async fn an_intent_id_places_its_one_order_once_on_each_door() {
             );
         }
     }
+    // An account's orders go out in turn, so once the last is the venue's, each sent took its permit.
+    let last = placed[2];
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::block_in_place(|| {
+        taji_types::testing::until("the last order is the venue's", || {
+            let view = runtime.block_on(root.read_model().refolded(ACCOUNT));
+            view.is_some_and(|view| view.orders[&last].lifecycle.order_id().is_some())
+        });
+    });
+    assert_eq!(
+        gate.available_permits(),
+        100 - placed.len(),
+        "one POST a door"
+    );
     let mut held = journaled(&root, ACCOUNT).await;
     held.sort_unstable();
     placed.sort_unstable();
