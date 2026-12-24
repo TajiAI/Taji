@@ -75,5 +75,14 @@ function shown(param: ViewParam): string {
 /** A sentence with each param as its control shows it, its figures' braces left. */
 export const spoken = (text: string, params: Record<string, ViewParam>): string => put(text, namedIn(text, params), (name) => shown(params[name]!));
 
+/** Every node of `root`, each before its children. */
+export const nodesOf = (root: ViewNode): ViewNode[] => [root, ...("children" in root ? root.children : root.type === "repeat" ? [root.template] : []).flatMap(nodesOf)];
+
+/** What a `set_param` act's button says: the param by its control's label, `value` as that control would show it. */
+export function setWords({ params, root }: ViewProps, name: string, value: ParamValue): string {
+  const label = nodesOf(root).map((node) => "param" in node && node.param === name && node.label).find(Boolean);
+  return `Set ${label || name} to ${shown({ ...params![name]!, default: value } as ViewParam)}`;
+}
+
 /** A number param's step: its own, else whole numbers, or hundredths of a range too short for them. */
 export const stepOf = ({ min, max, step }: { min?: number | null; max?: number | null; step?: number | null }): number => step ?? (min != null && max != null && max - min <= 5 ? (max - min) / 100 : 1);

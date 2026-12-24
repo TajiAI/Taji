@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { setProviders } from "@taji/kit/link/forms";
 import { answered, mountIn, press, registerDom, until } from "@taji/kit/test/dom";
 import type { RowsBody } from "@taji/plugin";
-import type { ViewNode, ViewProps } from "./spec";
+import type { ViewAction, ViewNode, ViewProps } from "./spec";
 import { CONDOR, EARNINGS, GAMMA, HIGH, LIKE_THIS, REPORT, VALUATION } from "./view.fake";
 
 registerDom();
@@ -100,8 +100,8 @@ function Host({ Body, answer, onParam }: { Body: typeof View; answer: boolean; o
   return <Body deskId="d" chart={CHART} place="d/7" paneId={7} props={props} active maximized={false} onMaximize={null} onParam={onParam} linked={false} />;
 }
 /** The view drawn and its reads answered; `unread`, some never are. */
-async function mount(props: ViewProps, { Body = View as typeof View, answer = false, unread = false, shown = true, onParam = undefined as ((name: string, value: unknown) => void) | undefined } = {}) {
-  node(LAYOUT, answer ? { panes: [], answers: [{ pane_id: 7, kind: "taji.view", props }] } : { panes: [{ paneId: 7, kind: "taji.view", props }], answers: [] });
+async function mount(props: ViewProps, { Body = View as typeof View, answer = false, unread = false, shown = true, provider = undefined as string | undefined, onParam = undefined as ((name: string, value: unknown) => void) | undefined } = {}) {
+  node(LAYOUT, answer ? { panes: [], answers: [{ pane_id: 7, kind: "taji.view", props, provider }] } : { panes: [{ paneId: 7, kind: "taji.view", props, provider }], answers: [] });
   const host = await mountIn(
     <QueryClientProvider client={queryClient}>
       <PaneShown value={shown}>
@@ -1207,3 +1207,33 @@ test("a pane with no props says so; view.css leaves the scrolling to the pane's 
   expect(css).toContain(".stv-foot{display:none}");
   expect(css).toContain(":is(.ans-frame,.ans-sheet) .stv-foot{display:flex}");
 });
+
+for (const [where, how] of [["an answer's foot", { answer: true, eject: "stock.view.eject_answer" }], ["its pane's head", { Body: ViewTools as unknown as typeof View, eject: "stock.view.eject" }]] as const)
+  test(`Eject hands on the provider the pane is pinned to: from ${where}`, async () => {
+    const { eject, ...at } = how;
+    const host = await mount(HIGH, { ...at, provider: "yahoo", unread: true });
+    await press(eid(host, eject));
+    await until(() => posts.length === 1);
+    expect(String(posts[0]!.body.tsx).match(/provider: "yahoo"/g)).toHaveLength(3);
+  });
+
+const ROWS: ViewProps = {
+  params: { sym: { type: "symbol", default: "equity:NVDA" }, mode: { type: "select", default: "a", options: [{ value: "a" }, { value: "b", label: "Wide" }] }, on: { type: "toggle", default: false } },
+  root: {
+    type: "stack",
+    children: [
+      { type: "symbol_input", param: "sym", label: "Symbol" },
+      { type: "segmented", param: "mode", label: "Width" },
+      ...([["sym", "equity:AMD"], ["mode", "b"], ["on", true]] as const).map(([param, value]): ViewNode => ({ type: "card", children: [], action: { type: "set_param", param, value } })),
+      ...(["set_symbol", "stage_draft"] as const).map((type): ViewNode => ({ type: "repeat", source: { product: "movers" }, template: { type: "card", children: [], action: { type, symbol: { column: "symbol" }, side: "buy" } as ViewAction } })),
+    ],
+  },
+};
+
+for (const [how, Body] of [["the view", View], ["the pane it ejects as", ejected(ROWS)]] as const)
+  test(`a row with no symbol offers no act on it, and a button that sets a param says it as its control does: ${how}`, async () => {
+    serve("movers", {}, [{ symbol: null }, { symbol: "equity:ZLM" }]);
+    const host = await mount(ROWS, { Body });
+    const said = (name: string) => [...host.querySelectorAll(`[data-eid="${name}"]`)].map((one) => one.textContent!.replace("  ", " "));
+    expect([said("view.set_symbol"), said("view.stage_draft"), said("view.set_param")]).toEqual([["Show ZLM"], ["Draft buy ZLM"], ["Set Symbol to AMD", "Set Width to Wide", "Set on to on"]]);
+  });

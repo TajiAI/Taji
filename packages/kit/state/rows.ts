@@ -16,6 +16,9 @@ export type ArrowRow = Record<string, unknown>;
  *  more left, the ask naming no `limit`. Each is absent where there is none. */
 export type RowsBody = { rows: ArrowRow[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string; missing?: { symbol: string; reason: string }[]; fields?: Record<string, { unit?: string; doc?: string; decimal?: true; calc?: string }>; follows?: string[]; feed?: Record<string, string>; delay_s?: Record<string, number>; cut?: number };
 
+/** Whether a pane pinned to a provider reads `product` from it: a plugin's own (`<id>.<name>`) is its plugin's alone to serve, and `calc` is of no provider. */
+export const pinnable = (product: string): boolean => product !== "calc" && !product.includes(".");
+
 /** The reads whose answer moves with a symbol's price, a plugin's own beside them; any other stands for the day. */
 const MOVING: ReadonlySet<string> = new Set(["bars", "calc", "chains", "quotes", "statistics", "trades"]);
 

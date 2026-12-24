@@ -1,8 +1,8 @@
 // A view as the TSX of a pane of its own, `ui/plugin.tsx` of a provisional plugin: its tree as JSX over the kit's parts, those the
 // window draws it with, each param a `usePaneState`. The same props give the same text.
-import { moves } from "@taji/kit/state/rows";
+import { moves, pinnable } from "@taji/kit/state/rows";
 import type * as Kit from "@taji/plugin/kit";
-import { named, namedIn, stepOf, type ParamValue, type ViewAction, type ViewBinding, type ViewLevel, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
+import { named, namedIn, nodesOf, setWords, stepOf, type ViewAction, type ViewBinding, type ViewLevel, type ViewNode, type ViewParam, type ViewProps, type ViewSource, type ViewSymbol } from "./spec";
 
 const RESERVED = "break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield await row undefined arguments eval definePlugin usePaneState textOf one".split(" ");
 
@@ -16,8 +16,9 @@ const literal = (value: unknown): string =>
     : value !== null && typeof value === "object"
       ? object(Object.entries(value).flatMap(([key, one]) => (one == null ? [] : [[key, literal(one)] as const])))
       : json(value);
-const key = (name: string) => (/^[A-Za-z_]\w*$/.test(name) ? name : json(name));
-const object = (fields: (readonly [string, string])[]) => (fields.length ? `{ ${fields.map(([name, code]) => (name === code ? name : `${key(name)}: ${code}`)).join(", ")} }` : "{}");
+// `__proto__: …` in a literal sets the prototype and no field.
+const key = (name: string) => (name === "__proto__" ? '["__proto__"]' : /^[A-Za-z_]\w*$/.test(name) ? name : json(name));
+const object = (fields: (readonly [string, string])[]) => (fields.length ? `{ ${fields.map(([name, code]) => (name === code && key(name) === name ? name : `${key(name)}: ${code}`)).join(", ")} }` : "{}");
 /** A select's options, each with what its control calls it. */
 const optionsOf = ({ options }: Extract<ViewParam, { type: "select" }>) => options.map(({ value, label }) => ({ value, label: label ?? value }));
 /** An attribute: `true` by its name alone, a plain string quoted, else in braces. */
@@ -35,6 +36,9 @@ class Writer {
   private readonly taken = new Set(RESERVED);
   private readonly names: Record<string, string>;
   private readonly params: Record<string, ViewParam>;
+  private readonly view: ViewProps;
+  /** The provider the pane is pinned to, null on Auto. */
+  private readonly pin: string | null;
   /** What it imports of `@taji/plugin`. */
   readonly plugin = new Set(["definePlugin"]);
   /** The parts written. */
@@ -42,7 +46,10 @@ class Writer {
   /** Whether what is being written stands on a row of an `Each`, and whether it used it. */
   private row = { in: false, used: false };
 
-  constructor(params: Record<string, ViewParam>) {
+  constructor(view: ViewProps, pin: string | null) {
+    this.view = view;
+    this.pin = pin;
+    const { params = {} } = view;
     this.params = params;
     this.names = Object.fromEntries(Object.keys(params).map((name) => [name, this.free(camel(name), (one) => [one, setter(one)])]));
   }
@@ -107,12 +114,13 @@ class Writer {
     return `\`${out}${plain(word.slice(at))}\``;
   }
 
-  private words(words: Record<string, string> = {}): string {
+  private words(words: Record<string, string>): string {
     return object(Object.entries(words).map(([key, word]) => [key, this.word(word)]));
   }
 
-  source({ product, words }: ViewSource): string {
-    const code = object([["product", json(product)], ...(words && Object.keys(words).length ? [["words", this.words(words)] as const] : [])]);
+  source({ product, words: own = {} }: ViewSource): string {
+    const words = this.pin !== null && pinnable(product) && !Object.hasOwn(own, "provider") ? { ...own, provider: this.pin } : own;
+    const code = object([["product", json(product)], ...(Object.keys(words).length ? [["words", this.words(words)] as const] : [])]);
     const held = this.reads.get(code);
     if (held) return held.name;
     const name = this.free(camel(product.split(/[./]/).at(-1)!));
@@ -129,19 +137,24 @@ class Writer {
     return product ? `{ ...${this.source({ product, words })}, column: ${json(column)} }` : `{ ${this.onRow()}, column: ${json(column)} }`;
   }
 
+  private cell(column: string): string {
+    return `${this.onRow()}${/^[A-Za-z_]\w*$/.test(column) ? `.${column}` : `[${json(column)}]`}`;
+  }
+
   private symbol(symbol: ViewSymbol): string {
-    if (typeof symbol !== "string") return `String(${this.onRow()}${/^[A-Za-z_]\w*$/.test(symbol.column) ? `.${symbol.column}` : `[${json(symbol.column)}]`})`;
+    if (typeof symbol !== "string") return `String(${this.cell(symbol.column)})`;
     const name = symbol.slice(1);
     return symbol.startsWith("$") && Object.hasOwn(this.params, name) ? this.param(name) : json(symbol);
   }
 
   private action(action: ViewAction | null | undefined): string[] {
     if (!action) return [];
-    if (action.type === "set_param") return [this.tag("Do", [["eid", json("view.set_param")], ["onClick", `() => ${this.setting(action.param)}(${json(action.value)})`]], [text(setWords(action.param, action.value))])];
-    if (action.type === "set_symbol") return [this.tag("Show", [["symbol", this.symbol(action.symbol)]])];
+    if (action.type === "set_param") return [this.tag("Do", [["eid", json("view.set_param")], ["onClick", `() => ${this.setting(action.param)}(${json(action.value)})`]], [text(setWords(this.view, action.param, action.value))])];
     if (action.type === "ask_draft") return [this.tag("AskAgent", [["text", json(action.text)], ["row", this.row.in ? this.onRow() : null]])];
     const amount = (said: string | null | undefined) => (said == null ? null : this.word(said));
-    return [this.tag("DraftOrder", [["symbol", this.symbol(action.symbol)], ["side", json(action.side)], ["qty", amount(action.qty)], ["price", amount(action.price)]])];
+    const symbol = this.symbol(action.symbol);
+    const act = action.type === "set_symbol" ? this.tag("Show", [["symbol", symbol]]) : this.tag("DraftOrder", [["symbol", symbol], ["side", json(action.side)], ["qty", amount(action.qty)], ["price", amount(action.price)]]);
+    return [typeof action.symbol === "string" ? act : `{${this.cell(action.symbol.column)} != null && ${act}}`];
   }
 
   /** `code` with the act a press of it does beside it. */
@@ -228,17 +241,11 @@ class Writer {
 
 const setter = (name: string) => `set${name[0]!.toUpperCase()}${name.slice(1)}`;
 
-/** What a `set_param` act's button says. */
-export const setWords = (param: string, value: ParamValue) => `Set ${param} to ${value}`;
-
 /** An id for the pane a view ejects as: its title's words, `view-spx-gamma`. */
 export const viewId = ({ title }: ViewProps): string => ["view", ...(title ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? []].join("-").slice(0, 32).replace(/-$/, "");
 
 /** The label a manifest takes: 40 characters at most. */
 export const labelOf = ({ title }: ViewProps): string => [...(title?.trim() || "View")].slice(0, 40).join("");
-
-/** Every node of `root`, each before its children. */
-const nodesOf = (root: ViewNode): ViewNode[] => [root, ...("children" in root ? root.children : root.type === "repeat" ? [root.template] : []).flatMap(nodesOf)];
 
 const drafts = (node: ViewNode) => "action" in node && node.action?.type === "stage_draft";
 
@@ -290,8 +297,9 @@ export function readsOf({ root }: ViewProps): string[] {
   return [...new Set(products)].filter((product) => product != null && !product.includes("/")).sort() as string[];
 }
 
-export function ejectViewToTsx(props: ViewProps, id = viewId(props)): string {
-  const writer = new Writer(props.params ?? {});
+/** `pin`: the provider the view's pane is pinned to, null on Auto. */
+export function ejectViewToTsx(props: ViewProps, id = viewId(props), pin: string | null = null): string {
+  const writer = new Writer(props, pin);
   const tree = writer.node(props.root);
   const lines = [...writer.states(), ...[...writer.reads.values()].map(({ name, code }) => `const ${name} = ${code};`)];
   const view = `function View() {\n${lines.map((line) => `  ${line}\n`).join("")}  return (\n${indent(tree, 4)}\n  );\n}`;

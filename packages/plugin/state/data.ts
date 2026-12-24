@@ -11,7 +11,7 @@ import { said } from "@taji/kit/trade/refusal";
 import { socketGet } from "./get";
 import { NO_QUOTE, useStreamedQuote, type Quote } from "./quotes";
 import { Refused } from "./wire";
-import { summed, type ArrowRow, type RowsBody } from "@taji/kit/state/rows";
+import { pinnable, summed, type ArrowRow, type RowsBody } from "@taji/kit/state/rows";
 
 /** An answer's `missing` metadata: each symbol not served beside the served ones, with what it alone answers. */
 export function missingOf(table: Table): { symbol: string; status: number; error: unknown }[] {
@@ -53,9 +53,8 @@ export type PaneSource = { deskId: string; paneId: number; product: string | nul
 /** Set over a pane's body by the host; null outside one. */
 export const PaneSource = createContext<PaneSource | null>(null);
 
-/** The provider `product`'s reads are pinned to in the pane `at`; null on Auto, for any other product and outside a pane. A plugin's own
- *  product (`<id>.<name>`) is its plugin's alone to serve and `calc` is of no provider, so a pane of `any` leaves both. */
-export const pinOn = (at: PaneSource | null, product: string): string | null => (at && (at.product === "any" ? product !== "calc" && !product.includes(".") : at.product === product) ? at.provider : null);
+/** The provider `product`'s reads are pinned to in the pane `at`; null on Auto, for any other product and outside a pane. */
+export const pinOn = (at: PaneSource | null, product: string): string | null => (at && (at.product === "any" ? pinnable(product) : at.product === product) ? at.provider : null);
 
 /** `query` with the pin, unless it names a provider of its own. */
 const pinned = (query: string, pin: string | null) => (pin === null || new URLSearchParams(query).has("provider") ? query : `${query}${query && "&"}provider=${encodeURIComponent(pin)}`);
