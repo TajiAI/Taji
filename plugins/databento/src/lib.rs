@@ -2024,9 +2024,12 @@ mod tests {
     /// A future's day is its Globex session's hours: ES's from Monday's 18:00
     /// EDT hour through Tuesday's 16:00 one is Tuesday's, the 18:00 hour
     /// Wednesday's, the 17:00 one, inside the halt, no day's; bitcoin's 17:00
-    /// hour, holding its 17:02 open, the next day's.
+    /// hour, holding its 17:02 open, the next day's. A day whose closing hour the
+    /// vendor has not served yet is none: ZC's Tuesday, opened Monday 20:00 EDT and
+    /// closed 14:20, read at 14:30 is no day, at 15:01, past its 14:00 hour's end,
+    /// Tuesday's.
     #[test]
-    fn a_futures_day_is_its_globex_sessions_hours() {
+    fn a_futures_day_is_its_globex_sessions_hours_once_its_closing_hour_ends() {
         let hours: Vec<OHLCV> = (-2..=22).map(|h| hour(h, 100.0 + h as f64)).collect();
         let later = i64::MAX;
         let es = globex_days(&hours, SessionCalendar::CmeEquityIndexFutures, later);
@@ -2045,21 +2048,14 @@ mod tests {
                 bar(TUESDAY + 86_400, 121.0, 123.0, 120.0, 122.0, 20.0),
             ]
         );
-    }
-
-    /// A day whose closing hour the vendor has not served yet is none: ZC's
-    /// Tuesday, opened Monday 20:00 EDT and closed 14:20, read at 14:30 is no
-    /// day, at 15:01, past its 14:00 hour's end, Tuesday's.
-    #[test]
-    fn a_day_before_its_closing_hour_ends_is_none() {
         let hours: Vec<OHLCV> = (0..=18).map(|h| hour(h, 100.0)).collect();
         let zc = |now| globex_days(&hours, SessionCalendar::CmeGrains, now);
-        assert_eq!(zc(TUESDAY + 18 * 3_600 + 1_800), []);
+        assert_eq!(zc(TUESDAY + 18 * 3_600 + 1_800), [], "read at 14:30");
         let days: Vec<i64> = zc(TUESDAY + 19 * 3_600 + 60)
             .iter()
             .map(|d| d.time)
             .collect();
-        assert_eq!(days, [TUESDAY]);
+        assert_eq!(days, [TUESDAY], "read at 15:01");
     }
 
     /// `hours` as the gateway streams `GLBX.MDP3` `ohlcv-1h`.
@@ -2203,57 +2199,80 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_class_is_spelled_as_its_dataset_reads_it() {
-        use InstrumentClass::{Equity, Future, Option};
-        assert_eq!(
-            raw_symbol(Option, "AAPL260925C00340000"),
-            "AAPL  260925C00340000"
-        );
-        assert_eq!(
-            raw_symbol(Option, "AAPL  260925C00340000"),
-            "AAPL  260925C00340000"
-        );
-        assert_eq!(raw_symbol(Future, "ESZ26"), "ESZ6");
-        assert_eq!(raw_symbol(Future, "MNQZ26"), "MNQZ6");
-        assert_eq!(raw_symbol(Future, "ESZ6"), "ESZ6");
-        assert_eq!(raw_symbol(Equity, "AAPL"), "AAPL");
-    }
-
     /// `ESZ6 C7800` resolved on `GLBX.MDP3` and `SPX` on `DBIX.CORE`
     /// (`symbology.resolve`, 2026-10-31); `ESZ26 C7800`, `ESZ6C7800` and `$SPX` did not.
     #[test]
-    fn a_future_option_keeps_its_space_and_an_index_loses_its_dollar() {
-        use InstrumentClass::{FutureOption, Index};
-        assert_eq!(raw_symbol(FutureOption, "ESZ26 C7800"), "ESZ6 C7800");
-        assert_eq!(raw_symbol(FutureOption, "NQZ26 C30750"), "NQZ6 C30750");
-        assert_eq!(raw_symbol(FutureOption, "NQZ6 C30750"), "NQZ6 C30750");
-        assert_eq!(raw_symbol(FutureOption, " ESZ26  P7800 "), "ESZ6 P7800");
-        assert_eq!(raw_symbol(Index, "$SPX"), "SPX");
-        assert_eq!(raw_symbol(Index, "VIX"), "VIX");
-        assert_eq!(
-            spell(&it("future_option:ESZ26 C7800")),
-            Some((Stype::RawSymbol, "ESZ6 C7800".into()))
-        );
-        assert_eq!(
-            spell(&it("index:SPX")),
-            Some((Stype::RawSymbol, "SPX".into()))
-        );
+    fn each_class_is_spelled_as_its_dataset_reads_it() {
+        use InstrumentClass::{Equity, Future, FutureOption, Index, Option};
+        for (class, asked, spelled) in [
+            (Option, "AAPL260925C00340000", "AAPL  260925C00340000"),
+            (Option, "AAPL  260925C00340000", "AAPL  260925C00340000"),
+            (Future, "ESZ26", "ESZ6"),
+            (InstrumentClass::of_symbol("ESZ26"), "ESZ26", "ESZ6"),
+            (Future, "MNQZ26", "MNQZ6"),
+            (Future, "ESZ6", "ESZ6"),
+            (Equity, "AAPL", "AAPL"),
+            (FutureOption, "ESZ26 C7800", "ESZ6 C7800"),
+            (FutureOption, "NQZ26 C30750", "NQZ6 C30750"),
+            (FutureOption, "NQZ6 C30750", "NQZ6 C30750"),
+            (FutureOption, " ESZ26  P7800 ", "ESZ6 P7800"),
+            (Index, "$SPX", "SPX"),
+            (Index, "VIX", "VIX"),
+        ] {
+            assert_eq!(raw_symbol(class, asked), spelled, "{class:?} {asked:?}");
+        }
+        for (item, spelled) in [
+            ("future_option:ESZ26 C7800", "ESZ6 C7800"),
+            ("index:SPX", "SPX"),
+        ] {
+            assert_eq!(
+                spell(&it(item)),
+                Some((Stype::RawSymbol, spelled.into())),
+                "{item}"
+            );
+        }
     }
 
     #[test]
-    fn an_index_is_bought_off_dbix_core_and_a_future_option_off_globex() {
-        use InstrumentClass::{FutureOption, Index};
+    fn each_class_is_bought_off_its_dataset_in_its_schema() {
+        use InstrumentClass::{Crypto, Equity, Forex, FutureOption, Index, Option};
         let (minute, daily) = (Timeframe::OneMinute, Timeframe::Daily);
-        assert_eq!(bars_dataset(Index, minute).unwrap(), "DBIX.CORE");
-        assert_eq!(bars_dataset(Index, daily).unwrap(), "DBIX.CORE");
-        assert_eq!(bars_dataset(FutureOption, minute).unwrap(), "GLBX.MDP3");
-        assert_eq!(bars_dataset(FutureOption, daily).unwrap(), "GLBX.MDP3");
-        assert_eq!(bars_schema(Index, minute).unwrap(), "ohlcv-1m");
-        assert_eq!(bars_schema(Index, daily).unwrap(), "ohlcv-1h");
-        assert_eq!(bars_schema(FutureOption, minute).unwrap(), "ohlcv-1m");
-        assert_eq!(bars_schema(FutureOption, daily).unwrap(), "ohlcv-1h");
-        assert!(bars_dataset(InstrumentClass::Forex, minute).is_err());
+        let dated = InstrumentClass::of_symbol("ESZ26");
+        for (class, timeframe, dataset) in [
+            (Index, minute, "DBIX.CORE"),
+            (Index, daily, "DBIX.CORE"),
+            (FutureOption, minute, "GLBX.MDP3"),
+            (FutureOption, daily, "GLBX.MDP3"),
+            (dated, minute, "GLBX.MDP3"),
+            (dated, daily, "GLBX.MDP3"),
+            (Equity, minute, DATASET),
+            (Equity, daily, "EQUS.SUMMARY"),
+            (Option, minute, "OPRA.PILLAR"),
+        ] {
+            assert_eq!(
+                bars_dataset(class, timeframe).unwrap(),
+                dataset,
+                "{class:?} {timeframe}"
+            );
+        }
+        for class in [Crypto, Forex] {
+            assert!(bars_dataset(class, minute).is_err(), "{class:?}");
+        }
+        for (class, timeframe, schema) in [
+            (Index, minute, "ohlcv-1m"),
+            (Index, daily, "ohlcv-1h"),
+            (FutureOption, minute, "ohlcv-1m"),
+            (FutureOption, daily, "ohlcv-1h"),
+            (Option, minute, "trades"),
+            (Equity, minute, "ohlcv-1m"),
+        ] {
+            assert_eq!(
+                bars_schema(class, timeframe).unwrap(),
+                schema,
+                "{class:?} {timeframe}"
+            );
+        }
+        assert!(bars_schema(Option, Timeframe::FiveMinute).is_err());
     }
 
     /// 2026-09-15 is EDT: the New York date Tuesday runs from 04:00Z to
@@ -2285,41 +2304,6 @@ mod tests {
         assert_eq!(
             days.iter().map(|d| d.time).collect::<Vec<_>>(),
             [january - 86_400, january]
-        );
-    }
-
-    #[test]
-    fn a_dated_future_is_bought_off_globex_in_its_one_digit_year() {
-        let class = InstrumentClass::of_symbol("ESZ26");
-        let minute = Timeframe::OneMinute;
-        assert_eq!(bars_dataset(class, minute).unwrap(), "GLBX.MDP3");
-        assert_eq!(bars_dataset(class, Timeframe::Daily).unwrap(), "GLBX.MDP3");
-        assert_eq!(raw_symbol(class, "ESZ26"), "ESZ6");
-        assert_eq!(
-            bars_dataset(InstrumentClass::Equity, minute).unwrap(),
-            DATASET
-        );
-        assert_eq!(
-            bars_dataset(InstrumentClass::Equity, Timeframe::Daily).unwrap(),
-            "EQUS.SUMMARY"
-        );
-        for class in [InstrumentClass::Crypto, InstrumentClass::Forex] {
-            assert!(bars_dataset(class, minute).is_err(), "{class:?}");
-        }
-    }
-
-    #[test]
-    fn an_option_is_bought_as_trades() {
-        use InstrumentClass::{Equity, Option};
-        assert_eq!(bars_schema(Option, Timeframe::OneMinute).unwrap(), "trades");
-        assert_eq!(
-            bars_schema(Equity, Timeframe::OneMinute).unwrap(),
-            "ohlcv-1m"
-        );
-        assert!(bars_schema(Option, Timeframe::FiveMinute).is_err());
-        assert_eq!(
-            bars_dataset(Option, Timeframe::OneMinute).unwrap(),
-            "OPRA.PILLAR"
         );
     }
 
@@ -2614,44 +2598,42 @@ mod tests {
         assert!(matches!(err, BrokerageError::Provider(ref m) if m.contains("raw prices only")));
     }
 
-    /// A key the vendor's client refuses to send is the key's refusal, and
-    /// nothing reaches the vendor.
+    /// A client that did not build answers its call with why, and nothing reaches the
+    /// vendor: a key the vendor's client refuses to send is the key's refusal, a login
+    /// whose grant declared no reveal, or any other reason, never the key's `Auth`.
     #[tokio::test]
-    async fn a_malformed_key_is_refused_unsent() {
+    async fn a_client_that_did_not_build_is_refused_unsent_and_only_a_malformed_key_is_the_keys() {
         let server = wiremock::MockServer::start().await;
-        let client = at(&server, "db-FAKE-0000");
-        assert!(matches!(
-            client.list_datasets().await,
-            Err(BrokerageError::Auth(words)) if words.contains("32")
-        ));
-        assert!(server.received_requests().await.unwrap().is_empty());
-        // A client that did not build for any other reason is not the key's fault.
-        assert!(matches!(
-            DatabentoClient::at(login(KEY, LOOPBACK), "not a url")
-                .list_datasets()
-                .await,
-            Err(BrokerageError::Provider(_))
-        ));
-    }
-
-    /// A login whose grant declared no reveal builds no vendor client: every
-    /// call answers the `Provider` refusal, never the key's `Auth`, unsent.
-    #[tokio::test]
-    async fn a_refused_reveal_is_the_providers_refusal() {
-        let server = wiremock::MockServer::start().await;
+        let sent = async || server.received_requests().await.unwrap().len();
+        let malformed = at(&server, "db-FAKE-0000").list_datasets().await;
+        assert_eq!(sent().await, 0, "a malformed key");
+        assert!(
+            matches!(&malformed, Err(BrokerageError::Auth(words)) if words.contains("32")),
+            "{malformed:?}"
+        );
         let (_, undeclared) = taji_plugin::vendor::brokerage::egress::harness::fixed(
             "databento",
             &["key"],
             &[("key", KEY)],
         );
-        let answer = DatabentoClient::at(undeclared, &server.uri())
+        let unrevealed = DatabentoClient::at(undeclared, &server.uri())
+            .list_datasets()
+            .await;
+        assert_eq!(sent().await, 0, "an undeclared reveal");
+        assert!(
+            matches!(&unrevealed, Err(BrokerageError::Provider(why)) if why.contains("not a declared reveal")),
+            "{unrevealed:?}"
+        );
+        let nowhere = DatabentoClient::at(login(KEY, LOOPBACK), "not a url")
             .list_datasets()
             .await;
         assert!(
-            matches!(&answer, Err(BrokerageError::Provider(why)) if why.contains("not a declared reveal")),
-            "{answer:?}"
+            matches!(nowhere, Err(BrokerageError::Provider(_))),
+            "{nowhere:?}"
         );
-        assert!(server.received_requests().await.unwrap().is_empty());
+        // A key of the shape it takes is sent.
+        let _ = at(&server, KEY).list_datasets().await;
+        assert_ne!(sent().await, 0, "a whole key");
     }
 
     fn at(server: &wiremock::MockServer, key: &str) -> DatabentoClient {

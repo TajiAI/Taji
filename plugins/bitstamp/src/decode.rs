@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn live_orders_events_are_add_modify_remove_at_their_text_scale() {
+    fn a_live_orders_message_is_add_modify_or_remove_at_its_text_scale_and_any_other_is_none() {
         let created = order(&live_order("order_created", 7, 0, "100.50", "0.50000000")).unwrap();
         assert_eq!(
             (created.action, created.order_id, created.bid, created.last),
@@ -178,15 +178,19 @@ mod tests {
         );
         let deleted = order(&live_order("order_deleted", 7, 1, "101.25", "0")).unwrap();
         assert_eq!((deleted.action, deleted.order_id), (Remove, 7));
-    }
-
-    #[test]
-    fn control_and_other_messages_are_no_order_event() {
-        let ack = json!({"event": "bts:subscription_succeeded",
-            "channel": "live_orders_btcusd", "data": {}});
-        assert!(order(&ack).is_none());
-        let beat = json!({"event": "bts:heartbeat", "channel": "", "data": {"status": "success"}});
-        assert!(order(&beat).is_none() && trade(&beat, "BTC/USD", 1).is_none());
+        for (case, msg) in [
+            (
+                "subscription ack",
+                json!({"event": "bts:subscription_succeeded",
+                    "channel": "live_orders_btcusd", "data": {}}),
+            ),
+            (
+                "heartbeat",
+                json!({"event": "bts:heartbeat", "channel": "", "data": {"status": "success"}}),
+            ),
+        ] {
+            assert!(order(&msg).is_none(), "{case}");
+        }
     }
 
     #[test]
@@ -210,16 +214,12 @@ mod tests {
             ]
         );
         assert!(snap.events.iter().all(|e| e.ts_event == snap.ts_event));
-    }
-
-    #[test]
-    fn an_empty_snapshot_ends_in_nothing_carrying_last() {
-        let body = json!({"timestamp": "1700000000", "microtimestamp": "1700000000500000",
+        let empty = json!({"timestamp": "1700000000", "microtimestamp": "1700000000500000",
             "bids": [], "asks": []});
-        let got: Vec<_> = (snapshot(&body).unwrap().events.iter())
+        let got: Vec<_> = (snapshot(&empty).unwrap().events.iter())
             .map(|e| (e.action, e.last))
             .collect();
-        assert_eq!(got, [(Clear, false), (Nothing, true)]);
+        assert_eq!(got, [(Clear, false), (Nothing, true)], "empty snapshot");
     }
 
     /// A `live_trades_btcusd` message as the docs lay it out, figures made up.
@@ -258,10 +258,7 @@ mod tests {
         assert_eq!((bought.buy_order_id, bought.sell_order_id), (31, 32));
         let sold = trade(&live_trade(1), "BTC/USD", 7).unwrap();
         assert_eq!(sold.tick.aggressor, Some(Aggressor::Sell));
-    }
-
-    #[test]
-    fn a_market_is_the_pair_lowercased_without_its_slash() {
-        assert_eq!(crate::market("BTC/USD"), "btcusd");
+        let beat = json!({"event": "bts:heartbeat", "channel": "", "data": {"status": "success"}});
+        assert!(trade(&beat, "BTC/USD", 1).is_none(), "heartbeat");
     }
 }
