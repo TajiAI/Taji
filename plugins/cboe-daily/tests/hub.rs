@@ -20,6 +20,7 @@ use taji_plugin::vendor::{Source as _, Unit, VendorError};
 use taji_trading::hub::fake::{self, key, store as a_store};
 use taji_trading::hub::store::{Store, layout, product_id};
 use taji_trading::hub::{Hub, Vendors};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -623,15 +624,44 @@ async fn heard(what: &str, heard: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
     .expect(what);
 }
 
-/// Answers its template and says so on its sender as each request arrives:
-/// before the template's delay.
-struct Arrives(ResponseTemplate, tokio::sync::mpsc::UnboundedSender<()>);
-
-impl wiremock::Respond for Arrives {
-    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
-        let _ = self.1.send(());
-        self.0.clone()
-    }
+/// A vendor at the base it answers, which says as each GET arrives and answers
+/// `body` to none until released.
+async fn held_vendor(
+    body: String,
+) -> (
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<()>,
+    tokio::sync::watch::Sender<bool>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback port");
+    let base = format!("http://{}", listener.local_addr().expect("its address"));
+    let (arrived, arrival) = tokio::sync::mpsc::unbounded_channel();
+    let (release, held) = tokio::sync::watch::channel(false);
+    let page = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (arrived, mut held, page) = (arrived.clone(), held.clone(), page.clone());
+            tokio::spawn(async move {
+                let (mut head, mut buf) = (Vec::new(), [0u8; 1024]);
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut buf).await {
+                        Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                        _ => return,
+                    }
+                }
+                let _ = arrived.send(());
+                if held.wait_for(|go| *go).await.is_ok() {
+                    let _ = socket.write_all(page.as_bytes()).await;
+                }
+            });
+        }
+    });
+    (base, arrival, release)
 }
 
 /// A hub over Cboe's source gates it with the 4 permits its facts name: four
@@ -669,23 +699,12 @@ async fn a_hub_over_cboe_gates_it_with_its_four_permits() {
 }
 
 /// A read past Cboe's 4 permits waits through the source itself: four GETs
-/// reach the vendor, and the fifth only once one is answered.
+/// reach the vendor before it answers any, and the fifth only once it has.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_past_the_sources_permits_waits_for_one() {
-    let server = MockServer::start().await;
-    let (arrived, mut arrival) = tokio::sync::mpsc::unbounded_channel();
-    Mock::given(method("GET"))
-        .and(path(VIX))
-        .respond_with(Arrives(
-            ResponseTemplate::new(200)
-                .set_body_string(csv(&[day("2026-09-08")], |_| 1.0))
-                .set_delay(Duration::from_millis(1_000)),
-            arrived,
-        ))
-        .mount(&server)
-        .await;
+    let (base, mut arrival, release) = held_vendor(csv(&[day("2026-09-08")], |_| 1.0)).await;
     let (_tmp, store) = a_store();
-    let source = Arc::new(Cboe::at(server.uri()));
+    let source = Arc::new(Cboe::at(base));
     let hub = Hub::sourced(
         Vec::new(),
         vec![source.clone()],
@@ -701,9 +720,11 @@ async fn a_read_past_the_sources_permits_waits_for_one() {
         })
         .collect();
     heard("four GETs reached the vendor", &mut arrival, 4).await;
-    assert_eq!(asked(&server).await, 4);
+    assert!(arrival.try_recv().is_err(), "a fifth GET is out");
+    release.send(true).expect("held GETs");
     for read in reads {
         read.await.expect("joined").expect("answered");
     }
-    assert_eq!(asked(&server).await, 5);
+    heard("the fifth GET", &mut arrival, 1).await;
+    assert!(arrival.try_recv().is_err(), "one GET a read");
 }

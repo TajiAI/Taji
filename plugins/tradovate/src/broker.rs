@@ -4746,12 +4746,45 @@ mod tests {
         );
     }
 
-    /// A trailing stop's trigger is unmeasured on the venue: offered, not
-    /// declared.
-    #[test]
-    fn a_trailing_stop_is_offered_and_not_declared() {
-        let declared = tradovate_capabilities().future.orders.kinds;
-        assert!(!declared.contains(&OrderWord::TrailingStop), "{declared:?}");
+    /// What the engine reads off the adapter: its name, every order it sends, and
+    /// the protection the demo host was measured holding. A trailing stop's trigger
+    /// is unmeasured on the venue: offered, not declared.
+    #[tokio::test]
+    async fn the_declaration_holds_what_is_sent_and_a_trailing_stop_is_only_offered() {
+        let server = MockServer::start().await;
+        let broker = broker_on(&server).await;
+        assert_eq!(broker.broker_id(), "tradovate");
+        let future = broker.capabilities().future;
+        assert!(future.trade && !future.data);
+        assert_eq!(
+            future.orders.kinds,
+            [
+                OrderWord::Market,
+                OrderWord::Limit,
+                OrderWord::Stop,
+                OrderWord::StopLimit,
+                OrderWord::Mit,
+                OrderWord::Bracket,
+                OrderWord::Oto,
+                OrderWord::Oco,
+                OrderWord::MultiBracket,
+            ]
+        );
+        assert_eq!(
+            future.orders.tifs,
+            [
+                TifWord::Day,
+                TifWord::Gtc,
+                TifWord::Gtd,
+                TifWord::Ioc,
+                TifWord::Fok,
+            ]
+        );
+        assert_eq!(future.orders.sessions, SessionSet::regular_only());
+        let protection = broker.protection().future;
+        assert_eq!(protection.native_bracket, NativeBracket::BracketNative);
+        assert_eq!((protection.bracket_depth, protection.oco), (Some(1), true));
+        assert_eq!(protection.resting_protective, RestingProtective::Yes);
         let offered = (crate::offer::VENUE_OFFER.orders)(InstrumentClass::Future).unwrap();
         assert!(offered.orders.kinds.contains(&OrderWord::TrailingStop));
     }

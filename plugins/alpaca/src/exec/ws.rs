@@ -752,19 +752,27 @@ mod tests {
         assert_eq!(map_alpaca_status("SomeBrandNewStatus"), None);
     }
 
+    /// A frame that is no trade update sends none and panics nothing, though it carry a
+    /// fill's own data under another stream; the fill on `trade_updates` is sent.
     #[test]
-    fn unknown_stream_and_malformed_frame_do_not_panic_the_dispatcher() {
-        let (tx, _rx) = broadcast::channel(8);
-        // Malformed JSON -- must log + return, not panic.
-        handle_frame(b"not json", ACCOUNT_ID, &tx);
-        // Well-formed envelope, unrecognized stream -- must log + return.
-        handle_frame(br#"{"stream":"something_else","data":{}}"#, ACCOUNT_ID, &tx);
-        // Well-formed trade_updates envelope, malformed data -- must log + return.
-        handle_frame(
-            br#"{"stream":"trade_updates","data":{"bogus":true}}"#,
-            ACCOUNT_ID,
-            &tx,
-        );
+    fn a_frame_off_the_trade_updates_stream_or_malformed_sends_no_update() {
+        let on = |stream: &str| FILL_FIXTURE.replace("trade_updates", stream);
+        for (case, frame, sent) in [
+            ("no JSON", "not json".to_string(), None),
+            ("an unrecognized stream", on("something_else"), None),
+            ("a late authorization", on("authorization"), None),
+            ("a listening ack", on("listening"), None),
+            (
+                "malformed data",
+                r#"{"stream":"trade_updates","data":{"bogus":true}}"#.to_string(),
+                None,
+            ),
+            ("a fill", on("trade_updates"), Some(OrderState::Filled)),
+        ] {
+            let (tx, mut rx) = broadcast::channel(8);
+            handle_frame(frame.as_bytes(), ACCOUNT_ID, &tx);
+            assert_eq!(rx.try_recv().ok().map(|u| u.state), sent, "{case}");
+        }
     }
 
     #[test]

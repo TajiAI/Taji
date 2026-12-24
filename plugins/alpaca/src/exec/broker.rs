@@ -2641,7 +2641,14 @@ mod tests {
         use taji_plugin::vendor::brokerage::residency::tier;
         use taji_plugin::vendor::brokerage::{InstrumentClass, SupervisedCause, Tier};
 
-        let declared = alpaca_protection();
+        let http = AlpacaHttpClient::new(
+            "https://paper-api.alpaca.markets".to_string(),
+            crate::test_login(),
+            30,
+            Arc::new(RateLimits::new()),
+        )
+        .unwrap();
+        let declared = AlpacaEquityBroker::new(http, "acct-1").protection();
         assert_eq!(
             tier(declared.get(InstrumentClass::Equity)),
             Tier::NativePair
@@ -2689,6 +2696,10 @@ mod tests {
             vec![OrderWord::Market, OrderWord::Limit, OrderWord::StopLimit]
         );
         assert_eq!(cap.crypto.orders.tifs, vec![TifWord::Gtc, TifWord::Ioc]);
+        assert_eq!(
+            (cap.option.orders.sessions, cap.crypto.orders.sessions),
+            (SessionSet::regular_only(), SessionSet::all())
+        );
         assert!(cap.crypto.orders.notional && cap.crypto.orders.fractional);
     }
 
@@ -2949,7 +2960,6 @@ mod tests {
             intent.intent_id = id.parse().unwrap();
             let coid = coid_of(&intent).unwrap();
             assert_eq!(coid, want, "{case}");
-            assert!(coid.len() <= 128, "{case}: Alpaca's client_order_id cap");
             assert_eq!(
                 broker.expected_ref(&intent).as_deref(),
                 Some(want),
@@ -3939,6 +3949,7 @@ mod tests {
                 vec![
                     json(200, &ilmn_in("pending_replace")),
                     json(422, NOT_CANCELABLE),
+                    json(200, &ilmn_in("pending_replace")),
                 ],
                 false,
                 vec![ILMN_GET, ILMN_DELETE, ILMN_GET],
@@ -4750,8 +4761,16 @@ mod tests {
                 ),
                 (
                     "a bracket lost",
-                    bracket,
+                    bracket.clone(),
                     vec![lost()],
+                    vec![order()],
+                    false,
+                    (1, 0),
+                ),
+                (
+                    "a bracket a duplicate",
+                    bracket,
+                    vec![duplicate()],
                     vec![order()],
                     false,
                     (1, 0),

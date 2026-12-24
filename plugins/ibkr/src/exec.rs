@@ -5433,12 +5433,13 @@ mod tests {
         assert_eq!(rows.len(), 2);
     }
 
-    /// A member's status answers under its own key; the group reads as its entry,
-    /// cancelable while any member works, every member a named leg under its key:
-    /// a working exit reads a word no terminal maps; once one filled, its execution
-    /// rides its own leg and the canceled other stays named.
+    /// A member's status answers under its own key; the group reads as its entry
+    /// (an OCO, which has none, as its member that filled), cancelable while any
+    /// member works, every member a named leg under its key: a working exit reads
+    /// a word no terminal maps; once one filled, its execution rides its own leg
+    /// and the canceled other stays named.
     #[tokio::test]
-    async fn a_brackets_group_names_its_entry_take_and_stop() {
+    async fn a_group_reads_as_one_order_and_names_its_members() {
         for (exit, filled, ended, exec_id, take, stop) in [
             ("tp", 1, 2, "0002.01", ("filled", 1), ("canceled", 0)),
             ("sl", 2, 1, "0003.01", ("canceled", 0), ("filled", 1)),
@@ -5509,6 +5510,27 @@ mod tests {
             );
             assert_eq!(done.legs[filled].side, Side::Sell, "{exit}");
         }
+
+        let (fake, broker) = broker().await;
+        let intent = oco();
+        let key = intent.intent_id.to_string();
+        broker.place_order("", &intent).await.unwrap();
+        let ids: Vec<i32> = fake.placed.lock().unwrap().iter().map(|p| p.0).collect();
+        let mut fill = execution(ids[1], &intent, "0001.01");
+        fill.order_ref = format!("{key}:sl");
+        fake.push(status(ids[0], OrderStatusKind::Cancelled, 0.0));
+        fake.push(status(ids[1], OrderStatusKind::Filled, 1.0));
+        fake.push(OrderEvent::Update(Box::new(OrderUpdate::ExecutionData(
+            ExecutionData {
+                request_id: -1,
+                contract: Contract::stock("AAPL").build(),
+                execution: fill,
+            },
+        ))));
+        fake.push(commission("0001.01"));
+        settle().await;
+        let done = broker.order_status("", &key).await.unwrap();
+        assert_eq!((done.state.as_str(), done.cancelable), ("filled", false));
     }
 
     /// A group cancel names every member IB still works: the whole bracket,
@@ -5887,7 +5909,13 @@ mod tests {
         assert!(option.orders.kinds.contains(&OrderWord::Vol));
         assert!(option.orders.kinds.contains(&OrderWord::MultiLeg));
         assert!(!option.orders.notional && !option.orders.fractional);
-        assert!(!option.orders.sessions.h24);
+        assert_eq!(
+            option.orders.sessions,
+            SessionSet {
+                h24: false,
+                ..SessionSet::all()
+            }
+        );
         assert!(!option.orders.tifs.contains(&TifWord::Gtx));
         assert!(option.orders.tifs.contains(&TifWord::Fok));
         for word in ConstraintWord::ALL {
@@ -6035,6 +6063,23 @@ mod tests {
             );
             relaunched.cancel_order("", &found.order_id).await.unwrap();
             assert_eq!(*fake.cancelled.lock().unwrap(), ids, "{case}");
+
+            // A relaunch asked to cancel before it has read a list reads them
+            // for it, and the stream's `Cancelled` then names the order.
+            fake.cancelled.lock().unwrap().clear();
+            let cold = IbkrBroker::start(fake.clone(), ACCOUNT.into())
+                .await
+                .unwrap()
+                .at_once();
+            let cancelled = cold.cancel_order("", &found.order_id).await;
+            assert_eq!(*fake.cancelled.lock().unwrap(), ids, "{case}");
+            cancelled.unwrap();
+            for id in ids {
+                fake.push(status(id, OrderStatusKind::Cancelled, 0.0));
+            }
+            settle().await;
+            let ended = cold.order_status("", &found.order_id).await.unwrap();
+            assert_eq!(ended.state, "canceled", "{case}");
         }
     }
 
@@ -6428,24 +6473,35 @@ mod tests {
         let (fake, broker) = broker().await;
         let intent = intent(Exec::Limit(px(100)), Tif::Day);
         let placed = broker.place_order("", &intent).await.unwrap();
-        let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
-        order.client_id = 9;
-        order.perm_id = 555;
-        order.order_ref = String::new();
-        fake.open.lock().unwrap().push((
-            OrderData {
-                contract,
+        let (id, contract, order) = fake.placed.lock().unwrap()[0].clone();
+        let theirs = Order {
+            client_id: 9,
+            perm_id: 555,
+            order_ref: String::new(),
+            ..order.clone()
+        };
+        let ours = Order {
+            perm_id: 111,
+            ..order
+        };
+        for (order, status) in [
+            (ours, OrderStatusKind::PreSubmitted),
+            (theirs, OrderStatusKind::PendingCancel),
+        ] {
+            let status = ibapi::orders::OrderStatus {
+                order_id: id,
+                client_id: order.client_id,
+                perm_id: order.perm_id,
+                status,
+                ..ibapi::orders::OrderStatus::default()
+            };
+            let data = OrderData {
+                contract: contract.clone(),
                 order,
                 ..OrderData::default()
-            },
-            ibapi::orders::OrderStatus {
-                order_id: id,
-                client_id: 9,
-                perm_id: 555,
-                status: OrderStatusKind::Submitted,
-                ..ibapi::orders::OrderStatus::default()
-            },
-        ));
+            };
+            fake.open.lock().unwrap().push((data, status));
+        }
         let listed = broker
             .orders_since("", "", taji_plugin::clock::now())
             .await
@@ -6455,6 +6511,12 @@ mod tests {
             .find(|o| o.ref_id.is_none())
             .expect("the foreign row lists");
         assert_ne!(foreign.order_id, placed.order_id);
+        let ours = listed.iter().find(|o| o.order_id == placed.order_id);
+        assert_eq!(
+            (ours.map(|o| o.state.as_str()), foreign.state.as_str()),
+            (Some("presubmitted"), "pendingcancel"),
+            "each row its own status"
+        );
         assert!(broker.cancel_order("", &foreign.order_id).await.is_err());
         assert!(fake.cancelled.lock().unwrap().is_empty());
         assert_eq!(
@@ -6491,8 +6553,8 @@ mod tests {
     }
 
     /// IB's words after a place, in order: each on the batch's `member`th
-    /// order, `wait` ms after the one before, a status `Submitted` where
-    /// `code` is 0, else a notice.
+    /// order, `wait` ms after the one before, the status `words` names where
+    /// `code` is 0 (its whole share filled under `Filled`), else a notice.
     fn speak_after_place(fake: &Arc<FakeTws>, said: Vec<(usize, i32, &'static str, u64)>) {
         let fake = Arc::clone(fake);
         tokio::spawn(async move {
@@ -6503,7 +6565,8 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
                 let id = fake.placed.lock().unwrap()[member].0;
                 fake.push(if code == 0 {
-                    status(id, OrderStatusKind::Submitted, 0.0)
+                    let filled = if words == "Filled" { 1.0 } else { 0.0 };
+                    status(id, words.parse().expect("a status"), filled)
                 } else {
                     notice(id, code, words)
                 });
@@ -6529,13 +6592,13 @@ mod tests {
             (
                 "an ack at once",
                 Tif::Day,
-                vec![(0, 10311, routed, 0), (0, 0, "", 0)],
+                vec![(0, 10311, routed, 0), (0, 0, "Submitted", 0)],
                 Ok(("submitted", true)),
             ),
             (
                 "an ack 300 ms on",
                 Tif::Day,
-                vec![(0, 10311, routed, 0), (0, 0, "", 300)],
+                vec![(0, 10311, routed, 0), (0, 0, "Submitted", 300)],
                 Ok(("submitted", true)),
             ),
         ] {
@@ -6608,8 +6671,9 @@ mod tests {
     }
 
     /// An order placed `inactive` that IB lists `Inactive` is held, open and
-    /// cancellable; a refusal's words on it still make it rejected, and so does
-    /// an error IB spoke before any ack, which a later `Inactive` leaves so.
+    /// cancellable, to a relaunch that first meets it on the list too; a refusal's
+    /// words on it still make it rejected, and so does an error IB spoke before any
+    /// ack, which a later `Inactive` leaves so.
     #[tokio::test]
     async fn a_deactivated_order_listed_inactive_is_held_not_refused() {
         let (fake, acked) = broker().await;
@@ -6626,6 +6690,31 @@ mod tests {
         settle().await;
         let row = acked.order_status("", &placed.order_id).await.unwrap();
         assert_eq!((row.state.as_str(), row.cancelable), ("presubmitted", true));
+
+        let (_, contract, order) = fake.placed.lock().unwrap()[0].clone();
+        let mut listed = OrderData {
+            contract,
+            order,
+            ..OrderData::default()
+        };
+        listed.order_state.status = OrderStatusKind::Inactive;
+        let (again, _) = broker().await;
+        again.open.lock().unwrap().push((
+            listed,
+            ibapi::orders::OrderStatus {
+                order_id: id,
+                client_id: crate::fake::CLIENT,
+                status: OrderStatusKind::Inactive,
+                ..ibapi::orders::OrderStatus::default()
+            },
+        ));
+        let relaunched = IbkrBroker::start(again, ACCOUNT.into())
+            .await
+            .unwrap()
+            .at_once();
+        let row = relaunched.order_status("", &placed.order_id).await.unwrap();
+        assert_eq!((row.state.as_str(), row.cancelable), ("presubmitted", true));
+
         fake.push(status(id, OrderStatusKind::Cancelled, 0.0));
         settle().await;
         let row = acked.order_status("", &placed.order_id).await.unwrap();
@@ -6700,7 +6789,7 @@ mod tests {
         // take-profit; the place answers the group.
         let (fake, mut acked) = broker().await;
         acked.answer_wait = ANSWER_WAIT;
-        speak_after_place(&fake, vec![(0, 0, "", 0), (1, 201, refused, 0)]);
+        speak_after_place(&fake, vec![(0, 0, "Submitted", 0), (1, 201, refused, 0)]);
         let intent = bracket();
         let placed = acked.place_order("", &intent).await.unwrap();
         assert_eq!(placed.order_id, intent.intent_id.to_string());
@@ -6709,11 +6798,25 @@ mod tests {
         cancelled.sort_unstable();
         assert_eq!(cancelled, [ids[0], ids[2]]);
 
+        // A bracket's entry filled and its take-profit refused before IB's first
+        // word on its stop: the fill alone makes the group one to follow.
+        let (fake, mut filled) = broker().await;
+        filled.answer_wait = ANSWER_WAIT;
+        speak_after_place(&fake, vec![(0, 0, "Filled", 0), (1, 201, refused, 0)]);
+        let intent = bracket();
+        let placed = filled.place_order("", &intent).await;
+        let ids: Vec<i32> = fake.placed.lock().unwrap().iter().map(|p| p.0).collect();
+        assert_eq!(*fake.cancelled.lock().unwrap(), [ids[2]]);
+        assert_eq!(
+            placed.expect("the group").order_id,
+            intent.intent_id.to_string()
+        );
+
         // An OCO's stop refused before its take-profit's ack: the place waits
         // for that ack, and answers the group.
         let (fake, mut late) = broker().await;
         late.answer_wait = ANSWER_WAIT;
-        speak_after_place(&fake, vec![(1, 201, refused, 0), (0, 0, "", 300)]);
+        speak_after_place(&fake, vec![(1, 201, refused, 0), (0, 0, "Submitted", 300)]);
         let placed = late.place_order("", &oco()).await.unwrap();
         assert_eq!(placed.state, "submitted");
         let ids: Vec<i32> = fake.placed.lock().unwrap().iter().map(|p| p.0).collect();
@@ -7047,6 +7150,26 @@ mod tests {
             (again, sent.total_quantity, sent.limit_price, sent.tif),
             (id, 4.0, Some(101.0), IbTimeInForce::GoodTillCanceled)
         );
+
+        // A limit IB filled in on an order sent with none, and a row naming no
+        // quantity, are no edit.
+        let mtl = intent(Exec::Mtl, Tif::Day);
+        let placed = broker.place_order("", &mtl).await.unwrap();
+        let (_, contract, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
+        fake.push(open_order(OrderData {
+            contract,
+            order: Order {
+                limit_price: Some(101.0),
+                total_quantity: 0.0,
+                ..order
+            },
+            ..OrderData::default()
+        }));
+        settle().await;
+        let row = lock(&broker.book).view(&placed.order_id).unwrap();
+        assert_eq!(row.state, "submitted", "the row was read");
+        let terms = row.asked.unwrap();
+        assert_eq!((terms.qty, terms.limit), (Decimal::ONE, None));
     }
 
     /// An order read as refused off a notice alone, never off IB's status,
@@ -7181,23 +7304,29 @@ mod tests {
     }
 
     /// A stale status says 0 filled while an execution is known: the order
-    /// is not done until that execution's commission lands.
+    /// is not done until that execution's commission lands, and one IB then calls
+    /// `Inactive` was no rejection.
     #[tokio::test]
     async fn an_execution_without_its_commission_holds_the_terminal_word() {
-        let (fake, broker) = broker().await;
-        let intent = intent(Exec::Limit(px(100)), Tif::Day);
-        let placed = broker.place_order("", &intent).await.unwrap();
-        let id = fake.placed.lock().unwrap()[0].0;
-        fake.push(status(id, OrderStatusKind::Cancelled, 0.0));
-        fake.push(execution_row(id, &intent, "0001.01"));
-        settle().await;
-        let held = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!(held.state, "partially_filled", "{held:?}");
-        fake.push(commission("0001.01"));
-        settle().await;
-        let done = broker.order_status("", &placed.order_id).await.unwrap();
-        assert_eq!(done.state, "canceled");
-        assert_eq!(done.legs[0].executions.len(), 1);
+        for (end, word) in [
+            (OrderStatusKind::Cancelled, "canceled"),
+            (OrderStatusKind::Inactive, "terminal_partial"),
+        ] {
+            let (fake, broker) = broker().await;
+            let intent = intent(Exec::Limit(px(100)), Tif::Day);
+            let placed = broker.place_order("", &intent).await.unwrap();
+            let id = fake.placed.lock().unwrap()[0].0;
+            fake.push(status(id, end, 0.0));
+            fake.push(execution_row(id, &intent, "0001.01"));
+            settle().await;
+            let held = broker.order_status("", &placed.order_id).await.unwrap();
+            assert_eq!(held.state, "partially_filled", "{word}: {held:?}");
+            fake.push(commission("0001.01"));
+            settle().await;
+            let done = broker.order_status("", &placed.order_id).await.unwrap();
+            assert_eq!(done.state, word);
+            assert_eq!(done.legs[0].executions.len(), 1, "{word}");
+        }
     }
 
     /// A status under client id 0 names only an order id, which another
@@ -7417,6 +7546,8 @@ mod tests {
             ),
             (Some(150.0), Some(50.0), Some(0.05))
         );
+        let asked = broker.order_status("", &key).await.unwrap().asked.unwrap();
+        assert_eq!(asked.stop, Some(px(150)));
         let refused = |r: Result<ReplaceAck, BrokerageError>| match r {
             Err(BrokerageError::Unsupported(words)) => words,
             other => panic!("{other:?}"),
@@ -7471,31 +7602,72 @@ mod tests {
         }
     }
 
-    /// An offset reads back only on a peg and only off zero: IB's read fills
-    /// the offset fields on orders that asked none.
+    /// A word reads back off a field that says something: IB's read fills the
+    /// offset fields on orders that asked none, so an offset only on a peg, and
+    /// a number only off zero; a window off either of its ends.
     #[test]
-    fn a_zero_or_unpegged_offset_is_not_echoed() {
-        let limit = Order {
-            order_type: order_type_of("LMT"),
-            percent_offset: Some(1.0),
-            aux_price: Some(1.0),
-            ..Order::default()
-        };
-        assert!(!echoed(&limit).contains(&ConstraintWord::PegOffset));
-        let zeros = Order {
-            order_type: order_type_of("PEG BEST"),
-            percent_offset: Some(0.0),
-            compete_against_best_offset: Some(0.0),
-            mid_offset_at_whole: Some(0.0),
-            ..Order::default()
-        };
-        assert!(!echoed(&zeros).contains(&ConstraintWord::PegOffset));
-        let rel = Order {
-            order_type: order_type_of("REL"),
-            percent_offset: Some(1.0),
-            ..Order::default()
-        };
-        assert!(echoed(&rel).contains(&ConstraintWord::PegOffset));
+    fn a_word_is_echoed_off_a_field_that_is_set_never_off_zero() {
+        for (case, order, want) in [
+            (
+                "offsets off a peg",
+                Order {
+                    order_type: order_type_of("LMT"),
+                    percent_offset: Some(1.0),
+                    aux_price: Some(1.0),
+                    ..Order::default()
+                },
+                vec![],
+            ),
+            (
+                "a peg's offsets at zero",
+                Order {
+                    order_type: order_type_of("PEG BEST"),
+                    percent_offset: Some(0.0),
+                    compete_against_best_offset: Some(0.0),
+                    mid_offset_at_whole: Some(0.0),
+                    ..Order::default()
+                },
+                vec![ConstraintWord::Peg],
+            ),
+            (
+                "a peg's offset",
+                Order {
+                    order_type: order_type_of("REL"),
+                    percent_offset: Some(1.0),
+                    ..Order::default()
+                },
+                vec![ConstraintWord::Peg, ConstraintWord::PegOffset],
+            ),
+            (
+                "counts at zero",
+                Order {
+                    display_size: Some(0),
+                    min_qty: Some(0),
+                    post_to_ats: Some(0),
+                    duration: Some(0),
+                    ..Order::default()
+                },
+                vec![],
+            ),
+            (
+                "a window's start alone",
+                Order {
+                    active_start_time: "14:00:00".into(),
+                    ..Order::default()
+                },
+                vec![ConstraintWord::Active],
+            ),
+            (
+                "a window's end alone",
+                Order {
+                    active_stop_time: "15:00:00".into(),
+                    ..Order::default()
+                },
+                vec![ConstraintWord::Active],
+            ),
+        ] {
+            assert_eq!(echoed(&order), want, "{case}");
+        }
     }
 
     /// Each peg by route: IBKRATS's `PEG BEST`/`PEG MID` with their sizes and
@@ -8286,8 +8458,8 @@ mod tests {
 
     /// A priced single leg goes on its contract as the equity shape does,
     /// extended hours as `outside_rth`; `block` is IB's ISE block, an option
-    /// algo its strategy; `24h`, a fraction, and a peg or ladder on vol
-    /// are refused before the wire.
+    /// algo its strategy, a ladder its scale fields; `24h`, a fraction, and a peg
+    /// or ladder on vol are refused before the wire.
     #[tokio::test]
     async fn a_single_leg_option_goes_on_its_contract_block_and_algo_included() {
         let (fake, broker) = option_broker().await;
@@ -8310,6 +8482,21 @@ mod tests {
         assert_eq!(order.algo_strategy, "MinImpact");
         assert!(echoed(&order).contains(&ConstraintWord::Block));
         assert_eq!(fake.placed.lock().unwrap()[0].1.contract_id, 900_200);
+
+        let laddered = single(
+            Exec::Limit(Decimal::new(35, 1)),
+            Some(Constraints {
+                scale: Some(
+                    serde_json::from_value(json!({"level_size": 1, "increment": "0.05"})).unwrap(),
+                ),
+                ..Constraints::default()
+            }),
+        );
+        let order = sent(&broker, &fake, &laddered).await;
+        assert_eq!(
+            (order.scale_init_level_size, order.scale_price_increment),
+            (Some(1), Some(0.05))
+        );
 
         let mut extended = single(Exec::Limit(Decimal::ONE), None);
         if let OrderKind::Order { session, .. } = &mut extended.kind {

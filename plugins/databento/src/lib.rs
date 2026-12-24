@@ -2584,18 +2584,17 @@ mod tests {
 
     #[tokio::test]
     async fn adjusted_basis_is_refused_before_any_request() {
-        let client = DatabentoClient::new(login(KEY, LOOPBACK));
-        let err = client
-            .get_bars_adjusted(
-                &it("equity:AAPL"),
-                Timeframe::Daily,
-                0,
-                86_400,
-                Adjustment::SplitSpinoff,
-            )
-            .await
-            .unwrap_err();
+        let server = wiremock::MockServer::start().await;
+        let client = at(&server, KEY);
+        let (from, to) = (1_793_145_600, 1_793_145_600 + 86_400);
+        let item = it("equity:AAPL");
+        let read = |basis| client.get_bars_adjusted(&item, Timeframe::Daily, from, to, basis);
+        let err = read(Adjustment::SplitSpinoff).await.unwrap_err();
+        assert!(server.received_requests().await.unwrap().is_empty());
         assert!(matches!(err, BrokerageError::Provider(ref m) if m.contains("raw prices only")));
+        // The raw basis is asked for.
+        let _ = read(Adjustment::Raw).await;
+        assert!(!server.received_requests().await.unwrap().is_empty());
     }
 
     /// A client that did not build answers its call with why, and nothing reaches the
