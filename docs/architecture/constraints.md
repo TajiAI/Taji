@@ -45,7 +45,7 @@ Every wire route is one row of the `//!` header of `engine/crates/taji/src/wire/
 
 - **Why.** A route outside the table would skip the scope check of S2 and the gates of O2. A plugin that forgot to check a desk would act, and keep records, for a desk that does not exist.
 - **Enforced by.** `Registry::dispatch` and `Registry::read` in `engine/crates/taji/src/plugin.rs` answer a `{desk}` binding the kernel's desk list does not hold `404 no_node`, as `GET /read/desk/<id>` answers it, before any plugin is called. The list follows the desks the kernel holds, with a directory or not (`Registry::desk` and `Registry::seed`, fed by `engine/crates/taji/src/kernel.rs`).
-- **Held by.** `every_header_verb_has_one_row` and `the_catalog_is_core_and_every_header_get` in `engine/crates/taji/src/wire/routes.rs`; `a_process_plugins_desk_verb_is_a_catalog_row` and `a_desk_verb_on_an_unknown_desk_never_reaches_the_process` in `engine/crates/taji/src/plugin.rs`; `a_stateless_desk_verb_reaches_its_plugin`, `a_snapshot_boots_own_desk_is_in_the_set` and `a_snapshot_boots_unrestored_desk_is_not_in_the_set` in `engine/crates/taji/src/kernel.rs`.
+- **Held by.** `every_header_verb_has_one_row` and `the_catalog_is_core_and_every_header_get` in `engine/crates/taji/src/wire/routes.rs`; `a_process_plugins_desk_verb_is_a_catalog_row` and `a_desk_verb_on_an_unknown_desk_never_reaches_the_process` in `engine/crates/taji/src/plugin.rs`; `a_stateless_desk_verb_reaches_its_plugin` and `a_snapshot_boots_own_desk_alone_is_in_the_set` in `engine/crates/taji/src/kernel.rs`.
 - **Decision.** [0006](../decisions/0006-one-route-catalog.md).
 
 ## Which rules protect your keys?

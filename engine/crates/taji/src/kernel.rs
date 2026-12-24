@@ -11390,53 +11390,45 @@ mod pane_marks_tests {
         }
     }
 
-    /// A live TSLA pane beside one frozen on an April 2025 window: two marks a
-    /// pass would flip the book's TSLA mark every pass, and the frozen close is
-    /// no price anyone can trade at.
+    /// A closed bar marks as of its end, the bar still forming as of its start. A pane frozen on an
+    /// April 2025 window beside the live one does not mark: two marks a pass would flip the book's
+    /// TSLA mark every pass, and the frozen close is no price anyone can trade at.
     #[test]
-    fn a_frozen_pane_does_not_mark() {
-        let mut layout = PaneLayout::create();
-        layout.insert_pane_with(
-            1,
-            pane(
-                ChartBinding::new(crate::it("equity:TSLA"), Timeframe::FiveMinute),
-                430.0,
-            ),
-        );
-        let window = taji_types::HistoricalWindow {
-            start_utc: 1_744_205_400,
-            end_utc: 1_744_228_800,
-        };
-        let frozen = ChartBinding::frozen(
-            crate::it("equity:TSLA"),
-            Timeframe::FiveMinute,
-            window,
-            None,
-        );
-        layout.insert_pane_with(2, pane(frozen, 252.0));
-
-        let end = jiff::Timestamp::from_second(1_744_228_800).unwrap();
-        assert_eq!(
-            pane_marks(&layout, end),
-            vec![("TSLA".to_string(), 430.0, end)]
-        );
-    }
-
-    /// A closed bar marks as of its end, the bar still forming as of its start.
-    #[test]
-    fn a_pane_mark_is_as_of_its_bars_end_once_closed() {
-        let mut layout = PaneLayout::create();
-        layout.insert_pane_with(
-            1,
-            pane(
-                ChartBinding::new(crate::it("equity:TSLA"), Timeframe::FiveMinute),
-                430.0,
-            ),
-        );
+    fn a_live_pane_alone_marks_as_of_its_bars_end_once_closed() {
         let at = |second| jiff::Timestamp::from_second(second).unwrap();
         let (start, end) = (1_744_228_500, 1_744_228_800);
-        assert_eq!(pane_marks(&layout, at(end - 1))[0].2, at(start), "forming");
-        assert_eq!(pane_marks(&layout, at(end))[0].2, at(end), "closed");
+        for (case, frozen, now, as_of) in [
+            ("forming", false, end - 1, start),
+            ("closed", false, end, end),
+            ("closed, beside a frozen pane", true, end, end),
+        ] {
+            let mut layout = PaneLayout::create();
+            layout.insert_pane_with(
+                1,
+                pane(
+                    ChartBinding::new(crate::it("equity:TSLA"), Timeframe::FiveMinute),
+                    430.0,
+                ),
+            );
+            if frozen {
+                let window = taji_types::HistoricalWindow {
+                    start_utc: 1_744_205_400,
+                    end_utc: 1_744_228_800,
+                };
+                let frozen = ChartBinding::frozen(
+                    crate::it("equity:TSLA"),
+                    Timeframe::FiveMinute,
+                    window,
+                    None,
+                );
+                layout.insert_pane_with(2, pane(frozen, 252.0));
+            }
+            assert_eq!(
+                pane_marks(&layout, at(now)),
+                vec![("TSLA".to_string(), 430.0, at(as_of))],
+                "{case}"
+            );
+        }
     }
 }
 
@@ -11490,86 +11482,51 @@ mod tz_write_target_tests {
             .display_tz()
     }
 
-    /// **The defect, pinned end to end.** Pane A is focused; the submit's
-    /// target is pane B (what pane B's pill captured at open). B's axis must
-    /// move and A's must not.
-    ///
-    /// Re-point this fn at the focused pane — the shape that shipped — and
-    /// both assertions below fire.
+    /// The write lands on the submit's target, what pane B's pill captured at open: a user who
+    /// clicks pane B's pill and watches focused pane A's labels change is the bug. A target that
+    /// closed, and none at all, write no engine and substitute no other pane, each a distinct
+    /// outcome, so the log line can say which "no axis moved" this was.
     #[test]
-    fn the_submit_writes_the_open_s_target_not_the_focused_pane() {
-        let (mut layout, a, b) = two_panes_with_a_focused();
-        assert_eq!(
-            zone_of(&layout, a),
-            ny(),
-            "both engines start at the default"
-        );
-        assert_eq!(zone_of(&layout, b), ny());
-        assert_eq!(
-            layout.active_pane(),
-            Some(a),
-            "the fixture's premise: the user is looking at pane A"
-        );
-
-        let outcome = apply_display_tz(Some(&mut layout), Some(b), london());
-
-        assert_eq!(outcome, TzWriteOutcome::Wrote(b));
-        assert_eq!(
-            zone_of(&layout, b),
-            london(),
-            "the pane whose pill was clicked is the pane whose axis moves"
-        );
-        assert_eq!(
-            zone_of(&layout, a),
-            ny(),
-            "…and the FOCUSED pane must be untouched — a user who clicks pane \
-             B's pill and watches pane A's labels change is the bug"
-        );
-    }
-
-    /// The target pane closed (`remove_pane`, a desk switch). No engine is written and **no other pane is substituted** —
-    /// silently moving a pane the user did not pick is the same defect wearing
-    /// a different hat. The outcome is distinct so the log line can say which
-    /// "no axis moved" this was.
-    #[test]
-    fn a_target_that_vanished_writes_nothing_and_substitutes_nothing() {
-        let (mut layout, a, b) = two_panes_with_a_focused();
+    fn a_zone_lands_on_the_submits_target_alone_never_on_the_focused_pane() {
         let gone: PaneId = 99;
+        let (layout, a, b) = two_panes_with_a_focused();
         assert!(
             layout.chart_pane(gone).is_none(),
             "the fixture's premise: pane {gone} is not in this layout"
         );
-
-        let outcome = apply_display_tz(Some(&mut layout), Some(gone), london());
-
-        assert_eq!(outcome, TzWriteOutcome::TargetGone(gone));
-        assert_eq!(
-            zone_of(&layout, a),
-            ny(),
-            "the focused pane is NOT a fallback"
-        );
-        assert_eq!(zone_of(&layout, b), ny());
-    }
-
-    /// The two inputs that carry no target at all. Neither opener can produce
-    /// the first (both refuse to open without a target), and the second is the
-    /// `DeskLayout::Empty` desk — both must be a clean refusal rather than
-    /// a panic or a guess.
-    #[test]
-    fn no_target_and_no_grid_both_refuse() {
-        let (mut layout, a, _b) = two_panes_with_a_focused();
-        assert_eq!(
-            apply_display_tz(Some(&mut layout), None, london()),
-            TzWriteOutcome::NoTarget,
-        );
-        assert_eq!(
-            zone_of(&layout, a),
-            ny(),
-            "no target ⇒ no engine written, not 'write the focused one'"
-        );
+        for (case, target, outcome, b_zone) in [
+            ("pane B", Some(b), TzWriteOutcome::Wrote(b), london()),
+            (
+                "a pane gone",
+                Some(gone),
+                TzWriteOutcome::TargetGone(gone),
+                ny(),
+            ),
+            ("no target", None, TzWriteOutcome::NoTarget, ny()),
+        ] {
+            let (mut layout, ..) = two_panes_with_a_focused();
+            assert_eq!(
+                [zone_of(&layout, a), zone_of(&layout, b)],
+                [ny(), ny()],
+                "both engines start at the default"
+            );
+            assert_eq!(
+                layout.active_pane(),
+                Some(a),
+                "the fixture's premise: the user is looking at pane A"
+            );
+            assert_eq!(
+                apply_display_tz(Some(&mut layout), target, london()),
+                outcome,
+                "{case}"
+            );
+            assert_eq!(zone_of(&layout, b), b_zone, "{case}: pane B");
+            assert_eq!(zone_of(&layout, a), ny(), "{case}: the focused pane");
+        }
         assert_eq!(
             apply_display_tz(None, Some(a), london()),
             TzWriteOutcome::TargetGone(a),
+            "a desk with no grid"
         );
     }
 
@@ -11697,64 +11654,46 @@ mod default_indicator_tests {
         assert_eq!(indicators(&desks)[0].snapshot.definition, "macd@1");
     }
 
-    /// A bare-name custom whose latest version gained an unset confirm input
-    /// restores, for the store to show its fault.
+    /// Every record saved on a Desk restores: one whose version is written
+    /// `@01` at the version it names, and as it was, for the store to say why,
+    /// one naming a version nothing has and a bare custom whose latest version
+    /// gained an unset confirm input.
     #[test]
-    fn a_bare_custom_whose_new_version_gains_an_unset_confirm_input_restores() {
+    fn a_saved_record_restores_at_the_version_it_names_or_as_it_was() {
         let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
         let desk = DeskId::new();
-        let version = |n: u32, inputs: &str| {
-            taji_indicators_host::customs::Version {
-            name: "foo".into(),
-            n,
-            source: "".into(),
-            manifest: Some(serde_json::from_str(&format!(
+        let gained = |inputs: &str| {
+            serde_json::from_str(&format!(
                 r#"{{"name":"Foo","pane":"own","inputs":[{inputs}],"plots":[["v",{{"kind":"line"}}]]}}"#
             ))
-            .unwrap()),
-            held: None,
+            .unwrap()
+        };
+        for (name, n, manifest) in [
+            ("foo", 1, crate::customs::tests::manifest()),
+            ("gained", 1, gained("")),
+            (
+                "gained",
+                2,
+                gained(r#"["level",{"kind":"price","confirm":true}]"#),
+            ),
+        ] {
+            host.customs.insert(
+                Some(desk),
+                taji_indicators_host::customs::Version {
+                    name: name.into(),
+                    n,
+                    source: "".into(),
+                    manifest: Some(manifest),
+                    held: None,
+                },
+            );
         }
-        };
-        host.customs.insert(Some(desk), version(1, ""));
-        host.customs.insert(
-            Some(desk),
-            version(2, r#"["level",{"kind":"price","confirm":true}]"#),
-        );
-        let rec = IndicatorRecord {
-            id: taji_chart_objects::ObjectId::new(),
-            snapshot: taji_chart_objects::IndicatorBindingSnapshot {
-                definition: "foo".into(),
-                params: serde_json::json!({}),
-            },
-            z_index: 0,
-            visible: true,
-            locked: false,
-        };
-        assert!(rebind_indicator(&host, desk, &rec).is_some());
-    }
-
-    /// Every record saved on a Desk restores: one whose version is written
-    /// `@01` at the version it names, and one naming a version nothing has as
-    /// it was, for the store to say why.
-    #[test]
-    fn a_record_at_a_version_not_written_as_it_is_restores_at_that_version() {
-        let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
-        let desk = DeskId::new();
-        host.customs.insert(
-            Some(desk),
-            taji_indicators_host::customs::Version {
-                name: "foo".into(),
-                n: 1,
-                source: "".into(),
-                manifest: Some(crate::customs::tests::manifest()),
-                held: None,
-            },
-        );
         for (saved, restored) in [
             ("foo@01", "foo@1"),
             ("foo@1", "foo@1"),
             ("foo", "foo"),
             ("foo@7", "foo@7"),
+            ("gained", "gained"),
             ("ema@1", "ema@1"),
             ("ema@01", "ema@1"),
             ("ema@7", "ema@7"),
@@ -12319,69 +12258,56 @@ mod link_venue_tests {
     const LIVE: &str = "toy-key-live";
 
     /// A live link on a vault with a device slot asks the device once, then
-    /// links and seals the live record.
+    /// links and seals the live record. Dismissed, it answers 409 `cancelled`:
+    /// no ceremony ran, so nothing was dialed, and nothing is sealed. The
+    /// slot's key still answers then, as Windows Hello's signed with no prompt
+    /// shown: the prompt proves. A paper link, and one on a vault with no
+    /// device slot, ask nothing and link.
     #[test]
-    fn a_live_venue_link_asks_the_device_once_then_links() {
-        let _vault = Open::with_device();
-        let device = Device::touched();
-        let mut rig = stand_in_rig();
-        let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
-        let (status, answered) = linked(&mut rig, "link", &body);
-        assert_eq!(status, 200, "{answered}");
-        assert_eq!(answered["record"], json!(LIVE));
-        assert_eq!(device.asks(), 1);
-        assert!(sealed(LIVE));
-        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
-    }
-
-    /// A dismissed ask answers 409 `cancelled`: no ceremony ran, so nothing
-    /// was dialed, and nothing is sealed. The slot's key still answers, as
-    /// Windows Hello's signed with no prompt shown: the prompt proves.
-    #[test]
-    fn a_live_venue_link_the_device_cancels_dials_and_seals_nothing() {
-        let _vault = Open::with_device();
-        let device = Device::cancelled();
-        let mut rig = stand_in_rig();
-        let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
-        let (status, answered) = linked(&mut rig, "link", &body);
-        assert_eq!(
-            (status, &answered["error"]),
-            (409, &json!("cancelled")),
-            "{answered}"
-        );
-        assert_eq!(device.asks(), 1);
-        assert_eq!(
-            rig.app.linking.node().1["verb"],
-            Value::Null,
-            "no ceremony ran"
-        );
-        assert!(!sealed(LIVE));
-        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
-    }
-
-    /// A paper link never asks the device.
-    #[test]
-    fn a_paper_venue_link_never_asks_the_device() {
-        let _vault = Open::with_device();
-        let device = Device::touched();
-        let mut rig = stand_in_rig();
-        let body = json!({"venue": "toy-key", "key": "toy", "secret": "first"});
-        let (status, answered) = linked(&mut rig, "link", &body);
-        assert_eq!(status, 200, "{answered}");
-        assert_eq!(device.asks(), 0);
-    }
-
-    /// With no device slot a live link asks nothing and links.
-    #[test]
-    fn a_live_venue_link_with_no_device_slot_asks_nothing() {
-        let _vault = Open::new();
-        let device = Device::touched();
-        let mut rig = stand_in_rig();
-        let body = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
-        let (status, answered) = linked(&mut rig, "link", &body);
-        assert_eq!(status, 200, "{answered}");
-        assert_eq!(device.asks(), 0);
-        assert!(sealed(LIVE));
+    fn a_live_venue_link_on_a_device_slot_links_only_once_the_device_proves() {
+        let live = json!({"venue": "toy-key", "env": "live", "key": "toy", "secret": "first"});
+        let paper = json!({"venue": "toy-key", "key": "toy", "secret": "first"});
+        for (case, slot, proves, body, asks, record) in [
+            ("live, dismissed", true, false, &live, 1, None),
+            ("live, proved", true, true, &live, 1, Some(LIVE)),
+            ("paper", true, true, &paper, 0, Some("toy-key")),
+            ("live, no device slot", false, true, &live, 0, Some(LIVE)),
+        ] {
+            eprintln!("case: {case}");
+            let _vault = if slot {
+                Open::with_device()
+            } else {
+                Open::new()
+            };
+            let device = if proves {
+                Device::touched()
+            } else {
+                Device::cancelled()
+            };
+            let mut rig = stand_in_rig();
+            let (status, answered) = linked(&mut rig, "link", body);
+            assert_eq!(device.asks(), asks, "{case}: {answered}");
+            assert_eq!(sealed(LIVE), record == Some(LIVE), "{case}: {answered}");
+            assert!(
+                rig.app.vaulting.in_flight().is_none(),
+                "{case}: the slot is free"
+            );
+            if let Some(record) = record {
+                assert_eq!(status, 200, "{case}: {answered}");
+                assert_eq!(answered["record"], json!(record), "{case}");
+            } else {
+                assert_eq!(
+                    (status, &answered["error"]),
+                    (409, &json!("cancelled")),
+                    "{case}: {answered}"
+                );
+                assert_eq!(
+                    rig.app.linking.node().1["verb"],
+                    Value::Null,
+                    "{case}: no ceremony ran"
+                );
+            }
+        }
     }
 
     /// A cancel while the device asks ends the live link as any cancel
@@ -12453,40 +12379,48 @@ mod link_venue_tests {
         taji_types::testing::until("the helper is gone", || unsafe { libc::kill(pid, 0) != 0 });
     }
 
-    /// `link/venue/oauth` on `id`'s stand-in, the device dismissing its ask:
-    /// 409 `cancelled`, one ask, nothing exchanged or sealed, the slot free.
-    fn an_oauth_sign_in_the_device_cancels(id: &'static str, facts: &'static VenueFacts) {
-        let _vault = Open::with_device();
-        let device = Device::cancelled();
-        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
-        let mut rig = app_fixture::app(desks);
-        let mut registry = crate::plugin::Registry::default();
-        registry.add(Arc::new(Given(id, facts)), &rig.app.wake, None);
-        rig.app.plugins = Arc::new(registry);
-        let body =
-            json!({"venue": id, "key": "toy", "secret": "first", "refresh_token": "toy-refresh"});
-        let (status, answered) = linked(&mut rig, "oauth", &body);
-        assert_eq!(
-            (status, &answered["error"]),
-            (409, &json!("cancelled")),
-            "{id}: {answered}"
-        );
-        assert_eq!(device.asks(), 1, "{id}");
-        assert!(!sealed(id), "{id}");
-        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
-    }
-
-    /// A live OAuth sign-in asks the device as a live pair does.
+    /// `link/venue/oauth` asks the device as a live pair does wherever it can
+    /// mint live rows, a sign-in whose one record also holds paper among them,
+    /// and before it begins: the device dismissing its ask, it answers 409
+    /// `cancelled` on one ask, nothing exchanged or sealed, the slot free. On
+    /// a callback port already held that is `cancelled`, not `port`, so no
+    /// listener was bound and no certificate trusted ahead of the prompt.
     #[test]
-    fn a_live_oauth_sign_in_asks_the_device_first() {
-        an_oauth_sign_in_the_device_cancels("toy-given", &TOY_GIVEN);
-    }
-
-    /// A sign-in whose one record also holds paper asks the device too: it
-    /// can mint live rows.
-    #[test]
-    fn a_sign_in_whose_record_holds_live_asks_the_device_first() {
-        an_oauth_sign_in_the_device_cancels("toy-both", &TOY_BOTH);
+    fn a_sign_in_that_can_mint_live_rows_asks_the_device_before_it_begins() {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port");
+        let port = held.local_addr().expect("bound").port();
+        let given = |id: &str| json!({"venue": id, "key": "toy", "secret": "first", "refresh_token": "toy-refresh"});
+        for (id, facts, body) in [
+            ("toy-given", &TOY_GIVEN, given("toy-given")),
+            ("toy-both", &TOY_BOTH, given("toy-both")),
+            (
+                "toy-lapses",
+                &TOY_LAPSES,
+                json!({"venue": "toy-lapses", "key": "toy", "secret": "first",
+                    "callback": format!("http://localhost:{port}/cb")}),
+            ),
+        ] {
+            eprintln!("case: {id}");
+            let _vault = Open::with_device();
+            let device = Device::cancelled();
+            let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
+            let mut rig = app_fixture::app(desks);
+            let mut registry = crate::plugin::Registry::default();
+            registry.add(Arc::new(Given(id, facts)), &rig.app.wake, None);
+            rig.app.plugins = Arc::new(registry);
+            let (status, answered) = linked(&mut rig, "oauth", &body);
+            assert_eq!(device.asks(), 1, "{id}: {answered}");
+            assert!(!sealed(id), "{id}: {answered}");
+            assert!(
+                rig.app.vaulting.in_flight().is_none(),
+                "{id}: the slot is free"
+            );
+            assert_eq!(
+                (status, &answered["error"]),
+                (409, &json!("cancelled")),
+                "{id}: {answered}"
+            );
+        }
     }
 
     /// A sign-in page still open after ten minutes, in a password reset, is
@@ -12536,36 +12470,6 @@ mod link_venue_tests {
             (409, &json!("denied")),
             "{answered}"
         );
-    }
-
-    /// The device proves before the sign-in begins: on a callback port
-    /// already held, a refused proof answers `cancelled`, not `port`, so no
-    /// listener was bound and no certificate trusted ahead of the prompt.
-    #[test]
-    fn a_live_sign_in_asks_the_device_before_it_binds_its_port() {
-        let _vault = Open::with_device();
-        let device = Device::cancelled();
-        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
-        let mut rig = app_fixture::app(desks);
-        let mut registry = crate::plugin::Registry::default();
-        registry.add(
-            Arc::new(Given("toy-lapses", &TOY_LAPSES)),
-            &rig.app.wake,
-            None,
-        );
-        rig.app.plugins = Arc::new(registry);
-        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port");
-        let port = held.local_addr().expect("bound").port();
-        let body = json!({"venue": "toy-lapses", "key": "toy", "secret": "first",
-            "callback": format!("http://localhost:{port}/cb")});
-        let (status, answered) = linked(&mut rig, "oauth", &body);
-        assert_eq!(
-            (status, &answered["error"]),
-            (409, &json!("cancelled")),
-            "{answered}"
-        );
-        assert_eq!(device.asks(), 1);
-        assert!(rig.app.vaulting.in_flight().is_none(), "the slot is free");
     }
 
     /// A key venue re-detects on the pair sealed under its first record,
@@ -12931,49 +12835,38 @@ mod new_desk_tests {
         desks
     }
 
-    /// A fresh install's one desk opens on SPY, daily.
+    /// A new desk opens on the active one's binding; where that one's layout
+    /// holds no chart, on its fallback, never refused; and with no desk, as a
+    /// fresh install's one does, on SPY, daily.
     #[test]
-    fn with_no_desk_a_new_desk_opens_on_spy_daily() {
-        if std::env::var_os("TAJI_SYMBOL").is_some() || std::env::var_os("TAJI_TIMEFRAME").is_some()
-        {
-            return;
-        }
-        let binding = new_desk_binding(None);
+    fn a_new_desk_opens_on_the_active_ones_binding_its_fallback_or_spy_daily() {
+        let mut desks = desk_on("equity:SIMQ");
+        let binding = new_desk_binding(desks.active());
         assert_eq!(
             (binding.symbol, binding.timeframe),
-            (crate::it("equity:SPY"), Timeframe::Daily)
+            (crate::it("equity:SIMQ"), Timeframe::FiveMinute),
+            "a desk with a chart"
         );
-    }
 
-    #[test]
-    fn a_new_desk_from_a_users_desk_clones_its_binding() {
-        let desks = desk_on("equity:SIMQ");
-        let binding = new_desk_binding(desks.active());
-        assert_eq!(binding.symbol, crate::it("equity:SIMQ"));
-        assert_eq!(binding.timeframe, Timeframe::FiveMinute);
-    }
-
-    /// A layout may hold no chart: a new desk then opens on the desk's fallback, never refused.
-    #[test]
-    fn a_new_desk_from_a_desk_with_no_chart_opens_on_its_fallback() {
-        let mut desks = desk_on("equity:SIMQ");
         let desk = desks.active_mut().unwrap();
         desk.layout = taji_pane_layout::DeskLayout::Empty;
         desk.primary_chart_pane_id = None;
         let want = desk.resolve_extra_pane_binding();
-        assert_eq!(new_desk_binding(desks.active()), want);
-    }
+        assert_eq!(
+            new_desk_binding(desks.active()),
+            want,
+            "a desk with no chart"
+        );
 
-    /// A deleted Desk's converted bars leave the handles with it.
-    #[test]
-    fn deleting_a_desk_drops_its_bar_handles() {
-        let (desks, _) = crate::tree::tests::desk_of_charts(2, 5);
-        let mut rig = super::app_fixture::app(desks);
-        let id = rig.app.desks.active_id().expect("a Desk");
-        assert!(rig.app.tree_of(id).is_some());
-        assert_eq!(rig.app.bar_handles.borrow().len(), 2);
-        rig.app.delete_desk(id).expect("deleted");
-        assert_eq!(rig.app.bar_handles.borrow().len(), 0);
+        if std::env::var_os("TAJI_SYMBOL").is_none() && std::env::var_os("TAJI_TIMEFRAME").is_none()
+        {
+            let binding = new_desk_binding(None);
+            assert_eq!(
+                (binding.symbol, binding.timeframe),
+                (crate::it("equity:SPY"), Timeframe::Daily),
+                "no desk"
+            );
+        }
     }
 
     /// The oracle: through a forming tick, a new period and a reload off the
@@ -13500,57 +13393,70 @@ mod lane_tests {
         (tenth, last)
     }
 
-    /// The messages the in-process chart has nothing to draw from are
-    /// dropped without a warning: none is an unrouted variant.
+    /// The messages the in-process chart has nothing to draw from, and those
+    /// the pipeline routes to the kernel's loop that no pane takes (the wire's
+    /// and the tree's own handles read them), are dropped without a warning:
+    /// none is an unrouted variant, and a clean boot logs none.
     #[test]
-    fn a_message_the_chart_ignores_logs_no_unhandled_variant() {
+    fn a_message_no_pane_draws_from_logs_no_unhandled_variant() {
         crate::logged();
         let mut rig = seated(7);
+        let undrawn = |request_id, last_event_wall_secs, session, partial| {
+            let key = key();
+            [
+                DataMessage::LivenessUpdate {
+                    state: taji_types::LivenessState::Live,
+                    delay_s: None,
+                    last_event_wall_secs,
+                    session,
+                    request_id,
+                    key: key.clone(),
+                },
+                DataMessage::Gaps {
+                    gaps: Vec::new(),
+                    request_id,
+                    key: key.clone(),
+                },
+                DataMessage::Segments {
+                    segments: Vec::new(),
+                    request_id,
+                    key: key.clone(),
+                },
+                DataMessage::Partial {
+                    partial,
+                    request_id,
+                    key: key.clone(),
+                },
+                DataMessage::PrevClose {
+                    prev_close: None,
+                    request_id,
+                    key,
+                },
+                DataMessage::Rows {
+                    request_id,
+                    rows: Vec::new(),
+                },
+            ]
+        };
+        for msg in undrawn(99, 0, taji_types::Session::Closed, true) {
+            rig.app.apply_message(msg);
+        }
+        assert!(
+            !heard("unhandled DataMessage"),
+            "no pane's: a known variant fell to the wildcard"
+        );
+
         let tag = format!("ignored-{:?}", Instant::now());
-        let (request_id, key) = (7, key());
-        for msg in [
-            DataMessage::LivenessUpdate {
-                state: taji_types::LivenessState::Live,
-                delay_s: None,
-                last_event_wall_secs: -1,
-                session: taji_types::Session::Open,
-                request_id,
-                key: key.clone(),
-            },
-            DataMessage::Gaps {
-                gaps: Vec::new(),
-                request_id,
-                key: key.clone(),
-            },
-            DataMessage::Segments {
-                segments: Vec::new(),
-                request_id,
-                key: key.clone(),
-            },
-            DataMessage::Partial {
-                partial: false,
-                request_id,
-                key: key.clone(),
-            },
-            DataMessage::PrevClose {
-                prev_close: None,
-                request_id,
-                key,
-            },
-            DataMessage::Rows {
-                request_id,
-                rows: Vec::new(),
-            },
-            marker(&tag),
-        ] {
+        for msg in undrawn(7, -1, taji_types::Session::Open, false) {
             rig.feed.send(msg).expect("the feed");
         }
+        rig.feed.send(marker(&tag)).expect("the feed");
         while !heard(&tag) {
             assert!(rig.app.pass(&rig.events).is_none());
         }
         assert!(
             !heard("unhandled DataMessage"),
-            "a known variant fell to the wildcard"
+            "the pane's: a known variant fell to the wildcard"
         );
     }
 
@@ -13648,36 +13554,35 @@ mod lane_tests {
         answer
     }
 
-    /// A turn serves a waiting read where a slice of cheap messages ends.
+    /// A turn serves a waiting read where a slice of cheap messages ends, and
+    /// right after a history, however few messages it has applied.
     #[test]
-    fn a_turn_serves_a_waiting_read_after_a_slice_of_messages() {
-        let mut rig = seated(7);
-        let answer = post_read(&rig);
-        for i in 0..2 * SLICE_MSGS as i64 {
-            rig.feed.send(closed(i)).expect("the feed");
+    fn a_turn_serves_a_waiting_read_after_a_slice_of_messages_or_a_history() {
+        let history = DataMessage::AtomicLoad {
+            bars: (0..10).map(bar).collect(),
+            source: data::BarSource::Store,
+            request_id: 7,
+            key: key(),
+        };
+        for (case, messages) in [
+            (
+                "a slice of messages",
+                (0..2 * SLICE_MSGS as i64).map(closed).collect::<Vec<_>>(),
+            ),
+            ("a history", vec![history, closed(20)]),
+        ] {
+            let mut rig = seated(7);
+            let answer = post_read(&rig);
+            for message in messages {
+                rig.feed.send(message).expect("the feed");
+            }
+            rig.app.turn();
+            assert!(
+                answer.try_recv().is_ok(),
+                "{case}: answered inside the turn"
+            );
+            assert!(!rig.app.users_pending(), "{case}");
         }
-        rig.app.turn();
-        assert!(answer.try_recv().is_ok(), "answered inside the turn");
-        assert!(!rig.app.users_pending());
-    }
-
-    /// A turn serves a waiting read right after a history, however few
-    /// messages it has applied.
-    #[test]
-    fn a_turn_serves_a_waiting_read_after_a_history() {
-        let mut rig = seated(7);
-        let answer = post_read(&rig);
-        rig.feed
-            .send(DataMessage::AtomicLoad {
-                bars: (0..10).map(bar).collect(),
-                source: data::BarSource::Store,
-                request_id: 7,
-                key: key(),
-            })
-            .expect("the feed");
-        rig.feed.send(closed(20)).expect("the feed");
-        rig.app.turn();
-        assert!(answer.try_recv().is_ok(), "answered inside the turn");
     }
 
     /// A bar that rolls over inside one turn's intake: its forming ticks
@@ -13786,53 +13691,6 @@ mod lane_tests {
         assert!(boot_line(1, None).contains("RUST_LOG=<unset>"));
     }
 
-    /// Messages the pipeline routes to the kernel's loop that no pane takes
-    /// (the wire's and the tree's own handles read them) are dropped without a
-    /// warning: a clean boot logs none.
-    #[test]
-    fn a_routed_message_no_pane_takes_is_dropped_quietly() {
-        crate::logged();
-        let mut rig = seated(7);
-        let (request_id, key) = (99, key());
-        for msg in [
-            DataMessage::Rows {
-                request_id,
-                rows: Vec::new(),
-            },
-            DataMessage::LivenessUpdate {
-                state: taji_types::LivenessState::Live,
-                delay_s: None,
-                last_event_wall_secs: 0,
-                session: taji_types::Session::Closed,
-                request_id,
-                key: key.clone(),
-            },
-            DataMessage::Gaps {
-                gaps: Vec::new(),
-                request_id,
-                key: key.clone(),
-            },
-            DataMessage::Segments {
-                segments: Vec::new(),
-                request_id,
-                key: key.clone(),
-            },
-            DataMessage::Partial {
-                partial: true,
-                request_id,
-                key: key.clone(),
-            },
-            DataMessage::PrevClose {
-                prev_close: None,
-                request_id,
-                key: key.clone(),
-            },
-        ] {
-            rig.app.apply_message(msg);
-        }
-        assert!(!heard("unhandled DataMessage"));
-    }
-
     #[test]
     fn the_loop_sleeps_to_its_deadline_only_with_no_backlog() {
         let now = Instant::now();
@@ -13850,38 +13708,22 @@ mod lane_tests {
         assert_eq!(deadline_of(now, soon, true), Duration::ZERO);
     }
 
-    /// A message carried from a turn's budget is taken by the next pass at
-    /// once, with nothing posted to wake it.
+    /// What a pass leaves is taken by the next one at once, with nothing
+    /// posted to wake it: a message carried from a turn's budget, and a read
+    /// past a pass's user burst, its marker taken by the first pass.
     #[test]
-    fn a_pass_over_a_carried_backlog_does_not_sleep() {
+    fn a_carried_message_or_a_read_past_the_user_burst_is_taken_without_a_sleep() {
         let mut rig = seated(7);
         rig.app.backlog.push_back(closed(1));
-        assert_eq!(rig.app.wait(), Duration::ZERO);
+        assert_eq!(rig.app.wait(), Duration::ZERO, "a carried message");
         assert!(rig.app.pass(&rig.events).is_none());
         assert!(rig.app.backlog.is_empty());
-    }
 
-    /// A read past a pass's user burst, its marker taken by the first pass,
-    /// is served by the next one at once.
-    #[test]
-    fn a_read_past_the_user_burst_is_served_without_a_sleep() {
         let mut rig = seated(7);
-        let answers: Vec<_> = (0..=USER_BURST)
-            .map(|_| {
-                let (reply, answer) = mpsc::sync_channel(1);
-                rig.app
-                    .wake
-                    .send_event(UserEvent::Wire {
-                        request: read_ui(),
-                        reply,
-                    })
-                    .expect("the loop");
-                answer
-            })
-            .collect();
+        let answers: Vec<_> = (0..=USER_BURST).map(|_| post_read(&rig)).collect();
         assert!(rig.app.pass(&rig.events).is_none());
         assert!(rig.app.users_pending(), "one read is left past the burst");
-        assert_eq!(rig.app.wait(), Duration::ZERO);
+        assert_eq!(rig.app.wait(), Duration::ZERO, "a read past the burst");
         assert!(rig.app.pass(&rig.events).is_none());
         for answer in answers {
             assert_eq!(answer.try_recv().expect("answered").status, 200);
@@ -14001,37 +13843,28 @@ mod lane_tests {
         charts[0].pipeline_request_id().is_some()
     }
 
-    /// Only the active Desk's messages are applied, so only its panes hold
-    /// a subscription: a restore opens none on the others, and a switch moves
-    /// the one set from the Desk left to the Desk reached.
+    /// Only the active Desk's messages are applied and only it reads history,
+    /// so only its panes hold a subscription and are loading: a restore opens
+    /// none on the others, and a switch moves the one set from the Desk left
+    /// to the Desk reached.
     #[test]
-    fn only_the_active_desks_panes_hold_a_subscription() {
+    fn only_the_active_desks_panes_hold_a_subscription_and_load() {
         use crate::wire::AppVerb;
         let (mut rig, [first, second], _root) = restored_pair();
-        assert!(subscribed(&rig, first), "the active Desk's chart");
-        assert!(!subscribed(&rig, second), "restored inactive");
-        rig.app
-            .wire_verb(AppVerb::Switch { desk: second })
-            .expect("a held Desk");
-        assert!(subscribed(&rig, second), "switched to");
-        assert!(!subscribed(&rig, first), "switched from");
-    }
-
-    /// A Desk not active reads no history, so its panes are not loading
-    /// until a switch makes it active.
-    #[test]
-    fn a_pane_on_a_desk_not_active_is_loading_once_switched_to() {
-        let (mut rig, [_, second], _root) = restored_pair();
         let loading = |rig: &app_fixture::Rig| {
             let tree = rig.app.tree_of(second).expect("a tree");
             tree.read(&format!("desk/{second}/chart/view"))
                 .expect("the view")["loading"]
                 .clone()
         };
+        assert!(subscribed(&rig, first), "the active Desk's chart");
+        assert!(!subscribed(&rig, second), "restored inactive");
         assert_eq!(loading(&rig), false, "not active");
         rig.app
-            .wire_verb(crate::wire::AppVerb::Switch { desk: second })
+            .wire_verb(AppVerb::Switch { desk: second })
             .expect("a held Desk");
+        assert!(subscribed(&rig, second), "switched to");
+        assert!(!subscribed(&rig, first), "switched from");
         assert_eq!(loading(&rig), true, "active, its first load asked");
     }
 
@@ -14189,12 +14022,15 @@ mod lane_tests {
         assert_eq!(std::fs::read_to_string(&unread).unwrap(), "{\"id\":");
     }
 
-    /// A closed pane's undo history and a deleted Desk's go with them.
+    /// A closed pane's undo history goes with it, and a deleted Desk's with
+    /// its converted bars.
     #[test]
-    fn closing_a_pane_and_deleting_a_desk_drop_their_undo_history() {
+    fn closing_a_pane_and_deleting_a_desk_drop_what_was_held_for_them() {
         let (desks, panes) = crate::tree::tests::desk_of_charts(2, 5);
         let mut rig = app_fixture::app(desks);
         let desk = rig.app.desks.active_id().expect("a Desk");
+        assert!(rig.app.tree_of(desk).is_some());
+        assert_eq!(rig.app.bar_handles.borrow().len(), 2);
         for pane in &panes {
             rig.app.pane_edits.insert((desk, *pane), Default::default());
         }
@@ -14208,6 +14044,7 @@ mod lane_tests {
         rig.app.delete_desk(desk).expect("deleted");
         assert!(rig.app.pane_edits.is_empty());
         assert!(rig.app.undo_framed.borrow().is_empty());
+        assert_eq!(rig.app.bar_handles.borrow().len(), 0);
     }
 
     /// Three Desks under one desks root, the persist pass due.
@@ -14264,38 +14101,50 @@ mod lane_tests {
         );
     }
 
-    /// While a user event waits a pass writes one Desk a turn.
+    /// A due pass writes every Desk at once; while a user event waits, one a
+    /// turn; and every Desk left once it is its ceiling old, so a user lane
+    /// that never empties holds it no longer.
     #[test]
-    fn a_waiting_user_event_holds_the_persist_pass_to_one_desk_a_turn() {
-        let (mut rig, _root, due) = persisting();
-        asked(&rig.app, 1);
-        assert!(rig.app.persist_step(due));
-        assert_eq!(rig.app.last_persisted_desks.len(), 1);
-        assert_eq!(rig.app.persist_pending.len(), 2);
-        assert!(rig.app.persist_step(due + Duration::from_millis(1)));
-        assert_eq!(rig.app.last_persisted_desks.len(), 2);
-    }
-
-    /// With none waiting a pass writes every Desk at once.
-    #[test]
-    fn with_no_user_event_waiting_a_pass_writes_every_desk() {
-        let (mut rig, _root, due) = persisting();
-        assert!(rig.app.persist_step(due));
-        assert_eq!(rig.app.last_persisted_desks.len(), 3);
-        assert!(rig.app.persist_pending.is_empty());
-        assert!(!rig.app.persist_step(due), "not due again yet");
-    }
-
-    /// A user lane that never empties holds a pass no longer than its ceiling.
-    #[test]
-    fn a_pass_twice_overdue_writes_every_desk_left() {
-        let (mut rig, _root, due) = persisting();
-        asked(&rig.app, 1);
-        assert!(rig.app.persist_step(due));
-        assert_eq!(rig.app.last_persisted_desks.len(), 1);
-        assert!(rig.app.persist_step(rig.app.last_persist + PERSIST_CEILING));
-        assert_eq!(rig.app.last_persisted_desks.len(), 3);
-        assert!(rig.app.persist_pending.is_empty());
+    fn a_waiting_user_event_holds_a_persist_pass_to_one_desk_a_turn_until_its_ceiling() {
+        for (case, waiting, first, after, wrote, second) in [
+            (
+                "none waiting, then not due again yet",
+                0,
+                [3, 0],
+                Duration::ZERO,
+                false,
+                [3, 0],
+            ),
+            (
+                "one waiting",
+                1,
+                [1, 2],
+                Duration::from_millis(1),
+                true,
+                [2, 1],
+            ),
+            (
+                "one waiting, then overdue",
+                1,
+                [1, 2],
+                PERSIST_CEILING,
+                true,
+                [3, 0],
+            ),
+        ] {
+            let (mut rig, _root, due) = persisting();
+            asked(&rig.app, waiting);
+            let written_and_left =
+                |app: &App| [app.last_persisted_desks.len(), app.persist_pending.len()];
+            assert!(rig.app.persist_step(due), "{case}");
+            assert_eq!(written_and_left(&rig.app), first, "{case}");
+            assert_eq!(
+                rig.app.persist_step(rig.app.last_persist + after),
+                wrote,
+                "{case}"
+            );
+            assert_eq!(written_and_left(&rig.app), second, "{case}");
+        }
     }
 
     /// The quit flush writes every Desk, whatever a pass has left queued or
@@ -14342,33 +14191,6 @@ mod lane_tests {
         let kept = crate::wire::settings::Settings::load(rig.state.path());
         let plan = crate::restore_plan::RestorePlan::from_settings(&kept);
         assert_eq!(plan.active_id(), Some(second));
-    }
-
-    /// The active Desk and the zone are kept in the settings, one push a pass,
-    /// and the next launch's restore plan reads them back.
-    #[test]
-    fn the_active_desk_and_zone_outlive_a_relaunch_in_settings() {
-        let (mut rig, _root, due) = persisting();
-        let mut heard = rig.app.changes.subscribe();
-        let second = rig.app.desks.all()[1].id;
-        rig.app.desks.set_active(second).expect("a held Desk");
-        rig.app.display_tz = jiff::tz::TimeZone::get("Europe/London").unwrap();
-        assert!(rig.app.persist_step(due));
-        assert_eq!(
-            settings_frames(&mut heard),
-            1,
-            "one push per pass, three keys kept"
-        );
-        rig.app.persist_kv();
-        assert_eq!(settings_frames(&mut heard), 0, "idle keeps nothing");
-
-        let relaunch = crate::wire::settings::Settings::load(rig.state.path());
-        let plan = crate::restore_plan::RestorePlan::from_settings(&relaunch);
-        assert_eq!(plan.active_id(), Some(second));
-        assert_eq!(
-            plan.display_tz(),
-            Some(jiff::tz::TimeZone::get("Europe/London").unwrap())
-        );
     }
 
     /// `desks/order` and `layouts/order` set what the lists read and the next
@@ -15084,15 +14906,33 @@ mod lane_tests {
         assert!(arrangement(&rig.app).1.is_empty(), "the Desk stays empty");
     }
 
-    /// A `ui/settings/set` that clears or changes a kernel key is rewritten by
-    /// the next pass, so a relaunch reads the kernel's value.
+    /// The active Desk and the zone are kept in the settings, one push a pass,
+    /// and a `ui/settings/set` that clears or changes a kernel key is
+    /// rewritten by the next pass: either way the next launch's restore plan
+    /// reads the kernel's values back.
     #[test]
-    fn a_kernel_key_a_client_clears_or_changes_is_kept_again() {
+    fn the_active_desk_and_zone_outlive_a_relaunch_and_a_clients_write_in_settings() {
         let (mut rig, _root, due) = persisting();
+        let mut heard = rig.app.changes.subscribe();
         let second = rig.app.desks.all()[1].id;
+        let zone = jiff::tz::TimeZone::get("Europe/London").unwrap();
         rig.app.desks.set_active(second).expect("a held Desk");
-        rig.app.display_tz = jiff::tz::TimeZone::get("Europe/London").unwrap();
+        rig.app.display_tz = zone.clone();
+        let relaunched = |rig: &app_fixture::Rig| {
+            let kept = crate::wire::settings::Settings::load(rig.state.path());
+            let plan = crate::restore_plan::RestorePlan::from_settings(&kept);
+            (plan.active_id(), plan.display_tz())
+        };
         assert!(rig.app.persist_step(due));
+        assert_eq!(
+            settings_frames(&mut heard),
+            1,
+            "one push per pass, three keys kept"
+        );
+        rig.app.persist_kv();
+        assert_eq!(settings_frames(&mut heard), 0, "idle keeps nothing");
+        assert_eq!(relaunched(&rig), (Some(second), Some(zone.clone())));
+
         let settings = rig.app.settings.expect("the rig's settings");
         for (key, value) in [
             (crate::restore_plan::KV_DISPLAY_TZ, serde_json::Value::Null),
@@ -15101,25 +14941,11 @@ mod lane_tests {
                 serde_json::json!("not-a-desk"),
             ),
         ] {
-            let set = crate::wire::Request {
-                method: "POST".into(),
-                path: "/verb/ui/settings/set".into(),
-                body: serde_json::json!({ "key": key, "value": value })
-                    .to_string()
-                    .into_bytes(),
-                token: None,
-                scope: taji_plugin::Scope::Local,
-                hand: false,
-                nonce: None,
-                origin: None,
-                upgrade: None,
-                ws_key: None,
-                accept_encoding: None,
-                chat: None,
-                client: None,
-                by: None,
-                pane: None,
-            };
+            let set = app_fixture::ask(
+                "POST",
+                "/verb/ui/settings/set",
+                &serde_json::json!({ "key": key, "value": value }),
+            );
             let reply = crate::wire::settings::intercept(
                 &set,
                 settings,
@@ -15133,13 +14959,10 @@ mod lane_tests {
             rig.app
                 .persist_step(due + crate::persist_capture::PERSIST_INTERVAL)
         );
-
-        let relaunch = crate::wire::settings::Settings::load(rig.state.path());
-        let plan = crate::restore_plan::RestorePlan::from_settings(&relaunch);
-        assert_eq!(plan.active_id(), Some(second));
         assert_eq!(
-            plan.display_tz(),
-            Some(jiff::tz::TimeZone::get("Europe/London").unwrap())
+            relaunched(&rig),
+            (Some(second), Some(zone)),
+            "kept again over the client's"
         );
     }
 
@@ -15182,22 +15005,47 @@ mod lane_tests {
         assert!(!rig.state.path().join("settings.json").exists());
     }
 
+    /// `verb` drops every setting of `swept` in `frames` pushes, and none of
+    /// `stays` or the one no pane or Desk names.
+    fn sweeps(
+        rig: &mut app_fixture::Rig,
+        verb: crate::wire::AppVerb,
+        swept: &[(String, &str)],
+        stays: &[(String, &str)],
+        frames: usize,
+    ) {
+        let stays = [stays, &[("taji.trading.tab".to_string(), "orders")]].concat();
+        let settings = rig.app.settings.expect("settings");
+        let mut heard = rig.app.changes.subscribe();
+        for (key, value) in swept.iter().chain(&stays) {
+            assert!(settings.put(key, serde_json::json!(value)), "{key}");
+        }
+        rig.app.wire_verb(verb).expect("the verb");
+        assert_eq!(settings_frames(&mut heard), frames, "{swept:?}");
+        let on_disk = crate::wire::settings::Settings::load(rig.state.path());
+        for (key, _) in swept {
+            assert_eq!(on_disk.string(key), None, "{key}");
+        }
+        for (key, value) in &stays {
+            assert_eq!(on_disk.string(key).as_deref(), Some(*value), "{key}");
+        }
+    }
+
+    /// A closed pane's settings, those of a removed layout's panes and every
+    /// one of a deleted Desk go with it, and no other pane's or Desk's.
     #[test]
-    fn closing_a_pane_sweeps_its_per_pane_settings() {
+    fn closing_a_pane_removing_a_layout_or_deleting_a_desk_sweeps_its_settings_alone() {
         use crate::wire::AppVerb;
+        let first_pane = |app: &App| {
+            let grid = app.desks.active().and_then(|desk| desk.layout.as_grid());
+            grid.expect("a grid").pane_ids()[0]
+        };
+
         let (mut rig, _root, _) = persisting();
         let desk = rig.app.desks.all()[0].id;
         let other_desk = rig.app.desks.all()[1].id;
         rig.app.desks.set_active(desk).expect("active desk");
-        let primary = rig
-            .app
-            .desks
-            .active()
-            .unwrap()
-            .layout
-            .as_grid()
-            .unwrap()
-            .pane_ids()[0];
+        let primary = first_pane(&rig.app);
         let cmd = taji_chart_objects::ingest_chart_command(
             "chart.add_pane",
             &serde_json::json!({"kind": "book"}),
@@ -15207,74 +15055,24 @@ mod lane_tests {
             .app
             .wire_layout(desk, taji_plugin::Scope::Agent, None, cmd)
             .expect("added")[0];
+        sweeps(
+            &mut rig,
+            AppVerb::ClosePane { desk, pane: added },
+            &[
+                (format!("taji.trading.tab.{desk}.{added}"), "orders"),
+                (format!("taji.screener.{desk}.{added}"), "custom"),
+            ],
+            &[
+                (format!("taji.trading.tab.{desk}.{primary}"), "history"),
+                (format!("taji.trading.tab.{other_desk}.{added}"), "trades"),
+            ],
+            1,
+        );
 
-        let settings = rig.app.settings.expect("settings");
-        let mut heard = rig.app.changes.subscribe();
-        assert!(settings.put(
-            &format!("taji.trading.tab.{desk}.{added}"),
-            serde_json::json!("orders")
-        ));
-        assert!(settings.put(
-            &format!("taji.screener.{desk}.{added}"),
-            serde_json::json!("custom")
-        ));
-        assert!(settings.put(
-            &format!("taji.trading.tab.{desk}.{primary}"),
-            serde_json::json!("history")
-        ));
-        assert!(settings.put(
-            &format!("taji.trading.tab.{other_desk}.{added}"),
-            serde_json::json!("trades")
-        ));
-        assert!(settings.put("taji.trading.tab", serde_json::json!("orders")));
-
-        rig.app
-            .wire_verb(AppVerb::ClosePane { desk, pane: added })
-            .expect("closed");
-        assert_eq!(settings_frames(&mut heard), 1);
-
-        let on_disk = crate::wire::settings::Settings::load(rig.state.path());
-        assert_eq!(
-            on_disk.string(&format!("taji.trading.tab.{desk}.{added}")),
-            None
-        );
-        assert_eq!(
-            on_disk.string(&format!("taji.screener.{desk}.{added}")),
-            None
-        );
-        assert_eq!(
-            on_disk
-                .string(&format!("taji.trading.tab.{desk}.{primary}"))
-                .as_deref(),
-            Some("history")
-        );
-        assert_eq!(
-            on_disk
-                .string(&format!("taji.trading.tab.{other_desk}.{added}"))
-                .as_deref(),
-            Some("trades")
-        );
-        assert_eq!(
-            on_disk.string("taji.trading.tab").as_deref(),
-            Some("orders")
-        );
-    }
-
-    #[test]
-    fn removing_a_layout_sweeps_its_panes_settings() {
-        use crate::wire::AppVerb;
         let (mut rig, _root, _) = persisting();
         let desk = rig.app.desks.all()[0].id;
         rig.app.desks.set_active(desk).expect("active desk");
-        let pane1 = rig
-            .app
-            .desks
-            .active()
-            .unwrap()
-            .layout
-            .as_grid()
-            .unwrap()
-            .pane_ids()[0];
+        let pane1 = first_pane(&rig.app);
         let added = rig
             .app
             .wire_verb(AppVerb::LayoutAdd {
@@ -15285,94 +15083,28 @@ mod lane_tests {
             })
             .expect("second layout");
         let layout2 = u32::try_from(added["id"].as_u64().unwrap()).unwrap();
-        let pane2 = rig
-            .app
-            .desks
-            .active()
-            .unwrap()
-            .layout
-            .as_grid()
-            .unwrap()
-            .pane_ids()[0];
-
-        let settings = rig.app.settings.expect("settings");
-        let mut heard = rig.app.changes.subscribe();
-        assert!(settings.put(
-            &format!("taji.trading.tab.{desk}.{pane2}"),
-            serde_json::json!("orders")
-        ));
-        assert!(settings.put(
-            &format!("taji.trading.tab.{desk}.{pane1}"),
-            serde_json::json!("positions")
-        ));
-        assert!(settings.put("taji.trading.tab", serde_json::json!("orders")));
-
-        rig.app
-            .wire_verb(AppVerb::LayoutRemove { desk, id: layout2 })
-            .expect("layout removed");
-        assert_eq!(settings_frames(&mut heard), 1);
-
-        let on_disk = crate::wire::settings::Settings::load(rig.state.path());
-        assert_eq!(
-            on_disk.string(&format!("taji.trading.tab.{desk}.{pane2}")),
-            None
+        let pane2 = first_pane(&rig.app);
+        sweeps(
+            &mut rig,
+            AppVerb::LayoutRemove { desk, id: layout2 },
+            &[(format!("taji.trading.tab.{desk}.{pane2}"), "orders")],
+            &[(format!("taji.trading.tab.{desk}.{pane1}"), "positions")],
+            1,
         );
-        assert_eq!(
-            on_disk
-                .string(&format!("taji.trading.tab.{desk}.{pane1}"))
-                .as_deref(),
-            Some("positions")
-        );
-        assert_eq!(
-            on_disk.string("taji.trading.tab").as_deref(),
-            Some("orders")
-        );
-    }
 
-    #[test]
-    fn deleting_a_desk_sweeps_every_setting_of_that_desk() {
-        use crate::wire::AppVerb;
         let (mut rig, _root, _) = persisting();
         let desk1 = rig.app.desks.all()[0].id;
         let desk2 = rig.app.desks.all()[1].id;
-
-        let settings = rig.app.settings.expect("settings");
-        let mut heard = rig.app.changes.subscribe();
-        assert!(settings.put(
-            &format!("taji.trading.tab.{desk2}.1"),
-            serde_json::json!("orders")
-        ));
-        assert!(settings.put(
-            &format!("taji.screener.{desk2}.2"),
-            serde_json::json!("custom")
-        ));
-        assert!(settings.put(
-            &format!("taji.trading.tab.{desk1}.1"),
-            serde_json::json!("history")
-        ));
-        assert!(settings.put("taji.trading.tab", serde_json::json!("orders")));
-
-        rig.app
-            .wire_verb(AppVerb::Delete { desk: desk2 })
-            .expect("desk deleted");
-        assert_eq!(
-            settings_frames(&mut heard),
+        // The sweep's push, and the kept desks' the delete moved.
+        sweeps(
+            &mut rig,
+            AppVerb::Delete { desk: desk2 },
+            &[
+                (format!("taji.trading.tab.{desk2}.1"), "orders"),
+                (format!("taji.screener.{desk2}.2"), "custom"),
+            ],
+            &[(format!("taji.trading.tab.{desk1}.1"), "history")],
             2,
-            "the sweep's, and the kept desks' the delete moved"
-        );
-
-        let on_disk = crate::wire::settings::Settings::load(rig.state.path());
-        assert_eq!(on_disk.string(&format!("taji.trading.tab.{desk2}.1")), None);
-        assert_eq!(on_disk.string(&format!("taji.screener.{desk2}.2")), None);
-        assert_eq!(
-            on_disk
-                .string(&format!("taji.trading.tab.{desk1}.1"))
-                .as_deref(),
-            Some("history")
-        );
-        assert_eq!(
-            on_disk.string("taji.trading.tab").as_deref(),
-            Some("orders")
         );
     }
 
@@ -16430,59 +16162,38 @@ schema = { type = "object" }
     }
 
     /// A plugin's pushed search text scores its Desk in `desks?q=`, and the
-    /// row shows its `found` under the plugin's id.
+    /// row shows its `found` under the plugin's id; a Desk with no directory is
+    /// searched by its id as any other is.
     #[test]
-    fn a_pushed_search_text_scores_its_desk() {
+    fn a_pushed_search_text_scores_its_desk_with_a_directory_or_none() {
         let root = tempfile::tempdir().expect("a desks root");
-        let mut rig = app_fixture::app(Desks::empty());
-        rig.keep_at(root.path());
-        rig.plug(vec![std::sync::Arc::new(Told::default())]);
-        let plain = || crate::wire::Founded::Plain;
-        let mut made = || {
-            let founded = (rig.app.found_desk(None, None, plain(), false)).expect("a plain Desk");
-            founded.desk.expect("made")
-        };
-        let (flip, other) = (made(), made());
-        let search = taji_plugin::Frame::Search {
-            desk: flip.clone(),
-            texts: vec!["gamma flip at 5000".into()],
-            found: Some("flip".into()),
-        };
-        rig.app
-            .plugin_frames(crate::plugin::PluginId(0), vec![search]);
-        let reply = rig
-            .answer(&ask("GET", "/read/desks?q=gamma", &Value::Null))
-            .settled();
-        let rows: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
-        let ids: Vec<&Value> = (rows.as_array().expect("rows").iter())
-            .map(|row| &row["id"])
-            .collect();
-        assert_eq!(ids, [&json!(flip)], "{rows}");
-        assert_eq!(rows[0]["told"], json!("flip"), "{rows}");
-        assert_ne!(flip, other);
-    }
-
-    /// A Desk with no directory is searched by its id as any other is.
-    #[test]
-    fn a_pushed_search_text_scores_a_desk_with_no_directory() {
-        let mut rig = app_fixture::app(Desks::empty());
-        rig.plug(vec![std::sync::Arc::new(Told::default())]);
-        let plain = crate::wire::Founded::Plain;
-        let founded = (rig.app.found_desk(None, None, plain, false)).expect("a plain Desk");
-        let desk = founded.desk.expect("made");
-        assert!(rig.app.desks_root.is_none(), "no directory");
-        let search = taji_plugin::Frame::Search {
-            desk: desk.clone(),
-            texts: vec!["gamma".into()],
-            found: Some("flip".into()),
-        };
-        (rig.app).plugin_frames(crate::plugin::PluginId(0), vec![search]);
-        let reply = rig
-            .answer(&ask("GET", "/read/desks?q=gamma", &Value::Null))
-            .settled();
-        let rows: Value = serde_json::from_slice(&reply.body).expect("a JSON body");
-        assert_eq!(rows[0]["id"], json!(desk), "{rows}");
-        assert_eq!(rows[0]["told"], json!("flip"), "{rows}");
+        for (case, kept, text) in [
+            ("a directory", true, "gamma flip at 5000"),
+            ("no directory", false, "gamma"),
+        ] {
+            eprintln!("case: {case}");
+            let mut rig = app_fixture::app(Desks::empty());
+            if kept {
+                rig.keep_at(root.path());
+            }
+            assert_eq!(rig.app.desks_root.is_some(), kept, "{case}");
+            rig.plug(vec![std::sync::Arc::new(Told::default())]);
+            let (flip, other) = (made(&mut rig), made(&mut rig));
+            assert_ne!(flip, other);
+            let search = taji_plugin::Frame::Search {
+                desk: flip.clone(),
+                texts: vec![text.into()],
+                found: Some("flip".into()),
+            };
+            rig.app
+                .plugin_frames(crate::plugin::PluginId(0), vec![search]);
+            let (_, rows) = got(&mut rig, "/read/desks?q=gamma");
+            let ids: Vec<&Value> = (rows.as_array().expect("rows").iter())
+                .map(|row| &row["id"])
+                .collect();
+            assert_eq!(ids, [&json!(flip)], "{case}: {rows}");
+            assert_eq!(rows[0]["told"], json!("flip"), "{case}: {rows}");
+        }
     }
 
     /// A compiled-in plugin of the id it holds, which builds nothing.
@@ -16685,9 +16396,12 @@ schema = { type = "object" }
     }
 
     /// A seat leaves the active Desk's chart on its subscription unless the
-    /// plugin seated serves a chart's series, as a bars source does.
+    /// plugin seated serves a chart's series, which loads the charts afresh: a
+    /// bars source, whose unseat does too, off the hub without it, and a
+    /// quotes source, as a spread's live side opens on quotes once, when its
+    /// series loads.
     #[test]
-    fn a_source_less_seat_leaves_the_chart_and_a_bars_source_reloads_it() {
+    fn a_source_less_seat_leaves_the_chart_and_a_source_of_its_series_reloads_it() {
         let (mut rig, pane) = charted();
         let first = held_request(&rig, pane);
         seat_heard(
@@ -16699,34 +16413,19 @@ schema = { type = "object" }
             &mut rig,
             std::sync::Arc::new(crate::plugin::tests::Feedy("bars")),
         );
-        assert_ne!(held_request(&rig, pane), first, "a bars source seated");
-    }
+        let seated = held_request(&rig, pane);
+        assert_ne!(seated, first, "a bars source seated");
+        assert!(rig.app.plugins.unseat("feedy").is_none(), "no process");
+        hear_moved(&mut rig);
+        assert_ne!(held_request(&rig, pane), seated, "a bars source unseated");
 
-    /// A quotes source seated loads the charts afresh: a spread's live side
-    /// opens on quotes once, when its series loads.
-    #[test]
-    fn a_quotes_source_seated_reloads_the_chart() {
         let (mut rig, pane) = charted();
         let first = held_request(&rig, pane);
         seat_heard(
             &mut rig,
             std::sync::Arc::new(crate::plugin::tests::Feedy("quotes")),
         );
-        assert_ne!(held_request(&rig, pane), first);
-    }
-
-    /// A bars source unseated loads the charts afresh, off the hub without it.
-    #[test]
-    fn a_bars_source_unseated_reloads_the_chart() {
-        let (mut rig, pane) = charted();
-        seat_heard(
-            &mut rig,
-            std::sync::Arc::new(crate::plugin::tests::Feedy("bars")),
-        );
-        let seated = held_request(&rig, pane);
-        assert!(rig.app.plugins.unseat("feedy").is_none(), "no process");
-        hear_moved(&mut rig);
-        assert_ne!(held_request(&rig, pane), seated);
+        assert_ne!(held_request(&rig, pane), first, "a quotes source seated");
     }
 
     /// A plugin's busy items read into the root's `busy` behind its id, and
@@ -16779,24 +16478,11 @@ schema = { type = "object" }
         assert_eq!(take(&mut rig, &id), (200, json!({ "desk": id })));
     }
 
-    /// The snapshot boot's Desk is the list, so its verbs answer.
+    /// The snapshot boot's Desk is the list, so its verbs answer. A Desk the
+    /// desks directory holds, loaded or not, but the boot does not restore is
+    /// not in the set: the set is the list, not the directories.
     #[test]
-    fn a_snapshot_boots_own_desk_is_in_the_set() {
-        let snapshot = tempfile::tempdir().expect("a snapshot dir");
-        crate::tree::tests::tree()
-            .write(snapshot.path(), None)
-            .expect("written");
-        let (mut rig, told) = told(Desks::empty());
-        assert!(rig.app.boot_snapshot(snapshot.path(), 800.0, 600.0));
-        let id = crate::tree::tests::desk_id().to_string();
-        assert_eq!(take(&mut rig, &id), (200, json!({ "desk": id })));
-        assert!(told.0.lock().unwrap().is_empty(), "a seed tells no plugin");
-    }
-
-    /// A Desk the desks directory holds but a snapshot boot does not
-    /// restore is not in the set: the set is the list, not the directories.
-    #[test]
-    fn a_snapshot_boots_unrestored_desk_is_not_in_the_set() {
+    fn a_snapshot_boots_own_desk_alone_is_in_the_set() {
         let (root, snapshot) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (desks, _) = crate::fake::stack_with_pane("equity:AAPL");
         let kept = desks.active().expect("a Desk");
@@ -16804,16 +16490,26 @@ schema = { type = "object" }
         crate::tree::tests::tree()
             .write(snapshot.path(), None)
             .expect("written");
-        let mut rig = app_fixture::app(Desks::empty());
-        rig.keep_at(root.path());
-        rig.app.loaded_desks = crate::desks_dir::load(root.path());
-        rig.plug(vec![std::sync::Arc::new(DeskNode)]);
-        assert!(rig.app.boot_snapshot(snapshot.path(), 800.0, 600.0));
-        let id = crate::tree::tests::desk_id().to_string();
-        assert_eq!(take(&mut rig, &id).0, 200);
-        let unrestored = kept.id.to_string();
-        let (status, body) = take(&mut rig, &unrestored);
-        assert_eq!((status, &body["error"]), (404, &json!("no_node")));
+        let own = crate::tree::tests::desk_id().to_string();
+        for (case, loaded) in [("no desks directory", false), ("one loaded", true)] {
+            eprintln!("case: {case}");
+            let mut rig = app_fixture::app(Desks::empty());
+            if loaded {
+                rig.keep_at(root.path());
+                rig.app.loaded_desks = crate::desks_dir::load(root.path());
+            }
+            let told = std::sync::Arc::new(Told::default());
+            rig.plug(vec![std::sync::Arc::new(DeskNode), told.clone()]);
+            assert!(rig.app.boot_snapshot(snapshot.path(), 800.0, 600.0));
+            assert_eq!(
+                take(&mut rig, &own),
+                (200, json!({ "desk": own })),
+                "{case}"
+            );
+            assert!(told.0.lock().unwrap().is_empty(), "a seed tells no plugin");
+            let (status, body) = take(&mut rig, &kept.id.to_string());
+            assert_eq!((status, &body["error"]), (404, &json!("no_node")), "{case}");
+        }
     }
 
     /// A compiled-in plugin, `desk_records` as the bool says.
@@ -16991,37 +16687,28 @@ schema = { type = "object" }
         assert!(replies[1].try_recv().is_ok(), "the next one runs");
     }
 
+    /// A held sign that starts no flight, or panics, frees the queue.
     #[test]
-    fn a_held_sign_that_starts_no_flight_lets_the_next_run() {
-        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
-        let (mut rig, _rx) = signing(Signs {
-            gate: Some(gate.clone()),
-            panics: false,
-        });
-        let _a = sign(&mut rig, "a");
-        let b = sign(&mut rig, "b");
-        assert!(b.try_recv().is_err(), "held while the first runs");
+    fn a_held_sign_that_starts_no_flight_or_panics_lets_the_next_run() {
+        for panics in [false, true] {
+            eprintln!("case: panics {panics}");
+            let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+            let (mut rig, _rx) = signing(Signs {
+                gate: Some(gate.clone()),
+                panics,
+            });
+            let _a = sign(&mut rig, "a");
+            let b = sign(&mut rig, "b");
+            assert!(
+                b.try_recv().is_err(),
+                "panics {panics}: held while the first runs"
+            );
 
-        gate.notify_one();
-        serve_through(&mut rig, "HeldAnswered");
-        assert!(!rig.app.trading.settling(), "no flight");
-        assert!(b.try_recv().is_ok(), "the next one runs");
-    }
-
-    #[test]
-    fn a_held_sign_that_panics_frees_the_queue() {
-        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
-        let (mut rig, _rx) = signing(Signs {
-            gate: Some(gate.clone()),
-            panics: true,
-        });
-        let _a = sign(&mut rig, "a");
-        let b = sign(&mut rig, "b");
-        assert!(b.try_recv().is_err(), "held while the first runs");
-
-        gate.notify_one();
-        serve_through(&mut rig, "HeldAnswered");
-        assert!(b.try_recv().is_ok(), "the next one runs");
+            gate.notify_one();
+            serve_through(&mut rig, "HeldAnswered");
+            assert!(!rig.app.trading.settling(), "panics {panics}: no flight");
+            assert!(b.try_recv().is_ok(), "panics {panics}: the next one runs");
+        }
     }
 
     /// A Desk id the stack does not hold has no seats node, as the tree
@@ -17319,8 +17006,11 @@ schema = { type = "object" }
     /// What `/ws/live` carries is what the reads answer: `link` composed under
     /// the generation read before it, equal to `GET /read/link`; `ui` on its
     /// two fields equal to `GET /read/ui`; the cursor and the point leave the cell.
+    /// A memo dirtied without a compose (a `link` frame made off the loop, as a
+    /// strategy's change is) clears the carried link, so a `link` entry pending
+    /// in the same envelope goes path-only and the window rereads it.
     #[test]
-    fn the_carried_link_and_ui_are_what_their_reads_answer() {
+    fn the_carried_link_and_ui_are_what_their_reads_answer_and_a_dirtied_link_is_dropped() {
         let state = tempfile::tempdir().expect("a state dir");
         taji_trading::accounts::ensure_sim(state.path()).expect("the sim row");
         let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
@@ -17359,6 +17049,16 @@ schema = { type = "object" }
         let held = small.lock().unwrap();
         assert!(held.ui.is_none(), "presence stored the ui node");
         assert_eq!(held.link, Some((3, link)), "presence moved link");
+        drop(held);
+
+        rig.app
+            .user_event(UserEvent::Trading(taji_trading::ModelEvent::Changed {
+                path: "link".into(),
+            }));
+        assert!(
+            small.lock().unwrap().link.is_none(),
+            "a stale link stayed carried"
+        );
     }
 
     /// The `seq` [`App::changed`], [`App::failed`] and [`App::link_frame`]
@@ -17593,33 +17293,6 @@ schema = { type = "object" }
         assert_eq!(said, want);
     }
 
-    /// A takeaway is stamped with the chat the wire resolved its request's tag to.
-    #[test]
-    fn a_takeaway_names_the_chat_that_posted_it() {
-        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
-        let id = desks.active_id().expect("a Desk");
-        let mut rig = app_fixture::app(desks);
-        let by = crate::agent::ChatRef {
-            session: "s1".into(),
-            agent: "claude".into(),
-            name: "Claude Code".into(),
-        };
-        let mut posted = ask(
-            "POST",
-            "/verb/ui/takeaway",
-            &json!({ "desk": id.to_string(), "headline": "h" }),
-        );
-        posted.by = Some(by.clone());
-        let (reply, _, ()) = rig.app.answer_lazily(&posted, false, |_, _| ());
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
-        assert_eq!(got(&mut rig, "/read/ui/takeaway").1["chat"], json!(by));
-    }
-
     /// Two Desks and the rig over them, the first active.
     fn two_desks() -> (app_fixture::Rig, [DeskId; 2]) {
         let (mut desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
@@ -17646,42 +17319,6 @@ schema = { type = "object" }
         body["headline"].clone()
     }
 
-    /// Each Desk keeps its own takeaway, framed at `desk/<id>/takeaway`;
-    /// `ui/takeaway` is the newest.
-    #[test]
-    fn two_desks_keep_their_own_takeaways() {
-        let (mut rig, [a, b]) = two_desks();
-        let mut heard = rig.app.changes.subscribe();
-        post_takeaway(
-            &mut rig,
-            json!({ "desk": a.to_string(), "headline": "on a" }),
-        );
-        post_takeaway(
-            &mut rig,
-            json!({ "desk": b.to_string(), "headline": "on b" }),
-        );
-        assert_eq!(headline(&mut rig, a), json!("on a"));
-        assert_eq!(headline(&mut rig, b), json!("on b"));
-        assert_eq!(got(&mut rig, "/read/ui/takeaway").1["headline"], "on b");
-        let paths: Vec<String> = std::iter::from_fn(|| heard.try_recv().ok())
-            .filter_map(|crate::wire::ws::Stamped(_, event)| match event {
-                taji_trading::ModelEvent::Changed { path } if path.contains("takeaway") => {
-                    Some(path)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            paths,
-            [
-                "ui/takeaway".into(),
-                format!("desk/{a}/takeaway"),
-                "ui/takeaway".into(),
-                format!("desk/{b}/takeaway"),
-            ]
-        );
-    }
-
     /// A dismiss naming the `at_utc` it saw clears only that takeaway: a newer
     /// one on the Desk stays.
     #[test]
@@ -17703,11 +17340,21 @@ schema = { type = "object" }
         );
     }
 
+    /// Each Desk keeps its own takeaway, framed at `desk/<id>/takeaway`, and
     /// `ui/takeaway` is the newest held: dismissing the newest Desk's, or
     /// deleting that Desk, leaves the other Desk's as it.
     #[test]
-    fn a_takeaway_dismissed_makes_the_other_desks_the_newest() {
+    fn each_desk_keeps_its_own_takeaway_and_ui_takeaway_is_the_newest_held() {
         let (mut rig, [a, b]) = two_desks();
+        let changed = |heard: &mut tokio::sync::broadcast::Receiver<crate::wire::ws::Stamped>| {
+            std::iter::from_fn(|| heard.try_recv().ok())
+                .filter_map(|crate::wire::ws::Stamped(_, event)| match event {
+                    taji_trading::ModelEvent::Changed { path } => Some(path),
+                    _ => None,
+                })
+                .collect::<Vec<String>>()
+        };
+        let mut heard = rig.app.changes.subscribe();
         post_takeaway(
             &mut rig,
             json!({ "desk": a.to_string(), "headline": "on a" }),
@@ -17716,16 +17363,32 @@ schema = { type = "object" }
             &mut rig,
             json!({ "desk": b.to_string(), "headline": "on b" }),
         );
+        assert_eq!(headline(&mut rig, a), json!("on a"));
+        assert_eq!(headline(&mut rig, b), json!("on b"));
+        assert_eq!(got(&mut rig, "/read/ui/takeaway").1["headline"], "on b");
+        let mut paths = changed(&mut heard);
+        paths.retain(|path| path.contains("takeaway"));
+        assert_eq!(
+            paths,
+            [
+                "ui/takeaway".into(),
+                format!("desk/{a}/takeaway"),
+                "ui/takeaway".into(),
+                format!("desk/{b}/takeaway"),
+            ]
+        );
+
         let mut heard = rig.app.changes.subscribe();
         post_takeaway(&mut rig, json!({ "desk": b.to_string() }));
-        assert_eq!(got(&mut rig, "/read/ui/takeaway").1["headline"], "on a");
-        let paths: Vec<String> = std::iter::from_fn(|| heard.try_recv().ok())
-            .filter_map(|crate::wire::ws::Stamped(_, event)| match event {
-                taji_trading::ModelEvent::Changed { path } => Some(path),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(paths, ["ui/takeaway".into(), format!("desk/{b}/takeaway")]);
+        assert_eq!(
+            got(&mut rig, "/read/ui/takeaway").1["headline"],
+            "on a",
+            "the newest dismissed"
+        );
+        assert_eq!(
+            changed(&mut heard),
+            ["ui/takeaway".into(), format!("desk/{b}/takeaway")]
+        );
 
         post_takeaway(
             &mut rig,
@@ -17734,7 +17397,11 @@ schema = { type = "object" }
         rig.app
             .wire_verb(crate::wire::AppVerb::Delete { desk: b })
             .expect("deleted");
-        assert_eq!(got(&mut rig, "/read/ui/takeaway").1["headline"], "on a");
+        assert_eq!(
+            got(&mut rig, "/read/ui/takeaway").1["headline"],
+            "on a",
+            "the newest's Desk deleted"
+        );
     }
 
     /// `{desk}` clears that Desk's alone; `{}` clears every one; a deleted
@@ -17825,34 +17492,42 @@ schema = { type = "object" }
         assert_eq!(paths, [format!("desk/{a}/takeaway")]);
     }
 
-    /// The tools an agent read are stamped with the chat the wire resolved its
-    /// request's tag to and the system clock's time.
+    /// A takeaway, and the tools an agent read, are stamped with the chat the
+    /// wire resolved their request's tag to and the system clock's time.
     #[test]
-    fn the_sources_name_the_chat_that_posted_them() {
+    fn a_takeaway_and_the_sources_name_the_chat_that_posted_them() {
         let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
         let id = desks.active_id().expect("a Desk");
         let mut rig = app_fixture::app(desks);
-        let by = crate::agent::ChatRef {
-            session: "s1".into(),
-            agent: "claude".into(),
-            name: "Claude Code".into(),
-        };
-        let mut posted = ask(
-            "POST",
-            "/verb/ui/sources",
-            &json!({ "desk": id.to_string(), "items": [{ "name": "Thinkorswim", "image": 1, "parts": ["Active Trader ladder"] }] }),
-        );
-        posted.by = Some(by.clone());
-        let (reply, _, ()) = rig.app.answer_lazily(&posted, false, |_, _| ());
-        assert_eq!(
-            reply.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&reply.body)
-        );
+        let by = chat("s1");
+        for (node, body) in [
+            (
+                "ui/takeaway",
+                json!({ "desk": id.to_string(), "headline": "h" }),
+            ),
+            (
+                "ui/sources",
+                json!({ "desk": id.to_string(), "items": [{ "name": "Thinkorswim", "image": 1, "parts": ["Active Trader ladder"] }] }),
+            ),
+        ] {
+            eprintln!("case: {node}");
+            let mut posted = ask("POST", &format!("/verb/{node}"), &body);
+            posted.by = Some(by.clone());
+            let (reply, _, ()) = rig.app.answer_lazily(&posted, false, |_, _| ());
+            assert_eq!(
+                reply.status,
+                200,
+                "{node}: {}",
+                String::from_utf8_lossy(&reply.body)
+            );
+            let read = got(&mut rig, &format!("/read/{node}")).1;
+            assert_eq!(read["chat"], json!(by), "{node}");
+            assert!(
+                read["at_utc"].as_i64().is_some_and(|at| at > 0),
+                "{node}: {read}"
+            );
+        }
         let read = got(&mut rig, "/read/ui/sources").1;
-        assert_eq!(read["chat"], json!(by));
-        assert!(read["at_utc"].as_i64().is_some_and(|at| at > 0), "{read}");
         assert_eq!(read["items"][0]["name"], "Thinkorswim");
     }
 
@@ -18686,41 +18361,43 @@ schema = { type = "object" }
         assert!(!window_on(&rig, &SIGNS_OUT), "the switch is off");
     }
 
-    /// An option whose source keeps no sign-in is 409 `not_signed_in`, its switch left on.
+    /// A refused sign-out changes nothing, the option's switch left on: 409
+    /// `not_signed_in` for an option whose source keeps no sign-in, 400
+    /// `bad_ask` for one the provider does not declare or a word no provider holds.
     #[test]
-    fn sign_out_with_nothing_kept_is_409_not_signed_in() {
-        let (mut rig, heard) = signing_out(&KEEPS_NONE, false);
-        let (status, answer) = sign_out(
-            &mut rig,
-            &json!({"provider": "keeps-none-src", "option": "window"}),
-        );
-        assert_eq!(
-            (status, &answer["error"]),
-            (409, &json!("not_signed_in")),
-            "{answer}"
-        );
-        assert!(heard.lock().unwrap().is_empty());
-        assert!(window_on(&rig, &KEEPS_NONE), "the switch stays on");
-    }
-
-    /// An option the provider does not declare, or a word no provider holds, is 400 `bad_ask`,
-    /// nothing changed.
-    #[test]
-    fn sign_out_names_no_option_is_bad_ask() {
-        let (mut rig, heard) = signing_out(&ASKED_WRONG, true);
-        for body in [
-            json!({"provider": "asked-wrong-src", "option": "nope"}),
-            json!({"provider": "no-such-src", "option": "window"}),
+    fn a_refused_sign_out_leaves_the_switch_on_and_the_source_unasked() {
+        for (facts, kept, asks, status, error) in [
+            (
+                &KEEPS_NONE,
+                false,
+                vec![json!({"provider": "keeps-none-src", "option": "window"})],
+                409,
+                "not_signed_in",
+            ),
+            (
+                &ASKED_WRONG,
+                true,
+                vec![
+                    json!({"provider": "asked-wrong-src", "option": "nope"}),
+                    json!({"provider": "no-such-src", "option": "window"}),
+                ],
+                400,
+                "bad_ask",
+            ),
         ] {
-            let (status, answer) = sign_out(&mut rig, &body);
-            assert_eq!(
-                (status, &answer["error"]),
-                (400, &json!("bad_ask")),
-                "{body}: {answer}"
-            );
+            let (mut rig, heard) = signing_out(facts, kept);
+            for body in asks {
+                eprintln!("case: {body}");
+                let (answered, answer) = sign_out(&mut rig, &body);
+                assert!(heard.lock().unwrap().is_empty(), "{body}: {answer}");
+                assert!(window_on(&rig, facts), "{body}: the switch stays on");
+                assert_eq!(
+                    (answered, &answer["error"]),
+                    (status, &json!(error)),
+                    "{body}: {answer}"
+                );
+            }
         }
-        assert!(heard.lock().unwrap().is_empty());
-        assert!(window_on(&rig, &ASKED_WRONG), "the switch stays on");
     }
 
     /// A settings switch off the loop and the loop's own changes share the
@@ -18788,31 +18465,6 @@ schema = { type = "object" }
                     && matches!(&stamped.1, taji_trading::ModelEvent::Changed { path } if path == "link")
             }),
             "the off-loop switches landed between the loop's changes"
-        );
-    }
-
-    /// A memo dirtied without a compose (a `link` frame made off the loop,
-    /// as a strategy's change is) clears the carried link, so a `link`
-    /// entry pending in the same envelope goes path-only and the window
-    /// rereads it.
-    #[test]
-    fn a_dirtied_memo_clears_the_carried_link() {
-        let state = tempfile::tempdir().expect("a state dir");
-        taji_trading::accounts::ensure_sim(state.path()).expect("the sim row");
-        let (desks, _) = crate::tree::tests::stack_with_pane("equity:AAPL");
-        let mut rig = app_fixture::app(desks);
-        let small = crate::wire::ws::Carried::default();
-        rig.app.small = Some(small.clone());
-        rig.seat_link(state.path());
-        rig.app.carry("link");
-        assert!(small.lock().unwrap().link.is_some(), "link stored");
-        rig.app
-            .user_event(UserEvent::Trading(taji_trading::ModelEvent::Changed {
-                path: "link".into(),
-            }));
-        assert!(
-            small.lock().unwrap().link.is_none(),
-            "a stale link stayed carried"
         );
     }
 
