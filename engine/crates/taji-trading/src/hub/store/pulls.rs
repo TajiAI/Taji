@@ -1322,9 +1322,10 @@ mod tests {
         assert_eq!(scrubbed("no secrets — here"), "no secrets — here");
     }
 
-    /// A live series' minute writes leave one span.
+    /// A live series' minute writes leave one span; a lost span less a reclaimed
+    /// middle keeps its two ends.
     #[test]
-    fn adjacent_added_spans_coalesce_to_one() {
+    fn adjacent_spans_coalesce_and_one_unhedged_leaves_the_rest() {
         let tmp = tempfile::tempdir().expect("a dir");
         let pulls = Pulls::open_for_test(tmp.path());
         for minute in 0..1_000 {
@@ -1333,11 +1334,7 @@ mod tests {
                 .expect("added");
         }
         assert_eq!(pulls.added(7).expect("read"), [(0, 60_000)]);
-    }
 
-    /// A lost span less a reclaimed middle keeps its two ends.
-    #[test]
-    fn an_unhedged_span_leaves_the_rest_hedged() {
         let tmp = tempfile::tempdir().expect("a dir");
         let pulls = Pulls::open_for_test(tmp.path());
         pulls.hedge(7, (0, 60)).expect("hedged");
@@ -1358,9 +1355,11 @@ mod tests {
     }
 
     /// A kill mid-call leaves the row `pending`: the next open reads it `lost`
-    /// and the spend counts what it was expected to cost.
+    /// and the spend counts what it was expected to cost. A cancelled task drops
+    /// its pull mid-call: `lost`, its cost kept. An answered one with no rows is
+    /// `empty`, its cost kept too.
     #[test]
-    fn a_pending_pull_reads_lost_on_open_and_spend_keeps_its_cost() {
+    fn a_pull_ended_with_no_rows_keeps_its_cost_in_the_spend() {
         let tmp = tempfile::tempdir().expect("a root");
         let killed = Pulls::open(tmp.path(), false).expect("the log");
         killed.begin(&ask("bars:x"), None).expect("pending");
@@ -1373,12 +1372,7 @@ mod tests {
         assert_eq!(store.spend(), Decimal::new(25, 2));
         assert!(tmp.path().join(FILE).exists());
         assert!(tmp.path().join(crate::hub::store::FILE).exists());
-    }
 
-    /// A cancelled task drops its pull mid-call: `lost`, its cost kept. An
-    /// answered one with no rows is `empty`, its cost kept too.
-    #[test]
-    fn a_dropped_pull_completes_lost_and_an_empty_one_keeps_its_cost() {
         let tmp = tempfile::tempdir().expect("a root");
         let store = crate::hub::store::Store::new(tmp.path().to_path_buf());
         let mut dropped = store.pull(&ask("bars:x")).expect("begun");
