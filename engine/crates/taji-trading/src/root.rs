@@ -4239,14 +4239,14 @@ pub(crate) mod tests {
     /// carries, so the probe's arm is the only one on its key.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_refused_rows_arm_carries_to_a_reboot_only_where_the_refusal_names_a_wait() {
-        let refusals: [(fn() -> BrokerageError, Option<std::time::Duration>); 2] = [
+        type Refuse = fn() -> BrokerageError;
+        for (refuse, wait) in [
             (
-                || BrokerageError::RateLimited { retry_after_ms: 50 },
+                (|| BrokerageError::RateLimited { retry_after_ms: 50 }) as Refuse,
                 Some(std::time::Duration::from_millis(50)),
             ),
             (|| BrokerageError::Auth("token revoked".into()), None),
-        ];
-        for (refuse, wait) in refusals {
+        ] {
             let case = refuse();
             let dir = tempfile::tempdir().unwrap();
             let (mut config, a) = refused_once(dir.path(), refuse).await;

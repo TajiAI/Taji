@@ -6031,7 +6031,7 @@ mod tests {
         push(10, 10);
         push(11, 10);
         let run = (Some(3), Decimal::ZERO, json!(10), json!(13));
-        assert_eq!(push(12, 10), [run.clone()]);
+        assert_eq!(push(12, 10), std::slice::from_ref(&run));
         assert_eq!(store.range(&own).map(|h| h.fetched_at_utc), Some(12));
         assert_eq!(
             push(20, 20),

@@ -6472,23 +6472,28 @@ mod tests {
             next(&mut first),
             json!({ "type": "failed", "seq": boot + 2, "path": "link", "err": "refused", "record": "alpaca_paper" })
         );
+
+        // Its own counter: a link's change is followed by another of the wire's.
+        let changes = Stamper::booted();
+        let addr = wire(|_| Reply::json(200, &json!({})), changes.clone());
+        let (mut first, boot) = begun(addr);
         let _ = changes.send(changed("desk/a"));
-        through(&mut first, boot + 3);
-        let (mut second, hello) = resumed(addr, boot + 3);
+        through(&mut first, boot + 1);
+        let (mut second, hello) = resumed(addr, boot + 1);
         assert_eq!(
             hello,
-            json!({ "type": "hello", "seq": boot + 3, "paths": [] })
+            json!({ "type": "hello", "seq": boot + 1, "paths": [] })
         );
         for path in ["desk/b", "desk/c", "desk/b"] {
             let _ = changes.send(changed(path));
         }
         for socket in [&mut first, &mut second] {
             // Where each socket's drains fall is its own; the numbers are the kernel's.
-            let frames = through(socket, boot + 6);
+            let frames = through(socket, boot + 4);
             assert!(
                 frames
                     .iter()
-                    .all(|frame| frame["seq"].as_u64() > Some(boot + 3))
+                    .all(|frame| frame["seq"].as_u64() > Some(boot + 1))
             );
             let mut heard: Vec<_> = paths(&frames)
                 .into_iter()
