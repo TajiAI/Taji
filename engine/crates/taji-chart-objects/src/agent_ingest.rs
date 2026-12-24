@@ -1397,8 +1397,66 @@ mod tests {
         })
     }
 
-    fn only(rej: &IngestRejection) -> &SchemaViolation {
-        assert_eq!(rej.violations.len(), 1, "expected one violation: {rej:?}");
+    fn valid_set_anchors_horizontal() -> Value {
+        json!({
+            "pane_id": 1,
+            "id": an_id(),
+            "anchors": { "kind": "horizontal",
+                "payload": { "anchor": { "kind": "price_only", "price": 99.5 } } }
+        })
+    }
+
+    fn an_id() -> String {
+        taji_types::ids::mint("object").to_string()
+    }
+
+    fn but(mut raw: Value, edit: fn(&mut Value)) -> Value {
+        edit(&mut raw);
+        raw
+    }
+
+    fn at(time: f64, price: f64) -> Value {
+        json!({ "kind": "time_price", "time": time, "price": price })
+    }
+
+    fn drawn(color: &str, width: &str, primitive: Value) -> Value {
+        json!({
+            "pane_id": 1,
+            "primitive": primitive,
+            "style": { "color": color, "opacity": 1.0, "width": width, "line_style": "solid" },
+            "scope": { "kind": "desk" }
+        })
+    }
+
+    fn trendline(color: &str, a: Value, b: Value, extend_right: bool) -> Value {
+        drawn(
+            color,
+            "thin",
+            json!({ "kind": "trendline", "payload": {
+                "a": a, "b": b, "extend_left": false, "extend_right": extend_right } }),
+        )
+    }
+
+    fn fib(b_price: f64, levels: Value) -> Value {
+        drawn(
+            "red",
+            "thin",
+            json!({ "kind": "fib_retracement", "payload": {
+                "a": at(1000.0, 10.0), "b": at(2000.0, b_price),
+                "levels": levels, "extend_right": true } }),
+        )
+    }
+
+    fn refusal(case: &str, tool: &str, raw: &Value) -> IngestRejection {
+        ingest_chart_command(tool, raw).expect_err(case)
+    }
+
+    fn only<'a>(case: &str, rej: &'a IngestRejection) -> &'a SchemaViolation {
+        assert_eq!(
+            rej.violations.len(),
+            1,
+            "{case}: expected one violation: {rej:?}"
+        );
         &rej.violations[0]
     }
 
@@ -1408,850 +1466,151 @@ mod tests {
             .any(|v| v.code == code && v.pointer == pointer)
     }
 
-    // ---- happy paths --------------------------------------------------------
+    // ---- well-formed calls ---------------------------------------------------
+
+    type Decoded = fn(&AgentCommand) -> bool;
 
     #[test]
-    fn valid_add_ingests_to_add_command() {
-        let cmd = ingest_chart_command(TOOL_ADD_ANNOTATION, &valid_add())
-            .expect("a valid add_annotation ingests");
-        match cmd {
-            AgentCommand::AddAnnotation(c) => {
-                assert_eq!(c.label.as_deref(), Some("support"));
-                assert_eq!(c.style.width, AgentLineWidth::Medium);
-            }
-            other => panic!("expected AddAnnotation, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn valid_trendline_ingests() {
-        let raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "trendline", "payload": {
-                "a": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                "b": { "kind": "time_price", "time": 2000.0, "price": 20.0 },
-                "extend_left": false, "extend_right": true } },
-            "style": { "color": "red", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "global" }
-        });
-        ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect("valid trendline ingests");
-    }
-
-    #[test]
-    fn a_vertical_takes_a_time_anchor_and_refuses_a_price_one() {
-        let mut raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "vertical", "payload": {
-                "anchor": { "kind": "time_only", "time": 1000.0 } } },
-            "style": { "color": "red", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "desk" }
-        });
-        ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect("valid vertical ingests");
-        raw["primitive"]["payload"]["anchor"] = json!({ "kind": "price_only", "price": 10.0 });
-        let rej =
-            ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("a price is no moment");
-        assert_eq!(only(&rej).pointer, "/primitive/payload/anchor");
-    }
-
-    #[test]
-    fn a_position_needs_a_later_end_and_its_sides_order() {
-        let mut raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "position", "payload": {
-                "side": "long",
-                "entry": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                "end": { "kind": "time_only", "time": 2000.0 },
-                "stop": 9.0, "target": 12.0 } },
-            "style": { "color": "red", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "desk" }
-        });
-        ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect("valid long ingests");
-        raw["primitive"]["payload"]["stop"] = json!(11.0);
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("stop above a long");
-        assert_eq!(only(&rej).pointer, "/primitive/payload");
-        raw["primitive"]["payload"]["side"] = json!("short");
-        raw["primitive"]["payload"]["stop"] = json!(11.0);
-        raw["primitive"]["payload"]["target"] = json!(8.0);
-        ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect("valid short ingests");
-        raw["primitive"]["payload"]["end"]["time"] = json!(1000.0);
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("end at the entry");
-        assert_eq!(only(&rej).pointer, "/primitive/payload/end");
-    }
-
-    #[test]
-    fn a_fib_needs_two_prices_and_ratio_levels() {
-        let mut raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "fib_retracement", "payload": {
-                "a": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                "b": { "kind": "time_price", "time": 2000.0, "price": 20.0 },
-                "levels": [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0],
-                "extend_right": true } },
-            "style": { "color": "red", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "desk" }
-        });
-        ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect("valid fib ingests");
-        raw["primitive"]["payload"]["b"]["price"] = json!(10.0);
-        raw["primitive"]["payload"]["levels"] = json!([0.5, 6.0]);
-        let rej =
-            ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("flat swing, wild level");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::CrossFieldInvariant,
-                "/primitive/payload"
-            ),
-            "{rej:?}"
-        );
-        assert!(
-            has(
-                &rej,
-                ViolationCode::OutOfRange,
-                "/primitive/payload/levels/1"
-            ),
-            "{rej:?}"
-        );
-        raw["primitive"]["payload"]["b"]["price"] = json!(20.0);
-        raw["primitive"]["payload"]["levels"] = json!([]);
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("no levels");
-        assert_eq!(only(&rej).pointer, "/primitive/payload/levels");
-    }
-
-    #[test]
-    fn a_text_needs_a_point_and_a_label() {
-        let mut raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "text", "payload": {
-                "anchor": { "kind": "time_price", "time": 1000.0, "price": 10.0 } } },
-            "style": { "color": "red", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "desk" },
-            "label": "Breakout?"
-        });
-        ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect("valid text ingests");
-        raw["label"] = json!("  ");
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("blank text");
-        assert_eq!(only(&rej).pointer, "/label");
-        raw["label"] = json!("Breakout?");
-        raw["primitive"]["payload"]["anchor"] = json!({ "kind": "price_only", "price": 10.0 });
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("no time");
-        assert_eq!(only(&rej).pointer, "/primitive/payload/anchor");
-    }
-
-    #[test]
-    fn valid_delete_ingests() {
-        let raw = json!({ "pane_id": 1, "id": taji_types::ids::mint("object").to_string() });
-        let cmd = ingest_chart_command(TOOL_DELETE_OBJECT, &raw).expect("valid delete ingests");
-        assert!(matches!(cmd, AgentCommand::DeleteObject(_)));
-    }
-
-    // ---- set_anchors ------------------------------------------------------
-
-    fn valid_set_anchors_horizontal() -> Value {
-        json!({
-            "pane_id": 1,
-            "id": taji_types::ids::mint("object").to_string(),
-            "anchors": { "kind": "horizontal",
-                "payload": { "anchor": { "kind": "price_only", "price": 99.5 } } }
-        })
-    }
-
-    #[test]
-    fn valid_set_anchors_horizontal_ingests() {
-        let cmd = ingest_chart_command(TOOL_SET_ANCHORS, &valid_set_anchors_horizontal())
-            .expect("valid set_anchors ingests");
-        assert!(matches!(cmd, AgentCommand::SetAnchors(_)));
-    }
-
-    #[test]
-    fn valid_set_anchors_rectangle_ingests() {
-        let raw = json!({
-            "pane_id": 1,
-            "id": taji_types::ids::mint("object").to_string(),
-            "anchors": { "kind": "rectangle", "payload": {
-                "a": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                "b": { "kind": "time_price", "time": 2000.0, "price": 20.0 } } }
-        });
-        ingest_chart_command(TOOL_SET_ANCHORS, &raw).expect("valid rectangle set_anchors ingests");
-    }
-
-    #[test]
-    fn set_anchors_horizontal_with_time_only_is_cross_field() {
-        // Layer B: a horizontal needs a price; the pointer is under /anchors,
-        // proving the shared geometry check is parameterized on the prefix.
-        let mut raw = valid_set_anchors_horizontal();
-        raw["anchors"]["payload"]["anchor"] = json!({ "kind": "time_only", "time": 1000.0 });
-        let rej = ingest_chart_command(TOOL_SET_ANCHORS, &raw).expect_err("horizontal needs price");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::CrossFieldInvariant,
-                "/anchors/payload/anchor"
-            ),
-            "{rej:?}"
-        );
-    }
-
-    #[test]
-    fn set_anchors_trendline_identical_endpoints_is_cross_field() {
-        let raw = json!({
-            "pane_id": 1,
-            "id": taji_types::ids::mint("object").to_string(),
-            "anchors": { "kind": "trendline", "payload": {
-                "a": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                "b": { "kind": "time_price", "time": 1000.0, "price": 10.0 } } }
-        });
-        let rej = ingest_chart_command(TOOL_SET_ANCHORS, &raw).expect_err("zero-length trend");
-        assert!(
-            has(&rej, ViolationCode::CrossFieldInvariant, "/anchors/payload"),
-            "{rej:?}"
-        );
-    }
-
-    #[test]
-    fn set_anchors_negative_price_flattens_to_deep_pointer() {
-        let mut raw = valid_set_anchors_horizontal();
-        raw["anchors"]["payload"]["anchor"]["price"] = json!(-5.0);
-        let rej = ingest_chart_command(TOOL_SET_ANCHORS, &raw).expect_err("negative price");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::OutOfRange,
-                "/anchors/payload/anchor/price"
-            ),
-            "want a precise leaf pointer: {rej:?}"
-        );
-    }
-
-    #[test]
-    fn set_anchors_bad_uuid_is_type_mismatch_at_id() {
-        let raw = json!({
-            "pane_id": 1, "id": "not-a-uuid",
-            "anchors": { "kind": "horizontal",
-                "payload": { "anchor": { "kind": "price_only", "price": 99.5 } } }
-        });
-        let rej = ingest_chart_command(TOOL_SET_ANCHORS, &raw).expect_err("bad uuid");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::TypeMismatch);
-        assert_eq!(v.pointer, "/id");
-    }
-
-    #[test]
-    fn set_anchors_unknown_anchor_kind_is_unknown_kind() {
-        let mut raw = valid_set_anchors_horizontal();
-        raw["anchors"]["kind"] = json!("polygon");
-        let rej = ingest_chart_command(TOOL_SET_ANCHORS, &raw).expect_err("unknown anchors kind");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::UnknownKind);
-        assert_eq!(v.pointer, "/anchors/kind");
-    }
-
-    // ---- routing ------------------------------------------------------------
-
-    #[test]
-    fn unknown_tool_is_unsupported_command() {
-        let rej = ingest_chart_command("chart.frobnicate", &json!({}))
-            .expect_err("unknown tool rejected");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::UnsupportedCommand);
-        assert_eq!(v.pointer, "");
-        assert!(
-            rej.command_kind.is_none(),
-            "no command kind for unknown tool"
-        );
-        assert!(
-            v.suggestion
-                .as_deref()
-                .unwrap()
-                .contains("chart.add_annotation")
-        );
-    }
-
-    // ---- Layer A: schema gate ----------------------------------------------
-
-    #[test]
-    fn an_unknown_style_member_is_refused() {
-        let mut raw = valid_add();
-        raw["style"]["future_field"] = json!("x");
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("refused");
-        assert!(
-            has(&rej, ViolationCode::AdditionalProperty, "/style"),
-            "{rej:?}"
-        );
-    }
-
-    #[test]
-    fn missing_required_field_is_missing_field() {
-        let mut raw = valid_add();
-        raw.as_object_mut().unwrap().remove("style");
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("missing style");
-        assert!(has(&rej, ViolationCode::MissingField, "/style"), "{rej:?}");
-        assert_eq!(rej.command_kind.as_deref(), Some(TOOL_ADD_ANNOTATION));
-    }
-
-    /// The routing key: a command missing the top-level `pane_id` is a
-    /// clean `MissingField` at `/pane_id` (the schema marks it required). Pins
-    /// the load-bearing routing invariant at the ingest-gate layer, not just the
-    /// generated-schema layer.
-    #[test]
-    fn missing_pane_id_is_missing_field_at_root() {
-        let mut raw = valid_add();
-        raw.as_object_mut().unwrap().remove("pane_id");
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("missing pane_id");
-        assert!(
-            has(&rej, ViolationCode::MissingField, "/pane_id"),
-            "{rej:?}"
-        );
-        // Symmetric for delete (only two fields — pane_id + id).
-        let del = json!({ "id": taji_types::ids::mint("object").to_string() });
-        let rej =
-            ingest_chart_command(TOOL_DELETE_OBJECT, &del).expect_err("delete missing pane_id");
-        assert!(
-            has(&rej, ViolationCode::MissingField, "/pane_id"),
-            "{rej:?}"
-        );
-    }
-
-    /// An out-of-`u32` top-level `pane_id` is a clean `/pane_id` OutOfRange at
-    /// the schema layer (the `range(max = u32::MAX)` bound), not an unlocatable
-    /// decode failure with an empty root pointer — mirrors
-    /// `oversized_pane_id_is_out_of_range_not_empty_pointer`, which covers
-    /// `AnnotationScope::Pane`'s field.
-    #[test]
-    fn oversized_root_pane_id_is_out_of_range_not_empty_pointer() {
-        let mut raw = valid_add();
-        raw["pane_id"] = json!(4_294_967_296u64); // u32::MAX + 1
-        let rej =
-            ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("root pane_id overflow");
-        assert!(has(&rej, ViolationCode::OutOfRange, "/pane_id"), "{rej:?}");
-        assert!(
-            !rej.violations.iter().any(|v| v.pointer.is_empty()),
-            "must not degrade to an empty root pointer: {rej:?}"
-        );
-    }
-
-    #[test]
-    fn wrong_type_is_type_mismatch_with_pointer() {
-        let mut raw = valid_add();
-        raw["style"]["opacity"] = json!("high");
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("string opacity");
-        assert!(
-            has(&rej, ViolationCode::TypeMismatch, "/style/opacity"),
-            "{rej:?}"
-        );
-    }
-
-    #[test]
-    fn out_of_range_opacity_is_out_of_range_with_pointer() {
-        let mut raw = valid_add();
-        raw["style"]["opacity"] = json!(1.5);
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("opacity > 1");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::OutOfRange);
-        assert_eq!(v.pointer, "/style/opacity");
-    }
-
-    #[test]
-    fn bad_width_enum_is_type_mismatch_with_options() {
-        let mut raw = valid_add();
-        raw["style"]["width"] = json!("ginormous");
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("bad width");
-        assert!(
-            has(&rej, ViolationCode::TypeMismatch, "/style/width"),
-            "{rej:?}"
-        );
-        let v = &rej.violations[0];
-        assert!(
-            v.suggestion.is_some(),
-            "enum violation carries options: {v:?}"
-        );
-    }
-
-    #[test]
-    fn a_wrong_style_word_lists_every_accepted_one() {
-        for (field, bad, accepted) in [
-            ("width", "bold", ["thin", "medium", "thick"].as_slice()),
+    fn a_well_formed_call_decodes_to_its_command() {
+        let rows: &[(&str, &str, Value, Decoded)] = &[
             (
-                "line_style",
-                "dash",
-                ["solid", "dashed", "dotted"].as_slice(),
+                "a delete",
+                TOOL_DELETE_OBJECT,
+                json!({ "pane_id": 1, "id": an_id() }),
+                |c| matches!(c, AgentCommand::DeleteObject(_)),
             ),
-        ] {
-            let mut raw = valid_add();
-            raw["style"][field] = json!(bad);
-            let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("bad word");
-            let v = only(&rej);
-            assert_eq!(v.pointer, format!("/style/{field}"));
-            let text = format!("{} {}", v.message, v.suggestion.as_deref().unwrap_or(""));
-            for word in accepted {
-                assert!(text.contains(word), "{field}: {word} missing from {text}");
-            }
-        }
-    }
-
-    #[test]
-    fn unknown_primitive_kind_is_unknown_kind_flattened() {
-        // The oneOf-flattener's headline case: an unknown discriminant must NOT
-        // surface as the noisy root "not valid under any of the schemas".
-        let mut raw = valid_add();
-        raw["primitive"]["kind"] = json!("circle");
-        let rej =
-            ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("unknown primitive kind");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::UnknownKind);
-        assert_eq!(v.pointer, "/primitive/kind");
-        let sug = v.suggestion.as_deref().unwrap();
-        assert!(
-            sug.contains("horizontal") && sug.contains("rectangle"),
-            "{sug}"
-        );
-    }
-
-    #[test]
-    fn negative_price_flattens_to_deep_pointer() {
-        // The DEEP flatten case: price is buried under primitive→anchor oneOf.
-        // The schema's `minimum: 0` rejects -5 with a precise leaf pointer.
-        let mut raw = valid_add();
-        raw["primitive"]["payload"]["anchor"]["price"] = json!(-5.0);
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("negative price");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::OutOfRange,
-                "/primitive/payload/anchor/price"
+            (
+                "a horizontal's anchors",
+                TOOL_SET_ANCHORS,
+                valid_set_anchors_horizontal(),
+                |c| matches!(c, AgentCommand::SetAnchors(_)),
             ),
-            "want a precise leaf pointer, not /primitive: {rej:?}"
-        );
-    }
-
-    // ---- Layer B: imperative invariants ------------------------------------
-
-    #[test]
-    fn zero_price_passes_schema_but_layer_b_rejects() {
-        // Schema `minimum: 0` admits 0.0; Layer B's strict `> 0` rejects it.
-        let mut raw = valid_add();
-        raw["primitive"]["payload"]["anchor"]["price"] = json!(0.0);
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("price == 0");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::OutOfRange,
-                "/primitive/payload/anchor/price"
+            (
+                "a rectangle's anchors",
+                TOOL_SET_ANCHORS,
+                json!({
+                    "pane_id": 1, "id": an_id(),
+                    "anchors": { "kind": "rectangle", "payload": {
+                        "a": at(1000.0, 10.0), "b": at(2000.0, 20.0) } }
+                }),
+                |c| matches!(c, AgentCommand::SetAnchors(_)),
             ),
-            "{rej:?}"
-        );
-    }
-
-    #[test]
-    fn horizontal_with_time_only_anchor_is_cross_field() {
-        let mut raw = valid_add();
-        raw["primitive"]["payload"]["anchor"] = json!({ "kind": "time_only", "time": 1000.0 });
-        let rej =
-            ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("horizontal needs price");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::CrossFieldInvariant,
-                "/primitive/payload/anchor"
+            (
+                "an indicator's update",
+                TOOL_UPDATE_INDICATOR,
+                json!({ "pane_id": 2, "id": an_id(), "params": { "period": 50 } }),
+                |c| matches!(c, AgentCommand::UpdateIndicator(_)),
             ),
-            "{rej:?}"
-        );
-    }
-
-    #[test]
-    fn trendline_identical_endpoints_is_cross_field() {
-        let raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "trendline", "payload": {
-                "a": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                "b": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                "extend_left": false, "extend_right": false } },
-            "style": { "color": "blue", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "desk" }
-        });
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("zero-length trend");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::CrossFieldInvariant,
-                "/primitive/payload"
+            (
+                "an indicator's removal",
+                TOOL_REMOVE_INDICATOR,
+                json!({ "pane_id": 3, "id": an_id() }),
+                |c| matches!(c, AgentCommand::RemoveIndicator(_)),
             ),
-            "{rej:?}"
-        );
-    }
-
-    #[test]
-    fn rectangle_zero_width_is_cross_field() {
-        let raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "rectangle", "payload": {
-                "a": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                "b": { "kind": "time_price", "time": 1000.0, "price": 20.0 } } },
-            "style": { "color": "green", "opacity": 1.0, "width": "medium", "line_style": "solid" },
-            "scope": { "kind": "desk" }
-        });
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("zero-width rect");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::CrossFieldInvariant,
-                "/primitive/payload"
+            (
+                "a symbol",
+                TOOL_SET_SYMBOL,
+                json!({ "pane_id": 1, "symbol": "equity:NVDA" }),
+                |c| matches!(c, AgentCommand::SetSymbol(_)),
             ),
-            "{rej:?}"
-        );
-    }
-
-    #[test]
-    fn bad_uuid_on_delete_is_type_mismatch_at_id() {
-        // The decode-error mapping: a well-typed string that is not a UUID.
-        // `pane_id` is present + valid so the schema passes and the decode (not
-        // the schema) is what rejects — the /id TypeMismatch is the ONLY error.
-        let raw = json!({ "pane_id": 1, "id": "not-a-uuid" });
-        let rej = ingest_chart_command(TOOL_DELETE_OBJECT, &raw).expect_err("bad uuid");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::TypeMismatch);
-        assert_eq!(v.pointer, "/id");
-    }
-
-    #[test]
-    fn layer_b_rejects_non_finite_anchor() {
-        // NaN cannot arrive through a JSON Value; exercise the finiteness arm
-        // directly on a programmatically-built command (the defense-in-depth
-        // path documented in the module rustdoc).
-        let cmd = AgentCommand::AddAnnotation(AddAnnotationCmd {
-            pane_id: 1,
-            primitive: AnnotationPrimitive::Horizontal(HorizontalV1 {
-                anchor: Anchor::PriceOnly { price: f64::NAN },
+            (
+                // The wire's closed body type refuses it before this gate.
+                "a symbol beside an unknown root member",
+                TOOL_SET_SYMBOL,
+                json!({ "pane_id": 1, "symbol": "equity:AAPL", "zoom_to_fit": true }),
+                |c| matches!(c, AgentCommand::SetSymbol(_)),
+            ),
+            (
+                "a timeframe",
+                TOOL_SET_TIMEFRAME,
+                json!({ "pane_id": 1, "timeframe": "D" }),
+                |c| matches!(c, AgentCommand::SetTimeframe(_)),
+            ),
+            (
+                "a range of one bar",
+                TOOL_SET_VISIBLE_RANGE,
+                json!({ "pane_id": 1, "from": 1_700_000_000, "to": 1_700_000_000 }),
+                |c| matches!(c, AgentCommand::SetVisibleRange(_)),
+            ),
+            (
+                "a chart pane",
+                TOOL_ADD_PANE,
+                json!({
+                    "anchor_pane_id": 3, "position": "below",
+                    "symbol": "equity:BRK.B", "timeframe": "1h"
+                }),
+                |c| matches!(c, AgentCommand::AddPane(_)),
+            ),
+            (
+                "a pane whose anchor and position default",
+                TOOL_ADD_PANE,
+                json!({ "kind": "ladder" }),
+                |c| {
+                    matches!(
+                        c,
+                        AgentCommand::AddPane(AddPaneCmd {
+                            anchor_pane_id: None,
+                            position: None,
+                            ..
+                        })
+                    )
+                },
+            ),
+            (
+                "a pane's removal",
+                TOOL_REMOVE_PANE,
+                json!({ "pane_id": 7 }),
+                |c| matches!(c, AgentCommand::RemovePane(_)),
+            ),
+            (
+                "a pane's focus",
+                TOOL_FOCUS_PANE,
+                json!({ "pane_id": 7 }),
+                |c| matches!(c, AgentCommand::FocusPane(_)),
+            ),
+            (
+                "a pane's move",
+                TOOL_MOVE_PANE,
+                json!({ "pane_id": 7, "anchor_pane_id": 3, "position": "tab" }),
+                |c| matches!(c, AgentCommand::MovePane(_)),
+            ),
+            (
+                "a split's resize",
+                TOOL_RESIZE,
+                json!({ "split": 4, "at": 9 }),
+                |c| matches!(c, AgentCommand::Resize(_)),
+            ),
+            ("a popup", TOOL_POPUP, json!({ "kind": "watchlist" }), |c| {
+                matches!(c, AgentCommand::Popup(_))
             }),
-            style: AgentStyle {
-                color: "#000000".to_string(),
-                opacity: 1.0,
-                width: AgentLineWidth::Medium,
-                line_style: LineStyle::Solid,
-                text: None,
-            },
-            scope: crate::annotation::AnnotationScope::Desk,
-            label: None,
-        });
-        let violations = layer_b_checks(&cmd);
-        assert!(
-            violations.iter().any(|v| v.code == ViolationCode::NotFinite
-                && v.pointer == "/primitive/payload/anchor/price"),
-            "{violations:?}"
-        );
-    }
-
-    #[test]
-    fn layer_b_rejects_non_finite_set_anchors() {
-        // Symmetric defense-in-depth for the set_anchors path: the same
-        // finiteness arm fires under the `/anchors/payload/...` prefix, proving
-        // `check_set_anchors` shares the leaf checks with `check_add` (the helper
-        // refactor). NaN can't arrive via JSON — built programmatically.
-        let cmd = AgentCommand::SetAnchors(crate::agent_command::SetAnchorsCmd {
-            pane_id: 1,
-            id: crate::id::ObjectId::new(),
-            anchors: AnnotationAnchors::Horizontal {
-                anchor: Anchor::PriceOnly { price: f64::NAN },
-            },
-        });
-        let violations = layer_b_checks(&cmd);
-        assert!(
-            violations.iter().any(|v| v.code == ViolationCode::NotFinite
-                && v.pointer == "/anchors/payload/anchor/price"),
-            "{violations:?}"
-        );
-    }
-
-    #[test]
-    fn infinite_opacity_in_value_is_blocked_upstream() {
-        // Defense-in-depth sanity: serde_json cannot even build a non-finite
-        // Number, so the finiteness arm is unreachable via JSON (documented).
-        assert!(serde_json::Number::from_f64(f64::INFINITY).is_none());
-    }
-
-    // ---- envelope caps ------------------------------------------------------
-
-    #[test]
-    fn oversized_envelope_is_rejected() {
-        let mut raw = valid_add();
-        raw["label"] = json!("x".repeat(MAX_ENVELOPE_BYTES + 1));
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("too large");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::EnvelopeTooLarge);
-    }
-
-    #[test]
-    fn too_deep_envelope_is_rejected() {
-        // Build a deeply-nested JSON object well past the depth cap.
-        let mut nested = json!(1);
-        for _ in 0..(MAX_ENVELOPE_DEPTH + 2) {
-            nested = json!({ "n": nested });
-        }
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &nested).expect_err("too deep");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::EnvelopeTooDeep);
-    }
-
-    #[test]
-    fn within_depth_bounds_correctly() {
-        assert!(within_depth(&json!(1), 0)); // scalar is depth 0
-        assert!(within_depth(&json!({ "a": 1 }), 1));
-        assert!(!within_depth(&json!({ "a": 1 }), 0)); // one level over budget
-        assert!(within_depth(&json!({ "a": { "b": [1, 2] } }), 3));
-        assert!(!within_depth(&json!({ "a": { "b": [1, 2] } }), 2));
-    }
-
-    // ---- finalize -----------------------------------------------------------
-
-    #[test]
-    fn finalize_dedups_by_pointer_and_code() {
-        let v = vec![
-            SchemaViolation::new(ViolationCode::OutOfRange, "/p", "a"),
-            SchemaViolation::new(ViolationCode::OutOfRange, "/p", "b (dup)"),
-            SchemaViolation::new(ViolationCode::TypeMismatch, "/p", "c (diff code)"),
         ];
-        let rej = finalize(Some("t"), v);
-        assert_eq!(
-            rej.violations.len(),
-            2,
-            "dup (pointer,code) collapsed: {rej:?}"
-        );
-    }
-
-    #[test]
-    fn finalize_caps_violation_count() {
-        let v: Vec<_> = (0..(MAX_VIOLATIONS + 10))
-            .map(|i| SchemaViolation::new(ViolationCode::OutOfRange, format!("/p{i}"), "x"))
-            .collect();
-        let rej = finalize(Some("t"), v);
-        assert_eq!(rej.violations.len(), MAX_VIOLATIONS);
-    }
-
-    // ============ regression tests ============
-
-    #[test]
-    fn missing_primitive_kind_is_missing_field() {
-        // The primitive's `kind` tag is absent — must be a clean MissingField at
-        // /primitive/kind, NOT a spurious field from an arbitrary branch.
-        let mut raw = valid_add();
-        raw["primitive"].as_object_mut().unwrap().remove("kind");
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("missing kind");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::MissingField);
-        assert_eq!(v.pointer, "/primitive/kind");
-    }
-
-    #[test]
-    fn missing_anchor_kind_reports_kind_not_spurious_field() {
-        // The flattener fix: a nested anchor missing its `kind` must report the
-        // missing discriminant, NOT a spurious `/time` from min-errors branch
-        // selection. The agent never chose a variant, so
-        // it must not be told it forgot a variant-specific field.
-        let mut raw = valid_add();
-        raw["primitive"]["payload"]["anchor"] = json!({ "price": 100.0 }); // no "kind"
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("missing anchor kind");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::MissingField,
-                "/primitive/payload/anchor/kind"
-            ),
-            "{rej:?}"
-        );
-        // The spurious-field regression: must NOT report a variant-specific field
-        // the agent never supplied a variant for.
-        assert!(
-            !rej.violations
-                .iter()
-                .any(|v| v.pointer == "/primitive/payload/anchor/time"),
-            "must not report a spurious /time the agent never chose: {rej:?}"
-        );
-    }
-
-    #[test]
-    fn unknown_anchor_kind_is_unknown_kind_at_anchor() {
-        let mut raw = valid_add();
-        raw["primitive"]["payload"]["anchor"]["kind"] = json!("bogus");
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("bad anchor kind");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::UnknownKind);
-        assert_eq!(v.pointer, "/primitive/payload/anchor/kind");
-        assert!(
-            v.suggestion.as_deref().unwrap().contains("price_only"),
-            "{v:?}"
-        );
-    }
-
-    #[test]
-    fn multiple_violations_collected_in_one_pass() {
-        // The collect-ALL-violations contract: both deep nested leaves surface
-        // from a single ingest. A future switch to a
-        // first-error API would now fail HERE instead of silently passing.
-        let raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "trendline", "payload": {
-                "a": { "kind": "time_price", "time": 1000.0, "price": -5.0 },
-                "b": { "kind": "time_price", "time": 2000.0, "price": -9.0 },
-                "extend_left": false, "extend_right": false } },
-            "style": { "color": "red", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "desk" }
-        });
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("both prices bad");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::OutOfRange,
-                "/primitive/payload/a/price"
-            ),
-            "{rej:?}"
-        );
-        assert!(
-            has(
-                &rej,
-                ViolationCode::OutOfRange,
-                "/primitive/payload/b/price"
-            ),
-            "{rej:?}"
-        );
-        assert!(
-            rej.violations.len() >= 2,
-            "both leaves must surface: {rej:?}"
-        );
-    }
-
-    #[test]
-    fn rectangle_zero_height_is_cross_field() {
-        let raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "rectangle", "payload": {
-                "a": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                "b": { "kind": "time_price", "time": 2000.0, "price": 10.0 } } },
-            "style": { "color": "green", "opacity": 1.0, "width": "medium", "line_style": "solid" },
-            "scope": { "kind": "desk" }
-        });
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("zero-height rect");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::CrossFieldInvariant);
-        assert!(
-            v.message.contains("price"),
-            "must name the zero-height axis: {v:?}"
-        );
-    }
-
-    #[test]
-    fn rectangle_point_degenerate_is_single_combined_violation() {
-        // Identical corners (both axes coincide): exactly ONE violation, not two
-        // that the (pointer, code) dedup would collapse to a misleading half.
-        let raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "rectangle", "payload": {
-                "a": { "kind": "time_price", "time": 1000.0, "price": 10.0 },
-                "b": { "kind": "time_price", "time": 1000.0, "price": 10.0 } } },
-            "style": { "color": "green", "opacity": 1.0, "width": "medium", "line_style": "solid" },
-            "scope": { "kind": "desk" }
-        });
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("point rect");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::CrossFieldInvariant);
-        assert!(v.message.contains("zero-area"), "{v:?}");
-    }
-
-    #[test]
-    fn trendline_corner_price_only_needs_time_price() {
-        let raw = json!({
-            "pane_id": 1,
-            "primitive": { "kind": "trendline", "payload": {
-                "a": { "kind": "price_only", "price": 10.0 },
-                "b": { "kind": "time_price", "time": 2000.0, "price": 20.0 },
-                "extend_left": false, "extend_right": false } },
-            "style": { "color": "red", "opacity": 1.0, "width": "thin", "line_style": "solid" },
-            "scope": { "kind": "desk" }
-        });
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("price_only corner");
-        assert!(
-            has(
-                &rej,
-                ViolationCode::CrossFieldInvariant,
-                "/primitive/payload/a"
-            ),
-            "{rej:?}"
-        );
-    }
-
-    #[test]
-    fn oversized_pane_id_is_out_of_range_not_empty_pointer() {
-        // pane_id = u32::MAX + 1: the schemars `max` now rejects it at Layer A
-        // with a precise /scope/pane_id pointer, instead of slipping to a serde
-        // decode failure with an empty root pointer.
-        let mut raw = valid_add();
-        raw["scope"] = json!({ "kind": "pane", "pane_id": 4_294_967_296u64 });
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("pane_id overflow");
-        assert!(
-            has(&rej, ViolationCode::OutOfRange, "/scope/pane_id"),
-            "{rej:?}"
-        );
-        assert!(
-            !rej.violations.iter().any(|v| v.pointer.is_empty()),
-            "must not degrade to an empty root pointer: {rej:?}"
-        );
-    }
-
-    #[test]
-    fn bad_color_on_add_is_type_mismatch_at_style_color() {
-        // The gate validates color VALIDITY (not mapping) so a bad color is
-        // rejected in the same turn as geometry.
-        let mut raw = valid_add();
-        raw["style"]["color"] = json!("not-a-color");
-        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("bad color");
-        assert!(
-            has(&rej, ViolationCode::TypeMismatch, "/style/color"),
-            "{rej:?}"
-        );
-    }
-
-    // ---- Indicator tools --------------------------------------------
-
-    fn valid_add_indicator() -> Value {
-        json!({ "pane_id": 1, "definition": "macd@1", "params": { "period": 20 } })
-    }
-
-    #[test]
-    fn valid_add_indicator_ingests() {
-        let cmd = ingest_chart_command(TOOL_ADD_INDICATOR, &valid_add_indicator())
-            .expect("a valid add_indicator ingests");
-        match cmd {
-            AgentCommand::AddIndicator(c) => {
-                assert_eq!(c.definition, "macd@1");
-                assert_eq!(c.params, json!({ "period": 20 }));
-            }
-            other => panic!("expected AddIndicator, got {other:?}"),
+        for (case, tool, raw, decoded) in rows {
+            let cmd = ingest_chart_command(tool, raw).expect(case);
+            assert!(decoded(&cmd), "{case}: {cmd:?}");
         }
     }
 
     #[test]
-    fn add_indicator_scalar_params_is_type_mismatch_at_params() {
-        let mut raw = valid_add_indicator();
-        raw["params"] = json!(20);
-        let rej = ingest_chart_command(TOOL_ADD_INDICATOR, &raw).expect_err("scalar params");
-        assert!(has(&rej, ViolationCode::TypeMismatch, "/params"), "{rej:?}");
-    }
+    fn a_decoded_command_holds_the_fields_it_was_sent() {
+        let Ok(AgentCommand::AddAnnotation(add)) =
+            ingest_chart_command(TOOL_ADD_ANNOTATION, &valid_add())
+        else {
+            panic!("a valid add_annotation ingests");
+        };
+        assert_eq!(add.label.as_deref(), Some("support"));
+        assert_eq!(add.style.width, AgentLineWidth::Medium);
 
-    #[test]
-    fn add_indicator_missing_fields_are_missing_field() {
-        let rej = ingest_chart_command(TOOL_ADD_INDICATOR, &json!({ "pane_id": 1 }))
-            .expect_err("missing definition + params");
-        assert!(
-            has(&rej, ViolationCode::MissingField, "/definition"),
-            "{rej:?}"
-        );
-        assert!(has(&rej, ViolationCode::MissingField, "/params"), "{rej:?}");
-    }
+        let Ok(AgentCommand::AddIndicator(add)) =
+            ingest_chart_command(TOOL_ADD_INDICATOR, &valid_add_indicator())
+        else {
+            panic!("a valid add_indicator ingests");
+        };
+        assert_eq!(add.definition, "macd@1");
+        assert_eq!(add.params, json!({ "period": 20 }));
 
-    /// The window's settings dialog posts `preview` and `was` through the same
-    /// gate: off the schema, they pass it and decode.
-    #[test]
-    fn update_indicator_ingests_the_windows_preview_and_was() {
-        let id = crate::id::ObjectId::new();
-        let raw = json!({ "pane_id": 2, "id": id.0.to_string(), "params": { "period": 50 }, "preview": true, "was": { "period": 9 } });
+        // The window's settings dialog posts `preview` and `was`: off the
+        // schema, they pass the gate and decode.
+        let raw = json!({ "pane_id": 2, "id": an_id(), "params": { "period": 50 }, "preview": true, "was": { "period": 9 } });
         let Ok(AgentCommand::UpdateIndicator(cmd)) =
             ingest_chart_command(TOOL_UPDATE_INDICATOR, &raw)
         else {
@@ -2259,94 +1618,33 @@ mod tests {
         };
         assert!(cmd.preview);
         assert_eq!(cmd.was, Some(json!({ "period": 9 })));
-    }
 
-    #[test]
-    fn valid_update_indicator_ingests_and_bad_uuid_rejects_at_id() {
-        let id = crate::id::ObjectId::new();
-        let raw = json!({ "pane_id": 2, "id": id.0.to_string(), "params": { "period": 50 } });
-        let cmd = ingest_chart_command(TOOL_UPDATE_INDICATOR, &raw).expect("valid update ingests");
-        assert!(matches!(cmd, AgentCommand::UpdateIndicator(_)));
-
-        let raw = json!({ "pane_id": 2, "id": "not-a-uuid", "params": {} });
-        let rej = ingest_chart_command(TOOL_UPDATE_INDICATOR, &raw).expect_err("bad uuid");
-        let v = only(&rej);
-        assert_eq!(v.code, ViolationCode::TypeMismatch);
-        assert_eq!(v.pointer, "/id");
-    }
-
-    #[test]
-    fn valid_remove_indicator_ingests() {
-        let raw = json!({ "pane_id": 3, "id": taji_types::ids::mint("object").to_string() });
-        let cmd = ingest_chart_command(TOOL_REMOVE_INDICATOR, &raw).expect("valid remove ingests");
-        assert!(matches!(cmd, AgentCommand::RemoveIndicator(_)));
-    }
-
-    #[test]
-    fn update_indicator_array_params_is_type_mismatch_at_params() {
         let raw = json!({
-            "pane_id": 2,
-            "id": taji_types::ids::mint("object").to_string(),
-            "params": [20]
+            "preset": "quad_grid",
+            "panes": [
+                { "slot": 0, "symbol": "equity:SPY", "timeframe": "5m" },
+                { "slot": 1, "symbol": "equity:SPY", "timeframe": "5m",
+                  "window": { "start_utc": 100, "end_utc": 200 } },
+                { "slot": 2 }
+            ],
+            "active_slot": 0
         });
-        let rej = ingest_chart_command(TOOL_UPDATE_INDICATOR, &raw).expect_err("array params");
-        assert!(has(&rej, ViolationCode::TypeMismatch, "/params"), "{rej:?}");
-    }
-
-    #[test]
-    fn bad_color_on_update_is_type_mismatch_at_patch_style_color() {
-        let id = crate::id::ObjectId::new();
-        let raw = json!({
-            "pane_id": 1,
-            "id": id.0.to_string(),
-            "patch": { "style": {
-                "color": "#zzzzzz", "opacity": 0.5, "width": "thick", "line_style": "dotted" } }
-        });
-        let rej = ingest_chart_command(TOOL_UPDATE_ANNOTATION, &raw).expect_err("bad patch color");
-        assert!(
-            has(&rej, ViolationCode::TypeMismatch, "/patch/style/color"),
-            "{rej:?}"
+        let Ok(AgentCommand::SetLayout(cmd)) = ingest_chart_command(TOOL_SET_LAYOUT, &raw) else {
+            panic!("a valid set_layout ingests");
+        };
+        assert_eq!(cmd.panes.len(), 3);
+        assert_eq!(
+            cmd.panes[1]
+                .window
+                .as_ref()
+                .map(|w| (w.start_utc, w.end_utc)),
+            Some((100, 200))
         );
-    }
-
-    // ---- Navigation tools --------------------------------------------
-
-    #[test]
-    fn valid_nav_commands_ingest() {
-        let cmd = ingest_chart_command(
-            TOOL_SET_SYMBOL,
-            &json!({ "pane_id": 1, "symbol": "equity:NVDA" }),
-        )
-        .expect("valid set_symbol ingests");
-        assert!(matches!(cmd, AgentCommand::SetSymbol(_)));
-
-        let cmd = ingest_chart_command(
-            TOOL_SET_TIMEFRAME,
-            &json!({ "pane_id": 1, "timeframe": "D" }),
-        )
-        .expect("valid set_timeframe ingests");
-        assert!(matches!(cmd, AgentCommand::SetTimeframe(_)));
-
-        let cmd = ingest_chart_command(
-            TOOL_SET_VISIBLE_RANGE,
-            &json!({ "pane_id": 1, "from": 1_700_000_000, "to": 1_700_000_000 }),
-        )
-        .expect("a one-bar (start == end) window is legal");
-        assert!(matches!(cmd, AgentCommand::SetVisibleRange(_)));
+        assert!(cmd.panes[2].symbol.is_none() && cmd.panes[2].window.is_none());
     }
 
     #[test]
-    fn set_symbol_admits_an_option_contract() {
-        let cmd = ingest_chart_command(
-            TOOL_SET_SYMBOL,
-            &json!({ "pane_id": 1, "symbol": "option:AAPL 261218C300" }),
-        )
-        .expect("a TradeStation option contract ingests");
-        assert!(matches!(cmd, AgentCommand::SetSymbol(_)));
-    }
-
-    #[test]
-    fn layout_verbs_admit_what_set_symbol_takes() {
+    fn a_symbol_is_one_item_on_every_verb_that_takes_one() {
         for symbol in ["option:AAPL 261218C300", "index:$SPX.X", "continuous:@MNQ"] {
             ingest_chart_command(
                 TOOL_ADD_PANE,
@@ -2362,10 +1660,13 @@ mod tests {
             )
             .unwrap_or_else(|rej| panic!("set_layout `{symbol}`: {rej:?}"));
         }
-    }
+        let cmd = ingest_chart_command(
+            TOOL_SET_SYMBOL,
+            &json!({ "pane_id": 1, "symbol": "option:AAPL 261218C300" }),
+        )
+        .expect("a TradeStation option contract ingests");
+        assert!(matches!(cmd, AgentCommand::SetSymbol(_)));
 
-    #[test]
-    fn set_symbol_bad_pattern_rejects_at_symbol() {
         for bad in [
             "",
             "SP$Y",
@@ -2373,9 +1674,11 @@ mod tests {
             "equity:AAPL;",
             "equity:AAPL,equity:MSFT",
         ] {
-            let rej =
-                ingest_chart_command(TOOL_SET_SYMBOL, &json!({ "pane_id": 1, "symbol": bad }))
-                    .expect_err("malformed symbol rejected");
+            let rej = refusal(
+                bad,
+                TOOL_SET_SYMBOL,
+                &json!({ "pane_id": 1, "symbol": bad }),
+            );
             assert!(
                 rej.violations.iter().all(|v| v.pointer == "/symbol"),
                 "`{bad}`: {rej:?}"
@@ -2404,221 +1707,586 @@ mod tests {
         }
     }
 
+    // ---- routing ------------------------------------------------------------
+
     #[test]
-    fn set_visible_range_inverted_bounds_is_cross_field_at_to() {
-        let rej = ingest_chart_command(
-            TOOL_SET_VISIBLE_RANGE,
-            &json!({ "pane_id": 1, "from": 200, "to": 100 }),
-        )
-        .expect_err("inverted bounds rejected");
+    fn unknown_tool_is_unsupported_command() {
+        let rej = ingest_chart_command("chart.frobnicate", &json!({}))
+            .expect_err("unknown tool rejected");
+        let v = only("an unknown tool", &rej);
+        assert_eq!(v.code, ViolationCode::UnsupportedCommand);
+        assert_eq!(v.pointer, "");
         assert!(
-            has(&rej, ViolationCode::CrossFieldInvariant, "/to"),
+            rej.command_kind.is_none(),
+            "no command kind for unknown tool"
+        );
+        assert!(
+            v.suggestion
+                .as_deref()
+                .unwrap()
+                .contains("chart.add_annotation")
+        );
+    }
+
+    // ---- Layer A: schema gate ----------------------------------------------
+
+    #[test]
+    fn an_unknown_style_member_is_refused() {
+        let mut raw = valid_add();
+        raw["style"]["future_field"] = json!("x");
+        let rej = ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect_err("refused");
+        assert!(
+            has(&rej, ViolationCode::AdditionalProperty, "/style"),
             "{rej:?}"
         );
     }
 
     #[test]
-    fn set_visible_range_negative_and_fractional_bounds_reject_at_layer_a() {
-        let rej = ingest_chart_command(
-            TOOL_SET_VISIBLE_RANGE,
-            &json!({ "pane_id": 1, "from": -5, "to": 100 }),
-        )
-        .expect_err("negative start rejected");
-        assert!(has(&rej, ViolationCode::OutOfRange, "/from"), "{rej:?}");
+    fn the_schema_gate_refuses_a_bad_field_at_its_pointer() {
+        for (case, tool, raw, code, pointer) in [
+            (
+                "no style",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| {
+                    r.as_object_mut().unwrap().remove("style");
+                }),
+                ViolationCode::MissingField,
+                "/style",
+            ),
+            (
+                "an add with no pane_id",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| {
+                    r.as_object_mut().unwrap().remove("pane_id");
+                }),
+                ViolationCode::MissingField,
+                "/pane_id",
+            ),
+            (
+                "a delete with no pane_id",
+                TOOL_DELETE_OBJECT,
+                json!({ "id": an_id() }),
+                ViolationCode::MissingField,
+                "/pane_id",
+            ),
+            (
+                "a pane_id past u32",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| r["pane_id"] = json!(4_294_967_296u64)),
+                ViolationCode::OutOfRange,
+                "/pane_id",
+            ),
+            (
+                "a scope's pane_id past u32",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| {
+                    r["scope"] = json!({ "kind": "pane", "pane_id": 4_294_967_296u64 });
+                }),
+                ViolationCode::OutOfRange,
+                "/scope/pane_id",
+            ),
+            (
+                "an opacity in words",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| r["style"]["opacity"] = json!("high")),
+                ViolationCode::TypeMismatch,
+                "/style/opacity",
+            ),
+            (
+                "a negative price, under two `oneOf`s",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| {
+                    r["primitive"]["payload"]["anchor"]["price"] = json!(-5.0);
+                }),
+                ViolationCode::OutOfRange,
+                "/primitive/payload/anchor/price",
+            ),
+            (
+                "a negative price in set_anchors",
+                TOOL_SET_ANCHORS,
+                but(valid_set_anchors_horizontal(), |r| {
+                    r["anchors"]["payload"]["anchor"]["price"] = json!(-5.0);
+                }),
+                ViolationCode::OutOfRange,
+                "/anchors/payload/anchor/price",
+            ),
+            (
+                "a range that starts before 1970",
+                TOOL_SET_VISIBLE_RANGE,
+                json!({ "pane_id": 1, "from": -5, "to": 100 }),
+                ViolationCode::OutOfRange,
+                "/from",
+            ),
+        ] {
+            let rej = refusal(case, tool, &raw);
+            assert!(has(&rej, code, pointer), "{case}: {rej:?}");
+            assert_eq!(rej.command_kind.as_deref(), Some(tool), "{case}");
+            assert!(
+                !rej.violations.iter().any(|v| v.pointer.is_empty()),
+                "{case}: must not degrade to an empty root pointer: {rej:?}"
+            );
+        }
 
-        let rej = ingest_chart_command(
-            TOOL_SET_VISIBLE_RANGE,
-            &json!({ "pane_id": 1, "from": 1.5, "to": 100 }),
-        )
-        .expect_err("fractional seconds rejected");
+        let case = "an opacity over 1";
+        let raw = but(valid_add(), |r| r["style"]["opacity"] = json!(1.5));
+        let rej = refusal(case, TOOL_ADD_ANNOTATION, &raw);
+        let v = only(case, &rej);
+        assert_eq!(v.code, ViolationCode::OutOfRange, "{case}");
+        assert_eq!(v.pointer, "/style/opacity", "{case}");
+
+        let case = "a range in fractions of a second";
+        let raw = json!({ "pane_id": 1, "from": 1.5, "to": 100 });
+        let rej = refusal(case, TOOL_SET_VISIBLE_RANGE, &raw);
         assert!(
             rej.violations.iter().any(|v| v.pointer == "/from"),
-            "{rej:?}"
+            "{case}: {rej:?}"
         );
+
+        for (case, tool, raw) in [
+            (
+                "a move that names no position",
+                TOOL_MOVE_PANE,
+                json!({ "pane_id": 7 }),
+            ),
+            (
+                "a split at a line off the canvas",
+                TOOL_RESIZE,
+                json!({ "split": 4, "at": 25 }),
+            ),
+            (
+                "an unknown position",
+                TOOL_ADD_PANE,
+                json!({
+                    "anchor_pane_id": 3, "position": "diagonal",
+                    "symbol": "equity:SPY", "timeframe": "D"
+                }),
+            ),
+        ] {
+            refusal(case, tool, &raw);
+        }
     }
 
     #[test]
-    fn nav_tools_reject_unknown_fields_at_neither_layer() {
-        // A nav tool's root ignores an unknown member here too; the wire's
-        // closed body type refuses it first.
-        let mut raw = json!({ "pane_id": 1, "symbol": "equity:AAPL" });
-        raw["zoom_to_fit"] = json!(true);
-        ingest_chart_command(TOOL_SET_SYMBOL, &raw)
-            .expect("unknown fields tolerated (forward-compat)");
-    }
-
-    // ── Pane-structure tool gates ────────────────────────
-
-    #[test]
-    fn set_layout_ingests_with_slots_and_window() {
-        let cmd = ingest_chart_command(
-            TOOL_SET_LAYOUT,
-            &json!({
-                "preset": "quad_grid",
-                "panes": [
-                    { "slot": 0, "symbol": "equity:SPY", "timeframe": "5m" },
-                    { "slot": 1, "symbol": "equity:SPY", "timeframe": "5m",
-                      "window": { "start_utc": 100, "end_utc": 200 } },
-                    { "slot": 2 }
-                ],
-                "active_slot": 0
-            }),
-        )
-        .expect("valid set_layout ingests");
-        let AgentCommand::SetLayout(cmd) = cmd else {
-            panic!("decoded as SetLayout");
-        };
-        assert_eq!(cmd.panes.len(), 3);
-        assert_eq!(
-            cmd.panes[1]
-                .window
-                .as_ref()
-                .map(|w| (w.start_utc, w.end_utc)),
-            Some((100, 200))
-        );
-        assert!(cmd.panes[2].symbol.is_none() && cmd.panes[2].window.is_none());
+    fn a_wrong_style_word_lists_every_accepted_one() {
+        for (field, bad, accepted) in [
+            ("width", "bold", ["thin", "medium", "thick"].as_slice()),
+            ("width", "ginormous", ["thin", "medium", "thick"].as_slice()),
+            (
+                "line_style",
+                "dash",
+                ["solid", "dashed", "dotted"].as_slice(),
+            ),
+        ] {
+            let mut raw = valid_add();
+            raw["style"][field] = json!(bad);
+            let rej = refusal(bad, TOOL_ADD_ANNOTATION, &raw);
+            let v = only(bad, &rej);
+            assert_eq!(v.code, ViolationCode::TypeMismatch, "{bad}");
+            assert_eq!(v.pointer, format!("/style/{field}"));
+            assert!(v.suggestion.is_some(), "{bad}: carries options: {v:?}");
+            let text = format!("{} {}", v.message, v.suggestion.as_deref().unwrap_or(""));
+            for word in accepted {
+                assert!(text.contains(word), "{field}: {word} missing from {text}");
+            }
+        }
     }
 
     #[test]
-    fn set_layout_rejects_out_of_bounds_and_duplicate_slots() {
-        // Slot 2 on a 2-pane preset → out of bounds; slot 0 twice → duplicate.
-        let rej = ingest_chart_command(
-            TOOL_SET_LAYOUT,
-            &json!({
-                "preset": "two_col",
-                "panes": [
-                    { "slot": 0 },
-                    { "slot": 0 },
-                    { "slot": 2 }
-                ]
-            }),
-        )
-        .expect_err("bad slots rejected");
-        assert!(
-            has(&rej, ViolationCode::CrossFieldInvariant, "/panes/1/slot"),
-            "{rej:?}"
-        );
-        assert!(
-            has(&rej, ViolationCode::OutOfRange, "/panes/2/slot"),
-            "{rej:?}"
-        );
-    }
+    fn a_missing_or_unknown_kind_is_named_at_its_tag() {
+        for (case, tool, raw, pointer, offered) in [
+            (
+                "an unknown primitive",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| r["primitive"]["kind"] = json!("circle")),
+                "/primitive/kind",
+                ["horizontal", "rectangle"].as_slice(),
+            ),
+            (
+                "an unknown anchor",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| {
+                    r["primitive"]["payload"]["anchor"]["kind"] = json!("bogus");
+                }),
+                "/primitive/payload/anchor/kind",
+                ["price_only"].as_slice(),
+            ),
+            (
+                "unknown anchors",
+                TOOL_SET_ANCHORS,
+                but(valid_set_anchors_horizontal(), |r| {
+                    r["anchors"]["kind"] = json!("polygon");
+                }),
+                "/anchors/kind",
+                ["horizontal"].as_slice(),
+            ),
+        ] {
+            let rej = refusal(case, tool, &raw);
+            let v = only(case, &rej);
+            assert_eq!(v.code, ViolationCode::UnknownKind, "{case}");
+            assert_eq!(v.pointer, pointer, "{case}");
+            let offer = v.suggestion.as_deref().unwrap();
+            for kind in offered {
+                assert!(offer.contains(kind), "{case}: {kind} not in {offer}");
+            }
+        }
 
-    #[test]
-    fn set_layout_rejects_out_of_bounds_active_slot() {
-        let rej = ingest_chart_command(
-            TOOL_SET_LAYOUT,
-            &json!({ "preset": "single", "active_slot": 1 }),
-        )
-        .expect_err("active_slot out of bounds rejected");
-        assert!(
-            has(&rej, ViolationCode::OutOfRange, "/active_slot"),
-            "{rej:?}"
-        );
-    }
+        let case = "a primitive with no kind";
+        let raw = but(valid_add(), |r| {
+            r["primitive"].as_object_mut().unwrap().remove("kind");
+        });
+        let rej = refusal(case, TOOL_ADD_ANNOTATION, &raw);
+        let v = only(case, &rej);
+        assert_eq!(v.code, ViolationCode::MissingField, "{case}");
+        assert_eq!(v.pointer, "/primitive/kind", "{case}");
 
-    #[test]
-    fn pane_window_rejects_empty_or_inverted_at_layer_b() {
-        // set_layout slot window: start == end (empty exhibit).
-        let rej = ingest_chart_command(
-            TOOL_SET_LAYOUT,
-            &json!({
-                "preset": "two_col",
-                "panes": [{ "slot": 0, "window": { "start_utc": 100, "end_utc": 100 } }]
-            }),
-        )
-        .expect_err("empty window rejected");
+        let case = "an anchor with no kind";
+        let raw = but(valid_add(), |r| {
+            r["primitive"]["payload"]["anchor"] = json!({ "price": 100.0 });
+        });
+        let rej = refusal(case, TOOL_ADD_ANNOTATION, &raw);
         assert!(
             has(
                 &rej,
-                ViolationCode::CrossFieldInvariant,
-                "/panes/0/window/end_utc"
+                ViolationCode::MissingField,
+                "/primitive/payload/anchor/kind"
             ),
-            "{rej:?}"
+            "{case}: {rej:?}"
         );
-        // add_pane window: inverted.
-        let rej = ingest_chart_command(
-            TOOL_ADD_PANE,
-            &json!({
-                "anchor_pane_id": 1, "position": "right", "symbol": "equity:SPY",
-                "timeframe": "D", "window": { "start_utc": 200, "end_utc": 100 }
-            }),
-        )
-        .expect_err("inverted window rejected");
         assert!(
-            has(&rej, ViolationCode::CrossFieldInvariant, "/window/end_utc"),
-            "{rej:?}"
+            !rej.violations
+                .iter()
+                .any(|v| v.pointer == "/primitive/payload/anchor/time"),
+            "{case}: a field of a variant the agent never chose: {rej:?}"
         );
     }
 
+    /// The schema admits any string: the decode refuses it.
     #[test]
-    fn add_pane_remove_pane_focus_pane_ingest() {
-        let cmd = ingest_chart_command(
-            TOOL_ADD_PANE,
-            &json!({
-                "anchor_pane_id": 3, "position": "below",
-                "symbol": "equity:BRK.B", "timeframe": "1h"
-            }),
-        )
-        .expect("valid add_pane ingests");
-        assert!(matches!(cmd, AgentCommand::AddPane(_)));
+    fn an_id_that_is_no_uuid_is_a_type_mismatch_at_id() {
+        for (tool, raw) in [
+            (
+                TOOL_DELETE_OBJECT,
+                json!({ "pane_id": 1, "id": "not-a-uuid" }),
+            ),
+            (
+                TOOL_SET_ANCHORS,
+                but(valid_set_anchors_horizontal(), |r| {
+                    r["id"] = json!("not-a-uuid");
+                }),
+            ),
+            (
+                TOOL_UPDATE_INDICATOR,
+                json!({ "pane_id": 2, "id": "not-a-uuid", "params": {} }),
+            ),
+        ] {
+            let rej = refusal(tool, tool, &raw);
+            let v = only(tool, &rej);
+            assert_eq!(v.code, ViolationCode::TypeMismatch, "{tool}");
+            assert_eq!(v.pointer, "/id", "{tool}");
+        }
+    }
 
-        let cmd = ingest_chart_command(TOOL_REMOVE_PANE, &json!({ "pane_id": 7 }))
-            .expect("valid remove_pane ingests");
-        assert!(matches!(cmd, AgentCommand::RemovePane(_)));
+    #[test]
+    fn every_violation_of_a_layer_is_collected_in_one_pass() {
+        for (case, tool, raw, both) in [
+            (
+                "a trendline with two negative prices (the schema)",
+                TOOL_ADD_ANNOTATION,
+                trendline("red", at(1000.0, -5.0), at(2000.0, -9.0), false),
+                [
+                    (ViolationCode::OutOfRange, "/primitive/payload/a/price"),
+                    (ViolationCode::OutOfRange, "/primitive/payload/b/price"),
+                ],
+            ),
+            (
+                "an indicator with no definition and no params (the schema)",
+                TOOL_ADD_INDICATOR,
+                json!({ "pane_id": 1 }),
+                [
+                    (ViolationCode::MissingField, "/definition"),
+                    (ViolationCode::MissingField, "/params"),
+                ],
+            ),
+            (
+                "a fib with a flat swing and a wild level (Layer B)",
+                TOOL_ADD_ANNOTATION,
+                fib(10.0, json!([0.5, 6.0])),
+                [
+                    (ViolationCode::CrossFieldInvariant, "/primitive/payload"),
+                    (ViolationCode::OutOfRange, "/primitive/payload/levels/1"),
+                ],
+            ),
+            (
+                "a slot assigned twice and one past the preset (Layer B)",
+                TOOL_SET_LAYOUT,
+                json!({
+                    "preset": "two_col",
+                    "panes": [{ "slot": 0 }, { "slot": 0 }, { "slot": 2 }]
+                }),
+                [
+                    (ViolationCode::CrossFieldInvariant, "/panes/1/slot"),
+                    (ViolationCode::OutOfRange, "/panes/2/slot"),
+                ],
+            ),
+        ] {
+            let rej = refusal(case, tool, &raw);
+            for (code, pointer) in both {
+                assert!(has(&rej, code, pointer), "{case}: {pointer}: {rej:?}");
+            }
+        }
+    }
 
-        let cmd = ingest_chart_command(TOOL_FOCUS_PANE, &json!({ "pane_id": 7 }))
-            .expect("valid focus_pane ingests");
-        assert!(matches!(cmd, AgentCommand::FocusPane(_)));
+    // ---- Layer B: imperative invariants ------------------------------------
 
-        let cmd = ingest_chart_command(TOOL_ADD_PANE, &json!({ "kind": "ladder" }))
-            .expect("the anchor and position default");
-        assert!(matches!(
-            cmd,
-            AgentCommand::AddPane(AddPaneCmd {
-                anchor_pane_id: None,
-                position: None,
-                ..
-            })
-        ));
+    #[test]
+    fn a_drawing_is_held_to_the_geometry_of_its_shape() {
+        let time = |time: f64| json!({ "kind": "time_only", "time": time });
+        let price = |price: f64| json!({ "kind": "price_only", "price": price });
+        let vertical = |anchor: Value| {
+            drawn(
+                "red",
+                "thin",
+                json!({ "kind": "vertical", "payload": { "anchor": anchor } }),
+            )
+        };
+        let position = |side: &str, stop: f64, target: f64, end: f64| {
+            drawn(
+                "red",
+                "thin",
+                json!({ "kind": "position", "payload": {
+                    "side": side, "entry": at(1000.0, 10.0), "end": time(end),
+                    "stop": stop, "target": target } }),
+            )
+        };
+        let text = |label: &str, anchor: Value| {
+            let mut raw = drawn(
+                "red",
+                "thin",
+                json!({ "kind": "text", "payload": { "anchor": anchor } }),
+            );
+            raw["label"] = json!(label);
+            raw
+        };
 
-        let cmd = ingest_chart_command(
-            TOOL_MOVE_PANE,
-            &json!({ "pane_id": 7, "anchor_pane_id": 3, "position": "tab" }),
-        )
-        .expect("valid move_pane ingests");
-        assert!(matches!(cmd, AgentCommand::MovePane(_)));
-        ingest_chart_command(TOOL_MOVE_PANE, &json!({ "pane_id": 7 }))
-            .expect_err("move_pane names a position");
+        for (case, raw) in [
+            (
+                "a trendline on every desk",
+                but(
+                    trendline("red", at(1000.0, 10.0), at(2000.0, 20.0), true),
+                    |r| r["scope"] = json!({ "kind": "global" }),
+                ),
+            ),
+            ("a vertical", vertical(time(1000.0))),
+            ("a long", position("long", 9.0, 12.0, 2000.0)),
+            ("a short", position("short", 11.0, 8.0, 2000.0)),
+            (
+                "a fib",
+                fib(20.0, json!([0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0])),
+            ),
+            ("a text", text("Breakout?", at(1000.0, 10.0))),
+        ] {
+            ingest_chart_command(TOOL_ADD_ANNOTATION, &raw).expect(case);
+        }
 
-        let cmd = ingest_chart_command(TOOL_RESIZE, &json!({ "split": 4, "at": 9 }))
-            .expect("valid resize ingests");
-        assert!(matches!(cmd, AgentCommand::Resize(_)));
-        ingest_chart_command(TOOL_RESIZE, &json!({ "split": 4, "at": 25 }))
-            .expect_err("a line off the canvas");
+        for (case, tool, raw, code, pointer) in [
+            (
+                "a horizontal at 0, which the schema's `minimum: 0` admits",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| {
+                    r["primitive"]["payload"]["anchor"]["price"] = json!(0.0);
+                }),
+                ViolationCode::OutOfRange,
+                "/primitive/payload/anchor/price",
+            ),
+            (
+                "a horizontal on a time",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| {
+                    r["primitive"]["payload"]["anchor"] =
+                        json!({ "kind": "time_only", "time": 1000.0 });
+                }),
+                ViolationCode::CrossFieldInvariant,
+                "/primitive/payload/anchor",
+            ),
+            (
+                "a horizontal moved onto a time",
+                TOOL_SET_ANCHORS,
+                but(valid_set_anchors_horizontal(), |r| {
+                    r["anchors"]["payload"]["anchor"] =
+                        json!({ "kind": "time_only", "time": 1000.0 });
+                }),
+                ViolationCode::CrossFieldInvariant,
+                "/anchors/payload/anchor",
+            ),
+            (
+                "a trendline of no length",
+                TOOL_ADD_ANNOTATION,
+                trendline("blue", at(1000.0, 10.0), at(1000.0, 10.0), false),
+                ViolationCode::CrossFieldInvariant,
+                "/primitive/payload",
+            ),
+            (
+                "a trendline moved to no length",
+                TOOL_SET_ANCHORS,
+                json!({
+                    "pane_id": 1, "id": an_id(),
+                    "anchors": { "kind": "trendline", "payload": {
+                        "a": at(1000.0, 10.0), "b": at(1000.0, 10.0) } }
+                }),
+                ViolationCode::CrossFieldInvariant,
+                "/anchors/payload",
+            ),
+            (
+                "a trendline end with no time",
+                TOOL_ADD_ANNOTATION,
+                trendline("red", price(10.0), at(2000.0, 20.0), false),
+                ViolationCode::CrossFieldInvariant,
+                "/primitive/payload/a",
+            ),
+            (
+                "a vertical on a price",
+                TOOL_ADD_ANNOTATION,
+                vertical(price(10.0)),
+                ViolationCode::CrossFieldInvariant,
+                "/primitive/payload/anchor",
+            ),
+            (
+                "a long with its stop above its entry",
+                TOOL_ADD_ANNOTATION,
+                position("long", 11.0, 12.0, 2000.0),
+                ViolationCode::CrossFieldInvariant,
+                "/primitive/payload",
+            ),
+            (
+                "a short that ends at its entry",
+                TOOL_ADD_ANNOTATION,
+                position("short", 11.0, 8.0, 1000.0),
+                ViolationCode::CrossFieldInvariant,
+                "/primitive/payload/end",
+            ),
+            (
+                "a fib with no levels",
+                TOOL_ADD_ANNOTATION,
+                fib(20.0, json!([])),
+                ViolationCode::OutOfRange,
+                "/primitive/payload/levels",
+            ),
+            (
+                "a blank text",
+                TOOL_ADD_ANNOTATION,
+                text("  ", at(1000.0, 10.0)),
+                ViolationCode::CrossFieldInvariant,
+                "/label",
+            ),
+            (
+                "a text with no time",
+                TOOL_ADD_ANNOTATION,
+                text("Breakout?", price(10.0)),
+                ViolationCode::CrossFieldInvariant,
+                "/primitive/payload/anchor",
+            ),
+        ] {
+            let rej = refusal(case, tool, &raw);
+            let v = only(case, &rej);
+            assert_eq!(v.code, code, "{case}");
+            assert_eq!(v.pointer, pointer, "{case}");
+        }
 
-        let cmd = ingest_chart_command(TOOL_POPUP, &json!({ "kind": "watchlist" }))
-            .expect("valid popup ingests");
-        assert!(matches!(cmd, AgentCommand::Popup(_)));
-        let rej = ingest_chart_command(
-            TOOL_POPUP,
-            &json!({ "kind": "watchlist", "symbol": "equity:SPY" }),
-        )
-        .expect_err("a watchlist popup takes no symbol");
-        assert!(
-            has(&rej, ViolationCode::CrossFieldInvariant, "/symbol"),
-            "{rej:?}"
-        );
+        for (case, b, says) in [
+            ("a box of no width", at(1000.0, 20.0), "zero-width"),
+            ("a box of no height", at(2000.0, 10.0), "price"),
+            ("a box of neither", at(1000.0, 10.0), "zero-area"),
+        ] {
+            let raw = drawn(
+                "green",
+                "medium",
+                json!({ "kind": "rectangle", "payload": { "a": at(1000.0, 10.0), "b": b } }),
+            );
+            let rej = refusal(case, TOOL_ADD_ANNOTATION, &raw);
+            let v = only(case, &rej);
+            assert_eq!(v.code, ViolationCode::CrossFieldInvariant, "{case}");
+            assert_eq!(v.pointer, "/primitive/payload", "{case}");
+            assert!(v.message.contains(says), "{case}: {v:?}");
+        }
+    }
 
-        // Unknown position is a Layer-A schema rejection, not a decode panic.
-        ingest_chart_command(
-            TOOL_ADD_PANE,
-            &json!({
-                "anchor_pane_id": 3, "position": "diagonal",
-                "symbol": "equity:SPY", "timeframe": "D"
-            }),
-        )
-        .expect_err("unknown position rejected at the schema gate");
+    fn valid_add_indicator() -> Value {
+        json!({ "pane_id": 1, "definition": "macd@1", "params": { "period": 20 } })
+    }
+
+    #[test]
+    fn what_the_schema_cannot_say_is_refused_at_its_pointer() {
+        for (case, tool, raw, code, pointer) in [
+            (
+                "params that are a number",
+                TOOL_ADD_INDICATOR,
+                but(valid_add_indicator(), |r| r["params"] = json!(20)),
+                ViolationCode::TypeMismatch,
+                "/params",
+            ),
+            (
+                "params that are a list",
+                TOOL_UPDATE_INDICATOR,
+                json!({ "pane_id": 2, "id": an_id(), "params": [20] }),
+                ViolationCode::TypeMismatch,
+                "/params",
+            ),
+            (
+                "a color that is no color",
+                TOOL_ADD_ANNOTATION,
+                but(valid_add(), |r| r["style"]["color"] = json!("not-a-color")),
+                ViolationCode::TypeMismatch,
+                "/style/color",
+            ),
+            (
+                "a patch's color that is no color",
+                TOOL_UPDATE_ANNOTATION,
+                json!({
+                    "pane_id": 1, "id": an_id(),
+                    "patch": { "style": {
+                        "color": "#zzzzzz", "opacity": 0.5, "width": "thick", "line_style": "dotted" } }
+                }),
+                ViolationCode::TypeMismatch,
+                "/patch/style/color",
+            ),
+            (
+                "a range that runs backwards",
+                TOOL_SET_VISIBLE_RANGE,
+                json!({ "pane_id": 1, "from": 200, "to": 100 }),
+                ViolationCode::CrossFieldInvariant,
+                "/to",
+            ),
+            (
+                "a slot's window of no length",
+                TOOL_SET_LAYOUT,
+                json!({
+                    "preset": "two_col",
+                    "panes": [{ "slot": 0, "window": { "start_utc": 100, "end_utc": 100 } }]
+                }),
+                ViolationCode::CrossFieldInvariant,
+                "/panes/0/window/end_utc",
+            ),
+            (
+                "a pane's window that runs backwards",
+                TOOL_ADD_PANE,
+                json!({
+                    "anchor_pane_id": 1, "position": "right", "symbol": "equity:SPY",
+                    "timeframe": "D", "window": { "start_utc": 200, "end_utc": 100 }
+                }),
+                ViolationCode::CrossFieldInvariant,
+                "/window/end_utc",
+            ),
+            (
+                "an active slot past the preset",
+                TOOL_SET_LAYOUT,
+                json!({ "preset": "single", "active_slot": 1 }),
+                ViolationCode::OutOfRange,
+                "/active_slot",
+            ),
+        ] {
+            let rej = refusal(case, tool, &raw);
+            assert!(has(&rej, code, pointer), "{case}: {rej:?}");
+        }
     }
 
     #[test]
@@ -2675,5 +2343,115 @@ mod tests {
             has(&rej, ViolationCode::CrossFieldInvariant, "/panes/0/symbol"),
             "{rej:?}"
         );
+
+        let rej = ok(
+            TOOL_POPUP,
+            json!({ "kind": "watchlist", "symbol": "equity:SPY" }),
+        )
+        .expect_err("a watchlist popup takes no symbol");
+        assert!(
+            has(&rej, ViolationCode::CrossFieldInvariant, "/symbol"),
+            "{rej:?}"
+        );
+    }
+
+    /// NaN cannot arrive through a JSON `Value`: the finiteness arm is reached
+    /// by a command built in code alone.
+    #[test]
+    fn layer_b_rejects_non_finite_anchor() {
+        assert!(
+            serde_json::Number::from_f64(f64::INFINITY).is_none(),
+            "JSON holds no infinity"
+        );
+        let nan = Anchor::PriceOnly { price: f64::NAN };
+        for (case, cmd, pointer) in [
+            (
+                "an add",
+                AgentCommand::AddAnnotation(AddAnnotationCmd {
+                    pane_id: 1,
+                    primitive: AnnotationPrimitive::Horizontal(HorizontalV1 { anchor: nan }),
+                    style: AgentStyle {
+                        color: "#000000".to_string(),
+                        opacity: 1.0,
+                        width: AgentLineWidth::Medium,
+                        line_style: LineStyle::Solid,
+                        text: None,
+                    },
+                    scope: crate::annotation::AnnotationScope::Desk,
+                    label: None,
+                }),
+                "/primitive/payload/anchor/price",
+            ),
+            (
+                "a set_anchors",
+                AgentCommand::SetAnchors(SetAnchorsCmd {
+                    pane_id: 1,
+                    id: crate::id::ObjectId::new(),
+                    anchors: AnnotationAnchors::Horizontal { anchor: nan },
+                }),
+                "/anchors/payload/anchor/price",
+            ),
+        ] {
+            let violations = layer_b_checks(&cmd);
+            assert!(
+                violations
+                    .iter()
+                    .any(|v| v.code == ViolationCode::NotFinite && v.pointer == pointer),
+                "{case}: {violations:?}"
+            );
+        }
+    }
+
+    // ---- envelope caps ------------------------------------------------------
+
+    #[test]
+    fn an_envelope_past_its_size_or_depth_cap_is_refused() {
+        let mut nested = json!(1);
+        for _ in 0..(MAX_ENVELOPE_DEPTH + 2) {
+            nested = json!({ "n": nested });
+        }
+        let large = but(valid_add(), |r| {
+            r["label"] = json!("x".repeat(MAX_ENVELOPE_BYTES + 1));
+        });
+        for (case, raw, code) in [
+            ("too large", large, ViolationCode::EnvelopeTooLarge),
+            ("too deep", nested, ViolationCode::EnvelopeTooDeep),
+        ] {
+            let rej = refusal(case, TOOL_ADD_ANNOTATION, &raw);
+            assert_eq!(only(case, &rej).code, code, "{case}");
+        }
+
+        for (raw, budget, within) in [
+            (json!(1), 0, true), // a scalar is depth 0
+            (json!({ "a": 1 }), 1, true),
+            (json!({ "a": 1 }), 0, false),
+            (json!({ "a": { "b": [1, 2] } }), 3, true),
+            (json!({ "a": { "b": [1, 2] } }), 2, false),
+        ] {
+            assert_eq!(within_depth(&raw, budget), within, "{raw} in {budget}");
+        }
+    }
+
+    // ---- finalize -----------------------------------------------------------
+
+    #[test]
+    fn finalize_dedups_by_pointer_and_code_and_caps_the_count() {
+        let v = vec![
+            SchemaViolation::new(ViolationCode::OutOfRange, "/p", "a"),
+            SchemaViolation::new(ViolationCode::OutOfRange, "/p", "b (dup)"),
+            SchemaViolation::new(ViolationCode::TypeMismatch, "/p", "c (diff code)"),
+        ];
+        let rej = finalize(Some("t"), v);
+        assert_eq!(
+            rej.violations.len(),
+            2,
+            "dup (pointer,code) collapsed: {rej:?}"
+        );
+
+        let v: Vec<_> = (0..(MAX_VIOLATIONS + 10))
+            .map(|i| SchemaViolation::new(ViolationCode::OutOfRange, format!("/p{i}"), "x"))
+            .collect();
+        let rej = finalize(Some("t"), v);
+        assert_eq!(rej.violations.len(), MAX_VIOLATIONS, "capped");
     }
 }
