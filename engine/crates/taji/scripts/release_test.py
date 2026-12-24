@@ -290,6 +290,27 @@ class Release(unittest.TestCase):
             self.assertNotRegex(job, r"event_name != 'push'|EVENT_NAME\" != push|outputs\.warm", f"{name} leaves something out on a push")
         self.assertRegex(ci["windows"], r"(?m)^    if: github\.event_name == 'push'$")
 
+    def test_ci_pass_names_each_job_and_fails_on_any_that_neither_passed_nor_was_skipped(self):
+        script = textwrap.dedent(steps(read("ci.yml")["ci-pass"])[0].split("run: |\n", 1)[1])
+        for result, passes in (("success", True), ("skipped", True), ("failure", False), ("cancelled", False)):
+            with self.subTest(result=result):
+                needs = json.dumps({"changes": {"result": "success", "outputs": {"filter": "a b"}}, "lint": {"result": result, "outputs": {}}})
+                ran = subprocess.run(("bash", "-eo", "pipefail", "-c", script), env={"PATH": os.environ["PATH"], "NEEDS": needs}, capture_output=True, text=True)
+                self.assertEqual((ran.stdout.splitlines(), ran.returncode == 0), (["changes: success", f"lint: {result}"], passes), ran.stderr)
+
+    def test_what_turns_red_without_a_commit_gates_no_merge(self):
+        # zizmor's online audits read GitHub's advisories: one on a pinned action would fail every pull request.
+        offline = {name: "online-audits: false" in s for name in ("ci.yml", "advisories.yml") for job in read(name).values() for s in steps(job) if "zizmor-action@" in s}
+        self.assertEqual(offline, {"ci.yml": True, "advisories.yml": False})
+
+    def test_advisories_reads_every_lock_taji_ships_or_builds_from(self):
+        listed = subprocess.run(("git", "ls-files", "*.lock", "*pnpm-lock.yaml", "*go.mod"), cwd=WORKFLOWS.parents[1], capture_output=True, text=True, check=True).stdout.split()
+        text = (WORKFLOWS / "advisories.yml").read_text()
+        # cargo-deny reads the root's and substrate/'s where it runs, any other workspace's by its directory.
+        unread = [lock for lock in listed if lock not in ("Cargo.lock", "substrate/Cargo.lock") and not re.search(rf"[ :=]{re.escape(lock.removesuffix('/Cargo.lock'))}(/Cargo\.toml)?[ ;\n]", text)]
+        # A tool pin, cargo-vet's audits, and two workspaces no one runs: a docs example and a test's fixture.
+        self.assertEqual(unread, ["docs/plugins/examples/feature/toy/Cargo.lock", "mise.lock", "packages/taji-rs/tests/fixture/Cargo.lock", "substrate/supply-chain/imports.lock", "supply-chain/imports.lock"])
+
     def test_attestation_is_on_push_only(self):
         attests = [s for job in jobs().values() for s in steps(job) if "attest-build-provenance" in s]
         self.assertEqual(len(attests), 3)

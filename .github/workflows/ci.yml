@@ -520,6 +520,8 @@ jobs:
           version: "1.33.1"
           collect: workflows
           advanced-security: false
+          # advisories.yml's: a new advisory on a pinned action turns red without a commit.
+          online-audits: false
       - run: python3 -I .github/scripts/changes_test.py
       - run: python3 -I .github/scripts/macos_due_test.py
       # release.yml's signing split and tag.sh's checks, held here as no release run can hold them before a tag.
@@ -550,9 +552,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "$RESULTS"
-          for result in $RESULTS; do
-            case "$result" in success | skipped) ;; *) exit 1 ;; esac
-          done
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS" > /dev/null

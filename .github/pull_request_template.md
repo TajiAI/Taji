@@ -1,5 +1,5 @@
 <!--
-Read CONTRIBUTING.md first: a new feature, provider, plugin or API change needs an agreed issue before the code.
+Read CONTRIBUTING.md first: a provider, a plugin, an API change or a large feature needs an agreed issue before the code; a fix or a small feature does not.
 Write this yourself, not your agent: a reviewer reads it to learn what you understand. Delete these comments.
 -->
 
@@ -23,7 +23,7 @@ Closes #
 
 ## Release note
 
-<!-- One line for CHANGELOG.md, beginning Added, Changed, Fixed, Removed or Security; or "None". -->
+<!-- One line for CHANGELOG.md, written here and not in that file, beginning Added, Changed, Fixed, Removed or Security; or "None". -->
 
 - [ ] I read every line of this diff and can answer for it without an agent.
 - [ ] One change, and what it makes false is deleted in it, code and docs.
