@@ -245,37 +245,57 @@ mod tests {
         }
     }
 
+    /// Each close hands back the levels changed since the last, a pulled one
+    /// once at size 0, each at its peak since then: the size it opened at, or
+    /// the largest a frame stated.
     #[test]
-    fn a_level_present_resized_then_absent_closes_as_changed_changed_pulled() {
+    fn a_close_hands_back_each_changed_level_at_its_size_and_peak() {
         let mut book = Book::new();
-        book.take(&frame(&[(true, 100, 5), (false, 101, 7)], None))
-            .unwrap();
-        assert_eq!(
-            book.close(0),
-            vec![delta(0, false, 101, 7, 7), delta(0, true, 100, 5, 5)]
-        );
-        book.take(&frame(&[(true, 100, 3), (false, 101, 7)], None))
-            .unwrap();
-        assert_eq!(book.close(100), vec![delta(100, true, 100, 3, 5)]);
-        book.take(&frame(&[(false, 101, 7)], None)).unwrap();
-        assert_eq!(book.close(200), vec![delta(200, true, 100, 0, 3)]);
+        for (at, levels, peaks, want) in [
+            (
+                0,
+                &[(true, 100, 5), (false, 101, 7)][..],
+                None,
+                vec![delta(0, false, 101, 7, 7), delta(0, true, 100, 5, 5)],
+            ),
+            (
+                100,
+                &[(true, 100, 3), (false, 101, 7)][..],
+                None,
+                vec![delta(100, true, 100, 3, 5)],
+            ),
+            (
+                200,
+                &[(false, 101, 7)][..],
+                None,
+                vec![delta(200, true, 100, 0, 3)],
+            ),
+        ] {
+            book.take(&frame(levels, peaks)).unwrap();
+            assert_eq!(book.close(at), want, "{at}");
+        }
         assert_eq!(book.close(300), Vec::new());
         assert_eq!(book.standing(300), vec![delta(300, false, 101, 7, 7)]);
-    }
 
-    #[test]
-    fn a_stated_peak_is_kept_and_an_unchanged_level_is_not_closed() {
         let mut book = Book::new();
-        book.take(&frame(&[(true, 100, 5)], None)).unwrap();
-        book.close(0);
-        book.take(&frame(&[(true, 100, 5)], None)).unwrap();
-        assert_eq!(book.close(100), Vec::new());
-        book.take(&frame(&[(true, 100, 5), (true, 99, 0)], Some(&[9, 4])))
-            .unwrap();
-        assert_eq!(
-            book.close(200),
-            vec![delta(200, true, 99, 0, 4), delta(200, true, 100, 5, 9)]
-        );
+        for (at, levels, peaks, want) in [
+            (
+                0,
+                &[(true, 100, 5)][..],
+                None,
+                vec![delta(0, true, 100, 5, 5)],
+            ),
+            (100, &[(true, 100, 5)][..], None, Vec::new()),
+            (
+                200,
+                &[(true, 100, 5), (true, 99, 0)][..],
+                Some(&[9, 4][..]),
+                vec![delta(200, true, 99, 0, 4), delta(200, true, 100, 5, 9)],
+            ),
+        ] {
+            book.take(&frame(levels, peaks)).unwrap();
+            assert_eq!(book.close(at), want, "a stated peak: {at}");
+        }
     }
 
     #[test]

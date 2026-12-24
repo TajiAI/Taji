@@ -689,199 +689,187 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_stream_refuses_in_the_plans_words() {
-        let mut grants = massive(&[
-            (Equity, delayed()),
-            (
-                Future,
-                ClassGrant {
-                    access: Some(Access::Delayed { late_s: 600 }),
-                    ..ClassGrant::default()
-                },
-            ),
-            (
-                InstrumentClass::Option,
-                ClassGrant {
-                    access: Some(Access::Refused),
-                    ..ClassGrant::default()
-                },
-            ),
-            (InstrumentClass::Crypto, basic()),
-        ]);
-        let live = |grants: &Grants, class, product, lagged| {
-            why_not(
-                grants,
-                taji_massive::provider(),
-                class,
-                product,
-                Span::Live,
-                lagged,
-            )
-        };
-        assert_eq!(live(&grants, Equity, Quotes, false), None);
-        assert_eq!(live(&grants, Equity, Trades, false), None);
-        assert_eq!(
-            live(&grants, Equity, Bars, true).as_deref(),
-            Some("your plan streams equity 15 min late, and no bars")
-        );
-        assert_eq!(
-            live(&grants, Future, Bars, false).as_deref(),
-            Some("your plan streams future bars 10 min late; pass lagged")
-        );
-        assert_eq!(live(&grants, Future, Bars, true), None);
-        assert_eq!(
-            live(&grants, InstrumentClass::Option, Quotes, true).as_deref(),
-            Some("your plan refuses option quotes")
-        );
-        assert_eq!(
-            live(&grants, InstrumentClass::Crypto, Quotes, true).as_deref(),
-            Some("your plan does not stream crypto quotes")
-        );
-        assert_eq!(
-            live(&grants, Index, Quotes, true).as_deref(),
-            Some("your plan for index is unknown, so it does not stream")
-        );
-        assert_eq!(
-            why_not(
-                &grants,
-                taji_massive::provider(),
-                Index,
-                Bars,
-                Span::History,
-                false
-            ),
-            None
-        );
-        assert_eq!(
-            why_not(
-                &grants,
-                taji_massive::provider(),
-                InstrumentClass::Option,
-                Bars,
-                Span::History,
-                false
-            )
-            .as_deref(),
-            Some("your plan refuses option bars")
-        );
-        grants.learned.insert(
-            (taji_massive::provider(), Equity, Fundamentals),
-            Access::Refused,
-        );
-        assert_eq!(
-            why_not(
-                &grants,
-                taji_massive::provider(),
-                Equity,
-                Fundamentals,
-                Span::Now,
-                false
-            )
-            .as_deref(),
-            Some("your plan refuses equity fundamentals")
-        );
-    }
-
-    /// A refused product only an option serves names the option, by the
-    /// provider's name; another refused product names the plan.
-    #[test]
-    fn a_plan_refusal_of_an_option_product_names_the_option() {
-        super::super::plugin::seeded();
-        let p = taji_robinhood::provider();
-        let refused = |products: &[DataProduct]| ClassGrant {
-            products: products.iter().map(|d| (*d, Access::Refused)).collect(),
+    /// Equity on Schwab at `access`.
+    fn schwab(access: Access) -> Grants {
+        let equity = ClassGrant {
+            access: Some(access),
             ..ClassGrant::default()
         };
-        let grants = Grants::default().with(p, Future, refused(&[Bars])).with(
-            p,
-            Equity,
-            refused(&[Fundamentals]),
-        );
-        assert_eq!(
-            why_not(&grants, p, Future, Bars, Span::Live, false).as_deref(),
-            Some("Robinhood serves this with Robinhood Legend on")
-        );
-        assert_eq!(
-            why_not(&grants, p, Equity, Fundamentals, Span::Now, false).as_deref(),
-            Some("your plan refuses equity fundamentals")
-        );
+        Grants::default().with(taji_schwab::provider(), Equity, equity)
     }
 
-    /// Schwab's own flag: delayed equity bars refuse without `lagged` and its
-    /// quotes stream ranked last; with no probe, bars refuse unknown while
-    /// equity and option quotes stream ranked after a known streamer.
+    /// A read refuses only a refused product, and a stream also a history-only
+    /// one, delayed bars without `lagged` and an unknown plan but where the
+    /// provider streams one, each in the plan's words; a refused product only
+    /// an option serves names the option, by the provider's name.
     #[test]
-    fn schwab_streams_by_its_flag_and_quotes_when_unprobed() {
-        use InstrumentClass::Option;
-        let live = |grants: &Grants, class, product, lagged| {
-            why_not(
-                grants,
-                taji_schwab::provider(),
-                class,
-                product,
-                Span::Live,
-                lagged,
-            )
+    fn a_read_or_a_stream_is_refused_in_the_plans_words() {
+        use InstrumentClass::{Crypto, Option as Options};
+        super::super::plugin::seeded();
+        let access = |access| ClassGrant {
+            access: Some(access),
+            ..ClassGrant::default()
         };
-        let flagged = |access| Grants {
-            probed: BTreeMap::from([(
-                taji_schwab::provider(),
-                BTreeMap::from([(
+        let refused = |product| ClassGrant {
+            products: BTreeMap::from([(product, Access::Refused)]),
+            ..ClassGrant::default()
+        };
+        let (m, r, s) = (
+            taji_massive::provider(),
+            taji_robinhood::provider(),
+            taji_schwab::provider(),
+        );
+        let mixed = massive(&[
+            (Equity, delayed()),
+            (Future, access(Access::Delayed { late_s: 600 })),
+            (Options, access(Access::Refused)),
+            (Crypto, basic()),
+        ]);
+        let mut learned = mixed.clone();
+        (learned.learned).insert((m, Equity, Fundamentals), Access::Refused);
+        let off =
+            Grants::default()
+                .with(r, Future, refused(Bars))
+                .with(r, Equity, refused(Fundamentals));
+        let unprobed = Grants::default();
+        for (case, grants, p, asks) in [
+            (
+                "a plan of each grant",
+                &mixed,
+                m,
+                &[
+                    (Equity, Quotes, Span::Live, false, None),
+                    (Equity, Trades, Span::Live, false, None),
+                    (
+                        Equity,
+                        Bars,
+                        Span::Live,
+                        true,
+                        Some("your plan streams equity 15 min late, and no bars"),
+                    ),
+                    (
+                        Future,
+                        Bars,
+                        Span::Live,
+                        false,
+                        Some("your plan streams future bars 10 min late; pass lagged"),
+                    ),
+                    (Future, Bars, Span::Live, true, None),
+                    (
+                        Options,
+                        Quotes,
+                        Span::Live,
+                        true,
+                        Some("your plan refuses option quotes"),
+                    ),
+                    (
+                        Crypto,
+                        Quotes,
+                        Span::Live,
+                        true,
+                        Some("your plan does not stream crypto quotes"),
+                    ),
+                    (
+                        Index,
+                        Quotes,
+                        Span::Live,
+                        true,
+                        Some("your plan for index is unknown, so it does not stream"),
+                    ),
+                    (Index, Bars, Span::History, false, None),
+                    (
+                        Options,
+                        Bars,
+                        Span::History,
+                        false,
+                        Some("your plan refuses option bars"),
+                    ),
+                ][..],
+            ),
+            (
+                "a learned refusal",
+                &learned,
+                m,
+                &[(
                     Equity,
-                    ClassGrant {
-                        access: Some(access),
-                        ..ClassGrant::default()
-                    },
-                )]),
-            )]),
-            ..Grants::default()
-        };
-        let delayed = flagged(DELAYED);
-        assert_eq!(
-            live(&delayed, Equity, Bars, false).as_deref(),
-            Some("your plan streams equity bars 15 min late; pass lagged")
-        );
-        assert_eq!(live(&delayed, Equity, Bars, true), None);
-        assert_eq!(live(&delayed, Equity, Quotes, false), None);
-        assert_eq!(
-            rank(
-                &delayed,
-                taji_schwab::provider(),
-                Equity,
-                Quotes,
-                Span::Live
+                    Fundamentals,
+                    Span::Now,
+                    false,
+                    Some("your plan refuses equity fundamentals"),
+                )][..],
             ),
-            2
-        );
-        let realtime = flagged(Access::Realtime);
-        assert_eq!(live(&realtime, Equity, Bars, false), None);
-        assert_eq!(
-            rank(
-                &realtime,
-                taji_schwab::provider(),
-                Equity,
-                Quotes,
-                Span::Live
+            (
+                "Robinhood Legend off",
+                &off,
+                r,
+                &[
+                    (
+                        Future,
+                        Bars,
+                        Span::Live,
+                        false,
+                        Some("Robinhood serves this with Robinhood Legend on"),
+                    ),
+                    (
+                        Equity,
+                        Fundamentals,
+                        Span::Now,
+                        false,
+                        Some("your plan refuses equity fundamentals"),
+                    ),
+                ][..],
             ),
-            0
-        );
-
-        let none = Grants::default();
-        assert_eq!(
-            live(&none, Equity, Bars, true).as_deref(),
-            Some("your plan for equity is unknown, so it does not stream")
-        );
-        for class in [Equity, Option] {
-            assert_eq!(live(&none, class, Quotes, false), None);
-            assert_eq!(live(&none, class, DataProduct::Depth, false), None);
-            assert_eq!(
-                rank(&none, taji_schwab::provider(), class, Quotes, Span::Live),
-                1
-            );
+            (
+                "Schwab flagged delayed",
+                &schwab(DELAYED),
+                s,
+                &[
+                    (
+                        Equity,
+                        Bars,
+                        Span::Live,
+                        false,
+                        Some("your plan streams equity bars 15 min late; pass lagged"),
+                    ),
+                    (Equity, Bars, Span::Live, true, None),
+                    (Equity, Quotes, Span::Live, false, None),
+                ][..],
+            ),
+            (
+                "Schwab flagged real-time",
+                &schwab(Access::Realtime),
+                s,
+                &[(Equity, Bars, Span::Live, false, None)][..],
+            ),
+            (
+                "Schwab unprobed",
+                &unprobed,
+                s,
+                &[
+                    (
+                        Equity,
+                        Bars,
+                        Span::Live,
+                        true,
+                        Some("your plan for equity is unknown, so it does not stream"),
+                    ),
+                    (Equity, Quotes, Span::Live, false, None),
+                    (Equity, DataProduct::Depth, Span::Live, false, None),
+                    (Options, Quotes, Span::Live, false, None),
+                    (Options, DataProduct::Depth, Span::Live, false, None),
+                ][..],
+            ),
+        ] {
+            for &(class, product, span, lagged, want) in asks {
+                assert_eq!(
+                    why_not(grants, p, class, product, span, lagged).as_deref(),
+                    want,
+                    "{case}: {class:?} {product:?} {span:?}, lagged {lagged}"
+                );
+            }
         }
         assert_eq!(
-            none.words(taji_schwab::provider()),
+            unprobed.words(s),
             json!({"equity": null, "index": null, "future": null, "option": null})
         );
     }
@@ -923,31 +911,32 @@ mod tests {
         );
     }
 
+    /// A refusal learned off a stream refuses only streaming; one off a read
+    /// outranks it, whichever came first.
     #[test]
-    fn a_stream_refusal_refuses_streaming_only() {
-        let held = Mutex::new(Grants::default());
-        learn(
-            &held,
-            taji_tradestation::provider(),
-            Equity,
-            Quotes,
-            Access::History,
-        );
-        let grants = super::super::lock(&held).clone();
-        assert_eq!(
-            grants.access(taji_tradestation::provider(), Equity, Some(Quotes)),
-            Some(Access::History)
-        );
-        let why = |span| {
-            why_not(
-                &grants,
-                taji_tradestation::provider(),
-                Equity,
-                Quotes,
-                span,
-                true,
-            )
+    fn a_stream_refusal_refuses_streaming_only_and_never_loosens_a_reads() {
+        let provider = taji_tradestation::provider();
+        let after = |refusals: &[Access]| {
+            let held = Mutex::new(Grants::default());
+            for &access in refusals {
+                learn(&held, provider, Equity, Quotes, access);
+            }
+            super::super::lock(&held).clone()
         };
+        for (refusals, want) in [
+            (&[Access::History][..], Access::History),
+            (&[Access::History, Access::Refused][..], Access::Refused),
+            (&[Access::Refused, Access::History][..], Access::Refused),
+        ] {
+            assert_eq!(
+                after(refusals).access(provider, Equity, Some(Quotes)),
+                Some(want),
+                "{refusals:?}"
+            );
+        }
+
+        let streamed = after(&[Access::History]);
+        let why = |span| why_not(&streamed, provider, Equity, Quotes, span, true);
         assert_eq!(
             why(Span::Live).as_deref(),
             Some("your plan does not stream equity quotes")
@@ -957,74 +946,42 @@ mod tests {
     }
 
     #[test]
-    fn a_read_refusal_outranks_a_stream_one() {
-        let refused = |first, then| {
-            let held = Mutex::new(Grants::default());
-            learn(&held, taji_tradestation::provider(), Equity, Quotes, first);
-            learn(&held, taji_tradestation::provider(), Equity, Quotes, then);
-            super::super::lock(&held).access(taji_tradestation::provider(), Equity, Some(Quotes))
-        };
-        assert_eq!(
-            refused(Access::History, Access::Refused),
-            Some(Access::Refused)
-        );
-        assert_eq!(
-            refused(Access::Refused, Access::History),
-            Some(Access::Refused)
-        );
-    }
-
-    #[test]
     fn a_known_plan_ranks_first_and_live_ranks_delayed_last() {
-        let grants = massive(&[(Equity, delayed())]);
-        assert_eq!(
-            rank(
-                &grants,
-                taji_massive::provider(),
-                Equity,
-                Bars,
-                Span::History
-            ),
-            0
+        let (m, r, s) = (
+            taji_massive::provider(),
+            taji_robinhood::provider(),
+            taji_schwab::provider(),
         );
-        assert_eq!(
-            rank(
-                &grants,
-                taji_massive::provider(),
-                Index,
-                Bars,
-                Span::History
-            ),
-            1
-        );
-        assert_eq!(
-            rank(&grants, taji_massive::provider(), Index, Quotes, Span::Now),
-            1
-        );
-        assert_eq!(
-            rank(
-                &grants,
-                taji_robinhood::provider(),
-                Equity,
+        let known = massive(&[(Equity, delayed())]);
+        let unprobed = Grants::default();
+        let (late, realtime) = (schwab(DELAYED), schwab(Access::Realtime));
+        for (case, grants, p, class, product, span, want) in [
+            ("known", &known, m, Equity, Bars, Span::History, 0),
+            ("unknown", &known, m, Index, Bars, Span::History, 1),
+            ("unknown", &known, m, Index, Quotes, Span::Now, 1),
+            ("ungated", &known, r, Equity, Quotes, Span::Live, 0),
+            ("unknown", &known, m, Index, Quotes, Span::Live, 1),
+            ("delayed", &known, m, Equity, Quotes, Span::Live, 2),
+            ("delayed", &late, s, Equity, Quotes, Span::Live, 2),
+            ("real-time", &realtime, s, Equity, Quotes, Span::Live, 0),
+            ("unprobed", &unprobed, s, Equity, Quotes, Span::Live, 1),
+            (
+                "unprobed",
+                &unprobed,
+                s,
+                InstrumentClass::Option,
                 Quotes,
-                Span::Live
+                Span::Live,
+                1,
             ),
-            0
-        );
-        assert_eq!(
-            rank(&grants, taji_massive::provider(), Index, Quotes, Span::Live),
-            1
-        );
-        assert_eq!(
-            rank(
-                &grants,
-                taji_massive::provider(),
-                Equity,
-                Quotes,
-                Span::Live
-            ),
-            2
-        );
+        ] {
+            assert_eq!(
+                rank(grants, p, class, product, span),
+                want,
+                "{case}: {} {class:?} {product:?} {span:?}",
+                p.wire()
+            );
+        }
     }
 
     #[test]

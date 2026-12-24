@@ -91,30 +91,20 @@ mod tests {
         )
     }
 
-    /// Tradovate's reads spend the user budget its orders do; its gate admits
-    /// 16 at once and holds the 17th.
+    /// A broker's reads spend what its orders do (Tradovate's user budget,
+    /// Robinhood agentic's one host): its gate admits its permits at once and
+    /// holds the next.
     #[tokio::test(start_paused = true)]
-    async fn the_tradovate_gate_admits_16_and_holds_the_17th() {
-        let gate = Arc::new(
-            builtin()
-                .remove(&taji_tradovate::provider())
-                .expect("a gate"),
-        );
-        let (_held, started) = hold(&gate, Lane::Interactive, 17).await;
-        assert_eq!(started, 16);
-    }
-
-    /// Robinhood agentic's reads go to the one host its orders do; its gate
-    /// admits 20 at once and holds the 21st.
-    #[tokio::test(start_paused = true)]
-    async fn the_robinhood_agentic_gate_admits_20_and_holds_the_21st() {
-        let gate = Arc::new(
-            builtin()
-                .remove(&taji_robinhood::provider())
-                .expect("a gate"),
-        );
-        let (_held, started) = hold(&gate, Lane::Interactive, 21).await;
-        assert_eq!(started, 20);
+    async fn a_brokers_gate_admits_its_permits_and_holds_the_next() {
+        let mut gates = builtin();
+        for (provider, asked, admitted) in [
+            (taji_tradovate::provider(), 17, 16),
+            (taji_robinhood::provider(), 21, 20),
+        ] {
+            let gate = gates.remove(&provider).expect("a gate");
+            let (_held, started) = hold(&gate, Lane::Interactive, asked).await;
+            assert_eq!(started, admitted, "{}", provider.wire());
+        }
     }
 
     /// Every built-in source's and `CAPS` entry's shared permits keep bulk in

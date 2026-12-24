@@ -752,57 +752,70 @@ mod tests {
         rows.iter().map(|r| r.growth_pct).collect()
     }
 
-    /// The window's `growth([100, 110, null, 99], 1)`: a year on year, null
-    /// where either is missing (no row) or the base is zero.
+    /// Growth is on the row of the same line, period and symbol a year back (a
+    /// 52/53-week year's end may drift by days), never the quarter before: null
+    /// where either is missing (no row) or the base is zero, and over the
+    /// base's magnitude, so a cost growing (more negative) is a fall.
     #[test]
-    fn annual_growth_is_the_change_on_the_year_before() {
-        let year = |y, v| row(Line::Revenue, Period::Annual, on(y, 12, 31), v, 1);
-        let mut rows = [year(2021, "100"), year(2022, "110"), year(2024, "99")];
-        assert_eq!(growth_of(&mut rows), [None, Some(d("10")), None]);
-        let mut rows = [year(2021, "0"), year(2022, "5")];
-        assert_eq!(growth_of(&mut rows), [None, None]);
-    }
-
-    /// A quarter compares with the same quarter a year back, never the one
-    /// before it; a 52/53-week year's end may drift by days.
-    #[test]
-    fn quarterly_growth_steps_four_quarters() {
-        let q = |y, m, day, v| row(Line::Revenue, Period::Quarterly, on(y, m, day), v, 1);
-        let mut rows = [
-            q(2024, 3, 30, "100"),
-            q(2024, 6, 29, "120"),
-            q(2024, 9, 28, "130"),
-            q(2024, 12, 28, "140"),
-            q(2025, 3, 29, "110"),
-            q(2025, 6, 28, "90"),
-        ];
-        assert_eq!(
-            growth_of(&mut rows),
-            [None, None, None, None, Some(d("10")), Some(d("-25"))]
-        );
-    }
-
-    /// A cost is negative on every source, so growth divides by the base's
-    /// magnitude: costs growing is a falling (more negative) figure.
-    #[test]
-    fn growth_over_a_negative_base_uses_its_magnitude() {
-        let year = |y, v| row(Line::CostOfRevenue, Period::Annual, on(y, 12, 31), v, 1);
-        let mut rows = [year(2021, "-100"), year(2022, "-110")];
-        assert_eq!(growth_of(&mut rows), [None, Some(d("-10"))]);
-    }
-
-    #[test]
-    fn growth_matches_by_line_period_and_symbol() {
-        let mut rows = [
-            row(Line::Revenue, Period::Annual, on(2021, 12, 31), "100", 1),
-            row(Line::GrossProfit, Period::Annual, on(2022, 12, 31), "50", 1),
-            row(Line::Revenue, Period::Ttm, on(2022, 12, 31), "100", 1),
-            Row {
-                kind: Some(FundamentalKind::Ratios),
-                ..row(Line::Pe, Period::Annual, on(2022, 12, 31), "4", 1)
-            },
-        ];
-        assert_eq!(growth_of(&mut rows), [None, None, None, None]);
+    fn growth_is_the_change_on_the_same_line_a_year_back_over_its_magnitude() {
+        let of = |line, period, end, v| row(line, period, end, v, 1);
+        let year = |line, y, v| of(line, Period::Annual, on(y, 12, 31), v);
+        let quarter = |y, m, day, v| of(Line::Revenue, Period::Quarterly, on(y, m, day), v);
+        for (case, mut rows, want) in [
+            (
+                "a year missing",
+                vec![
+                    year(Line::Revenue, 2021, "100"),
+                    year(Line::Revenue, 2022, "110"),
+                    year(Line::Revenue, 2024, "99"),
+                ],
+                vec![None, Some("10"), None],
+            ),
+            (
+                "a zero base",
+                vec![
+                    year(Line::Revenue, 2021, "0"),
+                    year(Line::Revenue, 2022, "5"),
+                ],
+                vec![None, None],
+            ),
+            (
+                "quarters of a 52/53-week year",
+                vec![
+                    quarter(2024, 3, 30, "100"),
+                    quarter(2024, 6, 29, "120"),
+                    quarter(2024, 9, 28, "130"),
+                    quarter(2024, 12, 28, "140"),
+                    quarter(2025, 3, 29, "110"),
+                    quarter(2025, 6, 28, "90"),
+                ],
+                vec![None, None, None, None, Some("10"), Some("-25")],
+            ),
+            (
+                "a cost",
+                vec![
+                    year(Line::CostOfRevenue, 2021, "-100"),
+                    year(Line::CostOfRevenue, 2022, "-110"),
+                ],
+                vec![None, Some("-10")],
+            ),
+            (
+                "another line, a ttm row, a ratio",
+                vec![
+                    year(Line::Revenue, 2021, "100"),
+                    year(Line::GrossProfit, 2022, "50"),
+                    of(Line::Revenue, Period::Ttm, on(2022, 12, 31), "100"),
+                    Row {
+                        kind: Some(FundamentalKind::Ratios),
+                        ..year(Line::Pe, 2022, "4")
+                    },
+                ],
+                vec![None, None, None, None],
+            ),
+        ] {
+            let want: Vec<Option<Decimal>> = want.into_iter().map(|v| v.map(d)).collect();
+            assert_eq!(growth_of(&mut rows), want, "{case}");
+        }
     }
 
     #[test]
@@ -881,81 +894,94 @@ mod tests {
             .collect()
     }
 
+    /// Each line a period leaves out, off the two it is made of and knowable at
+    /// the later; one the period states is never derived.
     #[test]
-    fn a_missing_gross_profit_is_revenue_less_cost_knowable_at_the_later() {
-        use FundamentalKind::Income;
-        let q = |quarter, line, value, at| {
+    fn fallbacks_fill_only_the_lines_a_period_leaves_out() {
+        use FundamentalKind::{Balance, CashFlow, Income};
+        let income = |quarter, line, value, at| {
             stmt(Income, Period::Quarterly, (2025, quarter), line, value, at)
         };
-        let rows = [
-            q(1, Line::Revenue, "100", 5),
-            q(1, Line::CostOfRevenue, "-60", 8),
-            q(2, Line::Revenue, "100", 5),
-            q(2, Line::CostOfRevenue, "-60", 6),
-            q(2, Line::GrossProfit, "41", 6),
-            q(3, Line::Revenue, "100", 5),
+        let sheet = |line, value, at| stmt(Balance, Period::Quarterly, (2025, 1), line, value, at);
+        let flow = |line, value, at| stmt(CashFlow, Period::Annual, (2025, 4), line, value, at);
+        let quarters = [
+            income(1, Line::Revenue, "100", 5),
+            income(1, Line::CostOfRevenue, "-60", 8),
+            income(2, Line::Revenue, "100", 5),
+            income(2, Line::CostOfRevenue, "-60", 6),
+            income(2, Line::GrossProfit, "41", 6),
+            income(3, Line::Revenue, "100", 5),
         ];
-        let filled = fallbacks(&rows);
+        let filled = fallbacks(&quarters);
         assert_eq!(got(&filled), [(Line::GrossProfit, d("40"), 8)]);
         assert_eq!(
             (filled[0].fiscal_quarter, filled[0].unit),
             (Some(1), Some(Unit::USD))
         );
+
+        let balance = vec![
+            sheet(Line::TotalLiabilitiesAndEquity, "331", 4),
+            sheet(Line::TotalEquity, "67", 7),
+            sheet(Line::DebtCurrent, "5", 2),
+            sheet(Line::LongTermDebt, "90", 3),
+            sheet(Line::CashAndEquivalents, "36", 9),
+        ];
+        let stated = [&balance[..], &[sheet(Line::TotalLiabilities, "1", 4)]].concat();
+        for (case, rows, want) in [
+            (
+                "a balance sheet",
+                balance,
+                vec![
+                    (Line::TotalLiabilities, "264", 7),
+                    (Line::TotalDebt, "95", 3),
+                    (Line::NetDebt, "59", 9),
+                ],
+            ),
+            (
+                "one stating its liabilities",
+                stated,
+                vec![(Line::TotalDebt, "95", 3), (Line::NetDebt, "59", 9)],
+            ),
+            (
+                "one debt line alone is the total",
+                vec![
+                    sheet(Line::LongTermDebt, "90", 3),
+                    sheet(Line::CashAndEquivalents, "36", 4),
+                ],
+                vec![(Line::TotalDebt, "90", 3), (Line::NetDebt, "54", 4)],
+            ),
+            (
+                "no debt line, no total and no net",
+                vec![sheet(Line::CashAndEquivalents, "36", 4)],
+                Vec::new(),
+            ),
+            (
+                "operating cash flow and the negative capex",
+                vec![
+                    flow(Line::OperatingCashFlow, "120", 3),
+                    flow(Line::Capex, "-9", 5),
+                ],
+                vec![(Line::FreeCashFlow, "111", 5)],
+            ),
+            (
+                "no capex",
+                vec![flow(Line::OperatingCashFlow, "120", 3)],
+                Vec::new(),
+            ),
+        ] {
+            let want: Vec<(Line, Decimal, i64)> = (want.into_iter())
+                .map(|(line, v, at)| (line, d(v), at))
+                .collect();
+            assert_eq!(got(&fallbacks(&rows)), want, "{case}");
+        }
     }
 
-    #[test]
-    fn balance_fallbacks_fill_only_what_the_period_leaves_out() {
-        use FundamentalKind::Balance;
-        let q = |line, value, at| stmt(Balance, Period::Quarterly, (2025, 1), line, value, at);
-        let rows = [
-            q(Line::TotalLiabilitiesAndEquity, "331", 4),
-            q(Line::TotalEquity, "67", 7),
-            q(Line::DebtCurrent, "5", 2),
-            q(Line::LongTermDebt, "90", 3),
-            q(Line::CashAndEquivalents, "36", 9),
-        ];
-        assert_eq!(
-            got(&fallbacks(&rows)),
-            [
-                (Line::TotalLiabilities, d("264"), 7),
-                (Line::TotalDebt, d("95"), 3),
-                (Line::NetDebt, d("59"), 9),
-            ]
-        );
-        let stated = [rows.as_slice(), &[q(Line::TotalLiabilities, "1", 4)]].concat();
-        assert!(
-            !got(&fallbacks(&stated))
-                .iter()
-                .any(|r| r.0 == Line::TotalLiabilities)
-        );
-
-        // One debt line alone is the total; neither is no total and no net.
-        let alone = [
-            q(Line::LongTermDebt, "90", 3),
-            q(Line::CashAndEquivalents, "36", 4),
-        ];
-        assert_eq!(
-            got(&fallbacks(&alone)),
-            [(Line::TotalDebt, d("90"), 3), (Line::NetDebt, d("54"), 4)]
-        );
-        assert!(fallbacks(&[q(Line::CashAndEquivalents, "36", 4)]).is_empty());
-    }
-
-    #[test]
-    fn free_cash_flow_is_operating_cash_flow_plus_the_negative_capex() {
-        use FundamentalKind::CashFlow;
-        let q = |line, value, at| stmt(CashFlow, Period::Annual, (2025, 4), line, value, at);
-        let rows = [
-            q(Line::OperatingCashFlow, "120", 3),
-            q(Line::Capex, "-9", 5),
-        ];
-        assert_eq!(got(&fallbacks(&rows)), [(Line::FreeCashFlow, d("111"), 5)]);
-        assert!(fallbacks(&rows[..1]).is_empty());
-    }
-
+    /// Four consecutive quarters of an income line sum to a `ttm` row at the
+    /// newest, off each one's newest-known row; never a sum of three, nor a
+    /// line already holding a `ttm` row, nor a balance's.
     #[test]
     fn four_consecutive_quarters_sum_to_a_ttm_row_at_the_newest() {
-        use FundamentalKind::Income;
+        use FundamentalKind::{Balance, Income};
         let q = |year, quarter, value, at| {
             stmt(
                 Income,
@@ -966,15 +992,14 @@ mod tests {
                 at,
             )
         };
-        let rows = [
+        let sums = ttm(&[
             q(2024, 3, "1", 10),
             q(2024, 4, "2", 20),
             q(2025, 1, "3", 30),
             q(2025, 2, "4", 40),
             q(2025, 2, "5", 45),
             q(2023, 1, "1000", 1),
-        ];
-        let sums = ttm(&rows);
+        ]);
         assert_eq!(got(&sums), [(Line::Revenue, d("11"), 45)]);
         let t = &sums[0];
         assert_eq!(
@@ -994,46 +1019,34 @@ mod tests {
             )
         );
         assert_eq!(t.unit, Some(Unit::USD));
-    }
 
-    #[test]
-    fn a_gap_in_the_quarters_gives_no_ttm_and_a_stored_ttm_is_kept() {
-        use FundamentalKind::{Balance, Income};
-        let q = |quarter, line| stmt(Income, Period::Quarterly, (2025, quarter), line, "1", 1);
         let gap = [
-            q(1, Line::Revenue),
-            q(2, Line::Revenue),
-            q(4, Line::Revenue),
-            stmt(Income, Period::Quarterly, (2026, 1), Line::Revenue, "1", 1),
+            q(2025, 1, "1", 1),
+            q(2025, 2, "1", 1),
+            q(2025, 4, "1", 1),
+            q(2026, 1, "1", 1),
         ];
         assert!(ttm(&gap).is_empty(), "never a sum of three");
+        let year = |kind, line| -> Vec<Row> {
+            (1..=4)
+                .map(|quarter| stmt(kind, Period::Quarterly, (2025, quarter), line, "1", 1))
+                .collect()
+        };
         let run = [
-            q(1, Line::Revenue),
-            q(2, Line::Revenue),
-            q(3, Line::Revenue),
-            q(4, Line::Revenue),
-            q(1, Line::CostOfRevenue),
-            q(2, Line::CostOfRevenue),
-            q(3, Line::CostOfRevenue),
-            q(4, Line::CostOfRevenue),
-            stmt(Income, Period::Ttm, (2025, 4), Line::Revenue, "9", 1),
-        ];
+            year(Income, Line::Revenue),
+            year(Income, Line::CostOfRevenue),
+            vec![stmt(Income, Period::Ttm, (2025, 4), Line::Revenue, "9", 1)],
+        ]
+        .concat();
         assert_eq!(
             got(&ttm(&run)),
             [(Line::CostOfRevenue, d("4"), 1)],
             "only the line without a ttm row"
         );
-        let sheet = |quarter| {
-            stmt(
-                Balance,
-                Period::Quarterly,
-                (2025, quarter),
-                Line::TotalAssets,
-                "1",
-                1,
-            )
-        };
-        assert!(ttm(&[sheet(1), sheet(2), sheet(3), sheet(4)]).is_empty());
+        assert!(
+            ttm(&year(Balance, Line::TotalAssets)).is_empty(),
+            "a balance is an instant's"
+        );
     }
 
     #[test]
@@ -1223,13 +1236,9 @@ mod tests {
                 .filter(|r| r.period == Some(Period::Snapshot))
                 .all(|r| r.knowable_utc == 99)
         );
-    }
 
-    /// A 4-for-1 split after the cover date: the split-adjusted cover close
-    /// is a quarter of the raw one, the cut's close a quarter of the price
-    /// before it, and the market cap is unchanged.
-    #[test]
-    fn a_split_between_the_cover_date_and_the_cut_leaves_market_cap_unchanged() {
+        // A 4-for-1 split after the cover date: the split-adjusted cover close is a
+        // quarter of the raw one, the cut's close a quarter of the price before it.
         let split = HashMap::from([(
             "AAPL".to_string(),
             Closes {
@@ -1238,60 +1247,36 @@ mod tests {
                 cover_raw: close(on(2025, 7, 18), "20", 41),
             },
         )]);
-        let cap = |closes| {
-            ratios(&valued(), closes)
-                .into_iter()
-                .find(|r| r.line == Some(Line::MarketCap))
-                .and_then(|r| r.value)
-        };
-        assert_eq!(cap(&split), Some(d("20000")));
-        assert_eq!(cap(&split), cap(&unsplit()));
+        assert_eq!(
+            lines(&ratios(&valued(), &split)),
+            want,
+            "a split leaves the market cap, and all off it, unchanged"
+        );
     }
 
-    /// `pe` and `price_to_free_cash_flow` are none over a loss or a cash
-    /// burn; no close or no share count is no valuation, the `ttm` ratios
-    /// kept.
+    /// A valuation line missing an input is left out alone, the `ttm` ratios
+    /// kept: `pe` and `price_to_free_cash_flow` over a loss or a cash burn; all
+    /// of them with no close or no share count; and, off statements in yen
+    /// against US-dollar closes, every multiple and the enterprise value, the
+    /// market cap standing in dollars. A derived money line is in yen.
     #[test]
-    fn a_nonpositive_earnings_or_cash_flow_has_no_multiple_and_no_close_no_valuation() {
-        let mut losing = valued();
-        for r in &mut losing {
-            if matches!(
-                r.line,
-                Some(Line::NetIncome | Line::NetIncomeCommon | Line::FreeCashFlow)
-            ) {
-                r.value = Some(d("-5"));
+    fn a_valuation_lacking_a_positive_a_priced_or_a_dollar_input_is_left_out_alone() {
+        use Line::{EnterpriseValue, MarketCap, Pb, Pe, Pfcf, Ps};
+        let with = |lines: &[Line], value: Decimal| -> Vec<Row> {
+            let mut rows = valued();
+            for r in &mut rows {
+                if r.line.is_some_and(|line| lines.contains(&line)) {
+                    r.value = Some(value);
+                }
             }
-        }
-        let rows = ratios(&losing, &unsplit());
-        let has = |rows: &[Row], line| rows.iter().any(|r| r.line == Some(line));
-        assert!(has(&rows, Line::MarketCap));
-        assert!(!has(&rows, Line::Pe) && !has(&rows, Line::Pfcf));
-        assert!(has(&rows, Line::ReturnOnEquity));
-        let mut zero = valued();
-        zero.iter_mut()
-            .filter(|r| r.line == Some(Line::NetIncomeCommon))
-            .for_each(|r| r.value = Some(Decimal::ZERO));
-        assert!(!has(&ratios(&zero, &unsplit()), Line::Pe));
-
+            rows
+        };
         let mut no_cut = unsplit();
         no_cut.get_mut("AAPL").unwrap().cut = None;
-        for closes in [HashMap::new(), no_cut] {
-            let rows = ratios(&valued(), &closes);
-            assert!(rows.iter().all(|r| r.period == Some(Period::Ttm)));
-            assert_eq!(rows.len(), 7);
-        }
         let unshared: Vec<Row> = valued()
             .into_iter()
             .filter(|r| r.line != Some(Line::SharesOutstanding))
             .collect();
-        assert_eq!(ratios(&unshared, &unsplit()).len(), 7);
-    }
-
-    /// Statements in yen against US-dollar closes: the margins and returns
-    /// stand, in percent; the market cap stands in dollars; every multiple
-    /// and the enterprise value are null. A derived money line is in yen.
-    #[test]
-    fn a_ratio_across_currencies_is_null() {
         let jpy = Unit::Money(Currency::of_code("jpy").unwrap());
         let yen: Vec<Row> = valued()
             .into_iter()
@@ -1300,23 +1285,50 @@ mod tests {
                 ..r
             })
             .collect();
-        let rows = ratios(&yen, &unsplit());
-        let has = |line| rows.iter().any(|r| r.line == Some(line));
-        assert!(has(Line::ReturnOnEquity) && has(Line::GrossMargin) && has(Line::MarketCap));
-        for line in [
-            Line::Pe,
-            Line::Ps,
-            Line::Pb,
-            Line::Pfcf,
-            Line::EnterpriseValue,
+        for (case, rows, closes, kept) in [
+            (
+                "a loss and a cash burn",
+                with(
+                    &[Line::NetIncome, Line::NetIncomeCommon, Line::FreeCashFlow],
+                    d("-5"),
+                ),
+                unsplit(),
+                &[MarketCap, Ps, Pb, EnterpriseValue][..],
+            ),
+            (
+                "no earnings to common",
+                with(&[Line::NetIncomeCommon], Decimal::ZERO),
+                unsplit(),
+                &[MarketCap, Ps, Pb, Pfcf, EnterpriseValue][..],
+            ),
+            ("no closes", valued(), HashMap::new(), &[][..]),
+            ("no close at the cut", valued(), no_cut, &[][..]),
+            ("no share count", unshared, unsplit(), &[][..]),
+            (
+                "statements in yen",
+                yen.clone(),
+                unsplit(),
+                &[MarketCap][..],
+            ),
         ] {
-            assert!(!has(line), "{line:?}");
+            let ttm = [
+                Line::GrossMargin,
+                Line::OperatingMargin,
+                Line::NetMargin,
+                Line::ReturnOnEquity,
+                Line::ReturnOnAssets,
+                Line::CurrentRatio,
+                Line::DebtToEquity,
+            ];
+            let want: Vec<_> = (ttm.iter().map(|line| (*line, Period::Ttm)))
+                .chain(kept.iter().map(|line| (*line, Period::Snapshot)))
+                .map(|(line, period)| (Some(line), Some(period), Some(line.unit())))
+                .collect();
+            let rows = ratios(&rows, &closes);
+            let got: Vec<_> = rows.iter().map(|r| (r.line, r.period, r.unit)).collect();
+            assert_eq!(got, want, "{case}");
         }
-        let cap = rows
-            .iter()
-            .find(|r| r.line == Some(Line::MarketCap))
-            .unwrap();
-        assert_eq!(cap.unit, Some(Unit::USD));
+        assert_eq!(MarketCap.unit(), Unit::USD);
         let net: Vec<Row> = fallbacks(&yen);
         assert!(net.iter().all(|r| r.unit == Some(jpy)), "{net:?}");
         assert!(!net.is_empty());
