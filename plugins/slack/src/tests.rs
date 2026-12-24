@@ -146,51 +146,28 @@ fn manifest_app_step_url_decodes_to_the_expected_json() {
     assert_eq!(got_json, expected_json);
 }
 
+/// A send opens the owner's DM and posts the text, then any image; it answers the text's `ts`, else
+/// the file's id.
 #[tokio::test]
-async fn send_opens_the_owners_dm_and_posts_the_text() {
+async fn send_opens_the_owners_dm_and_answers_the_texts_ts_else_the_file_id() {
     let server = MockServer::start().await;
-    Mock::given(path("/conversations.open"))
+    let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
+    Mock::given(method("POST"))
+        .and(path("/conversations.open"))
         .and(header("authorization", "Bearer xoxb-1"))
         .and(body_json(json!({ "users": "U1" })))
         .respond_with(ok(json!({ "channel": { "id": "D1" } })))
-        .expect(1)
+        .expect(3)
         .mount(&server)
         .await;
-    Mock::given(path("/chat.postMessage"))
-        .and(body_json(json!({ "channel": "D1", "markdown_text": "hi" })))
-        .respond_with(ok(json!({ "ts": "1700000000.000100" })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let slack = Slack::at(&server.uri());
-    assert_eq!(slack.caps().text_limit, 12_000);
-    assert_eq!(slack.markup(), Markup::Markdown);
-    let msg = Outbound {
-        text: "hi".into(),
-        image: None,
-    };
-    let sent = slack.send(&secret(), "U1", &msg).await.unwrap();
-    assert_eq!(sent, "1700000000.000100");
-}
-
-#[tokio::test]
-async fn an_image_send_answers_the_texts_ts_else_the_file_id() {
-    let server = MockServer::start().await;
-    let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
-    api(
-        "conversations.open",
-        ok(json!({ "channel": { "id": "D1" } })),
-        &server,
-    )
-    .await;
-    Mock::given(path("/chat.postMessage"))
-        .and(body_json(
-            json!({ "channel": "D1", "markdown_text": "SPY" }),
-        ))
-        .respond_with(ok(json!({ "ts": "1700000000.000100" })))
-        .expect(1)
-        .mount(&server)
-        .await;
+    for text in ["hi", "SPY"] {
+        Mock::given(path("/chat.postMessage"))
+            .and(body_json(json!({ "channel": "D1", "markdown_text": text })))
+            .respond_with(ok(json!({ "ts": "1700000000.000100" })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
     Mock::given(path("/files.getUploadURLExternal"))
         .and(body_string_contains("length=7"))
         .and(body_string_contains("filename="))
@@ -215,23 +192,28 @@ async fn an_image_send_answers_the_texts_ts_else_the_file_id() {
         .expect(2)
         .mount(&server)
         .await;
-    let msg = Outbound {
-        text: "SPY".into(),
-        image: Some(png.clone()),
-    };
     let slack = Slack::at(&server.uri());
-    let sent = slack.send(&secret(), "U1", &msg).await.unwrap();
-    assert_eq!(sent, "1700000000.000100");
-    let bare = Outbound {
-        text: String::new(),
-        image: Some(png),
-    };
-    assert_eq!(slack.send(&secret(), "U1", &bare).await.unwrap(), "F1");
+    assert_eq!(slack.caps().text_limit, 12_000);
+    assert_eq!(slack.markup(), Markup::Markdown);
+    for (text, image, answered) in [
+        ("hi", None, "1700000000.000100"),
+        ("SPY", Some(png.clone()), "1700000000.000100"),
+        ("", Some(png), "F1"),
+    ] {
+        let msg = Outbound {
+            text: text.into(),
+            image,
+        };
+        let sent = slack.send(&secret(), "U1", &msg).await.unwrap();
+        assert_eq!(sent, answered, "{text:?}");
+    }
     let reqs = server.received_requests().await.unwrap();
     let paths: Vec<_> = reqs.iter().map(|r| r.url.path()).collect();
     assert_eq!(
         paths,
         [
+            "/conversations.open",
+            "/chat.postMessage",
             "/conversations.open",
             "/chat.postMessage",
             "/files.getUploadURLExternal",

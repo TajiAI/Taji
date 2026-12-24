@@ -1314,21 +1314,25 @@ mod tests {
     }
 
     /// One toast per plugin in 30 s: a row asking inside them is kept, untoasted, and
-    /// moves no clock; another plugin's toasts on its own.
+    /// moves no clock; another plugin's toasts on its own. A plugin that does not declare
+    /// `notices` toasts no row, though it asks.
     #[test]
-    fn a_second_notice_inside_30_s_is_kept_untoasted() {
+    fn a_plugin_declaring_notices_toasts_once_in_30_s_and_keeps_every_row() {
         let rig = Rig::new(1_700_000_000);
         let (gex, other) = (plugin("taji-gex", true), plugin("other", true));
+        let quiet = plugin("quiet", false);
         let notice = |manifest: &taji_plugin::Manifest, at: i64| {
             rig.clock.store(at, Ordering::SeqCst);
             rig.events
                 .plugin(manifest, "flip".into(), None, None, true, None);
         };
+        notice(&quiet, 1_700_000_000);
         notice(&gex, 1_700_000_000);
         notice(&gex, 1_700_000_010);
         notice(&other, 1_700_000_011);
         notice(&gex, 1_700_000_029);
         notice(&gex, 1_700_000_030);
+        notice(&quiet, 1_700_000_100);
         let rows = rig.rows();
         let toasted: Vec<(&Value, &Value)> = (rows.iter())
             .map(|row| (&row["plugin"], &row["notice"]))
@@ -1336,28 +1340,15 @@ mod tests {
         assert_eq!(
             toasted,
             [
+                (&json!("quiet"), &json!(false)),
                 (&json!("taji-gex"), &json!(true)),
                 (&json!("taji-gex"), &json!(false)),
                 (&json!("other"), &json!(true)),
                 (&json!("taji-gex"), &json!(false)),
                 (&json!("taji-gex"), &json!(true)),
+                (&json!("quiet"), &json!(false)),
             ]
         );
-    }
-
-    /// A plugin that does not declare `notices` toasts no row, though it asks.
-    #[test]
-    fn a_plugin_without_notices_never_toasts() {
-        let rig = Rig::new(1_700_000_000);
-        let quiet = plugin("quiet", false);
-        rig.events
-            .plugin(&quiet, "flip".into(), None, None, true, None);
-        rig.clock.store(1_700_000_100, Ordering::SeqCst);
-        rig.events
-            .plugin(&quiet, "flip".into(), None, None, true, None);
-        let rows = rig.rows();
-        assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|row| row["notice"] == false), "{rows:?}");
     }
 
     #[test]

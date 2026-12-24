@@ -187,7 +187,7 @@ The README has no measured section yet: no Slack exchange has been walked on a r
 
 Each comes from a test body, its values made up, in `plugins/slack/src/tests.rs`. Ids are masked: the owner `p1`, the DM channel `p2`, a file `p3`, envelopes `p4` and `p5`, the presser `p6`.
 
-**A send** (`send_opens_the_owners_dm_and_posts_the_text`). The kernel's `send_to` calls `Slack::send(secret, "p1", "hi")`:
+**A send** (`send_opens_the_owners_dm_and_answers_the_texts_ts_else_the_file_id`). The kernel's `send_to` calls `Slack::send(secret, "p1", "hi")`:
 
 ```
 POST /conversations.open   Authorization: Bearer <bot token>
@@ -225,7 +225,7 @@ POST /chat.postMessage
 
 The press arrives as `{"envelope_id": "p5", "type": "interactive", "payload": {"type": "block_actions", "user": {"id": "p6"}, "container": {"channel_id": "p2"}, "actions": [{"value": "yes abcde", "action_ts": "1700000010.000400", …}], "response_url": …, "message": …}}`. The kernel hears `Inbound { id: "p2:1700000010.000400", sender: "p6", text: "yes abcde" }`, and the arm POSTs `{"replace_original": true, "text": "Allow Bash? yes abcde", "blocks": [<the markdown block alone>]}` to the `response_url`.
 
-**An image** (`an_image_send_answers_the_texts_ts_else_the_file_id`). `send` with text `SPY` and a 7-byte PNG calls, in order:
+**An image** (`send_opens_the_owners_dm_and_answers_the_texts_ts_else_the_file_id`). `send` with text `SPY` and a 7-byte PNG calls, in order:
 
 1. `/conversations.open`;
 2. `/chat.postMessage` with `{"channel": "p2", "markdown_text": "SPY"}`;
