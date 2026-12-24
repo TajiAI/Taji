@@ -2163,7 +2163,8 @@ impl Unit {
 pub const KERNELS: [&str; 4] = ["knowable_utc", "recorded", "version", "stated"];
 
 /// The words the kernel reads on a product's read (`get`, a `fetch` body, a
-/// `/ws/market` stream's members), so none is a product's own.
+/// `/ws/market` stream's members), so none is a product's own. A word added is
+/// a breaking change: a stored plugin with a product's word of that name no longer loads.
 pub const READ_WORDS: [&str; 39] = [
     "symbols",
     "from",
@@ -4733,7 +4734,8 @@ mod tests {
         };
         assert_eq!(
             reserved("/$defs/Product/properties/words/items/properties/name/not/enum"),
-            READ_WORDS
+            READ_WORDS,
+            "a word added is a breaking change (docs/reference/compatibility.md): a stored plugin whose product takes it no longer loads"
         );
         assert_eq!(
             reserved("/$defs/Column/properties/name/not/enum"),
