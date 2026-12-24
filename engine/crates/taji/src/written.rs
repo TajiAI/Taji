@@ -2371,7 +2371,7 @@ hosts = [{hosts}]
     }
 
     #[test]
-    fn two_stores_read_back_by_number() {
+    fn stores_read_back_by_number_and_the_heads_own_files_store_nothing() {
         let state = tempfile::tempdir().unwrap();
         let installed = Installed::idle(state.path());
         let one = files("print(1)\n");
@@ -2385,6 +2385,15 @@ hosts = [{hosts}]
         ])
         .unwrap();
         assert_eq!(store(&installed, &one), 1);
+        let before = std::fs::read(state.path().join("plugins.json")).unwrap();
+        assert_eq!(store(&installed, &files("print(1)\n")), 1, "the head's own");
+        assert_eq!(laid(state.path()), ["1"], "the head's own lay nothing");
+        assert_eq!(written(&installed).versions.len(), 1);
+        assert_eq!(
+            std::fs::read(state.path().join("plugins.json")).unwrap(),
+            before,
+            "the head's own record nothing"
+        );
         assert_eq!(store(&installed, &two), 2);
         assert_eq!(laid(state.path()), ["1", "2"]);
 
@@ -2407,22 +2416,7 @@ hosts = [{hosts}]
     }
 
     #[test]
-    fn identical_files_store_nothing() {
-        let state = tempfile::tempdir().unwrap();
-        let installed = Installed::idle(state.path());
-        assert_eq!(store(&installed, &files("print(1)\n")), 1);
-        let before = std::fs::read(state.path().join("plugins.json")).unwrap();
-        assert_eq!(store(&installed, &files("print(1)\n")), 1);
-        assert_eq!(laid(state.path()), ["1"]);
-        assert_eq!(written(&installed).versions.len(), 1);
-        assert_eq!(
-            std::fs::read(state.path().join("plugins.json")).unwrap(),
-            before
-        );
-    }
-
-    #[test]
-    fn a_planted_unrecorded_7_makes_the_next_version_8() {
+    fn the_next_version_is_one_above_every_numbered_directory_and_none_follows_the_last() {
         let state = tempfile::tempdir().unwrap();
         let planted = state.path().join("plugins/mine/7");
         std::fs::create_dir_all(&planted).unwrap();
@@ -2442,21 +2436,69 @@ hosts = [{hosts}]
             404,
             "an unrecorded directory is no version"
         );
+
+        let state = tempfile::tempdir().unwrap();
+        let last = u32::MAX.to_string();
+        std::fs::create_dir_all(state.path().join("plugins/mine").join(&last)).unwrap();
+        let installed = Installed::idle(state.path());
+        let one = files("print(1)\n");
+        let m = Manifest::try_parse(one.manifest()).unwrap();
+        let refused = installed
+            .store("mine", &one, &m, "a note", None)
+            .unwrap_err();
+        let body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!((refused.status, &body["error"]), (500, &"io".into()));
+        assert_eq!(
+            refused.reason(),
+            format!(
+                "{}: no version number follows {last}",
+                state.path().join("plugins").join("mine").display()
+            )
+        );
+        assert_eq!(laid(state.path()), [last], "nothing stored");
+        assert!(lock(&installed.records).is_empty());
+    }
+
+    /// `<state>/plugins/<id>/run/` holding `log` in each name.
+    fn ran(state: &Path, id: &str, logs: &[&str]) {
+        let run = state.join("plugins").join(id).join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        for log in logs {
+            std::fs::write(run.join(log), "started pid 41\n").unwrap();
+        }
+    }
+
+    #[test]
+    fn a_dropped_check_leaves_a_held_ids_versions_and_runs_logs_and_nothing_of_a_new_id() {
+        let state = tempfile::tempdir().unwrap();
+        let check = state.path().join("plugins/mine/check-0a1b");
+        ran(state.path(), "mine", &["tsc.log", "biome.log"]);
+        std::fs::create_dir_all(&check).unwrap();
+        drop(Scratch(Some(check.clone())));
+        assert!(
+            !state.path().join("plugins/mine").exists(),
+            "a new id's refused check leaves no directory"
+        );
+
+        ran(state.path(), "mine", &["tsc.log"]);
+        std::fs::create_dir_all(state.path().join("plugins/mine/1")).unwrap();
+        std::fs::create_dir_all(&check).unwrap();
+        drop(Scratch(Some(check)));
+        assert_eq!(laid(state.path()), ["1", "run"], "a held id's");
+        assert!(state.path().join("plugins/mine/run/tsc.log").exists());
     }
 
     /// What a kill mid-check leaves is the kernel's own scratch, removed at
     /// boot: a check's, its work's and its lint's directories, an unrecorded
-    /// id's directory left empty, and a registry run's scratch and unfinished
-    /// lay under each runtime's environments. A numbered directory and a laid
-    /// environment stay.
+    /// id's directory left empty or holding nothing but its runs' logs, and a
+    /// registry run's scratch and unfinished lay under each runtime's
+    /// environments. A numbered directory and a laid environment stay, as do
+    /// the logs of an id holding more, a bundled plugin's own log or a
+    /// numbered version, and of a compiled-in one, whose home holds its
+    /// sidecars' logs alone: the last session's are read after a crash.
     #[test]
-    fn a_crashed_checks_scratch_is_removed_at_boot() {
+    fn a_boot_removes_a_crashed_checks_scratch_and_an_unrecorded_ids_logs_and_nothing_else() {
         let state = tempfile::tempdir().unwrap();
-        let made = |path: &str| {
-            let at = state.path().join(path);
-            std::fs::create_dir_all(&at).unwrap();
-            std::fs::write(at.join("main.py"), "print(1)\n").unwrap();
-        };
         for path in [
             "plugins/mine/7",
             "plugins/mine/check-0a1b",
@@ -2470,86 +2512,15 @@ hosts = [{hosts}]
             "bun/envs/6a7b.tmp",
             "bun/envs/run-41-1",
         ] {
-            made(path);
+            let at = state.path().join(path);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("main.py"), "print(1)\n").unwrap();
         }
-        let _ = Installed::idle(state.path());
-        assert_eq!(laid(state.path()), ["7"]);
-        let left = |path: &str| {
-            let mut names: Vec<String> = (std::fs::read_dir(state.path().join(path)).unwrap())
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            names
-        };
-        assert_eq!(
-            left("plugins"),
-            ["mine"],
-            "an unrecorded id's scratch alone"
-        );
-        assert_eq!(left("python/envs"), ["0a1b"]);
-        assert_eq!(left("bun/envs"), ["4e5f"]);
-    }
-
-    /// `<state>/plugins/<id>/run/` holding `log` in each name.
-    fn ran(state: &Path, id: &str, logs: &[&str]) {
-        let run = state.join("plugins").join(id).join("run");
-        std::fs::create_dir_all(&run).unwrap();
-        for log in logs {
-            std::fs::write(run.join(log), "started pid 41\n").unwrap();
-        }
-    }
-
-    #[test]
-    fn a_new_ids_check_dropped_leaves_no_directory_nor_its_runs_logs() {
-        let state = tempfile::tempdir().unwrap();
-        ran(state.path(), "mine", &["tsc.log", "biome.log"]);
-        let check = state.path().join("plugins/mine/check-0a1b");
-        std::fs::create_dir_all(&check).unwrap();
-        drop(Scratch(Some(check)));
-        assert!(
-            !state.path().join("plugins/mine").exists(),
-            "a refused check leaves no directory"
-        );
-    }
-
-    #[test]
-    fn a_held_ids_check_dropped_leaves_its_versions_and_runs_logs() {
-        let state = tempfile::tempdir().unwrap();
-        ran(state.path(), "mine", &["tsc.log"]);
-        std::fs::create_dir_all(state.path().join("plugins/mine/1")).unwrap();
-        let check = state.path().join("plugins/mine/check-0a1b");
-        std::fs::create_dir_all(&check).unwrap();
-        drop(Scratch(Some(check)));
-        assert_eq!(laid(state.path()), ["1", "run"]);
-        assert!(state.path().join("plugins/mine/run/tsc.log").exists());
-    }
-
-    /// An unrecorded id's directory holding nothing but its runs' logs is
-    /// removed at boot; one holding more, a bundled plugin's own log or a
-    /// numbered version, stays with its logs.
-    #[test]
-    fn an_unrecorded_ids_runs_logs_alone_are_removed_at_boot() {
-        let state = tempfile::tempdir().unwrap();
         ran(state.path(), "gone", &["ruff.log", "uv.log"]);
-        ran(state.path(), "mine", &["tsc.log"]);
-        std::fs::create_dir_all(state.path().join("plugins/mine/7")).unwrap();
+        ran(state.path(), "logged", &["tsc.log"]);
+        std::fs::create_dir_all(state.path().join("plugins/logged/7")).unwrap();
         ran(state.path(), "bundled", &["sidecar-helper.log"]);
         std::fs::write(state.path().join("plugins/bundled/log"), "hello\n").unwrap();
-        let _ = Installed::idle(state.path());
-        assert!(!state.path().join("plugins/gone").exists());
-        assert_eq!(laid(state.path()), ["7", "run"]);
-        assert!(
-            (state.path())
-                .join("plugins/bundled/run/sidecar-helper.log")
-                .exists()
-        );
-    }
-
-    /// A compiled-in plugin's home holds its sidecars' logs alone, and the
-    /// last session's is read after a crash: no boot removes it.
-    #[test]
-    fn a_compiled_in_ids_sidecar_logs_stay_at_boot() {
-        let state = tempfile::tempdir().unwrap();
         ran(
             state.path(),
             "helped",
@@ -2560,9 +2531,28 @@ hosts = [{hosts}]
         let helped = "id = \"helped\"\nname = \"Helped\"\nversion = \"0.0.1\"\n";
         registry.add(crate::plugin::tests::of(helped), &wake, None);
         let _ = Installed::idle_on(state.path(), Arc::new(registry));
-        let run = state.path().join("plugins/helped/run");
-        assert!(run.join("sidecar-helper.log").exists());
-        assert!(run.join("sidecar-helper.1").exists());
+        let left = |path: &str| {
+            let mut names: Vec<String> = (std::fs::read_dir(state.path().join(path)).unwrap())
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let stay: [(&str, &[&str]); 7] = [
+            ("plugins", &["bundled", "helped", "logged", "mine"]),
+            ("plugins/mine", &["7"]),
+            ("plugins/logged", &["7", "run"]),
+            ("plugins/bundled/run", &["sidecar-helper.log"]),
+            (
+                "plugins/helped/run",
+                &["sidecar-helper.1", "sidecar-helper.log"],
+            ),
+            ("python/envs", &["0a1b"]),
+            ("bun/envs", &["4e5f"]),
+        ];
+        for (path, names) in stay {
+            assert_eq!(left(path), names, "{path}");
+        }
     }
 
     #[test]
@@ -2589,46 +2579,6 @@ hosts = [{hosts}]
         assert_eq!(kept, ids);
     }
 
-    #[test]
-    fn a_planted_last_number_refuses_the_next_version() {
-        let state = tempfile::tempdir().unwrap();
-        let last = u32::MAX.to_string();
-        std::fs::create_dir_all(state.path().join("plugins/mine").join(&last)).unwrap();
-        let installed = Installed::idle(state.path());
-        let one = files("print(1)\n");
-        let m = Manifest::try_parse(one.manifest()).unwrap();
-        let refused = installed
-            .store("mine", &one, &m, "a note", None)
-            .unwrap_err();
-        let body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
-        assert_eq!((refused.status, &body["error"]), (500, &"io".into()));
-        assert_eq!(
-            refused.reason(),
-            format!(
-                "{}: no version number follows {last}",
-                state.path().join("plugins").join("mine").display()
-            )
-        );
-        assert_eq!(laid(state.path()), [last], "nothing stored");
-        assert!(lock(&installed.records).is_empty());
-    }
-
-    #[test]
-    fn a_version_without_its_manifest_reads_as_io() {
-        let state = tempfile::tempdir().unwrap();
-        let installed = Installed::idle(state.path());
-        assert_eq!(store(&installed, &files("print(1)\n")), 1);
-        let dir = state.path().join("plugins").join("mine").join("1");
-        std::fs::remove_file(dir.join(MANIFEST)).unwrap();
-        let refused = installed.version("mine", 1).unwrap_err();
-        let body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
-        assert_eq!((refused.status, &body["error"]), (500, &"io".into()));
-        assert_eq!(
-            refused.reason(),
-            format!("{}: holds no {MANIFEST}", dir.display())
-        );
-    }
-
     /// A pane beside a Python backend lays two environments: Python's
     /// packages, then the pane's `package.json`; with no pane, Python's alone.
     #[test]
@@ -2652,12 +2602,14 @@ hosts = [{hosts}]
     }
 
     #[test]
-    fn a_version_reads_back_the_authors_files_alone() {
+    fn a_version_reads_the_authors_files_alone_and_as_io_without_its_manifest() {
         let state = tempfile::tempdir().unwrap();
         let installed = Installed::idle(state.path());
         let one = files("print(1)\n");
         assert_eq!(store(&installed, &one), 1);
-        let dir = state.path().join("plugins/mine/1");
+        assert_eq!(store(&installed, &files("print(2)\n")), 2);
+        let home = state.path().join("plugins").join("mine");
+        let dir = home.join("1");
         for name in ["requirements.lock", "bun.lock", "bun.lockb"] {
             std::fs::write(dir.join(name), "the kernel's\n").unwrap();
         }
@@ -2666,6 +2618,16 @@ hosts = [{hosts}]
         let read = installed.version("mine", 1).unwrap();
         assert_eq!(read, one);
         assert_eq!(read.sha256(), written(&installed).versions[0].sha256);
+
+        let dir = home.join("2");
+        std::fs::remove_file(dir.join(MANIFEST)).unwrap();
+        let refused = installed.version("mine", 2).unwrap_err();
+        let body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!((refused.status, &body["error"]), (500, &"io".into()));
+        assert_eq!(
+            refused.reason(),
+            format!("{}: holds no {MANIFEST}", dir.display())
+        );
     }
 
     #[test]
@@ -2682,6 +2644,15 @@ hosts = [{hosts}]
             written: None,
             bundled: false,
         };
+        let absent = serde_json::json!({
+            "version": "1.0.0", "publisher": "a publisher", "sha256": sha,
+            "lines": ["Reads bars."], "enabled": true,
+        });
+        assert_eq!(
+            serde_json::from_value::<Record>(absent).unwrap(),
+            record,
+            "a record without `written` is an installed plugin's"
+        );
         installed
             .keep_with(|records| {
                 records.insert("mine".into(), record.clone());
@@ -2708,15 +2679,6 @@ hosts = [{hosts}]
             ["package-abababababab"],
             "nothing stored"
         );
-    }
-
-    #[test]
-    fn a_record_without_written_reads_none() {
-        let r: Record = serde_json::from_str(
-            r#"{"version": "1.0.0", "publisher": "p", "sha256": "ab", "lines": [], "enabled": true}"#,
-        )
-        .unwrap();
-        assert_eq!(r.written, None);
     }
 
     #[test]
@@ -3033,34 +2995,51 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert!(rig.installed.versions("other").is_err());
         }
 
-        /// Offline, a write not held by `busy` reaches its check and answers 503.
+        /// Offline, a write or a check not held by `busy` reaches its check
+        /// and answers 503; an edit past it is read, and its `old` is nowhere.
         #[test]
-        fn a_write_while_its_id_is_busy_is_409_and_another_ids_is_not() {
+        fn an_act_while_its_id_is_busy_is_409_storing_nothing_and_another_ids_is_not() {
+            type Post<'a> = &'a dyn Fn(&str) -> Result<Value, Reply>;
             let rig = Rig::new();
-            let held = rig.installed.try_busy("mine").unwrap();
-            let (status, error, _) = refused(write(&rig, "mine", None, sent("mine", "one")));
-            assert_eq!((status, error.as_str()), (409, "busy"));
-            assert!(rig.installed.versions("mine").is_err(), "nothing stored");
-            let checks = |id: &str| refused(write(&rig, id, None, sent(id, "one"))).0;
-            assert_eq!(checks("other"), 503);
-            drop(held);
-            assert_eq!(checks("mine"), 503);
-        }
+            let posts: [(&str, Post<'_>); 2] = [
+                ("a write", &|id| write(&rig, id, None, sent(id, "one"))),
+                ("a check", &|id| checks(&rig, id, plugin(id, ""))),
+            ];
+            for (act, post) in posts {
+                let said = |id: &str| {
+                    let (status, error, _) = refused(post(id));
+                    (status, error)
+                };
+                let nothing = |when: &str| {
+                    assert!(
+                        !rig.state().join("plugins/mine").exists(),
+                        "{act} {when} leaves no directory"
+                    );
+                    assert!(
+                        rig.installed.versions("mine").is_err(),
+                        "{act} {when} stores nothing"
+                    );
+                };
+                let held = rig.installed.try_busy("mine").unwrap();
+                assert_eq!(said("mine"), (409, "busy".into()), "{act}");
+                nothing("while busy");
+                assert_eq!(said("other").0, 503, "{act} of another id");
+                drop(held);
+                assert_eq!(said("mine"), (503, "network".into()), "{act} once free");
+                nothing("offline");
+            }
 
-        #[test]
-        #[ignore = "lays from a registry: needs the network"]
-        fn a_pinned_plugin_stores_a_write_and_answers_seated_null() {
-            let rig = checked();
-            stored(&rig, "mine", described("one"));
-            seat(&rig, "mine", 1, false).unwrap();
-            let two = write(&rig, "mine", Some(1), described("two")).unwrap();
-            assert_eq!((&two["version"], &two["seated"]), (&json!(2), &Value::Null));
-            assert_eq!(serving(&rig, "mine").as_deref(), Some("one"));
-            let read = versions(&rig, "mine");
+            stored(&rig, "mine", sent("mine", "one"));
+            let edits = || refused(edit_head(&rig, 1, vec![edit("notes.md", "none", "")]));
+            let held = rig.installed.try_busy("mine").unwrap();
+            let (status, error, _) = edits();
             assert_eq!(
-                (&read["head"], &read["seated"], &read["follow"]),
-                (&json!(2), &json!(1), &json!(false))
+                (status, error.as_str()),
+                (409, "busy"),
+                "an edit, before its edits apply"
             );
+            drop(held);
+            assert_eq!(edits().1, "edit", "an edit once free");
         }
 
         /// `id`'s `files` stored as its next version and not seated, as a
@@ -3071,11 +3050,16 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             rig.installed.store(id, &files, &m, "a note", None).unwrap()
         }
 
+        /// A seat frames each product's read, so a pane over one reads the
+        /// version seated, its throw included, with no read from outside; one
+        /// that starts nothing still frames the record it changed.
         #[test]
-        fn a_pin_holds_its_version_and_a_seat_that_follows_takes_another() {
+        fn a_seat_pins_or_takes_a_version_and_frames_its_record_and_its_products_reads() {
             let rig = Rig::new();
             stored(&rig, "mine", described("one"));
+            rig.moved();
             let row = seat(&rig, "mine", 1, false).unwrap();
+            assert_eq!(rig.moved(), 1, "the live version pinned");
             assert_eq!(
                 (&row["id"], &row["enabled"]),
                 (&json!("mine"), &json!(true))
@@ -3088,7 +3072,10 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 (&json!(2), &json!(1), &json!(false))
             );
 
+            rig.framed();
             seat(&rig, "mine", 2, true).unwrap();
+            let framed = rig.framed();
+            assert!(framed.iter().any(|p| p == "get/mine.level"), "{framed:?}");
             assert_eq!(serving(&rig, "mine").as_deref(), Some("two"));
             let read = versions(&rig, "mine");
             assert_eq!(
@@ -3099,35 +3086,14 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert_eq!((status, error.as_str()), (404, "version"));
             assert_eq!(body["reason"], "mine has no version 3");
             assert_eq!(refused(seat(&rig, "none", 1, true)).1, "version");
-        }
 
-        #[test]
-        fn a_seat_that_starts_nothing_still_frames_the_record_it_changed() {
-            let rig = Rig::new();
-            stored(&rig, "mine", described("one"));
-            rig.moved();
-            seat(&rig, "mine", 1, false).unwrap();
-            assert_eq!(rig.moved(), 1, "the live version pinned");
-            rig.life("disable", "mine").unwrap();
-            rig.moved();
-            seat(&rig, "mine", 1, true).unwrap();
-            assert_eq!(rig.moved(), 1, "a disabled plugin's version seated");
-        }
-
-        /// A seat frames each product's read, so a pane over one reads the
-        /// version seated, its throw included, with no read from outside.
-        #[test]
-        fn a_seat_frames_its_products_reads() {
-            let rig = Rig::new();
-            stored(&rig, "mine", described("one"));
-            kept(&rig, "mine", described("two"));
             rig.framed();
-            seat(&rig, "mine", 2, true).unwrap();
-            let framed = rig.framed();
-            assert!(framed.iter().any(|p| p == "get/mine.level"), "{framed:?}");
             rig.life("disable", "mine").unwrap();
             let framed = rig.framed();
             assert!(framed.iter().any(|p| p == "get/mine.level"), "{framed:?}");
+            rig.moved();
+            seat(&rig, "mine", 2, false).unwrap();
+            assert_eq!(rig.moved(), 1, "a disabled plugin's version seated");
         }
 
         /// Show as table (Fault2): a written product's rows, served once,
@@ -3209,18 +3175,21 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
 
         #[test]
         #[ignore = "lays from a registry: needs the network"]
-        fn a_write_to_a_disabled_plugin_stores_and_seats_nothing() {
+        fn a_write_to_a_disabled_or_a_pinned_plugin_stores_and_seats_nothing() {
+            let writes = |rig: &Rig, case: &str| {
+                rig.moved();
+                let two = write(rig, "mine", Some(1), described("two")).unwrap();
+                assert_eq!(rig.moved(), 1, "a {case} plugin's write frames its record");
+                assert_eq!(
+                    (&two["version"], &two["seated"]),
+                    (&json!(2), &Value::Null),
+                    "{case}"
+                );
+            };
             let rig = checked();
             stored(&rig, "mine", described("one"));
             rig.life("disable", "mine").unwrap();
-            rig.moved();
-            let two = write(&rig, "mine", Some(1), described("two")).unwrap();
-            assert_eq!(
-                rig.moved(),
-                1,
-                "a disabled plugin's write frames its record"
-            );
-            assert_eq!((&two["version"], &two["seated"]), (&json!(2), &Value::Null));
+            writes(&rig, "disabled");
             assert_eq!(serving(&rig, "mine"), None);
             seat(&rig, "mine", 1, true).unwrap();
             assert_eq!(
@@ -3229,6 +3198,17 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 "the seat starts nothing the trader stopped"
             );
             assert_eq!(rig.row("mine").unwrap()["reason"], "disabled");
+
+            let rig = checked();
+            stored(&rig, "mine", described("one"));
+            seat(&rig, "mine", 1, false).unwrap();
+            writes(&rig, "pinned");
+            assert_eq!(serving(&rig, "mine").as_deref(), Some("one"));
+            let read = versions(&rig, "mine");
+            assert_eq!(
+                (&read["head"], &read["seated"], &read["follow"]),
+                (&json!(2), &json!(1), &json!(false))
+            );
         }
 
         #[test]
@@ -3271,7 +3251,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
 
         #[test]
         #[ignore = "lays from a registry: needs the network"]
-        fn a_type_error_and_a_lint_error_are_each_422_with_file_and_line_and_leave_no_directory() {
+        fn a_failing_check_is_422_naming_its_step_with_its_line_or_fix_and_leaves_no_directory() {
             let rig = checked();
             let below = u32::try_from(level("mine").lines().count()).unwrap();
             for (added, at, step, rule) in [
@@ -3308,6 +3288,28 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                     "change each file at the line its diagnostic names"
                 );
             }
+
+            let quotes = || {
+                vec![
+                    file("main.ts", &level("mine")),
+                    file(MANIFEST, &manifest_reading("mine", "\"quotes\"", "")),
+                ]
+            };
+            let (reason, body) = unchecked(&rig, quotes());
+            assert_eq!(
+                (reason.as_str(), &body["fix"]),
+                (
+                    "rows: `quotes` is a product taji-plugin.toml reads, and no fixture holds it: the kernel's are bars and chains",
+                    &json!("write fixtures/quotes.jsonl, or stop reading `quotes`")
+                )
+            );
+
+            let one = "{\"item\": \"equity:TOY\"}\n{\"knowable_utc\": 1700000000, \"rows\": []}\n";
+            let mut unhalved = quotes();
+            unhalved.push(file("fixtures/quotes.jsonl", one));
+            let (reason, body) = unchecked(&rig, unhalved);
+            assert!(reason.starts_with("prefix: nothing compared"), "{body}");
+            assert!(steps(&body).contains(&"prefix fail".to_string()), "{body}");
         }
 
         /// ruff refuses a syntax error under its own kebab-case code; it is
@@ -3376,20 +3378,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert!(linked.is_dir(), "its link names the environment laid");
         }
 
-        #[test]
-        fn a_writes_check_frames_its_id_checking_then_not() {
-            let rig = Rig::new();
-            rig.moved();
-            let (status, _, _) = refused(write(&rig, "mine", None, plugin("mine", "")));
-            assert_eq!(status, 503);
-            assert_eq!(
-                rig.told(),
-                (0, 2),
-                "its check began and ended, reseating nothing"
-            );
-            assert_eq!(rig.registry.checks("mine"), None);
-        }
-
         /// A backend whose checkers are laid and which declares no package
         /// runs no registry run: its write asks no sandbox with a proxy.
         #[test]
@@ -3403,31 +3391,45 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert_eq!(serving(&rig, "mine").as_deref(), Some("one"));
         }
 
-        /// One whose checkers must be laid asks it, and is refused with its sentence.
+        /// A write whose checkers must be laid asks the sandbox with a proxy,
+        /// then the registry, and is refused with the sentence of the one it lacks.
         #[test]
-        fn a_write_that_must_lay_on_a_host_without_the_network_sandbox_is_500_with_its_sentence() {
-            let mut rig = Rig::new();
-            rig.reboot_on(Arc::new(shut));
-            let (status, error, body) = refused(write(&rig, "mine", None, plugin("mine", "")));
-            assert_eq!(
-                (status, error.as_str(), &body["reason"]),
-                (500, "checker", &json!(SHUT))
-            );
-            assert!(!rig.state().join("plugins/mine").exists());
-            assert!(rig.installed.versions("mine").is_err());
-        }
-
-        #[test]
-        fn with_no_checkers_laid_and_no_network_a_typescript_write_is_503_naming_npm() {
-            let rig = Rig::new();
-            let (status, error, body) = refused(write(&rig, "mine", None, plugin("mine", "")));
-            assert_eq!((status, error.as_str()), (503, "network"), "{body}");
-            assert_eq!(
-                body["reason"],
-                "mine needs the network once, to lay the TypeScript checkers: registry.npmjs.org could not be reached. Nothing was stored."
-            );
-            assert!(!rig.state().join("plugins/mine").exists());
-            assert!(rig.installed.versions("mine").is_err());
+        fn a_write_that_must_lay_with_no_network_sandbox_or_no_network_is_refused_and_stores_nothing()
+         {
+            type Sandbox = fn(bool) -> taji_host::Gate;
+            let rows: [(&str, Option<Sandbox>, u16, &str, &str); 2] = [
+                ("no network sandbox", Some(shut), 500, "checker", SHUT),
+                (
+                    "no network",
+                    None,
+                    503,
+                    "network",
+                    "mine needs the network once, to lay the TypeScript checkers: registry.npmjs.org could not be reached. Nothing was stored.",
+                ),
+            ];
+            for (case, sandbox, status, error, said) in rows {
+                let mut rig = Rig::new();
+                if let Some(sandbox) = sandbox {
+                    rig.reboot_on(Arc::new(sandbox));
+                }
+                rig.moved();
+                let answer = refused(write(&rig, "mine", None, plugin("mine", "")));
+                let body = &answer.2;
+                assert_eq!(
+                    (answer.0, answer.1.as_str()),
+                    (status, error),
+                    "{case}: {body}"
+                );
+                assert_eq!(body["reason"], said, "{case}");
+                assert!(!rig.state().join("plugins/mine").exists(), "{case}");
+                assert!(rig.installed.versions("mine").is_err(), "{case}");
+                assert_eq!(
+                    rig.told(),
+                    (0, 2),
+                    "{case}: its check began and ended, reseating nothing"
+                );
+                assert_eq!(rig.registry.checks("mine"), None, "{case}");
+            }
         }
 
         #[test]
@@ -3447,39 +3449,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             );
             assert!(!rig.state().join("plugins/mine").exists());
             assert!(rig.installed.versions("mine").is_err());
-        }
-
-        #[test]
-        #[ignore = "lays from a registry: needs the network"]
-        fn a_backend_whose_fixture_cannot_be_halved_is_422_naming_prefix() {
-            let rig = checked();
-            let one = "{\"item\": \"equity:TOY\"}\n{\"knowable_utc\": 1700000000, \"rows\": []}\n";
-            let files = vec![
-                file("fixtures/quotes.jsonl", one),
-                file("main.ts", &level("mine")),
-                file(MANIFEST, &manifest_reading("mine", "\"quotes\"", "")),
-            ];
-            let (reason, body) = unchecked(&rig, files);
-            assert!(reason.starts_with("prefix: nothing compared"), "{body}");
-            assert!(steps(&body).contains(&"prefix fail".to_string()), "{body}");
-        }
-
-        #[test]
-        #[ignore = "lays from a registry: needs the network"]
-        fn a_backend_reading_a_product_with_no_fixture_is_422_naming_it() {
-            let rig = checked();
-            let files = vec![
-                file("main.ts", &level("mine")),
-                file(MANIFEST, &manifest_reading("mine", "\"quotes\"", "")),
-            ];
-            let (reason, body) = unchecked(&rig, files);
-            assert_eq!(
-                (reason.as_str(), &body["fix"]),
-                (
-                    "rows: `quotes` is a product taji-plugin.toml reads, and no fixture holds it: the kernel's are bars and chains",
-                    &json!("write fixtures/quotes.jsonl, or stop reading `quotes`")
-                )
-            );
         }
 
         #[test]
@@ -3559,6 +3528,12 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 let (status, error, body) = refused(write(&rig, "mine", None, files));
                 assert_eq!((status, error.as_str()), (409, "manifest"), "{body}");
             }
+            assert_eq!(
+                refused(checks(&rig, "mine", plugin("other", ""))).1,
+                "manifest",
+                "a check's"
+            );
+            assert!(!rig.state().join("plugins/mine").exists());
             assert!(rig.installed.versions("mine").is_err(), "nothing stored");
         }
 
@@ -3790,61 +3765,81 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             why
         }
 
+        /// A launch holds a seated version to the files its write stored and to
+        /// a write's rules, refused with a write's sentence, a grant no need
+        /// names (Data5) and a range this kernel left among them: held, not
+        /// disabled, its version kept.
         #[test]
-        fn a_version_whose_files_are_not_its_writes_is_not_seated_at_boot() {
-            let mut rig = Rig::new();
-            stored(&rig, "mine", described("one"));
-            edited(&rig, 1, verb, false);
-            rig.reboot();
-            assert_eq!(serving(&rig, "mine"), None);
-            let dir = rig.state().join("plugins/mine/1");
-            assert_eq!(
-                stale(&rig),
-                format!(
-                    "{}: its files are not those mine@1 was written with: write them again as a new version",
-                    dir.display()
-                )
+        fn a_seated_version_changed_on_disk_or_past_a_writes_rules_is_held_stale_at_boot() {
+            type Change = fn(String) -> String;
+            let left = format!(
+                "its taji-plugin.toml asks for taji `>=0.1, <0.2`; this kernel speaks {}",
+                taji_plugin::API
             );
-        }
-
-        #[test]
-        fn a_version_the_write_would_refuse_is_not_seated_at_boot() {
-            let mut rig = Rig::new();
-            stored(&rig, "mine", described("one"));
-            edited(&rig, 1, verb, true);
-            rig.reboot();
-            assert_eq!(serving(&rig, "mine"), None);
-            assert_eq!(
-                stale(&rig),
-                "[[kernel.verbs]] `mine/say`: a written plugin adds no verb; it serves its products, read as `get/mine.<name>`, so drop the row"
-            );
-        }
-
-        /// Data5: a stored version granting a read no need names is held at
-        /// launch with the sentence a write of it is refused (409 `manifest`), not seated.
-        #[test]
-        fn a_stored_written_version_past_its_needs_is_held_at_launch() {
-            let mut rig = Rig::new();
-            stored(&rig, "mine", described("one"));
-            let past =
-                |text: String| text.replace("reads = [\"bars\"]", "reads = [\"bars\", \"chains\"]");
-            let why = "grants: reads `chains`, which no need names: state a need for it, a `needs` row of the [[products]] or [[kernel.indicators]] row that reads it, a [[ui.panes]] `reads` route `/get/chains` or a [[ui.layers]] `product`, or drop it from [grants] reads";
-            let files: Vec<File> = (described("two").into_iter())
-                .map(|f| match f.path.as_str() {
-                    MANIFEST => file(MANIFEST, &past(f.text.clone())),
-                    _ => f,
-                })
-                .collect();
-            let files = Files::parse(files).unwrap();
-            assert_eq!(
-                crate::written::admit("mine", &files, &rig.registry).map(drop),
-                Err(why.to_owned()),
-                "a write's rule"
-            );
-            edited(&rig, 1, past, true);
-            rig.reboot();
-            assert_eq!(serving(&rig, "mine"), None);
-            assert_eq!(stale(&rig), why);
+            // `written`: whether the record's `sha256` is the changed files', as though its write had stored them.
+            let rows: [(&str, Change, bool, &str); 4] = [
+                (
+                    "files its write did not store",
+                    verb,
+                    false,
+                    "<dir>: its files are not those mine@1 was written with: write them again as a new version",
+                ),
+                (
+                    "a verb",
+                    verb,
+                    true,
+                    "[[kernel.verbs]] `mine/say`: a written plugin adds no verb; it serves its products, read as `get/mine.<name>`, so drop the row",
+                ),
+                (
+                    "a grant no need names",
+                    |text| text.replace("reads = [\"bars\"]", "reads = [\"bars\", \"chains\"]"),
+                    true,
+                    "grants: reads `chains`, which no need names: state a need for it, a `needs` row of the [[products]] or [[kernel.indicators]] row that reads it, a [[ui.panes]] `reads` route `/get/chains` or a [[ui.layers]] `product`, or drop it from [grants] reads",
+                ),
+                (
+                    "a range this kernel left",
+                    |text| text.replace(">=0.4, <0.5", ">=0.1, <0.2"),
+                    true,
+                    &left,
+                ),
+            ];
+            for (case, change, written, why) in rows {
+                eprintln!("case: {case}");
+                let mut rig = Rig::new();
+                stored(&rig, "mine", described("one"));
+                let dir = rig.state().join("plugins/mine/1");
+                let why = why.replace("<dir>", &dir.display().to_string());
+                if written {
+                    let files: Vec<File> = (described("two").into_iter())
+                        .map(|f| match f.path.as_str() {
+                            MANIFEST => file(MANIFEST, &change(f.text.clone())),
+                            _ => f,
+                        })
+                        .collect();
+                    let files = Files::parse(files).unwrap();
+                    assert_eq!(
+                        crate::written::admit("mine", &files, &rig.registry).map(drop),
+                        Err(why.clone()),
+                        "{case}: a write's rule"
+                    );
+                }
+                edited(&rig, 1, change, written);
+                rig.reboot();
+                assert_eq!(serving(&rig, "mine"), None, "{case}");
+                assert_eq!(stale(&rig), why, "{case}");
+                let row = rig.row("mine").unwrap();
+                assert_eq!(
+                    (&row["enabled"], &row["reason"]),
+                    (
+                        &json!(false),
+                        &json!(format!("mine@1 no longer loads: {why}"))
+                    ),
+                    "{case}"
+                );
+                assert!(record(&rig).enabled, "{case}: held, not disabled");
+                assert_eq!(versions(&rig, "mine")["seated"], 1, "{case}");
+                assert!(dir.join(MANIFEST).is_file(), "{case}: its version stays");
+            }
         }
 
         #[test]
@@ -3869,37 +3864,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert_eq!(serving(&rig, "mine"), None);
         }
 
-        #[test]
-        fn a_seated_version_that_no_longer_loads_is_held_stale_at_boot() {
-            let mut rig = Rig::new();
-            stored(&rig, "mine", described("one"));
-            let toml = rig.state().join("plugins/mine/1").join(MANIFEST);
-            edited(
-                &rig,
-                1,
-                |text| text.replace(">=0.4, <0.5", ">=0.1, <0.2"),
-                true,
-            );
-            rig.reboot();
-            assert_eq!(serving(&rig, "mine"), None);
-            let held = lock(&rig.installed.refused).get("mine").cloned();
-            let Some(Held::Stale { version, why }) = held else {
-                panic!("held stale: {held:?}");
-            };
-            assert_eq!(version, 1);
-            let row = rig.row("mine").unwrap();
-            assert_eq!(
-                (&row["enabled"], &row["reason"]),
-                (
-                    &json!(false),
-                    &json!(format!("mine@1 no longer loads: {why}"))
-                )
-            );
-            assert!(record(&rig).enabled, "held, not disabled");
-            assert_eq!(versions(&rig, "mine")["seated"], 1);
-            assert!(toml.is_file(), "its version stays");
-        }
-
         /// `mine`'s held refusal at boot, which must be [`Held::Refused`]:
         /// its sentence, which its row reads as it is.
         fn refused_at_boot(rig: &Rig) -> String {
@@ -3909,19 +3873,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             };
             assert_eq!(rig.row("mine").unwrap()["reason"], json!(why));
             why
-        }
-
-        #[test]
-        fn a_written_plugin_on_a_host_without_a_sandbox_is_refused_with_the_gates_sentence_at_boot()
-        {
-            let mut rig = Rig::new();
-            stored(&rig, "mine", described("one"));
-            rig.reboot_on(std::sync::Arc::new(|_| {
-                Err("no sandbox on this host".into())
-            }));
-            assert_eq!(serving(&rig, "mine"), None);
-            assert_eq!(refused_at_boot(&rig), "no sandbox on this host");
-            assert_eq!(versions(&rig, "mine")["seated"], 1);
         }
 
         /// The sentence of a host whose sandbox holds a process with no
@@ -3971,74 +3922,79 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert!(rig.row("mine").is_none());
         }
 
-        #[test]
-        fn a_typescript_backend_written_before_is_refused_at_boot_under_windows_container() {
-            let mut rig = Rig::new();
-            stored(&rig, "mine", described("one"));
-            rig.reboot_on(Arc::new(container));
-            assert_eq!(serving(&rig, "mine"), None);
-            assert!(refused_at_boot(&rig).starts_with("[process.bun]: Windows'"));
-            assert_eq!(versions(&rig, "mine")["seated"], 1);
-        }
-
-        #[test]
-        fn a_written_plugin_reaching_a_host_is_refused_with_the_network_gates_sentence_at_boot() {
-            let mut rig = Rig::new();
-            stored(&rig, "mine", reaching(r#""a.example.com""#));
-            stored(&rig, "ours", plugin("ours", "about = \"ours\"\n"));
-            rig.reboot_on(Arc::new(shut));
-            assert_eq!(serving(&rig, "mine"), None);
-            assert_eq!(refused_at_boot(&rig), SHUT);
-            assert_eq!(versions(&rig, "mine")["seated"], 1);
-            assert_eq!(serving(&rig, "ours").as_deref(), Some("ours"));
-        }
-
-        #[test]
-        fn a_written_plugin_whose_runtime_this_host_lacks_is_refused_with_its_sentence_at_boot() {
-            let mut rig = Rig::new();
-            let python = "id = \"mine\"\nname = \"Mine\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[process]\nrun = [\"main.py\"]\n\n[process.python]\n";
-            let files = Files::parse(vec![file("main.py", ""), file(MANIFEST, python)]).unwrap();
-            let m = Manifest::try_parse(files.manifest()).unwrap();
-            rig.installed
-                .store("mine", &files, &m, "a note", None)
-                .unwrap();
-            // Seated where the version's write ran on a host that had Python.
+        /// `mine`'s `files` stored and recorded seated, as by a write on a
+        /// host that ran them.
+        fn seated_elsewhere(rig: &Rig, files: Vec<File>) {
+            let n = kept(rig, "mine", files);
             (rig.installed)
                 .keep_with(|records| {
-                    records
-                        .get_mut("mine")
-                        .unwrap()
-                        .written
-                        .as_mut()
-                        .unwrap()
-                        .seated = Some(1);
+                    let mine = records.get_mut("mine").unwrap();
+                    mine.written.as_mut().unwrap().seated = Some(n);
                 })
                 .unwrap();
-            rig.reboot();
-            assert_eq!(serving(&rig, "mine"), None);
-            assert_eq!(refused_at_boot(&rig), "no Python in a test");
+        }
+
+        /// `ours`, a TypeScript backend reaching no host, is seated wherever
+        /// the host runs one.
+        #[test]
+        fn a_written_plugin_on_a_host_without_its_sandbox_or_runtime_is_refused_with_why_at_boot() {
+            type Stored = fn(&Rig);
+            type Sandbox = fn(bool) -> taji_host::Gate;
+            const PYTHON: &str = "id = \"mine\"\nname = \"Mine\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n\n[process]\nrun = [\"main.py\"]\n\n[process.python]\n";
+            let one: Stored = |rig| {
+                stored(rig, "mine", described("one"));
+            };
+            let rows: [(&str, Stored, Sandbox, bool, &str); 4] = [
+                (
+                    "no sandbox",
+                    one,
+                    |_| Err("no sandbox on this host".into()),
+                    false,
+                    "no sandbox on this host",
+                ),
+                (
+                    "no network sandbox",
+                    |rig| {
+                        stored(rig, "mine", reaching(r#""a.example.com""#));
+                    },
+                    shut,
+                    true,
+                    SHUT,
+                ),
+                (
+                    "Windows' container",
+                    one,
+                    container,
+                    false,
+                    "[process.bun]: Windows' process isolation runs no TypeScript backend (oven-sh/bun#48581), so write it on Python: `run = [\"main.py\"]` and `[process.python]`",
+                ),
+                (
+                    "no Python",
+                    |rig| seated_elsewhere(rig, vec![file("main.py", ""), file(MANIFEST, PYTHON)]),
+                    |_| Ok(taji_host::Backend::Unsandboxed),
+                    true,
+                    "no Python in a test",
+                ),
+            ];
+            for (case, mine, sandbox, ours, why) in rows {
+                eprintln!("case: {case}");
+                let mut rig = Rig::new();
+                mine(&rig);
+                stored(&rig, "ours", plugin("ours", "about = \"ours\"\n"));
+                rig.reboot_on(Arc::new(sandbox));
+                assert_eq!(serving(&rig, "mine"), None, "{case}");
+                assert_eq!(refused_at_boot(&rig), why, "{case}");
+                assert_eq!(versions(&rig, "mine")["seated"], 1, "{case}");
+                assert_eq!(
+                    serving(&rig, "ours").as_deref(),
+                    ours.then_some("ours"),
+                    "{case}"
+                );
+            }
         }
 
         #[test]
-        fn a_written_plugin_whose_id_this_launch_holds_is_refused_not_stale_at_boot() {
-            let mut rig = Rig::new();
-            stored(&rig, "mine", described("one"));
-            rig.reboot_with(|registry, wake| {
-                let dev = "id = \"mine\"\nname = \"Dev\"\nversion = \"0.0.1\"\n";
-                registry.add(crate::plugin::tests::of(dev), wake, None);
-            });
-            let held = lock(&rig.installed.refused).get("mine").cloned();
-            assert_eq!(
-                held,
-                Some(Held::Refused(
-                    "`id` `mine` is a plugin this build or TAJI_PLUGINS holds: give this plugin an id of its own".into()
-                ))
-            );
-            assert_eq!(versions(&rig, "mine")["seated"], 1);
-        }
-
-        #[test]
-        fn a_written_plugin_reaching_a_host_this_launch_claims_is_refused_not_stale_at_boot() {
+        fn a_written_plugin_whose_host_or_id_this_launch_holds_is_refused_not_stale_at_boot() {
             let mut rig = Rig::new();
             stored(&rig, "mine", reaching(r#""api.brokery.example""#));
             rig.reboot_with(|registry, wake| {
@@ -4053,6 +4009,21 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 refused_at_boot(&rig),
                 "plugin mine: `api.brokery.example` names api.brokery.example, a host of the venue brokery, which only the venue reaches"
             );
+
+            let mut rig = Rig::new();
+            stored(&rig, "mine", described("one"));
+            rig.reboot_with(|registry, wake| {
+                let dev = "id = \"mine\"\nname = \"Dev\"\nversion = \"0.0.1\"\n";
+                registry.add(crate::plugin::tests::of(dev), wake, None);
+            });
+            let held = lock(&rig.installed.refused).get("mine").cloned();
+            assert_eq!(
+                held,
+                Some(Held::Refused(
+                    "`id` `mine` is a plugin this build or TAJI_PLUGINS holds: give this plugin an id of its own".into()
+                ))
+            );
+            assert_eq!(versions(&rig, "mine")["seated"], 1);
         }
 
         fn edit(file: &str, old: &str, new: &str) -> super::Edit {
@@ -4100,123 +4071,99 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert_eq!(versions(&rig, "mine")["head"], 1, "nothing stored");
         }
 
+        /// The count stops at a second place, overlapping ones each counted: a
+        /// long `old` matching at each of many places is not searched for again
+        /// at each. Each edit is held to a write's bounds as it applies, so no
+        /// edit after it searches files grown past them.
         #[test]
-        fn an_edit_whose_second_old_occurs_twice_changes_nothing_and_answers_its_index() {
-            let rig = Rig::new();
-            let one = sent("mine", "one two two");
-            stored(&rig, "mine", one.clone());
-            let (status, error, body) = refused(edit_head(
-                &rig,
-                1,
-                vec![edit("notes.md", "one", "1"), edit("notes.md", "two", "2")],
-            ));
-            assert_eq!(
-                (status, error.as_str(), &body["index"], &body["found"]),
-                (400, "edit", &json!(1), &json!(2)),
-                "{body}"
-            );
-            assert_eq!(
-                body["reason"],
-                "edit 1: `old` occurs more than once in `notes.md`: quote enough around it to name one"
-            );
-            let (_, error, body) = refused(edit_head(&rig, 1, vec![edit("none.md", "a", "b")]));
-            assert_eq!(
-                (error.as_str(), &body["index"], &body["found"]),
-                ("edit", &json!(0), &json!(0))
-            );
-            let (_, _, body) = refused(edit_head(&rig, 1, vec![edit("notes.md", "three", "3")]));
-            assert_eq!(
-                (&body["found"], &body["reason"]),
+        fn an_edit_that_cannot_apply_is_refused_naming_it_and_changes_nothing() {
+            let twice = |index: usize| {
+                json!({
+                    "error": "edit",
+                    "reason": format!("edit {index}: `old` occurs more than once in `notes.md`: quote enough around it to name one"),
+                    "index": index,
+                    "found": 2,
+                })
+            };
+            let nowhere =
+                |why: &str| json!({ "error": "edit", "reason": why, "index": 0, "found": 0 });
+            let grown = "x".repeat(crate::written::MAX_BYTES);
+            let bytes: usize = (sent("mine", "one").iter())
+                .map(|f| f.text.len())
+                .sum::<usize>()
+                - 3
+                + crate::written::MAX_BYTES;
+            let rows = [
                 (
-                    &json!(0),
-                    &json!(
-                        "edit 0: `old` is not in `notes.md`: quote its text as mine@1's files read"
-                    )
-                )
-            );
+                    "the second of two, in two places",
+                    "one two two",
+                    vec![edit("notes.md", "one", "1"), edit("notes.md", "two", "2")],
+                    twice(1),
+                ),
+                (
+                    "of a file it does not hold",
+                    "one two two",
+                    vec![edit("none.md", "a", "b")],
+                    nowhere("edit 0: mine@1 holds no `none.md`: name a path as its files read"),
+                ),
+                (
+                    "in no place",
+                    "one two two",
+                    vec![edit("notes.md", "three", "3")],
+                    nowhere(
+                        "edit 0: `old` is not in `notes.md`: quote its text as mine@1's files read",
+                    ),
+                ),
+                (
+                    "in two overlapping places",
+                    "aaa ééé",
+                    vec![edit("notes.md", "aa", "")],
+                    twice(0),
+                ),
+                (
+                    "in two overlapping places of two-byte letters",
+                    "aaa ééé",
+                    vec![edit("notes.md", "éé", "")],
+                    twice(0),
+                ),
+                (
+                    "in many places",
+                    "aaaa",
+                    vec![edit("notes.md", "a", "")],
+                    twice(0),
+                ),
+                (
+                    "the first of two, past a write's bound",
+                    "one",
+                    vec![edit("notes.md", "one", &grown), edit("none.md", "a", "b")],
+                    json!({
+                        "error": "bad_args",
+                        "reason": format!("edit 0: a write holds at most 1024 KiB of text; this edit makes mine@1's files {bytes} bytes"),
+                    }),
+                ),
+            ];
+            for (case, text, edits, answer) in rows {
+                let rig = Rig::new();
+                let one = sent("mine", text);
+                stored(&rig, "mine", one.clone());
+                let (status, _, body) = refused(edit_head(&rig, 1, edits));
+                assert_eq!((status, body), (400, answer), "{case}");
+                let read = crate::wire::to_wire(rig.installed.files("mine", 1).unwrap());
+                assert_eq!(read["files"], json!(one), "{case}: nothing applied");
+                assert_eq!(versions(&rig, "mine")["head"], 1, "{case}: nothing written");
+                assert!(!rig.state().join("plugins/mine/2").exists(), "{case}");
+            }
+
+            let rig = Rig::new();
+            stored(&rig, "mine", sent("mine", "one two two"));
             let (status, error, body) = refused(edit_head(&rig, 2, vec![]));
             assert_eq!(
                 (status, error.as_str(), &body["head"]),
                 (409, "base", &json!(1))
             );
-            let read = crate::wire::to_wire(rig.installed.files("mine", 1).unwrap());
-            assert_eq!(read["files"], json!(one), "nothing applied");
-            assert_eq!(versions(&rig, "mine")["head"], 1, "nothing written");
-            assert!(!rig.state().join("plugins/mine/2").exists());
             // Every edit applying, the files go on to the write's check, here offline.
             let (status, ..) = refused(edit_head(&rig, 1, vec![edit("notes.md", "one", "1")]));
             assert_eq!(status, 503);
-        }
-
-        #[test]
-        fn an_edits_overlapping_occurrences_each_count() {
-            let rig = Rig::new();
-            stored(&rig, "mine", sent("mine", "aaa ééé"));
-            for old in ["aa", "éé"] {
-                let (_, error, body) = refused(edit_head(&rig, 1, vec![edit("notes.md", old, "")]));
-                assert_eq!(
-                    (error.as_str(), &body["found"]),
-                    ("edit", &json!(2)),
-                    "{old}"
-                );
-            }
-        }
-
-        /// The count stops at a second place: a long `old` matching at each
-        /// of many places is not searched for again at each.
-        #[test]
-        fn an_edits_old_occurring_many_times_answers_found_two() {
-            let rig = Rig::new();
-            stored(&rig, "mine", sent("mine", "aaaa"));
-            let (_, error, body) = refused(edit_head(&rig, 1, vec![edit("notes.md", "a", "")]));
-            assert_eq!(
-                (error.as_str(), &body["found"], &body["reason"]),
-                (
-                    "edit",
-                    &json!(2),
-                    &json!(
-                        "edit 0: `old` occurs more than once in `notes.md`: quote enough around it to name one"
-                    )
-                )
-            );
-        }
-
-        /// Each edit is held to a write's bounds as it applies, so no edit
-        /// after it searches files grown past them.
-        #[test]
-        fn an_edit_growing_the_files_past_a_writes_bound_is_refused_at_that_edit() {
-            let rig = Rig::new();
-            let one = sent("mine", "one");
-            stored(&rig, "mine", one.clone());
-            let grown = "x".repeat(crate::written::MAX_BYTES);
-            let (status, error, body) = refused(edit_head(
-                &rig,
-                1,
-                vec![edit("notes.md", "one", &grown), edit("none.md", "a", "b")],
-            ));
-            assert_eq!((status, error.as_str()), (400, "bad_args"), "{body}");
-            let bytes: usize =
-                one.iter().map(|f| f.text.len()).sum::<usize>() - 3 + crate::written::MAX_BYTES;
-            assert_eq!(
-                body["reason"],
-                format!(
-                    "edit 0: a write holds at most 1024 KiB of text; this edit makes mine@1's files {bytes} bytes"
-                )
-            );
-            assert_eq!(versions(&rig, "mine")["head"], 1, "nothing written");
-        }
-
-        /// An edit waits on no other act on its id: it is 409 `busy` before
-        /// any of its edits is read.
-        #[test]
-        fn an_edit_while_its_id_is_busy_is_409_before_its_edits_apply() {
-            let rig = Rig::new();
-            stored(&rig, "mine", sent("mine", "one"));
-            let held = rig.installed.try_busy("mine").unwrap();
-            let (status, error, _) =
-                refused(edit_head(&rig, 1, vec![edit("notes.md", "none", "")]));
-            assert_eq!((status, error.as_str()), (409, "busy"));
-            drop(held);
         }
 
         #[test]
@@ -4243,23 +4190,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
 
         fn checks(rig: &Rig, id: &str, files: Vec<File>) -> Result<Value, Reply> {
             (rig.rt.block_on(rig.installed.check_files(id, files))).map(crate::wire::to_wire)
-        }
-
-        #[test]
-        fn a_check_offline_or_while_its_id_is_busy_stores_nothing_and_leaves_no_directory() {
-            let rig = Rig::new();
-            let (status, error, _) = refused(checks(&rig, "mine", plugin("mine", "")));
-            assert_eq!((status, error.as_str()), (503, "network"));
-            let held = rig.installed.try_busy("mine").unwrap();
-            let (status, error, _) = refused(checks(&rig, "mine", plugin("mine", "")));
-            assert_eq!((status, error.as_str()), (409, "busy"));
-            drop(held);
-            assert_eq!(
-                refused(checks(&rig, "mine", plugin("other", ""))).1,
-                "manifest"
-            );
-            assert!(!rig.state().join("plugins/mine").exists());
-            assert!(rig.installed.versions("mine").is_err());
         }
 
         #[test]
@@ -4310,8 +4240,10 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             ]
         }
 
+        /// M8 Decision 5: a fork names the version it was taken from, the
+        /// head's number where `from` names none; any other version, none.
         #[test]
-        fn a_fork_takes_the_other_plugins_files_under_those_it_sends() {
+        fn a_fork_takes_the_other_plugins_files_under_those_it_sends_and_records_its_lineage() {
             let rig = Rig::new();
             stored(&rig, "mine", sent("mine", "one"));
             stored(&rig, "mine", sent("mine", "two"));
@@ -4355,23 +4287,11 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 (status, error.as_str(), &body["head"]),
                 (409, "base", &json!(2))
             );
-        }
 
-        /// M8 Decision 5: a fork names the version it was taken from, the
-        /// head's number where `from` names none; any other version, none.
-        #[test]
-        fn a_fork_records_its_lineage() {
-            let rig = Rig::new();
-            stored(&rig, "mine", sent("mine", "one"));
-            stored(&rig, "mine", sent("mine", "two"));
             for (from, lineage) in [("mine", "mine@2"), ("mine@1", "mine@1")] {
                 let (files, taken) = rig.installed.forked("ours", from, None, ours()).unwrap();
                 assert_eq!(taken, lineage);
-                let files = Files::parse(files).unwrap();
-                let m = Manifest::try_parse(files.manifest()).unwrap();
-                (rig.installed
-                    .store("ours", &files, &m, "a note", Some(&taken)))
-                .unwrap();
+                stored_from(&rig, "ours", files, &taken);
             }
             let ours = versions(&rig, "ours");
             let lineage: Vec<&Value> = (ours["versions"].as_array().unwrap().iter())
@@ -4385,7 +4305,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
         /// M12 D5, D8: `from` naming a forkable pane lays its files, the id
         /// filled, and names its version; a core kind it cannot fork is 403.
         #[test]
-        fn a_fork_of_the_chain_lays_its_files_with_the_id_filled_and_records_its_version() {
+        fn a_fork_of_the_chain_lays_its_files_under_an_id_of_its_own_and_records_its_version() {
             let rig = Rig::new();
             let chain = builtin::builtin("chain").unwrap();
             let now = format!("chain@{}", builtin::version(chain));
@@ -4402,6 +4322,11 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 );
                 super::super::admit("mine", &files, &rig.registry).expect("admitted on this build");
             }
+            let own = Files::parse(builtin::files_for(chain, "chain")).unwrap();
+            assert_eq!(
+                super::super::admit("chain", &own, &rig.registry).unwrap_err(),
+                "`id` `chain` is one of Taji's forkable panes: give this plugin an id of its own"
+            );
             let refusal = |from: &str, base: Option<u32>| {
                 let reply = (rig.installed.forked("mine", from, base, Vec::new())).unwrap_err();
                 let body: Value = serde_json::from_slice(&reply.body).unwrap();
@@ -4437,17 +4362,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             );
         }
 
-        #[test]
-        fn chain_is_not_free_for_a_written_plugin() {
-            let rig = Rig::new();
-            let files = builtin::files_for(builtin::builtin("chain").unwrap(), "chain");
-            assert_eq!(
-                super::super::admit("chain", &Files::parse(files).unwrap(), &rig.registry)
-                    .unwrap_err(),
-                "`id` `chain` is one of Taji's forkable panes: give this plugin an id of its own"
-            );
-        }
-
         /// `id`'s files, as a write `from` `taken` lays and stores them unchecked.
         fn stored_from(rig: &Rig, id: &str, files: Vec<File>, taken: &str) -> u32 {
             let files = Files::parse(files).unwrap();
@@ -4455,10 +4369,12 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             (rig.installed.store(id, &files, &m, "a note", Some(taken))).unwrap()
         }
 
+        /// M12 D9: a fork whose recorded version is not the built-in's reads
+        /// diverged, with each path whose text differs from the built-in's now.
         /// Lead ruling: a write `from` the chain on a fork of it re-bases it,
         /// its upstream the built-in's version now.
         #[test]
-        fn a_write_from_the_chain_on_its_fork_re_bases_it() {
+        fn a_fork_reads_diverged_with_its_changed_paths_while_its_newest_from_is_an_older_chain() {
             let rig = Rig::new();
             let chain = builtin::builtin("chain").unwrap();
             let now = format!("chain@{}", builtin::version(chain));
@@ -4472,13 +4388,18 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 rig.row("mine").unwrap()["written"]["upstream"]["diverged"],
                 true
             );
-            let mut sent = builtin::files_for(chain, "mine");
-            sent.retain(|f| f.path != "ui/strip.tsx");
-            sent.push(file("ui/mine.ts", "export const mine = 1;\n"));
-            let (files, taken) =
-                (rig.installed.forked("mine", "chain", Some(1), sent.clone())).unwrap();
+            let mut re_based = builtin::files_for(chain, "mine");
+            re_based.retain(|f| f.path != "ui/strip.tsx");
+            re_based.push(file("ui/mine.ts", "export const mine = 1;\n"));
+            let (files, taken) = (rig
+                .installed
+                .forked("mine", "chain", Some(1), re_based.clone()))
+            .unwrap();
             assert_eq!(taken, now);
-            assert_eq!(files, sent, "a re-base's version is the files sent, whole");
+            assert_eq!(
+                files, re_based,
+                "a re-base's version is the files sent, whole"
+            );
             assert_eq!(stored_from(&rig, "mine", files, &taken), 2);
             assert_eq!(
                 rig.row("mine").unwrap()["written"]["upstream"],
@@ -4486,15 +4407,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             );
             let read = crate::wire::to_wire(rig.installed.upstream("mine").unwrap());
             assert_eq!(read["changed"], json!([]));
-        }
 
-        /// M12 D9: a fork whose recorded version is not the built-in's reads
-        /// diverged, with each path whose text differs from the built-in's now.
-        #[test]
-        fn a_fork_of_an_older_chain_reads_diverged_with_its_changed_paths() {
-            let rig = Rig::new();
-            let chain = builtin::builtin("chain").unwrap();
-            let now = format!("chain@{}", builtin::version(chain));
             let mut then = builtin::files_for(chain, "mine");
             then.retain(|f| f.path != "ui/chain.css");
             then[2].text.push_str("// then\n");
@@ -4550,16 +4463,39 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert_eq!(versions(&rig, "mine")["head"], 1, "the other is untouched");
         }
 
-        /// M12 E1: a re-base whose files are the head's still stores a
+        /// M12: the chain's fork passes the real checker as embedded and is
+        /// seated. E1: a re-base whose files are the head's still stores a
         /// version recording the chain now, so the fork reads not diverged.
         #[test]
         #[ignore = "lays from a registry: needs the network"]
-        fn a_re_base_whose_files_are_the_heads_records_the_chain_now() {
+        fn a_fork_of_the_chain_passes_its_check_is_seated_and_re_based_records_the_chain_now() {
             let rig = checked();
+            let one = fork(&rig, "mine", "chain", Vec::new())
+                .unwrap_or_else(|r| panic!("{}", String::from_utf8_lossy(&r.body)));
+            assert_eq!(
+                steps(&one),
+                [
+                    "packages ok",
+                    "pane ok",
+                    "lint ok",
+                    "types ok",
+                    "manifest ok"
+                ]
+            );
+            assert_eq!(
+                answered(one),
+                json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [] })
+            );
             let chain = builtin::builtin("chain").unwrap();
             let now = format!("chain@{}", builtin::version(chain));
+            assert_eq!(versions(&rig, "mine")["versions"][0]["from"], now);
+            let modules = rig.state().join("plugins/mine/1/.pane");
+            for name in ["plugin.js", "plugin.js.map", "pane.css"] {
+                assert!(modules.join(name).is_file(), "{name}");
+            }
+            assert!(serving(&rig, "mine").is_some(), "seated");
+
             let files = builtin::files_for(chain, "mine");
-            fork(&rig, "mine", "chain", Vec::new()).expect("forked");
             // Taji's chain has moved on since `mine@1` was taken.
             (lock(&rig.installed.records)
                 .get_mut("mine")
@@ -4584,39 +4520,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 rig.row("mine").unwrap()["written"]["upstream"]["diverged"],
                 false
             );
-        }
-
-        /// M12: the chain's fork passes the real checker as embedded and is seated.
-        #[test]
-        #[ignore = "lays from a registry: needs the network"]
-        fn a_fork_of_the_chain_passes_its_check_and_is_seated() {
-            let rig = checked();
-            let one = fork(&rig, "mine", "chain", Vec::new())
-                .unwrap_or_else(|r| panic!("{}", String::from_utf8_lossy(&r.body)));
-            assert_eq!(
-                steps(&one),
-                [
-                    "packages ok",
-                    "pane ok",
-                    "lint ok",
-                    "types ok",
-                    "manifest ok"
-                ]
-            );
-            assert_eq!(
-                answered(one),
-                json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [] })
-            );
-            let chain = builtin::builtin("chain").unwrap();
-            assert_eq!(
-                versions(&rig, "mine")["versions"][0]["from"],
-                format!("chain@{}", builtin::version(chain))
-            );
-            let modules = rig.state().join("plugins/mine/1/.pane");
-            for name in ["plugin.js", "plugin.js.map", "pane.css"] {
-                assert!(modules.join(name).is_file(), "{name}");
-            }
-            assert!(serving(&rig, "mine").is_some(), "seated");
         }
 
         #[test]
@@ -4693,7 +4596,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
         );
     }
 
-    /// [`admit`], one test per refusal.
+    /// [`admit`]: each refusal, by its sentence.
     mod admits {
         use std::sync::Arc;
 
@@ -4756,18 +4659,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             admitted(&bun(""), &[("package.json", text)]).expect_err("refused")
         }
 
-        #[test]
-        fn a_backend_with_a_layer_on_tajis_renderer_is_admitted() {
-            let toml = python(
-                "",
-                &format!("\n[grants]\nreads = [\"bars\"]\n{LEVELS}{LAYER}"),
-            );
-            let m = admitted(&toml, &[]).expect("admitted");
-            assert_eq!(m.ui.expect("its [ui]").layers[0].renderer, "taji.levels");
-            let package = r#"{"name": "mine", "version": "1.0.0", "private": true, "type": "module", "description": "Mine.", "dependencies": {"left-pad": "^1.3.0", "JSONStream": "^1.3.5", "@scope/name": ">=1.2 <2 || 3.x", "pinned": "1.0.0-beta.2+b7", "any": "*", "span": "1.2.0 - 1.4"}}"#;
-            admitted(&bun(LEVELS), &[("package.json", package)]).expect("a TypeScript one too");
-        }
-
         const ZONES: &str = r#"
 [[sources]]
 id = "mine"
@@ -4802,14 +4693,37 @@ marks = [
 "#;
 
         #[test]
-        fn a_backend_with_a_marks_layer_over_its_columns_is_admitted() {
-            let toml = python("", &format!("\n[grants]\nreads = [\"bars\"]\n{ZONES}"));
+        fn a_layer_draws_on_tajis_renderer_over_its_products_columns_or_is_refused() {
+            let reads = "\n[grants]\nreads = [\"bars\"]\n";
+            let toml = python("", &format!("{reads}{LEVELS}{LAYER}"));
             let m = admitted(&toml, &[]).expect("admitted");
+            assert_eq!(m.ui.expect("its [ui]").layers[0].renderer, "taji.levels");
+            let zones = python("", &format!("{reads}{ZONES}"));
+            let m = admitted(&zones, &[]).expect("marks over its columns");
             assert_eq!(m.ui.expect("its [ui]").layers[0].marks.len(), 3);
-            assert_eq!(
-                refused(&toml.replace("y2 = \"high\"", "y2 = \"top\"")),
-                "taji-plugin.toml: [[ui.layers]] `mine.zones` mark 1 (rect): `y2` names `top`, no column of product `mine.zones`: it serves ts_utc, until_utc, low, high, mid, bias, width; a figure a mark needs is a column the product serves"
-            );
+
+            let own = LAYER.replace("taji.levels", "ui/walls.js");
+            let shaded = format!("{LAYER}slot = \"foot\"\nshader = \"ui/walls.wgsl\"\n")
+                .replace("taji.levels", "taji.columns");
+            for (case, toml, said) in [
+                (
+                    "a mark over no column",
+                    zones.replace("y2 = \"high\"", "y2 = \"top\""),
+                    "taji-plugin.toml: [[ui.layers]] `mine.zones` mark 1 (rect): `y2` names `top`, no column of product `mine.zones`: it serves ts_utc, until_utc, low, high, mid, bias, width; a figure a mark needs is a column the product serves",
+                ),
+                (
+                    "a renderer of its own",
+                    python("", &format!("{LEVELS}{own}")),
+                    "[[ui.layers]] `mine.walls` draws with `ui/walls.js`, a renderer of its own: name Taji's renderer for a values product, or taji.marks with `marks` over its columns",
+                ),
+                (
+                    "a shader",
+                    python("", &format!("{LEVELS}{shaded}")),
+                    "[[ui.layers]] `mine.walls` declares the shader `ui/walls.wgsl`: drop `shader`, and Taji's renderer draws it",
+                ),
+            ] {
+                assert_eq!(refused(&toml), said, "{case}");
+            }
         }
 
         #[test]
@@ -4845,21 +4759,16 @@ marks = [
             }
         }
 
+        /// Decision 11: an id the package's own `plugins/` holds is reserved
+        /// whether or not the package's copy loaded.
         #[test]
-        fn a_manifest_that_does_not_parse_is_refused_with_the_parsers_sentence() {
+        fn a_manifest_that_does_not_parse_or_takes_an_id_not_its_own_is_refused() {
+            type Holds<'a> = &'a dyn Fn(&mut Registry, &crate::data::Wake);
             assert!(refused("id = ").starts_with("taji-plugin.toml: "));
-        }
-
-        #[test]
-        fn another_id_is_refused() {
             assert_eq!(
                 refused(&python("", "").replace("\"mine\"", "\"yours\"")),
                 "`id` is `yours`; this write is to `mine`: set `id = \"mine\"`"
             );
-        }
-
-        #[test]
-        fn a_first_party_id_is_refused() {
             let toml = python("", "").replace("\"mine\"", "\"alpaca\"");
             let files = Files::parse(vec![file(MANIFEST, &toml), file("main.py", "")]).unwrap();
             let (wake, _) = crate::data::wake_lanes();
@@ -4867,24 +4776,7 @@ marks = [
                 admit("alpaca", &files, &Registry::new(&wake, None)).unwrap_err(),
                 "`id` `alpaca` is a first-party provider's or venue's: give this plugin an id of its own"
             );
-        }
 
-        #[test]
-        fn a_built_plugins_id_is_refused() {
-            let (wake, _) = crate::data::wake_lanes();
-            let mut registry = Registry::new(&wake, None);
-            let built = "id = \"mine\"\nname = \"Built\"\nversion = \"0.0.1\"\n";
-            registry.add(crate::plugin::tests::of(built), &wake, None);
-            assert_eq!(
-                admitted_by(&python("", ""), &[], &registry).unwrap_err(),
-                "`id` `mine` is a plugin this build or TAJI_PLUGINS holds: give this plugin an id of its own"
-            );
-        }
-
-        /// Decision 11: an id the package's own `plugins/` holds is reserved
-        /// whether or not the package's copy loaded.
-        #[test]
-        fn a_packaged_id_is_refused_whatever_taji_bundled_names() {
             let package = tempfile::tempdir().unwrap();
             std::fs::create_dir(package.path().join("mine")).unwrap();
             std::fs::write(
@@ -4892,173 +4784,216 @@ marks = [
                 "id = \"mine\"\nname = \"Shipped\"\nversion = \"0.0.1\"\n",
             )
             .unwrap();
-            let (wake, _) = crate::data::wake_lanes();
-            let mut registry = Registry::new(&wake, None);
-            registry.reserve(package.path());
-            assert_eq!(
-                admitted_by(&python("", ""), &[], &registry).unwrap_err(),
-                format!(
-                    "`id` `mine` ships in this Taji's package, at {}: give this plugin an id of its own",
-                    package.path().join("mine").display()
+            let packaged = format!(
+                "`id` `mine` ships in this Taji's package, at {}: give this plugin an id of its own",
+                package.path().join("mine").display()
+            );
+            let held = "`id` `mine` is a plugin this build or TAJI_PLUGINS holds: give this plugin an id of its own";
+            let rows: [(&str, Holds<'_>, &str); 3] = [
+                (
+                    "a built plugin's",
+                    &|registry, wake| {
+                        let built = "id = \"mine\"\nname = \"Built\"\nversion = \"0.0.1\"\n";
+                        registry.add(crate::plugin::tests::of(built), wake, None);
+                    },
+                    held,
+                ),
+                (
+                    "a packaged plugin's",
+                    &|registry, _| registry.reserve(package.path()),
+                    &packaged,
+                ),
+                (
+                    "a dev plugin's, refused at boot",
+                    &|registry, _| {
+                        let dev = Manifest::parse(&python("", ""));
+                        registry.refuse(dev, "refused at boot".into(), PluginSource::Dev);
+                    },
+                    held,
+                ),
+            ];
+            for (case, holds, said) in rows {
+                let (wake, _) = crate::data::wake_lanes();
+                let mut registry = Registry::new(&wake, None);
+                holds(&mut registry, &wake);
+                assert_eq!(
+                    admitted_by(&python("", ""), &[], &registry).unwrap_err(),
+                    said,
+                    "{case}"
+                );
+            }
+        }
+
+        #[test]
+        fn orders_a_verb_a_helper_a_child_or_a_start_at_boot_is_refused() {
+            let start = |at: &str| {
+                python("", "").replace(
+                    "[\"main.py\"]\n",
+                    &format!("[\"main.py\"]\nstart = \"{at}\"\n"),
                 )
-            );
+            };
+            for (case, toml, said) in [
+                (
+                    "orders",
+                    python(
+                        "",
+                        "\n[orders]\nclasses = [\"equity\"]\nkinds = [\"limit\"]\nreprice = false\nruns = [\"process\"]\n",
+                    ),
+                    "[orders]: a written plugin proposes no strategy, which only a plugin you consent to may, so drop [orders]",
+                ),
+                (
+                    "a verb",
+                    python(
+                        "",
+                        "\n[[kernel.verbs]]\nroute = \"mine/go\"\ndescription = \"Goes.\"\nschema = { type = \"object\" }\n",
+                    ),
+                    "[[kernel.verbs]] `mine/go`: a written plugin adds no verb; it serves its products, read as `get/mine.<name>`, so drop the row",
+                ),
+                (
+                    "a helper",
+                    python("", "\n[[sidecars]]\nname = \"feed\"\nrun = [\"feed.py\"]\n"),
+                    "[[sidecars]] `feed`: a written plugin runs no helper beside its process, so drop the row",
+                ),
+                (
+                    "a child",
+                    python("", "\n[process.children]\nmax = 2\n"),
+                    "[process.children]: a written plugin asks for no program beside its process, so drop [process.children]",
+                ),
+                (
+                    "a start at boot",
+                    start("boot"),
+                    "[process] `start` `boot`: a written plugin starts at the first call that reads it, so drop `start`",
+                ),
+            ] {
+                assert_eq!(refused(&toml), said, "{case}");
+            }
+            admitted(&start("call"), &[]).expect("`call` is when every written plugin starts");
         }
 
         #[test]
-        fn a_dev_plugins_id_is_refused() {
-            let (wake, _) = crate::data::wake_lanes();
-            let mut registry = Registry::new(&wake, None);
-            let dev = Manifest::parse(&python("", ""));
-            registry.refuse(dev, "refused at boot".into(), PluginSource::Dev);
-            assert_eq!(
-                admitted_by(&python("", ""), &[], &registry).unwrap_err(),
-                "`id` `mine` is a plugin this build or TAJI_PLUGINS holds: give this plugin an id of its own"
+        fn a_key_posted_replaced_by_a_seal_or_typed_with_no_sign_in_is_refused() {
+            let host = "\"api.example.com\"";
+            let posts = sign_in(host, "posts = [\"https://api.example.com/orders\"]\n");
+            let seal = sign_in(
+                host,
+                "seal = [{ url = \"https://api.example.com/token\", fields = [\"/key\"] }]\n",
             );
-        }
-
-        #[test]
-        fn a_verb_is_refused() {
-            let verb = "\n[[kernel.verbs]]\nroute = \"mine/go\"\ndescription = \"Goes.\"\nschema = { type = \"object\" }\n";
-            assert_eq!(
-                refused(&python("", verb)),
-                "[[kernel.verbs]] `mine/go`: a written plugin adds no verb; it serves its products, read as `get/mine.<name>`, so drop the row"
-            );
-        }
-
-        #[test]
-        fn a_python_lock_is_refused() {
-            assert_eq!(
-                refused(&python("", "lock = \"requirements.txt\"\n")),
-                "[process.python] `lock` `requirements.txt`: the kernel resolves a written plugin's lock, so declare its `packages` and drop `lock`"
-            );
-        }
-
-        #[test]
-        fn a_link_without_sign_in_is_refused() {
-            assert_eq!(
-                refused(&python("", &format!("{LEVELS}{LINK}"))),
-                "[[link]] `mine` links no key without [sign_in]: declare [sign_in] for the key it types, or drop [[link]]"
-            );
-            let keyed = format!("{LEVELS}{LINK}{}", sign_in("\"api.example.com\"", ""));
+            for (case, tables, said) in [
+                (
+                    "posted",
+                    posts,
+                    "[sign_in] `posts`: a written source's key rides a `GET` or its `seal` url's `POST` alone, so drop `posts`",
+                ),
+                (
+                    "replaced by a seal",
+                    seal,
+                    "taji-plugin.toml: sign_in: a seal may not replace key",
+                ),
+                (
+                    "typed with no [sign_in]",
+                    LINK.to_owned(),
+                    "[[link]] `mine` links no key without [sign_in]: declare [sign_in] for the key it types, or drop [[link]]",
+                ),
+            ] {
+                assert_eq!(
+                    refused(&python("", &format!("{LEVELS}{tables}"))),
+                    said,
+                    "{case}"
+                );
+            }
+            let keyed = format!("{LEVELS}{LINK}{}", sign_in(host, ""));
             admitted(&python("", &keyed), &[]).expect("with [sign_in]");
         }
 
         #[test]
-        fn an_indicator_is_refused() {
-            let row = "\n[[kernel.indicators]]\nname = \"mine_ratio\"\nsource = \"indicators/mine_ratio.rs\"\n";
-            assert_eq!(
-                refused(&python("", row)),
-                "[[kernel.indicators]] `mine_ratio`: a written indicator is posted to `desk/<id>/indicators/write`, so drop the row"
-            );
-        }
-
-        #[test]
-        fn a_skill_is_refused() {
-            assert_eq!(
-                refused(&python("skill = [\"SKILL.md\"]\n", "")),
-                "`skill`: a written plugin's text would reach the agent with nobody reading it first, so drop `skill`"
-            );
-        }
-
-        #[test]
-        fn a_written_plugin_declaring_desk_records_is_refused() {
-            assert_eq!(
-                refused(&python("desk_records = true\n", "")),
-                "`desk_records`: the kernel keeps no folder per desk for a written plugin, so drop `desk_records`"
-            );
-            admitted(&python("desk_records = false\n", ""), &[]).expect("false is its absence");
-        }
-
-        #[test]
-        fn a_written_plugin_declaring_orders_is_refused() {
-            let orders = "\n[orders]\nclasses = [\"equity\"]\nkinds = [\"limit\"]\nreprice = false\nruns = [\"process\"]\n";
-            assert_eq!(
-                refused(&python("", orders)),
-                "[orders]: a written plugin proposes no strategy, which only a plugin you consent to may, so drop [orders]"
-            );
-        }
-
-        #[test]
-        fn a_written_plugin_declaring_notices_is_refused() {
-            assert_eq!(
-                refused(&python("notices = true\n", "")),
-                "`notices`: a written plugin raises no notice in Taji's window, so drop `notices`"
-            );
-            admitted(&python("notices = false\n", ""), &[]).expect("false is its absence");
-        }
-
-        #[test]
-        fn a_written_plugin_granted_desk_documents_is_refused() {
+        fn a_key_or_a_row_only_an_installed_plugin_may_have_is_refused_naming_it() {
             let grants = |desks: &str| {
                 format!("\n[grants]\nreads = [\"bars\"]\ndesks = [{desks}]\n{LEVELS}")
             };
-            assert_eq!(
-                refused(&python("", &grants("\"documents\""))),
-                "[grants] `desks`: a written plugin reads no desk's documents, which an installed plugin is granted only at your consent, so drop `desks`"
-            );
-            admitted(&python("", &grants("")), &[]).expect("empty is its absence");
-        }
-
-        #[test]
-        fn a_written_plugin_declaring_fields_is_refused() {
-            let row = "\n[[kernel.fields]]\nnode = \"desk/{desk}\"\nkey = \"mine\"\n";
-            assert_eq!(
-                refused(&python("", row)),
-                "[[kernel.fields]] `mine`: a written plugin adds no key to the root or a desk; it serves its products, read as `get/mine.<name>`, so drop the row"
-            );
-        }
-
-        #[test]
-        fn a_written_plugin_declaring_a_bound_node_is_refused() {
             let node = |path: &str| {
                 format!("\n[[kernel.nodes]]\npath = \"{path}\"\ndescription = \"Levels.\"\n")
             };
-            assert_eq!(
-                refused(&python("", &node("desk/{desk}/mine/levels"))),
-                "[[kernel.nodes]] `desk/{desk}/mine/levels` holds `{`: a written plugin's node is the one value it sets, so name a path without `{`"
-            );
-            admitted(&python("", &node("mine/levels")), &[]).expect("an unbound node");
-        }
-
-        #[test]
-        fn a_written_plugin_declaring_sidecars_is_refused() {
-            let row = "\n[[sidecars]]\nname = \"feed\"\nrun = [\"feed.py\"]\n";
-            assert_eq!(
-                refused(&python("", row)),
-                "[[sidecars]] `feed`: a written plugin runs no helper beside its process, so drop the row"
-            );
-        }
-
-        #[test]
-        fn a_written_plugin_declaring_start_boot_is_refused() {
-            let boot =
-                python("", "").replace("[\"main.py\"]\n", "[\"main.py\"]\nstart = \"boot\"\n");
-            assert_eq!(
-                refused(&boot),
-                "[process] `start` `boot`: a written plugin starts at the first call that reads it, so drop `start`"
-            );
-            let call =
-                python("", "").replace("[\"main.py\"]\n", "[\"main.py\"]\nstart = \"call\"\n");
-            admitted(&call, &[]).expect("`call` is when every written plugin starts");
-        }
-
-        #[test]
-        fn a_written_plugin_declaring_children_is_refused() {
-            assert_eq!(
-                refused(&python("", "\n[process.children]\nmax = 2\n")),
-                "[process.children]: a written plugin asks for no program beside its process, so drop [process.children]"
-            );
+            for (toml, said) in [
+                (
+                    python("", &grants("\"documents\"")),
+                    "[grants] `desks`: a written plugin reads no desk's documents, which an installed plugin is granted only at your consent, so drop `desks`",
+                ),
+                (
+                    python("skill = [\"SKILL.md\"]\n", ""),
+                    "`skill`: a written plugin's text would reach the agent with nobody reading it first, so drop `skill`",
+                ),
+                (
+                    python("desk_records = true\n", ""),
+                    "`desk_records`: the kernel keeps no folder per desk for a written plugin, so drop `desk_records`",
+                ),
+                (
+                    python("notices = true\n", ""),
+                    "`notices`: a written plugin raises no notice in Taji's window, so drop `notices`",
+                ),
+                (
+                    python(
+                        "",
+                        "\n[[kernel.indicators]]\nname = \"mine_ratio\"\nsource = \"indicators/mine_ratio.rs\"\n",
+                    ),
+                    "[[kernel.indicators]] `mine_ratio`: a written indicator is posted to `desk/<id>/indicators/write`, so drop the row",
+                ),
+                (
+                    python(
+                        "",
+                        "\n[[kernel.fields]]\nnode = \"desk/{desk}\"\nkey = \"mine\"\n",
+                    ),
+                    "[[kernel.fields]] `mine`: a written plugin adds no key to the root or a desk; it serves its products, read as `get/mine.<name>`, so drop the row",
+                ),
+                (
+                    python("", &node("desk/{desk}/mine/levels")),
+                    "[[kernel.nodes]] `desk/{desk}/mine/levels` holds `{`: a written plugin's node is the one value it sets, so name a path without `{`",
+                ),
+                (
+                    python(
+                        "",
+                        "\n[[ui.items]]\nslot = \"chart.menu@1\"\nid = \"mine.mark\"\nlabel = \"Mark\"\norder = 0\n",
+                    ),
+                    "[[ui.items]] `mine.mark`: a written plugin adds no items; a [[ui.layers]] row on Taji's renderer draws its product, so drop [[ui.items]]",
+                ),
+            ] {
+                assert_eq!(refused(&toml), said);
+            }
+            for (case, toml) in [
+                ("no desk granted", python("", &grants(""))),
+                ("no desk records", python("desk_records = false\n", "")),
+                ("no notices", python("notices = false\n", "")),
+                ("an unbound node", python("", &node("mine/levels"))),
+            ] {
+                admitted(&toml, &[]).unwrap_or_else(|why| panic!("{case}: {why}"));
+            }
         }
 
         const PANE: &str = "\n[[ui.panes]]\nkind = \"mine.board\"\nlabel = \"Board\"\n";
         const ENTRY: (&str, &str) = ("ui/plugin.tsx", "");
 
         #[test]
-        fn a_pane_alone_or_beside_a_backend_is_admitted() {
-            let m = admitted(&format!("{HEAD}{PANE}"), &[ENTRY]).expect("a pane alone");
+        fn a_pane_is_admitted_with_its_entry_and_refused_without_it_or_with_a_packed_panes_file() {
+            let alone = format!("{HEAD}{PANE}");
+            let m = admitted(&alone, &[ENTRY]).expect("a pane alone");
             assert!(m.process.is_none());
             admitted(&bun(PANE), &[ENTRY]).expect("beside a TypeScript backend");
             admitted(&python("", PANE), &[ENTRY]).expect("beside a Python backend");
+            assert_eq!(
+                refused(&alone),
+                "[[ui.panes]] `mine.board` is drawn by `ui/plugin.tsx`, which this write does not hold: write it, its default export `definePlugin(...)`"
+            );
+            for path in ["ui/index.js", "ui/index.css", "UI/Index.js"] {
+                assert_eq!(
+                    admitted(&alone, &[ENTRY, (path, "")]).unwrap_err(),
+                    format!(
+                        "`{path}` is a packed pane's file: a written pane is `ui/plugin.tsx`, which the kernel transforms, so leave it out"
+                    ),
+                );
+            }
+            assert!(
+                admitted(&bun(""), &[("ui/index.js", "")]).is_err(),
+                "with no pane too"
+            );
         }
 
         #[test]
@@ -5082,187 +5017,112 @@ marks = [
         }
 
         #[test]
-        fn a_pane_without_its_entry_is_refused_naming_it() {
-            assert_eq!(
-                refused(&format!("{HEAD}{PANE}")),
-                "[[ui.panes]] `mine.board` is drawn by `ui/plugin.tsx`, which this write does not hold: write it, its default export `definePlugin(...)`"
-            );
-        }
-
-        #[test]
-        fn a_packed_panes_file_is_refused_naming_it() {
-            for path in ["ui/index.js", "ui/index.css", "UI/Index.js"] {
-                assert_eq!(
-                    admitted(&format!("{HEAD}{PANE}"), &[ENTRY, (path, "")]).unwrap_err(),
-                    format!(
-                        "`{path}` is a packed pane's file: a written pane is `ui/plugin.tsx`, which the kernel transforms, so leave it out"
-                    ),
-                );
-            }
-            assert!(
-                admitted(&bun(""), &[("ui/index.js", "")]).is_err(),
-                "with no pane too"
-            );
-        }
-
-        #[test]
-        fn a_menu_item_is_refused() {
-            let item = "\n[[ui.items]]\nslot = \"chart.menu@1\"\nid = \"mine.mark\"\nlabel = \"Mark\"\norder = 0\n";
-            assert_eq!(
-                refused(&python("", item)),
-                "[[ui.items]] `mine.mark`: a written plugin adds no items; a [[ui.layers]] row on Taji's renderer draws its product, so drop [[ui.items]]"
-            );
-        }
-
-        #[test]
-        fn a_layer_on_a_renderer_of_its_own_is_refused() {
-            let layer = LAYER.replace("taji.levels", "ui/walls.js");
-            assert_eq!(
-                refused(&python("", &format!("{LEVELS}{layer}"))),
-                "[[ui.layers]] `mine.walls` draws with `ui/walls.js`, a renderer of its own: name Taji's renderer for a values product, or taji.marks with `marks` over its columns"
-            );
-        }
-
-        #[test]
-        fn a_layer_with_a_shader_is_refused() {
-            let layer = format!("{LAYER}slot = \"foot\"\nshader = \"ui/walls.wgsl\"\n")
-                .replace("taji.levels", "taji.columns");
-            assert_eq!(
-                refused(&python("", &format!("{LEVELS}{layer}"))),
-                "[[ui.layers]] `mine.walls` declares the shader `ui/walls.wgsl`: drop `shader`, and Taji's renderer draws it"
-            );
-        }
-
-        #[test]
-        fn a_run_that_is_not_its_languages_script_is_refused() {
-            assert_eq!(
-                refused(&python("", "").replace("main.py", "main")),
-                "[process.python] runs a `.py` script; `run[0]` is `main`: name the script, as `run = [\"main.py\"]`"
-            );
-            assert!(
-                refused(&bun("").replace("main.ts", "main.js")).contains(
-                    "[process.bun] runs a `.ts` script; `run[0]` is `main.js`: name the script, as `run = [\"main.ts\"]`"
-                )
-            );
-        }
-
-        #[test]
-        fn neither_runtime_is_refused() {
+        fn a_process_off_one_languages_script_and_packages_by_name_is_refused() {
             let neither = "[process.python] or [process.bun]: a written plugin runs on one, or draws a pane alone, and this one does neither, so declare `[process]` with `run = [\"main.py\"]` and `[process.python]`, or `run = [\"main.ts\"]` and `[process.bun]`, or drop `[process]` and declare [[ui.panes]]";
-            let bare = format!("{HEAD}\n[process]\nrun = [\"main.py\"]\n");
-            assert_eq!(refused(&bare), neither);
-            assert_eq!(refused(HEAD), neither, "no [process] at all");
+            for (case, toml, said) in [
+                (
+                    "neither language",
+                    format!("{HEAD}\n[process]\nrun = [\"main.py\"]\n"),
+                    neither,
+                ),
+                ("no [process] at all", HEAD.to_owned(), neither),
+                (
+                    "Python on no script",
+                    python("", "").replace("main.py", "main"),
+                    "[process.python] runs a `.py` script; `run[0]` is `main`: name the script, as `run = [\"main.py\"]`",
+                ),
+                (
+                    "a lock",
+                    python("", "lock = \"requirements.txt\"\n"),
+                    "[process.python] `lock` `requirements.txt`: the kernel resolves a written plugin's lock, so declare its `packages` and drop `lock`",
+                ),
+            ] {
+                assert_eq!(refused(&toml), said, "{case}");
+            }
+            // The parser's own, among its words.
+            for (case, toml, said) in [
+                (
+                    "TypeScript on no script",
+                    bun("").replace("main.ts", "main.js"),
+                    "[process.bun] runs a `.ts` script; `run[0]` is `main.js`: name the script, as `run = [\"main.ts\"]`",
+                ),
+                (
+                    "both languages",
+                    format!("{}\n[process.bun]\n", python("", "")),
+                    "holds both `python` and `bun`",
+                ),
+                (
+                    "a package by its URL",
+                    python("", "packages = [\"x @ https://example.com/x.whl\"]\n"),
+                    "`packages[0]` is `x @ https://example.com/x.whl`, a URL",
+                ),
+            ] {
+                let why = refused(&toml);
+                assert!(why.contains(said), "{case}: {why}");
+            }
         }
 
         #[test]
-        fn both_runtimes_are_refused() {
-            assert!(
-                refused(&format!("{}\n[process.bun]\n", python("", "")))
-                    .contains("holds both `python` and `bun`")
-            );
-        }
-
-        #[test]
-        fn a_package_that_is_no_requirement_by_name_is_refused() {
-            assert!(
-                refused(&python(
-                    "",
-                    "packages = [\"x @ https://example.com/x.whl\"]\n"
-                ))
-                .contains("`packages[0]` is `x @ https://example.com/x.whl`, a URL")
-            );
-        }
-
-        #[test]
-        fn sign_in_posts_is_refused() {
-            let posts = sign_in(
-                "\"api.example.com\"",
-                "posts = [\"https://api.example.com/orders\"]\n",
-            );
-            assert_eq!(
-                refused(&python("", &format!("{LEVELS}{posts}"))),
-                "[sign_in] `posts`: a written source's key rides a `GET` or its `seal` url's `POST` alone, so drop `posts`"
-            );
-        }
-
-        #[test]
-        fn a_seal_of_a_typed_field_is_refused() {
-            let seal = sign_in(
-                "\"api.example.com\"",
-                "seal = [{ url = \"https://api.example.com/token\", fields = [\"/key\"] }]\n",
-            );
-            assert_eq!(
-                refused(&python("", &format!("{LEVELS}{seal}"))),
-                "taji-plugin.toml: sign_in: a seal may not replace key"
-            );
-        }
-
-        #[test]
-        fn a_core_product_in_sources_is_refused() {
+        fn a_source_reading_a_product_not_its_own_is_refused() {
             let quotes = LEVELS.replace(
                 "{ class = \"equity\", product = \"mine.levels\", span = \"history\" }",
                 "{ class = \"equity\", product = \"mine.levels\", span = \"history\" }, { class = \"equity\", product = \"quotes\", span = \"live\", delay_s = 0 }",
             );
-            assert_eq!(
-                refused(&python("", &quotes)),
-                "[[sources]] `mine` reads `quotes`, a core hub product: a written source serves its own [[products]] alone, as `mine.<name>`"
-            );
-        }
-
-        #[test]
-        fn a_source_reading_a_product_of_no_row_of_its_own_is_refused() {
-            for product in ["mine.level", "other.levels"] {
-                let read = LEVELS.replacen(
+            let renamed = |product: &str| {
+                LEVELS.replacen(
                     "product = \"mine.levels\"",
                     &format!("product = \"{product}\""),
                     1,
-                );
+                )
+            };
+            for (tables, read) in [
+                (quotes, "`quotes`, a core hub product"),
+                (
+                    renamed("mine.level"),
+                    "`mine.level`, no [[products]] row of `mine`'s",
+                ),
+                (
+                    renamed("other.levels"),
+                    "`other.levels`, no [[products]] row of `mine`'s",
+                ),
+            ] {
                 assert_eq!(
-                    refused(&python("", &read)),
+                    refused(&python("", &tables)),
                     format!(
-                        "[[sources]] `mine` reads `{product}`, no [[products]] row of `mine`'s: a written source serves its own [[products]] alone, as `mine.<name>`"
+                        "[[sources]] `mine` reads {read}: a written source serves its own [[products]] alone, as `mine.<name>`"
                     )
                 );
             }
         }
 
         #[test]
-        fn a_wildcard_host_is_refused() {
-            assert_eq!(
-                refused(&python("", "\n[grants.net]\nhosts = [\"*.example.com\"]\n")),
-                "[grants.net] `hosts` holds `*.example.com`, a wildcard: name each host it reaches, as `api.example.com`"
-            );
-            assert_eq!(
-                refused(&python(
-                    "",
-                    &format!("{LEVELS}{}", sign_in("\"*.example.com\"", ""))
-                )),
-                "taji-plugin.toml: sign_in: hosts takes no *.suffix"
-            );
-        }
-
-        #[test]
-        fn an_address_is_refused() {
-            assert_eq!(
-                refused(&python(
-                    "",
-                    "\n[grants.net]\nhosts = [\"203.0.113.7:443\"]\n"
-                )),
-                "net.hosts under [grants] in taji-plugin.toml: \"203.0.113.7:443\" is an address: a plugin written on this machine names each host it reaches by its DNS name, as \"api.example.com\""
-            );
-            let private = sign_in("\"10.0.0.7:8080\"", "");
-            assert_eq!(
-                refused(&python("", &format!("{LEVELS}{private}"))),
-                "taji-plugin.toml: sign_in: 10.0.0.7:8080: plain http and ws reach a loopback address alone"
-            );
-        }
-
-        #[test]
-        fn a_host_off_the_proxys_rules_is_refused() {
-            assert_eq!(
-                refused(&python("", "\n[grants.net]\nhosts = [\"127.1\"]\n")),
-                "net.hosts under [grants] in taji-plugin.toml: \"127.1\" is neither a DNS name, `*.` and a name, nor an \"ip:port\" literal"
-            );
+        fn a_wildcard_an_address_or_a_host_off_the_proxys_rules_is_refused() {
+            let granted = |host: &str| format!("\n[grants.net]\nhosts = [\"{host}\"]\n");
+            let signed = |host: &str| format!("{LEVELS}{}", sign_in(&format!("\"{host}\""), ""));
+            for (tables, said) in [
+                (
+                    granted("*.example.com"),
+                    "[grants.net] `hosts` holds `*.example.com`, a wildcard: name each host it reaches, as `api.example.com`",
+                ),
+                (
+                    signed("*.example.com"),
+                    "taji-plugin.toml: sign_in: hosts takes no *.suffix",
+                ),
+                (
+                    granted("203.0.113.7:443"),
+                    "net.hosts under [grants] in taji-plugin.toml: \"203.0.113.7:443\" is an address: a plugin written on this machine names each host it reaches by its DNS name, as \"api.example.com\"",
+                ),
+                (
+                    signed("10.0.0.7:8080"),
+                    "taji-plugin.toml: sign_in: 10.0.0.7:8080: plain http and ws reach a loopback address alone",
+                ),
+                (
+                    granted("127.1"),
+                    "net.hosts under [grants] in taji-plugin.toml: \"127.1\" is neither a DNS name, `*.` and a name, nor an \"ip:port\" literal",
+                ),
+            ] {
+                assert_eq!(refused(&python("", &tables)), said, "{tables}");
+            }
         }
 
         /// Decision 14: the stand-in vendor a debug kernel's gate reaches.
@@ -5281,7 +5141,7 @@ marks = [
         }
 
         #[test]
-        fn a_venues_host_is_refused() {
+        fn a_venues_host_or_a_claim_the_kernel_serves_is_refused() {
             let (wake, _) = crate::data::wake_lanes();
             let mut registry = Registry::new(&wake, None);
             registry.add(Arc::new(crate::plugin::tests::Brokery), &wake, None);
@@ -5290,36 +5150,41 @@ marks = [
                 admitted_by(&toml, &[], &registry).unwrap_err(),
                 "plugin mine: `api.brokery.example` names api.brokery.example, a host of the venue brokery, which only the venue reaches"
             );
+            assert_eq!(
+                refused(&python("claims = [\"desk\"]\n", "")),
+                "plugin mine: claims `desk`, which the kernel serves"
+            );
         }
 
         #[test]
-        fn a_package_json_under_python_is_refused_but_beside_a_pane() {
+        fn a_package_json_stands_beside_the_manifest_alone_and_under_python_for_a_pane_alone() {
             assert_eq!(
                 admitted(&python("", ""), &[("package.json", "{}")]).unwrap_err(),
                 "`package.json` declares npm packages, which a [process.python] plugin lays for a pane alone: declare its packages in [process.python] `packages` and leave `package.json` out"
             );
             admitted(&python("", PANE), &[ENTRY, ("package.json", "{}")])
                 .expect("the pane's packages");
-            assert_eq!(
-                admitted(&python("", PANE), &[ENTRY, ("lib/package.json", "{}")]).unwrap_err(),
-                "`lib/package.json`: a written plugin's one package.json is `package.json`, beside taji-plugin.toml, so move its `dependencies` there"
-            );
-        }
-
-        #[test]
-        fn a_package_json_but_beside_the_manifest_is_refused() {
-            for path in ["lib/package.json", "Package.json"] {
+            for (toml, more) in [
+                (python("", PANE), &[("lib/package.json", "{}"), ENTRY][..]),
+                (bun(""), &[("lib/package.json", "{}")][..]),
+                (bun(""), &[("Package.json", "{}")][..]),
+            ] {
+                let path = more[0].0;
                 assert_eq!(
-                    admitted(&bun(""), &[(path, "{}")]).unwrap_err(),
+                    admitted(&toml, more).unwrap_err(),
                     format!(
                         "`{path}`: a written plugin's one package.json is `package.json`, beside taji-plugin.toml, so move its `dependencies` there"
-                    )
+                    ),
+                    "{toml}"
                 );
             }
         }
 
         #[test]
-        fn a_package_json_that_is_no_object_is_refused() {
+        fn a_package_json_holds_known_members_and_registry_names_at_semver_ranges_alone() {
+            let full = r#"{"name": "mine", "version": "1.0.0", "private": true, "type": "module", "description": "Mine.", "dependencies": {"left-pad": "^1.3.0", "JSONStream": "^1.3.5", "@scope/name": ">=1.2 <2 || 3.x", "pinned": "1.0.0-beta.2+b7", "any": "*", "span": "1.2.0 - 1.4"}}"#;
+            admitted(&bun(LEVELS), &[("package.json", full)]).expect("every member and range");
+
             assert!(package("{").starts_with("`package.json` is no JSON: "));
             assert_eq!(
                 package("[]"),
@@ -5329,10 +5194,6 @@ marks = [
                 package(r#"{"dependencies": ["left-pad"]}"#),
                 "`package.json`'s `dependencies` is no object: map each package to its range, as `{\"left-pad\": \"^1.3.0\"}`"
             );
-        }
-
-        #[test]
-        fn a_package_json_member_of_its_own_is_refused() {
             for member in ["scripts", "devDependencies", "imports", "workspaces"] {
                 assert_eq!(
                     package(&format!(r#"{{"{member}": {{}}}}"#)),
@@ -5341,10 +5202,6 @@ marks = [
                     )
                 );
             }
-        }
-
-        #[test]
-        fn a_dependency_that_is_no_registry_range_is_refused() {
             for range in [
                 "file:../x",
                 "link:../x",
@@ -5368,10 +5225,6 @@ marks = [
                 package(r#"{"dependencies": {"x": 1}}"#),
                 "`package.json`'s `dependencies` gives `x` 1, no registry semver range: give one, as `^1.3.0`"
             );
-        }
-
-        #[test]
-        fn a_dependency_that_is_no_registry_name_is_refused() {
             for name in ["../x", "left pad", "a:b", "_x", ".x", "@scope", "@/x"] {
                 assert_eq!(
                     package(&format!(r#"{{"dependencies": {{"{name}": "^1.0.0"}}}}"#)),
@@ -5380,14 +5233,6 @@ marks = [
                     )
                 );
             }
-        }
-
-        #[test]
-        fn what_the_registry_refuses_is_refused_after() {
-            assert_eq!(
-                refused(&python("claims = [\"desk\"]\n", "")),
-                "plugin mine: claims `desk`, which the kernel serves"
-            );
         }
     }
 }
