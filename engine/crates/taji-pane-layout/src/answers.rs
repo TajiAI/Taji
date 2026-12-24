@@ -265,6 +265,13 @@ mod tests {
         for (case, apart, refocused, ended, kept) in [
             ("seconds apart", 1, &[(HELD, 0)][..], 1, 0),
             ("in one second", 0, &[(2, 0), (HELD, 1)][..], 0, 1),
+            (
+                "in one second, the first refocused",
+                0,
+                &[(HELD, 0)][..],
+                1,
+                0,
+            ),
         ] {
             let (mut desks, id) = desks();
             let mut ids: Vec<u32> = Vec::new();
