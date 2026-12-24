@@ -10,7 +10,7 @@
     "test:watch": "bun test --watch"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "2.5.0",
+    "@modelcontextprotocol/server": "2.6.0",
     "@taji/wire": "workspace:*",
     "add-mcp": "2.8.0",
     "ajv": "8.20.0",
@@ -18,8 +18,8 @@
     "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.5.0",
-    "@types/bun": "1.4.5",
-    "typescript": "7.0.2"
+    "@modelcontextprotocol/client": "2.6.0",
+    "@types/bun": "1.5.0",
+    "typescript": "7.1.2"
   }
 }
