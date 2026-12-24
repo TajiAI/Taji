@@ -5018,9 +5018,9 @@ impl TradingModel {
     }
 
     /// Run `place`, the place of `id`, until this account's journal holds the
-    /// order `id` or the place ends, `Some` its answer; what is left of it runs
-    /// on in its own task. A door answers after this, so its answer means the
-    /// order survives a crash.
+    /// order `id` or the place ends without one, `Some` its answer; what is left
+    /// of it runs on in its own task. A door answers after this, so its answer
+    /// means the order survives a crash.
     pub async fn launch<T: Send + 'static>(
         &self,
         id: Uuid,
@@ -5031,7 +5031,11 @@ impl TradingModel {
         };
         tokio::select! {
             biased;
-            ended = &mut place => Some(ended),
+            // An order the venue may hold is never answered as refused.
+            ended = &mut place => match handle.filed(id).await {
+                Ok(Some(Filed::Received(_))) => None,
+                _ => Some(ended),
+            },
             Ok(Filed::Received(_)) = handle.await_filed(id) => {
                 let launched = self.launched.clone();
                 launched.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -26200,6 +26204,25 @@ mod tests {
             let _ = placing.place_staged(staged, false, Actor::Human, id).await;
         };
         model.launch(id, Box::pin(place)).await;
+    }
+
+    /// A place that ends refused with its order in the journal is no refusal: the venue may hold it.
+    #[tokio::test]
+    async fn a_place_ended_with_its_order_journaled_is_answered_by_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model(dir.path()).await;
+        let (journaled, unsent) = (
+            taji_types::ids::mint("intent"),
+            taji_types::ids::mint("intent"),
+        );
+        launched_limit(&model, journaled).await;
+        model.settle().await;
+        let ended = |id| model.launch(id, Box::pin(async { "the venue did not accept the entry" }));
+        assert_eq!(ended(journaled).await, None);
+        assert_eq!(
+            ended(unsent).await,
+            Some("the venue did not accept the entry")
+        );
     }
 
     /// drill-trade-7: a cancel-all sent once a place has answered, its POST still out, cancels

@@ -950,7 +950,6 @@ pub fn payload(
         ));
     }
     let (clock, open) = (equity_session(now), taji_trading::next_open_words(now));
-    let venue = venue_name(&order.account);
     let header = header(&face, &staged.symbol);
     let Face {
         instrument,
@@ -1020,33 +1019,7 @@ pub fn payload(
             stats: stats(&order.kind, staged, size, qty, order.ref_price, per_point),
             gate: gate_rows(order, staged, waits),
             legs: legs(staged, drops.as_deref(), held.as_deref()),
-            notice: {
-                let session = if waits.is_some() {
-                    Some(format!(
-                        "{venue} can't attach take-profit/stop-loss to extended-hours orders. \
-                         This bracket goes live at the open, {open}."
-                    ))
-                } else {
-                    (whole && staged.queues_for_open(clock)).then(|| match staged.inferred.exec {
-                        Exec::Stp | Exec::StpLmt => format!(
-                            "{venue} holds this stop until the open, {open}; it can't trigger before then."
-                        ),
-                        // The person chose the regular session: the venue is not the reason.
-                        _ if staged.session == Some(EquitySession::Regular) => {
-                            format!("It queues for the open, {open}.")
-                        }
-                        _ => format!(
-                            "{venue} takes this order in the regular session only. \
-                             It queues for the open, {open}."
-                        ),
-                    })
-                };
-                let held = broken.map(|row| break_notice(row, instrument, &order.account));
-                match (session, held) {
-                    (Some(s), Some(h)) => Some(format!("{s} {h}")),
-                    (s, h) => s.or(h),
-                }
-            },
+            notice: notice(staged, &order.account, whole, broken, now),
             send,
             drops,
             discard: "Discard",
@@ -1064,6 +1037,60 @@ pub fn payload(
             .and_then(|limit| against(ticks.as_ref(), staged.inferred.side, limit, quote.as_ref())),
         quote,
     })))
+}
+
+/// The ticket's line on an order as it is sent, `whole` whether its row takes every pair: when the venue
+/// first works it, where that is not now, then a spread's exits Taji holds or its instrument's open break.
+#[must_use]
+pub fn notice(
+    staged: &Draft,
+    account: &str,
+    whole: bool,
+    broken: Option<&BreakRow>,
+    now: jiff::Timestamp,
+) -> Option<String> {
+    let (clock, open) = (equity_session(now), taji_trading::next_open_words(now));
+    let venue = venue_name(account);
+    let queues = whole && staged.queues_for_open(clock);
+    let session = if !staged.legs.is_empty() {
+        queues.then(|| {
+            format!(
+                "{venue} takes this order in the regular session only. It queues for the open, {open}."
+            )
+        })
+    } else if whole && staged.waits_for_open(clock) {
+        Some(format!(
+            "{venue} can't attach take-profit/stop-loss to extended-hours orders. \
+             This bracket goes live at the open, {open}."
+        ))
+    } else {
+        queues.then(|| match staged.inferred.exec {
+            Exec::Stp | Exec::StpLmt => format!(
+                "{venue} holds this stop until the open, {open}; it can't trigger before then."
+            ),
+            // The person chose the regular session: the venue is not the reason.
+            _ if staged.session == Some(EquitySession::Regular) => {
+                format!("It queues for the open, {open}.")
+            }
+            _ => format!(
+                "{venue} takes this order in the regular session only. \
+                 It queues for the open, {open}."
+            ),
+        })
+    };
+    let beside = if staged.legs.is_empty() {
+        broken.map(|row| break_notice(row, &staged.symbol.key(), account))
+    } else {
+        (!staged.exits.is_empty()).then(|| {
+            format!(
+                "Taji holds this spread's exits itself, at every venue, and only while Taji runs; {venue} rests the entry only."
+            )
+        })
+    };
+    match (session, beside) {
+        (Some(s), Some(b)) => Some(format!("{s} {b}")),
+        (s, b) => s.or(b),
+    }
 }
 
 /// `price` against `quote`'s side `side` trades at, in whole ticks of
@@ -1195,14 +1222,6 @@ fn spread_payload(
     track: Option<TrackFace>,
     ticks: Option<Ticks>,
 ) -> Ticket {
-    let clock = equity_session(now);
-    let session = staged.queues_for_open(clock).then(|| {
-        format!(
-            "{} takes this order in the regular session only. It queues for the open, {}.",
-            venue_name(&order.account),
-            taji_trading::next_open_words(now)
-        )
-    });
     let header = spread_header(&face);
     let Face {
         instrument,
@@ -1216,16 +1235,6 @@ fn spread_payload(
     let exits: &[intent::Tranche] = match &order.kind {
         OrderKind::Spread { exits, .. } => exits,
         OrderKind::Order { .. } => &[],
-    };
-    let held = (!exits.is_empty()).then(|| {
-        format!(
-            "Taji holds this spread's exits itself, at every venue, and only while Taji runs; {} rests the entry only.",
-            venue_name(&order.account)
-        )
-    });
-    let notice = match (session, held) {
-        (Some(s), Some(h)) => Some(format!("{s} {h}")),
-        (s, h) => s.or(h),
     };
     let word = exec_word.to_lowercase();
     let legs = order
@@ -1318,7 +1327,7 @@ fn spread_payload(
             can_send: sendable(verdict, &route),
             route,
             actor: actor_face(&staged.actor),
-            controls: controls(staged, clock),
+            controls: controls(staged, equity_session(now)),
             stats,
             gate,
             send: format!(
@@ -1326,7 +1335,7 @@ fn spread_payload(
                 at_2dp(price)
             ),
             legs,
-            notice,
+            notice: notice(staged, &order.account, true, None, now),
             drops: None,
             discard: "Discard",
         },

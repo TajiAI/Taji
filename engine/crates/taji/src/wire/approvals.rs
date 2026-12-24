@@ -55,8 +55,9 @@ pub struct Approval {
     route: String,
     /// What the verb is sent with, any verb's body: a `link` verb's only its `venue`, `provider`, `env`, `live`, `hours` and `approved`, `link/prefer`'s its `kind`, `class`, `product` and `value`, `link/account/alias`'s its `id` and `alias`, a strategy's `arm` its `digest` and its `resume` `{}`, every other field being sent on approval but never read back.
     body: Value,
+    /// The route and body approving sends.
     #[serde(skip)]
-    sent: Value,
+    sent: (String, Value),
     /// The scope that parked it, the one its approval sends it under.
     #[serde(skip)]
     scope: Scope,
@@ -199,6 +200,8 @@ pub struct ApprovalList<'a>(pub &'a [Approval]);
 pub struct Parked {
     pub route: String,
     pub body: Value,
+    /// The route and body approving sends in place of the act's own: the order a `draft/place` states, as built.
+    pub sent: Option<(String, Value)>,
     pub account: Option<String>,
     pub act: String,
     pub summary: String,
@@ -381,8 +384,8 @@ impl Approvals {
         let approval = Approval {
             id,
             body: shown(&parked.route, &parked.body),
+            sent: (parked.sent).unwrap_or_else(|| (parked.route.clone(), parked.body)),
             route: parked.route,
-            sent: parked.body,
             scope: parked.scope,
             account: parked.account,
             act: parked.act,
@@ -427,7 +430,7 @@ impl Approvals {
         now: i64,
         send: impl FnOnce(&str, &Value, Scope) -> Reply,
     ) -> Reply {
-        let (route, body, scope, account) = {
+        let ((route, body), scope, account) = {
             let mut held = self.lock(now);
             let approval = match pending(&mut held, id) {
                 Ok(approval) => approval,
@@ -436,7 +439,6 @@ impl Approvals {
             approval.state = State::Approved;
             approval.by = Some(by);
             (
-                approval.route.clone(),
                 approval.sent.clone(),
                 approval.scope,
                 approval.account.clone(),
@@ -687,6 +689,7 @@ mod tests {
         Parked {
             route: "trading/taji_sim/draft/place".into(),
             body: json!({ "rev": 1 }),
+            sent: None,
             account: Some("taji_sim".into()),
             act: "draft/place".into(),
             summary: "draft/place on taji_sim".into(),
@@ -716,6 +719,7 @@ mod tests {
         let parked = Parked {
             route: "link/venue/link".into(),
             body: asked.clone(),
+            sent: None,
             account: None,
             act: "link acme paper".into(),
             summary: "link acme paper".into(),
@@ -794,6 +798,7 @@ mod tests {
             let parked = Parked {
                 route: route.into(),
                 body: asked,
+                sent: None,
                 account: None,
                 act: route.into(),
                 summary: route.into(),

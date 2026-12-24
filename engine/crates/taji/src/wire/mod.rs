@@ -154,7 +154,7 @@
 //! | a verb, `<node>/<verb>` | JSON body; 200 `Changed`, `seq` set where its row names one: the `/ws/live` number of the last frame the verb sent, so a frame whose `seq` is at or past it covers the change (a verb that sends none names none); 400 `bad_ask` a bad word or body; 404 `no_node` no such node or verb; 409 `declined` the model's or the apply's refusal of an ask that parsed |
 //! | `POST /verb/trading/<acct>/draft/{stage,edit}` | `DraftStaging` or `DraftEdit`, the draft's own fields their `DraftTerms`: a key absent keeps it, `null` clears it, a value sets it (`session: null` returns it to the default: the clock's for a limit, regular otherwise; a chosen session is sent as chosen; a limit defaulted to the clock's extended hours carrying pairs is sent in the regular session, its bracket working from 09:30 ET, since no venue takes a bracket beside extended hours, and pairs beside a chosen extended or 24h session are 409 `extended_bracket`, the ticket's `controls` serving those chips and `exits` disabled with that `reason`, and its `outside_rth` the session the window's "Fill order outside RTH" sends, the one holding the hour: `24h` at night, else `extended`); `stage` takes them beside `{symbol, price, spot, side}`, `symbol` an item (`equity:RKLB`; bare text 400 naming `equity:<it>`), which the draft node's `symbol` echoes, and `edit` writes them onto the seated draft, naming `rev`, the draft's as the editor read it (the ticket's or the draft node's, or its own last `stage` or `edit` answer's): 409 `stale_draft` (`draft/place`'s refusal) once another seat replaced it, nothing edited. `stage` also takes `object`, the id of the chart drawing it came from, which the draft node carries until the next stage, and `replaces`, a working order's `intent_id` that `place` cancels first (the node's `replaces`, `null` absent; an `edit` keeps it): 409 `{"error": "not_working", "reason"}` unless it is an unfilled working order of the hand's or the agent's on the draft's symbol, no plan's (`<id> is the plan's; edit the plan`), not placed outside Taji (`<id> was placed outside Taji; reprice it, or cancel it`), not `the venue holds <id> inside a bracket group; reprice it, or cancel the group`, with no `reprice in flight`. `pairs` is `[{take?, stop}]`, each a price or `{unit, value}` off the anchor (`unit` `ticks`, `pct` of the anchor, `usd` over the pair's own share of the size, `balance_pct` of equity; whole ticks of the symbol's own increment, a take's the nearest and a stop's floored in every unit, so it never sits farther off than stated; 400 `<symbol> has no known tick; state a price` on a symbol whose tick Taji does not know (a crypto or forex pair); 400 `a pair's distance is above zero`, `<take\|stop> is under one tick`, `usd needs the contract's point value`, `balance_pct needs the account's equity`, `a risk budget sizes off the stops; state usd exits on a qty`), the quantity split evenly over them, the remainder on the first; at most one stop-only pair (the runner, sent as an OTO), and each leg on its side of the anchor (`price`, `spot` for a market entry): a Buy's take above it and its stop below, a Sell the reverse. `{stop, takes?, runner?}` is sugar in prices: one pair per take at that stop plus a stop-only runner unless `runner: false`, `stop` alone one stop-only pair. `order_type` (`limit`, `stop`, `stop_limit`, `market`, `trailing_stop` with `trail: {amount}`\|`{percent}`, `moo`, `moc`, `loo`, `loc`) OVERRULES the quadrant, which infers `limit` or `stop_limit` (`stop` off an equity); `limit` is a `stop_limit`'s limit price, unstated or `null` at the stop, which the draft node's `limit` reads (`null` off a stop limit); a future, an option or a pair takes `limit`, `stop` or `market` alone, and a pair's `tif` starts `GTC`. `risk_budget` sizes floor(budget ÷ the mean per-share distance to the stops); with none, `notional` sizes a crypto pair in dollars, floor(notional ÷ price) to the pair's step (eight decimals with none), the draft node carrying it, and a `qty` without it clears it. `risk_pct` is the budget as a percent of the row's equity, to the cent toward zero (400 `risk_pct is above zero`, `risk_pct needs the account's equity`, `risk_pct risks under one cent`; 400 `risk_budget or risk_pct`); `funds_pct` sets `qty` to that percent of the row's buying power for the class at the anchor, floored to the lot (a pair's step), clearing `risk_budget` and `notional` (400 `funds_pct is above zero`, `a spread is sized by sizes, not funds_pct`, `funds_pct needs buying power and a point value`, `funds_pct buys under one unit`; 400 `funds_pct or a size` beside `qty`, `notional`, `risk_budget` or `risk_pct`). An `edit`'s `side` flips the draft as a restage would: its shape kept, its pairs mirrored about its price (the spot for a market, moo or moc entry) unless `pairs` restates them, a stop limit's limit about its stop, its `chase` and `object` dropped (400 `a spread's side is its legs'`; 400 `side is buy or sell`). Every price lands on the instrument's ticks where Taji knows them, else the cent for an equity or option, else as given. An `edit` of `price` carries every pair and a stated limit by the entry's delta. `chase` `{every_secs, step, cap, then?}` as `orders/<class>/place` takes it, on a limit without pairs or `replaces` (400 `a chase takes no bracket`, `a replace takes no chase`, and `<acct> does not replace a <class> order` where the row cannot walk it); `place` holds it to the venue and the tick as that door does, framing the refusal `failed trading/<acct>/draft`; the draft node carries `chase`. `legs` (1 to 4 `{instrument, side, ratio, effect?}`, `kind.Spread.legs`' own spelling, options on `symbol`; else 400 `legs is 1 to 4 {instrument, side, ratio, effect?}`) makes the draft one spread at `net` (`{"Debit": <px>}`, `{"Credit": <px>}` or `"Even"`), `qty` its combos (default 1), or `sizes` the contracts per leg, the legs' ratios their quotient by the greatest common divisor and `qty` that divisor (400 `sizes is one whole count ≥ 1 per leg`, `sizes are a spread's`; 400 `sizes or qty`; an `edit` stating `sizes` without a `net` re-mids it), `tif`, `session` (default regular) and `chase` on its net: a `stage` with `legs` reads no `price` or `side`, and a stage stating no `net`, an `edit` naming `legs` without one, or `net: null` sets it at the legs' mid on its net tick (Taji's ladder for the contract, half away from zero; the cent with none), its word the mid's sign, answering once quoted (409 `declined` `no net quote: …`; on a live row a mid off an `indicative` or `delayed` feed is refused 409 `declined` `<provider> quotes these legs off its <feed> feed, not OPRA: state a net to rest a live spread`). 400 `a spread is 1 to 4 option legs on its symbol`, `a spread takes no pairs, risk_budget, notional or trail`, `a spread replaces no order`; the draft node carries `legs` and `net` (`[]` and `null` off a spread). A spread's `exits` `[{take?, stop}]` are net-priced, positive amounts in the net's word (a credit's stop above it and take below, a debit's the other way), the combos split evenly over them (the remainder on the first), and Taji supervises them on the net from the entry's first fill, as `orders/option/place`'s `Spread.exits`; they never move with the net: 400 `exits are a spread's; a single leg takes pairs`, `an even spread takes no exits`, `a credit's stop is above its net and its take below`, `a debit's stop is below its net and its take above`, `more exits than combos`, 400 `exits is [{take?, stop}]`; the node carries `exits` `[{take, stop, qty}]` (`[]` with none). 200 `DraftSeated`, the draft seated with its size re-derived; 400 the model's refusal, `one stop-only pair at most`, `a take rests past the entry`, `a stop rests past the entry`, `a trailing stop is day or gtc`, `<class> takes limit, stop or market`, `notional sizes a crypto pair`; 400 `price is a price` for `price: null`, `pairs or stop and takes` for both forms, `trailing_stop takes trail`. `track` (`"bid"`, `"mid"`, `"ask"`; `null` clears, absent keeps, a stage none) makes a limit's `price` (a spread's `net`) follow that side of its live quote, the ticket's `track` and `controls.track` reading it and the draft node's `track` echoing it, until the place: stating `price` or `net` as a value without `track`, or an `order_type` other than `limit`, clears it (`net: null`, `legs`, `sizes`, `side` and `qty` keep it), and `track` beside an `order_type` other than `limit`, or on a stage inferring another shape, is 400 `bad_ask` `track is a limit's or a spread's`. A `stage` stating `order_type` `stop` or `stop_limit` whose stop is through the market off the newest bid and ask of a live quote stream of the symbol (never a vendor read), a buy's under the ask or a sell's over the bid, is 409 `through_market` `Selected price isn't valid for this order type: a buy stop at <px> is under the ask <ask>`, nothing staged; no live stream, a delayed one, or no quote on the stop's side passes, the venue judging it; a `qty` at or under zero is 400 `bad_ask` (`qty is above zero`) before anything is staged; 409 `nothing_staged` on `edit` with no draft, 409 `live_intent`/`not_live`; 409 `one_click_off`/`settling`/`not_bound`. On the `agent` token a 2xx `stage` or `edit` records each Desk custom the token has read since its last order (`GET /read/approvals`' `origin`, peeked, not taken) as the ticket's `actor.origin` and frames `changed trading/<acct>/ticket`; a refused one records nothing. `stage` also takes `compare`, the agent's alone (400 `bad_ask` `compare is the agent's` on another token), a kept comparison's id (`desk/<id>/instruments/compare`'s `cmp-<n>`; 400 `bad_ask` `no compare <id>: compare again` once dropped, nothing staged), which a 2xx records as the ticket's `actor.instruments`, its `staged` the row the draft trades; an `edit` keeps it, one naming `side` drops it, and a stage without `compare` records none. Both take `rationale`, the agent's alone (400 `bad_ask` `rationale is the agent's` on another token), plain text up to 500 characters (400 `rationale is at most 500 characters`), served as the agent draft's `actor.rationale`; an `edit` without one keeps it, and one on a draft the user staged records none. |
 //! | `POST /verb/trading/<acct>/draft/clear` | `OneClick`: the staged draft dropped: 200 `Changed`, also when none was staged; 409 `one_click_off`/`settling`/`not_bound` |
-//! | `POST /verb/trading/<acct>/draft/place` | `DraftPlacing`, `rev` the staged draft's as the sender was shown it (the ticket's, or a `stage`/`edit` answer's): 400 `bad_ask` `draft/place names the draft's rev` without a uuid, 409 `expired` `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent` when it reaches the kernel past its `expires_ms`, the draft kept, judged as it arrives, so one held for approval is sent when approved, 409 `{"error": "stale_draft", "reason": "the draft changed since it was read; nothing placed"}` once another is staged or while a place is out on it, nothing framed; the draft read once here is what is placed, a tracking draft at the price it holds at the claim, which nothing re-prices while a place is out on it (a refused place releases the claim and tracking resumes). The live-intent rule, repeated (409 `live_intent`/`not_live`, `one_click_off`, `settling`): a staged draft's own `live` authorizes nothing. `intent_id`, a UUIDv7 the sender mints (another version 400 `bad_ask` `intent_id is a UUIDv7 the sender mints`), is the id the order goes out under, the kernel minting one where it is omitted: a repeat whose order Taji has recorded on an account, refused there or not, answers 200 `IntentSent` `{node: trading/<acct>/orders/<id>, intent_id}` and places nothing; one naming another account's order or another sender's 422 `intent_id_reused`; one while a place under it is under way 409 `in_flight` `an order under <id> is being placed; send it again once that answers`. An id is kept as long as Taji keeps the order's record: no expiry; an `intent_id` beside a draft that `replaces` an order is 400 `bad_ask` `intent_id names a new order; this draft modifies <id>`. 202 `IntentSent` once the order is recorded, or its place has ended (a refusal before the order is recorded frames `failed` as before), so it may wait for commands already running on that account; each order it places framed `changed trading/<acct>/orders/<id>`: at a row that holds a pair natively one bracket per take pair and one OTO for the stop-only pair, each an `Order` with one tranche, else the plain entry with the legs supervised; at a row whose class declares `multi_bracket` (a futures venue) a limit entry whose every share rides a take is ONE `Order` with a tranche per pair instead, every tranche bound to it. A spread draft is ONE `Spread` with its chase and its `exits` as tranches (the combos split evenly, the remainder on the first), held to `trading/orders/option/place`'s net word, chase and tick, a refusal of those framed `failed trading/<acct>/draft` and the venue's on its order. 409 `declined` `<the ticket's drops>; clear the pairs` when the pairs cannot ride this row. 409 `held_exits` (as `plans/arm`'s) when the draft leaves a leg Taji holds itself, its `exits` or a pair the row would not seat on the entry, and `held` is not `true`, the draft kept. 409 `nothing_staged` with no draft to `edit` or `place` (a place's before its `rev` is read) and 400 `continuous` on a draft whose symbol is a continuous future (`@ES`) — the ticket's Send needs those answers synchronously, and every refusal after it frames `failed` on `/ws/live` once: on `trading/<acct>/orders/<id>` where it names an order, else on `trading/<acct>/draft` (a bracket's on `trading/<acct>/plans/<item>` and again on `draft`). Every place spends only the draft it placed, one staged meanwhile staying. A draft that `replaces` an order and moves only its price, on a row that re-prices that shape in place, is that order's `reprice` (the same id where the venue replaces it); any other cancels it as a reprice's fallback does and places only once the venue confirmed the cancel, after which it replaces nothing: 409 `not_working` (the stage's words) when the order no longer qualifies, and the same words, ending `; nothing placed`, framed `failed trading/<acct>/draft` when it stops qualifying before the place runs; a cancel that filled instead places nothing, framing `failed trading/<acct>/orders/<id>` `filled before the move · nothing re-placed`, and one the venue has not confirmed within its wait places nothing, framing `The cancel hasn't been confirmed; the old order may still be working and the change was not made`; the draft kept either way. A stop through the market as `stage` refuses one (the quadrant's stop limit over the last and under the ask included) frames those words `failed trading/<acct>/draft`, the draft kept; 409 `not_bound` |
+//! | `POST /verb/trading/<acct>/draft/place` | `DraftPlacing`: `rev`, the staged draft's as the sender was shown it (the ticket's, or a `stage`/`edit` answer's), or `draft`, the order's own terms, the ticket neither read nor written: 400 `bad_ask` `draft/place takes the rev of a staged draft, or the order's terms as draft` with neither or both. `draft` is `draft/stage`'s body, a member `null` left out, that leaves Taji no choice: 400 `bad_ask` `draft needs an intent_id, so a repeat is not a second order`, `draft states its order_type`, `a stop_limit states its limit`, `a spread states its net and each leg's effect`, `draft states one size: qty, sizes, risk_budget or notional`, `draft states its size, not a percent`, `risk_budget needs a stop, an entry price and a known point value; send qty`, `a market order states qty, not notional`, `the draft sizes nothing to send`, `draft states each exit as a price`, `takes states runner: whether part of the size rides the stop alone`, `each exit covers at least one whole share`, `exits ride a limit or market entry`, `<track, replaces, object or compare> is a staged draft's`, `<live or one_click> goes beside draft`; 409 `declined` `<symbol> has a plan; nothing was sent` for one with exits over a plan; its `tif` left out is the class's default, its `session` regular hours whatever the clock says. Held for approval, the order its card shows is the one approving sends. It answers and frames on `trading/<acct>/orders/<id>`, where a staged draft's is `trading/<acct>/draft`. 409 `expired` `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent` when it reaches the kernel past its `expires_ms`, the draft kept, judged as it arrives, so one held for approval is sent when approved, 409 `{"error": "stale_draft", "reason": "the draft changed since it was read; nothing placed"}` once another is staged or while a place is out on it, nothing framed; the draft read once here is what is placed, a tracking draft at the price it holds at the claim, which nothing re-prices while a place is out on it (a refused place releases the claim and tracking resumes). The live-intent rule, repeated (409 `live_intent`/`not_live`, `one_click_off`, `settling`): a staged draft's own `live` authorizes nothing. `intent_id`, a UUIDv7 the sender mints (another version 400 `bad_ask` `intent_id is a UUIDv7 the sender mints`), is the id the order goes out under, the kernel minting one where it is omitted: a repeat whose order Taji has recorded on an account, refused there or not, answers 200 `IntentSent` `{node: trading/<acct>/orders/<id>, intent_id}` and places nothing; one naming another account's order or another sender's 422 `intent_id_reused`; one while a place under it is under way 409 `in_flight` `an order under <id> is being placed; send it again once that answers`. An id is kept as long as Taji keeps the order's record: no expiry; an `intent_id` beside a draft that `replaces` an order is 400 `bad_ask` `intent_id names a new order; this draft modifies <id>`. 202 `IntentSent` once the order is recorded or placed, its `intent_id` the order's (the one replaced where the venue moves it in place); a place refused before its order is recorded answers that refusal (409 `declined`, `through_market`, `not_working`, `arming`) and frames `failed` too, so it may wait for commands already running on that account; each order it places framed `changed trading/<acct>/orders/<id>`: at a row that holds a pair natively one bracket per take pair and one OTO for the stop-only pair, each an `Order` with one tranche, else the plain entry with the legs supervised; at a row whose class declares `multi_bracket` (a futures venue) a limit entry whose every share rides a take is ONE `Order` with a tranche per pair instead, every tranche bound to it. A spread draft is ONE `Spread` with its chase and its `exits` as tranches (the combos split evenly, the remainder on the first), held to `trading/orders/option/place`'s net word, chase and tick, a refusal of those framed `failed trading/<acct>/draft` and the venue's on its order. 409 `declined` `<the ticket's drops>; clear the pairs` when the pairs cannot ride this row. 409 `held_exits` (as `plans/arm`'s) when the draft leaves a leg Taji holds itself, its `exits` or a pair the row would not seat on the entry, and `held` is not `true`, the draft kept. 409 `nothing_staged` with no draft to `edit` or `place` and 400 `continuous` on a draft whose symbol is a continuous future (`@ES`); every refusal of the place itself frames `failed` on `/ws/live` once: on `trading/<acct>/orders/<id>` where it names an order, else on `trading/<acct>/draft` (a bracket's on `trading/<acct>/plans/<item>` and again on `draft`). Every place spends only the draft it placed, one staged meanwhile staying. A draft that `replaces` an order and moves only its price, on a row that re-prices that shape in place, is that order's `reprice` (the same id where the venue replaces it); any other cancels it as a reprice's fallback does and places only once the venue confirmed the cancel, after which it replaces nothing: 409 `not_working` (the stage's words) when the order no longer qualifies, and the same words, ending `; nothing placed`, framed `failed trading/<acct>/draft` when it stops qualifying before the place runs; a cancel that filled instead places nothing, framing `failed trading/<acct>/orders/<id>` `filled before the move · nothing re-placed`, and one the venue has not confirmed within its wait places nothing, framing `The cancel hasn't been confirmed; the old order may still be working and the change was not made`; the draft kept either way. A stop through the market as `stage` refuses one (the quadrant's stop limit over the last and under the ask included) is 409 `through_market`, framed `failed trading/<acct>/draft`, the draft kept; 409 `not_bound` |
 //! | `POST /verb/trading/<acct>/plans/{draft,open}` | `symbol` an item as `draft/stage` takes it, echoed on the plan node. An account holds one position management per item, each its own node `trading/<acct>/plans/<item>` (`<item>` the item, a space, `/`, `%`, `?`, `#` or a byte outside printable ASCII in it as `%XX`), and `plans` lists them all; `open` over an unarmed one replaces it, over an armed one is 409 `declined` `<item> has an armed plan; …` and nothing changes (409 `arming` while an arm is in flight; 409 `live_intent`/`not_live` the live-intent rule); `PlanDrafting` over the shares held (a venue-held position's net and basis, adopted at `plans/arm`) or the staged draft, for the model's own plan — the staged draft's pairs, the configured ladder otherwise — and `PlanOpening`'s `pairs` (prices: a `{unit, value}` is 400 `a plan's pairs are prices`) or its sugar `{symbol, stop, takes?, runner?}` for one written by hand: `{symbol, stop}` alone is one stop-only pair (an OTO over an order; over shares a venue stop where the row rests one within its depth, else a stop Taji holds), `{symbol, stop, takes}` one pair per take at that stop plus a stop-only runner unless `runner: false`. A stop, the sugar's or a pair's, is a price or `{on, le\|ge, judge?}`: a stop judged on another symbol, `on` an item (400 `on is an item, as index:SPX`), exactly one of `le`/`ge` a positive price in `on`'s points (400 `le or ge: one price`), `judge` `"tick"` (default) or `{"quote": "bid"\|"ask"\|"mid"}`; a take never takes one, a spread refuses one (400 `a spread's stop is its own price`). It is held by Taji only (`plans/arm` `held: true`, `trading/exits`); its leg and tranche rows read `on`, and the plan node's `risk_partial` is `true`: no risk is read off a level in another symbol's points. `runner` absent is `true` on both (a stop-only pair beside the takes); `false` puts every share on the takes so each rides its own venue bracket. Each pair is one tranche, `tp{n}` in pair order; its legs read `TP{n}` and `SL{n}` on `plans/<item>/legs`, each with the `id` that `orders/<id>/{reprice,cancel}` takes and `seat`, the id of the venue order holding that pair over held shares (an OCO, a lone GTC limit or stop), `null` where Taji holds the leg, the plan is unarmed, or the pair rides an entry's bracket. 200 `Changed`, `node` `trading/<acct>/plans`, 400 `pairs or stop and takes`, 400 the model's refusal and the draft's clamp words; 409 `one_click_off`/`settling`/`not_bound` |
 //! | `POST /verb/trading/<acct>/plans/legs/create` | `PairDrawing`, `symbol` an item as `draft/stage` takes it, at least one of the others, `stop` a price or `plans/open`'s `{on, le\|ge, judge?}`: 200 `Changed`, exactly the legs named written to the item's plan (a new one opened over the shares held or the staged draft when it has none), never a leg not named: a take takes the runner's shares as a new `tp{n}` with the runner's stop or none, else where no share has a stop a take-only `tp{n}`, the shares re-split evenly; a stop goes under every tranche without one, else is the stop-only runner, re-split evenly; both are one more pair; on an armed position plan 202 `Changed`, each venue seat whose quantity or legs changed cancelled (confirmed) and placed again (a pair an OCO, a lone take a GTC limit, a lone stop a GTC stop) at its quantity less what the cancelled order filled, nothing placed when none is left, then `changed plans/<item>`; on any refusal the pre-edit seats rest and `failed plans/<item>` says so with the plan unchanged; on an armed plan a stop on another symbol is first read against `on`'s live price: 409 `no_feed` without one in 3 s, 409 `declined` `<on> <judge> is <price>, already past the stop <level>; nothing changed` when reached, nothing changed. A leg's `orders/<id>/cancel` on an armed position plan re-seats the same way; 400 `a pair names a take or a stop`, 400 the clamp words, `one stop-only pair at most` or `every share has a stop; name the stop too`, 409 `held_exits` (as `plans/arm`'s) when the plan was armed without `held` and the pair would be Taji's, nothing changed; 409 `arming` while an arm is in flight; a leg's `reprice` or `cancel` (`orders/<id>/…`) that would do the same is refused the same words, framed `failed`; 409 `one_click_off`/`settling`/`not_bound` |
 //! | `POST /verb/trading/<acct>/plans/arm` | `Arming` (`symbol` an item; `plan_rev`, required, the plan node's `rev` as the sender read it, which every change to the plan moves: 409 `rev` when the plan reads another or none, 409 `arming` while an arm is in flight, nothing armed, 400 `bad_ask` for one that is not a whole number; `rev` exactly when the plan's entry is the staged draft, as `draft/place`'s: 400 `bad_ask` `arming a staged entry names the draft's rev`, 409 `stale_draft`, and that draft is the entry sent) — that item's unarmed plan sent, every other management untouched. Over a venue-held position, that position adopted into the book first. Over an order, the entry's slices, each pair riding its slice's venue group; over held shares one venue order per tranche within the row's depth: an OCO for a pair, a GTC limit for a lone take, a GTC stop for a lone stop where the row rests a standalone stop, and the rest are legs Taji holds itself (`trading/exits`), which trip only while Taji runs with a live feed: without `held: true` such a plan answers 409 `{"error": "held_exits", "reason", "legs", "remedy"}` naming them (`SL1`, …) and what accepts them, and nothing is sent; 409 `{"error": "no_feed", "reason"}` when no live stream would judge a held leg (the hub opens none, or a tick stop's quotes give no print within 3 s), nothing sent (a feed lost after that check frames `failed plans/<item>` `no_feed: <why>` on a 202). A stop on another symbol (`on`) opens no 1m feed: its symbol's live stream instead, read before anything is sent, 409 `no_feed` when only a delayed source streams it or no live price arrives in 3 s, 409 `declined` `<on> <judge> is <price>, already past the stop <level>; nothing changed` when the level is reached, nothing armed. 202 `Changed`, the outcome framed on `/ws/live`: `changed plans/<item>`, or `failed plans/<item>` with nothing armed and every accepted pair cancelled — `the venue refused k of n protective seats` (a refused seat is never Taji-held). A plan node reads `held`, the opt-in an armed plan was given, `true` too once a refused close puts back any of its legs held in Taji, saved so a relaunch keeps it; 409 `one_click_off`/`settling`/`not_bound`/`live_intent`/`not_live` |
@@ -5334,6 +5334,13 @@ fn pane_admits(target: &str, body: &[u8], pane: &PaneRef, trades: bool) -> Resul
         {
             Some(modifies(pane))
         }
+        ["trading", _, "draft", "place"]
+            if serde_json::from_slice::<Value>(body).is_ok_and(|body| !body["draft"].is_null()) =>
+        {
+            Some(format!(
+                "a pane's order is staged in the ticket, then placed by its rev: plugin {id}'s pane sent its own `draft`"
+            ))
+        }
         ["trading", _, "draft", "stage" | "edit" | "clear" | "place"] => None,
         ["trading", ..] => Some(format!(
             "a pane's trading verbs are draft/{{stage,edit,clear,place}}, not `{target}`"
@@ -5590,7 +5597,7 @@ fn not_by_hand(why: &str) -> Reply {
 }
 
 /// Whether two ids are one: the same text, or one UUID however each is spelled.
-pub(crate) fn same_id(one: &Value, other: &Value) -> bool {
+fn same_id(one: &Value, other: &Value) -> bool {
     let uuid = |id: &Value| Uuid::parse_str(id.as_str()?).ok();
     one == other || uuid(one).is_some_and(|id| uuid(other) == Some(id))
 }
@@ -5602,8 +5609,8 @@ pub(crate) fn same_id(one: &Value, other: &Value) -> bool {
 /// does not parse is that 400, and an order or plan it names that is not
 /// there ([`resolved`]) its 404. A `plans/arm` parks only over a plan (404 `no_plan`)
 /// whose `rev` its `plan_rev` names (409 `rev`), so an edit before the
-/// approval is 409 `rev`, and a `draft/place` only where [`draft_now`] finds
-/// its draft. A
+/// approval is 409 `rev`, and a `draft/place` only as [`held_draft`] finds it
+/// would send. A
 /// `positions/<symbol>/{close,reverse}` names the net it reads then as
 /// `expect` when it names none, so a position that changed before the
 /// approval is 409 `moved`, and drops its `expires_ms`, judged as it arrived.
@@ -5653,11 +5660,13 @@ fn park(
     {
         return refused;
     }
-    if let ["trading", acct, "draft", "place"] = target.split('/').collect::<Vec<_>>()[..]
-        && let Err(refused) = draft_now(acct, &request.body, answer)
-    {
-        return refused;
-    }
+    let (built, sent) = match target.split('/').collect::<Vec<_>>()[..] {
+        ["trading", acct, "draft", "place"] => match held_draft(acct, request, answer) {
+            Ok((built, sent)) => (Some(built), sent),
+            Err(answered) => return answered,
+        },
+        _ => (None, None),
+    };
     if let ["trading", acct, "positions", symbol, "close" | "reverse"] =
         target.split('/').collect::<Vec<_>>()[..]
         && (body.is_null() || body.is_object())
@@ -5676,12 +5685,8 @@ fn park(
             .filter(|(head, _)| Some(*head) == account.as_deref())
             .map_or(rest, |(_, tail)| tail)
     });
-    let staged = target
-        .strip_suffix("/draft/place")
-        .and_then(|node| staged_kind(node, &body, answer));
-    let order = match &staged {
-        Some(staged) => Some(staged.kind.clone()),
-        None if target.ends_with("/draft/place") => None,
+    let order = match &built {
+        Some(built) => Some(built.kind.clone()),
         None if target.ends_with("/account/market") => market_kind(&body),
         None if preview.is_null() => None,
         None => serde_json::from_value::<OrderKind>(body["kind"].clone()).ok(),
@@ -5695,16 +5700,14 @@ fn park(
         &body,
         account.as_deref(),
         order.as_ref(),
-        staged.as_ref(),
+        built.as_ref(),
         &preview,
         &reached.join("; "),
         answer,
     );
     let awaiting = order.as_ref().and_then(|kind| {
-        let rev = staged
-            .as_ref()
-            .and_then(|_| body["rev"].as_str()?.parse().ok());
-        approvals::awaiting(kind, rev)
+        let rev = built.as_ref().and_then(|_| body["rev"].as_str());
+        approvals::awaiting(kind, rev.and_then(|rev| rev.parse().ok()))
     });
     let act = order
         .and_then(|kind| crate::trading::ticket::words(&kind, &kind.item()))
@@ -5723,6 +5726,7 @@ fn park(
     let parked = approvals::Parked {
         route: target.to_string(),
         body,
+        sent,
         account,
         act,
         summary,
@@ -5847,51 +5851,16 @@ fn link_words(target: &str, body: &Value) -> Option<String> {
     Some(words.join(" "))
 }
 
-/// The draft staged on `node` (`trading/<acct>`), read off its ticket while
-/// its `rev` is the one a `draft/place` `body` names.
-struct Staged {
-    kind: OrderKind,
-    /// The reason the agent gave on it, `None` for none.
-    rationale: Option<String>,
-    /// Whether it replaces a working order.
-    replaces: bool,
-}
-
-/// The draft staged on `node`, `Staged`, while its `rev` is the one a
-/// `draft/place` `body` names.
-fn staged_kind(
-    node: &str,
-    body: &Value,
-    answer: &Arc<dyn Fn(Request) -> Reply + Send + Sync>,
-) -> Option<Staged> {
-    let ticket = answer(in_process(
-        "GET",
-        format!("/read/{node}/ticket"),
-        Vec::new(),
-        Scope::Agent,
-    ))
-    .settled();
-    let ticket: Value = serde_json::from_slice(&ticket.body).ok()?;
-    if !same_id(&ticket["rev"], &body["rev"]) {
-        return None;
-    }
-    let draft = answer(in_process(
-        "GET",
-        format!("/read/{node}/draft"),
-        Vec::new(),
-        Scope::Agent,
-    ))
-    .settled();
-    let draft: Value = serde_json::from_slice(&draft.body).unwrap_or(Value::Null);
-    Some(Staged {
-        kind: serde_json::from_value(ticket["kind"].clone()).ok()?,
-        rationale: ticket["actor"]["rationale"].as_str().map(str::to_string),
-        replaces: draft["replaces"].as_str().is_some(),
-    })
+/// `kind` without its exits, which not every row previews.
+pub(crate) fn entry_of(kind: &OrderKind) -> OrderKind {
+    let mut entry = kind.clone();
+    let (OrderKind::Order { exits, .. } | OrderKind::Spread { exits, .. }) = &mut entry;
+    exits.clear();
+    entry
 }
 
 /// What a parked act puts at stake (`Stakes`): an order's figures off its
-/// `preview` (a staged draft's run here, best-effort: a refusal leaves them
+/// `preview` (a built draft's run here, best-effort: a refusal leaves them
 /// `null` and the park goes on), the account's money and net and its row's
 /// side; any other act's words. `reached` is what the gate found it reaches.
 #[allow(
@@ -5903,7 +5872,7 @@ fn stakes_of(
     body: &Value,
     account: Option<&str>,
     order: Option<&OrderKind>,
-    staged: Option<&Staged>,
+    built: Option<&Built>,
     preview: &Value,
     reached: &str,
     answer: &Arc<dyn Fn(Request) -> Reply + Send + Sync>,
@@ -5926,12 +5895,13 @@ fn stakes_of(
         }
         return stakes::of_act(target, &body, side, reached);
     };
-    let drafted = match (staged, account) {
+    let drafted = match (built, account) {
         (Some(_), Some(acct)) => {
             let previewed = answer(in_process(
                 "POST",
                 format!("/verb/trading/orders/{}/preview", kind.class().wire()),
-                serde_json::to_vec(&json!({ "account": acct, "kind": kind })).unwrap_or_default(),
+                serde_json::to_vec(&json!({ "account": acct, "kind": entry_of(kind) }))
+                    .unwrap_or_default(),
                 Scope::Agent,
             ))
             .settled();
@@ -5954,8 +5924,8 @@ fn stakes_of(
         money: &held["money"],
         side,
         net,
-        rationale: staged.and_then(|s| s.rationale.clone()),
-        replaces: staged.is_some_and(|s| s.replaces),
+        rationale: built.and_then(|built| drafters_reason(&built.order.actor)),
+        replaces: built.is_some_and(|built| built.order.replaces.is_some()),
     })
 }
 
@@ -6027,35 +5997,47 @@ fn plan_now(
     Ok(())
 }
 
-/// Whether the send would take the `draft/place` `body` on `acct` now, refused
-/// as it refuses: `live: true` on an account that is not, then a `rev` that is
-/// not the staged draft's.
-/// An `intent_id` an order already has is a repeat, which reads no draft.
-fn draft_now(
+/// The order a held `draft/place` on `acct` shows, [`Built`] as its send builds
+/// it, and for one the body states what approving sends: that order, whatever
+/// the ticket then holds. A staged draft is sent by its `rev`, as it was asked.
+/// Else the place's own answer.
+fn held_draft(
     acct: &str,
-    body: &[u8],
+    request: &Request,
     answer: &Arc<dyn Fn(Request) -> Reply + Send + Sync>,
-) -> Result<(), Reply> {
-    let DraftPlacing {
-        rev,
-        assent,
+) -> Result<(Built, Option<(String, Value)>), Reply> {
+    let placing: DraftPlacing = answers::ask(&request.body)?;
+    let node = format!("trading/{acct}");
+    let mut ask = in_process(
+        "POST",
+        format!("/verb/{node}/{DRAFT_BUILD}"),
+        request.body.clone(),
+        request.scope,
+    );
+    ask.pane.clone_from(&request.pane);
+    let answered = answer(ask).settled();
+    let built = match serde_json::from_slice::<Built>(&answered.body) {
+        Ok(built) if answered.status == 200 => built,
+        _ => return Err(answered),
+    };
+    let sent = placing.intent_id.filter(|_| placing.draft.is_some());
+    let sent = sent.map(|intent_id| BuiltPlacing {
+        order: built.order.clone(),
+        live: placing.assent.live(),
+        held: placing.held == Some(true),
         intent_id,
-        ..
-    } = answers::ask(body)?;
-    if assent.live() {
-        let on_live = account_row(acct, answer).is_some_and(|row| row["live"] == true);
-        taji_trading::live_intent(acct, on_live, true).map_err(not_meant)?;
+        asked: asked(&parse(&request.body).unwrap_or_default()),
+    });
+    let sent = sent.map(|sent| (format!("{node}/{DRAFT_PLACE_BUILT}"), json!(sent)));
+    Ok((built, sent))
+}
+
+/// The reason an agent gave on its draft, `None` for none.
+pub(crate) fn drafters_reason(actor: &Actor) -> Option<String> {
+    match actor {
+        Actor::Agent { rationale, .. } if !rationale.is_empty() => Some(rationale.clone()),
+        _ => None,
     }
-    let read = |path: &str| account_read(acct, path, answer);
-    if intent_id.is_some_and(|id| !read(&format!("orders/{id}")).is_null()) {
-        return Ok(());
-    }
-    let staged = read("draft");
-    if staged.is_null() {
-        return Err(nothing_staged());
-    }
-    let staged = staged["rev"].as_str().and_then(|rev| rev.parse().ok());
-    named(rev, staged, PLACE_NAMES_REV)
 }
 
 /// The `rev` of the plan on `symbol` under `node` (`trading/<acct>`), read
@@ -9725,106 +9707,390 @@ fn draft_verb(
             model.clear_draft();
             200
         }),
-        "place" => {
-            // 202 means the order is journaled or its place has ended, and
-            // nothing staged is not something it has. The staged draft's own
-            // `live` authorizes nothing — this body repeats it or the order is
-            // a paper one.
-            let (rev, live, held, intent_id) = match answers::ask(body).and_then(
-                |DraftPlacing {
-                     rev,
-                     held,
-                     assent,
-                     intent_id,
-                     ..
-                 }| {
-                    let live = assent.live();
-                    live_ok(model, live)?;
-                    Ok((rev, live, held == Some(true), minted(intent_id)?))
-                },
-            ) {
-                Ok(placing) => placing,
-                Err(reply) => return Some(Err(reply)),
-            };
-            let (model, by) = (model.clone(), by.clone());
-            Err(awaited(spawn, async move {
-                let claim = match intent_id {
-                    Some(id) => {
-                        // The draft this place names, read and left staged: a
-                        // repeat once it is placed names none.
-                        let kind = model
-                            .draft()
-                            .filter(|draft| rev == Some(draft.rev))
-                            .map(|draft| draft.order(model.account()).kind);
-                        let legs = kind.as_ref().map(order_legs);
-                        match model
-                            .claim(id, &by, Some(model.account()), legs.as_deref())
-                            .await
-                        {
-                            Ok(claim) => Some(claim),
-                            Err(said) => return known(id, said),
-                        }
-                    }
-                    None => None,
-                };
-                let draft = match staged_to_place(&model, rev, held, intent_id.is_some()) {
-                    Ok(draft) => draft,
-                    Err(reply) => return reply,
-                };
-                // Minted before the place so the 202 names the order a client hears frames for.
-                let id = intent_id.unwrap_or_else(|| taji_types::ids::mint("intent"));
-                let node = format!("trading/{}/draft", model.account());
-                let placing = model.clone();
-                let place = async move {
-                    let _ = placing.place_staged(draft, live, by, id).await;
-                };
-                model.launch(id, Box::pin(place)).await;
-                // Held until the journal answers for the id, or nothing will.
-                drop(claim);
-                Reply::of(202, &IntentSent::at(node, id))
-            }))
-        }
+        "place" => Err(place(model, body, by, spawn).unwrap_or_else(|refused| refused)),
+        "build" => Err(build(model, body, by, spawn).unwrap_or_else(|refused| refused)),
+        "place_built" => match answers::ask::<BuiltPlacing>(body) {
+            Ok(placing) => {
+                let (model, by) = (model.clone(), by.clone());
+                Err(awaited(spawn, async move {
+                    send_built(&model, placing, by).await
+                }))
+            }
+            Err(refused) => Err(refused),
+        },
         _ => return None,
     })
 }
 
-/// The staged draft `rev` names, taken for one place, or the door's refusal;
-/// `keyed`, a draft that modifies an order is refused, as an `intent_id` names
-/// a new one.
-fn staged_to_place(
+/// `draft/place`: the order [`built`], sent. 202 means it is journaled, or was
+/// placed; a place that ends unjournaled answers its refusal. The body's `live`
+/// alone authorizes a live account, never a staged draft's own.
+fn place(model: &TradingModel, body: &[u8], by: &Actor, spawn: &Spawn<'_>) -> Result<Reply, Reply> {
+    let placing: DraftPlacing = answers::ask(body)?;
+    let asked = asked(&parse(body)?);
+    let (rev, live, held) = (
+        placing.rev,
+        placing.assent.live(),
+        placing.held == Some(true),
+    );
+    let intent_id = placing.intent_id;
+    let (model, by) = (model.clone(), by.clone());
+    Ok(awaited(spawn, async move {
+        let Built { order, .. } = match built_or_known(&model, placing, asked, &by).await {
+            Ok(built) => built,
+            Err(answer) => return answer,
+        };
+        let id = intent_id.unwrap_or_else(|| taji_types::ids::mint("intent"));
+        let Some(rev) = rev else {
+            let placing = BuiltPlacing {
+                order,
+                live,
+                held,
+                intent_id: id,
+                asked,
+            };
+            return send_built(&model, placing, by).await;
+        };
+        let claim = match intent_id {
+            Some(id) => {
+                let kind = order.order(model.account()).kind;
+                let legs = order_legs(&kind);
+                match (model.claim(id, &by, Some(model.account()), Some(&legs))).await {
+                    Ok(claim) => Some(claim),
+                    Err(said) => return known(id, said),
+                }
+            }
+            None => None,
+        };
+        // Still the draft built above, or it is not placed.
+        let Some(draft) = model.claim_draft(rev) else {
+            return stale_draft();
+        };
+        let node = format!("trading/{}/draft", model.account());
+        let replaces = draft.replaces.is_some();
+        let placing = model.clone();
+        let place = async move { placing.place_staged(draft, live, by, id).await };
+        sent(&model, id, claim, node, replaces, place).await
+    }))
+}
+
+/// `draft/build`, in process alone ([`DRAFT_BUILD`]): what `draft/place` of the
+/// same body would send, [`Built`], or its answer; nothing is written or held.
+fn build(model: &TradingModel, body: &[u8], by: &Actor, spawn: &Spawn<'_>) -> Result<Reply, Reply> {
+    let placing: DraftPlacing = answers::ask(body)?;
+    let asked = asked(&parse(body)?);
+    let (model, by) = (model.clone(), by.clone());
+    Ok(awaited(spawn, async move {
+        match built_or_known(&model, placing, asked, &by).await {
+            Ok(built) => Reply::of(200, &built),
+            Err(answer) => answer,
+        }
+    }))
+}
+
+/// What a place asks for, which a repeat of its `intent_id` asks again: the
+/// staged draft's `rev`, else a UUIDv5 of the body without what a retry changes.
+fn asked(body: &Value) -> Uuid {
+    if let Some(rev) = body["rev"].as_str().and_then(|rev| rev.parse().ok()) {
+        return rev;
+    }
+    let mut terms = body.clone();
+    if let Some(terms) = terms.as_object_mut() {
+        terms.remove("intent_id");
+        terms.remove("expires_ms");
+    }
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, terms.to_string().as_bytes())
+}
+
+/// An order as `draft/place` sends it, its card shows it and an approval holds it.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Built {
+    pub(crate) order: Draft,
+    /// The order with its exits, whoever holds them.
+    pub(crate) kind: OrderKind,
+    /// The legs only Taji would hold.
+    pub(crate) taji_holds: Vec<String>,
+    /// The ticket's own line on it.
+    pub(crate) notice: Option<String>,
+}
+
+/// [`built`], the journal asked first: a repeat is told of its own order
+/// whatever has changed since it was sent.
+async fn built_or_known(
     model: &TradingModel,
-    rev: Option<Uuid>,
-    held: bool,
-    keyed: bool,
-) -> Result<Draft, Reply> {
-    let Some(draft) = model.draft() else {
-        return Err(nothing_staged());
+    placing: DraftPlacing,
+    asked: Uuid,
+    by: &Actor,
+) -> Result<Built, Reply> {
+    live_ok(model, placing.assent.live())?;
+    if let Some(id) = minted(placing.intent_id)? {
+        // The staged draft the place names: its repeat, once placed, names none.
+        let staged = (model.draft())
+            .filter(|draft| placing.rev == Some(draft.rev))
+            .map(|draft| draft.order(model.account()).kind);
+        let legs = staged.as_ref().map(order_legs);
+        let asked = placing.rev.is_none().then_some(asked);
+        if let Some(said) =
+            (model.known(id, by, Some(model.account()), legs.as_deref(), asked)).await
+        {
+            return Err(known(id, said));
+        }
+    }
+    built(model, placing, by)
+}
+
+/// The order a `draft/place` names or states, checked as it is sent and
+/// written nowhere: its `draft`, which is [`whole`], fitted as a seat fits it
+/// but for the clock; or the staged draft its `rev` names, left unclaimed.
+fn built(model: &TradingModel, placing: DraftPlacing, by: &Actor) -> Result<Built, Reply> {
+    let held = placing.held == Some(true);
+    let (order, keyed) = match (placing.rev, placing.draft) {
+        (None, Some(terms)) => {
+            if placing.intent_id.is_none() {
+                return Err(bad_ask(
+                    "draft needs an intent_id, so a repeat is not a second order",
+                ));
+            }
+            whole(&terms).map_err(bad_ask)?;
+            let (mut order, _) = shaped(model, terms, by)?;
+            // Never the clock's: the order sent is the one shown, at any minute.
+            order
+                .session
+                .get_or_insert(taji_brokerage::EquitySession::Regular);
+            let order = model.fitted(order).map_err(seated)?;
+            sized(&order, model.per_point(&order.symbol)).map_err(bad_ask)?;
+            (order, false)
+        }
+        (Some(rev), None) => {
+            let staged = model.draft().ok_or_else(nothing_staged)?;
+            if staged.rev != rev {
+                return Err(stale_draft());
+            }
+            (staged, placing.intent_id.is_some())
+        }
+        _ => {
+            return Err(bad_ask(
+                "draft/place takes the rev of a staged draft, or the order's terms as draft",
+            ));
+        }
     };
-    named(rev, Some(draft.rev), PLACE_NAMES_REV)?;
-    tradable(&draft.order(model.account()).kind)?;
-    if let Some(detail) = draft
-        .replaces
-        .and_then(|id| model.unreplaceable(id, &draft.symbol.key()))
-    {
-        return Err(Reply::refusal(Code::NotWorking, detail));
-    }
-    if !draft.pairs.is_empty()
-        && let Some(crate::trading::ticket::Unsent::Dropped(words)) = crate::trading::ticket::drops(
-            &draft,
-            &model.protection(&draft.symbol.key()),
-            model.account(),
-            !model.symbol(&draft.symbol.key()).position_qty.is_zero(),
-        )
-    {
-        return Err(declined(format!("{words}; clear the pairs")));
-    }
-    model.placing_check(&draft, held).map_err(held_worded)?;
-    if keyed && let Some(replaces) = draft.replaces {
+    let taji_holds = placeable(model, &order, held, placing.rev.is_none())?;
+    if keyed && let Some(replaces) = order.replaces {
         return Err(bad_ask(format!(
             "intent_id names a new order; this draft modifies {replaces}"
         )));
     }
-    model.claim_draft(draft.rev).ok_or_else(stale_draft)
+    Ok(Built {
+        kind: order.kind(),
+        taji_holds,
+        notice: crate::trading::ticket::notice(
+            &order,
+            model.account(),
+            true,
+            model.broken(&order.symbol.key()).as_ref(),
+            taji_types::clock::now(),
+        ),
+        order,
+    })
+}
+
+/// What a place refuses before anything is sent, whoever asks and whenever: the
+/// legs only Taji would hold, `held` accepting them. `own` is an order that is
+/// not the ticket's, whose bracket would write over a plan the ticket's may.
+fn placeable(
+    model: &TradingModel,
+    draft: &Draft,
+    held: bool,
+    own: bool,
+) -> Result<Vec<String>, Reply> {
+    let symbol = draft.symbol.key();
+    tradable(&draft.order(model.account()).kind)?;
+    if let Some(detail) = (draft.replaces).and_then(|id| model.unreplaceable(id, &symbol)) {
+        return Err(Reply::refusal(Code::NotWorking, detail));
+    }
+    if !draft.pairs.is_empty() {
+        if own && model.plan(&symbol).is_some() {
+            return Err(declined(format!("{symbol} has a plan; nothing was sent")));
+        }
+        if let Some(crate::trading::ticket::Unsent::Dropped(words)) = crate::trading::ticket::drops(
+            draft,
+            &model.protection(&symbol),
+            model.account(),
+            !model.symbol(&symbol).position_qty.is_zero(),
+        ) {
+            return Err(declined(format!("{words}; clear the pairs")));
+        }
+    }
+    match model.placing_check(draft, false) {
+        Ok(()) => Ok(Vec::new()),
+        Err(taji_trading::TradingError::HeldExits { legs, .. }) if held => Ok(legs),
+        Err(err) => Err(held_worded(err)),
+    }
+}
+
+/// Why a `draft`'s terms leave Taji a choice, or carry a staged draft's: an
+/// order that is not in the ticket says all of itself.
+fn whole(draft: &DraftStaging) -> Result<(), String> {
+    let DraftStaging {
+        object,
+        replaces,
+        compare,
+        terms,
+        assent,
+        ..
+    } = draft;
+    for (stated, word) in [
+        (terms.track.value().is_some(), "track"),
+        (replaces.is_some(), "replaces"),
+        (object.is_some(), "object"),
+        (compare.is_some(), "compare"),
+    ] {
+        if stated {
+            return Err(format!("{word} is a staged draft's"));
+        }
+    }
+    let spread = terms.legs.value();
+    let limit = matches!(terms.order_type, Some(OrderType::Limit));
+    let market = matches!(terms.order_type, Some(OrderType::Market));
+    let pairs = terms.pairs.value().into_iter().flatten();
+    let pairs: Vec<&PairPoints> = pairs
+        .chain(terms.exits.value().into_iter().flatten())
+        .collect();
+    let distance = |stop: &StopPoint| matches!(stop, StopPoint::At(ExitPoint::Distance(_)));
+    let sizes = [
+        terms.qty.value().is_some(),
+        terms.sizes.is_some(),
+        terms.risk_budget.value().is_some(),
+        terms.notional.value().is_some(),
+    ];
+    let words = if assent.live.is_some() {
+        "live goes beside draft"
+    } else if assent.one_click.is_some() {
+        "one_click goes beside draft"
+    } else if spread.is_none() && terms.order_type.is_none() {
+        "draft states its order_type"
+    } else if matches!(terms.order_type, Some(OrderType::StopLimit))
+        && terms.limit.value().is_none()
+    {
+        "a stop_limit states its limit"
+    } else if spread.is_some_and(|legs| {
+        terms.net.value().is_none() || legs.iter().any(|leg| leg.effect.is_none())
+    }) {
+        "a spread states its net and each leg's effect"
+    } else if terms.risk_pct.is_some() || terms.funds_pct.is_some() {
+        "draft states its size, not a percent"
+    } else if sizes.into_iter().filter(|stated| *stated).count() != 1 {
+        "draft states one size: qty, sizes, risk_budget or notional"
+    } else if market && terms.notional.value().is_some() {
+        "a market order states qty, not notional"
+    } else if terms.stop.value().is_some_and(distance)
+        || (pairs.iter())
+            .any(|pair| distance(&pair.stop) || matches!(pair.take, Some(ExitPoint::Distance(_))))
+    {
+        "draft states each exit as a price"
+    } else if terms.takes.value().is_some() && terms.runner.is_none() {
+        "takes states runner: whether part of the size rides the stop alone"
+    } else if spread.is_none()
+        && !(limit || market)
+        && (terms.stop.value().is_some() || !pairs.is_empty())
+    {
+        "exits ride a limit or market entry"
+    } else {
+        return Ok(());
+    };
+    Err(words.into())
+}
+
+/// Why a `draft`'s size, now fitted, is not one it states: a budget Taji
+/// would size at the clip, nothing, or exits it would round.
+fn sized(order: &Draft, per_point: Option<Decimal>) -> Result<(), &'static str> {
+    if order.risk_budget.is_some()
+        && (order.pairs.is_empty() || !order.inferred.exec.priced() || per_point.is_none())
+    {
+        return Err("risk_budget needs a stop, an entry price and a known point value; send qty");
+    }
+    if order.qty.is_zero() {
+        return Err("the draft sizes nothing to send");
+    }
+    let exits = order.pairs.len().max(order.exits.len());
+    if exits > 0 && (!order.qty.fract().is_zero() || order.qty < Decimal::from(exits)) {
+        return Err("each exit covers at least one whole share");
+    }
+    Ok(())
+}
+
+/// The in-process `POST` target on a `trading/<acct>/draft` node that answers
+/// what `draft/place` of its body would send: no row of [`routes::CORE`], so no
+/// client reaches it, as [`DRAFT_PLACE_BUILT`].
+pub(crate) const DRAFT_BUILD: &str = "draft/build";
+
+/// The in-process `POST` target that sends a [`BuiltPlacing`].
+const DRAFT_PLACE_BUILT: &str = "draft/place_built";
+
+/// An order built for a `draft/place`, sent as it was built.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BuiltPlacing {
+    order: Draft,
+    live: bool,
+    held: bool,
+    intent_id: Uuid,
+    /// [`asked`] of the place it was built for.
+    asked: Uuid,
+}
+
+/// The one send of an order that is not in the ticket, whoever asks: its id
+/// claimed, what may have changed since it was built judged again, and the
+/// order itself never built again.
+async fn send_built(model: &TradingModel, placing: BuiltPlacing, by: Actor) -> Reply {
+    let BuiltPlacing {
+        order,
+        live,
+        held,
+        intent_id: id,
+        asked,
+    } = placing;
+    let refused = live_ok(model, live).and_then(|()| minted(Some(id)).map(|_| ()));
+    if let Err(refused) = refused {
+        return refused;
+    }
+    let kind = order.kind();
+    let legs = order_legs(&kind);
+    let claim = match (model.claim(id, &by, Some(model.account()), Some(&legs))).await {
+        Ok(claim) => claim,
+        Err(said) => {
+            let on = Some(model.account());
+            let judged = (model.known(id, &by, on, Some(&legs), Some(asked))).await;
+            return known(id, judged.unwrap_or(said));
+        }
+    };
+    if let Err(refused) = placeable(model, &order, held, true) {
+        return refused;
+    }
+    let node = format!("trading/{}/orders/{id}", model.account());
+    let placing = model.clone();
+    let place = async move { placing.place_built(order, live, by, id, Some(asked)).await };
+    sent(model, id, Some(claim), node, false, place).await
+}
+
+/// The answer of `place`, the place of `id`, `claim` held until the journal
+/// answers for the id or nothing will: 202 and the order's id, or what refused it.
+async fn sent(
+    model: &TradingModel,
+    id: Uuid,
+    claim: Option<Claim>,
+    node: String,
+    replaces: bool,
+    place: impl Future<Output = Result<Uuid, taji_trading::TradingError>> + Send + 'static,
+) -> Reply {
+    let ended = model.launch(id, Box::pin(place)).await;
+    drop(claim);
+    let id = match ended {
+        // A modify the venue takes in place keeps the replaced order's id.
+        Some(Ok(placed)) if replaces => placed,
+        Some(Err(refused)) => return held_worded(refused),
+        Some(Ok(_)) | None => id,
+    };
+    Reply::of(202, &IntentSent::at(node, id))
 }
 
 /// What `draft/place`, `account/market` and a position's `close` and `reverse` answer, and an order door's repeat of an `intent_id`: the node, and the id the order goes out under.
@@ -10170,7 +10436,7 @@ fn position_verb(
                     }
                 };
                 let ended = model.launch(id, Box::pin(close)).await;
-                match ended.filter(|_| !model.order_is_ours(id)) {
+                match ended {
                     None => Reply::of(202, &IntentSent::at(node, id)),
                     Some(Err(err)) => unclosed(&model, &symbol, err),
                     Some(Ok(())) => Reply::refusal(
@@ -11196,13 +11462,25 @@ pub struct DraftEdit {
     pub assent: Assent,
 }
 
-/// The staged draft placed, as its sender was shown it.
+/// `draft`'s terms, a member `null` left out.
+fn stated<'de, D: serde::Deserializer<'de>>(draft: D) -> Result<Option<DraftStaging>, D::Error> {
+    let mut draft = <Option<Value> as serde::Deserialize>::deserialize(draft)?;
+    if let Some(Value::Object(terms)) = &mut draft {
+        terms.retain(|_, term| !term.is_null());
+    }
+    (draft.map(serde_json::from_value).transpose()).map_err(serde::de::Error::custom)
+}
+
+/// An order placed: the staged draft, as its sender was shown it, or one the body states. Exactly one of `rev` and `draft`.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DraftPlacing {
-    /// The staged draft's `rev` as the sender was shown it (the ticket's, or a `stage`/`edit` answer's): 400 `bad_ask` `draft/place names the draft's rev` without one, read after 409 `nothing_staged`.
+    /// The staged draft's `rev` as the sender was shown it (the ticket's, or a `stage`/`edit` answer's).
     #[serde(default)]
     pub rev: Option<Uuid>,
+    /// The order's own terms in place of `rev`, as `draft/stage` takes them: the ticket is neither read nor written. It says all of itself, a member `null` being left out: `spot`, `order_type` (a `stop_limit`'s `limit`; a spread's `net` and each leg's `effect`), one size of `qty`, `sizes`, `risk_budget` and `notional`, each exit as a price; a `tif` left out is the class's default, a `session` regular hours whatever the clock says. `intent_id` is required beside it.
+    #[serde(default, deserialize_with = "stated")]
+    pub draft: Option<DraftStaging>,
     /// The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`. Judged as it arrives, so an act held for approval is sent when approved, however late.
     #[serde(default)]
     pub expires_ms: Option<i64>,
@@ -11505,6 +11783,31 @@ impl OnLevel {
 /// spread's draft stating no `net` is seated at the legs' mid once it is
 /// quoted.
 fn stage(model: &TradingModel, body: &[u8], by: &Actor, spawn: &Spawn<'_>) -> Result<Reply, Reply> {
+    let (mut draft, stated) = shaped(model, answers::ask(body)?, by)?;
+    if !draft.legs.is_empty() && draft.net.is_none() {
+        let model = model.clone();
+        return Ok(awaited(spawn, async move {
+            match model.net_mid(&draft.legs).await {
+                Ok(net) => {
+                    draft.net = Some(net);
+                    seated_reply(&model, model.stage(draft))
+                }
+                Err(err) => declined(err),
+            }
+        }));
+    }
+    Ok(seated_reply(
+        model,
+        match stated {
+            true => model.stage_shaped(draft),
+            false => model.stage(draft),
+        },
+    ))
+}
+
+/// The draft a stage's terms ask, neither fitted nor seated, and whether they
+/// state its shape.
+fn shaped(model: &TradingModel, staging: DraftStaging, by: &Actor) -> Result<(Draft, bool), Reply> {
     let DraftStaging {
         symbol,
         spot,
@@ -11514,7 +11817,7 @@ fn stage(model: &TradingModel, body: &[u8], by: &Actor, spawn: &Spawn<'_>) -> Re
         rationale,
         terms,
         assent,
-    } = answers::ask(body)?;
+    } = staging;
     let rationale = agents_reason(rationale, by)?;
     let item = item(&symbol)?;
     taji_brokerage::intent::capped("spot", spot, taji_brokerage::intent::MAX_PRICE)
@@ -11548,37 +11851,12 @@ fn stage(model: &TradingModel, body: &[u8], by: &Actor, spawn: &Spawn<'_>) -> Re
         ..draft_patch(terms, assent.live)?
     };
     draft.apply(&patch, &model.funds(&item)).map_err(seated)?;
-    if !draft.legs.is_empty() && draft.net.is_none() {
-        let model = model.clone();
-        return Ok(awaited(spawn, async move {
-            match model.net_mid(&draft.legs).await {
-                Ok(net) => {
-                    draft.net = Some(net);
-                    seated_reply(&model, model.stage(draft))
-                }
-                Err(err) => declined(err),
-            }
-        }));
-    }
     // A stated stop is judged against the quote before it seats, so a click
     // through the market stages nothing; `place` judges every stop again.
-    if matches!(patch.exec, Some(Exec::Stp | Exec::StpLmt))
-        && let Err(err) = model.stop_through(&draft.order(model.account()).kind)
-    {
-        return Err(match err {
-            taji_trading::TradingError::Break { word, detail } => {
-                Reply::refusal(word.into(), detail)
-            }
-            err => declined(err),
-        });
+    if matches!(patch.exec, Some(Exec::Stp | Exec::StpLmt)) {
+        (model.stop_through(&draft.order(model.account()).kind)).map_err(worded)?;
     }
-    Ok(seated_reply(
-        model,
-        match patch.exec {
-            Some(_) => model.stage_shaped(draft),
-            None => model.stage(draft),
-        },
-    ))
+    Ok((draft, patch.exec.is_some()))
 }
 
 /// A draft verb's `rationale`: the agent's alone, at most 500 characters.
@@ -12573,9 +12851,6 @@ fn named(rev: Option<Uuid>, staged: Option<Uuid>, words: &str) -> Result<(), Rep
     }
     Ok(())
 }
-
-/// What a `draft/place` naming no `rev` is told.
-const PLACE_NAMES_REV: &str = "draft/place names the draft's rev";
 
 fn nothing_staged() -> Reply {
     Reply::refusal(Code::NothingStaged, "no draft is staged to place")

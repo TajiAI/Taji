@@ -665,6 +665,7 @@ pub(super) fn parked(
     let parked = Parked {
         route: target.into(),
         body: asked.body,
+        sent: None,
         summary: format!("{} on {}", asked.act, asked.account),
         account: Some(asked.account),
         act: asked.act,

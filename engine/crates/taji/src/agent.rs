@@ -4850,7 +4850,7 @@ fn figures_of(input: &Value, order: &CardOrder, kernel: &Kernel) -> Figured {
         let asked = if body["kind"].is_object() {
             body.clone()
         } else {
-            json!({ "account": account, "kind": kind })
+            json!({ "account": account, "kind": crate::wire::entry_of(kind) })
         };
         match kernel(
             "POST",
@@ -4955,8 +4955,8 @@ fn act_of(path: &[&str]) -> Option<&'static str> {
 
 /// The order an `order` call's `route` and `body` (its input) send, read off
 /// the kernel: an order door's `place` by its kind on the account the door
-/// routes it to; `draft/place` by the staged draft at its `rev`, and the order
-/// it replaces; `account/market` by the order it builds;
+/// routes it to; `draft/place` by the order it builds, and the order that
+/// replaces; `account/market` by the order it builds;
 /// `orders/<id>/{reprice,cancel}` by that order on the book, the venue's id
 /// read as the kernel aliases it; `orders/cancel_all` by the working orders
 /// it cancels; `positions/<symbol>/close` by the position's net at market and
@@ -5059,36 +5059,36 @@ fn door_order(class: &str, body: &Value, kernel: &Kernel) -> CardOrder {
     order
 }
 
-/// The draft staged on `account` at the `rev` a `draft/place` body names, off
-/// its ticket, laid on `order`, with the order it replaces where it replaces
-/// one; else what the place will refuse, in its words.
+/// The order a `draft/place` body on `account` sends, as the place builds it,
+/// laid on `order`, with the order it replaces where it replaces one; else
+/// what the place will refuse, in its words.
 fn drafted(
     account: &str,
     body: &Value,
     kernel: &Kernel,
     order: &mut CardOrder,
 ) -> Result<(), String> {
-    let ticket = kernel_read(kernel, &format!("/read/trading/{account}/ticket"))?;
-    if ticket["staged"] != true {
-        return Err("no draft is staged to place".into());
+    let path = format!("/verb/trading/{account}/{}", crate::wire::DRAFT_BUILD);
+    let mut body = body.clone();
+    // The bridge names an id for a call that has none once this card is answered.
+    if body["draft"].is_object() && body["intent_id"].is_null() {
+        body["intent_id"] = json!(taji_types::ids::mint("intent"));
     }
-    if body["rev"].is_null() {
-        return Err("draft/place names the draft's rev".into());
+    let (status, answer) = kernel("POST", &path, &body);
+    if status != 200 {
+        return Err(refusal(status, &answer));
     }
-    if !crate::wire::same_id(&ticket["rev"], &body["rev"]) {
-        return Err("the draft changed since it was read; nothing placed".into());
-    }
-    let kind: OrderKind =
-        serde_json::from_value(ticket["kind"].clone()).map_err(|err| err.to_string())?;
-    laid(&kind, order);
-    order.rationale = ticket["actor"]["rationale"].as_str().map(str::to_string);
-    let draft = kernel_read(kernel, &format!("/read/trading/{account}/draft"))?;
-    let Some(replaces) = draft["replaces"].as_str() else {
+    let Ok(built) = serde_json::from_value::<crate::wire::Built>(answer) else {
+        return Err("an order is already placed under this intent_id; this places none".into());
+    };
+    laid(&built.kind, order);
+    order.rationale = crate::wire::drafters_reason(&built.order.actor);
+    let Some(replaces) = built.order.replaces else {
         return Ok(());
     };
     order.act = "replace";
     let mut was = CardOrder::default();
-    let named = booked(account, replaces, kernel, &mut was);
+    let named = booked(account, &replaces.to_string(), kernel, &mut was);
     order.replaces = was.legs;
     named.map_err(|err| format!("Taji cannot name the order this draft replaces: {err}"))
 }
@@ -8438,118 +8438,100 @@ cat >> '{log}'"#,
         );
     }
 
-    #[test]
-    fn a_draft_place_names_the_draft_staged_at_its_rev_its_stop_limit_both_prices() {
-        let ticket = json!({ "staged": true, "rev": "r1", "kind": { "Order": {
-            "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Sell", "qty": "10",
-            "entry": { "StopLimit": { "stop": "189", "limit": "190" } },
-            "exits": [{ "qty": "10", "take": "180", "stop": { "price": "195" } }], "tif": "Gtc" } } });
-        let kernel = kernel_of(vec![
-            ("GET", "/read/trading/taji_sim/ticket", 200, ticket),
-            (
-                "GET",
-                "/read/trading/taji_sim/draft",
-                200,
-                json!({ "rev": "r1", "replaces": null }),
-            ),
-            (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
-        ]);
-        assert_eq!(
-            card_order(
-                "verb/trading/taji_sim/draft/place",
-                json!({ "rev": "r1" }),
-                &kernel
-            ),
-            card(json!({ "account": "taji_sim", "live": false,
-                "legs": [leg("sell", "10", "AAPL", json!("stop_limit"), json!("190"), json!("189"))],
-                "exits": [{ "qty": "10", "take": "180", "stop": "195", "limit": null }],
-                "tif": "gtc" }))
-        );
+    /// A draft of `qty` `symbol` at the limit `price`.
+    fn draft(symbol: &str, side: Side, qty: i64, price: i64) -> taji_trading::Draft {
+        let (item, price) = (format!("equity:{symbol}"), Decimal::from(price));
+        let mut draft = taji_trading::Draft::human(item.parse().unwrap(), price, price, side);
+        draft.qty = Decimal::from(qty);
+        draft.inferred.exec = taji_trading::Exec::Lmt;
+        draft
     }
 
-    /// The place reads its `rev` as a UUID, so the card does too.
+    /// What `draft/build` answers for `order`.
+    fn built(order: taji_trading::Draft) -> Value {
+        json!(crate::wire::Built {
+            kind: order.kind(),
+            order,
+            taji_holds: Vec::new(),
+            notice: None,
+        })
+    }
+
     #[test]
-    fn a_draft_place_names_its_draft_in_every_spelling_of_its_rev() {
-        let rev = "0199c3f0-0000-7000-8000-0000000000ab";
-        let ticket = json!({ "staged": true, "rev": rev, "kind": { "Order": {
-            "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Buy", "qty": "1",
-            "entry": { "Limit": "189" }, "exits": [], "tif": "Day" } } });
-        let kernel = kernel_of(vec![
-            ("GET", "/read/trading/taji_sim/ticket", 200, ticket),
+    fn a_draft_place_names_the_order_it_builds_its_stop_limit_both_prices() {
+        let mut order = draft("AAPL", Side::Sell, 10, 189);
+        order.inferred.exec = taji_trading::Exec::StpLmt;
+        order.limit = Some(Decimal::from(190));
+        order.tif = taji_brokerage::intent::Tif::Gtc;
+        order.pairs = vec![taji_trading::ExitPair {
+            take: Some(Decimal::from(180)),
+            stop: Decimal::from(195),
+            on: None,
+        }];
+        let answers = kernel_of(vec![
             (
-                "GET",
-                "/read/trading/taji_sim/draft",
+                "POST",
+                "/verb/trading/taji_sim/draft/build",
                 200,
-                json!({ "rev": rev, "replaces": null }),
+                built(order),
             ),
             (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
         ]);
-        for spelled in [rev.to_string(), rev.to_uppercase(), rev.replace('-', "")] {
-            let order = card_order(
-                "verb/trading/taji_sim/draft/place",
-                json!({ "rev": spelled }),
-                &kernel,
-            );
+        let kernel: Arc<Kernel> = Arc::new(move |method: &str, path: &str, body: &Value| {
+            if body["draft"].is_object() && body["intent_id"].is_null() {
+                return (400, json!({ "reason": "draft needs an intent_id" }));
+            }
+            answers(method, path, body)
+        });
+        for (what, body) in [
+            ("staged", json!({ "rev": "r1" })),
+            (
+                "its own, its id the bridge's to name",
+                json!({ "draft": {} }),
+            ),
+        ] {
             assert_eq!(
-                (&order["said"], &order["legs"]),
-                (
-                    &Value::Null,
-                    &json!([leg(
-                        "buy",
-                        "1",
-                        "AAPL",
-                        json!("limit"),
-                        json!("189"),
-                        Value::Null
-                    )])
-                ),
-                "{spelled}"
+                card_order("verb/trading/taji_sim/draft/place", body, &kernel),
+                card(json!({ "account": "taji_sim", "live": false,
+                    "legs": [leg("sell", "10", "AAPL", json!("stop_limit"), json!("190"), json!("189"))],
+                    "exits": [{ "qty": "10", "take": "180", "stop": "195", "limit": null }],
+                    "tif": "gtc" })),
+                "{what}"
             );
         }
     }
 
+    /// The card of a `draft/place` that sends nothing says why: the build's refusal in its own
+    /// words, or that its id's order is already placed.
     #[test]
-    fn a_draft_place_at_no_staged_rev_says_what_the_place_refuses() {
-        let kernel = kernel_of(vec![
+    fn a_draft_place_that_sends_nothing_says_why() {
+        let stale = "the draft changed since it was read; nothing placed";
+        for (status, answer, said) in [
             (
-                "GET",
-                "/read/trading/taji_sim/ticket",
-                200,
-                json!({ "staged": true, "rev": "r1", "kind": {} }),
+                409,
+                json!({ "error": "stale_draft", "reason": stale }),
+                stale,
             ),
-            (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
-        ]);
-        let order = card_order(
-            "verb/trading/taji_sim/draft/place",
-            json!({ "rev": "r9" }),
-            &kernel,
-        );
-        assert_eq!(
-            order["said"],
-            "the draft changed since it was read; nothing placed"
-        );
-        assert_eq!(
-            (order["account"].clone(), order["legs"].clone()),
-            (json!("taji_sim"), json!([]))
-        );
-        assert_eq!(
-            card_order("verb/trading/taji_sim/draft/place", json!({}), &kernel)["said"],
-            "draft/place names the draft's rev"
-        );
-        let none = kernel_of(vec![(
-            "GET",
-            "/read/trading/taji_sim/ticket",
-            200,
-            json!({ "staged": false }),
-        )]);
-        assert_eq!(
-            card_order(
+            (
+                200,
+                json!({ "node": "trading/taji_sim/orders/i1", "intent_id": "i1" }),
+                "an order is already placed under this intent_id; this places none",
+            ),
+        ] {
+            let kernel = kernel_of(vec![
+                ("POST", "/verb/trading/taji_sim/draft/build", status, answer),
+                (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
+            ]);
+            let order = card_order(
                 "verb/trading/taji_sim/draft/place",
-                json!({ "rev": "r1" }),
-                &none
-            )["said"],
-            "no draft is staged to place"
-        );
+                json!({ "rev": "r9" }),
+                &kernel,
+            );
+            assert_eq!(
+                (&order["said"], &order["account"], &order["legs"]),
+                (&json!(said), &json!("taji_sim"), &json!([]))
+            );
+        }
     }
 
     /// An order of ours on `schwab_live_0000` as its `orders/<id>` row reads:
@@ -8815,21 +8797,17 @@ cat >> '{log}'"#,
     #[test]
     fn a_draft_that_replaces_an_order_reads_replace_and_names_that_order() {
         let id = taji_types::ids::mint("intent");
-        let ticket = json!({ "staged": true, "rev": "r2", "kind": { "Order": {
-            "instrument": { "Equity": { "symbol": "MSFT" } }, "side": "Buy", "qty": "100",
-            "entry": { "Limit": "407" }, "tif": "Day" } } });
-        let draft = json!({ "rev": "r2", "replaces": id });
+        let mut replacing = draft("MSFT", Side::Buy, 100, 407);
+        replacing.replaces = Some(id);
+        let build = (
+            "POST",
+            "/verb/trading/schwab_live_0000/draft/build",
+            200,
+            built(replacing),
+        );
         let kernel = kernel_with(
             &book_of("schwab_live_0000", &[working(id)], &[]),
-            vec![
-                (
-                    "GET",
-                    "/read/trading/schwab_live_0000/ticket",
-                    200,
-                    ticket.clone(),
-                ),
-                ("GET", "/read/trading/schwab_live_0000/draft", 200, draft),
-            ],
+            vec![build.clone()],
         );
         let body = json!({ "rev": "r2", "live": true });
         let order = card_order(
@@ -8846,18 +8824,7 @@ cat >> '{log}'"#,
                 "replaces": [leg("buy", "100", "MSFT", json!("limit"), json!("409"), Value::Null)] })
             )
         );
-        let gone = kernel_with(
-            &[],
-            vec![
-                ("GET", "/read/trading/schwab_live_0000/ticket", 200, ticket),
-                (
-                    "GET",
-                    "/read/trading/schwab_live_0000/draft",
-                    200,
-                    json!({ "rev": "r2", "replaces": id }),
-                ),
-            ],
-        );
+        let gone = kernel_with(&[], vec![build]);
         let order = card_order("verb/trading/schwab_live_0000/draft/place", body, &gone);
         assert_eq!(
             (order["act"].clone(), order["said"].clone()),

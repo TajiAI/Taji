@@ -4582,8 +4582,10 @@ export interface components {
             /** A `trailing_stop`'s trail. */
             trail?: (components["schemas"]["DraftTrail"] | null);
         };
-        /** The staged draft placed, as its sender was shown it. */
+        /** An order placed: the staged draft, as its sender was shown it, or one the body states. Exactly one of `rev` and `draft`. */
         DraftPlacing: {
+            /** The order's own terms in place of `rev`, as `draft/stage` takes them: the ticket is neither read nor written. It says all of itself, a member `null` being left out: `spot`, `order_type` (a `stop_limit`'s `limit`; a spread's `net` and each leg's `effect`), one size of `qty`, `sizes`, `risk_budget` and `notional`, each exit as a price; a `tif` left out is the class's default, a `session` regular hours whatever the clock says. `intent_id` is required beside it. */
+            draft?: (components["schemas"]["DraftStaging"] | null);
             /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`. Judged as it arrives, so an act held for approval is sent when approved, however late. */
             expires_ms: (number | null);
             /** The opt-in to the legs Taji holds itself (`trading/exits`): the draft's `exits`, or pairs its row would not seat on the entry; absent `false`, 409 `held_exits` naming them, as `plans/arm`'s. */
@@ -4594,7 +4596,7 @@ export interface components {
             live: (boolean | null);
             /** `true`: the user was shown no confirmation (One-click trading), refused 409 `one_click_off` while the setting is off; absent or `false` a confirmed send. */
             one_click: (boolean | null);
-            /** The staged draft's `rev` as the sender was shown it (the ticket's, or a `stage`/`edit` answer's): 400 `bad_ask` `draft/place names the draft's rev` without one, read after 409 `nothing_staged`. */
+            /** The staged draft's `rev` as the sender was shown it (the ticket's, or a `stage`/`edit` answer's). */
             rev: (string | null);
         };
         /** What `draft/stage` and `draft/edit` answer: the draft's node and the `rev` it was seated under. */
