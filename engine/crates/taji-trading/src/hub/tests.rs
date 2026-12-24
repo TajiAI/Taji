@@ -200,15 +200,34 @@ fn future(symbol: &str) -> StreamAsk {
     }
 }
 
-/// ONE vendor subscription however many consumers ask for the wire; the row
-/// counts them; a closed bar the vendor publishes reaches each once; and the
-/// LAST to leave is what closes it.
+/// ONE vendor subscription however many consumers ask for the wire, of the hub
+/// or of it as a plane; a dry run names its provider and opens none. The row
+/// counts them; a closed bar the vendor publishes reaches each once; the LAST
+/// to leave is what closes it. A hub then replaced, as a credential change
+/// replaces it, leaves nothing it spawned holding the client: a key gets ONE
+/// stream connection, and the old socket still open made the new dial answer
+/// 406 (measured 2026-09-17, two signings ten seconds apart).
 #[tokio::test]
-async fn two_consumers_on_one_wire_open_one_upstream_and_each_hears_its_bar() {
-    let vendor = FakeStream::new();
+async fn one_upstream_serves_every_consumer_of_a_wire_and_goes_with_the_last() {
+    let gone = Arc::new(AtomicBool::new(false));
+    let vendor = FakeStream::watched(&gone);
     let hub = hub_over(vendor.clone());
 
-    let mut first = attach(&hub, SYMBOL, Policy::default()).expect("linked");
+    let mut dry = attach(&hub, SYMBOL, probe(Policy::default())).expect("linked");
+    assert_eq!(dry.provider(), taji_alpaca::provider());
+    assert!(hub.rows().is_empty(), "{:?}", hub.rows());
+    assert!(dry.drain().is_empty());
+    assert_eq!(dry.recv().await, None);
+    tokio::task::yield_now().await;
+    assert!(vendor.asked().is_empty(), "{:?}", vendor.asked());
+
+    let plane: &dyn super::HistoryPlane = &*hub;
+    let mut first = plane
+        .stream(
+            &minutes(&item(SYMBOL), EquitySession::Extended),
+            &Policy::default(),
+        )
+        .expect("the plane streams");
     let mut second = attach(&hub, SYMBOL, Policy::default()).expect("linked");
     settle("the relay subscribed", || !vendor.asked().is_empty()).await;
 
@@ -256,13 +275,21 @@ async fn two_consumers_on_one_wire_open_one_upstream_and_each_hears_its_bar() {
     // The last one leaves, and a subscription nobody reads is not held.
     drop(first);
     assert!(hub.rows().is_empty(), "{:?}", hub.rows());
+
+    drop(vendor);
+    assert!(!gone.load(Ordering::Relaxed), "the hub holds its client");
+    drop(hub);
+    settle("the vendor client dropped", || gone.load(Ordering::Relaxed)).await;
 }
 
 /// The last holder to drop unsubscribes the vendor, once; one still holding
-/// keeps it, a wire of another session on the same vendor subscription too.
+/// keeps it, a wire of another session on the same vendor subscription too. A
+/// holder that arrives after the last one dropped subscribes afresh, and only
+/// once the unsubscribe in flight has completed.
 #[tokio::test(start_paused = true)]
-async fn the_last_holder_dropping_unsubscribes_the_vendor() {
+async fn the_last_holder_dropping_unsubscribes_before_the_next_subscribes() {
     use EquitySession::{Extended, H24, Regular};
+    let one = (SYMBOL.to_string(), Timeframe::OneMinute);
     for (case, sessions, wires, leaves_first) in [
         ("two holders of one wire", [Extended, Extended], 1, 1),
         ("two sessions' wires", [H24, Regular], 2, 0),
@@ -288,37 +315,29 @@ async fn the_last_holder_dropping_unsubscribes_the_vendor() {
         drop(held);
         settle("the vendor was let go", || !vendor.left().is_empty()).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(vendor.left(), vec![one.clone()], "{case}");
+
+        let last = attach(&hub, SYMBOL, Policy::default()).expect("linked");
+        settle("the relay subscribed", || vendor.asked().len() == wires + 1).await;
+        let stalled = vendor.stall_unsubscribes().await;
+        drop(last);
+        let _again = attach(&hub, SYMBOL, Policy::default()).expect("linked");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            vendor.asked().len(),
+            wires + 1,
+            "{case}: subscribed before the unsubscribe"
+        );
+        assert_eq!(vendor.left(), vec![one.clone()], "{case}: it is in flight");
+
+        drop(stalled);
+        settle("subscribed afresh", || vendor.asked().len() == wires + 2).await;
         assert_eq!(
             vendor.left(),
-            vec![(SYMBOL.to_string(), Timeframe::OneMinute)],
-            "{case}"
+            vec![one.clone(); 2],
+            "{case}: the second subscribe came before the unsubscribe completed",
         );
     }
-}
-
-/// A holder that arrives after the last one dropped subscribes afresh, and only
-/// once the unsubscribe in flight has completed.
-#[tokio::test(start_paused = true)]
-async fn a_hold_after_the_last_drop_subscribes_after_the_unsubscribe() {
-    let vendor = FakeStream::new();
-    let hub = hub_over(vendor.clone());
-    let first = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    settle("the relay subscribed", || !vendor.asked().is_empty()).await;
-
-    let stalled = vendor.stall_unsubscribes().await;
-    drop(first);
-    let _again = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(vendor.asked().len(), 1, "subscribed before the unsubscribe");
-    assert!(vendor.left().is_empty());
-
-    drop(stalled);
-    settle("subscribed afresh", || vendor.asked().len() == 2).await;
-    assert_eq!(
-        vendor.left(),
-        vec![(SYMBOL.to_string(), Timeframe::OneMinute)],
-        "the second subscribe came before the unsubscribe completed",
-    );
 }
 
 /// One feed over one symbol or two holds one upstream each and merges every
@@ -393,36 +412,6 @@ async fn a_fractional_live_volume_is_rounded_but_a_coins() {
         };
         assert_eq!((bar.t, bar.v), (MINUTE, relayed), "{symbol}");
     }
-}
-
-/// A dry run names the provider that would open and opens nothing.
-#[tokio::test]
-async fn a_dry_run_opens_no_upstream() {
-    let vendor = FakeStream::new();
-    let hub = hub_over(vendor.clone());
-    let mut feed = attach(&hub, SYMBOL, probe(Policy::default())).expect("linked");
-    assert_eq!(feed.provider(), taji_alpaca::provider());
-    assert!(hub.rows().is_empty(), "{:?}", hub.rows());
-    assert!(feed.drain().is_empty());
-    assert_eq!(feed.recv().await, None);
-    tokio::task::yield_now().await;
-    assert!(vendor.asked().is_empty(), "{:?}", vendor.asked());
-}
-
-/// A `Hub` seen as a plane streams through its own `Arc`: the vendor is asked
-/// as it is by `Hub::stream`.
-#[tokio::test]
-async fn a_hub_plane_streams_through_its_own_arc() {
-    let vendor = FakeStream::new();
-    let hub = hub_over(vendor.clone());
-    let plane: &dyn super::HistoryPlane = &*hub;
-    let _feed = plane
-        .stream(
-            &minutes(&item(SYMBOL), EquitySession::Extended),
-            &Policy::default(),
-        )
-        .expect("the plane streams");
-    settle("the relay subscribed", || !vendor.asked().is_empty()).await;
 }
 
 /// 2026-09-15 at `hh:mm` ET (EDT), in Unix seconds.
@@ -907,129 +896,85 @@ fn bars_at(item: Subject, tf: Timeframe) -> StreamAsk {
 
 /// A bucket folded off the 1m wire forms on each minute and closes once, at
 /// its last minute's deadline: an equity's from the 09:30 ET open (the last one
-/// cut at the 16:00 close), a future's from Globex's 18:00 ET open.
+/// cut at the 16:00 close), a future's from Globex's 18:00 ET open. One nothing
+/// traded in emits nothing, and the buckets either side close at theirs.
 #[tokio::test(start_paused = true)]
-async fn a_folded_bucket_closes_once_at_its_end() {
+async fn a_folded_bucket_closes_once_at_its_end_and_an_untraded_one_never() {
     use Timeframe::{FifteenMinute, FiveMinute, OneHour};
-    let es = Subject::of_row(InstrumentClass::Future, "ESZ26").expect("ESZ26");
-    let globex = sep15(18, 0);
-    for (provider, symbol, open, tf, end) in [
-        (
-            taji_alpaca::provider(),
-            item(SYMBOL),
-            sep15(9, 30),
-            FiveMinute,
-            sep15(9, 35),
-        ),
-        (
-            taji_alpaca::provider(),
-            item(SYMBOL),
-            sep15(9, 30),
-            FifteenMinute,
-            sep15(9, 45),
-        ),
-        (
-            taji_alpaca::provider(),
-            item(SYMBOL),
-            sep15(9, 30),
-            OneHour,
-            sep15(10, 30),
-        ),
-        (
-            taji_alpaca::provider(),
-            item(SYMBOL),
-            sep15(15, 30),
-            OneHour,
-            sep15(16, 0),
-        ),
-        (
-            taji_tradestation::provider(),
-            es.clone(),
-            globex,
-            FiveMinute,
-            globex + 300,
-        ),
-        (
-            taji_tradestation::provider(),
-            es.clone(),
-            globex,
-            FifteenMinute,
-            globex + 900,
-        ),
-        (
-            taji_tradestation::provider(),
-            es.clone(),
-            globex,
-            OneHour,
-            globex + 3_600,
-        ),
+    /// A frame's second and its minute's, both past the open, its close and
+    /// whether it closed the minute.
+    type Frame = (i64, i64, f64, bool);
+    /// The frames, and what the last bucket trades: 1,000 a minute.
+    const TWO_MINUTES: (&[Frame], f64) = (
+        &[
+            (10, 0, 12.5, false),
+            (70, 60, 13.0, false),
+            (100, 60, 13.0, true),
+        ],
+        2_000.0,
+    );
+    const A_GAP: (&[Frame], f64) = (
+        &[
+            (10, 0, 12.5, false),
+            (61, 0, 12.5, true),
+            (610, 600, 13.0, false),
+            (661, 600, 13.0, true),
+        ],
+        1_000.0,
+    );
+    let stock = (taji_alpaca::provider(), item(SYMBOL));
+    let es = (
+        taji_tradestation::provider(),
+        Subject::of_row(InstrumentClass::Future, "ESZ26").expect("ESZ26"),
+    );
+    let (day, last, globex) = (sep15(9, 30), sep15(15, 30), sep15(18, 0));
+    // Each bucket's end and start, in seconds past the open.
+    for ((provider, symbol), open, tf, (frames, volume), buckets) in [
+        (&stock, day, FiveMinute, TWO_MINUTES, vec![(300, 0)]),
+        (&stock, day, FifteenMinute, TWO_MINUTES, vec![(900, 0)]),
+        (&stock, day, OneHour, TWO_MINUTES, vec![(3_600, 0)]),
+        (&stock, last, OneHour, TWO_MINUTES, vec![(1_800, 0)]),
+        (&es, globex, FiveMinute, TWO_MINUTES, vec![(300, 0)]),
+        (&es, globex, FifteenMinute, TWO_MINUTES, vec![(900, 0)]),
+        (&es, globex, OneHour, TWO_MINUTES, vec![(3_600, 0)]),
+        (&stock, day, FiveMinute, A_GAP, vec![(300, 0), (900, 600)]),
     ] {
         let vendor = FakeStream::new();
-        let hub = hub_over_many(vec![(provider, vendor.clone())]);
+        let hub = hub_over_many(vec![(*provider, vendor.clone())]);
         hub.clock_at(open - 10);
         let mut feed = hub
             .stream(&bars_at(symbol.clone(), tf), &Policy::default())
             .expect("linked");
         settle("the 1m wire subscribed", || !vendor.asked().is_empty()).await;
         assert_eq!(vendor.asked(), [(symbol.key(), Timeframe::OneMinute)]);
-        let mut got = heard_until(&hub, &mut feed, open + 10).await;
-        vendor.publish(forming_bar(open, 12.5));
-        got.extend(heard_until(&hub, &mut feed, open + 70).await);
-        vendor.publish(forming_bar(open + 60, 13.0));
-        got.extend(heard_until(&hub, &mut feed, open + 100).await);
-        vendor.publish(FakeStream::closed_bar(open + 60, 13.0));
+        let mut got = Vec::new();
+        for &(at, minute, close, is_closed) in frames {
+            got.extend(heard_until(&hub, &mut feed, open + at).await);
+            vendor.publish(if is_closed {
+                FakeStream::closed_bar(open + minute, close)
+            } else {
+                forming_bar(open + minute, close)
+            });
+        }
         got.extend(heard(&hub, &mut feed, 7_200).await);
-        let what = format!("{symbol} {tf}: {got:?}");
-        assert_eq!(
-            closed_at(&got),
-            [(end + feed::CLOSE_GRACE_S, open)],
-            "{what}"
-        );
+        let what = format!("{symbol} {tf} off {frames:?}: {got:?}");
+        let closes: Vec<_> = (buckets.iter())
+            .map(|&(end, start)| (open + end + feed::CLOSE_GRACE_S, open + start))
+            .collect();
+        assert_eq!(closed_at(&got), closes, "{what}");
         assert!(
             got.iter().all(|(_, update)| matches!(
                 update,
                 Update::Forming { bar, timeframe, .. } | Update::Closed { bar, timeframe, .. }
-                    if bar.t == open && *timeframe == tf
+                    if closes.iter().any(|(_, start)| bar.t == *start) && *timeframe == tf
             )),
             "{what}"
         );
         assert!(
-            matches!(&got.last(), Some((_, Update::Closed { bar, .. })) if bar.c == d(13.0) && bar.v == d(2_000.0)),
+            matches!(&got.last(), Some((_, Update::Closed { bar, .. })) if bar.c == d(13.0) && bar.v == d(volume)),
             "{what}"
         );
     }
-}
-
-/// A 5m bucket nothing traded in emits nothing; the buckets either side close
-/// at their last minutes' deadlines.
-#[tokio::test(start_paused = true)]
-async fn a_bucket_with_no_trade_emits_nothing() {
-    let vendor = FakeStream::new();
-    let hub = hub_over(vendor.clone());
-    let open = sep15(9, 30);
-    hub.clock_at(open - 10);
-    let mut feed = hub
-        .stream(
-            &bars_at(item(SYMBOL), Timeframe::FiveMinute),
-            &Policy::default(),
-        )
-        .expect("linked");
-    settle("the 1m wire subscribed", || !vendor.asked().is_empty()).await;
-    let mut got = heard_until(&hub, &mut feed, open + 10).await;
-    vendor.publish(forming_bar(open, 12.5));
-    got.extend(heard_until(&hub, &mut feed, open + 61).await);
-    vendor.publish(FakeStream::closed_bar(open, 12.5));
-    got.extend(heard_until(&hub, &mut feed, open + 610).await);
-    vendor.publish(forming_bar(open + 600, 13.0));
-    got.extend(heard_until(&hub, &mut feed, open + 661).await);
-    vendor.publish(FakeStream::closed_bar(open + 600, 13.0));
-    got.extend(heard(&hub, &mut feed, 400).await);
-    let after = feed::CLOSE_GRACE_S;
-    assert_eq!(
-        closed_at(&got),
-        [(open + 300 + after, open), (open + 900 + after, open + 600)],
-        "{got:?}"
-    );
 }
 
 /// An upstream that ends says so to EVERY consumer, affirmatively, and the row
@@ -1112,76 +1057,97 @@ async fn a_wire_no_linked_provider_streams_is_refused() {
 
 /// A live upstream opens in this order: Databento on a plan, Robinhood,
 /// TradeStation, Alpaca on `atp`, and Alpaca on any other tier never; the
-/// class's `link.prefer.data` beats all but Databento.
+/// class's `link.prefer.data` beats all but Databento, and the provider the
+/// seat read opens first beats both. A first one that cannot stream here, or is
+/// not linked, is passed over for the rank's pick, which the answer names.
 #[tokio::test]
-async fn a_live_upstream_opens_in_the_ruled_order() {
+async fn a_live_upstream_opens_on_the_seats_first_provider_else_in_the_ruled_order() {
+    let [tradestation, alpaca, robinhood, databento] = [
+        taji_tradestation::provider(),
+        taji_alpaca::provider(),
+        taji_robinhood::provider(),
+        taji_databento::provider(),
+    ];
     let dir = tempfile::tempdir().expect("a state dir");
     let hub = tiered(
         dir.path(),
-        [
-            taji_tradestation::provider(),
-            taji_alpaca::provider(),
-            taji_robinhood::provider(),
-            taji_databento::provider(),
-        ],
+        [tradestation, alpaca, robinhood, databento],
         Some(Access::Realtime),
     );
     let mut held = Vec::new();
-    let mut opened = |symbol: &str| {
-        let bars = attach(&hub, symbol, Policy::default());
+    let mut opened = |symbol: &str, first: Option<ProviderId>| {
+        let policy = Policy {
+            prefer: first,
+            ..Policy::default()
+        };
+        let bars = attach(&hub, symbol, policy);
         let provider = bars.as_ref().ok().map(Feed::provider);
         held.extend(bars);
         provider
     };
-    let prefer = |provider: ProviderId| {
+    let list = |provider: ProviderId| {
         std::fs::write(
             dir.path().join(PREFER_FILE),
             json!({"data": {"equity": [provider.wire()]}}).to_string(),
         )
         .expect("prefer");
     };
+    let unlist = || std::fs::remove_file(dir.path().join(PREFER_FILE)).expect("unpreferred");
 
-    prefer(taji_tradestation::provider());
-    assert_eq!(opened("AAA"), Some(taji_databento::provider()));
-    std::fs::remove_file(dir.path().join(PREFER_FILE)).expect("unpreferred");
+    list(tradestation);
+    assert_eq!(opened("AAA", None), Some(databento));
+    list(robinhood);
+    assert_eq!(
+        opened("ABB", Some(tradestation)),
+        Some(tradestation),
+        "a first one that streams"
+    );
+    unlist();
     databento_plan(&hub, Access::History);
-    assert_eq!(
-        opened("BBB"),
-        Some(taji_robinhood::provider()),
-        "no tier marker"
-    );
+    assert_eq!(opened("BBB", None), Some(robinhood), "no tier marker");
     alpaca_tier(&hub, "atp");
-    assert_eq!(
-        opened("CCC"),
-        Some(taji_robinhood::provider()),
-        "atp stands after"
-    );
+    assert_eq!(opened("CCC", None), Some(robinhood), "atp stands after");
     alpaca_tier(&hub, "basic");
-    assert_eq!(opened("DDD"), Some(taji_robinhood::provider()));
-    prefer(taji_tradestation::provider());
-    assert_eq!(opened("EEE"), Some(taji_tradestation::provider()));
-    prefer(taji_alpaca::provider());
+    assert_eq!(opened("DDD", None), Some(robinhood));
+    for (symbol, first) in [("DAA", alpaca), ("DBB", databento)] {
+        assert_eq!(
+            opened(symbol, Some(first)),
+            Some(robinhood),
+            "first {first:?}, which cannot stream"
+        );
+    }
+    let clients = lock(&hub.clients).clone();
+    lock(&hub.clients).retain(|(provider, _)| *provider != alpaca);
     assert_eq!(
-        opened("FFF"),
-        Some(taji_robinhood::provider()),
+        opened("DCC", Some(alpaca)),
+        Some(robinhood),
+        "alpaca not linked"
+    );
+    *lock(&hub.clients) = clients;
+    list(tradestation);
+    assert_eq!(opened("EEE", None), Some(tradestation));
+    list(alpaca);
+    assert_eq!(
+        opened("FFF", None),
+        Some(robinhood),
         "a preferred basic key"
     );
-    std::fs::remove_file(dir.path().join(PREFER_FILE)).expect("unpreferred");
-    lock(&hub.clients).retain(|(provider, _)| *provider != taji_robinhood::provider());
+    unlist();
+    lock(&hub.clients).retain(|(provider, _)| *provider != robinhood);
     tradestation_entitled(&hub);
     assert_eq!(
-        opened("GGG"),
-        Some(taji_tradestation::provider()),
+        opened("GGG", None),
+        Some(tradestation),
         "basic Alpaca is never a live bars source"
     );
     alpaca_tier(&hub, "atp");
     assert_eq!(
-        opened("HHH"),
-        Some(taji_tradestation::provider()),
+        opened("HHH", None),
+        Some(tradestation),
         "atp stands after it"
     );
-    lock(&hub.clients).retain(|(provider, _)| *provider != taji_tradestation::provider());
-    assert_eq!(opened("III"), Some(taji_alpaca::provider()));
+    lock(&hub.clients).retain(|(provider, _)| *provider != tradestation);
+    assert_eq!(opened("III", None), Some(alpaca));
 }
 
 /// `hub`'s Databento key granting equities `access`, as its probe seats it.
@@ -1324,86 +1290,27 @@ async fn databento_streams_equity_bars_on_an_equity_plan_alone() {
     );
 }
 
-/// The provider the seat read opens first when it streams the class, ahead
-/// of Databento on a plan and of `link.prefer.data`; one that is not linked, or
-/// cannot stream here, is passed over for the rank's pick, which the answer
-/// names.
-#[tokio::test]
-async fn a_first_provider_opens_first_where_it_streams_else_the_ranks_pick() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(
-        dir.path(),
-        [
-            taji_databento::provider(),
-            taji_robinhood::provider(),
-            taji_tradestation::provider(),
-        ],
-        Some(Access::Realtime),
-    );
-    std::fs::write(
-        dir.path().join(PREFER_FILE),
-        json!({"data": {"equity": ["robinhood-agentic"]}}).to_string(),
-    )
-    .expect("prefer");
-    let bars = attach(&hub, SYMBOL, prefer(taji_tradestation::provider())).expect("linked");
-    assert_eq!(
-        bars.provider(),
-        taji_tradestation::provider(),
-        "one that streams"
-    );
-
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(
-        dir.path(),
-        [
-            taji_alpaca::provider(),
-            taji_databento::provider(),
-            taji_tradestation::provider(),
-            taji_robinhood::provider(),
-        ],
-        Some(Access::History),
-    );
-    alpaca_tier(&hub, "basic");
-    for first in [taji_alpaca::provider(), taji_databento::provider()] {
-        let bars = attach(&hub, SYMBOL, prefer(first)).expect("linked");
-        assert_eq!(
-            bars.provider(),
-            taji_robinhood::provider(),
-            "first {first:?}"
-        );
-    }
-    lock(&hub.clients).retain(|(provider, _)| *provider != taji_alpaca::provider());
-    let bars = attach(&hub, "BBB", prefer(taji_alpaca::provider())).expect("linked");
-    assert_eq!(
-        bars.provider(),
-        taji_robinhood::provider(),
-        "alpaca not linked"
-    );
-}
-
-/// Robinhood full for bars and for quotes: a new symbol opens on the next
-/// ranked provider, a held one joins Robinhood, and with none left a new one
-/// is refused with why.
+/// A live ask is judged one symbol at a time ([`Hub::stream`]). With one
+/// Robinhood slot left, for bars and for quotes, an ask of two new symbols
+/// splits across Robinhood and the next ranked provider; with none left a new
+/// symbol opens on that one and a held one joins Robinhood, and with no other
+/// provider a new one is refused with why.
 #[tokio::test]
 async fn a_full_capped_stream_overflows_per_symbol() {
     use taji_robinhood::mcp::{MAX_QUOTE_HOLDS, MAX_SYMBOLS_PER_CALL};
-    type Open = fn(&Arc<Hub>, &str) -> Result<Feed, ReadError>;
-    let bars: Open = |hub, symbol| attach(hub, symbol, Policy::default());
-    let quotes: Open = |hub, symbol| {
-        hub.stream(
-            &quote_ask(InstrumentClass::Equity, symbol),
-            &Policy::default(),
-        )
-    };
+    let (robinhood, tradestation) = (taji_robinhood::provider(), taji_tradestation::provider());
+    let equity = |symbol: &str| Subject::of_row(InstrumentClass::Equity, symbol).expect(symbol);
     let letter = |n: usize| char::from(b'A' + u8::try_from(n % 26).expect("a letter"));
     let symbol = |i: usize| format!("X{}{}", letter(i / 26), letter(i));
-    for (cap, open) in [(MAX_SYMBOLS_PER_CALL, bars), (MAX_QUOTE_HOLDS, quotes)] {
+    for (cap, ask) in [
+        (
+            MAX_SYMBOLS_PER_CALL,
+            minutes(&item(SYMBOL), EquitySession::Extended),
+        ),
+        (MAX_QUOTE_HOLDS, quote_ask(InstrumentClass::Equity, SYMBOL)),
+    ] {
         let dir = tempfile::tempdir().expect("a state dir");
-        let hub = tiered(
-            dir.path(),
-            [taji_robinhood::provider(), taji_tradestation::provider()],
-            None,
-        );
+        let hub = tiered(dir.path(), [robinhood, tradestation], None);
         *hub.ticks.fake.lock().expect("the fake") = Some(Arc::new(|_, _, tx| {
             Ok(tokio::spawn(async move {
                 let _held = tx;
@@ -1411,19 +1318,32 @@ async fn a_full_capped_stream_overflows_per_symbol() {
             })
             .abort_handle())
         }));
-        let held: Vec<Feed> = (0..cap)
-            .map(|i| open(&hub, &symbol(i)).expect("streams"))
+        let open = |symbols: &[&str]| {
+            let ask = StreamAsk {
+                symbols: symbols.iter().map(|symbol| equity(symbol)).collect(),
+                ..ask.clone()
+            };
+            hub.stream(&ask, &Policy::default())
+        };
+        let held: Vec<Feed> = (0..cap - 1)
+            .map(|i| open(&[&symbol(i)]).expect("streams"))
             .collect();
         assert!(
-            held.iter()
-                .all(|feed| feed.provider() == taji_robinhood::provider())
+            held.iter().all(|feed| feed.provider() == robinhood),
+            "cap {cap}"
         );
-        let over = open(&hub, &symbol(cap)).expect("overflows");
-        assert_eq!(over.provider(), taji_tradestation::provider(), "cap {cap}");
-        let joined = open(&hub, &symbol(0)).expect("joins");
-        assert_eq!(joined.provider(), taji_robinhood::provider(), "cap {cap}");
-        lock(&hub.wanted).retain(|p| *p != taji_tradestation::provider());
-        let Err(refused) = open(&hub, &symbol(cap + 1)) else {
+        let split = open(&["NEWA", "NEWB"]).expect("streams");
+        assert_eq!(
+            ["NEWA", "NEWB"].map(|symbol| split.provider_of(&equity(symbol))),
+            [Some(robinhood), Some(tradestation)],
+            "cap {cap}"
+        );
+        let over = open(&[&symbol(cap)]).expect("overflows");
+        assert_eq!(over.provider(), tradestation, "cap {cap}");
+        let joined = open(&[&symbol(0)]).expect("joins");
+        assert_eq!(joined.provider(), robinhood, "cap {cap}");
+        lock(&hub.wanted).retain(|p| *p != tradestation);
+        let Err(refused) = open(&[&symbol(cap + 1)]) else {
             panic!("a full Robinhood opened a new symbol, cap {cap}");
         };
         assert_eq!(
@@ -1435,58 +1355,37 @@ async fn a_full_capped_stream_overflows_per_symbol() {
     }
 }
 
-/// A live ask of several symbols is judged one symbol at a time
-/// ([`Hub::stream`]): with one Robinhood slot left, two new symbols split
-/// across Robinhood and the next ranked provider.
-#[tokio::test]
-async fn a_batch_ask_past_a_cap_splits_per_symbol() {
-    let cap = taji_robinhood::mcp::MAX_SYMBOLS_PER_CALL;
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(
-        dir.path(),
-        [taji_robinhood::provider(), taji_tradestation::provider()],
-        None,
-    );
-    let _held: Vec<Feed> = (0..cap - 1)
-        .map(|i| attach(&hub, &format!("H{i}"), Policy::default()).expect("streams"))
-        .collect();
-    let feed = hub
-        .stream(
-            &StreamAsk {
-                symbols: vec![
-                    "equity:NEWA".parse().unwrap(),
-                    "equity:NEWB".parse().unwrap(),
-                ],
-                ..minutes(&item(SYMBOL), EquitySession::Extended)
-            },
-            &Policy::default(),
-        )
-        .expect("streams");
-    assert_eq!(
-        feed.provider_of(&item("NEWA")),
-        Some(taji_robinhood::provider())
-    );
-    assert_eq!(
-        feed.provider_of(&item("NEWB")),
-        Some(taji_tradestation::provider())
-    );
-}
-
 /// Bars a plan streams late open for a paper seat's `lagged` pick alone, which
 /// says how late; every other caller, a chart, is refused, told why and what
-/// admits it. Alpaca alone streams a stock on `atp` real time and on Basic 15
-/// minutes late; its crypto bars are their own feed, real time on Basic. An
-/// IBKR delayed plan streams none, `lagged` or not.
+/// admits it, and a live-only stream, `lagged` or not, naming the symbol.
+/// Alpaca alone streams a stock on `atp` real time and on Basic 15 minutes
+/// late; its crypto bars are their own feed, real time on Basic. An IBKR
+/// delayed plan streams no bars, `lagged` or not, and quotes as late as its
+/// rows are.
 #[tokio::test]
-async fn late_bars_open_for_a_lagged_pick_alone() {
+async fn a_late_stream_opens_for_a_lagged_pick_alone_and_states_its_delay() {
     let alpaca = taji_alpaca::provider();
-    let late = "alpaca: your plan streams equity bars 15 min late; pass lagged";
+    let live_only = Policy {
+        live_only: true,
+        ..lagged()
+    };
+    let late = Err((
+        "no linked provider streams equity bars; \
+         alpaca: your plan streams equity bars 15 min late; pass lagged",
+        "alpaca: your plan streams equity bars 15 min late; pass lagged",
+    ));
+    let never_late = Err((
+        "equity:AAPL: only a delayed source streams it; live only",
+        "alpaca: your plan streams equity bars 15 min late; live only",
+    ));
     for (tier, symbol, policy, opens) in [
-        ("basic", SYMBOL, prefer(alpaca), Err(late)),
-        ("basic", SYMBOL, probe(Policy::default()), Err(late)),
+        ("basic", SYMBOL, prefer(alpaca), late),
+        ("basic", SYMBOL, probe(Policy::default()), late),
         ("basic", SYMBOL, probe(lagged()), Ok(Some(900))),
         ("basic", SYMBOL, lagged(), Ok(Some(900))),
         ("basic", "BTC/USD", probe(prefer(alpaca)), Ok(None)),
+        ("basic", SYMBOL, live_only, never_late),
+        ("basic", "BTC/USD", live_only, Ok(None)),
         ("atp", SYMBOL, Policy::default(), Ok(None)),
     ] {
         let dir = tempfile::tempdir().expect("a state dir");
@@ -1494,14 +1393,10 @@ async fn late_bars_open_for_a_lagged_pick_alone() {
         alpaca_tier(&hub, tier);
         let opened = attach(&hub, symbol, policy)
             .map(|feed| (feed.provider(), feed.delay_s()))
-            .map_err(|err| {
-                let why = reason(&err);
-                assert!(why.contains("pass lagged"), "{tier} {symbol}: {why}");
-                skipped_words(&err)
-            });
+            .map_err(|err| (reason(&err).to_string(), skipped_words(&err)));
         let opens = opens
             .map(|delay_s| (alpaca, delay_s))
-            .map_err(|why| vec![why.to_string()]);
+            .map_err(|(why, skipped)| (why.to_string(), vec![skipped.to_string()]));
         assert_eq!(opened, opens, "{tier} {symbol} {policy:?}");
     }
 
@@ -1545,6 +1440,16 @@ async fn late_bars_open_for_a_lagged_pick_alone() {
             "{policy:?}"
         );
     }
+    let quotes = hub
+        .stream(
+            &quote_ask(InstrumentClass::Equity, SYMBOL),
+            &probe(lagged()),
+        )
+        .expect("ibkr streams quotes late");
+    assert_eq!(
+        (quotes.provider(), quotes.delay_s()),
+        (taji_ibkr::provider(), Some(900))
+    );
 }
 
 /// Each provider a refused stream passed over, as `provider: why`.
@@ -1654,31 +1559,6 @@ async fn an_alpaca_key_with_no_tier_streams_quotes_as_basic() {
             None
         );
     }
-}
-
-/// A tick stream off a delayed plan states its delay, as its rows do: IBKR's
-/// delayed equity quotes 900 s late.
-#[tokio::test]
-async fn a_delayed_tick_stream_states_its_delay() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(dir.path(), [taji_ibkr::provider()], None);
-    ibkr_plan(
-        &hub,
-        &[(
-            InstrumentClass::Equity,
-            Some(Access::Delayed { late_s: 900 }),
-        )],
-    );
-    let feed = hub
-        .stream(
-            &quote_ask(InstrumentClass::Equity, SYMBOL),
-            &probe(lagged()),
-        )
-        .expect("ibkr streams quotes late");
-    assert_eq!(
-        (feed.provider(), feed.delay_s()),
-        (taji_ibkr::provider(), Some(900))
-    );
 }
 
 /// TradeStation's grants as its bind probe seats an entitled sign-in.
@@ -1827,8 +1707,8 @@ async fn an_option_switched_off_ends_only_the_upstream_it_fed_saying_so() {
 
 /// A wire opens on the best linked provider that streams its class: with
 /// Alpaca preferred, a pair and a stock on Alpaca, and a future and an option
-/// on TradeStation, the one that streams their bars; a dated contract never on
-/// Databento's `EQUS.MINI`.
+/// on TradeStation, the one that streams their bars, as it does a pair's linked
+/// alone; a dated contract never on Databento's `EQUS.MINI`.
 #[tokio::test]
 async fn a_wire_opens_on_a_provider_that_streams_its_class() {
     let (alpaca, databento, tradestation) = (
@@ -1863,6 +1743,12 @@ async fn a_wire_opens_on_a_provider_that_streams_its_class() {
                 (bars("AAPL 261218C300"), tradestation, "AAPL261218C00300000"),
             ],
         ),
+        (
+            "a pair on TradeStation alone",
+            vec![tradestation],
+            None,
+            vec![(bars("BTC/USD"), tradestation, "BTC/USD")],
+        ),
     ] {
         eprintln!("case: {case}");
         let clients: Vec<_> = (linked.into_iter())
@@ -1875,8 +1761,10 @@ async fn a_wire_opens_on_a_provider_that_streams_its_class() {
         };
         let mut held = Vec::new();
         for opened in 1..=wires.len() {
-            let (ask, ..) = &wires[opened - 1];
-            held.push(hub.stream(ask, &policy).expect("streamed"));
+            let (ask, on, _) = &wires[opened - 1];
+            let feed = hub.stream(ask, &policy).expect("streamed");
+            assert_eq!(feed.provider(), *on, "{case}");
+            held.push(feed);
             settle("the wire subscribed", || {
                 let asked: usize = clients.iter().map(|(_, c)| c.asked().len()).sum();
                 asked == opened
@@ -4930,34 +4818,17 @@ fn a_rest_client_builds_on_a_thread_inside_no_runtime() {
     assert!(asked, "the fallback pair builds a client");
 }
 
-/// A credential change re-seats the root with a NEW hub — the running one holds
-/// the old key — and the old one must leave nothing of the vendor session
-/// behind: a key gets ONE stream connection, and the old socket still open made
-/// the new dial answer 406 (measured 2026-09-17, two signings ten seconds
-/// apart). The hub's own claim is narrower than the socket's: nothing it
-/// spawned outlives it holding the client.
+/// The row says what ARRIVED, read or not. A socket that subscribed and never
+/// delivered a bar reads `bars: 0`, and one being re-dialed does not read
+/// `live`: the two facts nothing else on the wire tells apart (`live`,
+/// `consumers 2`, and no minutes entry). Its opening and each re-dial's start
+/// and end are told ([`Hub::on_moved`]) by when a row reads them; a bar is not,
+/// and waits for `events`, which hands over what arrived before the call. Each
+/// socket reports on its own rail: the crypto one going dark lapses the crypto
+/// wire alone, and the equity wire beside it stays live.
 #[tokio::test]
-async fn a_re_seat_leaves_no_live_session_behind() {
-    let gone = Arc::new(AtomicBool::new(false));
-    let hub = hub_over(FakeStream::watched(&gone));
-    let bars = attach(&hub, SYMBOL, Policy::default()).expect("the upstream");
-    settle("the relay subscribed", || !hub.rows().is_empty()).await;
-
-    // What a re-seat does: the runners stop (their `Feed`s drop) and the old hub
-    // is replaced.
-    drop(bars);
-    drop(hub);
-
-    settle("the vendor client dropped", || gone.load(Ordering::Relaxed)).await;
-}
-
-/// The row says what ARRIVED. A socket that subscribed and never delivered a
-/// bar reads `bars: 0`, and one being re-dialed does not read `live` — the two
-/// facts nothing else on the wire tells apart (`live`, `consumers 2`, and no
-/// minutes entry). Its opening and each re-dial's start and end are told
-/// ([`Hub::on_moved`]) by when a row reads them; a bar is not.
-#[tokio::test]
-async fn the_row_says_what_arrived_and_whether_the_socket_is_up() {
+async fn the_row_says_what_arrived_unread_and_whether_its_own_socket_is_up() {
+    use taji_brokerage::StreamStatus::{Connected, Disconnected, Reconnecting};
     let vendor = FakeStream::new();
     let hub = hub_over(vendor.clone());
     let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4968,7 +4839,7 @@ async fn the_row_says_what_arrived_and_whether_the_socket_is_up() {
         })
     });
     let told = || told.load(Ordering::SeqCst);
-    let _bars = attach(&hub, SYMBOL, Policy::default()).expect("linked");
+    let mut bars = attach(&hub, SYMBOL, Policy::default()).expect("linked");
     assert_eq!(told(), 1, "told as it opened");
     settle("the relay subscribed", || !vendor.asked().is_empty()).await;
 
@@ -4978,40 +4849,42 @@ async fn the_row_says_what_arrived_and_whether_the_socket_is_up() {
     assert_eq!(rows[0].status, UpstreamStatus::Live);
 
     vendor.publish(FakeStream::closed_bar(MINUTE, 12.5));
-    // The vendor's next window is what proves the first one closed.
+    settle("the bar was counted", || hub.rows()[0].bars == 1).await;
+    let rows = hub.rows();
+    assert!(rows[0].last_tick_utc.is_some(), "{rows:?}");
     vendor.publish(FakeStream::closed_bar(MINUTE + 60, 12.75));
-    settle("the bars were counted", || hub.rows()[0].bars == 2).await;
+    settle("both bars were counted", || hub.rows()[0].bars == 2).await;
     let rows = hub.rows();
     assert_eq!(rows[0].last_bar_utc, Some(MINUTE + 60), "{rows:?}");
     assert_eq!(told(), 1, "a bar is no move");
 
+    let mut rx = bars.events();
+    for time in [MINUTE, MINUTE + 60] {
+        let got = rx.try_recv();
+        assert!(
+            matches!(&got, Ok(FeedEvent::Closed { bar, .. }) if bar.time == time),
+            "{got:?}"
+        );
+    }
+
     // The provider is re-dialing: no bar can arrive until it lands, so the row
     // must not claim a feed.
-    vendor.announce(taji_brokerage::StreamStatus::Reconnecting);
+    vendor.announce(Reconnecting);
     settle("the row followed the rail", || {
         hub.rows()[0].status == UpstreamStatus::Dialing
     })
     .await;
     assert_eq!(told(), 2, "told as it began re-dialing");
-    vendor.announce(taji_brokerage::StreamStatus::Connected);
+    vendor.announce(Connected);
     settle("the socket landed", || {
         hub.rows()[0].status == UpstreamStatus::Live
     })
     .await;
     assert_eq!(told(), 3, "told as it landed");
-}
 
-/// Each socket reports on its own rail: the crypto socket going dark lapses
-/// the crypto wire alone, and the equity wire beside it stays live.
-#[tokio::test]
-async fn a_crypto_disconnect_is_not_seen_on_an_equity_wire() {
-    let vendor = FakeStream::new();
-    let hub = hub_over(vendor.clone());
-    let _equity = attach(&hub, SYMBOL, Policy::default()).expect("linked");
     let _pair = attach(&hub, "BTC/USD", Policy::default()).expect("linked");
     settle("both relays subscribed", || vendor.asked().len() == 2).await;
-
-    vendor.announce_crypto(taji_brokerage::StreamStatus::Disconnected);
+    vendor.announce_crypto(Disconnected);
     let status = |symbol: &str| {
         hub.rows()
             .into_iter()
@@ -6701,32 +6574,33 @@ async fn daily_wires_close_in_batches() {
     assert!(lock(&vendor.singles).is_empty());
 }
 
-/// What a batch did not answer is asked again in one call, whose rows close
-/// the wires, never sooner than its wait: a batch refused `RateLimited`, whole
-/// once its `retry_after` passed; the names answered no bar, alone after 60 s,
-/// each within two of [`step`]'s half seconds.
+/// A daily close's life. What its batch did not answer is asked again in one
+/// call, whose rows close the wires, never sooner than its wait: a batch
+/// refused `RateLimited`, whole once its `retry_after` passed; the names
+/// answered no bar, alone after 60 s, each within two of [`step`]'s half
+/// seconds. The last wire's detach ends its provider's closer: no day is read
+/// after it.
 #[tokio::test(start_paused = true)]
-async fn a_close_re_asks_what_its_batch_did_not_answer() {
+async fn a_close_re_asks_what_its_batch_did_not_answer_and_ends_with_its_last_wire() {
     let refused = BrokerageError::RateLimited {
         retry_after_ms: 5_000,
     };
     let late = ["S003".to_string(), "S007".to_string()];
-    for (case, refusal, late, asked, again, wait) in [
+    for (case, refusal, late, asked, again) in [
+        ("answered whole", None, Vec::new(), names(3), None),
         (
             "rate limited",
             Some(refused),
             Vec::new(),
             names(3),
-            names(3),
-            Duration::from_secs(5),
+            Some((names(3), Duration::from_secs(5))),
         ),
         (
             "two names missing",
             None,
             late.to_vec(),
             names(10),
-            late.to_vec(),
-            Duration::from_secs(60),
+            Some((late.to_vec(), Duration::from_secs(60))),
         ),
     ] {
         eprintln!("case: {case}");
@@ -6744,12 +6618,28 @@ async fn a_close_re_asks_what_its_batch_did_not_answer() {
 
         let (calls, at) = (vendor.calls(), vendor.at());
         assert_eq!(calls[0].0.len(), asked.len(), "{case}: {calls:?}");
-        assert_eq!(calls[1].0, again, "{case}: {calls:?}");
-        let waited = at[1] - at[0];
-        assert!(
-            (wait..=wait + Duration::from_secs(1)).contains(&waited),
-            "{case}: {waited:?}"
-        );
+        if let Some((again, wait)) = again {
+            assert_eq!(calls[1].0, again, "{case}: {calls:?}");
+            let waited = at[1] - at[0];
+            assert!(
+                (wait..=wait + Duration::from_secs(1)).contains(&waited),
+                "{case}: {waited:?}"
+            );
+        } else {
+            assert_eq!(calls.len(), 1, "{case}: {calls:?}");
+        }
+
+        drop(feed);
+        assert!(lock(&hub.closers).is_empty(), "{case}");
+        // Days pass: a closer still running would read each one.
+        tokio::time::sleep(Duration::from_secs(3 * 86_400)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+            until("the store's blocking reads land", || {
+                hub.store.blocking_reads() == 0
+            });
+        }
+        assert_eq!(vendor.calls(), calls, "{case}: read after its last wire");
     }
 }
 
@@ -7029,32 +6919,6 @@ async fn a_pair_attached_over_the_weekend_closes_each_day() {
         (sunday + 60..sunday + 60 + late).contains(&asked[1]),
         "{asked:?}"
     );
-}
-
-/// The last wire's detach ends its provider's closer: no day is read after it.
-#[tokio::test(start_paused = true)]
-async fn the_closer_ends_with_its_last_wire() {
-    let (_tmp, store) = store();
-    let vendor = Arc::new(BatchHistory::new(100));
-    let hub = closing_hub(&store, &vendor);
-    let mut feed = hub
-        .stream(&daily_wires(&names(3)), &Policy::default())
-        .expect("linked");
-    closed_on(&mut feed, 3, Some(&hub.store)).await;
-    assert_eq!(vendor.calls().len(), 1);
-
-    drop(feed);
-    assert!(lock(&hub.closers).is_empty());
-    // Days pass: a closer still running would read each one.
-    tokio::time::sleep(Duration::from_secs(3 * 86_400)).await;
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-        until("the store's blocking reads land", || {
-            hub.store.blocking_reads() == 0
-        });
-    }
-
-    assert_eq!(vendor.calls().len(), 1, "{:?}", vendor.calls());
 }
 
 /// `symbol`'s daily series off Robinhood holding `held` and a 1.5 close every
@@ -10290,24 +10154,6 @@ fn massive_serves_an_entitled_class_and_is_skipped_on_the_rest() {
             );
         }
     }
-}
-
-/// A pair's wire opens on TradeStation where it is the one linked streamer.
-#[tokio::test]
-async fn a_pairs_wire_opens_on_tradestation() {
-    let ts = FakeStream::new();
-    let hub = Hub::new(
-        vec![(
-            taji_tradestation::provider(),
-            ts.clone() as Arc<dyn LiveStream>,
-        )],
-        tokio::runtime::Handle::current(),
-    );
-    let bars =
-        attach(&hub, "BTC/USD", Policy::default()).expect("tradestation streams crypto bars");
-    assert_eq!(bars.provider(), taji_tradestation::provider());
-    settle("the pair subscribed", || !ts.asked().is_empty()).await;
-    assert_eq!(ts.asked(), [("BTC/USD".to_string(), Timeframe::OneMinute)]);
 }
 
 /// A hub booted on a locked vault over `dir`, its Massive client dialing
@@ -14848,36 +14694,48 @@ fn an_ibkr_gateway_is_accepted_refused_or_unreachable() {
     );
 }
 
-/// A class whose market data the probe read refused still answers what is no
-/// market data: IB lists a pair's contract with no data permission (paper,
-/// 2026-09-30), so search and the instrument pass the plan and bars do not.
+/// A class whose market data IBKR's probe read refused is skipped for it, in
+/// the plan's words, and still answers what is no market data: IB lists a
+/// pair's contract with no data permission (paper, 2026-09-30), so search and
+/// the instrument pass the plan and bars and quotes do not. A class the probe
+/// never read routes.
 #[test]
-fn a_refused_class_still_answers_search_and_the_instrument() {
-    use products::Unit;
+fn ibkr_is_skipped_only_for_the_market_data_its_probe_read_refused() {
+    use InstrumentClass::{Crypto, Equity};
+    /// 2024-01-02 09:30 ET.
+    const OPEN: i64 = 1_704_205_800;
+    let ibkr = taji_ibkr::provider();
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let hub = Hub::new(Vec::new(), runtime.handle().clone());
-    lock(&hub.wanted).push(taji_ibkr::provider());
-    ibkr_plan(&hub, &[(InstrumentClass::Crypto, Some(Access::Refused))]);
-    let gated = |product, words: &[(&str, &str)]| {
-        let ask = Unit {
-            product,
-            class: InstrumentClass::Crypto,
-            asked: Some("crypto:BTC/USD".parse().unwrap()),
-            from: Some(1_704_205_800),
-            to: Some(1_704_209_400),
-            limit: None,
-            words: words
-                .iter()
-                .map(|(k, v)| ((*k).into(), (*v).into()))
-                .collect(),
-            refresh: false,
-        };
+    lock(&hub.wanted).push(ibkr);
+    let ask = |product, class, symbol: &str, words: &[(&str, &str)]| Unit {
+        product,
+        class,
+        asked: Some(symbol.parse().unwrap()),
+        from: Some(OPEN),
+        to: Some(OPEN + 3_600),
+        limit: None,
+        words: words
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect(),
+        refresh: false,
+    };
+
+    ibkr_plan(&hub, &[(Crypto, Some(Access::Refused))]);
+    for (product, words, gated) in [
+        (DataProduct::Bars, vec![("timeframe", "1m")], true),
+        (DataProduct::Quotes, vec![], true),
+        (DataProduct::Search, vec![("search", "BTC")], false),
+        (DataProduct::Instrument, vec![], false),
+    ] {
+        let ask = ask(product, Crypto, "crypto:BTC/USD", &words);
         let read = if product == DataProduct::Bars {
-            wire_bars(&*hub, &ask, Some(taji_ibkr::provider()))
+            wire_bars(&*hub, &ask, Some(ibkr))
                 .block()
                 .map(|_| Value::Null)
         } else {
-            read_body(&hub, &ask, Some(taji_ibkr::provider())).block()
+            read_body(&hub, &ask, Some(ibkr)).block()
         };
         let whys: Vec<String> = match read {
             Err(ReadError::NotServed { skipped, .. }) => {
@@ -14885,46 +14743,30 @@ fn a_refused_class_still_answers_search_and_the_instrument() {
             }
             _ => Vec::new(),
         };
-        whys.iter()
-            .any(|why| why.contains("your plan refuses crypto"))
-    };
-    assert!(gated(DataProduct::Bars, &[("timeframe", "1m")]));
-    assert!(gated(DataProduct::Quotes, &[]));
-    assert!(!gated(DataProduct::Search, &[("search", "BTC")]));
-    assert!(!gated(DataProduct::Instrument, &[]));
-}
+        let refused = whys
+            .iter()
+            .any(|why| why.contains("your plan refuses crypto"));
+        assert_eq!(refused, gated, "{product:?}: {whys:?}");
+    }
 
-#[test]
-fn ibkr_is_skipped_only_where_the_probe_refused() {
-    use products::Unit;
-    /// 2024-01-02 09:30 ET.
-    const OPEN: i64 = 1_704_205_800;
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let hub = Hub::new(Vec::new(), runtime.handle().clone());
-    lock(&hub.wanted).push(taji_ibkr::provider());
-    let fake = Arc::new(FakeHistory::new());
-    hub.seat(taji_ibkr::provider(), fake.clone());
-    let ask = Unit {
-        product: DataProduct::Bars,
-        class: InstrumentClass::Equity,
-        asked: Some("equity:AAPL".parse().unwrap()),
-        from: Some(OPEN),
-        to: Some(OPEN + 3_600),
-        limit: None,
-        words: BTreeMap::from([("timeframe".into(), "1m".into())]),
-        refresh: false,
-    };
-    ibkr_plan(&hub, &[(InstrumentClass::Equity, Some(Access::Refused))]);
-    let refused = wire_bars(&*hub, &ask, Some(taji_ibkr::provider())).block();
+    hub.seat(ibkr, Arc::new(FakeHistory::new()));
+    let bars = ask(
+        DataProduct::Bars,
+        Equity,
+        "equity:AAPL",
+        &[("timeframe", "1m")],
+    );
+    ibkr_plan(&hub, &[(Equity, Some(Access::Refused))]);
+    let refused = wire_bars(&*hub, &bars, Some(ibkr)).block();
     assert!(
         matches!(&refused, Err(ReadError::NotServed { skipped, .. })
             if skipped.len() == 1
-                && skipped[0].provider == taji_ibkr::provider()
+                && skipped[0].provider == ibkr
                 && skipped[0].reason.contains("your plan refuses equity")),
         "{refused:?}"
     );
     ibkr_plan(&hub, &[]);
-    let part = wire_bars(&*hub, &ask, Some(taji_ibkr::provider()))
+    let part = wire_bars(&*hub, &bars, Some(ibkr))
         .block()
         .expect("an unknown class routes");
     assert_eq!(part.source, Source::Vendor, "{part:?}");
@@ -15251,9 +15093,10 @@ fn realtime_gateway() -> Arc<taji_ibkr::fake::FakeTws> {
 
 /// IBKR's source is a venue's: a Gateway record with no row linking IBKR
 /// seats and probes nothing; with the row it is seated and probed once, and
-/// a later unlock leaves it be.
+/// a later unlock leaves it be. A relink on the Gateway it was seated on keeps
+/// its stream client and the warm timer built around it.
 #[tokio::test(start_paused = true)]
-async fn a_venue_source_is_seated_only_while_a_row_links_it() {
+async fn a_venue_source_is_seated_only_with_a_row_and_a_relink_keeps_its_client_and_timer() {
     let dir = tempfile::tempdir().expect("a state dir");
     let fake = realtime_gateway();
     let (hub, pass, _store) = faked_gateway_hub(dir.path(), fake.clone());
@@ -15283,6 +15126,19 @@ async fn a_venue_source_is_seated_only_while_a_row_links_it() {
         probe,
         "probed once"
     );
+
+    let p = taji_ibkr::provider();
+    let seated = hub.seated_stream(p).expect("the stream client");
+    // The hub registers no timer under test: one stands in for the first seat's.
+    let timer = tokio::spawn(std::future::pending::<()>());
+    hub.warming(p, timer.abort_handle());
+    hub.relink_venue(taji_ibkr::venue(), Some(&pass));
+    let relinked = hub.seated_stream(p).expect("still seated");
+    assert!(Arc::ptr_eq(&seated, &relinked), "the same client");
+    // The clock is paused: the sleep ends once every task here is idle.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(lock(&hub.warms).iter().any(|(q, _)| *q == p), "still filed");
+    assert!(!timer.is_finished(), "still warming");
 }
 
 /// A reseat on the Gateway IBKR was seated on keeps the bars client its first
@@ -15306,28 +15162,6 @@ async fn a_reseat_keeps_the_history_client_it_dialled() {
         .cloned()
         .expect("still filed");
     assert!(Arc::ptr_eq(&dialled, &kept));
-}
-
-/// A relink on the Gateway IBKR was seated on keeps its stream client and the
-/// warm timer built around it. The hub registers no timer under test, so one
-/// stands in for the first seat's.
-#[tokio::test(start_paused = true)]
-async fn a_relink_on_the_same_gateway_keeps_its_warm_timer() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let (hub, pass, _store) = faked_gateway_hub(dir.path(), realtime_gateway());
-    ibkr_row(dir.path());
-    hub.unlocked(Some(&pass));
-    let p = taji_ibkr::provider();
-    let seated = hub.seated_stream(p).expect("the stream client");
-    let timer = tokio::spawn(std::future::pending::<()>());
-    hub.warming(p, timer.abort_handle());
-    hub.relink_venue(taji_ibkr::venue(), Some(&pass));
-    let relinked = hub.seated_stream(p).expect("still seated");
-    assert!(Arc::ptr_eq(&seated, &relinked), "the same client");
-    // The clock is paused: the sleep ends once every task here is idle.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(lock(&hub.warms).iter().any(|(q, _)| *q == p), "still filed");
-    assert!(!timer.is_finished(), "still warming");
 }
 
 /// IBKR's bars client asked from a thread no runtime drives, as a door's
@@ -16150,19 +15984,59 @@ fn reference_span(
 
 /// `get/news`, `get/corporate_actions` and `get/screener` off Massive answer
 /// rows on their schemas; news without symbols is the market's feed, newest
-/// first.
+/// first. A range product's read (news) and a now product's (a screener) are
+/// each one pull through their source: `ok`, the rows the vendor returned, a
+/// free vendor's cost 0, under the dataset the store keeps them by; a held span
+/// is none.
 #[test]
-fn news_corporate_actions_and_screener_answer_typed_rows() {
+fn news_corporate_actions_and_screener_answer_typed_rows_off_one_pull_each() {
     use taji_brokerage::reference::{corporate_actions, news, screener};
     const JAN_2: i64 = 1_704_153_600;
     let dir = tempfile::tempdir().expect("a state dir");
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let hub = massive_hub(&rt, dir.path());
     let day = (JAN_2, JAN_2 + 86_400);
-    let get = |g: Get| got_rows(hub.got(&g, &Policy::default()).block().expect("rows"));
+    let get = |g: Get| {
+        let rows = got_rows(hub.got(&g, &Policy::default()).block().expect("rows"));
+        hub.store.settled().expect("landed");
+        rows
+    };
+    let pulls = |product: &str| -> Vec<store::PullRow> {
+        let rows = hub.store.pull_rows().expect("the log");
+        rows.into_iter().filter(|p| p.product == product).collect()
+    };
+    let count = |rows: usize| Some(i64::try_from(rows).expect("a count"));
+
     let stories = get(reference_span(DataProduct::News, &["AAPL"], day, None, &[]));
     assert_eq!(stories.schema(), news::schema());
     assert_eq!(text_column(&stories, "id"), [Some("n1".into())]);
+    let pulled = pulls("news");
+    assert_eq!(pulled.len(), 1, "{pulled:?}");
+    let pull = &pulled[0];
+    assert_eq!(
+        (pull.status.as_str(), pull.provider.as_str()),
+        ("ok", "massive")
+    );
+    assert_eq!(pull.rows, count(stories.num_rows()));
+    assert_eq!(pull.cost_usd, Decimal::ZERO);
+    assert_eq!(
+        pull.dataset,
+        store::layout::dataset_id("news:massive:equity:AAPL:regular")
+    );
+    assert_eq!(
+        (pull.ask["from"].as_i64(), pull.ask["to"].as_i64()),
+        (Some(day.0), Some(day.1))
+    );
+    let calls = pull.request.as_array().expect("its calls");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(
+        calls[0]["url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with("/v2/reference/news"))
+    );
+    get(reference_span(DataProduct::News, &["AAPL"], day, None, &[]));
+    assert_eq!(pulls("news").len(), 1, "a held span reaches no vendor");
+
     let feed = get(reference_span(DataProduct::News, &[], day, None, &[]));
     assert_eq!(
         text_column(&feed, "id"),
@@ -16177,6 +16051,7 @@ fn news_corporate_actions_and_screener_answer_typed_rows() {
     ));
     assert_eq!(actions.schema(), corporate_actions::schema());
     assert_eq!(text_column(&actions, "caev"), [Some("DVCA".into())]);
+
     let movers = get(reference_get(
         DataProduct::Screener,
         InstrumentClass::Equity,
@@ -16189,6 +16064,12 @@ fn news_corporate_actions_and_screener_answer_typed_rows() {
         text_column(&movers, "symbol"),
         [Some("X".into()), Some("Y".into())]
     );
+    let pulled = pulls("screener");
+    assert_eq!(pulled.len(), 1, "{pulled:?}");
+    assert_eq!(pulled[0].status, "ok");
+    assert_eq!(pulled[0].rows, count(movers.num_rows()));
+    assert_eq!(pulled[0].cost_usd, Decimal::ZERO);
+    assert_eq!(hub.store.spend(), Decimal::ZERO);
 }
 
 /// A dividend declared past `at` is cut, one declared before stays; a
@@ -17106,10 +16987,13 @@ fn a_dry_run_of_a_held_listing_is_free() {
     );
 }
 
-/// A `kind` Massive has none of, unnamed, skips it for the next provider that
-/// takes it; named on Massive, or with nothing else linked, it is the ask's 400.
+/// A `kind` or a `scan` the provider ranked first has none of, unnamed, skips
+/// it for the next that takes it: `financials` past Massive to Robinhood, and,
+/// Robinhood first, `income` (no Robinhood kind) and `gainers` (no scan id of
+/// the user's) to Massive. Named on the one that lacks it, or with nothing else
+/// linked, it is the ask's 400.
 #[test]
-fn a_kind_massive_lacks_falls_through_to_robinhood() {
+fn a_kind_or_scan_a_provider_lacks_falls_through_to_the_next() {
     let dir = tempfile::tempdir().expect("a state dir");
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let hub = massive_hub(&rt, dir.path());
@@ -17150,25 +17034,18 @@ fn a_kind_massive_lacks_falls_through_to_robinhood() {
         matches!(&refused, Err(ReadError::BadAsk { .. })),
         "named on massive: {refused:?}"
     );
-}
 
-/// Robinhood first, a `kind` or a `scan` it has none of is skipped for Massive:
-/// `income` is no Robinhood kind, and `gainers` no scan id of the user's.
-#[test]
-fn robinhood_first_passes_a_kind_or_scan_it_lacks_to_massive() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let hub = massive_hub(&rt, dir.path());
-    lock(&hub.wanted).insert(0, taji_robinhood::provider());
+    lock(&hub.wanted).reverse();
+    assert_eq!(
+        hub.linked(),
+        [taji_robinhood::provider(), taji_massive::provider()]
+    );
+    let lifted = prefer(taji_robinhood::provider());
     for (product, symbol, word) in [
         (DataProduct::Fundamentals, Some("AAPL"), ("kind", "income")),
         (DataProduct::Screener, None, ("scan", "gainers")),
     ] {
         let ask = massive_ask(product, InstrumentClass::Equity, symbol, None, &[word]);
-        let lifted = Policy {
-            prefer: Some(taji_robinhood::provider()),
-            ..Policy::default()
-        };
         let body = sole_body(hub.fetch_cut(&as_get(&ask), &lifted).block())
             .unwrap_or_else(|e| panic!("{word:?}: {e:?}"));
         assert_eq!(body["provider"], "massive", "{word:?}: {body}");
@@ -19800,33 +19677,6 @@ async fn a_24h_ask_opens_live_by_day_and_on_a_provider_with_the_night_overnight(
     }
 }
 
-/// A live-only stream refuses a delayed plan's bars, `lagged` or not, naming
-/// the symbol; a real-time class still opens.
-#[tokio::test]
-async fn a_bar_stream_never_delayed_refuses_a_delayed_plan() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(dir.path(), [taji_alpaca::provider()], None);
-    alpaca_tier(&hub, "basic");
-    let live_only = Policy {
-        live_only: true,
-        ..lagged()
-    };
-    let refused = attach(&hub, SYMBOL, live_only).expect_err("only a delayed source");
-    assert_eq!(
-        reason(&refused),
-        "equity:AAPL: only a delayed source streams it; live only"
-    );
-    assert_eq!(
-        skipped_words(&refused),
-        ["alpaca: your plan streams equity bars 15 min late; live only"]
-    );
-    let coin = attach(&hub, "BTC/USD", live_only).expect("crypto streams as it happens");
-    assert_eq!(
-        (coin.provider(), coin.delay_s()),
-        (taji_alpaca::provider(), None)
-    );
-}
-
 /// `link.prefer.data` lists data providers, keyed or not, in order; a bare
 /// word, as an older file wrote it, reads as none.
 #[test]
@@ -19872,32 +19722,6 @@ async fn a_lagged_reader_resumes_at_the_oldest_kept_bar() {
         matches!(&first, Some(Update::Closed { bar, .. }) if bar.t >= MINUTE + 60 * 8),
         "{first:?}"
     );
-}
-
-/// The row's tick is the relay's arrival, whether or not anyone has read, and
-/// `events` hands over what arrived before the call, not only what follows.
-#[tokio::test]
-async fn what_arrives_ticks_the_row_unread_and_waits_for_events() {
-    let vendor = FakeStream::new();
-    let hub = hub_over(vendor.clone());
-    let mut bars = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    settle("the relay subscribed", || !vendor.asked().is_empty()).await;
-
-    vendor.publish(FakeStream::closed_bar(MINUTE, 12.5));
-    settle("the bar forwarded", || hub.rows()[0].bars == 1).await;
-    let rows = hub.rows();
-    assert!(rows[0].last_tick_utc.is_some(), "{rows:?}");
-    vendor.publish(FakeStream::closed_bar(MINUTE + 60, 12.75));
-    settle("both forwarded", || hub.rows()[0].bars == 2).await;
-
-    let mut rx = bars.events();
-    for time in [MINUTE, MINUTE + 60] {
-        let got = rx.try_recv();
-        assert!(
-            matches!(&got, Ok(FeedEvent::Closed { bar, .. }) if bar.time == time),
-            "{got:?}"
-        );
-    }
 }
 
 /// A word is a provider or a handle whose venue serves data.
@@ -24745,75 +24569,6 @@ fn a_listed_probe_is_a_free_pull_and_no_fetch() {
     assert_eq!(rows[1].cost_usd, Decimal::ZERO);
     assert_eq!(rows[1].request[0]["op"], "listed");
     assert_eq!(store.spend(), Decimal::ONE, "the buy that never stored");
-}
-
-/// A range product's read and a now product's are each one pull through their
-/// source: `ok`, the rows the vendor returned, a free vendor's cost 0, under
-/// the dataset the store keeps them by.
-#[test]
-fn a_range_and_a_now_read_are_one_pull_each() {
-    const JAN_2: i64 = 1_704_153_600;
-    let dir = tempfile::tempdir().expect("a state dir");
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let hub = massive_hub(&rt, dir.path());
-    let get = |g: Get| {
-        let rows = got_rows(hub.got(&g, &Policy::default()).block().expect("rows"));
-        hub.store.settled().expect("landed");
-        rows
-    };
-    let of = |product: &str| -> Vec<store::PullRow> {
-        let rows = hub.store.pull_rows().expect("the log");
-        rows.into_iter().filter(|p| p.product == product).collect()
-    };
-
-    let day = (JAN_2, JAN_2 + 86_400);
-    let stories = get(reference_span(DataProduct::News, &["AAPL"], day, None, &[]));
-    let news = of("news");
-    assert_eq!(news.len(), 1, "{news:?}");
-    assert_eq!(
-        (news[0].status.as_str(), news[0].provider.as_str()),
-        ("ok", "massive")
-    );
-    assert_eq!(
-        news[0].rows,
-        Some(i64::try_from(stories.num_rows()).expect("a count"))
-    );
-    assert_eq!(news[0].cost_usd, Decimal::ZERO);
-    assert_eq!(
-        news[0].dataset,
-        store::layout::dataset_id("news:massive:equity:AAPL:regular")
-    );
-    assert_eq!(
-        (news[0].ask["from"].as_i64(), news[0].ask["to"].as_i64()),
-        (Some(day.0), Some(day.1))
-    );
-    let calls = news[0].request.as_array().expect("its calls");
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert!(
-        calls[0]["url"]
-            .as_str()
-            .is_some_and(|url| url.ends_with("/v2/reference/news"))
-    );
-
-    get(reference_span(DataProduct::News, &["AAPL"], day, None, &[]));
-    assert_eq!(of("news").len(), 1, "a held span reaches no vendor");
-
-    let movers = get(reference_get(
-        DataProduct::Screener,
-        InstrumentClass::Equity,
-        &[],
-        &[("scan", "gainers")],
-        None,
-    ));
-    let screener = of("screener");
-    assert_eq!(screener.len(), 1, "{screener:?}");
-    assert_eq!(screener[0].status, "ok");
-    assert_eq!(
-        screener[0].rows,
-        Some(i64::try_from(movers.num_rows()).expect("a count"))
-    );
-    assert_eq!(screener[0].cost_usd, Decimal::ZERO);
-    assert_eq!(hub.store.spend(), Decimal::ZERO);
 }
 
 /// An Alpaca, a Schwab and a TradeStation bars read over a local vendor, each
