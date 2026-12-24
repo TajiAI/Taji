@@ -217,11 +217,41 @@ VERSION=${TAJI_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head 
 [[ -n "$VERSION" ]] || { echo "no [workspace.package] version in Cargo.toml" >&2; exit 1; }
 kernel
 
+# beside <function>: runs it beside what follows, its output kept for `landed`. Niced, it takes the cores the kernel's
+# build leaves idle; a process group of its own (`set -m`) lets the trap end every program under it.
+BESIDE=() BESIDE_PIDS=()
+beside() {
+    set -m
+    "$1" > "$META/$1.log" 2>&1 < /dev/null &
+    set +m
+    BESIDE+=("$1") BESIDE_PIDS+=($!)
+    renice -n 10 -g $! > /dev/null 2>&1 || true
+}
+# Waits for each `beside` in turn and prints its output; the first that failed fails the stage.
+landed() {
+    local i failed
+    for i in "${!BESIDE[@]}"; do
+        failed=""
+        wait "${BESIDE_PIDS[$i]}" || failed=1
+        echo "stage.sh: ${BESIDE[$i]}"
+        cat "$META/${BESIDE[$i]}.log"
+        [[ -z $failed ]] || { echo "stage.sh: ${BESIDE[$i]} failed" >&2; exit 1; }
+    done
+}
+# Ends each `beside` still running, and returns once its programs are gone: none writes into a stage being removed.
+end_beside() {
+    local pid
+    for pid in $(jobs -rp); do
+        kill -- "-$pid" 2> /dev/null || continue
+        while kill -0 -- "-$pid" 2> /dev/null; do sleep 0.1; done
+    done
+}
+
 # A failed stage leaves nothing a packager could pick up half-made.
 DONE=""
 NOTICES=(NOTICE LICENSE-APACHE THIRD_PARTY_NOTICES)
 META=$(mktemp -d)
-trap 'rm -rf "$META"; [[ -n "$DONE" ]] || { rm -rf "$DIR/bin" "$DIR/resources" "$DIR/python" "$DIR/bun" "$DIR/plugins" "$DIR/indicators" "$DIR/commit" "${NOTICES[@]/#/$DIR/}"; echo "stage.sh: failed, nothing staged in $DIR" >&2; }' EXIT
+trap 'end_beside; rm -rf "$META"; [[ -n "$DONE" ]] || { rm -rf "$DIR/bin" "$DIR/resources" "$DIR/python" "$DIR/bun" "$DIR/plugins" "$DIR/indicators" "$DIR/commit" "${NOTICES[@]/#/$DIR/}"; echo "stage.sh: failed, nothing staged in $DIR" >&2; }' EXIT
 mkdir -p "$DIR/bin" "$DIR/resources/skills" "$DIR/indicators"
 
 # The web UI's bundle is embedded in the kernel, so the page is built first.
@@ -255,7 +285,6 @@ else
     export CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$HOME=~ -ffile-prefix-map=$PWD=taji"
     export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-ffile-prefix-map=$HOME=~ -ffile-prefix-map=$PWD=taji"
 fi
-NOTICE_INPUTS="$META" bash engine/crates/taji/scripts/python.sh "$OS" "$DIR"
 export TAJI_UPDATE_URL=${TAJI_UPDATE_URL-https://api.github.com/repos/TajiAI/Taji/releases/latest}
 # Absolute and exported, so the plugin workspaces build into it too.
 TARGET_DIR=$(mkdir -p "${CARGO_TARGET_DIR:-target}" && cd "${CARGO_TARGET_DIR:-target}" && pwd)
@@ -283,6 +312,92 @@ else
     CARGO=(env CARGO_ENCODED_RUSTFLAGS="$REMAP" cargo build --locked --release)
     OUTDIR=$TARGET_DIR/release
 fi
+# What needs no kernel runs beside the kernel's build.
+lay_python() {
+    NOTICE_INPUTS="$META" bash engine/crates/taji/scripts/python.sh "$OS" "$DIR"
+    # uv's own crates: python.sh leaves its source in $META.
+    cargo about generate --format json -c about.toml -m "$META"/uv-*/crates/uv/Cargo.toml --locked --fail -o "$META/uv.json"
+}
+lay_bun() {
+    # One pinned, integrity-checked Bun runtime per target.
+    curl -fsSL --retry 5 --retry-all-errors "https://registry.npmjs.org/@oven/${BUN_PKG}/-/${BUN_PKG}-${BUN_VERSION}.tgz" -o "$META/${BUN_PKG}.tgz"
+    GOT_SHA512="sha512-$(python3 -I -c 'import base64, hashlib, sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1], "rb").read()).digest()).decode())' "$META/${BUN_PKG}.tgz")"
+    [[ $GOT_SHA512 == "$BUN_SHA512" ]] ||
+        { echo "stage.sh: @oven/${BUN_PKG}@${BUN_VERSION} integrity mismatch: got $GOT_SHA512" >&2; exit 1; }
+    mkdir -p "$META/$BUN_PKG"
+    tar -xzf "$META/${BUN_PKG}.tgz" -C "$META/$BUN_PKG" "package/bin/bun$EXE"
+    cp "$META/$BUN_PKG/package/bin/bun$EXE" "$DIR/bin/bun$EXE"
+    chmod 0755 "$DIR/bin/bun$EXE"
+    # The TypeScript checkers: the lock's packages with no `os`, and those for this OS but musl's, each checked against the
+    # lock's sha512 and laid flat, as Bun's isolated layout is links, which Forge's copy makes absolute.
+    case $OS in
+        mac) NODE=darwin/arm64 ;;
+        linux) NODE=linux/x64 ;;
+        windows) NODE=win32/x64 ;;
+    esac
+    CHECKERS=engine/crates/taji-host/checkers/bun.lock
+    python3 -I - "$CHECKERS" "$DIR/bun/envs/$(sha256 < "$CHECKERS")/node_modules" "$NODE" << 'PY'
+import base64, hashlib, io, json, re, subprocess, sys, tarfile
+from pathlib import Path
+
+lock, out, node = sys.argv[1:]
+os_name, cpu = node.split("/")
+for spec, _, meta, integrity in json.loads(re.sub(r",(\s*[}\]])", r"\1", open(lock).read()))["packages"].values():
+    if "os" in meta and (meta["os"], meta.get("cpu")) != (os_name, cpu) or meta.get("libc") == "musl":
+        continue
+    name, version = spec.rsplit("@", 1)
+    url = f"https://registry.npmjs.org/{name}/-/{name.split('/')[-1]}-{version}.tgz"
+    data = subprocess.run(["curl", "-fsSL", url], capture_output=True, check=True).stdout
+    if "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode() != integrity:
+        sys.exit(f"stage.sh: {url} is not the lock's {integrity}")
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        for member in tar.getmembers():
+            member.name = member.name.partition("/")[2]
+            if member.name:
+                tar.extract(member, Path(out, name), filter="data")
+PY
+}
+lay_sidecar() {
+    # The sidecar cross-builds from any host: static, and go.mod's `go` line is the floor an older go downloads.
+    case $OS in
+        mac) GOT=darwin/arm64 ;;
+        linux) GOT=linux/amd64 ;;
+        windows) GOT=windows/amd64 ;;
+    esac
+    # The modules linked for this target, then the toolchain whose standard library and runtime are in the binary.
+    (cd plugins/tailscale/sidecar && export CGO_ENABLED=0 GOOS=${GOT%/*} GOARCH=${GOT#*/} &&
+        go build -trimpath -ldflags='-s -w' -o "$DIR/bin/taji-tailscale$EXE" . &&
+        { go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}' . | sort -u
+          printf 'go\t%s\t%s\n' "$(go env GOVERSION)" "$(go env GOROOT)"; } > "$META/taji-tailscale.go")
+}
+list_crates() {
+    # A composer's own crates state no licence about.toml accepts: its kernel's config is about.toml under one more
+    # top-level key, and uv's and each plugin's listing keep about.toml as it is.
+    { printf '%s\n' "$KERNEL_ABOUT"; cat about.toml; } > "$META/about.toml"
+    cargo about generate --format json -c "$META/about.toml" -m "$KERNEL_CRATE" --locked --fail -o "$META/rust.json"
+    programs=$(bash engine/crates/taji/scripts/bundle.sh programs)
+    for id in $programs; do
+        cargo about generate --format json -c about.toml -m "plugins/$id/Cargo.toml" --locked --fail -o "$META/plugin-$id.json"
+    done
+    cargo about generate --format json -c about.toml -m plugins/robinhood-agentic/window-helper/Cargo.toml --locked --fail -o "$META/window-helper.json"
+    # The checkers' crates, off their release sources (PyPI's sdists trim the workspace, which --locked refuses): each laid in
+    # $META/checkers/<name>-<version>/ for its own licences, its listing $META/checkers/<name>.json.
+    { cat about.toml; printf '\n[%s]\naccepted = ["%s"]\n' terminfo WTFPL unicode-ident Unicode-DFS-2016 \
+        ruff_unicode_names2 Unicode-DFS-2016 libcst PSF-2.0; } > "$META/checkers-about.toml"
+    while read -r name version strip manifest sha url; do
+        src=$META/checkers/$name-$version
+        mkdir -p "$src"
+        curl -fsSL --retry 5 --retry-all-errors "$url" -o "$META/checkers/$name.tar.gz"
+        [[ $(sha256 < "$META/checkers/$name.tar.gz") == "$sha" ]] || { echo "stage.sh: $url's sha256 is not $sha" >&2; exit 1; }
+        tar -xzf "$META/checkers/$name.tar.gz" -C "$src" --strip-components "$strip"
+        cargo about generate --format json -c "$META/checkers-about.toml" -m "$src/$manifest" --locked --fail -o "$META/checkers/$name.json" < /dev/null
+    done << 'SOURCES'
+ruff 0.17.6 1 crates/ruff/Cargo.toml 0378ef60356caaad7b84653691a5d57a1d8b57fd59d173cfc27b0fd4a91a13f3 https://github.com/astral-sh/ruff/releases/download/0.17.6/source.tar.gz
+ty 1.3.0 0 ruff/crates/ty/Cargo.toml bae60cad812290dd8539b82effdfa7e5b8ec8ae26aca3d9488ce1cbb0b113a36 https://github.com/astral-sh/ty/releases/download/1.3.0/source.tar.gz
+biome 2.6.10 1 crates/biome_cli/Cargo.toml a506b66b050358b98cc55b1de030557a455d5fbd323c7fc82c9bd2a09607fff7 https://github.com/biomejs/biome/archive/refs/tags/%40biomejs%2Fbiome%402.6.10.tar.gz
+SOURCES
+}
+for step in lay_python lay_bun lay_sidecar list_crates; do beside $step; done
 "${CARGO[@]}" "${KERNEL[@]}"
 cp "$OUTDIR/$KERNEL_BIN$EXE" "$DIR/bin/taji$EXE"
 "${CARGO[@]}" -p taji-robinhood-window
@@ -309,45 +424,8 @@ for d in lib/rustlib/wasm32-unknown-unknown taji; do
 done
 cp -R "$TOOLCHAIN/share/doc/rust" "$META/rust-doc"
 bash engine/crates/taji/scripts/bundle.sh "$DIR/plugins" "$OUTDIR" "${CARGO[@]}"
-# One pinned, integrity-checked Bun runtime per target; the five programs below are plain bundles it runs.
-curl -fsSL --retry 5 --retry-all-errors "https://registry.npmjs.org/@oven/${BUN_PKG}/-/${BUN_PKG}-${BUN_VERSION}.tgz" -o "$META/${BUN_PKG}.tgz"
-GOT_SHA512="sha512-$(python3 -I -c 'import base64, hashlib, sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1], "rb").read()).digest()).decode())' "$META/${BUN_PKG}.tgz")"
-[[ $GOT_SHA512 == "$BUN_SHA512" ]] ||
-    { echo "stage.sh: @oven/${BUN_PKG}@${BUN_VERSION} integrity mismatch: got $GOT_SHA512" >&2; exit 1; }
-mkdir -p "$META/$BUN_PKG"
-tar -xzf "$META/${BUN_PKG}.tgz" -C "$META/$BUN_PKG" "package/bin/bun$EXE"
-cp "$META/$BUN_PKG/package/bin/bun$EXE" "$DIR/bin/bun$EXE"
-chmod 0755 "$DIR/bin/bun$EXE"
-# The TypeScript checkers: the lock's packages with no `os`, and those for this OS but musl's, each checked against the
-# lock's sha512 and laid flat, as Bun's isolated layout is links, which Forge's copy makes absolute.
-case $OS in
-    mac) NODE=darwin/arm64 ;;
-    linux) NODE=linux/x64 ;;
-    windows) NODE=win32/x64 ;;
-esac
-CHECKERS=engine/crates/taji-host/checkers/bun.lock
-python3 -I - "$CHECKERS" "$DIR/bun/envs/$(sha256 < "$CHECKERS")/node_modules" "$NODE" << 'PY'
-import base64, hashlib, io, json, re, subprocess, sys, tarfile
-from pathlib import Path
-
-lock, out, node = sys.argv[1:]
-os_name, cpu = node.split("/")
-for spec, _, meta, integrity in json.loads(re.sub(r",(\s*[}\]])", r"\1", open(lock).read()))["packages"].values():
-    if "os" in meta and (meta["os"], meta.get("cpu")) != (os_name, cpu) or meta.get("libc") == "musl":
-        continue
-    name, version = spec.rsplit("@", 1)
-    url = f"https://registry.npmjs.org/{name}/-/{name.split('/')[-1]}-{version}.tgz"
-    data = subprocess.run(["curl", "-fsSL", url], capture_output=True, check=True).stdout
-    if "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode() != integrity:
-        sys.exit(f"stage.sh: {url} is not the lock's {integrity}")
-    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        for member in tar.getmembers():
-            member.name = member.name.partition("/")[2]
-            if member.name:
-                tar.extract(member, Path(out, name), filter="data")
-PY
-# Self-contained minified bundles (no shebang, mode 0644) run by bin/bun; bundle.ts stubs unshipped optional imports
-# and refuses external ones. TAJI_VERSION is the kernel's version, defined into each.
+# The programs bin/bun runs: self-contained minified bundles (no shebang, mode 0644); bundle.ts stubs unshipped optional
+# imports and refuses external ones. TAJI_VERSION is the kernel's version, defined into each.
 for pair in taji-mcp:agent/src/mcp/stdio.ts taji-link:agent/src/mcp/link.ts taji-register:agent/src/register.ts \
     taji-process:packages/taji-ts/boot.ts; do
     name=${pair%%:*}
@@ -356,21 +434,11 @@ for pair in taji-mcp:agent/src/mcp/stdio.ts taji-link:agent/src/mcp/link.ts taji
 done
 # What a written TypeScript plugin's type check reads for `@taji/process`.
 cp packages/taji-ts/process.d.ts "$DIR/bin/taji-process.d.ts"
-# The sidecar cross-builds from any host: static, and go.mod's `go` line is the floor an older go downloads.
-case $OS in
-    mac) GOT=darwin/arm64 ;;
-    linux) GOT=linux/amd64 ;;
-    windows) GOT=windows/amd64 ;;
-esac
-# The modules linked for this target, then the toolchain whose standard library and runtime are in the binary.
-(cd plugins/tailscale/sidecar && export CGO_ENABLED=0 GOOS=${GOT%/*} GOARCH=${GOT#*/} &&
-    go build -trimpath -ldflags='-s -w' -o "$DIR/bin/taji-tailscale$EXE" . &&
-    { go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}' . | sort -u
-      printf 'go\t%s\t%s\n' "$(go env GOVERSION)" "$(go env GOROOT)"; } > "$META/taji-tailscale.go")
 # The Makefile's `unlock` recipe.
 if [[ $OS == mac ]]; then
     xcrun swiftc -O -target arm64-apple-macos26.0 engine/crates/taji/unlock/taji-unlock.swift -o "$DIR/bin/taji-unlock"
 fi
+landed
 for f in "taji$EXE" "bun$EXE" "taji-tailscale$EXE" "taji-robinhood-window$EXE" taji-mcp.js taji-link.js taji-register.js \
     taji-process.js taji-process.d.ts; do
     [[ -s "$DIR/bin/$f" ]] || { echo "bin/$f is missing or empty: its build failed" >&2; exit 1; }
@@ -422,34 +490,6 @@ fi
 # A release build sets TAJI_COMMIT to the tagged commit.
 printf '%s\n' "${TAJI_COMMIT:-$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)}" > "$DIR/commit"
 
-# A composer's own crates state no licence about.toml accepts: its kernel's config is about.toml under one more
-# top-level key, and uv's and each plugin's listing keep about.toml as it is.
-{ printf '%s\n' "$KERNEL_ABOUT"; cat about.toml; } > "$META/about.toml"
-cargo about generate --format json -c "$META/about.toml" -m "$KERNEL_CRATE" --locked --fail -o "$META/rust.json"
-for d in "$DIR"/plugins/*/; do
-    id=$(basename "$d")
-    [[ ! -f plugins/$id/Cargo.toml ]] ||
-        cargo about generate --format json -c about.toml -m "plugins/$id/Cargo.toml" --locked --fail -o "$META/plugin-$id.json"
-done
-cargo about generate --format json -c about.toml -m plugins/robinhood-agentic/window-helper/Cargo.toml --locked --fail -o "$META/window-helper.json"
-# uv's own crates: python.sh left its source in $META.
-cargo about generate --format json -c about.toml -m "$META"/uv-*/crates/uv/Cargo.toml --locked --fail -o "$META/uv.json"
-# The checkers' crates, off their release sources (PyPI's sdists trim the workspace, which --locked refuses): each laid in
-# $META/checkers/<name>-<version>/ for its own licences, its listing $META/checkers/<name>.json.
-{ cat about.toml; printf '\n[%s]\naccepted = ["%s"]\n' terminfo WTFPL unicode-ident Unicode-DFS-2016 \
-    ruff_unicode_names2 Unicode-DFS-2016 libcst PSF-2.0; } > "$META/checkers-about.toml"
-while read -r name version strip manifest sha url; do
-    src=$META/checkers/$name-$version
-    mkdir -p "$src"
-    curl -fsSL --retry 5 --retry-all-errors "$url" -o "$META/checkers/$name.tar.gz"
-    [[ $(sha256 < "$META/checkers/$name.tar.gz") == "$sha" ]] || { echo "stage.sh: $url's sha256 is not $sha" >&2; exit 1; }
-    tar -xzf "$META/checkers/$name.tar.gz" -C "$src" --strip-components "$strip"
-    cargo about generate --format json -c "$META/checkers-about.toml" -m "$src/$manifest" --locked --fail -o "$META/checkers/$name.json" < /dev/null
-done << 'SOURCES'
-ruff 0.17.6 1 crates/ruff/Cargo.toml 0378ef60356caaad7b84653691a5d57a1d8b57fd59d173cfc27b0fd4a91a13f3 https://github.com/astral-sh/ruff/releases/download/0.17.6/source.tar.gz
-ty 1.3.0 0 ruff/crates/ty/Cargo.toml bae60cad812290dd8539b82effdfa7e5b8ec8ae26aca3d9488ce1cbb0b113a36 https://github.com/astral-sh/ty/releases/download/1.3.0/source.tar.gz
-biome 2.6.10 1 crates/biome_cli/Cargo.toml a506b66b050358b98cc55b1de030557a455d5fbd323c7fc82c9bd2a09607fff7 https://github.com/biomejs/biome/archive/refs/tags/%40biomejs%2Fbiome%402.6.10.tar.gz
-SOURCES
 # The shipped bin/bun runtime (equal to the host's by the version check) and its licence text at that tag.
 printf '%s\n%s\n' "$(bun --revision)" "$(bun -e 'console.log(process.versions.webkit)')" > "$META/bun.version"
 curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/oven-sh/bun/bun-v$(bun --version)/LICENSE.md" -o "$META/bun-LICENSE.md"

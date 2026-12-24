@@ -315,9 +315,16 @@ jobs:
       - *sccache-action
       - *sccache-server
       - *setup
-      # stage.sh's notices.
+      # stage.sh's notices: the release's own binary, held to its sha256.
       - &cargo-about
-        run: cargo install --locked --features cli cargo-about@0.9.3
+        run: |
+          case $RUNNER_OS in
+            macOS) FOR=aarch64-apple-darwin SHA=45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349 ;;
+            Linux) FOR=x86_64-unknown-linux-musl SHA=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 ;;
+          esac
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-about.tar.gz" "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-$FOR.tar.gz"
+          echo "$SHA  $RUNNER_TEMP/cargo-about.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/cargo-about.tar.gz" -C "$HOME/.cargo/bin" --strip-components 1 "cargo-about-0.9.3-$FOR/cargo-about"
       - id: packaged
         run: bash engine/crates/taji/scripts/package.sh mac build
         env:
@@ -443,7 +450,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git xz-utils unzip
       - *setup
       - *cargo-about
-      - run: cargo install --locked cargo-xwin@0.24.1
+      - run: |
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-xwin.tar.gz" https://github.com/rust-cross/cargo-xwin/releases/download/v0.24.1/cargo-xwin-v0.24.1.x86_64-unknown-linux-musl.tar.gz
+          echo "207ec5436db138b60d90cb41513ce2e3db4893a9c4e25da6209790c1a2db88cf  $RUNNER_TEMP/cargo-xwin.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-xwin.tar.gz" -C "$HOME/.cargo/bin" cargo-xwin
       # The image's LLVM 21: clang-cl and lld-link (the MSVC STL wants 19 or later, stage.sh), and llvm-21's llvm-lib.
       - run: sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 && echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
       - run: bash engine/crates/taji/scripts/package.sh windows build
