@@ -5503,13 +5503,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_print_through_a_held_level_trips_it_once_with_its_siblings() {
-        for (case, levels, short, through) in [
-            ("a stop", vec![stop(95)], 95.01, 94.0),
+        for (case, levels, mark, short, through) in [
+            ("a stop", vec![stop(95)], None, 95.01, 94.0),
             (
                 "a target beside its stop",
                 vec![target(105), stop(95)],
+                None,
                 104.99,
                 106.0,
+            ),
+            (
+                "a stop on shares the venue marks",
+                vec![stop(95)],
+                Some(96.0),
+                95.01,
+                94.0,
             ),
         ] {
             eprintln!("case: {case}");
@@ -5517,6 +5525,9 @@ mod tests {
             let vendor = FakeStream::new();
             let root = root(dir.path(), &["SIM"], &vendor).await;
             hold_shares(&root, "SIM", 1).await;
+            if mark.is_some() {
+                listed_at(&root, 1, now(), mark.map(d)).await;
+            }
             let exits = root.exits();
             exits
                 .hold("SIM", "AMD", levels, Bind::Fresh(OrderSource::Human))
@@ -5534,7 +5545,8 @@ mod tests {
 
             let exit = the_exit(&root, "SIM").await;
             assert_eq!(exit.source, OrderSource::Exit(Box::new(OrderSource::Human)));
-            assert_eq!(exit.ref_price, d(through), "no mark: the print");
+            let priced = d(mark.unwrap_or(through));
+            assert_eq!(exit.ref_price, priced, "{case}: the mark, else the print");
             assert_eq!(exit.ref_price_asof.as_second(), MINUTE + 1, "the print's");
             assert!(
                 exits.held("SIM", "AMD").is_empty(),
@@ -5734,6 +5746,55 @@ mod tests {
             exits.node()["rows"][0]["actions_unchecked"].is_null(),
             "checked"
         );
+    }
+
+    /// A split suspends the spreads with a leg on its equity and no other,
+    /// framed: SPY's the vertical of its puts, AMD's only the stop beside it.
+    #[tokio::test]
+    async fn a_split_ex_today_suspends_the_spreads_on_its_equity_alone() {
+        let today = (taji_types::clock::now().in_tz("America/New_York"))
+            .expect("the New York zone loads")
+            .date()
+            .to_string();
+        for (split, ex, spread) in [
+            ("SPY", today.as_str(), TrancheState::Suspended),
+            ("AMD", "2026-09-15", TrancheState::Supervised),
+        ] {
+            eprintln!("case: {split} splits");
+            let dir = tempfile::tempdir().unwrap();
+            let nets = Arc::new(Nets::default());
+            let root = sim_root(dir.path(), &nets, &journal(), Clock::Wall).await;
+            crate::hub::reference::hold_actions(
+                root.hub(),
+                &format!("equity:{split}").parse().unwrap(),
+                &[("split", "forward", ex, (1, 2))],
+            );
+            let exits = root.exits();
+            let mut heard = exits.subscribe();
+            let tranches = vec![tranche(None, 240)];
+            let id = sold_vertical(&root, &nets, OrderSource::Human, tranches).await;
+            exits
+                .hold(
+                    "SIM",
+                    "AMD",
+                    vec![stop(90)],
+                    Bind::Fresh(OrderSource::Human),
+                )
+                .expect("the feed opens");
+            held_since(exits, "AMD", MINUTE - 86_400);
+            print(exits, 95.0, MINUTE).await;
+
+            let held = row(&root, id);
+            assert_eq!(held.state, spread, "{split}: {held:?}");
+            let said = failures(&mut heard);
+            let flagged: Vec<&String> = (said.iter())
+                .filter(|s| s.starts_with("flagged:"))
+                .collect();
+            assert!(
+                matches!(flagged.as_slice(), [one] if one.contains(split) && one.contains("split ex")),
+                "{split}: {said:?}"
+            );
+        }
     }
 
     /// Reconcile adopting 100 AMD more than Taji saw fill suspends the stop:
@@ -7310,6 +7371,7 @@ mod tests {
             sent_spy(&root, "SIM").is_empty(),
             "5001 is not below 5000, and a pre-market print is not judged"
         );
+        let mut heard = root.exits().subscribe();
 
         rule_print(root.exits(), 4_999.0, next_open() + 1).await;
         settle("the order was sent", || !sent_spy(&root, "SIM").is_empty()).await;
@@ -7331,6 +7393,7 @@ mod tests {
             1,
             "a fired activation never refires"
         );
+        assert_eq!(failures(&mut heard), Vec::<String>::new(), "it was taken");
     }
 
     /// A held order whose rule passes while a close of its symbol is out stays
@@ -7508,6 +7571,11 @@ mod tests {
                 .expect_err("a seat acts through its door")
                 .to_string(),
             "refused: a seat acts through the strategy door"
+        );
+        let by_the_door = root.cancel_seat("d/s", "SIM", id, "cancel").await;
+        assert!(
+            matches!(&by_the_door, Err(TradingError::Config(why)) if *why == format!("{id} is not d/s's")),
+            "{by_the_door:?}"
         );
         assert!(root.exits().holds_activation("SIM", id), "still held");
         assert_eq!(
@@ -8458,6 +8526,7 @@ mod tests {
     /// leaves no net to judge, and the tranche's note names it.
     #[tokio::test]
     async fn a_spread_closes_once_at_the_natural_of_the_quote_its_net_crosses() {
+        let debit = |cents| NetPrice::Debit(Decimal::new(cents, 2));
         // The quotes before the short leg's that crosses, the net mid they
         // leave; then the close's natural and net mid, or the note.
         for (case, take, afresh, before, held_mid, (bid, ask), want) in [
@@ -8471,7 +8540,7 @@ mod tests {
                 ],
                 Some(-230),
                 (300, 310),
-                Ok((260, -250)),
+                Ok((debit(260), -250)),
             ),
             (
                 "a take",
@@ -8480,7 +8549,16 @@ mod tests {
                 vec![(&*LONG, Some(10), Some(20))],
                 Some(-190),
                 (70, 80),
-                Ok((70, -60)),
+                Ok((debit(70), -60)),
+            ),
+            (
+                "a take whose close is paid",
+                Some(60),
+                false,
+                vec![(&*LONG, Some(30), Some(40))],
+                Some(-170),
+                (10, 20),
+                Ok((NetPrice::Credit(Decimal::new(10, 2)), 20)),
             ),
             (
                 "a leg bidding nothing",
@@ -8489,7 +8567,7 @@ mod tests {
                 vec![(&*LONG, None, Some(60))],
                 None,
                 (300, 310),
-                Ok((310, -275)),
+                Ok((debit(310), -275)),
             ),
             (
                 "a leg asking nothing",
@@ -8525,7 +8603,6 @@ mod tests {
             match want {
                 Ok((natural, mid)) => {
                     let close = the_close(&root, id).await;
-                    let natural = NetPrice::Debit(Decimal::new(natural, 2));
                     assert_closes(&close, &OrderSource::Human, natural);
                     let net = row(&root, id).net;
                     assert_eq!(net.map(|n| n.mid), Some(Decimal::new(mid, 2)));
@@ -9489,6 +9566,8 @@ mod tests {
                 Bind::Fresh(OrderSource::Human),
             )
             .expect("moved");
+        // The second the gap's one bar, its second minute, ended.
+        held_since(exits, "AMD", in_session() + 2 * 60);
 
         let mut heard = exits.subscribe();
         reopen(exits, taji_databento::provider()).await;
@@ -9651,8 +9730,9 @@ mod tests {
         .await;
     }
 
-    /// A sell limit of `qty` AMD far above the market, resting on `account`.
-    async fn rest_sell(root: &Arc<TradingRoot>, account: &str, qty: i64) {
+    /// A sell limit of `qty` AMD far above the market, resting on `account`:
+    /// its id.
+    async fn rest_sell(root: &Arc<TradingRoot>, account: &str, qty: i64) -> Uuid {
         let placed = root
             .place_working(
                 HumanOrder {
@@ -9684,39 +9764,95 @@ mod tests {
             matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
             "{placed:?}"
         );
+        placed.intent_id
     }
 
-    /// Defect 1: a stop tripping while the user's own sell rests over the
-    /// same share sends nothing; both filling would leave the account short.
+    /// Defect 1: a stop tripping while the user's own sell rests sells what
+    /// that sell leaves and no more; both filling would leave the account
+    /// short. What rests is its quantity less its own fills, no other sell's.
     #[tokio::test]
     async fn a_stop_never_sells_what_a_working_sell_covers() {
-        let dir = tempfile::tempdir().unwrap();
-        let vendor = FakeStream::new();
-        let root = root(dir.path(), &["SIM"], &vendor).await;
-        hold_shares(&root, "SIM", 1).await;
-        rest_sell(&root, "SIM", 1).await;
-        let exits = root.exits();
-        exits
-            .hold(
-                "SIM",
-                "AMD",
-                vec![stop(95)],
-                Bind::Fresh(OrderSource::Human),
-            )
-            .expect("the feed opens");
-        held_since(exits, "AMD", MINUTE - 60);
-        let mut heard = exits.subscribe();
+        // The shares bought, sold before, resting to sell and filled of those.
+        for (case, bought, sold, rests, filled, sent) in [
+            ("it covers all", 1, 0, 1, 0, None),
+            ("another sell filled", 2, 1, 1, 0, None),
+            ("it is partly filled", 3, 0, 2, 1, Some(Decimal::ONE)),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let vendor = FakeStream::new();
+            let root = root(dir.path(), &["SIM"], &vendor).await;
+            hold_shares(&root, "SIM", bought).await;
+            if sold > 0 {
+                trade_shares(&root, "SIM", -sold, bought - sold).await;
+            }
+            let resting = rest_sell(&root, "SIM", rests).await;
+            if filled > 0 {
+                fill_part(&root, resting, filled, bought - filled).await;
+            }
+            let exits = root.exits();
+            let level = SupervisedLevel {
+                qty: Decimal::new(bought, 0),
+                ..stop(95)
+            };
+            exits
+                .hold("SIM", "AMD", vec![level], Bind::Fresh(OrderSource::Human))
+                .expect("the feed opens");
+            held_since(exits, "AMD", MINUTE - 60);
+            let mut heard = exits.subscribe();
 
-        print(exits, 94.0, MINUTE).await;
-        drained(&root, "SIM").await;
+            print(exits, 94.0, MINUTE).await;
+            drained(&root, "SIM").await;
 
-        assert!(exits_sent(&root, "SIM").is_empty(), "never short");
-        let said = failures(&mut heard);
-        assert!(
-            said.iter()
-                .any(|err| err.contains("nothing sent") && err.contains("working 1")),
-            "{said:?}"
+            let qtys: Vec<Decimal> = (exits_sent(&root, "SIM").iter())
+                .map(|exit| exit.kind.qty())
+                .collect();
+            assert_eq!(qtys, Vec::from_iter(sent), "{case}: never short");
+            if sent.is_none() {
+                let said = failures(&mut heard);
+                assert!(
+                    said.iter()
+                        .any(|err| err.contains("nothing sent") && err.contains("working 1")),
+                    "{case}: {said:?}"
+                );
+            }
+        }
+    }
+
+    /// `qty` of SIM's resting AMD sell `id` filled at the venue, `left` still
+    /// held there, once the book shows it.
+    async fn fill_part(root: &Arc<TradingRoot>, id: Uuid, qty: i64, left: i64) {
+        use stadium::event::{EventKind, NewEvent};
+
+        let left = Decimal::new(left, 0);
+        let sim = root.sim("SIM").expect("a sim-armed account");
+        sim.set_positions(
+            "SIM",
+            vec![taji_brokerage::InstrumentPosition {
+                instrument_id: "AMD".into(),
+                side_quantity: left,
+                avg_entry_price: None,
+                current_price: None,
+            }],
         );
+        let fill = EventKind::LegFilled {
+            intent_id: id,
+            broker: "sim".into(),
+            order_id: format!("seed-{id}"),
+            instrument_id: "AMD".into(),
+            side: Side::Sell,
+            price: Decimal::new(200, 0),
+            quantity: Decimal::new(qty, 0),
+            fee: None,
+            fee_in_kind: None,
+            execution_id: "part".into(),
+            fill_source: taji_brokerage::FillSource::BrokerWire,
+            role: None,
+            tranche: None,
+        };
+        (root.seed(&[NewEvent::new("SIM", root.now(), fill)]).await)
+            .expect("the journal takes the fill");
+        settle("the book holds the fill", || net(root, "SIM") == left).await;
     }
 
     /// A take's exit is still out (its POST answers late) when the other
@@ -9898,23 +10034,63 @@ mod tests {
     /// A tranche closes the combos every leg holds clear of what the book
     /// works. A buy of the short put resting over its one contract, the legs
     /// no longer form the vertical: nothing is sent, the tranche fails naming
-    /// the leg, and the position stays flagged. One of two worked on each leg,
-    /// one combo is sent.
+    /// the leg, and the position stays flagged. One worked on each leg, by an
+    /// order on each or by one of the spread, one combo less is sent.
     #[tokio::test]
     async fn a_spread_close_sends_the_combos_every_leg_holds() {
-        // Each resting order's leg, side, limit and reference price, cents.
+        // A resting order's leg, side, limit and reference price, cents.
+        let leg = |contract: &str, side, limit, ref_price| HumanOrder {
+            hedge_ref: None,
+            account: "SIM".into(),
+            ref_price: Decimal::new(ref_price, 2),
+            ref_price_asof: taji_types::clock::now(),
+            kind: OrderKind::Order {
+                instrument: intent::Instrument::of_symbol(contract).expect("OCC"),
+                side,
+                qty: Decimal::ONE,
+                entry: Some(intent::Exec::Limit(Decimal::new(limit, 2))),
+                exits: vec![],
+                tif: Tif::Day,
+                session: EquitySession::Regular,
+                notional: None,
+                effect: Some(PositionIntentEffect::Close),
+                constraints: None,
+                chase: None,
+            },
+        };
+        // The vertical bought back at 0.05, under any price here.
+        let mut back = vertical(vec![]);
+        if let OrderKind::Spread { legs, qty, net, .. } = &mut back.kind {
+            for leg in legs {
+                leg.side = match leg.side {
+                    Side::Buy => Side::Sell,
+                    Side::Sell => Side::Buy,
+                };
+                leg.effect = Some(PositionIntentEffect::Close);
+            }
+            (*qty, *net) = (Decimal::ONE, NetPrice::Debit(Decimal::new(5, 2)));
+        }
         for (case, qty, resting, sent) in [
             (
                 "the short leg's one worked",
                 Decimal::ONE,
-                vec![(&*SHORT, Side::Buy, 1, 2)],
+                vec![leg(&SHORT, Side::Buy, 1, 2)],
                 None,
             ),
             (
                 "one of two worked on each leg",
                 Decimal::TWO,
-                vec![(&*SHORT, Side::Buy, 1, 1), (&*LONG, Side::Sell, 500, 500)],
+                vec![
+                    leg(&SHORT, Side::Buy, 1, 1),
+                    leg(&LONG, Side::Sell, 500, 500),
+                ],
                 Some(Decimal::ONE),
+            ),
+            (
+                "one of three worked as the spread",
+                Decimal::new(3, 0),
+                vec![back],
+                Some(Decimal::TWO),
             ),
         ] {
             eprintln!("case: {case}");
@@ -9926,32 +10102,8 @@ mod tests {
             }];
             let (root, id) =
                 credit_vertical(dir.path(), &nets, &journal(), exits, Clock::Wall).await;
-            for (contract, side, limit, ref_price) in resting {
-                let placed = root
-                    .place_working(
-                        HumanOrder {
-                            hedge_ref: None,
-                            account: "SIM".into(),
-                            ref_price: Decimal::new(ref_price, 2),
-                            ref_price_asof: taji_types::clock::now(),
-                            kind: OrderKind::Order {
-                                instrument: intent::Instrument::of_symbol(contract).expect("OCC"),
-                                side,
-                                qty: Decimal::ONE,
-                                entry: Some(intent::Exec::Limit(Decimal::new(limit, 2))),
-                                exits: vec![],
-                                tif: Tif::Day,
-                                session: EquitySession::Regular,
-                                notional: None,
-                                effect: Some(PositionIntentEffect::Close),
-                                constraints: None,
-                                chase: None,
-                            },
-                        }
-                        .compose(),
-                    )
-                    .await
-                    .expect("the root answers");
+            for order in resting {
+                let placed = (root.place_working(order.compose()).await).expect("the root answers");
                 assert!(
                     matches!(placed.outcome, SubmitOutcome::Accepted { .. }),
                     "{placed:?}"
@@ -11242,7 +11394,7 @@ mod tests {
             eprintln!("case: {case}");
             let (_dir, root) = two_under_a_stop().await;
             let doubt = if let Some((net, past)) = listing {
-                listed_at(&root, net, now() + past).await;
+                listed_at(&root, net, now() + past, None).await;
                 "the venue lists 0".to_string()
             } else {
                 format!("break {} is open", open_break(&root).await)
@@ -11317,14 +11469,14 @@ mod tests {
         break_id
     }
 
-    /// AMD listed held at `net` on SIM as of `at`, after the pass.
-    async fn listed_at(root: &TradingRoot, net: i64, at: i64) {
+    /// AMD listed held at `net` on SIM as of `at`, marked `mark`, after the pass.
+    async fn listed_at(root: &TradingRoot, net: i64, at: i64, mark: Option<Decimal>) {
         passed(root).await;
         let listed = taji_brokerage::InstrumentPosition {
             instrument_id: "AMD".into(),
             side_quantity: Decimal::new(net, 0),
             avg_entry_price: None,
-            current_price: None,
+            current_price: mark,
         };
         root.read_model().venue_held().seat(
             "SIM",
@@ -11351,7 +11503,7 @@ mod tests {
             )
             .expect("the feed opens");
         let now = taji_types::clock::now().as_second();
-        listed_at(&root, 1, now + 100).await;
+        listed_at(&root, 1, now + 100, None).await;
         let mut heard = exits.subscribe();
         exits
             .read_back("SIM", VenueFills::new(None, None).as_ref())
@@ -11831,6 +11983,52 @@ mod tests {
             Fire,
             "short, then past"
         );
+    }
+
+    /// The position a level was held over ends at the first step past the
+    /// hold's second, or in it past those the book showed when it was held:
+    /// one it had seen, the flat a position bought again came from, never
+    /// ends the new one.
+    #[test]
+    fn a_binding_ends_at_the_first_step_the_hold_had_not_seen() {
+        for (why, steps, seen, ended) in [
+            ("before the hold", vec![(MINUTE - 1, "a")], 0, None),
+            ("seen in its second", vec![(MINUTE, "a")], 1, None),
+            (
+                "one more in it",
+                vec![(MINUTE, "a"), (MINUTE, "b")],
+                1,
+                Some("b"),
+            ),
+            (
+                "a later one",
+                vec![(MINUTE, "a"), (MINUTE + 1, "b")],
+                1,
+                Some("b"),
+            ),
+        ] {
+            let steps: Vec<Step> = (steps.into_iter())
+                .map(|(at, id)| Step {
+                    instrument: intent::Instrument::Equity {
+                        symbol: "AMD".into(),
+                    },
+                    at,
+                    execution_id: Some(id.into()),
+                    price: None,
+                    before: Decimal::ONE,
+                    after: Decimal::ZERO,
+                    closed: Decimal::ONE,
+                    basis: None,
+                    multiplier: None,
+                })
+                .collect();
+            let bound = Bound {
+                since: MINUTE,
+                seen,
+            };
+            let step = ended_by(&steps, "AMD", bound);
+            assert_eq!(step.and_then(|s| s.execution_id.as_deref()), ended, "{why}");
+        }
     }
 
     /// While its account's close is out, a cross neither fires a level nor
