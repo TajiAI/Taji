@@ -3431,31 +3431,6 @@ mod tests {
         );
     }
 
-    /// A chain word is every provider's: `right` and `dte` route past
-    /// TradeStation as a word no provider declares does.
-    #[test]
-    fn a_chain_word_routes_to_every_provider() {
-        let mut ask = Unit {
-            product: DataProduct::Chains,
-            class: Opt,
-            asked: Some("equity:SPY".parse().unwrap()),
-            from: None,
-            to: None,
-            limit: None,
-            words: BTreeMap::from([("nobody_declares".into(), "1".into())]),
-            refresh: false,
-        };
-        let linked = [taji_tradestation::provider(), taji_alpaca::provider()];
-        for (word, value) in [("right", "put"), ("dte", "0"), ("root", "SPY")] {
-            ask.words.insert(word.into(), value.into());
-            assert_eq!(
-                ordered(&ask, None, None, &linked).ok(),
-                Some(vec![taji_tradestation::provider(), taji_alpaca::provider()]),
-                "{word}"
-            );
-        }
-    }
-
     /// A provider-named list is passed over by every provider but the named
     /// one, which serves only a slug it declares, its own words unchanged.
     #[test]
@@ -3717,77 +3692,228 @@ mod tests {
         );
     }
 
-    /// `instrument` gates on its item's kind: a dated future goes to
-    /// TradeStation past a preferred Databento, a continuous one to any
-    /// futures `instrument` reader, which states the contract it trades as.
+    /// An ask is ordered to the linked providers that serve it, the preferred
+    /// one first and a metered one last, as `fetch` ranks; where none does, each
+    /// is skipped with why, a named one alone.
     #[test]
-    fn a_dated_future_instrument_routes_past_databento() {
-        let mut ask = Unit {
-            product: DataProduct::Instrument,
-            class: InstrumentClass::Future,
-            asked: Some("future:MNQZ26".parse().unwrap()),
-            from: None,
-            to: None,
-            limit: None,
-            words: BTreeMap::new(),
-            refresh: false,
+    fn an_ask_is_ordered_to_the_linked_providers_that_serve_it() {
+        let (alpaca, tradestation) = (taji_alpaca::provider(), taji_tradestation::provider());
+        let (databento, robinhood) = (taji_databento::provider(), taji_robinhood::provider());
+        let (future, index) = (InstrumentClass::Future, InstrumentClass::Index);
+        let unit = |product, class, item: Option<&str>, words: &[(&str, &str)]| Unit {
+            asked: item.map(|item| item.parse().unwrap()),
+            words: words
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..now_ask(product, class)
         };
-        let linked = [taji_databento::provider(), taji_tradestation::provider()];
-        assert_eq!(
-            ordered(&ask, None, Some(taji_databento::provider()), &linked).ok(),
-            Some(vec![taji_tradestation::provider()])
-        );
-        ask.asked = Some("continuous:MNQ.c.0".parse().unwrap());
-        assert_eq!(
-            ordered(
-                &ask,
-                None,
-                None,
-                &[taji_tradestation::provider(), taji_databento::provider()]
-            )
-            .ok(),
-            Some(vec![
-                taji_tradestation::provider(),
-                taji_databento::provider()
-            ])
-        );
-        ask.class = Equity;
-        assert!(matches!(
-            ordered(&ask, Some(taji_alpaca::provider()), None, &[taji_alpaca::provider()]),
-            Err(ProductRefusal::NotServed { skipped, .. })
-                if skipped == [(taji_alpaca::provider(), "does not take symbology continuous".to_string())]
-        ));
-    }
-
-    /// A `continuous:` item's `symbology` is Databento's word: a continuous
-    /// future's bars skip TradeStation, which refuses it named, and a dated
-    /// one asks none.
-    #[test]
-    fn a_continuous_future_record_routes_to_databento() {
-        let mut ask = Unit {
-            product: DataProduct::Bars,
-            class: InstrumentClass::Future,
-            asked: Some("continuous:ES.c.0".parse().unwrap()),
+        let chains =
+            |words: &[(&str, &str)]| unit(DataProduct::Chains, Opt, Some("equity:SPY"), words);
+        let instrument = |class, item| unit(DataProduct::Instrument, class, Some(item), &[]);
+        let bars = |item| Unit {
             from: Some(1_735_689_600),
             to: Some(1_735_689_660),
-            limit: None,
-            words: BTreeMap::from([("timeframe".to_string(), "1m".to_string())]),
-            refresh: false,
+            ..unit(
+                DataProduct::Bars,
+                future,
+                Some(item),
+                &[("timeframe", "1m")],
+            )
         };
-        let linked = [taji_tradestation::provider(), taji_databento::provider()];
+        let search = |class, words: &[(&str, &str)]| unit(DataProduct::Search, class, None, words);
+        let quotes = |class| now_ask(DataProduct::Quotes, class);
+        let why = |provider, why: &str| Err(vec![(provider, why.to_string())]);
+        for (case, ask, (named, preferred), linked, want) in [
+            // A chain word is every provider's: one of these routes past
+            // TradeStation as a word no provider declares does.
+            (
+                "a chain's `right`",
+                chains(&[("nobody_declares", "1"), ("right", "put")]),
+                (None, None),
+                vec![tradestation, alpaca],
+                Ok(vec![tradestation, alpaca]),
+            ),
+            (
+                "a chain's `dte`",
+                chains(&[("nobody_declares", "1"), ("right", "put"), ("dte", "0")]),
+                (None, None),
+                vec![tradestation, alpaca],
+                Ok(vec![tradestation, alpaca]),
+            ),
+            (
+                "a chain's `root`",
+                chains(&[
+                    ("nobody_declares", "1"),
+                    ("right", "put"),
+                    ("dte", "0"),
+                    ("root", "SPY"),
+                ]),
+                (None, None),
+                vec![tradestation, alpaca],
+                Ok(vec![tradestation, alpaca]),
+            ),
+            // `instrument` gates on its item's kind.
+            (
+                "a dated future's instrument, Databento preferred",
+                instrument(future, "future:MNQZ26"),
+                (None, Some(databento)),
+                vec![databento, tradestation],
+                Ok(vec![tradestation]),
+            ),
+            (
+                "a continuous future's instrument",
+                instrument(future, "continuous:MNQ.c.0"),
+                (None, None),
+                vec![tradestation, databento],
+                Ok(vec![tradestation, databento]),
+            ),
+            (
+                "a continuous item's instrument off Alpaca",
+                instrument(Equity, "continuous:MNQ.c.0"),
+                (Some(alpaca), None),
+                vec![alpaca],
+                why(alpaca, "does not take symbology continuous"),
+            ),
+            // On bars, `symbology` is Databento's word.
+            (
+                "a continuous future's bars",
+                bars("continuous:ES.c.0"),
+                (None, None),
+                vec![tradestation, databento],
+                Ok(vec![databento]),
+            ),
+            (
+                "a continuous future's bars off TradeStation",
+                bars("continuous:ES.c.0"),
+                (Some(tradestation), None),
+                vec![tradestation, databento],
+                why(tradestation, "does not take symbology"),
+            ),
+            (
+                "a dated future's bars off TradeStation",
+                bars("future:ESZ26"),
+                (Some(tradestation), None),
+                vec![tradestation, databento],
+                Ok(vec![tradestation]),
+            ),
+            (
+                "the preference, then free, then metered",
+                now_ask(DataProduct::Bars, Equity),
+                (None, Some(tradestation)),
+                vec![databento, alpaca, tradestation],
+                Ok(vec![tradestation, alpaca, databento]),
+            ),
+            (
+                "an index's minutes off Robinhood",
+                unit(DataProduct::Bars, index, None, &[("timeframe", "1m")]),
+                (Some(robinhood), None),
+                vec![robinhood],
+                Ok(vec![robinhood]),
+            ),
+            (
+                "a named provider",
+                quotes(Equity),
+                (Some(alpaca), None),
+                vec![alpaca],
+                Ok(vec![alpaca]),
+            ),
+            // Databento reads option quotes history alone: no now quote.
+            (
+                "an option's quote now",
+                quotes(Opt),
+                (None, None),
+                vec![databento, alpaca, tradestation],
+                Ok(vec![tradestation, alpaca]),
+            ),
+            (
+                "an equity's quote off TradeStation",
+                quotes(Equity),
+                (Some(tradestation), None),
+                vec![alpaca, tradestation],
+                Ok(vec![tradestation]),
+            ),
+            (
+                "an index's quote off TradeStation",
+                quotes(index),
+                (Some(tradestation), None),
+                vec![alpaca, tradestation],
+                Ok(vec![tradestation]),
+            ),
+            (
+                "a future's quote off TradeStation",
+                quotes(future),
+                (Some(tradestation), None),
+                vec![alpaca, tradestation],
+                Ok(vec![tradestation]),
+            ),
+            (
+                "an option's quote off TradeStation",
+                quotes(Opt),
+                (Some(tradestation), None),
+                vec![alpaca, tradestation],
+                Ok(vec![tradestation]),
+            ),
+            // A search naming text goes to those that find, one naming none to
+            // those that list: Databento and TradeStation's futures only list.
+            (
+                "an equity searched by text",
+                search(Equity, &[("search", "aapl")]),
+                (None, None),
+                vec![databento, tradestation, alpaca],
+                Ok(vec![tradestation, alpaca]),
+            ),
+            (
+                "equities listed",
+                search(Equity, &[("symbols", "equity:KO")]),
+                (None, None),
+                vec![databento, tradestation, alpaca],
+                Ok(vec![alpaca]),
+            ),
+            (
+                "a root's contracts listed",
+                search(future, &[("contracts", "ES")]),
+                (None, None),
+                vec![databento, tradestation, alpaca],
+                Ok(vec![tradestation, databento]),
+            ),
+        ] {
+            if ask.product == DataProduct::Search {
+                assert_eq!(lists(&ask), !ask.words.contains_key("search"), "{case}");
+            }
+            let order = ordered(&ask, named, preferred, &linked).map_err(|refused| match refused {
+                ProductRefusal::NotServed { skipped, .. } => skipped,
+                refused => panic!("{case}: {refused:?}"),
+            });
+            assert_eq!(order, want, "{case}");
+        }
+        let text = search(future, &[("search", "ES")]);
+        assert!(!lists(&text));
         assert_eq!(
-            ordered(&ask, None, None, &linked).ok(),
-            Some(vec![taji_databento::provider()])
+            ordered(&text, None, None, &[databento, tradestation, alpaca]).ok(),
+            None,
+            "none finds a future by text"
         );
-        assert!(matches!(
-            ordered(&ask, Some(taji_tradestation::provider()), None, &linked),
-            Err(ProductRefusal::NotServed { skipped, .. })
-                if skipped == [(taji_tradestation::provider(), "does not take symbology".to_string())]
-        ));
-        ask.asked = Some("future:ESZ26".parse().unwrap());
-        assert_eq!(
-            ordered(&ask, Some(taji_tradestation::provider()), None, &linked).ok(),
-            Some(vec![taji_tradestation::provider()])
+        for named in [Some(alpaca), None] {
+            let refused = ordered(
+                &now_ask(DataProduct::Fundamentals, Equity),
+                named,
+                None,
+                &[alpaca],
+            );
+            assert!(
+                matches!(
+                    &refused,
+                    Err(ProductRefusal::NotServed { skipped, .. })
+                        if skipped.iter().map(|(p, _)| *p).eq([alpaca])
+                ),
+                "named {named:?}: {refused:?}"
+            );
+        }
+        let refused = ordered(&quotes(Equity), Some(databento), None, &[alpaca]);
+        assert!(
+            matches!(&refused, Err(ProductRefusal::NotLinked(p)) if *p == databento),
+            "{refused:?}"
         );
     }
 
@@ -3834,136 +3960,115 @@ mod tests {
         assert_eq!(first(&bars_span(&aapl, &request)), first(&ask));
     }
 
-    #[test]
-    fn a_named_provider_is_linked_and_serving_or_the_refusal() {
-        let linked = [taji_alpaca::provider()];
-        assert!(matches!(
-            ordered(
-                &now_ask(DataProduct::Quotes, Equity),
-                Some(taji_databento::provider()),
-                None,
-                &linked
-            ),
-            Err(ProductRefusal::NotLinked(p)) if p == taji_databento::provider()
-        ));
-        assert!(matches!(
-            ordered(&now_ask(DataProduct::Fundamentals, Equity), Some(taji_alpaca::provider()), None, &linked),
-            Err(ProductRefusal::NotServed { skipped, .. }) if skipped.iter().map(|(p, _)| *p).eq([taji_alpaca::provider()])
-        ));
-        assert_eq!(
-            ordered(
-                &now_ask(DataProduct::Quotes, Equity),
-                Some(taji_alpaca::provider()),
-                None,
-                &linked
-            )
-            .ok(),
-            Some(vec![taji_alpaca::provider()])
-        );
-    }
-
-    #[test]
-    fn the_preference_leads_and_every_linked_non_server_is_skipped() {
-        let linked = [
-            taji_databento::provider(),
-            taji_alpaca::provider(),
-            taji_tradestation::provider(),
-        ];
-        assert_eq!(
-            ordered(
-                &now_ask(DataProduct::Bars, Equity),
-                None,
-                Some(taji_tradestation::provider()),
-                &linked
-            )
-            .ok(),
-            // Metered last, as `fetch` ranks.
-            Some(vec![
-                taji_tradestation::provider(),
-                taji_alpaca::provider(),
-                taji_databento::provider()
-            ])
-        );
-        assert!(matches!(
-            ordered(&now_ask(DataProduct::Fundamentals, Equity), None, None, &[taji_alpaca::provider()]),
-            Err(ProductRefusal::NotServed { skipped, .. }) if skipped.iter().map(|(p, _)| *p).eq([taji_alpaca::provider()])
-        ));
-        assert_eq!(
-            ordered(&now_ask(DataProduct::Quotes, Opt), None, None, &linked).ok(),
-            // Databento reads option quotes history alone: no now quote.
-            Some(vec![taji_tradestation::provider(), taji_alpaca::provider()])
-        );
-    }
-
-    /// `get/quotes` with no `from` is a now read: a provider that reads a
-    /// point quote for the class answers it, TradeStation's futures included.
-    #[test]
-    fn a_point_quote_routes_to_a_provider_that_reads_one() {
-        for class in [Equity, InstrumentClass::Index, InstrumentClass::Future, Opt] {
-            assert_eq!(
-                ordered(
-                    &now_ask(DataProduct::Quotes, class),
-                    Some(taji_tradestation::provider()),
-                    None,
-                    &[taji_alpaca::provider(), taji_tradestation::provider()]
-                )
-                .ok(),
-                Some(vec![taji_tradestation::provider()]),
-                "{class:?}"
-            );
-        }
-    }
-
-    /// A source's bars history is what its bars row ranks for `fetch`: the
+    /// A provider serves a product of a class at the intervals and sessions it
+    /// declares. Its bars history is what its bars row ranks for `fetch`: the
     /// two never disagree about who serves a class.
     #[test]
-    fn bars_history_is_the_providers_table() {
+    fn a_provider_serves_a_class_at_the_intervals_and_sessions_it_declares() {
+        use EquitySession::{Extended, H24, Regular};
+        use InstrumentClass::{Crypto, Future, Index};
         let _table = crate::hub::plugin::TABLE.blocking_read();
         for (provider, cap) in capped() {
             for class in InstrumentClass::ALL {
                 assert_eq!(
-                    serves(
-                        provider,
-                        class,
-                        DataProduct::Bars,
-                        None,
-                        EquitySession::Regular
-                    ),
+                    serves(provider, class, DataProduct::Bars, None, Regular),
                     cap.classes.contains(&class),
                     "{provider:?} {class:?}"
                 );
             }
         }
-    }
 
-    /// Robinhood's index takes `minute` (`get_index_historicals`' `interval`,
-    /// the vendor's `tools/list`).
-    #[test]
-    fn bars_are_served_at_the_providers_intervals() {
-        use InstrumentClass::Index;
+        let (alpaca, databento) = (taji_alpaca::provider(), taji_databento::provider());
+        let (tradestation, robinhood) = (taji_tradestation::provider(), taji_robinhood::provider());
+        let (bars, trades) = (DataProduct::Bars, DataProduct::Trades);
         let minute = Some(Interval::OneMinute);
-        let bars = |class| {
-            serves(
-                taji_robinhood::provider(),
-                class,
-                DataProduct::Bars,
-                minute,
-                EquitySession::Regular,
-            )
-        };
-        assert!(bars(Opt) && bars(Equity) && bars(Index));
-        assert_eq!(
-            ordered(
-                &Unit {
-                    words: BTreeMap::from([("timeframe".to_string(), "1m".to_string())]),
-                    ..now_ask(DataProduct::Bars, Index)
-                },
-                Some(taji_robinhood::provider()),
+        for (provider, class, product, interval, session, served) in [
+            // Robinhood's index takes `minute` (`get_index_historicals`'
+            // `interval`, the vendor's `tools/list`).
+            (robinhood, Opt, bars, minute, Regular, true),
+            (robinhood, Equity, bars, minute, Regular, true),
+            (robinhood, Index, bars, minute, Regular, true),
+            (alpaca, Equity, bars, minute, H24, true),
+            (tradestation, Equity, bars, minute, H24, false),
+            (alpaca, Equity, bars, minute, Extended, true),
+            (tradestation, Equity, bars, minute, Extended, true),
+            (databento, Equity, bars, minute, Extended, true),
+            (databento, Equity, bars, minute, H24, false),
+            (robinhood, Equity, bars, minute, Extended, true),
+            (robinhood, Equity, bars, minute, H24, true),
+            (robinhood, Equity, trades, None, Extended, false),
+            (alpaca, Equity, trades, None, H24, true),
+            (databento, Equity, trades, None, H24, false),
+            // TradeStation's quote figures.
+            (
+                tradestation,
+                Equity,
+                DataProduct::Statistics,
                 None,
-                &[taji_robinhood::provider()]
-            )
-            .ok(),
-            Some(vec![taji_robinhood::provider()])
+                Regular,
+                true,
+            ),
+            (
+                tradestation,
+                Index,
+                DataProduct::Statistics,
+                None,
+                Regular,
+                true,
+            ),
+            (
+                tradestation,
+                Future,
+                DataProduct::Statistics,
+                None,
+                Regular,
+                true,
+            ),
+        ] {
+            assert_eq!(
+                serves(provider, class, product, interval, session),
+                served,
+                "{provider:?} {class:?} {product:?} {interval:?} {session:?}"
+            );
+        }
+
+        // Robinhood serves a future's and a pair's at every one (the window's
+        // chart set to it), an equity's from 1m. No live tier above 1m asks its
+        // window: the hub folds it off the 1m wire (`Hub::open`).
+        let at = |class, interval, span| {
+            why_not(robinhood, class, bars, Some(interval), Regular, span, &[])
+        };
+        for class in [Future, Crypto] {
+            for interval in Interval::ALL {
+                assert_eq!(
+                    at(class, interval, Span::History),
+                    None,
+                    "{class:?} {interval:?}"
+                );
+            }
+            assert_eq!(
+                at(class, Interval::OneMinute, Span::Live),
+                None,
+                "{class:?}"
+            );
+        }
+        assert_eq!(
+            at(Equity, Interval::OneSecond, Span::History).as_deref(),
+            Some("has no 1s bars")
+        );
+
+        let mut daily = ask(bars, Some(SATURDAY - DAY), Some(SATURDAY));
+        daily.words.insert("timeframe".into(), "D".into());
+        assert!(history_ask(&daily, Some(alpaca)).is_ok());
+        daily.words.insert("session".into(), "extended".into());
+        assert!(
+            history_ask(&daily, Some(alpaca)).is_err(),
+            "a day has no extended session"
+        );
+        daily.words.insert("timeframe".into(), "1m".into());
+        assert_eq!(
+            history_ask(&daily, Some(alpaca)).map(|h| h.session).ok(),
+            Some(Extended)
         );
     }
 
@@ -4133,80 +4238,55 @@ mod tests {
         );
     }
 
-    /// A read the vendor clamped answers its rows `clamped`, and the same ask
-    /// goes to the vendor again (IBKR's four-page tick cap).
+    /// A tick span the vendor clamped is answered `clamped` and ends on a whole
+    /// second: the ticks of the last second reached are dropped, so
+    /// `last_utc + 1` is the next page, and one second holding the whole page
+    /// cannot be cut. It is never stored: the same ask goes to the vendor again
+    /// (IBKR's four-page tick cap).
     #[test]
-    fn a_clamped_read_is_answered_and_never_stored() {
+    fn a_clamped_tick_span_ends_on_a_whole_second_and_is_never_stored() {
         let from = SATURDAY - 7 * DAY;
         let ask = Unit {
             asked: Some("equity:SPY".parse().unwrap()),
             ..ask(DataProduct::Trades, Some(from), Some(from + 60))
         };
-        let (_tmp, store) = store();
-        let asked = std::cell::Cell::new(0);
-        let read = |_: &Unit| {
-            asked.set(asked.get() + 1);
-            let ticks: Vec<Value> = [0, 1]
-                .iter()
-                .map(|s| json!({ "ts_init": ((from + s) * 1_000_000_000).to_string(), "price": "1.0" }))
-                .collect();
-            Ok(json!({ "rows": ticks, "clamped": true }))
-        };
-        for _ in 0..2 {
-            let body =
-                serve_read(&ask, taji_ibkr::provider(), &store, SATURDAY, &read).expect("the rows");
-            assert_eq!(body["clamped"], true, "{body}");
-            assert_eq!(body["source"], "ibkr", "{body}");
-            assert_eq!(body["count"], 1, "{body}");
+        for (case, seconds, count) in [
+            ("a tick a second", vec![0, 1], Some(1)),
+            ("two ticks a second", vec![0, 0, 1, 1], Some(2)),
+            ("one second", vec![0, 0, 0], None),
+        ] {
+            let (_tmp, store) = store();
+            let asked = std::cell::Cell::new(0);
+            let read = |_: &Unit| {
+                asked.set(asked.get() + 1);
+                let ticks: Vec<Value> = seconds
+                    .iter()
+                    .map(|s| json!({ "ts_init": ((from + s) * 1_000_000_000).to_string(), "price": "1.0" }))
+                    .collect();
+                Ok(json!({ "rows": ticks, "clamped": true }))
+            };
+            for _ in 0..2 {
+                let answer = serve_read(&ask, taji_ibkr::provider(), &store, SATURDAY, &read);
+                let Some(count) = count else {
+                    assert!(
+                        matches!(&answer, Err(TradingError::Ask(why)) if why.contains("narrow the span")),
+                        "{case}: {answer:?}"
+                    );
+                    continue;
+                };
+                let body = answer.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                assert_eq!(body["clamped"], true, "{case}: {body}");
+                assert_eq!(body["source"], "ibkr", "{case}: {body}");
+                assert_eq!(body["count"], count, "{case}: {body}");
+                assert_eq!(
+                    body["trades"].as_array().map(Vec::len),
+                    Some(count),
+                    "{case}: {body}"
+                );
+                assert_eq!(body["last_utc"], from, "{case}: {body}");
+            }
+            assert_eq!(asked.get(), 2, "{case}");
         }
-        assert_eq!(asked.get(), 2);
-    }
-
-    /// A tick span the vendor clamped ends on a whole second: the ticks of the
-    /// last second reached are dropped, so `last_utc + 1` is the next page.
-    #[test]
-    fn a_clamped_tick_span_ends_on_a_whole_second() {
-        let from = SATURDAY - 7 * DAY;
-        let ask = Unit {
-            asked: Some("equity:SPY".parse().unwrap()),
-            ..ask(DataProduct::Trades, Some(from), Some(from + 60))
-        };
-        let (_tmp, store) = store();
-        let read = |_: &Unit| {
-            let ticks: Vec<Value> = [0, 0, 1, 1]
-                .iter()
-                .map(|s| json!({ "ts_init": ((from + s) * 1_000_000_000).to_string(), "price": "1.0" }))
-                .collect();
-            Ok(json!({ "rows": ticks, "clamped": true }))
-        };
-        let body =
-            serve_read(&ask, taji_ibkr::provider(), &store, SATURDAY, &read).expect("the ticks");
-        assert_eq!(body["trades"].as_array().map(Vec::len), Some(2), "{body}");
-        assert_eq!(body["clamped"], true, "{body}");
-        assert_eq!(body["last_utc"], from, "{body}");
-    }
-
-    /// One second holding the whole clamped page cannot be cut on a second.
-    #[test]
-    fn a_clamped_tick_span_of_one_second_is_refused() {
-        let from = SATURDAY - 7 * DAY;
-        let ask = Unit {
-            asked: Some("equity:SPY".parse().unwrap()),
-            ..ask(DataProduct::Trades, Some(from), Some(from + 60))
-        };
-        let (_tmp, store) = store();
-        let read = |_: &Unit| {
-            let ticks: Vec<Value> = (0..3)
-                .map(|_| json!({ "ts_init": (from * 1_000_000_000).to_string(), "price": "1.0" }))
-                .collect();
-            Ok(json!({ "rows": ticks, "clamped": true }))
-        };
-        let refused = serve_read(&ask, taji_ibkr::provider(), &store, SATURDAY, &read)
-            .expect_err("one second is the whole page");
-        assert!(
-            matches!(&refused, TradingError::Ask(why) if why.contains("narrow the span")),
-            "{refused:?}"
-        );
     }
 
     /// A point answer's `limit` is a top-N: it never says a cursor follows.
@@ -4253,143 +4333,67 @@ mod tests {
         );
     }
 
-    /// Schwab lists a future root's contracts and, as TradeStation, finds none by text.
+    /// A provider takes the searches it declares. TradeStation lists a root's
+    /// contracts as they stand now and over no range, its listing stating no
+    /// listing date; equities only as a symbol list's `members` or the `lists`.
+    /// Schwab lists a future root's contracts and, as TradeStation, finds none
+    /// by text.
     #[test]
-    fn schwab_lists_a_futures_root_and_finds_none_by_text() {
-        let why = |listing| {
-            search_why_not(
-                taji_schwab::provider(),
-                InstrumentClass::Future,
-                listing,
-                false,
-            )
-        };
-        assert_eq!(why(true), None);
-        assert_eq!(why(false).as_deref(), Some("finds no future by text"));
-    }
-
-    /// TradeStation lists a root's contracts as they stand now and over no
-    /// range, its listing stating no listing date; equities only as a symbol
-    /// list's `members` or the `lists`.
-    #[test]
-    fn tradestation_lists_a_roots_contracts_now_and_not_over_a_range() {
-        let search = |class, words: &[(&str, &str)]| {
-            why_not(
-                taji_tradestation::provider(),
-                class,
-                DataProduct::Search,
-                None,
-                EquitySession::Regular,
-                Span::History,
-                words,
-            )
-        };
-        assert_eq!(
-            search(InstrumentClass::Future, &[("contracts", "NQ")]),
-            None
-        );
-        assert_eq!(
-            search(
-                InstrumentClass::Future,
-                &[("contracts", "NQ"), ("from", ""), ("to", "")]
-            )
-            .as_deref(),
-            Some("does not take from")
-        );
-        assert!(search(Equity, &[("contracts", "NQ")]).is_some());
-        assert_eq!(search(Equity, &[("members", "SP500")]), None);
-        assert_eq!(search(Equity, &[("lists", "all")]), None);
-        assert_eq!(
-            search(Equity, &[("symbols", "equity:KO")]).as_deref(),
-            Some("lists no equity")
-        );
-        assert_eq!(
-            why_not(
-                taji_alpaca::provider(),
-                Equity,
-                DataProduct::Search,
-                None,
-                EquitySession::Regular,
-                Span::History,
-                &[("members", "SP500")],
-            )
-            .as_deref(),
-            Some("does not take members"),
-            "a symbol list is TradeStation's alone"
-        );
-        assert_eq!(
-            why_not(
-                taji_databento::provider(),
-                InstrumentClass::Future,
-                DataProduct::Search,
-                None,
-                EquitySession::Regular,
-                Span::History,
-                &[("contracts", "NQ"), ("from", ""), ("to", "")],
+    fn a_provider_takes_the_searches_it_declares() {
+        let (alpaca, databento) = (taji_alpaca::provider(), taji_databento::provider());
+        let tradestation = taji_tradestation::provider();
+        let future = InstrumentClass::Future;
+        let over_a_range = &[("contracts", "NQ"), ("from", ""), ("to", "")][..];
+        for (provider, class, words, want) in [
+            (tradestation, future, &[("contracts", "NQ")][..], None),
+            (
+                tradestation,
+                future,
+                over_a_range,
+                Some("does not take from"),
             ),
-            None,
-            "Databento's definition history is the range's listing date"
-        );
-    }
-
-    /// TradeStation's quote figures are `statistics` for equity, index and future.
-    #[test]
-    fn tradestation_serves_its_quote_figures_as_statistics() {
-        for class in [
-            InstrumentClass::Equity,
-            InstrumentClass::Index,
-            InstrumentClass::Future,
+            (
+                tradestation,
+                Equity,
+                &[("contracts", "NQ")][..],
+                Some("lists no equity"),
+            ),
+            (tradestation, Equity, &[("members", "SP500")][..], None),
+            (tradestation, Equity, &[("lists", "all")][..], None),
+            (
+                tradestation,
+                Equity,
+                &[("symbols", "equity:KO")][..],
+                Some("lists no equity"),
+            ),
+            // A symbol list is TradeStation's alone.
+            (
+                alpaca,
+                Equity,
+                &[("members", "SP500")][..],
+                Some("does not take members"),
+            ),
+            // Its definition history is the range's listing date.
+            (databento, future, over_a_range, None),
         ] {
             assert_eq!(
                 why_not(
-                    taji_tradestation::provider(),
+                    provider,
                     class,
-                    DataProduct::Statistics,
+                    DataProduct::Search,
                     None,
                     EquitySession::Regular,
                     Span::History,
-                    &[],
-                ),
-                None
+                    words,
+                )
+                .as_deref(),
+                want,
+                "{provider:?} {class:?} {words:?}"
             );
         }
-    }
-
-    /// A bars ask is held to its class's own intervals: Robinhood serves a future's and a pair's at every one (the
-    /// window's chart set to it), an equity's from 1m. No live tier above 1m asks its window: the hub folds it off
-    /// the 1m wire (`Hub::open`).
-    #[test]
-    fn a_bars_ask_is_held_to_its_classs_intervals() {
-        let _table = crate::hub::plugin::TABLE.blocking_read();
-        let at = |class, interval, span| {
-            why_not(
-                taji_robinhood::provider(),
-                class,
-                DataProduct::Bars,
-                Some(interval),
-                EquitySession::Regular,
-                span,
-                &[],
-            )
-        };
-        for class in [InstrumentClass::Future, InstrumentClass::Crypto] {
-            for interval in Interval::ALL {
-                assert_eq!(
-                    at(class, interval, Span::History),
-                    None,
-                    "{class:?} {interval:?}"
-                );
-            }
-            assert_eq!(
-                at(class, Interval::OneMinute, Span::Live),
-                None,
-                "{class:?}"
-            );
-        }
-        assert_eq!(
-            at(Equity, Interval::OneSecond, Span::History).as_deref(),
-            Some("has no 1s bars")
-        );
+        let schwab = |listing| search_why_not(taji_schwab::provider(), future, listing, false);
+        assert_eq!(schwab(true), None);
+        assert_eq!(schwab(false).as_deref(), Some("finds no future by text"));
     }
 
     /// A provider serves the fundamentals kinds it declares: Massive its seven,
@@ -4471,58 +4475,6 @@ mod tests {
         assert!(fundamental_kind(&get(DataProduct::Earnings, &[])).is_ok());
         let mut g = get(DataProduct::Fundamentals, &[]);
         assert!(matches!(lift(&mut g), Err(ReadError::BadAsk { .. })));
-    }
-
-    /// Past the regular session, Alpaca serves bars and trades `24h` and
-    /// extended, Robinhood agentic bars both, TradeStation and Databento
-    /// extended bars, and no other provider any.
-    #[test]
-    fn a_session_is_served_by_the_tapes_that_carry_it() {
-        use EquitySession::{Extended, H24};
-        let minute = Some(Interval::OneMinute);
-        let bars = |provider, session| serves(provider, Equity, DataProduct::Bars, minute, session);
-        assert!(bars(taji_alpaca::provider(), H24));
-        assert!(!bars(taji_tradestation::provider(), H24));
-        assert!(bars(taji_alpaca::provider(), Extended));
-        assert!(bars(taji_tradestation::provider(), Extended));
-        assert!(bars(taji_databento::provider(), Extended));
-        assert!(!bars(taji_databento::provider(), H24));
-        assert!(bars(taji_robinhood::provider(), Extended));
-        assert!(bars(taji_robinhood::provider(), H24));
-        assert!(!serves(
-            taji_robinhood::provider(),
-            Equity,
-            DataProduct::Trades,
-            None,
-            Extended
-        ));
-        assert!(serves(
-            taji_alpaca::provider(),
-            Equity,
-            DataProduct::Trades,
-            None,
-            H24
-        ));
-        assert!(!serves(
-            taji_databento::provider(),
-            Equity,
-            DataProduct::Trades,
-            None,
-            H24
-        ));
-
-        let mut daily = ask(DataProduct::Bars, Some(SATURDAY - DAY), Some(SATURDAY));
-        daily.words.insert("timeframe".into(), "D".into());
-        assert!(history_ask(&daily, Some(taji_alpaca::provider())).is_ok());
-        daily.words.insert("session".into(), "extended".into());
-        assert!(history_ask(&daily, Some(taji_alpaca::provider())).is_err());
-        daily.words.insert("timeframe".into(), "1m".into());
-        assert_eq!(
-            history_ask(&daily, Some(taji_alpaca::provider()))
-                .map(|h| h.session)
-                .ok(),
-            Some(Extended)
-        );
     }
 
     const DAY: i64 = 86_400;
@@ -4706,85 +4658,68 @@ mod tests {
         assert_eq!(held["rows"][0]["eps_actual"], "1.10", "{held}");
     }
 
-    /// An earnings ask past the last complete session answers again from its
-    /// held span and tail 10 s on; 901 s on, or under `refresh`, it asks the
-    /// vendor again.
+    /// The tail past the last complete session answers a later read with the
+    /// held span while it is fresh, asking no vendor: earnings 15 minutes, then
+    /// or under `refresh` the vendor again. A read at now (`to` the wire's
+    /// clock) takes the tail a read at now wrote a minute before: that tail
+    /// reached its own fetch.
     #[test]
-    fn an_earnings_tail_answers_from_the_store_for_fifteen_minutes() {
-        let (_tmp, store) = store();
+    fn a_fresh_tail_answers_a_later_read_with_the_held_span() {
         let next = SATURDAY + 10 * DAY;
-        let fetches = std::cell::Cell::new(0);
-        let rows = |_: i64, _: i64| -> Result<Vec<Value>, TradingError> {
-            fetches.set(fetches.get() + 1);
-            Ok(vec![
-                json!({ "ts_utc": quarter(1), "eps_actual": "1" }),
-                json!({ "ts_utc": next, "eps_estimate": "2" }),
-            ])
-        };
-        let card = ask(
-            DataProduct::Earnings,
-            Some(quarter(2)),
-            Some(SATURDAY + 30 * DAY),
-        );
-        let first =
-            serve_range(&card, taji_yahoo::provider(), &store, SATURDAY, &rows).expect("first");
-        assert_eq!(stamps(&first), [quarter(1), next], "{first}");
-        let asked = fetches.get();
-        let again = serve_range(&card, taji_yahoo::provider(), &store, SATURDAY + 10, &rows)
-            .expect("again");
-        assert_eq!(fetches.get(), asked);
-        assert_eq!(stamps(&again), [quarter(1), next], "{again}");
-        assert_eq!(again["source"], "cache", "{again}");
-        serve_range(&card, taji_yahoo::provider(), &store, SATURDAY + 901, &rows).expect("stale");
-        assert!(fetches.get() > asked);
-        let asked = fetches.get();
-        let refresh = Unit {
-            refresh: true,
-            ..card.clone()
-        };
-        serve_range(
-            &refresh,
-            taji_yahoo::provider(),
-            &store,
-            SATURDAY + 910,
-            &rows,
-        )
-        .expect("refresh");
-        assert!(fetches.get() > asked);
-    }
-
-    /// A read at now (`to` the wire's clock) takes the tail a read at now
-    /// wrote a minute before, asking no vendor: that tail reached its own
-    /// fetch.
-    #[test]
-    fn a_tail_that_reached_its_fetch_answers_a_later_read_at_now() {
-        let (_tmp, store) = store();
-        let fetches = std::cell::Cell::new(0);
-        let rows = |_: i64, _: i64| -> Result<Vec<Value>, TradingError> {
-            fetches.set(fetches.get() + 1);
-            Ok(vec![json!({ "ts_utc": SATURDAY - 600 })])
-        };
-        let at = |now: i64| ask(DataProduct::News, Some(SATURDAY - 7 * DAY), Some(now));
-        serve_range(
-            &at(SATURDAY),
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY,
-            &rows,
-        )
-        .expect("first");
-        let asked = fetches.get();
-        let again = serve_range(
-            &at(SATURDAY + 60),
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY + 60,
-            &rows,
-        )
-        .expect("again");
-        assert_eq!(fetches.get(), asked, "{again}");
-        assert_eq!(again["source"], "cache", "{again}");
-        assert_eq!(stamps(&again), [SATURDAY - 600], "{again}");
+        for (case, provider, product, (from, to), rows, reads) in [
+            (
+                "an earnings card",
+                taji_yahoo::provider(),
+                DataProduct::Earnings,
+                (quarter(2), Some(SATURDAY + 30 * DAY)),
+                vec![
+                    json!({ "ts_utc": quarter(1), "eps_actual": "1" }),
+                    json!({ "ts_utc": next, "eps_estimate": "2" }),
+                ],
+                vec![
+                    (0, false, false),
+                    (10, false, true),
+                    (901, false, false),
+                    (910, true, false),
+                ],
+            ),
+            (
+                "news read at now",
+                taji_alpaca::provider(),
+                DataProduct::News,
+                (SATURDAY - 7 * DAY, None),
+                vec![json!({ "ts_utc": SATURDAY - 600 })],
+                vec![(0, false, false), (60, false, true)],
+            ),
+        ] {
+            let (_tmp, store) = store();
+            let fetches = std::cell::Cell::new(0);
+            let fetch = |_: i64, _: i64| -> Result<Vec<Value>, TradingError> {
+                fetches.set(fetches.get() + 1);
+                Ok(rows.clone())
+            };
+            let all: Vec<i64> = rows
+                .iter()
+                .map(|row| row["ts_utc"].as_i64().unwrap())
+                .collect();
+            for (after, refresh, cached) in reads {
+                let now = SATURDAY + after;
+                let asked = Unit {
+                    refresh,
+                    ..ask(product, Some(from), Some(to.unwrap_or(now)))
+                };
+                let before = fetches.get();
+                let body = serve_range(&asked, provider, &store, now, &fetch)
+                    .unwrap_or_else(|e| panic!("{case} {after} s on: {e:?}"));
+                assert_eq!(fetches.get() == before, cached, "{case} {after} s on");
+                assert_eq!(
+                    body["source"] == "cache",
+                    cached,
+                    "{case} {after} s on: {body}"
+                );
+                assert_eq!(stamps(&body), all, "{case} {after} s on: {body}");
+            }
+        }
     }
 
     /// After one vendor read past the last complete session, a pinned
@@ -4873,143 +4808,106 @@ mod tests {
         body
     }
 
-    /// A live read from before Robinhood's reach answers the reachable
-    /// quarters and holds their span alone: the head stays uncovered, so a
-    /// store-only read of it is no answer, never an empty one.
+    /// A live read past Robinhood's reach answers the reachable quarters and
+    /// holds their span alone, whatever was held before: the span before the
+    /// reach stays uncovered, so a store-only read of it is no answer, never an
+    /// empty one. A reach past the held span's end leaves a gap no row can
+    /// fill, and a quarter restated once the reach has moved past the held
+    /// start refetches from the reach: each forgets the old span.
     #[test]
-    fn a_read_before_the_reach_answers_and_holds_the_reachable_quarters() {
-        let (_tmp, store) = store();
-        let rows = [(quarter(3), "1"), (quarter(2), "1"), (quarter(1), "1")];
-        let asked = ask(
-            DataProduct::Earnings,
-            Some(quarter(5)),
-            Some(quarter(1) + DAY),
-        );
-        let body = serve_quarters(&asked, &store, &rows).expect("the reachable quarters");
-        assert_eq!(
-            stamps(&body),
-            [quarter(3), quarter(2), quarter(1)],
-            "{body}"
-        );
-        let held = store
-            .range(&key(&asked, taji_robinhood::provider()))
-            .expect("held");
-        assert_eq!((held.from_utc, held.to_utc), (quarter(3), quarter(1) + DAY));
-        assert!(held_range(&asked, Some(taji_robinhood::provider()), &store).is_none());
-        let head = ask(DataProduct::Earnings, Some(quarter(5)), Some(quarter(3)));
-        assert!(held_range(&head, Some(taji_robinhood::provider()), &store).is_none());
-        assert_eq!(
-            uncovered(
-                &head,
-                taji_robinhood::provider(),
-                &grants::Grants::default(),
-                &store,
-                SATURDAY
+    fn a_read_past_the_reach_answers_and_holds_the_reachable_quarters_alone() {
+        let robinhood = taji_robinhood::provider();
+        let grants = grants::Grants::default();
+        for (case, from, held, restated, answered, unreached) in [
+            (
+                "nothing held",
+                5,
+                None,
+                "1",
+                vec![(3, "1"), (2, "1"), (1, "1")],
+                (quarter(5), quarter(3)),
             ),
-            Some((quarter(5), quarter(3)))
-        );
-    }
-
-    /// A reach past the held span's end leaves a gap no row can fill: the old
-    /// span is forgotten and the reachable one claimed alone, so the gap stays
-    /// a miss, never an empty answer.
-    #[test]
-    fn a_reach_past_the_held_end_claims_no_gap() {
-        let (_tmp, store) = store();
-        let asked = ask(
-            DataProduct::Earnings,
-            Some(quarter(8)),
-            Some(quarter(1) + DAY),
-        );
-        let old: Vec<(i64, String)> = [8, 7]
-            .map(|n| {
-                (
-                    quarter(n),
-                    json!({ "ts_utc": quarter(n), "eps_actual": "1" }).to_string(),
-                )
-            })
-            .to_vec();
-        let key = key(&asked, taji_robinhood::provider());
-        store
-            .write(
-                &key,
-                &old,
-                (quarter(8), quarter(7) + DAY),
-                SATURDAY - 400 * DAY,
-            )
-            .unwrap();
-        store.settled().expect("landed");
-        let rows = [(quarter(3), "1"), (quarter(2), "1"), (quarter(1), "1")];
-        let body = serve_quarters(&asked, &store, &rows).expect("the reachable quarters");
-        let gap = ask(
-            DataProduct::Earnings,
-            Some(quarter(7) + DAY),
-            Some(quarter(3)),
-        );
-        assert!(
-            held_range(&gap, Some(taji_robinhood::provider()), &store).is_none(),
-            "the gap is held"
-        );
-        assert_eq!(
-            uncovered(
-                &gap,
-                taji_robinhood::provider(),
-                &grants::Grants::default(),
-                &store,
-                SATURDAY
+            (
+                "a reach past the held end",
+                8,
+                Some((vec![8, 7], 400)),
+                "1",
+                vec![(3, "1"), (2, "1"), (1, "1")],
+                (quarter(7) + DAY, quarter(3)),
             ),
-            Some((quarter(7) + DAY, quarter(3)))
-        );
-        assert_eq!(
-            stamps(&body),
-            [quarter(3), quarter(2), quarter(1)],
-            "{body}"
-        );
-        let held = store.range(&key).expect("held");
-        assert_eq!((held.from_utc, held.to_utc), (quarter(3), quarter(1) + DAY));
-    }
+            (
+                "a restated quarter, the reach past the held start",
+                2,
+                Some((vec![4, 3, 2], 30)),
+                "1.10",
+                vec![(2, "1.10"), (1, "1")],
+                (quarter(4), quarter(3)),
+            ),
+        ] {
+            let (_tmp, store) = store();
+            let earnings = |from, to| ask(DataProduct::Earnings, Some(from), Some(to));
+            let asked = earnings(quarter(from), quarter(1) + DAY);
+            let key = key(&asked, robinhood);
+            if let Some((quarters, days_ago)) = held {
+                let old: Vec<(i64, String)> = quarters
+                    .iter()
+                    .map(|&n| {
+                        (
+                            quarter(n),
+                            json!({ "ts_utc": quarter(n), "eps_actual": "1" }).to_string(),
+                        )
+                    })
+                    .collect();
+                let span = (old[0].0, old[old.len() - 1].0 + DAY);
+                store
+                    .write(&key, &old, span, SATURDAY - days_ago * DAY)
+                    .unwrap();
+                store.settled().expect("landed");
+            }
+            let rows = [(quarter(3), "1"), (quarter(2), restated), (quarter(1), "1")];
+            let body = serve_quarters(&asked, &store, &rows)
+                .unwrap_or_else(|e| panic!("{case}: the reachable quarters: {e:?}"));
+            let told: Vec<(i64, &str)> = stamps(&body)
+                .into_iter()
+                .zip(body["rows"].as_array().expect("rows"))
+                .map(|(ts, row)| (ts, row["eps_actual"].as_str().expect("eps_actual")))
+                .collect();
+            let answered: Vec<(i64, &str)> = answered
+                .into_iter()
+                .map(|(n, eps)| (quarter(n), eps))
+                .collect();
+            assert_eq!(told, answered, "{case}: {body}");
 
-    /// A quarter restated once the reach has moved past the held start
-    /// refetches from the reach, forgets the span and rewrites it.
-    #[test]
-    fn a_restated_quarter_past_the_reach_refetches_and_rewrites() {
-        let (_tmp, store) = store();
-        let asked = ask(
-            DataProduct::Earnings,
-            Some(quarter(2)),
-            Some(quarter(1) + DAY),
-        );
-        let old: Vec<(i64, String)> = [4, 3, 2]
-            .map(|n| {
-                (
-                    quarter(n),
-                    json!({ "ts_utc": quarter(n), "eps_actual": "1" }).to_string(),
-                )
-            })
-            .to_vec();
-        let key = key(&asked, taji_robinhood::provider());
-        store
-            .write(
-                &key,
-                &old,
-                (quarter(4), quarter(2) + DAY),
-                SATURDAY - 30 * DAY,
-            )
-            .unwrap();
-        store.settled().expect("landed");
-        let rows = [(quarter(3), "1"), (quarter(2), "1.10"), (quarter(1), "1")];
-        let body = serve_quarters(&asked, &store, &rows).expect("refetched");
-        assert_eq!(stamps(&body), [quarter(2), quarter(1)], "{body}");
-        assert_eq!(body["rows"][0]["eps_actual"], "1.10", "{body}");
-        let held = store.range(&key).expect("held");
-        assert_eq!((held.from_utc, held.to_utc), (quarter(3), quarter(1) + DAY));
-        let stored: Vec<i64> = store
-            .load(&key, held.from_utc, held.to_utc)
-            .unwrap()
-            .into_iter()
-            .map(|(ts, _)| ts)
-            .collect();
-        assert_eq!(stored, [quarter(3), quarter(2), quarter(1)]);
+            let span = store.range(&key).expect("held");
+            assert_eq!(
+                (span.from_utc, span.to_utc),
+                (quarter(3), quarter(1) + DAY),
+                "{case}"
+            );
+            let stored: Vec<i64> = store
+                .load(&key, span.from_utc, span.to_utc)
+                .unwrap()
+                .into_iter()
+                .map(|(ts, _)| ts)
+                .collect();
+            assert_eq!(stored, [quarter(3), quarter(2), quarter(1)], "{case}");
+
+            let gap = earnings(unreached.0, unreached.1);
+            assert!(
+                held_range(&gap, Some(robinhood), &store).is_none(),
+                "{case}: the gap is held"
+            );
+            assert_eq!(
+                uncovered(&gap, robinhood, &grants, &store, SATURDAY),
+                Some(unreached),
+                "{case}"
+            );
+            assert_eq!(
+                held_range(&asked, Some(robinhood), &store).is_some(),
+                from <= 3,
+                "{case}: the ask is held where it starts inside the reach"
+            );
+        }
     }
 
     #[test]
@@ -5077,81 +4975,35 @@ mod tests {
         );
     }
 
+    /// A restated overlap row replaces the whole span, asked again; a metered
+    /// provider's forgets the held rows and is `fetch_first` over the whole
+    /// span, never a refetch.
     #[test]
-    fn an_altered_overlap_row_replaces_the_whole_span() {
-        let (_tmp, store) = store();
-        let log = std::cell::RefCell::new(Vec::new());
+    fn a_restated_overlap_row_replaces_the_whole_span_or_is_fetch_first_where_metered() {
         let start = SATURDAY - 10 * DAY - SATURDAY.rem_euclid(DAY);
-        let first = ask(DataProduct::News, Some(start), Some(start + 5 * DAY));
-        serve_range(
-            &first,
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY,
-            &vendor(&log, None),
-        )
-        .expect("first");
-
-        let wider = ask(DataProduct::News, Some(start), Some(start + 6 * DAY));
         let restated = start + 4 * DAY;
-        let body = serve_range(
-            &wider,
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY,
-            &vendor(&log, Some(restated)),
-        )
-        .expect("restated");
-        assert_eq!(
-            log.borrow().last(),
-            Some(&(start, start + 6 * DAY)),
-            "the whole span is asked again"
-        );
-        let rows = store
-            .load(
-                &key(&wider, taji_alpaca::provider()),
-                start,
-                start + 6 * DAY,
-            )
-            .expect("rows");
-        assert_eq!(rows.len(), 6, "replaced, not a union of both stories");
-        assert!(
-            rows.iter()
-                .any(|(ts, row)| *ts == restated && row.contains("restated"))
-        );
-        assert_eq!(stamps(&body).len(), 6);
-    }
-
-    /// A metered provider's restated overlap forgets the held rows and is
-    /// `fetch_first` over the whole span, never a refetch.
-    #[test]
-    fn a_metered_restatement_is_fetch_first() {
-        let (_tmp, store) = store();
-        let log = std::cell::RefCell::new(Vec::new());
-        let start = SATURDAY - 10 * DAY - SATURDAY.rem_euclid(DAY);
         let first = ask(DataProduct::News, Some(start), Some(start + 5 * DAY));
-        serve_range(
-            &first,
-            taji_databento::provider(),
-            &store,
-            SATURDAY,
-            &vendor(&log, None),
-        )
-        .expect("first");
-
         let wider = ask(DataProduct::News, Some(start), Some(start + 6 * DAY));
-        let refused = serve_range(
-            &wider,
-            taji_databento::provider(),
-            &store,
-            SATURDAY,
-            &vendor(&log, Some(start + 4 * DAY)),
-        );
+        let restate = |provider, store: &Store, log: &std::cell::RefCell<Vec<(i64, i64)>>| {
+            serve_range(&first, provider, store, SATURDAY, &vendor(log, None)).expect("first");
+            serve_range(
+                &wider,
+                provider,
+                store,
+                SATURDAY,
+                &vendor(log, Some(restated)),
+            )
+        };
+
+        let databento = taji_databento::provider();
+        let (_tmp, metered) = store();
+        let log = std::cell::RefCell::new(Vec::new());
+        let refused = restate(databento, &metered, &log);
         assert!(
             matches!(
                 refused,
                 Err(TradingError::FetchFirst { provider, from, to })
-                    if provider == taji_databento::provider() && (from, to) == (start, start + 6 * DAY)
+                    if provider == databento && (from, to) == (start, start + 6 * DAY)
             ),
             "{refused:?}"
         );
@@ -5159,13 +5011,32 @@ mod tests {
         assert_eq!(
             uncovered(
                 &wider,
-                taji_databento::provider(),
+                databento,
                 &grants::Grants::default(),
-                &store,
+                &metered,
                 i64::MAX
             ),
             Some((start, start + 6 * DAY))
         );
+
+        let alpaca = taji_alpaca::provider();
+        let (_tmp, free) = store();
+        let log = std::cell::RefCell::new(Vec::new());
+        let body = restate(alpaca, &free, &log).expect("restated");
+        assert_eq!(
+            log.borrow().last(),
+            Some(&(start, start + 6 * DAY)),
+            "the whole span is asked again"
+        );
+        let rows = free
+            .load(&key(&wider, alpaca), start, start + 6 * DAY)
+            .expect("rows");
+        assert_eq!(rows.len(), 6, "replaced, not a union of both stories");
+        assert!(
+            rows.iter()
+                .any(|(ts, row)| *ts == restated && row.contains("restated"))
+        );
+        assert_eq!(stamps(&body).len(), 6);
     }
 
     /// A row published late inside the overlap, every held row restated as
@@ -5236,63 +5107,63 @@ mod tests {
         );
     }
 
+    /// A failed fetch answers the rows held inside the span, the refusal under
+    /// `error`; with none held in it, it is the ask's refusal.
     #[test]
-    fn a_vendor_refusal_on_a_partial_hit_answers_what_is_held() {
-        let (_tmp, store) = store();
-        let log = std::cell::RefCell::new(Vec::new());
+    fn a_failed_fetch_answers_what_is_held_in_the_span_or_refuses() {
         let start = SATURDAY - 10 * DAY - SATURDAY.rem_euclid(DAY);
-        serve_range(
-            &ask(DataProduct::News, Some(start), Some(start + 2 * DAY)),
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY,
-            &vendor(&log, None),
-        )
-        .expect("first");
-        let body = serve_range(
-            &ask(DataProduct::News, Some(start), Some(start + 3 * DAY)),
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY,
-            &|_, _| Err(TradingError::Vendor("429".into())),
-        )
-        .expect("the held part");
-        assert_eq!(body["source"], "cache");
-        assert_eq!(stamps(&body).len(), 2);
-        assert!(
-            body["error"].as_str().is_some_and(|e| e.contains("429")),
-            "{body}"
-        );
-    }
-
-    /// A now answer past its bound is asked again and appended: the history
-    /// holds both, each at its fetch instant.
-    #[test]
-    fn a_now_answer_past_its_bound_appends_a_second_row() {
-        let (_tmp, store) = store();
-        let ask = Unit {
-            class: InstrumentClass::Future,
-            asked: Some("future:MNQZ26".parse().unwrap()),
-            ..ask(DataProduct::Instrument, None, None)
-        };
-        let calls = std::cell::Cell::new(0);
-        let fetch = || {
-            calls.set(calls.get() + 1);
-            Ok(json!({"rows": [{"symbol": "MNQZ26", "n": calls.get()}]}))
-        };
-        let (t1, t2) = (TUESDAY_RTH, TUESDAY_RTH + 3_600);
-        serve_now(&ask, taji_tradestation::provider(), &store, t1, &fetch).expect("first");
-        let held = serve_now(&ask, taji_tradestation::provider(), &store, t1 + 60, &fetch)
-            .expect("reused");
-        assert_eq!(held["source"], "cache");
-        let again =
-            serve_now(&ask, taji_tradestation::provider(), &store, t2, &fetch).expect("past 300 s");
-        assert_eq!(again["source"], "tradestation");
-        assert_eq!(calls.get(), 2);
-        let key = key(&ask, taji_tradestation::provider());
-        let first = store.newest(&key, t1).expect("the first row");
-        assert_eq!((first.0, first.1["rows"][0]["n"].clone()), (t1, json!(1)));
-        assert_eq!(store.newest(&key, t2).map(|(at, _)| at), Some(t2));
+        let toy = ProviderId::register("range-fail").expect("id");
+        let row = SATURDAY - 8 * DAY;
+        for (case, provider, (seeded, held), asked, why, kept) in [
+            (
+                "a day past the held span",
+                taji_alpaca::provider(),
+                ((start, start + 2 * DAY), vec![start, start + DAY]),
+                (start, start + 3 * DAY),
+                "429",
+                Some(vec![start, start + DAY]),
+            ),
+            (
+                "a span over the held row",
+                toy,
+                ((SATURDAY - 10 * DAY, SATURDAY - 5 * DAY), vec![row]),
+                (SATURDAY - 9 * DAY, SATURDAY - DAY),
+                "down",
+                Some(vec![row]),
+            ),
+            (
+                "a span the held row is outside",
+                toy,
+                ((SATURDAY - 10 * DAY, SATURDAY - 5 * DAY), vec![row]),
+                (SATURDAY - 3 * DAY, SATURDAY - DAY),
+                "down",
+                None,
+            ),
+        ] {
+            let (_tmp, store) = store();
+            let news = |(from, to)| ask(DataProduct::News, Some(from), Some(to));
+            serve_range(&news(seeded), provider, &store, SATURDAY, &|_, _| {
+                Ok(held
+                    .iter()
+                    .map(|ts| json!({ "ts_utc": ts, "headline": format!("news {ts}") }))
+                    .collect())
+            })
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let answer = serve_range(&news(asked), provider, &store, SATURDAY, &|_, _| {
+                Err(TradingError::Vendor(why.into()))
+            });
+            let Some(kept) = kept else {
+                assert!(
+                    matches!(&answer, Err(TradingError::Vendor(said)) if said == why),
+                    "{case}: {answer:?}"
+                );
+                continue;
+            };
+            let body = answer.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert_eq!(body["source"], "cache", "{case}: {body}");
+            assert_eq!(stamps(&body), kept, "{case}: {body}");
+            assert_eq!(body["error"], why, "{case}: {body}");
+        }
     }
 
     /// A Yahoo news answer at `to` = T is the key of the same read a minute
@@ -5378,93 +5249,222 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
-    /// Two news reads of one span at once, the writer busy: the second waits
-    /// out the first's fetch, finds its rows still queued and asks the vendor
-    /// again; once they land, a third read is served them.
+    /// Two news reads at once, of one span or overlapping ones, the writer
+    /// busy: the later waits out the earlier's fetch, finds its rows still
+    /// queued and asks the vendor its whole span; once they land, a third read
+    /// is served them.
     #[tokio::test(start_paused = true)]
-    async fn a_range_read_beside_a_queued_write_fetches_again() {
-        let (_tmp, store) = store();
-        let release = crate::hub::fake::hold_writer(&store);
-        let calls = &std::sync::atomic::AtomicUsize::new(0);
-        let fetch = move |from: i64, to: i64| async move {
-            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            let first = from + (DAY - from.rem_euclid(DAY)) % DAY;
-            Ok((
-                (first..to)
-                    .step_by(86_400)
-                    .map(|ts| json!({ "ts_utc": ts, "headline": format!("news {ts}") }))
-                    .collect(),
-                None,
-            ))
-        };
-        let start = SATURDAY - 10 * DAY - SATURDAY.rem_euclid(DAY);
-        let news = ask(DataProduct::News, Some(start), Some(start + 5 * DAY));
-        let (a, b) = tokio::join!(
-            super::serve_range(&news, taji_alpaca::provider(), &store, SATURDAY, fetch),
-            super::serve_range(&news, taji_alpaca::provider(), &store, SATURDAY, fetch),
-        );
-        let sources = [a, b].map(|body| body.expect("an answer")["source"].clone());
-        assert_eq!(sources, [json!("alpaca"), json!("alpaca")]);
-        drop(release);
-        store.settled().expect("landed");
-        let held =
-            super::serve_range(&news, taji_alpaca::provider(), &store, SATURDAY, fetch).await;
-        assert_eq!(held.expect("an answer")["source"], "cache");
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    async fn a_range_read_beside_a_queued_write_asks_its_whole_span_again() {
+        let alpaca = taji_alpaca::provider();
+        let start = SATURDAY - 20 * DAY - SATURDAY.rem_euclid(DAY);
+        // `after` seconds in, the first span still being fetched, the second enters.
+        for (case, first, second, after) in [
+            (
+                "one span",
+                (start + 10 * DAY, start + 15 * DAY),
+                (start + 10 * DAY, start + 15 * DAY),
+                0,
+            ),
+            (
+                "overlapping spans",
+                (start, start + 10 * DAY),
+                (start + 5 * DAY, start + 15 * DAY),
+                1,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (_tmp, store) = store();
+            let release = crate::hub::fake::hold_writer(&store);
+            let asked = &std::sync::Mutex::new(Vec::new());
+            let fetch = move |from: i64, to: i64| async move {
+                asked.lock().unwrap().push((from, to));
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let midnight = from + (DAY - from.rem_euclid(DAY)) % DAY;
+                Ok((
+                    (midnight..to)
+                        .step_by(86_400)
+                        .map(|ts| json!({ "ts_utc": ts, "headline": format!("news {ts}") }))
+                        .collect(),
+                    None,
+                ))
+            };
+            let news = |(from, to)| ask(DataProduct::News, Some(from), Some(to));
+            let (early, late) = (news(first), news(second));
+            let (a, b) = tokio::join!(
+                super::serve_range(&early, alpaca, &store, SATURDAY, fetch),
+                async {
+                    tokio::time::sleep(std::time::Duration::from_secs(after)).await;
+                    super::serve_range(&late, alpaca, &store, SATURDAY, fetch).await
+                },
+            );
+            assert_eq!(*asked.lock().unwrap(), [first, second], "{case}");
+            for (body, (from, to)) in [(a, first), (b, second)] {
+                let body = body.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                assert_eq!(body["source"], "alpaca", "{case}: {body}");
+                let days: Vec<i64> = (from..to).step_by(86_400).collect();
+                assert_eq!(stamps(&body), days, "{case}: {body}");
+            }
+            drop(release);
+            store.settled().expect("landed");
+            let held = super::serve_range(&late, alpaca, &store, SATURDAY, fetch).await;
+            assert_eq!(held.expect("an answer")["source"], "cache", "{case}");
+            assert_eq!(asked.lock().unwrap().len(), 2, "{case}");
+        }
     }
 
-    /// Two overlapping news spans at once, the writer busy: the later waits
-    /// out the earlier's fetch and, its rows still queued, asks its whole span.
-    #[tokio::test(start_paused = true)]
-    async fn overlapping_range_reads_beside_a_queued_write_ask_their_whole_spans() {
-        let (_tmp, store) = store();
-        let release = crate::hub::fake::hold_writer(&store);
-        let asked = &std::sync::Mutex::new(Vec::new());
-        let fetch = move |from: i64, to: i64| async move {
-            asked.lock().unwrap().push((from, to));
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            let first = from + (DAY - from.rem_euclid(DAY)) % DAY;
-            Ok((
-                (first..to)
-                    .step_by(86_400)
-                    .map(|ts| json!({ "ts_utc": ts, "headline": format!("news {ts}") }))
-                    .collect(),
-                None,
-            ))
+    /// A now answer is reused until its product's bound or the next session's
+    /// open, then asked again and appended: the history holds each answer at
+    /// its fetch instant. `refresh` asks the vendor inside the bound.
+    #[test]
+    fn a_now_answer_is_reused_inside_its_bound_and_fetched_past_it() {
+        type Asked = fn(i64) -> Unit;
+        const PREMARKET: i64 = TUESDAY_RTH - 3 * 3_600;
+        let future = |id: &str, unit: Unit| Unit {
+            class: InstrumentClass::Future,
+            asked: Some(id.parse().unwrap()),
+            ..unit
         };
-        let start = SATURDAY - 20 * DAY - SATURDAY.rem_euclid(DAY);
-        let early = ask(DataProduct::News, Some(start), Some(start + 10 * DAY));
-        let late = ask(
-            DataProduct::News,
-            Some(start + 5 * DAY),
-            Some(start + 15 * DAY),
-        );
-        let (a, b) = tokio::join!(
-            super::serve_range(&early, taji_alpaca::provider(), &store, SATURDAY, fetch),
-            async {
-                // Enters while the early span is being fetched.
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                super::serve_range(&late, taji_alpaca::provider(), &store, SATURDAY, fetch).await
-            },
+        // Sunday 18:00 ET from a Saturday.
+        let globex = SATURDAY + 34 * 3_600;
+        assert_eq!(next_open(InstrumentClass::Future, SATURDAY), globex);
+        let (wednesday, _) = crate::hub::session_bounds(TUESDAY_RTH + DAY).expect("a session");
+        let ibkr = taji_ibkr::provider();
+        // Each read: its clock, whether it says `refresh`, and when what
+        // answers it was fetched.
+        for (case, (provider, source), future_id, asked, body, reads) in [
+            (
+                "a chain, five seconds",
+                (taji_alpaca::provider(), "alpaca"),
+                None,
+                (|_: i64| ask(DataProduct::Chains, None, None)) as Asked,
+                json!({ "symbol": "AAPL" }),
+                vec![
+                    (SATURDAY, false, SATURDAY),
+                    (SATURDAY + 4, false, SATURDAY),
+                    (SATURDAY + 5, false, SATURDAY + 5),
+                    (SATURDAY + 6, true, SATURDAY + 6),
+                ],
+            ),
+            (
+                "a contract's instrument, 300 seconds",
+                (taji_tradestation::provider(), "tradestation"),
+                Some("future:MNQZ26"),
+                (|_: i64| ask(DataProduct::Instrument, None, None)) as Asked,
+                json!({ "rows": [{ "symbol": "MNQZ26" }] }),
+                vec![
+                    (TUESDAY_RTH, false, TUESDAY_RTH),
+                    (TUESDAY_RTH + 60, false, TUESDAY_RTH),
+                    (TUESDAY_RTH + 3_600, false, TUESDAY_RTH + 3_600),
+                ],
+            ),
+            (
+                "a roll's instrument, to its next Globex open",
+                (taji_tradestation::provider(), "tradestation"),
+                Some("continuous:@NQ"),
+                (|_: i64| ask(DataProduct::Instrument, None, None)) as Asked,
+                json!({ "rows": [{ "symbol": "@NQ", "trades_as": "future:NQZ26" }] }),
+                vec![
+                    (SATURDAY, false, SATURDAY),
+                    (globex - 1, false, SATURDAY),
+                    (globex, false, globex),
+                ],
+            ),
+            (
+                "a metered span asked before the bell, to the open",
+                (taji_databento::provider(), "databento"),
+                None,
+                (|_: i64| {
+                    ask(
+                        DataProduct::Instrument,
+                        Some(PREMARKET - DAY),
+                        Some(PREMARKET),
+                    )
+                }) as Asked,
+                json!({ "rows": [] }),
+                vec![
+                    (PREMARKET, false, PREMARKET),
+                    (PREMARKET + 600, false, PREMARKET),
+                    (TUESDAY_RTH, false, TUESDAY_RTH),
+                ],
+            ),
+            (
+                "IBKR's statistics over a span, 300 seconds",
+                (ibkr, "ibkr"),
+                None,
+                (|_: i64| {
+                    ask(
+                        DataProduct::Statistics,
+                        Some(SATURDAY - DAY),
+                        Some(SATURDAY),
+                    )
+                }) as Asked,
+                json!({ "rows": [] }),
+                vec![
+                    (SATURDAY, false, SATURDAY),
+                    (SATURDAY + 299, false, SATURDAY),
+                ],
+            ),
+            // Across its `to`, the read's clock: a settlement landing after the
+            // first read is seen once the reuse window ends. The last read is
+            // within 300 s of the one before, across Wednesday's open.
+            (
+                "a future's statistics to now, 300 seconds or a new session",
+                (ibkr, "ibkr"),
+                Some("future:ESZ26"),
+                (|now: i64| ask(DataProduct::Statistics, Some(TUESDAY_RTH - DAY), Some(now)))
+                    as Asked,
+                json!({ "rows": [] }),
+                vec![
+                    (TUESDAY_RTH, false, TUESDAY_RTH),
+                    (TUESDAY_RTH + 10, false, TUESDAY_RTH),
+                    (TUESDAY_RTH + 299, false, TUESDAY_RTH),
+                    (TUESDAY_RTH + 300, false, TUESDAY_RTH + 300),
+                    (wednesday - 10, false, wednesday - 10),
+                    (wednesday + 10, false, wednesday + 10),
+                ],
+            ),
+        ] {
+            let (_tmp, store) = store();
+            let calls = std::cell::Cell::new(0_usize);
+            let read = |_: &Unit| {
+                calls.set(calls.get() + 1);
+                let mut body = body.clone();
+                body["n"] = calls.get().into();
+                Ok(body)
+            };
+            let mut history = Vec::new();
+            for (now, refresh, fetched_at) in reads {
+                let unit = future_id.map_or_else(|| asked(now), |id| future(id, asked(now)));
+                let unit = Unit { refresh, ..unit };
+                assert_eq!(kept(&unit, provider), Kept::Now, "{case}");
+                let answer = serve_read(&unit, provider, &store, now, &read)
+                    .unwrap_or_else(|e| panic!("{case} at {now}: {e:?}"));
+                assert_eq!(answer["fetched_at_utc"], fetched_at, "{case} at {now}");
+                if fetched_at == now {
+                    assert_eq!(answer["source"], source, "{case} at {now}");
+                    history.push((key(&unit, provider), now, answer));
+                } else {
+                    assert_eq!(answer["source"], "cache", "{case} at {now}");
+                }
+                assert_eq!(calls.get(), history.len(), "{case} at {now}");
+            }
+            for (key, at, answer) in history {
+                assert_eq!(store.newest(&key, at), Some((at, answer)), "{case} at {at}");
+            }
+        }
+
+        // The span is among the words its history is keyed by.
+        let span = ask(
+            DataProduct::Statistics,
+            Some(SATURDAY - DAY),
+            Some(SATURDAY),
         );
         assert_eq!(
-            *asked.lock().unwrap(),
-            [
-                (start, start + 10 * DAY),
-                (start + 5 * DAY, start + 15 * DAY)
-            ]
+            key(&span, ibkr).asked.as_deref(),
+            Some(format!("from={}&to={SATURDAY}", SATURDAY - DAY).as_str())
         );
-        for body in [a, b] {
-            assert_eq!(stamps(&body.expect("an answer")).len(), 10);
-        }
-        drop(release);
-    }
-
-    /// A search is asked again five minutes on, so a same-day listing is found.
-    #[test]
-    fn a_search_is_reused_five_minutes() {
-        let reused = |after: i64| {
+        // A same-day listing is found five minutes on.
+        let search_reused = |after: i64| {
             reusable(
                 taji_alpaca::provider(),
                 DataProduct::Search,
@@ -5472,163 +5472,100 @@ mod tests {
                 SATURDAY + after,
             )
         };
-        assert!(reused(299));
-        assert!(!reused(301));
+        assert!(search_reused(299));
+        assert!(!search_reused(301));
     }
 
-    /// A roll's `instrument` is reused to its next Globex open, Sunday 18:00
-    /// ET from a Saturday, not five minutes.
+    /// A quote now, a book (a Databento `depth` span, a Robinhood one) and a
+    /// `filings` text search, a span or none, reach the vendor on every read,
+    /// the search's body whole and cut to `limit`, and nothing is stored; the
+    /// filings index is.
     #[test]
-    fn a_rolls_instrument_is_reused_to_the_next_globex_open() {
-        let roll = Unit {
-            class: InstrumentClass::Future,
-            asked: Some("continuous:@NQ".parse().unwrap()),
-            ..ask(DataProduct::Instrument, None, None)
-        };
-        let opens = SATURDAY + 34 * 3_600;
-        assert_eq!(next_open(InstrumentClass::Future, SATURDAY), opens);
+    fn a_read_through_ask_reaches_the_vendor_every_time_and_is_never_stored() {
         let (_tmp, store) = store();
-        let calls = std::cell::Cell::new(0);
-        let fetch = || {
-            calls.set(calls.get() + 1);
-            Ok(json!({ "rows": [{ "symbol": "@NQ", "trades_as": "future:NQZ26" }] }))
+        let edgar = taji_edgar::provider();
+        let book = json!({ "symbol": "AAPL", "bids": [],
+            "rows": [{ "ts_utc": SATURDAY - 30, "bid": "1" }] });
+        let hits = json!({ "symbol": null, "text": "tariff", "total": 9,
+            "rows": [{ "accession": "a" }, { "accession": "b" }] });
+        let search = |from, to, limit| Unit {
+            limit,
+            words: BTreeMap::from([("text".into(), "tariff".into())]),
+            ..ask(DataProduct::Filings, from, to)
         };
-        for now in [SATURDAY, opens - 1, opens] {
-            serve_now(&roll, taji_tradestation::provider(), &store, now, &fetch).expect("stated");
-        }
-        assert_eq!(calls.get(), 2, "asked again at the open");
-    }
-
-    #[test]
-    fn a_now_answer_is_reused_inside_its_bound_and_fetched_past_it() {
-        let (_tmp, store) = store();
-        let calls = std::cell::Cell::new(0);
-        let fetch = || {
-            calls.set(calls.get() + 1);
-            Ok(json!({ "symbol": "AAPL", "contracts": calls.get() }))
-        };
-        let chains = ask(DataProduct::Chains, None, None);
-        let first =
-            serve_now(&chains, taji_alpaca::provider(), &store, SATURDAY, &fetch).expect("first");
-        assert_eq!(first["source"], "alpaca");
-        let held = serve_now(
-            &chains,
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY + 4,
-            &fetch,
-        )
-        .expect("held");
-        assert_eq!(held["source"], "cache");
-        assert_eq!(held["fetched_at_utc"], SATURDAY);
-        assert_eq!(calls.get(), 1);
-        let stale = serve_now(
-            &chains,
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY + 5,
-            &fetch,
-        )
-        .expect("stale");
-        assert_eq!(stale["source"], "alpaca", "past its bound is not reused");
-        let forced = Unit {
-            refresh: true,
-            ..chains
-        };
-        serve_now(
-            &forced,
-            taji_alpaca::provider(),
-            &store,
-            SATURDAY + 6,
-            &fetch,
-        )
-        .expect("refresh");
-        assert_eq!(calls.get(), 3, "refresh asks the vendor inside the bound");
-    }
-
-    #[test]
-    fn a_quote_now_is_read_off_the_vendor_every_time() {
-        let (_tmp, store) = store();
-        let calls = std::cell::Cell::new(0);
-        let read = |_: &Unit| {
-            calls.set(calls.get() + 1);
-            Ok(json!({ "symbol": "AAPL", "bid": calls.get() }))
-        };
-        let quotes = ask(DataProduct::Quotes, None, None);
-        for now in [SATURDAY, SATURDAY + 1] {
-            let body =
-                serve_read(&quotes, taji_alpaca::provider(), &store, now, &read).expect("a quote");
-            assert_eq!(body["source"], "alpaca");
-        }
-        assert_eq!(calls.get(), 2);
-        assert_eq!(
-            store.newest(&key(&quotes, taji_alpaca::provider()), i64::MAX),
-            None
-        );
-    }
-
-    /// A book is read through: a Databento `depth` span and a Robinhood book
-    /// each reach the vendor on every read, and nothing is stored.
-    #[test]
-    fn a_book_is_read_through_and_never_stored() {
-        let (_tmp, store) = store();
-        let rh = taji_robinhood::provider();
-        let span = ask(DataProduct::Depth, Some(SATURDAY - 60), Some(SATURDAY));
-        let book = ask(DataProduct::Depth, None, None);
-        for (asked, provider) in [(&span, taji_databento::provider()), (&book, rh)] {
+        for (case, (provider, source), asked, answer, rows, total) in [
+            (
+                "a quote now",
+                (taji_alpaca::provider(), "alpaca"),
+                ask(DataProduct::Quotes, None, None),
+                json!({ "symbol": "AAPL", "bid": 1 }),
+                None,
+                Value::Null,
+            ),
+            (
+                "a depth span",
+                (taji_databento::provider(), "databento"),
+                ask(DataProduct::Depth, Some(SATURDAY - 60), Some(SATURDAY)),
+                book.clone(),
+                Some(1),
+                Value::Null,
+            ),
+            (
+                "a book now",
+                (taji_robinhood::provider(), "robinhood"),
+                ask(DataProduct::Depth, None, None),
+                book,
+                Some(1),
+                Value::Null,
+            ),
+            (
+                "a text search over a span",
+                (edgar, "edgar"),
+                search(Some(SATURDAY - 86_400), Some(SATURDAY), Some(1)),
+                hits.clone(),
+                Some(1),
+                json!(9),
+            ),
+            (
+                "a text search now",
+                (edgar, "edgar"),
+                search(None, None, None),
+                hits,
+                Some(2),
+                json!(9),
+            ),
+        ] {
             let calls = std::cell::Cell::new(0);
             let read = |_: &Unit| {
                 calls.set(calls.get() + 1);
-                Ok(json!({ "symbol": "AAPL", "bids": [],
-                    "rows": [{ "ts_utc": SATURDAY - 30, "bid": "1" }] }))
+                Ok(answer.clone())
             };
-            assert_eq!(kept(asked, provider), Kept::Through);
-            for _ in 0..2 {
-                let body = serve_read(asked, provider, &store, SATURDAY, &read).expect("a book");
-                assert_eq!(body["source"], provider.wire(), "{body}");
+            assert_eq!(kept(&asked, provider), Kept::Through, "{case}");
+            for now in [SATURDAY, SATURDAY + 1] {
+                let body = serve_read(&asked, provider, &store, now, &read)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                assert_eq!(body["source"], source, "{case}: {body}");
+                assert_eq!(
+                    body["rows"].as_array().map(Vec::len),
+                    rows,
+                    "{case}: {body}"
+                );
+                assert_eq!(body["total"], total, "{case}: {body}");
             }
-            assert_eq!(calls.get(), 2, "{provider:?}");
-            let key = key(asked, provider);
-            assert_eq!(store.range(&key), None);
-            assert_eq!(store.newest(&key, i64::MAX), None);
+            assert_eq!(calls.get(), 2, "{case}");
+            let key = key(&asked, provider);
+            assert_eq!(store.range(&key), None, "{case}");
+            assert_eq!(store.newest(&key, i64::MAX), None, "{case}");
         }
         assert!(super::super::store::list(&store.root).is_empty());
-    }
 
-    /// A `filings` text search reaches EDGAR on every read, a span or none,
-    /// its body whole and cut to `limit`, and is never stored; the index is.
-    #[test]
-    fn a_filings_text_search_is_never_stored() {
-        let (_tmp, store) = store();
-        let calls = std::cell::Cell::new(0);
-        let read = |_: &Unit| {
-            calls.set(calls.get() + 1);
-            Ok(json!({ "symbol": null, "text": "tariff", "total": 9,
-                "rows": [{ "accession": "a" }, { "accession": "b" }] }))
-        };
-        let mut span = ask(
-            DataProduct::Filings,
-            Some(SATURDAY - 86_400),
-            Some(SATURDAY),
-        );
-        span.words.insert("text".into(), "tariff".into());
-        span.limit = Some(1);
-        let mut now = ask(DataProduct::Filings, None, None);
-        now.words.insert("text".into(), "tariff".into());
-        for asked in [&span, &now] {
-            assert_eq!(kept(asked, taji_edgar::provider()), Kept::Through);
-            let body =
-                serve_read(asked, taji_edgar::provider(), &store, SATURDAY, &read).expect("hits");
-            assert_eq!(body["total"], 9);
-            assert_eq!(
-                body["rows"].as_array().unwrap().len(),
-                asked.limit.unwrap_or(2)
-            );
-        }
-        assert_eq!(calls.get(), 2);
-        assert!(super::super::store::list(&store.root).is_empty());
         let index = ask(DataProduct::Filings, None, None);
-        assert_eq!(kept(&index, taji_edgar::provider()), Kept::Now);
+        assert_eq!(kept(&index, edgar), Kept::Now);
+        serve_read(&index, edgar, &store, SATURDAY, &|_| {
+            Ok(json!({ "rows": [] }))
+        })
+        .expect("the index");
+        assert!(store.newest(&key(&index, edgar), i64::MAX).is_some());
     }
 
     /// A read-through vendor answering after 5 s, its call count, and whether
@@ -5656,137 +5593,66 @@ mod tests {
         }
     }
 
-    /// Two Robinhood book reads at once make one vendor call and answer
-    /// alike, a refusal alike too; nothing is stored.
+    /// Two reads at once of one book or one span make one vendor call and
+    /// answer alike, a refusal alike too; of different spans, or one after the
+    /// other landed, two: nothing is reused, and nothing is stored.
     #[tokio::test(start_paused = true)]
-    async fn concurrent_books_share_one_call() {
-        let (_tmp, store) = store();
-        let (calls, refuse) = (AtomicUsize::new(0), AtomicBool::new(false));
-        let read = slow_vendor(&calls, &refuse);
-        let (rh, book) = (
-            taji_robinhood::provider(),
-            ask(DataProduct::Depth, None, None),
-        );
-        let (a, b) = tokio::join!(
-            super::serve_read(&book, rh, &store, SATURDAY, read),
-            super::serve_read(&book, rh, &store, SATURDAY, read),
-        );
-        assert_eq!(a.expect("a book"), b.expect("a book"));
-        assert_eq!(calls.load(SeqCst), 1);
-        refuse.store(true, SeqCst);
-        let (a, b) = tokio::join!(
-            super::serve_read(&book, rh, &store, SATURDAY, read),
-            super::serve_read(&book, rh, &store, SATURDAY, read),
-        );
-        for refused in [a, b] {
-            assert!(
-                matches!(
-                    refused,
-                    Err(TradingError::RateLimited {
-                        retry_after_ms: 1_000
-                    })
-                ),
-                "{refused:?}"
-            );
-        }
-        assert_eq!(calls.load(SeqCst), 2);
-        assert!(super::super::store::list(&store.root).is_empty());
-    }
-
-    /// A book read after another landed calls again: nothing is reused.
-    #[tokio::test(start_paused = true)]
-    async fn sequential_books_call_twice() {
-        let (_tmp, store) = store();
-        let (calls, refuse) = (AtomicUsize::new(0), AtomicBool::new(false));
-        let read = slow_vendor(&calls, &refuse);
+    async fn only_like_reads_at_once_share_one_call() {
         let book = ask(DataProduct::Depth, None, None);
-        for _ in 0..2 {
-            super::serve_read(&book, taji_robinhood::provider(), &store, SATURDAY, read)
-                .await
-                .expect("a book");
+        let span = |from, to| ask(DataProduct::Trades, Some(from), Some(to));
+        let (early, late) = (
+            span(SATURDAY - 120, SATURDAY - 60),
+            span(SATURDAY - 60, SATURDAY),
+        );
+        let (rh, databento) = (taji_robinhood::provider(), taji_databento::provider());
+        for (case, provider, first, second, at_once, each) in [
+            ("two books at once", rh, &book, &book, true, 1),
+            ("a book after another landed", rh, &book, &book, false, 2),
+            ("one span twice at once", databento, &late, &late, true, 1),
+            ("two spans at once", databento, &early, &late, true, 2),
+        ] {
+            eprintln!("case: {case}");
+            let (_tmp, store) = store();
+            let (calls, refuse) = (AtomicUsize::new(0), AtomicBool::new(false));
+            let read = slow_vendor(&calls, &refuse);
+            for (refused, made) in [(false, each), (true, 2 * each)] {
+                refuse.store(refused, SeqCst);
+                let (a, b) = if at_once {
+                    tokio::join!(
+                        super::serve_read(first, provider, &store, SATURDAY, read),
+                        super::serve_read(second, provider, &store, SATURDAY, read),
+                    )
+                } else {
+                    (
+                        super::serve_read(first, provider, &store, SATURDAY, read).await,
+                        super::serve_read(second, provider, &store, SATURDAY, read).await,
+                    )
+                };
+                assert_eq!(calls.load(SeqCst), made, "{case}, refused {refused}");
+                if refused {
+                    for answer in [a, b] {
+                        assert!(
+                            matches!(
+                                answer,
+                                Err(TradingError::RateLimited {
+                                    retry_after_ms: 1_000
+                                })
+                            ),
+                            "{case}: {answer:?}"
+                        );
+                    }
+                } else {
+                    let (a, b) = (a.expect("an answer"), b.expect("an answer"));
+                    assert_eq!(a == b, each == 1, "{case}: {a} {b}");
+                }
+            }
+            for asked in [first, second] {
+                let key = key(asked, provider);
+                assert_eq!(store.range(&key), None, "{case}");
+                assert_eq!(store.newest(&key, i64::MAX), None, "{case}");
+            }
+            assert!(super::super::store::list(&store.root).is_empty(), "{case}");
         }
-        assert_eq!(calls.load(SeqCst), 2);
-    }
-
-    /// Two Databento trade reads of one span at once make one vendor call.
-    #[tokio::test(start_paused = true)]
-    async fn concurrent_trade_spans_share_one_call() {
-        let (_tmp, store) = store();
-        let (calls, refuse) = (AtomicUsize::new(0), AtomicBool::new(false));
-        let read = slow_vendor(&calls, &refuse);
-        let span = ask(DataProduct::Trades, Some(SATURDAY - 60), Some(SATURDAY));
-        let (a, b) = tokio::join!(
-            super::serve_read(&span, taji_databento::provider(), &store, SATURDAY, read),
-            super::serve_read(&span, taji_databento::provider(), &store, SATURDAY, read),
-        );
-        assert_eq!(a.expect("the ticks"), b.expect("the ticks"));
-        assert_eq!(calls.load(SeqCst), 1);
-        assert!(super::super::store::list(&store.root).is_empty());
-    }
-
-    /// Two Databento trade reads of different spans at once call twice.
-    #[tokio::test(start_paused = true)]
-    async fn concurrent_different_spans_call_twice() {
-        let (_tmp, store) = store();
-        let (calls, refuse) = (AtomicUsize::new(0), AtomicBool::new(false));
-        let read = slow_vendor(&calls, &refuse);
-        let early = ask(
-            DataProduct::Trades,
-            Some(SATURDAY - 120),
-            Some(SATURDAY - 60),
-        );
-        let late = ask(DataProduct::Trades, Some(SATURDAY - 60), Some(SATURDAY));
-        let (a, b) = tokio::join!(
-            super::serve_read(&early, taji_databento::provider(), &store, SATURDAY, read),
-            super::serve_read(&late, taji_databento::provider(), &store, SATURDAY, read),
-        );
-        assert_ne!(a.expect("the ticks"), b.expect("the ticks"));
-        assert_eq!(calls.load(SeqCst), 2);
-    }
-
-    /// An `instrument` span on a metered provider, asked before the bell, is
-    /// reused until the session opens, then asked again.
-    #[test]
-    fn a_metered_span_is_reused_until_the_next_open() {
-        let (_tmp, store) = store();
-        let calls = std::cell::Cell::new(0);
-        let fetch = || {
-            calls.set(calls.get() + 1);
-            Ok(json!({ "rows": [] }))
-        };
-        let premarket = TUESDAY_RTH - 3 * 3_600;
-        let today = ask(
-            DataProduct::Instrument,
-            Some(premarket - DAY),
-            Some(premarket),
-        );
-        serve_now(
-            &today,
-            taji_databento::provider(),
-            &store,
-            premarket,
-            &fetch,
-        )
-        .expect("first");
-        let held = serve_now(
-            &today,
-            taji_databento::provider(),
-            &store,
-            premarket + 600,
-            &fetch,
-        )
-        .expect("held");
-        assert_eq!(held["source"], "cache");
-        let again = serve_now(
-            &today,
-            taji_databento::provider(),
-            &store,
-            TUESDAY_RTH,
-            &fetch,
-        )
-        .expect("again");
-        assert_eq!(again["source"], "databento", "the session opened since");
-        assert_eq!(calls.get(), 2);
     }
 
     #[test]
@@ -6030,82 +5896,64 @@ mod tests {
         );
     }
 
-    /// A past `at` on the IPO calendar is refused on every provider, the
-    /// vendor never asked: an offering is known when first fetched.
+    /// A past `to` or span on a now-only provider is the store's alone, the
+    /// vendor never asked: refused with nothing stored by its end, answered off
+    /// what was. An IPO is known when first fetched, Robinhood's news is the
+    /// Legend window's latest stories, IBKR's corporate action its next
+    /// dividend.
     #[test]
-    fn a_past_ipo_calendar_is_refused() {
-        let (_tmp, store) = store();
-        let end = SATURDAY - DAY;
-        let span = ask(DataProduct::Ipos, Some(end - DAY), Some(end));
-        let never = || unreachable!("a now-only past asks no vendor");
-        for provider in [taji_massive::provider(), taji_yahoo::provider()] {
-            let refused =
-                serve_now(&span, provider, &store, SATURDAY, &never).expect_err("none stored");
-            assert!(
-                refused
-                    .to_string()
-                    .contains(&now_only_why(DataProduct::Ipos, provider, end)),
-                "{refused}"
-            );
-        }
-    }
-
-    /// Robinhood's news is the Legend window's latest stories: a past `to` or span is the store's alone, refused
-    /// with nothing stored by then, never today's stories.
-    #[test]
-    fn robinhoods_news_at_a_past_time_is_refused() {
-        let (_tmp, store) = store();
-        let rh = taji_robinhood::provider();
+    fn a_now_only_past_answers_the_store_or_refuses() {
         let end = SATURDAY - DAY;
         let never = || unreachable!("a now-only past asks no vendor");
-        for past in [
-            ask(DataProduct::News, None, Some(end)),
-            ask(DataProduct::News, Some(end - DAY), Some(end)),
+        let grants = grants::Grants::default();
+        for (product, provider, from) in [
+            (DataProduct::Ipos, taji_massive::provider(), Some(end - DAY)),
+            (DataProduct::Ipos, taji_yahoo::provider(), Some(end - DAY)),
+            (DataProduct::News, taji_robinhood::provider(), None),
+            (
+                DataProduct::News,
+                taji_robinhood::provider(),
+                Some(end - DAY),
+            ),
+            (
+                DataProduct::CorporateActions,
+                taji_ibkr::provider(),
+                Some(end - DAY),
+            ),
         ] {
-            let refused = serve_now(&past, rh, &store, SATURDAY, &never).expect_err("none stored");
+            let case = format!("{} {product:?} from {from:?}", provider.wire());
+            let (_tmp, store) = store();
+            let past = ask(product, from, Some(end));
+            let refused =
+                serve_now(&past, provider, &store, SATURDAY, &never).expect_err("none stored");
             assert!(
                 refused
                     .to_string()
-                    .contains(&now_only_why(DataProduct::News, rh, end)),
-                "{refused}"
+                    .contains(&now_only_why(product, provider, end)),
+                "{case}: {refused}"
+            );
+            assert_eq!(
+                unpaid(&past, provider, &grants, &store, SATURDAY),
+                None,
+                "{case}"
+            );
+            store
+                .append(&key(&past, provider), end - 10, &json!({ "rows": [] }))
+                .expect("stored");
+            store.settled().expect("landed");
+            let body =
+                serve_now(&past, provider, &store, SATURDAY, &never).expect("stored by then");
+            assert_eq!(
+                (body["source"].clone(), body["fetched_at_utc"].clone()),
+                (json!("cache"), json!(end - 10)),
+                "{case}"
+            );
+            assert_eq!(
+                would_serve(&past, provider, &grants, &store, SATURDAY),
+                Source::Store,
+                "{case}"
             );
         }
-    }
-
-    /// A past span on a now-only provider (IBKR's next dividend) is the
-    /// store's alone: refused with nothing stored by its end, answered off
-    /// what was; the vendor is never asked.
-    #[test]
-    fn a_now_only_past_span_answers_the_store_or_refuses() {
-        let (_tmp, store) = store();
-        let ibkr = taji_ibkr::provider();
-        let end = SATURDAY - DAY;
-        let span = ask(DataProduct::CorporateActions, Some(end - DAY), Some(end));
-        let never = || unreachable!("a now-only past asks no vendor");
-        let refused = serve_now(&span, ibkr, &store, SATURDAY, &never).expect_err("none stored");
-        assert!(
-            refused
-                .to_string()
-                .contains(&now_only_why(DataProduct::CorporateActions, ibkr, end)),
-            "{refused}"
-        );
-        assert_eq!(
-            unpaid(&span, ibkr, &grants::Grants::default(), &store, SATURDAY),
-            None
-        );
-        store
-            .append(&key(&span, ibkr), end - 10, &json!({ "rows": [] }))
-            .expect("stored");
-        store.settled().expect("landed");
-        let body = serve_now(&span, ibkr, &store, SATURDAY, &never).expect("stored by then");
-        assert_eq!(
-            (body["source"].clone(), body["fetched_at_utc"].clone()),
-            (json!("cache"), json!(end - 10))
-        );
-        assert_eq!(
-            would_serve(&span, ibkr, &grants::Grants::default(), &store, SATURDAY),
-            Source::Store
-        );
     }
 
     /// A Databento `statistics` span stays a stored range.
@@ -6137,68 +5985,6 @@ mod tests {
         )
         .expect("held");
         assert_eq!(held["source"], "cache");
-    }
-
-    /// An IBKR `statistics` span is a now ask filed under its span: asked
-    /// twice inside 300 s it reaches the vendor once.
-    #[test]
-    fn an_ibkr_statistics_span_is_reused_under_its_span() {
-        let (_tmp, store) = store();
-        let ibkr = taji_ibkr::provider();
-        let stats = ask(
-            DataProduct::Statistics,
-            Some(SATURDAY - DAY),
-            Some(SATURDAY),
-        );
-        assert_eq!(kept(&stats, ibkr), Kept::Now);
-        let calls = std::cell::Cell::new(0);
-        let read = |_: &Unit| {
-            calls.set(calls.get() + 1);
-            Ok(json!({ "rows": [] }))
-        };
-        serve_read(&stats, ibkr, &store, SATURDAY, &read).expect("first");
-        let held = serve_read(&stats, ibkr, &store, SATURDAY + 299, &read).expect("held");
-        assert_eq!(held["source"], "cache");
-        assert_eq!(calls.get(), 1);
-        let key = key(&stats, ibkr);
-        assert_eq!(
-            key.asked.as_deref(),
-            Some(format!("from={}&to={SATURDAY}", SATURDAY - DAY).as_str())
-        );
-        assert!(store.newest(&key, SATURDAY).is_some());
-    }
-
-    /// A future's statistics span is reused across its `to`, the read's
-    /// clock: a settlement landing after the first read is seen once the
-    /// reuse window ends, and a new session reads afresh.
-    #[test]
-    fn a_futures_statistics_span_is_reused_across_its_rolling_to() {
-        let (_tmp, store) = store();
-        let ibkr = taji_ibkr::provider();
-        let at = |to: i64| Unit {
-            class: InstrumentClass::Future,
-            asked: Some("future:ESZ26".parse().unwrap()),
-            ..ask(DataProduct::Statistics, Some(TUESDAY_RTH - DAY), Some(to))
-        };
-        let calls = std::cell::Cell::new(0);
-        let read = |_: &Unit| {
-            calls.set(calls.get() + 1);
-            Ok(json!({ "rows": [] }))
-        };
-        for now in [TUESDAY_RTH, TUESDAY_RTH + 10, TUESDAY_RTH + 299] {
-            serve_read(&at(now), ibkr, &store, now, &read).expect("a read");
-        }
-        assert_eq!(calls.get(), 1, "inside the window");
-        let later = TUESDAY_RTH + 300;
-        serve_read(&at(later), ibkr, &store, later, &read).expect("a read");
-        assert_eq!(calls.get(), 2, "past the window");
-        // Within 300 s of the last read, across Wednesday's open.
-        let (wednesday, _) = crate::hub::session_bounds(TUESDAY_RTH + DAY).expect("a session");
-        let (before, after) = (wednesday - 10, wednesday + 10);
-        serve_read(&at(before), ibkr, &store, before, &read).expect("a read");
-        assert_eq!(calls.get(), 3, "past the window again");
-        serve_read(&at(after), ibkr, &store, after, &read).expect("a read");
-        assert_eq!(calls.get(), 4, "a new session");
     }
 
     /// A `to` with no `from` is the read's instant, not what it asks: the
@@ -6292,55 +6078,54 @@ mod tests {
         );
     }
 
-    /// A news answer is filed under its `limit`: a wider ask is a second
-    /// vendor ask, the same one reused.
+    /// A news, stakes or political trades answer is filed under its `limit`:
+    /// another is a second vendor ask (a default read after a `limit=10` one
+    /// reads on), the same one reused.
     #[test]
-    fn a_news_answer_is_filed_under_its_limit() {
-        let (_tmp, store) = store();
-        let asked = std::cell::RefCell::new(Vec::new());
-        let read = |limit: usize| {
-            let news = Unit {
-                limit: Some(limit),
-                ..ask(DataProduct::News, Some(SATURDAY - DAY), Some(SATURDAY))
-            };
-            let fetch = || {
-                asked.borrow_mut().push(limit);
-                Ok(json!({ "rows": [] }))
-            };
-            serve_now(&news, taji_ibkr::provider(), &store, SATURDAY, &fetch).expect("the answer")
-                ["source"]
-                .clone()
-        };
-        assert_eq!(read(2), "ibkr");
-        assert_eq!(read(5), "ibkr");
-        assert_eq!(read(2), "cache");
-        assert_eq!(*asked.borrow(), [2, 5]);
-    }
-
-    /// A stored stakes or political trades answer is reused only under its
-    /// own `limit`: a default read after a `limit=10` one reads on.
-    #[test]
-    fn a_stakes_answer_is_filed_under_its_limit() {
-        for product in [DataProduct::OwnershipStakes, DataProduct::PoliticalTrades] {
+    fn an_answer_is_filed_under_its_limit() {
+        let (ibkr, edgar) = (taji_ibkr::provider(), taji_edgar::provider());
+        for (product, (provider, source), from, first, second) in [
+            (
+                DataProduct::News,
+                (ibkr, "ibkr"),
+                Some(SATURDAY - DAY),
+                Some(2),
+                Some(5),
+            ),
+            (
+                DataProduct::OwnershipStakes,
+                (edgar, "edgar"),
+                None,
+                Some(10),
+                None,
+            ),
+            (
+                DataProduct::PoliticalTrades,
+                (edgar, "edgar"),
+                None,
+                Some(10),
+                None,
+            ),
+        ] {
             let (_tmp, store) = store();
             let asked = std::cell::RefCell::new(Vec::new());
             let read = |limit: Option<usize>| {
-                let disclosed = Unit {
+                let limited = Unit {
                     limit,
-                    ..ask(product, None, Some(SATURDAY))
+                    ..ask(product, from, Some(SATURDAY))
                 };
                 let fetch = || {
                     asked.borrow_mut().push(limit);
                     Ok(json!({ "rows": [] }))
                 };
-                serve_now(&disclosed, taji_edgar::provider(), &store, SATURDAY, &fetch)
-                    .expect("the answer")["source"]
+                serve_now(&limited, provider, &store, SATURDAY, &fetch).expect("the answer")
+                    ["source"]
                     .clone()
             };
-            assert_eq!(read(Some(10)), "edgar", "{product:?}");
-            assert_eq!(read(None), "edgar", "{product:?}");
-            assert_eq!(read(Some(10)), "cache", "{product:?}");
-            assert_eq!(*asked.borrow(), [Some(10), None], "{product:?}");
+            assert_eq!(read(first), source, "{product:?}");
+            assert_eq!(read(second), source, "{product:?}");
+            assert_eq!(read(first), "cache", "{product:?}");
+            assert_eq!(*asked.borrow(), [first, second], "{product:?}");
         }
     }
 
@@ -6473,43 +6258,6 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-    }
-
-    /// A search naming text goes to the providers that find, one naming none
-    /// to those that list: Databento and TradeStation's futures only list.
-    #[test]
-    fn a_search_is_routed_by_whether_it_names_text() {
-        let linked = [
-            taji_databento::provider(),
-            taji_tradestation::provider(),
-            taji_alpaca::provider(),
-        ];
-        let route = |class, words: &[(&str, &str)]| {
-            let mut ask = now_ask(DataProduct::Search, class);
-            ask.words = words
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect();
-            assert_eq!(lists(&ask), !ask.words.contains_key("search"));
-            ordered(&ask, None, None, &linked).ok()
-        };
-        assert_eq!(
-            route(Equity, &[("search", "aapl")]),
-            Some(vec![taji_tradestation::provider(), taji_alpaca::provider()])
-        );
-        assert_eq!(
-            route(Equity, &[("symbols", "equity:KO")]),
-            Some(vec![taji_alpaca::provider()])
-        );
-        let future = InstrumentClass::Future;
-        assert_eq!(route(future, &[("search", "ES")]), None);
-        assert_eq!(
-            route(future, &[("contracts", "ES")]),
-            Some(vec![
-                taji_tradestation::provider(),
-                taji_databento::provider()
-            ])
-        );
     }
 
     /// A search is keyed by its words: two roots never share a dataset,
@@ -6648,76 +6396,198 @@ mod tests {
         TradingError::RateLimited { retry_after_ms: 7 }
     }
 
-    /// A rate limit is a provider down, not the ask's answer: unpinned, the
-    /// next provider answers, as bars do (`compose::spills`).
+    /// Unpinned, a provider rate-limited, down, listing no such symbol or
+    /// answering no rows passes the ask to the next (`compose::spills`), whose
+    /// rows are the answer. With rows from none, the first empty answer stands,
+    /// naming every provider tried, else the first failure, `NotListed` behind
+    /// any other. A pin refuses at once.
     #[tokio::test]
-    async fn an_unpinned_walk_spills_past_a_rate_limit() {
-        let (answer, asked) = walked(None, |p| match p {
-            p if p == taji_alpaca::provider() => Err(limited()),
-            _ => Ok("schwab"),
-        });
-        assert!(
-            matches!(answer, Ok((p, "schwab", _)) if p == taji_schwab::provider()),
-            "{answer:?}"
+    async fn a_walk_answers_the_first_rows_else_the_first_empty_answer_else_the_first_failure() {
+        type Served = fn() -> Result<&'static str, TradingError>;
+        type Holds = fn(&Walked<&'static str>) -> bool;
+        type Row = (
+            &'static str,
+            Option<ProviderId>,
+            [Served; 2],
+            Holds,
+            Vec<ProviderId>,
         );
-        assert_eq!(asked, [taji_alpaca::provider(), taji_schwab::provider()]);
-    }
-
-    /// Where no later provider serves, the first rate limit is the answer.
-    #[tokio::test]
-    async fn the_first_rate_limit_is_the_answer_where_none_serves() {
-        let (answer, asked) = walked(None, |p| match p {
-            p if p == taji_alpaca::provider() => Err(limited()),
-            _ => Err(TradingError::NoSource("none".into())),
-        });
-        assert!(
-            matches!(
-                answer,
-                Err((
-                    Some(p),
-                    ProductRefusal::Failed {
-                        error: TradingError::RateLimited { retry_after_ms: 7 },
-                        ..
-                    }
-                )) if p == taji_alpaca::provider()
+        let (alpaca, schwab) = (taji_alpaca::provider(), taji_schwab::provider());
+        let rows: [Row; 11] = [
+            (
+                "rate-limited, then rows",
+                None,
+                [|| Err(limited()), || Ok("schwab")],
+                |answer| matches!(answer, Ok((p, "schwab", _)) if *p == taji_schwab::provider()),
+                vec![alpaca, schwab],
             ),
-            "{answer:?}"
-        );
-        assert_eq!(asked, [taji_alpaca::provider(), taji_schwab::provider()]);
-    }
-
-    #[tokio::test]
-    async fn one_provider_rate_limited_is_the_answer() {
-        let (answer, _) = walked(None, |_| Err(limited()));
-        assert!(
-            matches!(
-                answer,
-                Err((
-                    Some(p),
-                    ProductRefusal::Failed {
-                        error: TradingError::RateLimited { .. },
-                        ..
-                    }
-                )) if p == taji_alpaca::provider()
+            (
+                "rate-limited, then no source",
+                None,
+                [
+                    || Err(limited()),
+                    || Err(TradingError::NoSource("none".into())),
+                ],
+                |answer| {
+                    matches!(
+                        answer,
+                        Err((
+                            Some(p),
+                            ProductRefusal::Failed {
+                                error: TradingError::RateLimited { retry_after_ms: 7 },
+                                ..
+                            }
+                        )) if *p == taji_alpaca::provider()
+                    )
+                },
+                vec![alpaca, schwab],
             ),
-            "{answer:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_named_walk_ends_at_a_rate_limit() {
-        let (answer, asked) = walked(Some(taji_alpaca::provider()), |_| Err(limited()));
-        assert!(
-            matches!(
-                answer,
-                Err((
-                    Some(p),
-                    ProductRefusal::Vendor(TradingError::RateLimited { .. })
-                )) if p == taji_alpaca::provider()
+            (
+                "both rate-limited",
+                None,
+                [|| Err(limited()), || Err(limited())],
+                |answer| {
+                    matches!(
+                        answer,
+                        Err((
+                            Some(p),
+                            ProductRefusal::Failed {
+                                error: TradingError::RateLimited { .. },
+                                ..
+                            }
+                        )) if *p == taji_alpaca::provider()
+                    )
+                },
+                vec![alpaca, schwab],
             ),
-            "{answer:?}"
-        );
-        assert_eq!(asked, [taji_alpaca::provider()]);
+            (
+                "pinned, rate-limited",
+                Some(alpaca),
+                [|| Err(limited()), || Err(limited())],
+                |answer| {
+                    matches!(
+                        answer,
+                        Err((
+                            Some(p),
+                            ProductRefusal::Vendor(TradingError::RateLimited { .. })
+                        )) if *p == taji_alpaca::provider()
+                    )
+                },
+                vec![alpaca],
+            ),
+            (
+                "not listed, then rows",
+                None,
+                [|| Err(not_listed(taji_alpaca::provider())), || Ok("second")],
+                |answer| matches!(answer, Ok((p, "second", _)) if *p == taji_schwab::provider()),
+                vec![alpaca, schwab],
+            ),
+            (
+                "neither lists it",
+                None,
+                [
+                    || Err(not_listed(taji_alpaca::provider())),
+                    || Err(not_listed(taji_schwab::provider())),
+                ],
+                |answer| {
+                    matches!(
+                        answer,
+                        Err((
+                            Some(p),
+                            ProductRefusal::Failed {
+                                error: TradingError::NotListed { provider, .. },
+                                ..
+                            }
+                        )) if *p == taji_alpaca::provider() && provider == p
+                    )
+                },
+                vec![alpaca, schwab],
+            ),
+            (
+                "down, then not listed",
+                None,
+                [
+                    || Err(TradingError::Vendor("down".into())),
+                    || Err(not_listed(taji_schwab::provider())),
+                ],
+                |answer| {
+                    matches!(
+                        answer,
+                        Err((
+                            Some(p),
+                            ProductRefusal::Failed { error: TradingError::Vendor(why), .. }
+                        )) if *p == taji_alpaca::provider() && why == "down"
+                    )
+                },
+                vec![alpaca, schwab],
+            ),
+            (
+                "pinned, not listed",
+                Some(alpaca),
+                [
+                    || Err(not_listed(taji_alpaca::provider())),
+                    || Err(not_listed(taji_schwab::provider())),
+                ],
+                |answer| {
+                    matches!(
+                        answer,
+                        Err((
+                            Some(p),
+                            ProductRefusal::Vendor(TradingError::NotListed { provider, .. })
+                        )) if *p == taji_alpaca::provider() && provider == p
+                    )
+                },
+                vec![alpaca],
+            ),
+            (
+                "empty, then rows",
+                None,
+                [|| Ok(""), || Ok("schwab")],
+                |answer| {
+                    matches!(answer, Ok((p, "schwab", tried))
+                        if *p == taji_schwab::provider() && tried.is_empty())
+                },
+                vec![alpaca, schwab],
+            ),
+            (
+                "empty, then down",
+                None,
+                [|| Ok(""), || Err(TradingError::Vendor("down".into()))],
+                |answer| {
+                    let (alpaca, schwab) = (taji_alpaca::provider(), taji_schwab::provider());
+                    matches!(answer, Ok((p, "", tried))
+                        if *p == alpaca && whys(tried) == [(alpaca, "empty"), (schwab, "down")])
+                },
+                vec![alpaca, schwab],
+            ),
+            (
+                "down, then rate-limited",
+                None,
+                [
+                    || Err(TradingError::Vendor("down".into())),
+                    || Err(limited()),
+                ],
+                |answer| {
+                    let (alpaca, schwab) = (taji_alpaca::provider(), taji_schwab::provider());
+                    matches!(
+                        answer,
+                        Err((
+                            Some(p),
+                            ProductRefusal::Failed { error: TradingError::Vendor(why), tried }
+                        )) if *p == alpaca
+                            && why == "down"
+                            && tried.iter().map(|t| t.provider).eq([alpaca, schwab])
+                            && tried[1].why == limited().to_string()
+                    )
+                },
+                vec![alpaca, schwab],
+            ),
+        ];
+        for (case, named, [first, second], holds, asks) in rows {
+            let (answer, asked) = walked(named, |p| if p == alpaca { first() } else { second() });
+            assert!(holds(&answer), "{case}: {answer:?}");
+            assert_eq!(asked, asks, "{case}");
+        }
     }
 
     fn not_listed(provider: ProviderId) -> TradingError {
@@ -6727,107 +6597,8 @@ mod tests {
         }
     }
 
-    /// An unpinned read falls past `NotListed` to the next provider (or names
-    /// the first where all are `NotListed`, behind any vendor failure); a pin
-    /// refuses at once.
-    #[tokio::test]
-    async fn an_unpinned_read_falls_past_not_listed_and_a_pin_does_not() {
-        let (_, two) = walked(None, |_| Err(TradingError::NoSource(String::new())));
-        let (first, second) = (two[0], two[1]);
-
-        let (answer, asked) = walked(None, |p| {
-            if p == first {
-                Err(not_listed(first))
-            } else {
-                Ok("second")
-            }
-        });
-        assert!(
-            matches!(answer, Ok((p, "second", _)) if p == second),
-            "{answer:?}"
-        );
-        assert_eq!(asked, [first, second]);
-
-        let (answer, asked) = walked(None, |p| Err(not_listed(p)));
-        assert!(
-            matches!(
-                answer,
-                Err((
-                    Some(p),
-                    ProductRefusal::Failed {
-                        error: TradingError::NotListed { provider, .. },
-                        ..
-                    }
-                )) if p == first && provider == first
-            ),
-            "{answer:?}"
-        );
-        assert_eq!(asked, [first, second]);
-
-        let (answer, asked) = walked(None, |p| {
-            if p == first {
-                Err(TradingError::Vendor("down".into()))
-            } else {
-                Err(not_listed(second))
-            }
-        });
-        assert!(
-            matches!(
-                answer,
-                Err((Some(p), ProductRefusal::Failed { error: TradingError::Vendor(ref why), .. }))
-                    if p == first && why == "down"
-            ),
-            "{answer:?}"
-        );
-        assert_eq!(asked, [first, second]);
-
-        let (answer, asked) = walked(Some(first), |p| Err(not_listed(p)));
-        assert!(
-            matches!(
-                answer,
-                Err((
-                    Some(p),
-                    ProductRefusal::Vendor(TradingError::NotListed { provider, .. })
-                )) if p == first && provider == first
-            ),
-            "{answer:?}"
-        );
-        assert_eq!(asked, [first]);
-    }
-
     fn whys(tried: &[Tried]) -> Vec<(ProviderId, &str)> {
         tried.iter().map(|t| (t.provider, t.why.as_str())).collect()
-    }
-
-    /// An answer of no rows is no answer: the next provider is asked, and its
-    /// rows are the ask's.
-    #[tokio::test]
-    async fn the_walk_moves_past_an_empty_answer_to_the_next_providers_rows() {
-        let (answer, asked) = walked(None, |p| match p {
-            p if p == taji_alpaca::provider() => Ok(""),
-            _ => Ok("schwab"),
-        });
-        assert!(
-            matches!(&answer, Ok((p, "schwab", tried)) if *p == taji_schwab::provider() && tried.is_empty()),
-            "{answer:?}"
-        );
-        assert_eq!(asked, [taji_alpaca::provider(), taji_schwab::provider()]);
-    }
-
-    /// Where none answers rows, the first empty answer stands and names every
-    /// provider tried, a failure beside an empty answer included.
-    #[tokio::test]
-    async fn no_rows_anywhere_is_the_first_empty_answer_naming_each_provider() {
-        let (alpaca, schwab) = (taji_alpaca::provider(), taji_schwab::provider());
-        let (answer, _) = walked(None, |p| match p {
-            p if p == alpaca => Ok(""),
-            _ => Err(TradingError::Vendor("down".into())),
-        });
-        let Ok((p, "", tried)) = answer else {
-            panic!("{answer:?}")
-        };
-        assert_eq!(p, alpaca);
-        assert_eq!(whys(&tried), [(alpaca, "empty"), (schwab, "down")]);
     }
 
     /// An empty free answer, then a metered provider the store holds nothing
@@ -6881,44 +6652,14 @@ mod tests {
         assert!(tried[1].why.starts_with("would buy"), "{tried:?}");
     }
 
-    /// Both providers failing: the refusal is the first failure's, naming both.
-    #[tokio::test]
-    async fn both_providers_failing_name_both() {
-        let (alpaca, schwab) = (taji_alpaca::provider(), taji_schwab::provider());
-        let (answer, asked) = walked(None, |p| match p {
-            p if p == alpaca => Err(TradingError::Vendor("down".into())),
-            _ => Err(limited()),
-        });
-        assert_eq!(asked, [alpaca, schwab]);
-        let Err((Some(p), ProductRefusal::Failed { error, tried })) = answer else {
-            panic!("{answer:?}")
-        };
-        assert_eq!(p, alpaca);
-        assert!(
-            matches!(error, TradingError::Vendor(ref why) if why == "down"),
-            "{error:?}"
-        );
-        assert_eq!(
-            tried.iter().map(|t| t.provider).collect::<Vec<_>>(),
-            [alpaca, schwab]
-        );
-        assert_eq!(tried[1].why, limited().to_string());
-    }
-
     /// 2024-01-02 00:00 in New York.
     const JAN_2_NY: i64 = 1_704_171_600;
 
     /// A trades span over 2024-01-02..04 stitched off `Alpaca` then `Schwab`,
-    /// `serve` answering each provider's day (its start) with a tick count.
+    /// `serve` answering each provider's day (its start) with a tick count,
+    /// `clamped` the day whose answer says so; a day's rows end 100 seconds
+    /// into it.
     fn stitched(
-        serve: impl Fn(ProviderId, i64) -> Result<usize, TradingError>,
-    ) -> Result<(ProviderId, Value), Refused> {
-        stitched_with(None, None, serve)
-    }
-
-    /// [`stitched`] with a `limit`, and `clamped` the day whose answer says so;
-    /// a day's rows end 100 seconds into it.
-    fn stitched_with(
         limit: Option<usize>,
         clamped: Option<i64>,
         serve: impl Fn(ProviderId, i64) -> Result<usize, TradingError>,
@@ -6993,59 +6734,135 @@ mod tests {
             .collect()
     }
 
-    /// A day Alpaca answers empty passes to Schwab; rows are oldest first and
-    /// each run of a provider is one segment.
+    /// A day Alpaca answers empty or is rate-limited on is Schwab's; rows are
+    /// oldest first and each run of a provider is one segment. The page ends
+    /// clamped where its rows do at the first clamped day, at `limit` with days
+    /// left (the last day reaching it is no clamp), and before a day every
+    /// member refuses, the later days unasked: the next page meets the refusal,
+    /// as a refused first day's read does. Every member empty is an empty
+    /// answer, not a refusal.
     #[tokio::test]
-    async fn a_tick_span_is_stitched_per_day() {
-        let (provider, body) = stitched(|p, day| match (p, day) {
+    async fn a_tick_span_is_stitched_per_day_and_ends_at_a_clamp_its_limit_or_a_refusal() {
+        type Serve = fn(ProviderId, i64) -> Result<usize, TradingError>;
+        const DAY_2: i64 = JAN_2_NY + DAY;
+        const DAY_3: i64 = JAN_2_NY + 2 * DAY;
+        const END: i64 = JAN_2_NY + 3 * DAY;
+        let all: Serve = |_, _| Ok(1);
+        let no_first: Serve = |p, day| match (p, day) {
             (p, JAN_2_NY) if p == taji_alpaca::provider() => Ok(0),
             _ => Ok(1),
-        })
-        .expect("stitched");
-        assert_eq!(provider, taji_alpaca::provider());
-        assert_eq!(row_providers(&body), ["schwab", "alpaca", "alpaca"]);
-        assert_eq!(
-            segments(&body),
-            [
-                ("schwab".into(), JAN_2_NY, JAN_2_NY + DAY),
-                ("alpaca".into(), JAN_2_NY + DAY, JAN_2_NY + 3 * DAY)
-            ]
-        );
-    }
-
-    /// A day Alpaca is rate-limited on is Schwab's.
-    #[tokio::test]
-    async fn a_rate_limited_tick_day_spills() {
-        let (_, body) = stitched(|p, day| match (p, day) {
-            (p, d) if p == taji_alpaca::provider() && d == JAN_2_NY + DAY => Err(limited()),
+        };
+        let limited_second: Serve = |p, day| match (p, day) {
+            (p, DAY_2) if p == taji_alpaca::provider() => Err(limited()),
             _ => Ok(1),
-        })
-        .expect("stitched");
-        assert_eq!(row_providers(&body), ["alpaca", "schwab", "alpaca"]);
-    }
+        };
+        let refused_second: Serve = |_, day| if day == DAY_2 { Err(limited()) } else { Ok(1) };
+        let none: Serve = |_, _| Ok(0);
+        for (case, limit, clamped_day, serve, rows, clamped, runs, days) in [
+            (
+                "Alpaca empty on the first day",
+                None,
+                None,
+                no_first,
+                vec!["schwab", "alpaca", "alpaca"],
+                false,
+                vec![("schwab", JAN_2_NY, DAY_2), ("alpaca", DAY_2, END)],
+                vec![JAN_2_NY, DAY_2, DAY_3],
+            ),
+            (
+                "Alpaca rate-limited on the second",
+                None,
+                None,
+                limited_second,
+                vec!["alpaca", "schwab", "alpaca"],
+                false,
+                vec![
+                    ("alpaca", JAN_2_NY, DAY_2),
+                    ("schwab", DAY_2, DAY_3),
+                    ("alpaca", DAY_3, END),
+                ],
+                vec![JAN_2_NY, DAY_2, DAY_3],
+            ),
+            (
+                "the second day clamped",
+                None,
+                Some(DAY_2),
+                all,
+                vec!["alpaca", "alpaca"],
+                true,
+                vec![("alpaca", JAN_2_NY, DAY_2 + 101)],
+                vec![JAN_2_NY, DAY_2],
+            ),
+            (
+                "a limit of two days' rows",
+                Some(2),
+                None,
+                all,
+                vec!["alpaca", "alpaca"],
+                true,
+                vec![("alpaca", JAN_2_NY, DAY_2 + 101)],
+                vec![JAN_2_NY, DAY_2],
+            ),
+            (
+                "a limit of every day's rows",
+                Some(3),
+                None,
+                all,
+                vec!["alpaca", "alpaca", "alpaca"],
+                false,
+                vec![("alpaca", JAN_2_NY, END)],
+                vec![JAN_2_NY, DAY_2, DAY_3],
+            ),
+            (
+                "the second day refused by every member",
+                None,
+                None,
+                refused_second,
+                vec!["alpaca"],
+                true,
+                vec![("alpaca", JAN_2_NY, JAN_2_NY + 101)],
+                vec![JAN_2_NY, DAY_2],
+            ),
+            (
+                "every day empty",
+                None,
+                None,
+                none,
+                vec![],
+                false,
+                vec![],
+                vec![JAN_2_NY, DAY_2, DAY_3],
+            ),
+        ] {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let (provider, body) = stitched(limit, clamped_day, |p, day| {
+                asked.borrow_mut().push(day);
+                serve(p, day)
+            })
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert_eq!(row_providers(&body), rows, "{case}: {body}");
+            assert_eq!(body["clamped"], clamped, "{case}: {body}");
+            let runs: Vec<(String, i64, i64)> = runs
+                .into_iter()
+                .map(|(provider, from, to)| (provider.into(), from, to))
+                .collect();
+            assert_eq!(segments(&body), runs, "{case}: {body}");
+            if let Some((last, ..)) = runs.last() {
+                assert_eq!(provider.wire(), last, "{case}");
+            }
+            let mut asked = asked.into_inner();
+            asked.dedup();
+            assert_eq!(asked, days, "{case}");
+        }
 
-    /// The first clamped day, oldest first, ends the answer where its rows do.
-    #[tokio::test]
-    async fn a_clamped_tick_day_ends_the_stitch() {
-        let day_2 = JAN_2_NY + DAY;
-        let (_, body) = stitched_with(None, Some(day_2), |_, _| Ok(1)).expect("stitched");
-        assert_eq!(row_providers(&body), ["alpaca", "alpaca"]);
-        assert_eq!(body["clamped"], true);
-        assert_eq!(segments(&body), [("alpaca".into(), JAN_2_NY, day_2 + 101)]);
-    }
-
-    /// A stitched page holds `limit`: reached with rows still to come it ends
-    /// clamped where its rows do, and the last day reaching it is no clamp.
-    #[tokio::test]
-    async fn a_stitch_stops_at_its_limit() {
-        let day_2 = JAN_2_NY + DAY;
-        let (_, body) = stitched_with(Some(2), None, |_, _| Ok(1)).expect("stitched");
-        assert_eq!(row_providers(&body), ["alpaca", "alpaca"]);
-        assert_eq!(body["clamped"], true);
-        assert_eq!(segments(&body), [("alpaca".into(), JAN_2_NY, day_2 + 101)]);
-        let (_, whole) = stitched_with(Some(3), None, |_, _| Ok(1)).expect("stitched");
-        assert_eq!(row_providers(&whole).len(), 3);
-        assert_eq!(whole["clamped"], false);
+        let refused_first = stitched(None, None, |_, day| {
+            if day == JAN_2_NY {
+                Err(limited())
+            } else {
+                Ok(1)
+            }
+        });
+        assert!(refused_first.is_err());
     }
 
     /// Each day is asked oldest first for what the page still holds, and none
@@ -7096,47 +6913,6 @@ mod tests {
         };
         assert_eq!(tick_days(&ask(DataProduct::Earnings)), []);
         assert_eq!(tick_days(&ask(DataProduct::Trades)).len(), 19_728);
-    }
-
-    /// A day every member refuses after rows ends the page clamped at the last
-    /// good row, its later days unasked; the next page meets the refusal.
-    #[tokio::test]
-    async fn a_refused_tick_day_after_rows_ends_the_page() {
-        let day_2 = JAN_2_NY + DAY;
-        let asked = std::sync::Mutex::new(Vec::new());
-        let (_, body) = stitched(|_, day| {
-            asked.lock().unwrap().push(day);
-            if day == day_2 { Err(limited()) } else { Ok(1) }
-        })
-        .expect("the rows before it");
-        assert_eq!(row_providers(&body), ["alpaca"]);
-        assert_eq!(body["clamped"], true);
-        assert_eq!(
-            segments(&body),
-            [("alpaca".into(), JAN_2_NY, JAN_2_NY + 101)]
-        );
-        assert!(!asked.lock().unwrap().contains(&(JAN_2_NY + 2 * DAY)));
-    }
-
-    /// A refused first day refuses the read.
-    #[tokio::test]
-    async fn a_refused_first_tick_day_refuses() {
-        let answer = stitched(|_, day| {
-            if day == JAN_2_NY {
-                Err(limited())
-            } else {
-                Ok(1)
-            }
-        });
-        assert!(answer.is_err());
-    }
-
-    /// Every member empty is an empty answer, not a refusal.
-    #[tokio::test]
-    async fn every_member_empty_is_an_empty_span() {
-        let (_, body) = stitched(|_, _| Ok(0)).expect("an empty answer");
-        assert!(row_providers(&body).is_empty());
-        assert!(segments(&body).is_empty());
     }
 
     /// `DataProduct::of_wire` omits the unclassed products so grants and
@@ -7221,39 +6997,6 @@ mod tests {
             .await
             .expect("answered");
         assert_eq!(answer, json!({ "reached": "news" }));
-    }
-
-    #[test]
-    fn a_failed_fetch_with_no_stored_row_in_the_span_refuses() {
-        let (_tmp, store) = store();
-        let provider = ProviderId::register("range-fail").expect("id");
-        let seed = ask(
-            DataProduct::News,
-            Some(SATURDAY - 10 * DAY),
-            Some(SATURDAY - 5 * DAY),
-        );
-        serve_range(&seed, provider, &store, SATURDAY, &|_, _| {
-            Ok(vec![json!({ "ts_utc": SATURDAY - 8 * DAY })])
-        })
-        .expect("seeded");
-        let fail = |_, _| Err(TradingError::Vendor("down".into()));
-        let disjoint = ask(
-            DataProduct::News,
-            Some(SATURDAY - 3 * DAY),
-            Some(SATURDAY - DAY),
-        );
-        assert!(matches!(
-            serve_range(&disjoint, provider, &store, SATURDAY, &fail),
-            Err(TradingError::Vendor(ref why)) if why == "down"
-        ));
-        let partial = ask(
-            DataProduct::News,
-            Some(SATURDAY - 9 * DAY),
-            Some(SATURDAY - DAY),
-        );
-        let kept = serve_range(&partial, provider, &store, SATURDAY, &fail).expect("partial hit");
-        assert_eq!(stamps(&kept), [SATURDAY - 8 * DAY]);
-        assert_eq!(kept["error"], "down");
     }
 
     /// A read-through span is its source's answer in its order: a plugin
