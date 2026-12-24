@@ -731,8 +731,9 @@ export function fold(at: Transcript, event: string, data: unknown): Transcript {
     return asking(at, asked.toolCallId, asked.message, { request: asked.request, input: null, acts: null, options: [], picked: null, form });
   }
   if (event === "answered") {
-    const { request, option, action } = data as { request: string; option?: string; action?: string };
-    return { ...at, items: answer(items, request, option ?? action ?? "cancelled") };
+    const { request, option, action, missed } = data as { request: string; option?: string; action?: string; missed?: string };
+    const settled = answer(items, request, option ?? action ?? "cancelled");
+    return { ...at, items: missed ? [...settled, { kind: "note", text: missed, error: true }] : settled };
   }
   // A stream opening mid-chat hears whether a turn runs and how the last one ended, so a `done` it missed cannot leave
   // the panel busy.

@@ -223,6 +223,16 @@ test("a card the kernel no longer holds is retired with a sentence", () => {
   ]);
 });
 
+test("an order allowed after its session ended reads declined, and why", () => {
+  const card = { request: "5", toolCall: { title: "mcp__taji__order" }, options: [{ optionId: "no", kind: "reject_once", name: "Deny" }] };
+  const missed = "Regular hours ended before this was allowed; nothing was sent";
+  for (const [option, picked] of [["no", "no"], [null, "cancelled"]] as const)
+    expect(run([["permission", card], ["answered", { request: "5", option, missed }]]).items.slice(1)).toMatchObject([
+      { kind: "tool", ask: { picked } },
+      { kind: "note", text: missed, error: true },
+    ]);
+});
+
 test("an answer that comes back 404 after the card was allowed leaves it allowed", () => {
   const allowed = run([["permission", card], ["answered", { request: "1", option: "allow" }]]);
   expect(retired(allowed, "1", "This request is no longer waiting.")).toBe(allowed);

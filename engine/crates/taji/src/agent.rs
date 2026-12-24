@@ -95,6 +95,7 @@ use taji_trading::Glyph;
 use crate::drawing::Drawing;
 use crate::trading::stakes::{self, Stakes};
 use crate::wire::Reply;
+use crate::wire::approvals::Ends;
 use crate::wire::ws::Stamper;
 
 /// An agent the picker offers: its ACP adapter, Taji's Bun running its
@@ -3134,7 +3135,8 @@ impl Agent {
     /// `POST /verb/agent/answer {session, request, option}`: the card's
     /// pick, one of the options the card was sent with; for a question
     /// `{session, request, action, content?}`, `action` `accept`, `decline` or
-    /// `cancel`, `content` an object only with `accept`.
+    /// `cancel`, `content` an object only with `accept`. An order allowed once its
+    /// card has ended is 409 `state`, the agent told no.
     pub fn answer(&self, body: CardAnswer) -> Reply {
         let Some((_, chat)) = self.open(&body.session) else {
             return Reply::refusal(Code::Session, "no such session");
@@ -3155,17 +3157,41 @@ impl Agent {
         }) else {
             return Reply::refusal(Code::BadAsk, "option is one of the card's options");
         };
-        let option = option.to_string();
+        let of_kind = |kind: &str| {
+            (asked.card["options"].as_array().into_iter().flatten())
+                .filter(|one| one["kind"].as_str().is_some_and(|k| k.starts_with(kind)))
+                .filter_map(|one| one["optionId"].as_str())
+                .collect::<Vec<_>>()
+        };
+        let ends = &asked.card["acts"]["ends"];
+        let missed = (ends["missed"].as_str())
+            .filter(|_| {
+                let now = taji_types::clock::now().as_second();
+                of_kind("allow").contains(&option)
+                    && ends["at"].as_i64().is_some_and(|at| at <= now)
+            })
+            .map(str::to_string);
+        let picked = match missed {
+            Some(_) => of_kind("reject").first().map(|no| (*no).to_string()),
+            None => Some(option.to_string()),
+        };
         let asked = pending.remove(request).expect("held above");
-        if asked
-            .responder
-            .respond(json!({ "outcome": { "outcome": "selected", "optionId": option } }))
-            .is_err()
-        {
+        let answer = match &picked {
+            Some(option) => json!({ "outcome": { "outcome": "selected", "optionId": option } }),
+            None => asked.cancelled(),
+        };
+        if asked.responder.respond(answer).is_err() {
             return Reply::refusal(Code::AgentQuit, "the agent has quit");
         }
-        chat.frames
-            .send("answered", &json!({ "request": request, "option": option }));
+        let mut frame = json!({ "request": request, "option": picked });
+        if let Some(missed) = &missed {
+            frame["missed"] = json!(missed);
+        }
+        chat.frames.send("answered", &frame);
+        if let Some(missed) = missed {
+            return Reply::refusal(Code::State, missed);
+        }
+        let option = picked.expect("the option asked for");
         Reply::of(
             200,
             &ChatAnswered::Card(CardPicked {
@@ -4530,6 +4556,10 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
             Some((order, figured)) => {
                 waits = waits_on_order(&order, figured.as_ref().and_then(|f| f.approvals));
                 figures = figured.map(|f| f.stakes);
+                if let Some(kind) = &order.kind {
+                    let ends = Ends::of(Some(kind), taji_types::clock::now().as_second());
+                    acts["ends"] = json!({ "at": ends.at, "missed": ends.missed("allowed") });
+                }
                 acts["order"] = json!(order);
             }
             None => {
@@ -4593,12 +4623,12 @@ struct CardOrder {
     /// The item an arm or an adopt acts on: the plan's, the break's.
     item: Option<String>,
     said: Option<String>,
-    /// The order it sends, its stakes' figures read off it.
+    /// The order it sends, which its stakes are read off.
     #[serde(skip)]
     kind: Option<OrderKind>,
-    /// The reason the agent gave on the draft it places.
+    /// The draft that order is, for a `draft/place`.
     #[serde(skip)]
-    rationale: Option<String>,
+    built: Option<Box<crate::wire::Built>>,
 }
 
 /// One leg: its instrument's id (`MSFT`, `SPY261016P00500000`), whether it
@@ -4815,10 +4845,8 @@ struct Figured {
     approvals: Option<bool>,
 }
 
-/// An `order` call's `Figured`, off the order the kernel resolved: a place's
-/// figures off the door's preview of it, the account's money and its net in
-/// the instrument, its row's side; any other act's words. Each read
-/// best-effort: one refused leaves its figures `null`.
+/// An `order` call's `Figured`: a place's card as its approval would show it
+/// ([`crate::wire::order_card`]), any other act's words.
 fn figures_of(input: &Value, order: &CardOrder, kernel: &Kernel) -> Figured {
     let route = input["route"].as_str().unwrap_or_default();
     let target = target_of(route);
@@ -4845,41 +4873,26 @@ fn figures_of(input: &Value, order: &CardOrder, kernel: &Kernel) -> Figured {
             approvals,
         };
     };
-    let previewed = (order.account.as_deref()).and_then(|account| {
-        let class = kind.class().wire();
-        let asked = if body["kind"].is_object() {
-            body.clone()
-        } else {
-            json!({ "account": account, "kind": crate::wire::entry_of(kind) })
-        };
-        match kernel(
-            "POST",
-            &format!("/verb/trading/orders/{class}/preview"),
-            &asked,
-        ) {
-            (200, preview) => Some(preview),
-            _ => None,
-        }
-    });
-    let held = (order.account.as_deref())
-        .and_then(|account| kernel_read(kernel, &format!("/read/trading/{account}/account")).ok())
-        .unwrap_or_default();
-    let symbol = kind.instrument().id();
-    let net = (held["positions"].as_array().into_iter().flatten())
-        .find(|p| p["symbol"] == symbol.as_str())
-        .and_then(|p| p["net"].as_str()?.parse().ok());
-    Figured {
-        stakes: stakes::of_order(&stakes::OrderInputs {
-            kind,
-            preview: previewed.as_ref().unwrap_or(&Value::Null),
-            money: &held["money"],
-            side,
-            net,
-            rationale: order.rationale.clone(),
-            replaces: !order.replaces.is_empty(),
-        }),
-        approvals,
-    }
+    // An order door is asked its own body.
+    let door = (body["kind"].is_object())
+        .then(|| {
+            let class = kind.class().wire();
+            kernel(
+                "POST",
+                &format!("/verb/trading/orders/{class}/preview"),
+                body,
+            )
+        })
+        .and_then(|(status, preview)| (status == 200).then_some(preview));
+    let (stakes, _) = crate::wire::order_card(
+        kind,
+        order.account.as_deref(),
+        &row.unwrap_or_default(),
+        order.built.as_deref(),
+        door,
+        kernel,
+    );
+    Figured { stakes, approvals }
 }
 
 /// A tool's `route` input as the gate names its target: no leading `/` or `verb/`.
@@ -5082,8 +5095,9 @@ fn drafted(
         return Err("an order is already placed under this intent_id; this places none".into());
     };
     laid(&built.kind, order);
-    order.rationale = crate::wire::drafters_reason(&built.order.actor);
-    let Some(replaces) = built.order.replaces else {
+    let replaces = built.order.replaces;
+    order.built = Some(Box::new(built));
+    let Some(replaces) = replaces else {
         return Ok(());
     };
     order.act = "replace";
@@ -8207,7 +8221,9 @@ echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
                 &json!("Approvals are on for this account: Taji asks you again before it sends."),
                 &json!("Place order"),
                 &json!("live"),
-                &json!("Buy 10 AAPL at market · about $1,850.00 · 1.8% of buying power · no stop")
+                &json!(
+                    "Buy 10 AAPL at market on Alpaca (live) · about $1,850.00 · 1.8% of buying power · no stop"
+                )
             ),
             "{on}"
         );
@@ -8216,6 +8232,55 @@ echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
             (&off["waits"], &off["stakes"]["verb"]),
             (&Value::Null, &json!("Place order"))
         );
+    }
+
+    /// The chat's card, as the window's, says what the order does to the position:
+    /// a draft's as its build answered, a door's as the kernel is asked.
+    #[test]
+    fn an_order_card_says_what_the_order_does_to_the_position() {
+        let order = draft("AAPL", Side::Sell, 60, 185);
+        let kind = order.kind();
+        let mut build = built(order);
+        build["stands"]["moves"] =
+            json!([{ "held": "100", "side": "Sell", "qty": "60", "working": ["30"] }]);
+        let stands = build["stands"].clone();
+        let kernel = |answer: (&'static str, Value)| {
+            kernel_of(vec![
+                (
+                    "GET",
+                    "/read/link/accounts",
+                    200,
+                    json!([{ "id": "a1", "brokerage": "alpaca", "live": true, "approvals": true }]),
+                ),
+                (
+                    "POST",
+                    "/verb/trading/orders/equity/route",
+                    200,
+                    json!({ "account": "a1", "live": true, "rule": "named" }),
+                ),
+                ("POST", answer.0, 200, answer.1),
+            ])
+        };
+        for (route, body, answer) in [
+            (
+                "verb/trading/a1/draft/place",
+                json!({ "rev": "r1" }),
+                ("/verb/trading/a1/draft/build", build),
+            ),
+            (
+                "verb/trading/orders/equity/place",
+                json!({ "account": "a1", "kind": kind }),
+                ("/verb/trading/a1/draft/stands", stands),
+            ),
+        ] {
+            let card = acts(route, body, kernel(answer));
+            assert_eq!(
+                card["stakes"]["sentence"],
+                "Sell 60 AAPL at 185.00 limit on Alpaca (live) · reduces your position from 100 \
+                 to 10; a sell of 30 is already working · $11,100.00",
+                "{route}: {card}"
+            );
+        }
     }
 
     /// An order that names no account always waits for Taji's gate; a cancel
@@ -8319,6 +8384,36 @@ cat >> '{log}'"#,
             }
             let (_, chat) = agent.open(&session).unwrap();
             assert_eq!(chat.held.pending.lock().unwrap().len(), usize::from(!on));
+            if on {
+                continue;
+            }
+            // Allowed once the order's session has ended, it sends nothing.
+            let request = kept_of(&agent, &session, "permission")[0]["request"].clone();
+            for card in chat.held.pending.lock().unwrap().values_mut() {
+                assert!(card.card["acts"]["ends"]["at"].as_i64() > Some(0));
+                card.card["acts"]["ends"]["at"] = json!(0);
+            }
+            let late = agent.answer(asked!({
+                "session": session, "request": request, "option": "allow-once" }));
+            let said = body(&late)["reason"].as_str().unwrap().to_string();
+            assert_eq!((late.status, &body(&late)["error"]), (409, &json!("state")));
+            assert!(
+                said.ends_with(" before this was allowed; nothing was sent"),
+                "{said}"
+            );
+            until("the agent is told no", || {
+                std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .lines()
+                    .any(|line| {
+                        line.contains(r#""id":"p1""#) && line.contains(r#""optionId":"reject""#)
+                    })
+            });
+            assert!(!answered("p1"), "never the yes");
+            assert_eq!(
+                kept_of(&agent, &session, "answered"),
+                [json!({ "request": request, "option": "reject", "missed": said })]
+            );
         }
     }
 
@@ -8453,8 +8548,7 @@ cat >> '{log}'"#,
             kind: order.kind(),
             order,
             taji_holds: Vec::new(),
-            notice: None,
-            reduces: Vec::new(),
+            stands: crate::trading::stakes::Stands::default(),
         })
     }
 
