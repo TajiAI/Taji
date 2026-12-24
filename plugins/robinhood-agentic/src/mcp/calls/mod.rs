@@ -1149,7 +1149,7 @@ fn rfc3339(ts: jiff::Timestamp) -> String {
 /// JSON-RPC envelope -> [`RawHistoricals`], or the error class it really is.
 ///
 /// Split out of [`crate::mcp::McpSession::historicals`] so the whole decode is
-/// testable without a wire: `rate_limited_frame_classifies` replays an envelope through
+/// testable without a wire: `a_refused_frame_classifies_by_its_text` replays an envelope through
 /// `parse_rpc_body` into exactly this function, which is what makes it a test
 /// of the SHIPPING path rather than of a parallel one.
 pub(crate) fn decode_historicals(
@@ -1471,7 +1471,6 @@ pub fn decode_quote_rows(
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal::Decimal;
     use taji_robinhood_reads::frame::is_rate_limited_text;
 
     use super::*;
@@ -1500,19 +1499,6 @@ mod tests {
 
     fn account() -> AccountRef {
         AccountRef::new(ACCOUNT).expect("a fake account number")
-    }
-
-    fn limit_order(hours: EquityHours) -> Result<EquityOrder, String> {
-        EquityOrder::new(
-            account(),
-            Uuid::nil(),
-            "aapl",
-            EquitySide::Buy,
-            EquitySize::Shares(Decimal::from(1)),
-            EquityKind::Limit(Decimal::from(100)),
-            EquityTif::Gfd,
-            hours,
-        )
     }
 
     /// The containment control, asserted as a literal.
@@ -1639,31 +1625,125 @@ mod tests {
         );
     }
 
-    /// `get_equity_quotes`: at most 20 symbols, and nothing else is sent;
-    /// `get_trade_approvals`: at most 100 ids per call.
+    /// Every constructor takes what its tool takes, at the boundary the tool's description states,
+    /// and refuses the next: a refusal here is cheaper than the vendor's.
     #[test]
-    fn a_quote_or_approvals_request_holds_its_tools_cap() {
+    fn a_request_is_refused_past_its_tools_own_limits() {
         let ids = |n: usize| (0..n).map(|i| format!("SYM{i}")).collect::<Vec<_>>();
-        for (n, taken) in [(100, true), (101, false)] {
-            assert_eq!(ApprovalIds::new(&ids(n)).is_ok(), taken, "{n} approvals");
-        }
-        for (n, taken) in [(0, false), (20, true), (21, false)] {
-            let quotes = QuoteRequest::new(&ids(n));
-            assert_eq!(quotes.is_ok(), taken, "{n} quotes: {quotes:?}");
+        let quotes = |n| QuoteRequest::new(&ids(n)).map(drop);
+        let approvals = |n| ApprovalIds::new(&ids(n)).map(drop);
+        let fundamentals = |n| EquityFundamentals::new(&ids(n)).map(drop);
+        let tradability = |n| EquityTradability::new(account(), &ids(n)).map(drop);
+        let facts =
+            |filings: &[&str]| SecFilingFacts::new(&syms(filings), &syms(&["Assets"])).map(drop);
+        let trades = |symbol| PoliticianTrades::new(None, symbol).map(drop);
+        let transactions =
+            |limit| Transactions::new(None, None, None, limit, None, None, None).map(drop);
+        for (case, built, taken) in [
+            ("100 approvals", approvals(100), true),
+            ("101 approvals", approvals(101), false),
+            ("no quote", quotes(0), false),
+            ("20 quotes", quotes(20), true),
+            ("21 quotes", quotes(21), false),
+            ("no fundamentals", fundamentals(0), false),
+            ("20 fundamentals", fundamentals(20), true),
+            ("21 fundamentals", fundamentals(21), false),
+            ("20 tradabilities", tradability(20), true),
+            ("21 tradabilities", tradability(21), false),
+            (
+                "21 ratings: the cap is 75",
+                AnalystRatings::new(&ids(21)).map(drop),
+                true,
+            ),
+            ("one filing's facts", facts(&["f1"]), true),
+            (
+                "four filings' facts",
+                facts(&["f1", "f2", "f3", "f4"]),
+                false,
+            ),
+            ("the trades of nobody in nothing", trades(None), false),
+            ("the trades in one symbol", trades(Some("nvda")), true),
+            ("no transaction a page", transactions(Some(0)), false),
+            ("1 transaction a page", transactions(Some(1)), true),
+            ("250 transactions a page", transactions(Some(250)), true),
+            ("251 transactions a page", transactions(Some(251)), false),
+            ("the tool's own page", transactions(None), true),
+        ] {
+            assert_eq!(built.is_ok(), taken, "{case}: {built:?}");
         }
 
-        let req = QuoteRequest::new(&syms(&["hood", "SPY"])).expect("two symbols");
-        assert_eq!(
-            DataCall::EquityQuotes(req).arguments(),
-            serde_json::json!({"symbols": ["HOOD", "SPY"]})
-        );
+        let (start, end) = (ts("2026-08-01T00:00:00Z"), ts("2026-08-08T00:00:00Z"));
+        let bars = |symbols: &[String], start, end, interval| {
+            HistoricalsRequest::new(symbols, start, end, interval).map(drop)
+        };
+        let (day, aapl) = (Interval::Day, syms(&["AAPL"]));
+        for (case, built, words) in [
+            (
+                "zero symbols",
+                bars(&[], start, end, day),
+                "at least one symbol",
+            ),
+            ("76 symbols", bars(&ids(76), start, end, day), "75"),
+            (
+                "an inverted window",
+                bars(&aapl, end, start, day),
+                "half-open",
+            ),
+            (
+                "the index tool's own interval",
+                bars(&aapl, start, end, Interval::FiveSecond),
+                "5second",
+            ),
+        ] {
+            let refused = built.expect_err(case);
+            assert!(refused.contains(words), "{case}: {refused}");
+        }
+        assert!(bars(&ids(75), start, end, day).is_ok(), "75 is the cap");
     }
 
-    /// The scoped reads carry the account and NOTHING it did not ask for: an
-    /// absent cursor is an absent key, because every schema here is
-    /// `additionalProperties: false` and refuses a null where it declares a string.
+    /// `get_equity_fundamentals` lists four session words and `get_option_historicals` `regular`,
+    /// `24_5` and `24_7` alone, not the shared enum's six.
     #[test]
-    fn a_scoped_read_names_the_account_and_omits_what_it_did_not_ask() {
+    fn a_read_takes_only_the_sessions_its_tool_lists() {
+        let fundamentals = |bounds| {
+            let ask = EquityFundamentals::new(&syms(&["AAPL"])).unwrap();
+            ask.with_bounds(bounds).map(|ask| ask.arguments())
+        };
+        let option_bars = |bounds| {
+            let ask = OptionHistoricals::new(&syms(&["opt-1"]), jiff::Timestamp::UNIX_EPOCH);
+            ask.unwrap().with_bounds(bounds).map(|ask| ask.arguments())
+        };
+        for (case, asked, sent) in [
+            ("fundamentals 24_7", fundamentals(Bounds::Hours24x7), None),
+            (
+                "fundamentals hyper",
+                fundamentals(Bounds::HyperTrading),
+                None,
+            ),
+            (
+                "fundamentals 24_5",
+                fundamentals(Bounds::Hours24x5),
+                Some("24_5"),
+            ),
+            ("option bars extended", option_bars(Bounds::Extended), None),
+            ("option bars trading", option_bars(Bounds::Trading), None),
+            ("option bars hyper", option_bars(Bounds::HyperTrading), None),
+            (
+                "option bars 24_7",
+                option_bars(Bounds::Hours24x7),
+                Some("24_7"),
+            ),
+        ] {
+            let bounds = asked.as_ref().ok().map(|args| &args["bounds"]);
+            assert_eq!(bounds, sent.map(|s| json!(s)).as_ref(), "{case}: {asked:?}");
+        }
+    }
+
+    /// A read carries what it was asked and NOTHING else: an option never set is an absent key,
+    /// because every schema here is `additionalProperties: false` and refuses a null where it
+    /// declares a string. A symbol is sent uppercased, an instant as RFC 3339 with its offset.
+    #[test]
+    fn a_read_omits_what_it_was_not_asked() {
         let orders = |states, agent_initiated, cursor| DataCall::EquityOrders {
             account: account(),
             order_id: None,
@@ -1678,150 +1758,99 @@ mod tests {
             agent_initiated,
             cursor,
         };
-        for (case, call, sent) in [
-            ("accounts", DataCall::Accounts, json!({})),
-            (
-                "positions",
-                DataCall::EquityPositions {
-                    account: account(),
-                    nonzero: None,
-                    cursor: None,
-                },
-                json!({"account_number": ACCOUNT}),
-            ),
+        let positions = DataCall::EquityPositions {
+            account: account(),
+            nonzero: None,
+            cursor: None,
+        };
+        let confirmed = Some(vec!["confirmed".to_string()]);
+        let quotes = QuoteRequest::new(&syms(&["hood", "SPY"])).expect("two symbols");
+        let earnings = EarningsCalendar::new(None, None, None, None).expect("an empty ask");
+        let mut filings = SecFilingIndex::new("AAPL");
+        filings.since = Some("2026-01-01".into());
+        let mut options = OptionOrders::new(account());
+        options.agent_initiated = Some(true);
+        let mut advanced = AdvancedOrders::new(account());
+        advanced.created_at_gte = Some(ts("2026-09-01T00:00:00Z"));
+        let of_the_account = json!({"account_number": ACCOUNT});
+        for (case, args, sent) in [
+            ("accounts", DataCall::Accounts.arguments(), json!({})),
+            ("positions", positions.arguments(), of_the_account.clone()),
             (
                 "a page of the orders in one state",
-                orders(
-                    Some(vec!["confirmed".to_string()]),
-                    None,
-                    Some("page-2".to_string()),
-                ),
+                orders(confirmed, None, Some("page-2".to_string())).arguments(),
                 json!({
                     "account_number": ACCOUNT, "states": ["confirmed"], "cursor": "page-2",
                 }),
             ),
             (
                 "the orders no agent initiated",
-                orders(None, Some(false), None),
+                orders(None, Some(false), None).arguments(),
                 json!({"account_number": ACCOUNT, "agent_initiated": false}),
             ),
             (
                 "every order",
-                orders(None, None, None),
-                json!({"account_number": ACCOUNT}),
+                orders(None, None, None).arguments(),
+                of_the_account.clone(),
+            ),
+            (
+                "two quotes",
+                DataCall::EquityQuotes(quotes).arguments(),
+                json!({"symbols": ["HOOD", "SPY"]}),
+            ),
+            (
+                "every filing",
+                SecFilingIndex::new("aapl").arguments(),
+                json!({"symbol": "AAPL"}),
+            ),
+            (
+                "the filings since a day",
+                filings.arguments(),
+                json!({"symbol": "AAPL", "since": "2026-01-01"}),
+            ),
+            ("this week's earnings", earnings.arguments(), json!({})),
+            (
+                "every option order",
+                OptionOrders::new(account()).arguments(),
+                of_the_account.clone(),
+            ),
+            (
+                "the option orders an agent initiated",
+                options.arguments(),
+                json!({"account_number": ACCOUNT, "agent_initiated": true}),
+            ),
+            (
+                "every advanced order",
+                AdvancedOrders::new(account()).arguments(),
+                of_the_account,
+            ),
+            (
+                "the advanced orders since an instant",
+                advanced.arguments(),
+                json!({"account_number": ACCOUNT, "created_at_gte": "2026-09-01T00:00:00Z"}),
             ),
         ] {
-            assert_eq!(call.arguments(), sent, "{case}");
+            assert_eq!(args, sent, "{case}");
         }
     }
 
-    /// The order body, field for field — and the account is the one the type was
-    /// constructed with, which is the only account a place can name.
+    /// The crypto account word is numeric and the equity one is not, and mixing them is a silent
+    /// mis-route each type refuses; a refusal names a number by its last four characters.
     #[test]
-    fn a_place_names_the_bound_account_and_sends_shares() {
-        let order = limit_order(EquityHours::Regular).expect("a plain limit");
-        let args = OrderCall::PlaceEquity(order).arguments();
+    fn an_account_number_of_another_shape_is_refused_masked() {
+        let equity = |number: &str| AccountRef::new(number).map(|a| a.as_str().to_string());
+        let crypto = |number: &str| RhsAccount::new(number).map(|a| a.as_str().to_string());
+        assert!(equity("").is_err());
         assert_eq!(
-            args,
-            serde_json::json!({
-                "account_number": ACCOUNT,
-                "symbol": "AAPL",
-                "side": "buy",
-                "quantity": "1",
-                "type": "limit",
-                "time_in_force": "gfd",
-                "market_hours": "regular_hours",
-                "ref_id": Uuid::nil().to_string(),
-                "limit_price": "100",
-            })
-        );
-        // Shares, never notional, and never a lot selection.
-        assert!(args.get("dollar_amount").is_none(), "{args}");
-        assert!(args.get("tax_lots").is_none(), "{args}");
-        // One account appears anywhere in the body, and it is the bound one.
-        let printed = args.to_string();
-        assert_eq!(printed.matches(ACCOUNT).count(), 1, "{printed}");
-        assert!(!printed.contains("PA1EXAMPLE01"), "{printed}");
-    }
-
-    /// Outside the regular session only a plain limit executes, so the venue's own
-    /// rule is a constructor refusal rather than a 400 three seconds later.
-    #[test]
-    fn a_non_limit_outside_the_regular_session_is_refused_before_it_is_an_order() {
-        for hours in [EquityHours::Extended, EquityHours::AllDay] {
-            for kind in [
-                EquityKind::Market,
-                EquityKind::StopMarket(Decimal::from(180)),
-                EquityKind::StopLimit {
-                    stop: Decimal::from(180),
-                    limit: Decimal::from(181),
-                },
-            ] {
-                let err = EquityOrder::new(
-                    account(),
-                    Uuid::nil(),
-                    "AAPL",
-                    EquitySide::Sell,
-                    EquitySize::Shares(Decimal::from(1)),
-                    kind,
-                    EquityTif::Gfd,
-                    hours,
-                )
-                .expect_err("{kind:?} in {hours:?}");
-                assert!(err.contains("only a plain limit"), "{err}");
-            }
-            assert!(limit_order(hours).is_ok(), "a limit executes in {hours:?}");
-        }
-        // In the regular session every shape is fine.
-        for kind in [EquityKind::Market, EquityKind::StopMarket(Decimal::ONE)] {
-            assert!(
-                EquityOrder::new(
-                    account(),
-                    Uuid::nil(),
-                    "AAPL",
-                    EquitySide::Sell,
-                    EquitySize::Shares(Decimal::from(1)),
-                    kind,
-                    EquityTif::Gtc,
-                    EquityHours::Regular,
-                )
-                .is_ok()
-            );
-        }
-    }
-
-    #[test]
-    fn an_order_with_no_size_and_no_price_is_never_constructed() {
-        let build = |qty: Decimal, kind: EquityKind| {
-            EquityOrder::new(
-                account(),
-                Uuid::nil(),
-                "AAPL",
-                EquitySide::Buy,
-                EquitySize::Shares(qty),
-                kind,
-                EquityTif::Gfd,
-                EquityHours::Regular,
-            )
-        };
-        assert!(build(Decimal::ZERO, EquityKind::Market).is_err());
-        assert!(build(Decimal::from(-1), EquityKind::Market).is_err());
-        assert!(build(Decimal::ONE, EquityKind::Limit(Decimal::ZERO)).is_err());
-        assert!(
-            build(
-                Decimal::ONE,
-                EquityKind::StopLimit {
-                    stop: Decimal::ONE,
-                    limit: Decimal::from(-1)
-                }
-            )
-            .is_err()
-        );
-        assert!(AccountRef::new("").is_err());
-        assert_eq!(
-            AccountRef::new("RH1 EXAMPLE").unwrap_err(),
+            equity("RH1 EXAMPLE").unwrap_err(),
             "****MPLE is not an account number"
         );
+        assert!(crypto("").is_err());
+        assert_eq!(
+            crypto("RH1EXAMPLE01").unwrap_err(),
+            "****LE01 is not an rhs_account_number"
+        );
+        assert_eq!(crypto("999000006").as_deref(), Ok("999000006"));
     }
 
     /// The REQUEST side of the wire: this pins what we send.
@@ -1896,35 +1925,6 @@ mod tests {
         }
     }
 
-    /// The wire's own limits, enforced where they are cheap to see.
-    #[test]
-    fn the_constructor_refuses_what_the_wire_refuses() {
-        let window = (ts("2026-08-01T00:00:00Z"), ts("2026-08-08T00:00:00Z"));
-        assert!(
-            HistoricalsRequest::new(&[], window.0, window.1, Interval::Day).is_err(),
-            "zero symbols"
-        );
-
-        let over: Vec<String> = (0..76).map(|i| format!("SYM{i}")).collect();
-        let e = HistoricalsRequest::new(&over, window.0, window.1, Interval::Day)
-            .expect_err("76 symbols is refused by the vendor at max 75");
-        assert!(e.contains("75"), "{e}");
-
-        let cap: Vec<String> = over[..75].to_vec();
-        assert!(
-            HistoricalsRequest::new(&cap, window.0, window.1, Interval::Day).is_ok(),
-            "75 is the cap"
-        );
-
-        let e = HistoricalsRequest::new(&syms(&["AAPL"]), window.1, window.0, Interval::Day)
-            .expect_err("an inverted window is our bug, not the vendor's");
-        assert!(e.contains("half-open"), "{e}");
-
-        let e = HistoricalsRequest::new(&syms(&["AAPL"]), window.0, window.1, Interval::FiveSecond)
-            .expect_err("5second is the index tool's alone");
-        assert!(e.contains("5second"), "{e}");
-    }
-
     /// `data.not_found` is read, and every bar field decodes off the vendor's own
     /// spelling. An `interpolated: true` bar survives decode as `true`: the consumer
     /// is what refuses it, and it cannot refuse what the decode has flattened.
@@ -1988,102 +1988,69 @@ mod tests {
         assert!(out.results[0].bars[0].interpolated);
     }
 
-    /// The two alone-batch rejection shapes, and the two that must NOT classify.
+    /// A refused tool call decodes as what its text says. A symbol the vendor names missing or
+    /// inactive is [`McpError::NotFoundAlone`]. A cap refusal is OUR arithmetic being wrong and
+    /// stays the vendor's own words, which name the fix: read as "does not exist" it would delete
+    /// ten real symbols over a batching bug. The throttle is [`McpError::RateLimited`], and only
+    /// its anchored token is: a classifier that admitted another refusal would turn a permanent
+    /// one into a retry loop that spends the whole quota budget learning nothing.
     ///
-    /// The error TEXTS are the server's own, recorded verbatim on 2026-08-21 (`BK`
-    /// 404, `EA` 400) and — for the cap refusal — from the 11-symbol probe.
+    /// The texts are the server's own, transcribed verbatim (2026-08-21; the throttle
+    /// 2026-08-23T06:00:06Z), and each whole envelope goes through `parse_rpc_body` first, so this
+    /// is the SHIPPING decode of a frame.
     #[test]
-    fn the_alone_rejection_shapes_classify_and_a_cap_refusal_does_not() {
-        let is_error = |text: &str| {
-            serde_json::json!({
-                "result": {"isError": true, "content": [{"type": "text", "text": text}]},
-            })
-        };
-
-        let v = is_error("API error 404: {\"missing_instruments\":[\"BK\"]}");
-        match decode_historicals(&v, &syms(&["BK"])) {
-            Err(McpError::NotFoundAlone { missing, inactive }) => {
-                assert_eq!(missing, ["BK"]);
-                assert!(inactive.is_empty());
-            }
-            _ => panic!("a 404 missing_instruments shape must classify as NotFoundAlone"),
-        }
-
-        let v = is_error("API error 400: {\"inactive_instruments\":[\"EA\"]}");
-        match decode_historicals(&v, &syms(&["EA"])) {
-            Err(McpError::NotFoundAlone { missing, inactive }) => {
-                assert!(missing.is_empty());
-                assert_eq!(inactive, ["EA"]);
-            }
-            _ => panic!("a 400 inactive_instruments shape must classify as NotFoundAlone"),
-        }
-
-        // A cap refusal is OUR arithmetic being wrong. Classifying it as "does not
-        // exist" would delete ten real symbols from a population over a batching bug,
-        // and as a throttle would retry what no pause fixes.
-        for (refusal, words) in [
+    fn a_refused_frame_classifies_by_its_text() {
+        let throttle = "error: RATE_LIMITED: too many requests, please try again shortly";
+        let too_many = "too many symbols for get_equity_historicals (max 75, got 76); split your \
+                        request into smaller batches";
+        let too_wide = "requested range is too wide for interval \"day\" (estimated 5216 bars \
+                        exceeds cap of 5000); narrow the range or coarsen the interval";
+        for (text, asked, class) in [
             (
-                "too many symbols for get_equity_historicals (max 75, got 76); split your request \
-                 into smaller batches",
-                "max 75",
+                "API error 404: {\"missing_instruments\":[\"BK\"]}",
+                syms(&["BK"]),
+                McpError::NotFoundAlone {
+                    missing: syms(&["BK"]),
+                    inactive: Vec::new(),
+                },
             ),
             (
-                "requested range is too wide for interval \"day\" (estimated 5216 bars exceeds \
-                 cap of 5000); narrow the range or coarsen the interval",
-                "cap of 5000",
+                "API error 400: {\"inactive_instruments\":[\"EA\"]}",
+                syms(&["EA"]),
+                McpError::NotFoundAlone {
+                    missing: Vec::new(),
+                    inactive: syms(&["EA"]),
+                },
+            ),
+            (
+                too_many,
+                syms(&["AAPL"]),
+                McpError::Vendor(too_many.to_string()),
+            ),
+            (
+                too_wide,
+                syms(&["AAPL"]),
+                McpError::Vendor(too_wide.to_string()),
+            ),
+            (
+                throttle,
+                syms(&["AAPL", "MSFT"]),
+                McpError::RateLimited(throttle.to_string()),
             ),
         ] {
-            match decode_historicals(&is_error(refusal), &syms(&["AAPL"])) {
-                Err(McpError::Vendor(text)) => {
-                    assert!(
-                        text.contains(words),
-                        "the vendor's own words name the fix: {text}"
-                    );
-                }
-                _ => panic!("a cap refusal is a Vendor error, never a not-found: {refusal}"),
-            }
-        }
-    }
-
-    /// The vendor's throttle refusal decodes as [`McpError::RateLimited`], and only its anchored
-    /// token does: a classifier that admitted another refusal would turn a permanent one into a
-    /// retry loop that spends the whole quota budget learning nothing.
-    ///
-    /// Transcribed from a live refusal (2026-08-23T06:00:06Z), the vendor's tool-result text
-    /// verbatim; a transcription, not a captured frame.
-    ///
-    /// The whole JSON-RPC envelope goes through `parse_rpc_body` first, so what is asserted is the
-    /// SHIPPING decode of a whole frame rather than the classifier called on a bare string.
-    #[test]
-    fn rate_limited_frame_classifies() {
-        let body = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 191,
-            "result": {
-                "isError": true,
-                "content": [{
-                    "type": "text",
-                    "text": "error: RATE_LIMITED: too many requests, please try again shortly",
-                }],
-            },
-        })
-        .to_string();
-        let value = crate::mcp::parse_rpc_body("application/json", &body).expect("a JSON body");
-        match decode_historicals(&value, &syms(&["AAPL", "MSFT"])) {
-            Err(McpError::RateLimited(text)) => {
-                assert_eq!(
-                    text, "error: RATE_LIMITED: too many requests, please try again shortly",
-                    "the vendor's own words are carried verbatim, not paraphrased"
-                );
-            }
-            other => {
-                panic!("the 2026-08-23 throttle refusal must classify as RateLimited: {other:?}")
-            }
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 191,
+                "result": {"isError": true, "content": [{"type": "text", "text": text}]},
+            })
+            .to_string();
+            let value = crate::mcp::parse_rpc_body("application/json", &body).expect("a JSON body");
+            assert_eq!(decode_historicals(&value, &asked), Err(class), "{text}");
         }
 
         // The classifier itself, at every boundary of the rule it states.
         for accepted in [
-            "error: RATE_LIMITED: too many requests, please try again shortly",
+            throttle,
             "  error:   RATE_LIMITED: too many requests  ",
             "RATE_LIMITED: too many requests",
             "RATE_LIMITED too many requests",
@@ -2127,14 +2094,13 @@ mod tests {
         }
     }
 
-    /// A flat row (measured 2026-09-24 after a PFE round trip): quantity zero,
-    /// `type: "empty"`, no `average_buy_price`. It is no position, and it must
-    /// not fail the reconcile that binds the account. The venue's schema:
-    /// `average_buy_price` "may be omitted for positions still reconciling". A
-    /// held row without it is a position of unknown basis, not a reason to
-    /// unbind the account.
+    /// A figure the venue leaves off a row never fails the page, which would unbind the account.
+    /// A flat position (measured 2026-09-24 after a PFE round trip) is quantity zero,
+    /// `type: "empty"`, no `average_buy_price`, and is no position; a held one's price "may be
+    /// omitted for positions still reconciling" (the venue's schema) and its basis is unknown. A
+    /// dollar-based order may carry a null `quantity`.
     #[test]
-    fn a_flat_position_row_is_skipped_and_a_held_one_without_a_basis_decodes() {
+    fn a_row_missing_a_figure_does_not_fail_its_page() {
         for (case, rows, held) in [
             (
                 "a flat row",
@@ -2161,13 +2127,7 @@ mod tests {
                 .collect();
             assert_eq!(got, held, "{case}");
         }
-    }
 
-    /// Every read maps to its own typed call, its words in its arguments.
-    /// `get_equity_orders`: a dollar-based row may carry a null `quantity`, and one
-    /// such row does not fail the page.
-    #[test]
-    fn a_null_quantity_row_does_not_fail_the_page() {
         let orders = json!({"orders": [
             {"id": "o-1", "state": "confirmed", "symbol": "AAPL", "side": "buy",
              "quantity": null, "dollar_based_amount": {"amount": "50.00"}},

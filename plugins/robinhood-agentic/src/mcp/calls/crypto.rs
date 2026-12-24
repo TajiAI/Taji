@@ -375,18 +375,6 @@ mod tests {
         RhsAccount::new("999000006").expect("a fake numeric account")
     }
 
-    /// The crypto account word is numeric; the equity one is not, and mixing them
-    /// is a silent mis-route the type refuses.
-    #[test]
-    fn an_rhs_account_is_digits() {
-        assert_eq!(
-            RhsAccount::new("RH1EXAMPLE01").unwrap_err(),
-            "****LE01 is not an rhs_account_number"
-        );
-        assert!(RhsAccount::new("").is_err());
-        assert_eq!(account().as_str(), "999000006");
-    }
-
     /// Quantity and notional are the two arms of ONE field, so a body can never
     /// carry both — the schema's "exactly one" rule, as a type.
     #[test]

@@ -349,56 +349,44 @@ async fn warm() {
     no_writes(&sent);
 }
 
-/// The DCR POST answered with a redirect is that answer.
+/// A redirect is each client's answer, and nothing is sent on: not the registration, not the
+/// grant's refresh token, not a `tools/call`'s bearer.
 #[tokio::test]
-async fn a_registration_redirect_is_not_followed() {
-    let up = Upstream::start().await;
-    up.redirect(307, &format!("{}/elsewhere", up.http())).await;
-    up.answer(200, &json!({"client_id": CLIENT}).to_string())
-        .await;
-    let got = authorize::register_at(
-        &format!("{}/oauth/trading/register", up.http()),
-        "http://127.0.0.1:1/callback",
-    )
-    .await;
-    assert!(got.is_err(), "the redirect was followed");
-    let sent = up.sent().await;
-    assert_eq!(sent.len(), 1, "one request, never the redirect's");
-    no_writes(&sent);
-}
-
-/// The refresh grant answered with a redirect is that answer: the refresh
-/// token is not sent on.
-#[tokio::test]
-async fn a_grant_redirect_is_not_followed() {
-    let up = Upstream::start().await;
-    up.redirect(307, &format!("{}/elsewhere", up.http())).await;
-    up.answer(200, &granted(ACCESS_ONE, Some(REFRESH_TWO), 502_819))
-        .await;
-    let got = session(&up).access_token().await;
-    assert!(matches!(got, Err(McpError::Transport(_))), "{got:?}");
-    let sent = up.sent().await;
-    assert_eq!(sent.len(), 1, "one request, never the redirect's");
-    no_writes(&sent);
-}
-
-/// A `tools/call` answered with a redirect is that answer: the bearer is not
-/// sent on.
-#[tokio::test]
-async fn a_read_redirect_is_not_followed() {
-    let up = Upstream::start().await;
-    up.answer(200, &granted(ACCESS_ONE, Some(REFRESH_TWO), 502_819))
-        .await;
-    handshake(&up).await;
-    up.redirect(307, &format!("{}/elsewhere", up.http())).await;
-    up.answer(200, &accounts()).await;
-    let got = session(&up).accounts().await;
-    assert!(matches!(got, Err(McpError::Transport(_))), "{got:?}");
-    let sent = up.sent().await;
-    assert_eq!(
-        sent.len(),
-        4,
-        "the grant, the handshake, one call, never the redirect's"
-    );
-    no_writes(&sent);
+async fn no_client_follows_a_redirect() {
+    let registered = json!({"client_id": CLIENT}).to_string();
+    let grant = granted(ACCESS_ONE, Some(REFRESH_TWO), 502_819);
+    for (client, elsewhere, requests) in [
+        ("the registration", &registered, 1),
+        ("the grant", &grant, 1),
+        ("a read, after its grant and handshake", &accounts(), 4),
+    ] {
+        let up = Upstream::start().await;
+        if requests == 4 {
+            up.answer(200, &grant).await;
+            handshake(&up).await;
+        }
+        up.redirect(307, &format!("{}/elsewhere", up.http())).await;
+        up.answer(200, elsewhere).await;
+        match client {
+            "the registration" => {
+                let got = authorize::register_at(
+                    &format!("{}/oauth/trading/register", up.http()),
+                    "http://127.0.0.1:1/callback",
+                )
+                .await;
+                assert!(got.is_err(), "the redirect was followed");
+            }
+            "the grant" => {
+                let got = session(&up).access_token().await;
+                assert!(matches!(got, Err(McpError::Transport(_))), "{got:?}");
+            }
+            _ => {
+                let got = session(&up).accounts().await;
+                assert!(matches!(got, Err(McpError::Transport(_))), "{got:?}");
+            }
+        }
+        let sent = up.sent().await;
+        assert_eq!(sent.len(), requests, "{client}: never the redirect's");
+        no_writes(&sent);
+    }
 }

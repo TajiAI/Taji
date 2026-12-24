@@ -140,9 +140,11 @@ mod tests {
         ]}))
     }
 
-    /// Each declared list is the slug of a stock list's name as read.
+    /// A list is asked by its name's slug, kebab-cased, as each declared one is of a stock list's
+    /// name as read: the slug resolves to the first such list's id, and an unknown one is refused
+    /// by name.
     #[test]
-    fn a_slug_is_the_kebab_cased_name_as_every_declared_list_is() {
+    fn a_list_is_asked_by_the_slug_of_its_name() {
         for (name, said) in [
             ("Synthetic Movers", "synthetic-movers"),
             ("  Test & Co.: Top-100! ", "test-co-top-100"),
@@ -175,10 +177,7 @@ mod tests {
         ];
         let slugs: Vec<_> = names.iter().map(|n| slug(n)).collect();
         assert_eq!(slugs, NAMED_LISTS);
-    }
 
-    #[test]
-    fn popular_lists_resolve_a_slug_to_its_id_and_refuse_an_unknown_one_naming_it() {
         let lists = lists();
         assert_eq!(resolve(&lists, "synthetic-movers").unwrap(), "id-1");
         assert_eq!(resolve(&lists, "test-co-top-100").unwrap(), "id-2");
