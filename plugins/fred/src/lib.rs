@@ -590,8 +590,8 @@ mod tests {
         }
         let c = client(&server);
         let refused = c.get("a", &[]).await.unwrap_err();
-        assert!(matches!(&refused, FredError::Refused(m) if m.contains("not registered")));
         assert!(!format!("{refused} {refused:?} {c:?}").contains(KEY));
+        assert!(matches!(&refused, FredError::Refused(m) if m.contains("not registered")));
         let e = Client::new(login(KEY), "http://127.0.0.1:1")
             .check()
             .await

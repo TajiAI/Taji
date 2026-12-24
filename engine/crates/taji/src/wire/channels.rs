@@ -3289,7 +3289,7 @@ mod tests {
         let (status, _) = post(
             &rig,
             "link",
-            json!({ "channel": "keyed", "token": "t1", "phone": "15550000123" }),
+            json!({ "channel": "keyed", "token": "t2", "phone": "15550000123" }),
         );
         assert_eq!(status, 200);
         // A blank aside is none, and a stray key or a non-string aside is still refused.
@@ -3314,8 +3314,8 @@ mod tests {
                 { "token": "t1" },
                 { "token": "t1" },
                 { "token": "t1" },
-                { "token": "t1", "phone": "15550000123" },
-                { "token": "t1" },
+                { "token": "t2", "phone": "15550000123" },
+                { "token": "t2" },
             ])
         );
     }

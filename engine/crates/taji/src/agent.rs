@@ -11102,8 +11102,8 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","c
                 r#"read l; echo '{{"jsonrpc":"2.0","id":{id},"result":{{"sessions":[{{"sessionId":"a","cwd":"x","title":"{title}","updatedAt":"2026-10-14T01:00:00Z"}}]}}}}'"#
             )
         };
-        let mut lists = vec![list(1, "the agents"), list(2, "the agents")];
-        lists.extend((3..=7).map(|id| list(id, "the agents renamed")));
+        let mut lists: Vec<_> = (1..=6).map(|id| list(id, "the agents")).collect();
+        lists.push(list(7, "the agents renamed"));
         let agent = on(&lists.join("\n"));
         let title = |agent: &Agent| body(&agent.chats("d1"))[0]["title"].clone();
         let rename = |agent: &Agent, session: &str, title: &str| {
@@ -11118,7 +11118,7 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","c
         assert_eq!(title(&agent), "Levels");
         assert_eq!(saved(&agent)["titles"], json!({ "a": "Levels" }));
         assert_eq!(rename(&agent, "a", ""), 200);
-        assert_eq!(title(&agent), "the agents renamed");
+        assert_eq!(title(&agent), "the agents");
         assert_eq!(rename(&agent, "b", "x"), 404);
         assert_eq!(rename(&agent, "a", "Levels"), 200);
         assert_eq!(title(&agent), "Levels");

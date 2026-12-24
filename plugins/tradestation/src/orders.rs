@@ -4538,12 +4538,16 @@ mod tests {
             "CensusIntegrationContext",
             vec!["CensusIntegrationKey".to_string()],
         );
+        parse_position_row(&serde_json::json!({"Symbol": "AMDY", "Quantity": "1", "LongShort": "Long", "AveragePrice": "10", "CensusIntegrationKey": 1}))
+            .expect("a row");
         let seen = WARNED_UNKNOWN_KEYS.get().expect("the set");
         let seen = seen.lock().expect("the keys");
-        assert!(
-            seen.contains("CensusIntegrationContext::CensusIntegrationKey"),
-            "{seen:?}"
-        );
+        for key in [
+            "CensusIntegrationContext::CensusIntegrationKey",
+            "PositionRow::CensusIntegrationKey",
+        ] {
+            assert!(seen.contains(key), "{key}: {seen:?}");
+        }
     }
 
     // -------------------------------------------------- normalize_state --
@@ -5519,7 +5523,7 @@ mod tests {
             assert!(format!("{err}").contains(field), "{field}: {err}");
         }
         undated.legs[0].exec_quantity = "0".to_string();
-        let legs = build_legs(&undated, ExecutionSynthesis::Working).unwrap();
+        let legs = build_legs(&undated, ExecutionSynthesis::CompleteFill).unwrap();
         assert!(legs[0].executions.is_empty());
     }
 

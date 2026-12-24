@@ -4007,7 +4007,7 @@ pub(crate) mod tests {
 
     /// The hub joins a list a symbol at a time, tens of ms apart (120
     /// equities joined over 10 s on SIM, 2026-10-19): joins closer than the
-    /// window cost one open for each hundred symbols, however long they run.
+    /// window cost one open for each hundred symbols.
     #[tokio::test(start_paused = true)]
     async fn joins_inside_the_window_open_once_for_each_hundred_symbols() {
         let named = |n: usize| -> Vec<String> { (0..n).map(|n| format!("S{n:03}")).collect() };
@@ -4461,7 +4461,7 @@ pub(crate) mod tests {
 
         let body = json!({"Quotes": [], "Errors": [{"Symbol": "NOPE", "Error": "INVALID SYMBOL"}]});
         let err = answered(&body, "NOPE").expect_err("refused");
-        assert!(err.to_string().contains("NOPE"), "{err}");
+        assert!(err.to_string().contains("refused NOPE"), "{err}");
     }
 
     /// AAPL shaped as SIM's 2026-09-23 answer, its figures made up.

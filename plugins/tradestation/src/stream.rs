@@ -203,7 +203,7 @@ mod tests {
                 2,
             ),
             ("one byte at a time", format!("{BAR}\n"), 1, 1),
-            ("CRLF line endings", format!("{BAR}\r\n"), usize::MAX, 1),
+            ("CRLF line endings", format!("\r\n{BAR}\r\n"), usize::MAX, 1),
             ("blank lines", format!("\n\n{BAR}\n\n"), usize::MAX, 1),
         ] {
             let mut r = FrameReader::new();

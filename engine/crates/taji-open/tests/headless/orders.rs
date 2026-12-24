@@ -369,15 +369,12 @@ fn reprice() {
     assert_eq!(row["price_now"], "51", "{row}");
 }
 
-/// Nothing runs that Quit would stop. A market buy, closed and bought again then
-/// reversed, read back off the account, the positions stream, its trades and
-/// analytics and the book; the sim refuses exercise.
+/// A market buy, closed and bought again then reversed, read back off the
+/// account, the positions stream, its trades and analytics and the book; the
+/// sim refuses exercise. Nothing runs that Quit would stop.
 #[test]
 fn positions() {
     let kernel = boot();
-    let (code, busy) = kernel.json("GET", "/read/busy", "");
-    assert_eq!((code, busy), (200, json!({ "running": [], "held": [] })));
-
     kernel.market("buy", "2");
     let held = kernel.position("2");
     let row = &held["positions"][0];
@@ -447,6 +444,9 @@ fn positions() {
     );
     assert_eq!(code, 409, "{said}");
     assert_eq!(said["error"], "unsupported", "{said}");
+
+    let (code, busy) = kernel.json("GET", "/read/busy", "");
+    assert_eq!((code, busy), (200, json!({ "running": [], "held": [] })));
 }
 
 /// A plan over held shares: opened, armed as an OCO pair at the venue, disarmed

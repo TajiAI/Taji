@@ -2328,6 +2328,8 @@ pub(crate) mod tests {
                 Err(Miss::Refused),
                 "{name}"
             );
+            // Off the closed list too, so the press alone would not miss its word.
+            assert!(never(&n), "{name}");
         }
         // A ticker that reads as a never word, in a symbol button's place.
         let ns = chart(UNLINKED, "TRADE");
