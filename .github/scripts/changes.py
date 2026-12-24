@@ -68,16 +68,15 @@ SCRIPTS_TESTED_ELSEWHERE = tuple(SCRIPTS + name for name in (
 PYTHON_SH = SCRIPTS + "python.sh"
 # The tools each release left (src/made.rs).
 MADE = "engine/crates/taji/tests/fixtures/made/"
-# RUST_ONLY's that a TypeScript test reads, so `bun test --changed` misses them: `window/test/packaging.test.ts` reads
-# stage.sh and package.sh; `agent/src/mcp/skill.test.ts` the skill and the SDK sources its references are held to;
-# `eject.test.ts`, `entries.test.ts` and `kit.runtime.test.tsx` the pane each release left; boundaries.test.ts every `.sh`,
-# and the docs' `.py`, for the clock; and `make test` runs bundle.test.ts, in no package `--changed` reaches.
+# RUST_ONLY's that a TypeScript test reads: `window/test/packaging.test.ts` reads stage.sh and package.sh; `agent/src/mcp/skill.test.ts`
+# the skill and the SDK sources its references are held to; `eject.test.ts` how the kernel checks a pane; it, `entries.test.ts` and
+# `kit.runtime.test.tsx` the pane each release left; boundaries.test.ts every `.sh`, and the docs' `.py`, for the clock.
 # changes_test.py finds a path missing here.
 TS_READS = (
     "*.sh", SCRIPTS + "bundle.ts", SCRIPTS + "*.test.ts", "agent/skills/*", "substrate/taji-sdk/src/*", "packages/taji-py/src/taji/__init__.py",
     "packages/taji-py/src/taji/net.py", "engine/crates/taji/tests/fixtures/*", "engine/crates/taji/src/agent_tools.json",
     "engine/crates/taji/src/wire/mod.rs", "engine/crates/taji-pane-layout/src/settings.rs", "engine/crates/taji-script/build.rs",
-    "engine/crates/taji/src/resources.rs", "substrate/taji-python/requirements.lock", "docs/plugins/window.md", "docs/guide/app.md",
+    "engine/crates/taji/src/resources.rs", "engine/crates/taji-host/src/lint.rs", "engine/crates/taji-host/src/pane.js", "substrate/taji-python/requirements.lock", "docs/plugins/window.md", "docs/guide/app.md",
     "docs/reference/compatibility.md", "docs/*.py", "ui/mock/app/site/zones.rs",
 )
 # The sidecars example: its own workspace, which sidecar_gate.sh builds and boots.
