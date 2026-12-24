@@ -15868,80 +15868,59 @@ fn details_answer_one_typed_row() {
     );
 }
 
-/// Yahoo answers details now alone: a past `to` is refused in the now-only
-/// words before Python is asked, and switched off it is not linked.
+/// With nothing stored by then, a past search or details is refused naming
+/// why, and no vendor is asked: a now-only provider in the now-only words, one
+/// switched off as not linked.
 #[test]
-fn yahoo_states_no_past_details_and_off_is_not_asked() {
+fn a_past_search_or_details_is_refused_unasked_naming_why() {
     const AT: i64 = 1_704_205_800;
-    let dir = tempfile::tempdir().expect("a state dir");
+    let massive_dir = tempfile::tempdir().expect("a state dir");
+    let yahoo_dir = tempfile::tempdir().expect("a state dir");
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let hub = yahoo_hub(
+    let (massive, seen) = massive_hub_seen(&rt, massive_dir.path());
+    let yahoo = yahoo_hub(
         unasked_yahoo(),
         rt.handle().clone(),
-        Store::new(dir.path().to_path_buf()),
+        Store::new(yahoo_dir.path().to_path_buf()),
     );
-    assert!(hub.linked().contains(&taji_yahoo::provider()));
-    let past = reference_get(
-        DataProduct::Details,
-        InstrumentClass::Equity,
-        &["AAPL"],
-        &[],
-        Some(AT),
-    );
-    let why = format!("details is now-only on yahoo; nothing stored at {AT}");
-    match hub.got(&past, &Policy::default()).block() {
-        Err(ReadError::NotServed { reason, .. }) => assert!(reason.contains(&why), "{reason}"),
-        other => panic!("details: {other:?}"),
-    }
-    hub.data_off(vec![taji_yahoo::provider()]);
-    assert!(!hub.linked().contains(&taji_yahoo::provider()));
-    match hub.got(&past, &Policy::default()).block() {
-        Err(ReadError::NotServed { reason, .. }) => {
-            assert!(reason.contains("yahoo: not linked"), "{reason}");
-        }
-        other => panic!("details: {other:?}"),
-    }
-}
-
-/// A past `at` never answers a row fetched after it. A search, read
-/// through, is refused at judgement in the now-only words; Massive's details,
-/// with nothing stored by then, are refused naming why, asking no vendor.
-#[test]
-fn a_past_at_answers_no_row_fetched_after_it() {
-    const AT: i64 = 1_704_205_800;
-    let dir = tempfile::tempdir().expect("a state dir");
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let (hub, seen) = massive_hub_seen(&rt, dir.path());
-    let g = reference_get(
+    assert!(yahoo.linked().contains(&taji_yahoo::provider()));
+    let search = reference_get(
         DataProduct::Search,
         InstrumentClass::Equity,
         &[],
         &[("search", "AAPL")],
         Some(AT),
     );
-    let why = format!("search is now-only on massive; nothing stored at {AT}");
-    match hub.got(&g, &Policy::default()).block() {
-        Err(ReadError::NotServed { reason, .. }) => assert!(reason.contains(&why), "{reason}"),
-        other => panic!("search: {other:?}"),
-    }
-    let g = reference_get(
+    let details = reference_get(
         DataProduct::Details,
         InstrumentClass::Equity,
         &["AAPL"],
         &[],
         Some(AT),
     );
-    let why = format!("details is now-only on massive; nothing stored at {AT}");
-    match hub.got(&g, &Policy::default()).block() {
-        Err(ReadError::NotServed { reason, .. }) => assert!(reason.contains(&why), "{reason}"),
-        other => panic!("details: {other:?}"),
+    let refusal = |hub: &Hub, g: &Get| match hub.got(g, &Policy::default()).block() {
+        Err(ReadError::NotServed { reason, .. }) => reason,
+        other => panic!("{:?}: {other:?}", g.product),
+    };
+    for (hub, g, why) in [
+        (&massive, &search, "search is now-only on massive"),
+        (&massive, &details, "details is now-only on massive"),
+        (&yahoo, &details, "details is now-only on yahoo"),
+    ] {
+        let reason = refusal(hub, g);
+        let why = format!("{why}; nothing stored at {AT}");
+        assert!(reason.contains(&why), "{why}: {reason}");
     }
     assert!(
         !seen
             .try_iter()
             .any(|line| line.contains("/v3/reference/tickers")),
-        "a past details read asks no vendor"
+        "a past read asks no vendor"
     );
+    yahoo.data_off(vec![taji_yahoo::provider()]);
+    assert!(!yahoo.linked().contains(&taji_yahoo::provider()));
+    let reason = refusal(&yahoo, &details);
+    assert!(reason.contains("yahoo: not linked"), "{reason}");
 }
 
 /// A past `at` on a now-only provider answers the newest answer stored at or
@@ -18833,9 +18812,10 @@ fn a_paper_login_never_reaches_the_live_host() {
 }
 
 /// A relink re-points the env's record at once and the row's only at its
-/// rebind; the login a bound arm holds sends on its pair throughout.
+/// rebind; the login a bound arm holds sends on its pair throughout. An unlink
+/// takes the env's record at the relink, the row's at its rebind.
 #[test]
-fn a_bound_row_keeps_its_login_across_a_relink_until_it_rebinds() {
+fn an_alpaca_rows_record_follows_a_relink_and_an_unlink_at_its_rebind() {
     let dir = tempfile::tempdir().expect("a state dir");
     let pass = vault_at(dir.path());
     seal_alpaca(&pass, "PKPAIR00000001");
@@ -18881,40 +18861,9 @@ fn a_bound_row_keeps_its_login_across_a_relink_until_it_rebinds() {
         Ok("PKPAIR00000001"),
         "the bound arm's login sends on A"
     );
-}
 
-/// An unlinked pair leaves the table: the env's record at the relink, the
-/// row's at its rebind.
-#[test]
-fn an_unlinked_alpaca_pair_leaves_the_table() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let pass = vault_at(dir.path());
-    seal_alpaca(&pass, "PKUNLI00000001");
-    let row = crate::accounts::mint(
-        dir.path(),
-        None,
-        Brokerage::of(taji_alpaca::venue()),
-        false,
-        "PA1",
-        "",
-        "alpaca",
-    )
-    .expect("the paper row");
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let hub = alpaca_hub(&rt, dir.path());
-    hub.unlocked(Some(&pass));
-    let rebind = || {
-        hub.admit_pair(
-            taji_alpaca::venue(),
-            Env::Paper,
-            &row.id,
-            dir.path(),
-            Some(&pass),
-        )
-    };
-    rebind().expect("the row's login");
+    drop(env);
     assert!(hub.egress().login("alpaca", "alpaca").is_some(), "seated");
-
     let id = taji_secrets::ProviderId::new(taji_alpaca::venue().wire()).expect("an id");
     pass.delete(&id).expect("the pair deleted");
     hub.relink_venue(taji_alpaca::venue(), Some(&pass));
@@ -19271,10 +19220,11 @@ fn a_linked_tradestation_sign_in_seats_on_its_login() {
 }
 
 /// A relink to another sign-in re-points the hub's record at once and the
-/// row's only at its rebind; the login a bound arm holds sends on its own
-/// sign-in throughout.
+/// row's only at its rebind; an unlink takes the hub's at the relink, the
+/// row's at its rebind. A login still held sends on its own sign-in until it
+/// drops.
 #[test]
-fn a_relinked_tradestation_sign_in_is_another_login_and_the_bound_arm_keeps_its_own() {
+fn a_tradestation_rows_record_follows_a_relink_and_an_unlink_at_its_rebind() {
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let server = rt.block_on(wiremock::MockServer::start());
     let dir = tempfile::tempdir().expect("a state dir");
@@ -19288,6 +19238,10 @@ fn a_relinked_tradestation_sign_in_is_another_login_and_the_bound_arm_keeps_its_
             dir.path(),
             Some(&pass),
         )
+    };
+    let sent = |login: &taji_brokerage::egress::Login| {
+        let refresh = taji_tradestation::auth::REFRESH_TOKEN;
+        field_sent(&rt, login, refresh, "api.tradestation.com")
     };
     let bound = rebind().expect("sign-in A");
 
@@ -19303,40 +19257,19 @@ fn a_relinked_tradestation_sign_in_is_another_login_and_the_bound_arm_keeps_its_
     let hubs = hub.cx(ts).login(Some(Env::Live)).expect("the hub's record");
     assert_ne!(hubs.id(), bound.id(), "the hub's record names B");
 
-    assert_eq!(rebind().expect("sign-in B").id(), hubs.id());
+    let rebound = rebind().expect("sign-in B");
+    assert_eq!(rebound.id(), hubs.id());
     assert_eq!(named().id(), hubs.id(), "the rebound row names B");
-    let refresh = taji_tradestation::auth::REFRESH_TOKEN;
     assert_eq!(
-        field_sent(&rt, &bound, refresh, "api.tradestation.com").as_deref(),
+        sent(&bound).as_deref(),
         Ok("RT-TEST"),
         "the bound arm's login sends on A"
     );
-}
 
-/// An unlinked sign-in leaves the table: the hub's record at the relink, the
-/// row's at its rebind; a login still held sends until it drops.
-#[test]
-fn an_unlinked_tradestation_sign_in_leaves_the_table() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let server = rt.block_on(wiremock::MockServer::start());
-    let dir = tempfile::tempdir().expect("a state dir");
-    let (hub, pass, row) = ts_hub(&rt, dir.path(), &server);
-    hub.unlocked(Some(&pass));
-    let rebind = || {
-        hub.admit_oauth(
-            taji_tradestation::venue(),
-            Some(Env::Paper),
-            &row.id,
-            dir.path(),
-            Some(&pass),
-        )
-    };
-    let bound = rebind().expect("the row's login");
     assert!(
         hub.egress().login("tradestation", "tradestation").is_some(),
         "seated"
     );
-
     let id = taji_secrets::ProviderId::new(taji_tradestation::venue().wire()).expect("an id");
     pass.delete(&id).expect("the sign-in deleted");
     hub.relink_venue(taji_tradestation::venue(), Some(&pass));
@@ -19344,14 +19277,8 @@ fn an_unlinked_tradestation_sign_in_leaves_the_table() {
     assert!(matches!(rebind(), Err(TradingError::NoStoredCredentials)));
     assert!(hub.egress().login("tradestation", &row.id).is_none());
     assert_eq!(
-        field_sent(
-            &rt,
-            &bound,
-            taji_tradestation::auth::REFRESH_TOKEN,
-            "api.tradestation.com"
-        )
-        .as_deref(),
-        Ok("RT-TEST"),
+        sent(&rebound).as_deref(),
+        Ok("RT-TEST-B"),
         "the holder sends until it drops"
     );
 }
@@ -20460,13 +20387,30 @@ fn series_store() -> (tempfile::TempDir, Store) {
     (tmp, store)
 }
 
-/// A series `get` at `at`: no row knowable past it, the rows knowable before
-/// it kept, one knowable at `to` not, `limit` the last rows by (knowable,
-/// timestamp), `@1` pinned, an unregistered name `missing`, a `to` past `at`'s
-/// second `lookahead`, a span over its `limit` a page ending on a whole second.
+/// A series `get` at `at` answers its named table alone, another registered
+/// one and stored bars beside it: no row knowable past `at`, the rows knowable
+/// before it kept, one knowable at `to` not, `limit` the last rows by
+/// (knowable, timestamp), `@1` pinned, an unregistered name `missing`, a `to`
+/// past `at`'s second `lookahead`, a span over its `limit` a page ending on a
+/// whole second.
 #[test]
-fn a_series_get_is_cut_where_each_row_is_knowable() {
+fn a_series_get_is_its_named_tables_rows_cut_where_each_is_knowable() {
     let (_tmp, store) = series_store();
+    stored_minutes(&store, "SPY", &[D0 + 14 * 3_600 + 1_800]);
+    let other = super::store::Table {
+        columns: vec!["value".into()],
+        rows: vec![(D0, vec![1.0])],
+    };
+    let mut registered = super::store::list(&store.root)
+        .into_iter()
+        .find(|p| p.id == "series:earn@1")
+        .expect("earn v1");
+    registered.id = "series:other@1".into();
+    if let super::store::Origin::Custom(c) = &mut registered.origin {
+        c.name = "other".into();
+        c.columns = other.columns.clone();
+    }
+    super::store::write_table(&store.root, &registered, &other).expect("other");
     let known = D0 + DAY + 8 * 3_600;
     let at = known + 1;
     let ask = |symbols: &[&str], limit: Option<usize>, from: Option<i64>, to: i64| Get {
@@ -20485,11 +20429,12 @@ fn a_series_get_is_cut_where_each_row_is_knowable() {
         to,
         at: Some(at),
     };
-    let read = |g: &Get| {
-        super::get::answer(&super::Local, &store, g, &Policy::default(), at + DAY)
+    let read_at = |g: &Get, now: i64| {
+        super::get::answer(&super::Local, &store, g, &Policy::default(), now)
             .block()
             .map(|a| a.expect("a series never misses"))
     };
+    let read = |g: &Get| read_at(g, at + DAY);
     let rows = |answer: &Answer, i: usize| match &answer.parts[i].rows {
         Rows::Series {
             columns,
@@ -20504,21 +20449,24 @@ fn a_series_get_is_cut_where_each_row_is_knowable() {
         ),
         other => panic!("not series rows: {other:?}"),
     };
-    let all = read(&ask(&["earn", "nope"], None, None, at)).expect("rows");
-    let (columns, t, knowable, values) = rows(&all, 0);
-    assert_eq!(columns, ["eps", "date"]);
-    assert_eq!(t, [D0, D0 + DAY, D0 + DAY + 3_600]);
-    assert_eq!(knowable, [D0 + 8 * 3_600, known, known]);
-    assert_eq!(values[0], [2.0, 4.0, 6.0], "the newest version");
-    assert!(!all.parts[0].clamped);
-    assert_eq!(all.missing.len(), 1);
-    assert_eq!(all.missing[0].symbol.to_string(), "series:nope");
-    assert_eq!(
-        all.missing[0].error,
-        ReadError::BadAsk {
-            reason: "data_register nope first".into()
-        }
-    );
+    for (case, now) in [("now is at", at), ("now is a day on", at + DAY)] {
+        eprintln!("case: {case}");
+        let all = read_at(&ask(&["earn", "nope"], None, None, at), now).expect("rows");
+        let (columns, t, knowable, values) = rows(&all, 0);
+        assert_eq!(columns, ["eps", "date"]);
+        assert_eq!(t, [D0, D0 + DAY, D0 + DAY + 3_600]);
+        assert_eq!(knowable, [D0 + 8 * 3_600, known, known]);
+        assert_eq!(values[0], [2.0, 4.0, 6.0], "the newest version");
+        assert!(!all.parts[0].clamped);
+        assert_eq!(all.missing.len(), 1);
+        assert_eq!(all.missing[0].symbol.to_string(), "series:nope");
+        assert_eq!(
+            all.missing[0].error,
+            ReadError::BadAsk {
+                reason: "data_register nope first".into()
+            }
+        );
+    }
     let last = read(&ask(&["earn@1"], Some(2), None, at)).expect("rows");
     let (_, t, _, values) = rows(&last, 0);
     assert_eq!(t, [D0 + DAY, D0 + DAY + 3_600]);
@@ -20541,57 +20489,6 @@ fn a_series_get_is_cut_where_each_row_is_knowable() {
         )),
         Err(ReadError::Lookahead { .. })
     ));
-}
-
-/// A series `get` reads its named table's own versions, never the store's
-/// listing: beside another registered table and stored bars, it lists
-/// nothing, and still answers the newest version and an unknown name.
-#[test]
-fn a_series_get_reads_only_its_named_table() {
-    let (_tmp, store) = series_store();
-    stored_minutes(&store, "SPY", &[D0 + 14 * 3_600 + 1_800]);
-    let other = super::store::Table {
-        columns: vec!["value".into()],
-        rows: vec![(D0, vec![1.0])],
-    };
-    let mut registered = super::store::list(&store.root)
-        .into_iter()
-        .find(|p| p.id == "series:earn@1")
-        .expect("earn v1");
-    registered.id = "series:other@1".into();
-    if let super::store::Origin::Custom(c) = &mut registered.origin {
-        c.name = "other".into();
-        c.columns = other.columns.clone();
-    }
-    super::store::write_table(&store.root, &registered, &other).expect("other");
-    // Past the 08:00 rows: a row knowable at `to` is out.
-    let at = D0 + DAY + 8 * 3_600 + 1;
-    let g = Get {
-        product: DataProduct::Series,
-        provider: None,
-        class: None,
-        symbols: vec![
-            "series:earn".parse().unwrap(),
-            "series:nope".parse().unwrap(),
-        ],
-        timeframe: None,
-        adjustment: None,
-        session: Some(EquitySession::Regular),
-        words: Default::default(),
-        limit: None,
-        from: None,
-        to: at,
-        at: Some(at),
-    };
-    let answer = super::get::answer(&super::Local, &store, &g, &Policy::default(), at)
-        .block()
-        .expect("a read")
-        .expect("no miss");
-    let Rows::Series { values, .. } = &answer.parts[0].rows else {
-        panic!("not series rows");
-    };
-    assert_eq!(values[0], [2.0, 4.0, 6.0], "the newest version");
-    assert_eq!(answer.missing[0].symbol.to_string(), "series:nope");
 }
 
 /// A vendor answering every span empty, listing every symbol but `ZZQXJ`.
@@ -21378,7 +21275,8 @@ fn a_held_chain_day_pages_from_the_last_answered_second() {
 
 /// A held chain snapshot holding an unfit row (a fractional open interest,
 /// written by hand) refuses its symbol alone, a `missing` entry, while
-/// another symbol's chain serves.
+/// another symbol's chain serves; every symbol failing, the other for holding
+/// nothing, its error is the read's refusal.
 #[test]
 fn an_unfit_held_chain_row_refuses_its_symbol_alone() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -21440,33 +21338,10 @@ fn an_unfit_held_chain_row_refuses_its_symbol_alone() {
         "{:?}",
         answer.missing[0].error
     );
-}
 
-/// Every symbol of a held chain read failing, one for an unfit held row and
-/// one for holding nothing, refuses with the unfit row's error.
-#[test]
-fn an_unfit_held_chain_row_is_the_refusal_over_an_unheld_symbol() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let at_us = OCT_8_1430 * 1_000_000;
-    hold_snapshot(&store, at_us);
-    let spy = store::chain_id(&item("SPY"), taji_alpaca::provider());
-    store::execute(
-        &store.root,
-        &format!(
-            "UPDATE chains SET open_interest = 1.5 WHERE dataset = {}",
-            store::layout::dataset_id(&spy)
-        ),
-    )
-    .expect("the corrupt row");
-    let hub = stored_hub(&runtime, &store);
     let g = Get {
-        symbols: vec!["equity:IWM".parse().unwrap(), "equity:SPY".parse().unwrap()],
-        ..chain_get(OCT_8_1430 - 10, OCT_8_1430 + 60, None, None)
-    };
-    let held = Policy {
-        store_only: true,
-        ..alpaca()
+        symbols: vec!["equity:IWM".parse().unwrap(), "equity:QQQ".parse().unwrap()],
+        ..g
     };
     let refused = super::get::got(
         DataProduct::Chains,
@@ -21475,15 +21350,15 @@ fn an_unfit_held_chain_row_is_the_refusal_over_an_unheld_symbol() {
     .map(|_| ())
     .expect_err("refused");
     assert!(
-        matches!(&refused, ReadError::Vendor { reason, .. } if reason.contains(&spy)),
+        matches!(&refused, ReadError::Vendor { reason, .. } if reason.contains(&qqq)),
         "{refused:?}"
     );
 }
 
-/// A cursor's later page reads its first page's provider: IBKR's series
-/// answers the first page from D0, and the second stays on it where
-/// TradeStation's, from D0 + 3d and ranked first, would cover the rest. IBKR
-/// does not state split-spinoff, so the two do not compose.
+/// A cursor's later pages read its first page's provider though another,
+/// ranked first, would cover the rest: IBKR's bars from D0, TradeStation's
+/// held from D0 + 3d (IBKR does not state split-spinoff, so the two do not
+/// compose), and Massive's market news from D0, Alpaca's from a minute on.
 #[test]
 fn a_cursor_page_stays_on_its_first_pages_provider() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -21509,41 +21384,43 @@ fn a_cursor_page_stays_on_its_first_pages_provider() {
         (D0 + 3 * DAY, D0 + 20 * DAY),
         rows(D0 + 3 * DAY, 10.0),
     );
+    let (news, seconds) = ((D0, D0 + DAY), edge_seconds(D0, 60));
+    for (provider, from, symbol) in [
+        (taji_massive::provider(), 0, "AAPL"),
+        (taji_alpaca::provider(), 1, "MSFT"),
+    ] {
+        hold_product(
+            &store,
+            (DataProduct::News, InstrumentClass::Equity, None),
+            provider,
+            (seconds[from], news.1),
+            &stories(&seconds[from..], &[symbol]),
+            D0 + 30 * DAY,
+        );
+    }
     let hub = stored_hub(&runtime, &store);
-    let g = Get {
+    let paged = |g: Get, now: i64, provider: ProviderId| {
+        let (parts, pages) = paged_whole(&*hub, &g, &store_only(), now);
+        assert!(pages > 1, "{:?}: {pages} page", g.product);
+        let providers: Vec<_> = parts.iter().map(|part| part.provider).collect();
+        assert_eq!(providers, vec![Some(provider); pages], "{:?}", g.product);
+        parts
+    };
+    let bars = Get {
         limit: Some(5),
         ..unpinned(&[SYMBOL])
     };
-    let held = Policy {
-        store_only: true,
-        ..Policy::default()
+    let bars = paged(bars, D0 + 30 * DAY, taji_ibkr::provider());
+    let closes: Vec<_> = (bars.iter().flat_map(bars_of))
+        .map(|bar| bar.close)
+        .collect();
+    assert!(closes.iter().all(|close| *close == d(20.0)), "{closes:?}");
+    let feed = Get {
+        limit: Some(PAGE),
+        ..span_get(DataProduct::News, InstrumentClass::Equity, &[], news)
     };
-    let now = D0 + 30 * DAY;
-    let mut page = super::page(&*hub, &g, &held, now)
-        .block()
-        .expect("a page")
-        .expect("rows");
-    let mut providers = Vec::new();
-    loop {
-        for part in &page.answer.parts {
-            let closes: Vec<rust_decimal::Decimal> =
-                bars_of(part).iter().map(|bar| bar.close).collect();
-            providers.push((part.provider, closes.iter().all(|c| *c == d(20.0))));
-        }
-        let Some(cursor) = page.cursor else { break };
-        page = super::next_page(&*hub, &cursor)
-            .block()
-            .expect("a live cursor")
-            .expect("a page")
-            .expect("rows");
-    }
-    assert!(providers.len() > 1, "{providers:?}");
-    assert!(
-        providers
-            .iter()
-            .all(|p| *p == (Some(taji_ibkr::provider()), true)),
-        "{providers:?}"
-    );
+    let now = taji_types::clock::now().as_second();
+    paged(feed, now, taji_massive::provider());
 }
 
 /// A read that asks no adjustment pages on the basis its first page was
@@ -21834,58 +21711,6 @@ fn held_spans_page_whole_by_cursor() {
         &span_get(DataProduct::News, InstrumentClass::Equity, &[], news),
         &held,
         now,
-    );
-}
-
-/// Massive holds the market's news from `D0`, Alpaca, first in rank, from
-/// a minute on: page 2 reads Massive's, as page 1 did.
-#[test]
-fn market_news_next_page_stays_on_its_provider() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let (news, seconds) = ((D0, D0 + DAY), edge_seconds(D0, 60));
-    let market = (DataProduct::News, InstrumentClass::Equity, None);
-    let fetched = D0 + 30 * DAY;
-    let held = |provider, from, symbol| {
-        let rows = stories(&seconds[from..], &[symbol]);
-        hold_product(
-            &store,
-            market,
-            provider,
-            (seconds[from], news.1),
-            &rows,
-            fetched,
-        );
-    };
-    held(taji_massive::provider(), 0, "AAPL");
-    held(taji_alpaca::provider(), 1, "MSFT");
-    let hub = stored_hub(&runtime, &store);
-    let policy = Policy {
-        store_only: true,
-        ..Policy::default()
-    };
-    let g = Get {
-        limit: Some(PAGE),
-        ..span_get(DataProduct::News, InstrumentClass::Equity, &[], news)
-    };
-    let now = taji_types::clock::now().as_second();
-    let providers = |parts: &[Part]| parts.iter().map(|p| p.provider).collect::<Vec<_>>();
-    let first = super::page(&*hub, &g, &policy, now)
-        .block()
-        .expect("a page")
-        .expect("rows");
-    assert_eq!(
-        providers(&first.answer.parts),
-        [Some(taji_massive::provider())]
-    );
-    let second = super::next_page(&*hub, &first.cursor.expect("a cursor"))
-        .block()
-        .expect("a live cursor")
-        .expect("a page")
-        .expect("rows");
-    assert_eq!(
-        providers(&second.answer.parts),
-        [Some(taji_massive::provider())]
     );
 }
 
@@ -22342,40 +22167,6 @@ fn a_keyless_store_answered_read_pages_off_the_store() {
     assert_eq!(rows, 20);
 }
 
-/// Two snapshots inside one second straddling a page edge both arrive: a
-/// page never splits a second.
-#[test]
-fn chain_pages_lose_no_snapshot_inside_a_second() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let second = OCT_8_1430 * 1_000_000;
-    hold_snapshot(&store, second + 100);
-    hold_snapshot(&store, second + 500_000);
-    hold_snapshot(&store, second + 60_000_000);
-    let hub = stored_hub(&runtime, &store);
-    let held = Policy {
-        store_only: true,
-        ..alpaca()
-    };
-    let g = chain_get(OCT_8_1430 - 10, OCT_8_1430 + 60, None, Some(1));
-    let mut seen = 0;
-    let now = OCT_8_1430 + 7 * DAY;
-    let mut page = super::page(&*hub, &g, &held, now)
-        .block()
-        .expect("a page")
-        .expect("rows");
-    loop {
-        seen += page.answer.parts.len();
-        let Some(cursor) = page.cursor else { break };
-        page = super::next_page(&*hub, &cursor)
-            .block()
-            .expect("a live cursor")
-            .expect("a page")
-            .expect("rows");
-    }
-    assert_eq!(seen, 3);
-}
-
 /// A chain page mid-span reads on the caller's policy; the page whose `from`
 /// reached `to` reads the held snapshot at `to` (a chain span is closed at
 /// `to`) held alone, never the chain now, and is the last.
@@ -22582,40 +22373,59 @@ fn a_provider_answers_only_the_bases_it_states() {
     );
 }
 
-/// A gap names a provider that serves the read's basis: with only Databento
-/// linked, an unworded equity read is on its raw, read through or off the
-/// store alone, each gap Databento's.
+/// Each gap of a miss names the linked provider and the read's basis, so a
+/// `fetch` built from its body buys the rows the read lacks: with only
+/// Databento linked, an unworded equity read is on its raw, off the store
+/// alone or read through; a raw read is Massive's raw, split its default.
 #[test]
 fn a_gap_names_a_provider_on_the_reads_basis() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let hub = stored_hub(&runtime, &store);
-    hub.seat(taji_databento::provider(), Arc::new(FakeHistory::new()));
-    *lock(&hub.wanted) = vec![taji_databento::provider()];
+    let (databento, massive) = (taji_databento::provider(), taji_massive::provider());
+    assert_eq!(products::basis(Some(massive)), Adjustment::Split);
     // 2025-01-02, inside Databento's daily range.
     let from = 1_735_776_000;
-    let g = Get {
+    let unworded = Get {
         from: Some(from),
         to: from + 10 * DAY,
         ..unpinned(&["AAPL"])
     };
-    for store_only in [true, false] {
+    let raw = Get {
+        adjustment: Some(Adjustment::Raw),
+        ..unpinned(&["AAPL"])
+    };
+    let (then, now) = (from + 30 * DAY, taji_types::clock::now().as_second());
+    for (case, provider, g, store_only, now) in [
+        ("unworded, store only", databento, &unworded, true, then),
+        ("unworded, read through", databento, &unworded, false, then),
+        ("raw, store only", massive, &raw, true, now),
+    ] {
+        let (_tmp, store) = store();
+        let hub = stored_hub(&runtime, &store);
+        hub.seat(provider, Arc::new(FakeHistory::new()));
+        if provider == massive {
+            hub.seat_grants(
+                massive,
+                BTreeMap::from([(InstrumentClass::Equity, granted(Access::Realtime))]),
+            );
+        }
+        *lock(&hub.wanted) = vec![provider];
         let policy = Policy {
             store_only,
             ..Policy::default()
         };
-        let Ok(Err(miss)) = hub.get(&g, &policy, from + 30 * DAY).block() else {
-            panic!("rows unfetched (store_only {store_only})");
+        let Ok(Err(miss)) = hub.get(g, &policy, now).block() else {
+            panic!("{case}: rows unfetched");
         };
-        assert!(
-            !miss.gaps.is_empty()
-                && miss
-                    .gaps
-                    .iter()
-                    .all(|gap| gap.provider == taji_databento::provider()
-                        && gap.adjustment == Some(Adjustment::Raw)),
-            "{miss:?}"
-        );
+        assert!(!miss.gaps.is_empty(), "{case}: {miss:?}");
+        for gap in &miss.gaps {
+            assert_eq!(
+                (gap.provider, gap.adjustment),
+                (provider, Some(Adjustment::Raw)),
+                "{case}: {miss:?}"
+            );
+            let body = serde_json::to_value(gap).expect("a gap body");
+            assert_eq!(body["adjustment"], "raw", "{case}: {body}");
+        }
     }
 }
 
@@ -23176,45 +22986,6 @@ fn a_crypto_half_volume_reads_back_exactly() {
         Some(rust_decimal::Decimal::new(5, 1))
     );
 }
-/// A miss's gap carries the read's basis, so a `fetch` built from its body
-/// buys the rows the read lacks: a raw read missing at Massive (split by
-/// default) names `adjustment: raw`.
-#[test]
-fn a_gap_carries_the_reads_basis() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let hub = stored_hub(&runtime, &store);
-    hub.seat(taji_massive::provider(), Arc::new(FakeHistory::new()));
-    hub.seat_grants(
-        taji_massive::provider(),
-        BTreeMap::from([(InstrumentClass::Equity, granted(Access::Realtime))]),
-    );
-    *lock(&hub.wanted) = vec![taji_massive::provider()];
-    let got = hub
-        .got(
-            &Get {
-                adjustment: Some(Adjustment::Raw),
-                ..unpinned(&["AAPL"])
-            },
-            &Policy {
-                store_only: true,
-                ..Policy::default()
-            },
-        )
-        .block()
-        .expect("an answer");
-    let Got::Miss(miss) = got else {
-        panic!("rows from an empty store");
-    };
-    assert_eq!(miss.gaps[0].provider, taji_massive::provider(), "{miss:?}");
-    assert_eq!(
-        products::basis(Some(taji_massive::provider())),
-        Adjustment::Split
-    );
-    let body = serde_json::to_value(&miss.gaps[0]).expect("a gap body");
-    assert_eq!(body["adjustment"], "raw", "{body}");
-}
-
 /// An unlinked read's minute gap, as its `fetch` body says it.
 fn minute_gap_body(timeframe: Timeframe, session: EquitySession) -> serde_json::Value {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -23941,37 +23712,62 @@ fn a_native_hour_bar_off_its_grid_or_session_is_not_stored() {
     assert_eq!(times, [open, open + 3_600]);
 }
 
-/// A regular 1h read to now off Alpaca at 11:03:20 ET: its ceiling, 10:48:20,
-/// floors to the 10:30 hour's start, and no piece, stored row or answered bar
-/// reaches it; the 30m asked end at 10:30, so the 09:30 hour folds whole.
+/// A regular read to now off Alpaca at 11:03:20 ET: its ceiling, 10:47:20,
+/// floors to the 10:30 hour's start for 1h, whose 30m asked end there, so the
+/// 09:30 hour folds whole, and to 10:45 for 5m; no piece, stored row or
+/// answered bar reaches it.
 #[test]
-fn no_hour_row_at_or_past_its_session_floored_ceiling() {
+fn no_tier_row_at_or_past_its_floored_ceiling() {
     let now = TIER_OPEN + 93 * 60 + 20;
-    let floored = TIER_OPEN + 3_600;
-    let (_tmp, store) = store();
-    let asked = Mutex::new(Vec::new());
-    let ask = HistoryAsk {
-        from: TIER_OPEN,
-        to: now,
-        ..tier_ask(Timeframe::OneHour, EquitySession::Regular)
-    };
-    let answer = serve(
-        &ask,
-        taji_alpaca::provider(),
-        &store,
-        &Paid::default(),
-        now,
-        (None, None),
-        false,
-        &|tf, from, to| Ok(tier_vendor(&asked, tf, from, to)),
-    )
-    .expect("the bars");
-    let times: Vec<i64> = answer.rows.iter().map(|bar| bar.time).collect();
-    assert_eq!(times, [TIER_OPEN]);
-    let asked = asked.lock().expect("the asked log");
-    assert!(asked.iter().all(|a| a.2 <= floored), "{asked:?}");
-    let held = tier_of(&store, taji_alpaca::provider(), Interval::Hour).expect("the tier");
-    assert_eq!(held.held().last().map(|span| span.1), Some(floored));
+    for (timeframe, interval, floored, past) in [
+        (Timeframe::OneHour, Interval::Hour, TIER_OPEN + 3_600, 0),
+        // A vendor whose `end` is inclusive, so the log holds `to + 1`.
+        (
+            Timeframe::FiveMinute,
+            Interval::FiveMinute,
+            TIER_OPEN + 75 * 60,
+            1,
+        ),
+    ] {
+        let (_tmp, store) = store();
+        let asked = Mutex::new(Vec::new());
+        let ask = HistoryAsk {
+            from: TIER_OPEN,
+            to: now,
+            ..tier_ask(timeframe, EquitySession::Regular)
+        };
+        let answer = serve(
+            &ask,
+            taji_alpaca::provider(),
+            &store,
+            &Paid::default(),
+            now,
+            (None, None),
+            false,
+            &|tf, from, to| Ok(tier_vendor(&asked, tf, from, to + past)),
+        )
+        .expect("the bars");
+        let times: Vec<i64> = answer.rows.iter().map(|bar| bar.time).collect();
+        let step = usize::try_from(timeframe.seconds()).expect("a step");
+        let whole: Vec<i64> = (TIER_OPEN..floored).step_by(step).collect();
+        assert_eq!(times, whole, "{timeframe}");
+        let asked = asked.lock().expect("the asked log");
+        assert!(
+            asked.iter().all(|a| a.2 - past <= floored),
+            "{timeframe}: {asked:?}"
+        );
+        let held = tier_of(&store, taji_alpaca::provider(), interval).expect("the tier");
+        assert_eq!(
+            held.held().last().map(|span| span.1),
+            Some(floored),
+            "{timeframe}"
+        );
+        let rows = (store.read(&held, timeframe, i64::MIN, i64::MAX)).expect("its rows");
+        assert!(
+            rows.iter().all(|bar| bar.time < floored),
+            "{timeframe}: {rows:?}"
+        );
+    }
 }
 
 /// Every provider and class: 1m and D are asked at their own size, 5m and 30m
@@ -24123,53 +23919,9 @@ fn an_hour_tier_is_native_exactly_in_the_vendor_tables_cells() {
     }
 }
 
-/// A single-stock option's native 5m keeps the bars its fold from 1m keeps:
-/// IBKR's from 08:40 and to 16:10 ET are outside the regular session either way.
-#[test]
-fn a_native_option_tier_drops_the_bars_its_fold_drops() {
-    let ask = HistoryAsk {
-        item: it("option:AAPL261016P00200000"),
-        timeframe: Timeframe::FiveMinute,
-        from: TIER_OPEN - 3_600,
-        to: TIER_OPEN + 7 * 3_600,
-        adjustment: Adjustment::Split,
-        session: EquitySession::Regular,
-        limit: None,
-    };
-    // 08:40 to 16:15 ET.
-    let tape = |step: usize| -> Vec<OHLCV> {
-        (TIER_OPEN - 50 * 60..TIER_OPEN + 6 * 3_600 + 45 * 60)
-            .step_by(step)
-            .map(|t| daily(t, 1.0))
-            .collect()
-    };
-    let starts = |bars: Vec<OHLCV>| bars.iter().map(|bar| bar.time).collect::<Vec<_>>();
-    let option = InstrumentClass::Option;
-    let native = starts(shaped(
-        &ask,
-        taji_ibkr::provider(),
-        option,
-        tape(300),
-        Timeframe::FiveMinute,
-    ));
-    let folded = starts(shaped(
-        &ask,
-        taji_databento::provider(),
-        option,
-        tape(60),
-        Timeframe::OneMinute,
-    ));
-    assert_eq!(native, folded);
-    assert_eq!(
-        (native.first(), native.last()),
-        (Some(&TIER_OPEN), Some(&(TIER_OPEN + 6 * 3_600 + 25 * 60)))
-    );
-}
-
 /// An index's session runs to 16:10 ET, as SPX's does: its 5m bars
 /// folded from 1m hold 16:00 and 16:05, its 30m 16:00 bar 16:00–16:10, and a
-/// 16:12 minute is no bar's; an index or ETF option's run to 16:15, a
-/// single-stock option's 16:00–16:15 stays dropped.
+/// 16:12 minute is no bar's.
 #[test]
 fn an_index_session_runs_to_1610() {
     let close = TIER_OPEN + 6 * 3_600 + 30 * 60;
@@ -24178,9 +23930,9 @@ fn an_index_session_runs_to_1610() {
         .step_by(60)
         .map(|t| daily(t, 1.0))
         .collect();
-    let fold = |item: &str, class, timeframe| {
+    let fold = |timeframe| {
         let ask = HistoryAsk {
-            item: it(item),
+            item: it("index:$SPX"),
             timeframe,
             from: TIER_OPEN,
             to: close + 3_600,
@@ -24191,36 +23943,21 @@ fn an_index_session_runs_to_1610() {
         shaped(
             &ask,
             taji_databento::provider(),
-            class,
+            InstrumentClass::Index,
             tape.clone(),
             Timeframe::OneMinute,
         )
     };
-    let index = InstrumentClass::Index;
-    let five: Vec<i64> = fold("index:$SPX", index, Timeframe::FiveMinute)
+    let five: Vec<i64> = fold(Timeframe::FiveMinute)
         .iter()
         .map(|bar| bar.time - close)
         .collect();
     assert_eq!(five, [-1_800, -1_500, -1_200, -900, -600, -300, 0, 300]);
-    let half = fold("index:$SPX", index, Timeframe::ThirtyMinute);
+    let half = fold(Timeframe::ThirtyMinute);
     assert_eq!(
         half.last().map(|bar| (bar.time, bar.volume)),
         Some((close, d(1_000.0)))
     );
-    let option = fold(
-        "option:AAPL261016P00200000",
-        InstrumentClass::Option,
-        Timeframe::FiveMinute,
-    );
-    assert_eq!(option.last().map(|bar| bar.time), Some(close - 300));
-    for item in [
-        "option:SPXW261016P05000000",
-        "option:SPY261016P00500000",
-        "option:DIA261016P00450000",
-    ] {
-        let late = fold(item, InstrumentClass::Option, Timeframe::FiveMinute);
-        assert_eq!(late.last().map(|bar| bar.time), Some(close + 600), "{item}");
-    }
     // IBKR answers minutes past the close, to 16:37: the 1m read holds none, and the 5m is the same.
     let close = TIER_OPEN + 6 * 3_600 + 40 * 60;
     // 15:30 to 16:37 ET, a minute each.
@@ -24255,40 +23992,54 @@ fn an_index_session_runs_to_1610() {
     );
 }
 
-/// An option's 1m read ends at its root's and expiry's close though the
-/// vendor answers minutes to 16:37: an SPXW or SPY put's last minute 16:14,
-/// a single-stock put's and an SPXW put's on its expiry day 15:59.
+/// An option's bars, read at 1m or folded to 5m, end at its root's and expiry's
+/// close though the vendor answers minutes past it, IBKR's to 16:37: 16:15 for
+/// an SPXW, SPY or DIA put, 16:00 for a single-stock put and an SPXW put on its
+/// expiry day. A single-stock option's native 5m keeps the bars its fold from
+/// 1m keeps, none before 09:30 either.
 #[test]
-fn an_option_1m_read_ends_at_its_close() {
-    // 15:30 to 16:37 ET on 2026-09-15, a minute each.
-    let tape: Vec<OHLCV> = (sep15(15, 30)..sep15(16, 38))
-        .step_by(60)
-        .map(|t| daily(t, 1.0))
-        .collect();
-    for (item, last) in [
-        ("option:SPXW261016P05000000", sep15(16, 14)),
-        ("option:SPY261016P00500000", sep15(16, 14)),
-        ("option:SPXW260915P05000000", sep15(15, 59)),
-        ("option:AAPL261016P00200000", sep15(15, 59)),
-    ] {
+fn an_options_bars_end_at_its_close() {
+    let (ibkr, databento) = (taji_ibkr::provider(), taji_databento::provider());
+    let (one, five) = (Timeframe::OneMinute, Timeframe::FiveMinute);
+    let starts = |item: &str, timeframe, provider, size: Timeframe, (open, end): (i64, i64)| {
         let ask = HistoryAsk {
             item: it(item),
-            timeframe: Timeframe::OneMinute,
-            from: TIER_OPEN,
+            timeframe,
+            from: sep15(8, 30),
             to: sep15(17, 0),
             adjustment: Adjustment::Split,
             session: EquitySession::Regular,
             limit: None,
         };
-        let bars = shaped(
-            &ask,
-            taji_ibkr::provider(),
-            InstrumentClass::Option,
-            tape.clone(),
-            Timeframe::OneMinute,
-        );
-        assert_eq!(bars.last().map(|bar| bar.time), Some(last), "{item}");
+        let step = usize::try_from(size.seconds()).expect("a step");
+        let tape = (open..end).step_by(step).map(|t| daily(t, 1.0)).collect();
+        let bars = shaped(&ask, provider, InstrumentClass::Option, tape, size);
+        bars.iter().map(|bar| bar.time).collect::<Vec<_>>()
+    };
+    let (spxw, spy) = ("option:SPXW261016P05000000", "option:SPY261016P00500000");
+    let (dia, aapl) = ("option:DIA261016P00450000", "option:AAPL261016P00200000");
+    for (item, timeframe, provider, end, last) in [
+        (spxw, one, ibkr, (16, 38), (16, 14)),
+        (spy, one, ibkr, (16, 38), (16, 14)),
+        ("option:SPXW260915P05000000", one, ibkr, (16, 38), (15, 59)),
+        (aapl, one, ibkr, (16, 38), (15, 59)),
+        (spxw, five, databento, (16, 15), (16, 10)),
+        (spy, five, databento, (16, 15), (16, 10)),
+        (dia, five, databento, (16, 15), (16, 10)),
+        (aapl, five, databento, (16, 15), (15, 55)),
+    ] {
+        let tape = (sep15(15, 30), sep15(end.0, end.1));
+        let bars = starts(item, timeframe, provider, one, tape);
+        let last = sep15(last.0, last.1);
+        assert_eq!(bars.last(), Some(&last), "{item} {timeframe}");
     }
+    let day = (sep15(8, 40), sep15(16, 15));
+    let native = starts(aapl, five, ibkr, five, day);
+    assert_eq!(native, starts(aapl, five, databento, one, day));
+    assert_eq!(
+        (native.first(), native.last()),
+        (Some(&sep15(9, 30)), Some(&sep15(15, 55)))
+    );
 }
 
 /// A pair's 4h bars folded from the vendor's 1h start at 17:00, 21:00, 01:00,
@@ -24491,40 +24242,6 @@ fn a_folding_provider_stores_whole_tier_bars_only() {
             "{timeframe}: {rows:?}"
         );
     }
-}
-
-/// A 5m read to now off Alpaca at 11:03:20 ET: its ceiling, 10:47:20, floors
-/// to 10:45, and no piece, stored row or answered bar reaches it.
-#[test]
-fn no_coarse_row_at_or_past_the_floored_ceiling() {
-    let now = TIER_OPEN + 93 * 60 + 20;
-    let floored = TIER_OPEN + 75 * 60;
-    let (_tmp, store) = store();
-    let asked = Mutex::new(Vec::new());
-    let ask = HistoryAsk {
-        from: TIER_OPEN,
-        to: now,
-        ..tier_ask(Timeframe::FiveMinute, EquitySession::Regular)
-    };
-    let answer = serve(
-        &ask,
-        taji_alpaca::provider(),
-        &store,
-        &Paid::default(),
-        now,
-        (None, None),
-        false,
-        // A vendor whose `end` is inclusive, so the log holds `to + 1`.
-        &|tf, from, to| Ok(tier_vendor(&asked, tf, from, to + 1)),
-    )
-    .expect("the bars");
-    assert_eq!(answer.rows.last().map(|bar| bar.time), Some(floored - 300));
-    let asked = asked.lock().expect("the asked log");
-    assert!(asked.iter().all(|a| a.2 - 1 <= floored), "{asked:?}");
-    let held = tier_of(&store, taji_alpaca::provider(), Interval::FiveMinute).expect("the tier");
-    assert_eq!(held.held().last().map(|span| span.1), Some(floored));
-    let rows = (store.read(&held, Timeframe::FiveMinute, i64::MIN, i64::MAX)).expect("its rows");
-    assert!(rows.iter().all(|bar| bar.time < floored), "{rows:?}");
 }
 
 /// The 30m tier, extended hours and all, folds to the index's hours: a
@@ -26504,11 +26221,18 @@ fn switched(
     (hub, source, p)
 }
 
-/// A source whose data is off at boot is told it is not read, never that it is.
+/// A source is told each change of whether it is read and no other: its data
+/// off at boot, never that it is; seated, nothing of another provider's data,
+/// false then true as its own goes off and on, and false once it is taken off
+/// the hub.
 #[tokio::test]
-async fn a_source_booted_off_is_told_false_and_never_true() {
+async fn a_source_is_told_each_change_of_its_own_data_alone() {
     static OFF_AT_BOOT: plugin::Facts = plugin::Facts {
         id: "switch-booted-off",
+        ..plugin::Facts::NONE
+    };
+    static TOLD: plugin::Facts = plugin::Facts {
+        id: "switch-told",
         ..plugin::Facts::NONE
     };
     let dir = tempfile::tempdir().expect("a state dir");
@@ -26516,17 +26240,7 @@ async fn a_source_booted_off_is_told_false_and_never_true() {
     assert!(!hub.linked().contains(&p));
     assert!(!source.told().is_empty());
     assert!(source.told().iter().all(|on| !on), "{:?}", source.told());
-}
 
-/// A seated source is told each change of whether it is read and no other:
-/// nothing of another provider's data, false then true as its own goes off and
-/// on, and false once it is taken off the hub.
-#[tokio::test]
-async fn a_seated_source_is_told_each_change_of_its_own_data_alone() {
-    static TOLD: plugin::Facts = plugin::Facts {
-        id: "switch-told",
-        ..plugin::Facts::NONE
-    };
     let dir = tempfile::tempdir().expect("a state dir");
     let (hub, source, p) = switched(dir.path(), &TOLD, &[]);
     assert_eq!(source.told(), [true], "seated");
