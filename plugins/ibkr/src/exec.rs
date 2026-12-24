@@ -7722,7 +7722,7 @@ mod tests {
                 .await
                 .unwrap();
             let (_, contract, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
-            assert_eq!(contract.exchange.as_str(), "IBKRATS");
+            assert_eq!(contract.exchange.as_str(), "IBKRATS", "{min} {compete}");
             assert_eq!(
                 (
                     type_code(&order.order_type),
@@ -7731,7 +7731,8 @@ mod tests {
                     order.min_trade_qty.zip(order.min_compete_size),
                     order.compete_against_best_offset
                 ),
-                ("PEG BEST", Some(100.0), true, Some(sent_sizes), Some(0.01))
+                ("PEG BEST", Some(100.0), true, Some(sent_sizes), Some(0.01)),
+                "{min} {compete}"
             );
             // `route` rides the contract; IBKRATS holds a peg not held.
             assert_eq!(
@@ -7742,7 +7743,8 @@ mod tests {
                     ConstraintWord::PegMinQty,
                     ConstraintWord::PegCompeteSize,
                     ConstraintWord::NotHeld,
-                ]
+                ],
+                "{min} {compete}"
             );
         }
 

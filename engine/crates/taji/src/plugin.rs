@@ -5262,8 +5262,7 @@ reads = [{ class = "index", product = "quotes", span = "now" }]
             "{said}"
         );
 
-        let apart = tempfile::tempdir().unwrap();
-        let (_rt, other) = booted(&Registry::default(), apart.path());
+        let (_rt, other) = booted(&Registry::default(), state.path());
         assert_eq!(other.unseated(), Vec::new());
         let unread = pinned_read(&other, p);
         assert_eq!(

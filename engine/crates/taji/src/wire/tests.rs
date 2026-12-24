@@ -26284,6 +26284,8 @@ async fn an_agents_cancel_of_a_moved_exit_waits_at_every_step_of_the_move() {
         .order(ACCOUNT, old.parse().expect("a uuid"))
         .and_then(|view| view.lifecycle.order_id().map(str::to_string))
         .expect("acked");
+    // A cancel sent though it waits is answered at once, and ends the exit.
+    cancels.add_permits(1);
     for id in [&live, &old, &venue_id] {
         let path = format!("/verb/{orders}/{id}/cancel");
         let approval_id = agent_parks(addr, &path, "");

@@ -3647,6 +3647,14 @@ mod tests {
                 ][..],
             ),
             (
+                watch(When::Crosses, 100.0),
+                &[
+                    (101.0, 1, false, "the first poll only seeds"),
+                    (102.0, 2, false, "the same side is no crossing"),
+                    (99.0, 3, true, "the side changed"),
+                ][..],
+            ),
+            (
                 watch(When::CrossesUp, 100.0),
                 &[
                     (101.0, 1, false, "the first poll only seeds"),
