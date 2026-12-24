@@ -279,7 +279,8 @@ fn headers(pairs: impl Iterator<Item = (String, impl AsRef<str>)>) -> Result<Hea
     for (k, v) in pairs {
         let name = HeaderName::from_bytes(k.as_bytes())
             .map_err(|_| format!("`{k}` is not a header name"))?;
-        let value = HeaderValue::from_str(v.as_ref())
+        // Not `from_str`, which takes ASCII alone: a client's UTF-8 goes on as its bytes.
+        let value = HeaderValue::from_bytes(v.as_ref().as_bytes())
             .map_err(|_| format!("header `{k}` is not a header value"))?;
         map.append(name, value);
     }

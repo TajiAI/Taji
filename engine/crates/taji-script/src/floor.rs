@@ -64,7 +64,8 @@ pub(crate) fn refused(source: &str) -> Vec<Diagnostic> {
                         continue;
                     }
                     ("r" | "br" | "cr", Some('"' | '#')) if lex.raw_quoted() => continue,
-                    ("r", Some('#')) if lex.peek(1).is_some_and(is_ident_start) => {
+                    // `r#name` and `k#name` are each one token: no raw string opens inside one.
+                    ("r" | "k", Some('#')) if lex.peek(1).is_some_and(is_ident_start) => {
                         lex.bump();
                         lex.word()
                     }
@@ -631,8 +632,8 @@ m! {
         }
     }
 
-    /// Whether a `'` opens a lifetime or a char literal, and what suffix a literal takes, is as rustc decides, so
-    /// no name after one is hidden.
+    /// Whether a `'` opens a lifetime or a char literal, what suffix a literal takes, and where a raw identifier or a
+    /// forced keyword ends, is as rustc decides, so no name after one is hidden.
     #[test]
     fn a_lifetime_or_literal_ends_where_rustc_ends_it() {
         for (case, source, line, column, name) in [
@@ -703,6 +704,13 @@ fn g<'b>() {}
                 1,
                 18,
                 "env",
+            ),
+            (
+                "a forced keyword, then a string",
+                "macro_rules! m { ($($t:tt)*) => {} }\nm!(k#r#\" \"); const S: &str = include_str!(\"x\"); // \"#\n",
+                2,
+                30,
+                "include_str",
             ),
             (
                 "a raw string holding a shorter end",

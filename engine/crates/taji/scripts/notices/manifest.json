@@ -504,70 +504,70 @@
  },
  {
   "crate": "rust",
-  "version": "1.100.0",
-  "name": "Rust 1.100.0 (rustc, librustc_driver, and the wasm32 core and alloc)",
+  "version": "1.101.0",
+  "name": "Rust 1.101.0 (rustc, librustc_driver, and the wasm32 core and alloc)",
   "binaries": [
    "bin/taji-rustc"
   ],
   "licence": "Apache-2.0 OR MIT",
   "repo": "https://github.com/rust-lang/rust",
-  "commit": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+  "commit": "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
   "path": "COPYRIGHT",
   "file": "rust/rust-COPYRIGHT",
   "sha256": "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af"
  },
  {
   "crate": "rust",
-  "version": "1.100.0",
-  "name": "Rust 1.100.0 (rustc, librustc_driver, and the wasm32 core and alloc)",
+  "version": "1.101.0",
+  "name": "Rust 1.101.0 (rustc, librustc_driver, and the wasm32 core and alloc)",
   "binaries": [
    "bin/taji-rustc"
   ],
   "licence": "MIT",
   "repo": "https://github.com/rust-lang/rust",
-  "commit": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+  "commit": "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
   "path": "LICENSE-MIT",
   "file": "rust/rust-LICENSE-MIT",
   "sha256": "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1"
  },
  {
   "crate": "rust",
-  "version": "1.100.0",
-  "name": "compiler_builtins (Rust 1.100.0's library/compiler-builtins, in the wasm32 sysroot)",
+  "version": "1.101.0",
+  "name": "compiler_builtins (Rust 1.101.0's library/compiler-builtins, in the wasm32 sysroot)",
   "binaries": [
    "bin/taji-rustc"
   ],
   "licence": "MIT AND Apache-2.0 WITH LLVM-exception",
   "repo": "https://github.com/rust-lang/rust",
-  "commit": "0ef1bc386059596dada8fb65b50425aab2ea637a",
+  "commit": "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
   "path": "library/compiler-builtins/LICENSE.txt",
   "file": "rust/compiler-builtins-LICENSE.txt",
   "sha256": "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b"
  },
  {
   "crate": "rust",
-  "version": "1.100.0",
-  "name": "LLVM 23.1.5 (Rust 1.100.0's src/llvm-project: lib/libLLVM.so.*)",
+  "version": "1.101.0",
+  "name": "LLVM 23.1.8 (Rust 1.101.0's src/llvm-project: lib/libLLVM.so.*)",
   "binaries": [
    "bin/taji-rustc"
   ],
   "licence": "Apache-2.0 WITH LLVM-exception AND NCSA",
   "repo": "https://github.com/rust-lang/llvm-project",
-  "commit": "7738295178045041669876bf32b0543ec8319a5c",
+  "commit": "92e03afdfa564c44fe05fac9cc43180df9a9859d",
   "path": "llvm/LICENSE.TXT",
   "file": "rust/llvm-LICENSE.TXT",
   "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"
  },
  {
   "crate": "rust",
-  "version": "1.100.0",
-  "name": "lld, LLVM 23.1.5's linker (Rust 1.100.0's src/llvm-project: rust-lld)",
+  "version": "1.101.0",
+  "name": "lld, LLVM 23.1.8's linker (Rust 1.101.0's src/llvm-project: rust-lld)",
   "binaries": [
    "bin/taji-rustc"
   ],
   "licence": "Apache-2.0 WITH LLVM-exception AND NCSA",
   "repo": "https://github.com/rust-lang/llvm-project",
-  "commit": "7738295178045041669876bf32b0543ec8319a5c",
+  "commit": "92e03afdfa564c44fe05fac9cc43180df9a9859d",
   "path": "lld/LICENSE.TXT",
   "file": "rust/lld-LICENSE.TXT",
   "sha256": "f7891568956e34643eb6a0db1462db30820d40d7266e2a78063f2fe233ece5a0"

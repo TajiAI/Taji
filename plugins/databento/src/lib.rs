@@ -131,7 +131,7 @@ impl Stype {
     /// [`raw_symbol`], a parent as given, a continuous symbol's roll rule
     /// lower-cased (`ES.C.0` → `ES.c.0`), because an asker may type it upper
     /// case and Databento's roll letters are lower case
-    /// (`databento-0.65.0/src/historical/symbology.rs`).
+    /// (`databento-0.66.0/src/historical/symbology.rs`).
     #[must_use]
     pub fn symbol(self, class: InstrumentClass, symbol: &str) -> String {
         match self {

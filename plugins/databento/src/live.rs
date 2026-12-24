@@ -66,7 +66,7 @@ const STABLE_SESSION: Duration = Duration::from_secs(60);
 const PRUNE: Duration = Duration::from_secs(5);
 
 /// How long a session waits on the gateway before it is lost: its default 30 s
-/// heartbeat plus the vendor client's 5 s margin (databento 0.65
+/// heartbeat plus the vendor client's 5 s margin (databento 0.66
 /// `live/client.rs` `heartbeat_timeout`). The client's own timeout restarts
 /// with every `next_record` call, which each prune and order cancels.
 const SILENCE: Duration = Duration::from_secs(35);
@@ -81,7 +81,7 @@ const RECORDS: [Schema; 5] = [
 ];
 
 /// How far back a replay's `start` reaches: the live gateway serves the last
-/// 24 hours, the historical API everything older (`databento` 0.64
+/// 24 hours, the historical API everything older (`databento` 0.66
 /// `README.md`: "historical client for data older than 24 hours", "live client
 /// for real-time and intraday historical data").
 pub const REPLAY_SECS: i64 = 86_400;
@@ -753,7 +753,7 @@ async fn run(
     let mut last_read = tokio::time::Instant::now();
 
     loop {
-        // `next_record` is cancel safe (databento 0.65 `live/client.rs`), so
+        // `next_record` is cancel safe (databento 0.66 `live/client.rs`), so
         // an order reaches the gateway while the session is idle.
         let step = tokio::select! {
             order = orders.recv() => Step::Order(order),
@@ -889,7 +889,7 @@ fn refuse(state: &Mutex<State>, dataset: &str, why: &str) {
 }
 
 /// Whether the gateway's `words` end on `symbol`, as its "Failed to resolve
-/// symbol" ones do (dbn 0.74 `v2.rs`); the rest of their shape is not measured.
+/// symbol" ones do (dbn 0.79 `v2.rs`); the rest of their shape is not measured.
 fn names(words: &str, symbol: &str) -> bool {
     (words.trim_end_matches(['.', '\'', '"', ' ']))
         .strip_suffix(symbol)

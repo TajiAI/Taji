@@ -4,7 +4,7 @@ Databento sells normalized exchange market data, billed per byte or on a live pl
 
 ## The vendor
 
-**Hosts.** The historical API is `https://hist.databento.com/v0/<endpoint>` ([get_range, HTTP](https://databento.com/docs/api-reference-historical/timeseries/timeseries-get-range.http.md), fetched 2026-12-02). The live gateway is one host per dataset. The pinned `databento` 0.65.0 crate dials `<dataset>.lsg.databento.com:13000`, the dataset lower-cased with `.` as `-`, for example `glbx-mdp3.lsg.databento.com` (its `src/live/protocol.rs`, `determine_gateway`); none of the vendor pages fetched here names that host. Taji calls no sandbox: every historical byte it buys is billed to the key's team.
+**Hosts.** The historical API is `https://hist.databento.com/v0/<endpoint>` ([get_range, HTTP](https://databento.com/docs/api-reference-historical/timeseries/timeseries-get-range.http.md), fetched 2026-12-02). The live gateway is one host per dataset. The pinned `databento` 0.66.0 crate dials `<dataset>.lsg.databento.com:13000`, the dataset lower-cased with `.` as `-`, for example `glbx-mdp3.lsg.databento.com` (its `src/live/protocol.rs`, `determine_gateway`); none of the vendor pages fetched here names that host. Taji calls no sandbox: every historical byte it buys is billed to the key's team.
 
 **Auth.** A key is "a 32-character string starting with `db-`" ([historical authentication](https://databento.com/docs/api-reference-historical/basics/authentication.md), fetched 2026-12-02). You create keys under API keys in the portal, which the manifest's `keys` step names.
 - **Historical:** the key is sent as HTTP Basic with an empty password (`curl -u $YOUR_API_KEY:` in the get_range HTTP page).
