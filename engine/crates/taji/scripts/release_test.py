@@ -3,7 +3,7 @@
 toolchain (whose build scripts and packages are third-party code) holds no environment, id-token or secret but the
 compile cache's, and a job that holds one runs no toolchain; only runs on main write that cache; only a verified tag on main whose commit passed
 every part of platforms.yml is signed, from those runs' packages, and attested on a push alone; the app is notarized and stapled before the image carries it."""
-import os, re, subprocess, tempfile, textwrap, unittest
+import json, os, re, subprocess, tempfile, textwrap, unittest
 from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parents[4] / ".github/workflows"
@@ -89,6 +89,29 @@ def checked(*runs):
         return dict(line.split("=") for line in output.read_text().splitlines()) if ran.returncode == 0 else ran.stdout + ran.stderr
 
 
+def packages(built, files):
+    """check's step over one run's package jobs, each (job, attempt, conclusion, digest noticed), and files, each (id, name, digest): its outputs, or its refusal."""
+    step = next(s for s in steps(read("release.yml")["check"]) if "id: packages\n" in s)
+    with tempfile.TemporaryDirectory() as tmp:
+        gh, output = Path(tmp, "gh"), Path(tmp, "output")
+        gh.write_text("""#!/bin/sh
+while [ $# -gt 1 ]; do case "$1" in repos/*) path=$1 ;; esac; shift; done
+case "$path" in
+  */jobs\\?*) echo "$JOBS" ;;
+  */check-runs/*) id=${path#*/check-runs/}; echo "$NOTICES" | jq ".[${id%/*}]" ;;
+  */artifacts\\?name=*) name=${path#*name=}; echo "$FILES" | jq --arg name "${name%%&*}" '.artifacts |= map(select(.name == $name))' ;;
+esac | jq -r "$1"
+""")
+        gh.chmod(0o755)
+        output.touch()
+        env = {"PATH": f"{tmp}:{os.environ['PATH']}", "REPO": "TajiAI/Taji", "GITHUB_OUTPUT": str(output), "MACOS": "1", "REST": "1",
+               "JOBS": json.dumps({"jobs": [{"id": n, "name": job, "run_attempt": attempt, "conclusion": conclusion} for n, (job, attempt, conclusion, _) in enumerate(built)]}),
+               "NOTICES": json.dumps([[{"title": "package", "message": digest}] if digest else [] for *_, digest in built]),
+               "FILES": json.dumps({"artifacts": [{"id": n, "name": name, "digest": f"sha256:{digest}", "expired": False} for n, name, digest in files]})}
+        ran = subprocess.run(("bash", "-e", "-c", textwrap.dedent(step.split("run: |\n", 1)[1])), env=env, capture_output=True, text=True)
+        return dict(line.split("=") for line in output.read_text().splitlines()) if ran.returncode == 0 else ran.stdout + ran.stderr
+
+
 class Release(unittest.TestCase):
     def test_no_job_both_builds_and_holds_a_key(self):
         for name, job in jobs().items():
@@ -124,6 +147,29 @@ class Release(unittest.TestCase):
                 # An Actions cache entry can be written by any job on main, and three packages' would fill the repository's 10 GB.
                 self.assertNotRegex(job, r"rust-cache@|actions/cache")
 
+    def test_no_job_runs_whatever_a_tools_newest_release_is(self):
+        # Beside the bucket's write key, a tool nobody reviewed could put its own code in a package.
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            text = path.read_text()
+            with self.subTest(workflow=path.name):
+                self.assertEqual(len(re.findall(r"uses: jdx/mise-action@", text)), len(re.findall(r'uses: jdx/mise-action@.*\n +with:\n +version: "[\d.]+"\n', text)))
+                self.assertNotRegex(text, r"choco install (?!\S+ --version=[\d.]+ -y)")
+
+    def test_the_linux_package_holds_nothing_else_that_runs_as_root(self):
+        step = (WORKFLOWS / "release.yml").read_text().split("The root-run files are the commit's\n", 1)[1].split("uses:", 1)[0]
+        kept = re.search(r"grep -vE '(.*)'; then", step).group(1)
+        for line, allowed in (
+            ("-rw-r--r-- root/root 151 2026-12-23 11:48 ./etc/apparmor.d/taji-window", True),
+            ("-rwxr-xr-x root/root 9 2026-12-23 11:48 ./opt/Taji/resources/bin/taji", True),
+            ("lrwxrwxrwx root/root 0 2026-12-23 11:48 ./usr/bin/taji -> /opt/Taji/resources/bin/taji", True),
+            ("lrwxrwxrwx root/root 0 2026-12-23 11:48 ./usr/bin/taji -> /tmp/x", False),
+            ("-rw-r--r-- root/root 9 2026-12-23 11:48 ./etc/cron.d/x", False),
+            ("-rw-r--r-- root/root 9 2026-12-23 11:48 ./usr/lib/systemd/system/x.service", False),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(bool(re.search(kept, line)), allowed)
+        self.assertIn('= "conffiles control postinst prerm" ]', step)
+
     def test_no_commit_rebuilds_the_cached_c_crates(self):
         # cc-rs rebuilds DuckDB and every other C crate when SOURCE_DATE_EPOCH changes: the commit's time once cost each package 20 minutes.
         self.assertEqual(re.findall(r"(?m)^\s*export SOURCE_DATE_EPOCH=(.*)$", PACKAGE.read_text()), ["0"])
@@ -132,6 +178,11 @@ class Release(unittest.TestCase):
         job = jobs()["package-linux"]
         self.assertRegex(job, r"(?m)^    runs-on: ubuntu-24\.04$")
         self.assertRegex(job, r"debian:13 bash -euc '.*taji --version'")
+
+    def test_a_package_opens_what_the_last_release_saved(self):
+        job = jobs()["package-linux"]
+        self.assertRegex(job, r"releases/latest/download/Taji-linux-x64\.deb\n")
+        self.assertRegex(job, r'SAVED_BY="\$RUNNER_TEMP/last/\S+/taji" KERNEL="\$PWD/target/Taji-linux-x64/\S+/taji" \\\n +bash \S+/desk_gate\.sh')
 
     def test_each_job_of_platforms_runs_in_one_part(self):
         text, platforms = (WORKFLOWS / "platforms.yml").read_text(), read("platforms.yml")
@@ -164,10 +215,16 @@ class Release(unittest.TestCase):
         for name, os in (("mac-sign", "macos"), ("windows-sign", "windows"), ("linux-attest", "linux")):
             with self.subTest(job=name):
                 self.assertRegex(all_jobs[name], r"(?m)^    needs: check$", f"{name} does not wait for check")
-                fetched = next(s for s in steps(all_jobs[name]) if "download-artifact" in s)
-                self.assertIn(f"run-id: ${{{{ needs.check.outputs.{part_of(all_jobs[f'package-{os}'])} }}}}\n", fetched)
-                package = re.search(r"(?m)^          name: (.*)$", fetched)[1]
-                self.assertIn(f"path: target/{package}\n", all_jobs[f"package-{os}"], f"no package-{os} uploads {package}")
+                fetched = next(s for s in steps(all_jobs[name]) if "Fetch the package by its id and digest" in s)
+                self.assertIn(f"PACKAGE: ${{{{ needs.check.outputs.package-{os} }}}}\n", fetched)
+                self.assertIn('echo "${PACKAGE#* }  $FILE" | shasum -a 256 -c -\n', fetched)
+                package = re.search(r"(?m)^          FILE: target/(.*)$", fetched)[1]
+                built = steps(all_jobs[f"package-{os}"])
+                uploaded = next(n for n, s in enumerate(built) if "id: uploaded\n" in s)
+                self.assertIn(f"path: target/{package}\n", built[uploaded], f"package-{os} does not upload {package}")
+                self.assertIn('echo "::notice title=package::$DIGEST"\n', built[uploaded + 1], f"package-{os} does not publish its digest")
+                run = {"macos-package": "MACOS", "rest": "REST"}[part_of(all_jobs[f"package-{os}"])]
+                self.assertIn(f"${run} package-{os} {package}\n", all_jobs["check"])
         for name in read("release.yml"):
             self.assertFalse(builds(all_jobs[name]) and name != "windows-smoke", f"{name} runs a toolchain")
         check = "\n".join(commands(all_jobs["check"]))
@@ -175,6 +232,19 @@ class Release(unittest.TestCase):
                      "[workspace.package]", "package.json", "CHANGELOG.md", "passed ci.yml", "passed platforms.yml",
                      "head_sha=$GITHUB_SHA", ".head_repository.full_name == env.REPO", '.head_branch == "main"'):
             self.assertIn(what, check, f"check does not run `{what}`")
+
+    def test_a_package_is_the_one_its_passed_job_built(self):
+        mac, deb, windows = names = ("Taji-mac-unsigned.tar", "Taji-linux-x64.deb.unattested", "Taji-windows-unsigned.tar")
+        built = [(job, 1, "success", digest) for job, digest in zip(PACKAGES, "abc")]
+        files = [(10 + n, name, digest) for n, (name, digest) in enumerate(zip(names, "abc"))]
+        first = {"package-macos": "10 a", "package-linux": "11 b", "package-windows": "12 c"}
+        self.assertEqual(packages(built, files), first)
+        # A rerun of one job lists the others again, with no notice. Its file has a lower id than the failed attempt's, as GitHub gave one on 2026-12-23.
+        rerun = [built[0], ("package-linux", 1, "failure", "b"), built[2], ("package-macos", 2, "success", ""), ("package-linux", 2, "success", "d"), ("package-windows", 2, "success", "")]
+        self.assertEqual(packages(rerun, [*files, (5, deb, "d")]), {**first, "package-linux": "5 d"})
+        # Another job replaced it.
+        self.assertIn(f"holds no {windows} that a passed package-windows built (c)", packages(built, [*files[:2], (13, windows, "e")]))
+        self.assertIn(f"holds no {mac} that a passed package-macos built (no digest)", packages([("package-macos", 1, "failure", "a"), *built[1:]], files))
 
     def test_a_push_to_main_runs_every_test(self):
         # release.yml and tag.sh take that run's pass; on 2026-12-22 one passed on a commit nothing had tested, for it only built.

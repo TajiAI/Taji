@@ -27,7 +27,7 @@ A change touching `cfg(windows)` or `cfg(unix)` code, or a test using unix-only 
 
 TypeScript: `make lint` (Biome's `useExhaustiveDependencies`, `useHookAtTopLevel` and `noImportCycles`; per-file counts in `scripts/lint-baseline.json` only fall).
 
-`make check` runs what CI runs on Linux in one command: the page and kernel builds, fmt and clippy in the root, `substrate/`, `plugins/outsider` and `plugins/keyed`, `cargo test --locked --no-fail-fast --workspace` in the root and `substrate/`, `make test type-check lint`, and `python_gate.sh`.
+`make check` runs most of what CI runs on Linux in one command (not the `docs`, `licences` and `workspaces` jobs): the page and kernel builds, fmt and clippy in the root, `substrate/`, `plugins/outsider` and `plugins/keyed`, `cargo test --locked --no-fail-fast --workspace` in the root and `substrate/`, `make test type-check lint`, and `python_gate.sh`.
 
 ## By what you changed
 
@@ -60,7 +60,7 @@ Gate scripts are in `engine/crates/taji/scripts/` and exit non-zero on failure, 
 
 | Gate | Checks | Needs |
 |---|---|---|
-| `desk_gate.sh` | the binary keeps a desk across a quit | the built kernel; builds nothing |
+| `desk_gate.sh` | the binary keeps a desk across a quit; with `SAVED_BY=<older kernel>`, across an update | the built kernel; builds nothing |
 | `matrix_gate.sh` | every frozen row of `tests/fixtures/matrix.tsv` is still in `GET /read/data/coverage`, and an unlinked provider answers 422 `not_linked` | the built kernel, `jq` |
 | `frame_gate.sh` | installed plugins' window halves, framed | the built kernel, `bun`, headless Chromium |
 | `ui_gate.sh` | the window: the bundle, the routes a browser asks for, the embedded copy | builds the page, then `cargo build -p taji-open` itself |

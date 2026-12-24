@@ -4,3 +4,7 @@
 /supply-chain/ @TajiAI/maintainers
 /deny.toml @TajiAI/maintainers
 /engine/crates/taji/scripts/package.sh @TajiAI/maintainers
+# makensis runs it beside the Windows signing token.
+/window/taji.nsi @TajiAI/maintainers
+# Runs as root on install.
+/window/linux/ @TajiAI/maintainers

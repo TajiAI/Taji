@@ -56,8 +56,8 @@ const POLL: Duration = Duration::from_millis(250);
 /// How long `taji quit` waits, once `ui/quit` answered, for the kernel's
 /// listener to close: the quit flush runs before the process exits.
 pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(15);
-/// How long `taji ui` waits for a kernel it started to answer, and for the
-/// window's page to load.
+/// How long `taji ui` waits for a kernel to answer, longer while one it
+/// started lives, and for the window's page to load.
 pub(crate) const UI_WAIT: Duration = Duration::from_secs(60);
 
 const USAGE: &str = "usage: taji [<command>]; alone, taji ui
@@ -445,11 +445,12 @@ fn ui(args: &[String], _: UiArgs) -> Result<(), String> {
 
 /// The port of the kernel on this state dir. When nothing listens there, this
 /// binary started headless and detached, so the kernel outlives `taji ui`;
-/// then up to [`UI_WAIT`] for it to answer, the port and the token read again
-/// each poll as a `TAJI_WIRE=0` kernel writes both at its start.
+/// then [`answered`], the port and the token read again each poll as a
+/// `TAJI_WIRE=0` kernel writes both at its start.
 fn up(state: &Path) -> Result<u16, String> {
     let wire = std::env::var("TAJI_WIRE").ok();
     let listens = wire_port(wire.as_deref(), state).is_ok_and(|port| connect(port, POLL).is_ok());
+    let mut started = None;
     if !listens {
         let mut kernel = std::process::Command::new(taji_bun::exe());
         kernel
@@ -460,21 +461,35 @@ fn up(state: &Path) -> Result<u16, String> {
             .stderr(boot_stderr(state));
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut kernel, 0);
-        crate::home::no_window(&mut kernel)
-            .spawn()
-            .map_err(|e| format!("cannot start Taji: {e}"))?;
+        let child = crate::home::no_window(&mut kernel).spawn();
+        started = Some(child.map_err(|e| format!("cannot start Taji: {e}"))?);
     }
-    let deadline = Instant::now() + UI_WAIT;
+    let alive = || (started.as_mut()).is_some_and(|kernel| matches!(kernel.try_wait(), Ok(None)));
+    let ask = |wait| {
+        let port = wire_port(wire.as_deref(), state).ok()?;
+        let (status, _) = call(port, state, "GET /read/ui/clients", "", wait).ok()?;
+        (status == 200).then_some(port)
+    };
+    answered(UI_WAIT, alive, ask).ok_or_else(|| unanswered(state))
+}
+
+/// What `ask` finds, polled for `wait`, and past it for as long as the kernel
+/// is `alive`: a Mac reads a newly downloaded app slowly, and a first start
+/// took two minutes there. `ask` is given how long it may take.
+fn answered(
+    wait: Duration,
+    mut alive: impl FnMut() -> bool,
+    mut ask: impl FnMut(Duration) -> Option<u16>,
+) -> Option<u16> {
+    let deadline = Instant::now() + wait;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        if let Ok(port) = wire_port(wire.as_deref(), state)
-            && call(port, state, "GET /read/ui/clients", "", left)
-                .is_ok_and(|(status, _)| status == 200)
-        {
-            return Ok(port);
+        let starting = alive();
+        if let Some(port) = ask(if starting { wait } else { left }) {
+            return Some(port);
         }
-        if Instant::now() > deadline {
-            return Err(unanswered(state));
+        if !starting && Instant::now() > deadline {
+            return None;
         }
         std::thread::sleep(POLL);
     }
@@ -1241,6 +1256,24 @@ mod tests {
             .expect("open waited for ever");
         let refused = said.unwrap_err();
         assert!(refused.contains("no answer within"), "{refused}");
+    }
+
+    /// A kernel still starting past the wait is waited for: the window said
+    /// "Taji did not open" over one that answered a minute later.
+    #[test]
+    fn a_kernel_still_starting_past_the_wait_is_waited_for() {
+        let mut asked = 0;
+        let ask = |_| {
+            asked += 1;
+            (asked == 3).then_some(7780)
+        };
+        assert_eq!(answered(Duration::ZERO, || true, ask), Some(7780));
+    }
+
+    /// One that left is not, past the wait.
+    #[test]
+    fn a_kernel_that_left_ends_the_wait() {
+        assert_eq!(answered(Duration::ZERO, || false, |_| None), None);
     }
 
     /// The wait's failure says why the kernel it started left, in the last
