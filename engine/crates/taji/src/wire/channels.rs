@@ -2212,6 +2212,16 @@ mod tests {
         )
     }
 
+    /// The vault seam handed an unlocked vault, in the directory returned.
+    fn opened(rig: &Rig) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = taji_secrets::VaultHandle::open(dir.path())
+            .and_then(|h| h.unlock(&SecretBytes::from_slice(b"a-test-vault")))
+            .unwrap();
+        *rig.vault.lock().unwrap() = Some(Arc::new(vault));
+        dir
+    }
+
     /// A reply held to the contract, as `wire::tests::post` holds it.
     fn held(path: &str, sent: &str, reply: &Reply) {
         let body = String::from_utf8_lossy(&reply.body);
@@ -2347,42 +2357,34 @@ mod tests {
         });
     }
 
-    /// The answer goes once the ask's typing has ended: a signal still in
-    /// flight is dropped first, never landing after it.
+    /// An ask's answer or refusal goes once its typing has ended: a signal
+    /// still in flight is dropped first, never landing after it.
     #[test]
-    fn a_question_stops_typing_at_its_answer() {
-        let rig = rig(&[("paired", true, Some("owner"))], no_script);
-        rig.fakes[0].hold_typing.store(true, Ordering::SeqCst);
-        assert_eq!(post(&rig, "link", json!({ "channel": "paired" })).0, 200);
-        rig.channels
-            .heard("paired", inbound("0", "owner", "is AAPL up?"));
-        rig.asked.recv_timeout(HANG).unwrap();
-        typed(&rig);
-        for said in an_answer() {
-            rig.open.lock().unwrap()[0].send(said).unwrap();
+    fn a_question_stops_typing_before_its_answer_or_refusal() {
+        for (text, said) in [
+            ("is AAPL up?", "AAPL is up."),
+            (REFUSED, "The conversation is not running."),
+        ] {
+            eprintln!("case: {text}");
+            let rig = rig(&[("paired", true, Some("owner"))], no_script);
+            rig.fakes[0].hold_typing.store(true, Ordering::SeqCst);
+            assert_eq!(post(&rig, "link", json!({ "channel": "paired" })).0, 200);
+            rig.channels.heard("paired", inbound("0", "owner", text));
+            rig.asked.recv_timeout(HANG).unwrap();
+            typed(&rig);
+            if text == REFUSED {
+                rig.refuse.send(()).unwrap();
+            } else {
+                for step in an_answer() {
+                    rig.open.lock().unwrap()[0].send(step).unwrap();
+                }
+            }
+            let (_, _, got) = rig.sent.recv_timeout(HANG).unwrap();
+            assert_eq!(got, said);
+            rig.typing_ended
+                .try_recv()
+                .unwrap_or_else(|_| panic!("the typing signal outlived what answers {text}"));
         }
-        let (_, _, answer) = rig.sent.recv_timeout(HANG).unwrap();
-        assert_eq!(answer, "AAPL is up.");
-        rig.typing_ended
-            .try_recv()
-            .expect("the typing signal ended before the answer went");
-    }
-
-    /// A refused ask's typing ends before its refusal is said.
-    #[test]
-    fn a_refused_question_stops_typing_before_its_refusal() {
-        let rig = rig(&[("paired", true, Some("owner"))], no_script);
-        rig.fakes[0].hold_typing.store(true, Ordering::SeqCst);
-        assert_eq!(post(&rig, "link", json!({ "channel": "paired" })).0, 200);
-        rig.channels.heard("paired", inbound("0", "owner", REFUSED));
-        rig.asked.recv_timeout(HANG).unwrap();
-        typed(&rig);
-        rig.refuse.send(()).unwrap();
-        let (_, _, refusal) = rig.sent.recv_timeout(HANG).unwrap();
-        assert_eq!(refusal, "The conversation is not running.");
-        rig.typing_ended
-            .try_recv()
-            .expect("the typing signal ended before the refusal went");
     }
 
     #[test]
@@ -2674,14 +2676,22 @@ mod tests {
         assert!(framed(), "an unlink");
     }
 
+    /// A stranger who can message the bot cannot spend the owner's code by
+    /// flooding it: it is eight letters, unguessable in its ten minutes. Its
+    /// first sender owns the channel, and it binds no second one.
     #[test]
-    fn a_pairing_code_binds_once_and_is_consumed() {
+    fn a_pairing_code_outlasts_a_strangers_guesses_binds_once_and_is_consumed() {
         let rig = rig(&[("chat", true, None)], no_script);
         let code = post(&rig, "link", json!({ "channel": "chat" })).1["pair"]
             .as_str()
             .unwrap()
             .to_string();
         assert_eq!(state(&rig, "chat"), "pairing");
+        for n in 0..20 {
+            rig.channels
+                .heard("chat", inbound(&format!("s{n}"), "stranger", "aaaaaaaa"));
+        }
+        assert_eq!(rig.channels.dropped.load(Ordering::SeqCst), 20);
         rig.channels
             .heard("chat", inbound("1", "phone", &format!(" {code} ")));
         assert_eq!(
@@ -2744,88 +2754,55 @@ mod tests {
     }
 
     /// The code is the sheet's to show: whoever sends it first owns the
-    /// channel, so the agent's and the page's rows never carry it.
+    /// channel, so the agent's and the page's rows never carry it, nor the
+    /// owner it bound; `owner` is `null` when unbound or outbound-only too.
     #[test]
-    fn a_pending_pairing_code_is_served_to_the_local_and_sheet_tokens_alone_until_spent() {
-        let rig = rig(&[("chat", true, None)], no_script);
-        let pair = |scope| {
-            let request = in_process("GET", "/read/channels".into(), Vec::new(), scope);
-            let reply = rig.channels.route(&request).expect("the channels read");
-            let rows: Vec<Value> = serde_json::from_slice(&reply.body).unwrap();
-            rows.into_iter().find(|r| r["id"] == "chat").unwrap()["pair"].clone()
+    fn a_pending_code_and_a_bound_owner_are_served_to_the_local_and_sheet_tokens_alone() {
+        let rig = rig(&[("chat", true, None), ("hook", false, None)], no_script);
+        let served = |id: &str, field: &str| {
+            [Scope::Local, Scope::Sheet, Scope::Agent, Scope::Page].map(|scope| {
+                let request = in_process("GET", "/read/channels".into(), Vec::new(), scope);
+                let reply = rig.channels.route(&request).expect("the channels read");
+                let rows: Vec<Value> = serde_json::from_slice(&reply.body).unwrap();
+                rows.into_iter().find(|r| r["id"] == id).unwrap()[field].clone()
+            })
         };
-        assert_eq!(pair(Scope::Sheet), Value::Null);
+        let none = || [Value::Null, Value::Null, Value::Null, Value::Null];
+        assert_eq!(served("chat", "pair"), none(), "no code yet");
+        assert_eq!(served("chat", "owner"), none(), "unlinked");
         let code = post(&rig, "link", json!({ "channel": "chat" })).1["pair"]
             .as_str()
             .unwrap()
             .to_string();
-        assert_eq!(pair(Scope::Sheet), code);
-        assert_eq!(pair(Scope::Local), code);
-        assert_eq!(pair(Scope::Agent), Value::Null);
-        assert_eq!(pair(Scope::Page), Value::Null);
+        assert_eq!(
+            served("chat", "pair"),
+            [json!(code), json!(code), Value::Null, Value::Null]
+        );
+        assert_eq!(served("chat", "owner"), none(), "pairing");
         assert_eq!(state(&rig, "chat"), "pairing");
         rig.channels.heard("chat", inbound("1", "phone", &code));
         rig.sent.recv_timeout(HANG).unwrap();
-        assert_eq!(pair(Scope::Sheet), Value::Null);
-    }
-
-    /// The bound owner is served to the local and sheet tokens alone, `null`
-    /// when unbound, outbound-only, or read by the agent or page tokens.
-    #[test]
-    fn a_bound_owner_is_served_to_the_local_and_sheet_tokens_alone() {
-        let rig = rig(&[("chat", true, None), ("hook", false, None)], no_script);
-        let owner = |id, scope| {
-            let request = in_process("GET", "/read/channels".into(), Vec::new(), scope);
-            let reply = rig.channels.route(&request).expect("the channels read");
-            let rows: Vec<Value> = serde_json::from_slice(&reply.body).unwrap();
-            rows.into_iter().find(|r| r["id"] == id).unwrap()["owner"].clone()
-        };
-        assert_eq!(owner("chat", Scope::Local), Value::Null);
-        assert_eq!(owner("chat", Scope::Sheet), Value::Null);
-        let code = post(&rig, "link", json!({ "channel": "chat" })).1["pair"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert_eq!(owner("chat", Scope::Local), Value::Null);
-        rig.channels.heard("chat", inbound("1", "phone", &code));
-        rig.sent.recv_timeout(HANG).unwrap();
-        assert_eq!(owner("chat", Scope::Local), json!("phone"));
-        assert_eq!(owner("chat", Scope::Sheet), json!("phone"));
-        assert_eq!(owner("chat", Scope::Agent), Value::Null);
-        assert_eq!(owner("chat", Scope::Page), Value::Null);
+        assert_eq!(served("chat", "pair"), none(), "the code is spent");
+        assert_eq!(
+            served("chat", "owner"),
+            [json!("phone"), json!("phone"), Value::Null, Value::Null]
+        );
 
         assert_eq!(post(&rig, "link", json!({ "channel": "hook" })).0, 200);
-        assert_eq!(owner("hook", Scope::Local), Value::Null);
-        assert_eq!(owner("hook", Scope::Sheet), Value::Null);
+        assert_eq!(served("hook", "owner"), none(), "outbound-only");
 
         assert_eq!(post(&rig, "unlink", json!({ "channel": "chat" })).0, 200);
-        assert_eq!(owner("chat", Scope::Local), Value::Null);
-    }
-
-    /// A stranger who can message the bot cannot spend the owner's code by
-    /// flooding it: it is eight letters, unguessable in its ten minutes.
-    #[test]
-    fn a_strangers_messages_never_void_the_pending_code() {
-        let rig = rig(&[("chat", true, None)], no_script);
-        let code = post(&rig, "link", json!({ "channel": "chat" })).1["pair"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        for n in 0..20 {
-            rig.channels
-                .heard("chat", inbound(&format!("s{n}"), "stranger", "aaaaaaaa"));
-        }
-        assert_eq!(rig.channels.dropped.load(Ordering::SeqCst), 20);
-        rig.channels.heard("chat", inbound("1", "phone", &code));
-        assert_eq!(
-            rig.sent.recv_timeout(HANG).unwrap(),
-            ("chat", "phone".into(), LINKED.into())
-        );
-        assert_eq!(state(&rig, "chat"), "linked");
+        assert_eq!(served("chat", "owner"), none(), "unlinked again");
     }
 
     #[test]
     fn a_card_is_answered_by_its_token_and_an_unknown_one_is_no_such_request() {
+        assert_eq!(
+            card_reply(" Y abcde "),
+            Some(("allow_once", "abcde".into()))
+        );
+        assert_eq!(card_reply("yes abcle"), None);
+        assert_eq!(card_reply("yes abcde now"), None);
         let rig = rig(&[("chat", true, Some("me"))], a_card);
         post(&rig, "link", json!({ "channel": "chat" }));
         rig.channels
@@ -3155,57 +3132,58 @@ mod tests {
         });
     }
 
+    /// An alert sent whole is framed, its watch's name, if any, the body; one
+    /// longer than a message goes in pieces, unframed.
     #[test]
     fn an_alert_is_framed_as_its_sentence_over_its_name() {
-        let rig = rig(&[("chat", true, Some("me"))], no_script);
-        told(
-            &rig,
-            vec![
-                json!({ "at_utc": 200, "author": "watch:w1", "text": "AAPL crossed 200" }),
-                json!({ "at_utc": 400, "author": "watch:w3", "text": "Time alert: 09:35 ET" }),
-            ],
-        );
-        rig.sent.recv_timeout(HANG).unwrap();
-        rig.sent.recv_timeout(HANG).unwrap();
-        let frames = rig.fakes[0].frames.lock().unwrap();
-        let got: Vec<(&str, &str, &str, usize)> = frames
-            .iter()
-            .map(|(text, f)| {
-                (
-                    text.as_str(),
-                    f.title.as_str(),
-                    f.body.as_str(),
-                    f.replies.len(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("AAPL crossed 200", "AAPL crossed 200", "AAPL dip", 0),
-                ("Time alert: 09:35 ET", "Time alert: 09:35 ET", "", 0)
-            ]
-        );
+        let note = |at: i64, watch: &str, text: &str| json!({ "at_utc": at, "author": format!("watch:{watch}"), "text": text });
+        for (limit, notes, sent, framed) in [
+            (
+                4000,
+                vec![
+                    note(200, "w1", "AAPL crossed 200"),
+                    note(400, "w3", "Time alert: 09:35 ET"),
+                ],
+                ["AAPL crossed 200", "Time alert: 09:35 ET"],
+                vec![
+                    ("AAPL crossed 200", "AAPL crossed 200", "AAPL dip", 0),
+                    ("Time alert: 09:35 ET", "Time alert: 09:35 ET", "", 0),
+                ],
+            ),
+            (
+                10,
+                vec![note(200, "w1", "aaaa bbbb cccc dddd")],
+                ["aaaa bbbb", "cccc dddd"],
+                vec![],
+            ),
+        ] {
+            eprintln!("case: at most {limit} a message");
+            let rig = rig(&[("chat", true, Some("me"))], no_script);
+            rig.fakes[0].limit.store(limit, Ordering::SeqCst);
+            told(&rig, notes);
+            let got = [
+                rig.sent.recv_timeout(HANG).unwrap().2,
+                rig.sent.recv_timeout(HANG).unwrap().2,
+            ];
+            assert_eq!(got, sent);
+            let frames = rig.fakes[0].frames.lock().unwrap();
+            let got: Vec<(&str, &str, &str, usize)> = frames
+                .iter()
+                .map(|(text, f)| {
+                    (
+                        text.as_str(),
+                        f.title.as_str(),
+                        f.body.as_str(),
+                        f.replies.len(),
+                    )
+                })
+                .collect();
+            assert_eq!(got, framed);
+        }
     }
 
     #[test]
-    fn a_message_in_pieces_goes_unframed() {
-        let rig = rig(&[("chat", true, Some("me"))], no_script);
-        rig.fakes[0].limit.store(10, Ordering::SeqCst);
-        told(
-            &rig,
-            vec![json!({ "at_utc": 200, "author": "watch:w1", "text": "aaaa bbbb cccc dddd" })],
-        );
-        let pieces = [
-            rig.sent.recv_timeout(HANG).unwrap().2,
-            rig.sent.recv_timeout(HANG).unwrap().2,
-        ];
-        assert_eq!(pieces, ["aaaa bbbb", "cccc dddd"]);
-        assert!(rig.fakes[0].frames.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_relink_stops_the_run_before_it_links() {
+    fn a_relink_or_an_unlink_ends_the_run_before_it_asks_the_arm() {
         let rig = rig(&[("chat", true, Some("me"))], no_script);
         let fake = &rig.fakes[0];
         let running = |n: usize| {
@@ -3220,62 +3198,40 @@ mod tests {
         assert_eq!(*fake.live_at_link.lock().unwrap(), [0, 0]);
         assert_eq!(fake.runs.load(Ordering::SeqCst), 2);
         assert_eq!(post(&rig, "unlink", json!({ "channel": "chat" })).0, 200);
+        assert_eq!(*fake.live_at_unlink.lock().unwrap(), [0]);
         assert_eq!(fake.live.load(Ordering::SeqCst), 0);
     }
 
-    #[test]
-    fn an_unlink_ends_the_run_then_asks_the_arm_to_unlink() {
-        let rig = rig(&[("chat", true, Some("me"))], no_script);
-        let fake = &rig.fakes[0];
-        assert_eq!(post(&rig, "link", json!({ "channel": "chat" })).0, 200);
-        until("running", || fake.live.load(Ordering::SeqCst) == 1);
-        assert_eq!(post(&rig, "unlink", json!({ "channel": "chat" })).0, 200);
-        assert_eq!(*fake.live_at_unlink.lock().unwrap(), [0]);
-    }
-
+    /// Each refusal of a link: a channel or key it does not take, a member
+    /// that is no string (the body's type's refusal), the vault locked, and a
+    /// form short of a field, which names each one missing by its label,
+    /// `field` the first of them.
     #[test]
     fn a_keyed_arm_links_only_with_its_fields_and_an_open_vault() {
-        let rig = rig(&[("keyed", true, None)], no_script);
-        let error = |body: Value| post(&rig, "link", body).1["error"].clone();
-        assert_eq!(error(json!({ "channel": "nope" })), "no_channel");
-        assert_eq!(
-            error(json!({ "channel": "keyed", "token": "x", "more": "y" })),
-            "fields"
-        );
-        // A member that is no string is the body's type's refusal.
-        assert_eq!(
-            error(json!({ "channel": "keyed", "fields": { "token": "x" } })),
-            "bad_ask"
-        );
-        assert_eq!(error(json!({ "channel": "keyed", "token": 5 })), "bad_ask");
-        assert_eq!(
-            error(json!({ "channel": "keyed", "token": "x" })),
-            "vault_locked"
-        );
-        assert_eq!(error(json!({ "channel": "keyed" })), "vault_locked");
-        assert_eq!(state(&rig, "keyed"), "unlinked");
-        assert_eq!(
-            card_reply(" Y abcde "),
-            Some(("allow_once", "abcde".into()))
-        );
-        assert_eq!(card_reply("yes abcle"), None);
-        assert_eq!(card_reply("yes abcde now"), None);
-    }
-
-    /// A form short of a field names each one missing by its label, and `field` is the first of them; a key it does
-    /// not take is named too.
-    #[test]
-    fn a_short_link_names_the_field_it_lacks() {
         let rig = rig(
             &[("keyed", true, None), ("two_keyed", true, None)],
             no_script,
         );
-        let vault = tempfile::tempdir().unwrap();
-        *rig.vault.lock().unwrap() = Some(Arc::new(
-            taji_secrets::VaultHandle::open(vault.path())
-                .and_then(|h| h.unlock(&SecretBytes::from_slice(b"a-test-vault")))
-                .unwrap(),
-        ));
+        let error = |body: Value| post(&rig, "link", body).1["error"].clone();
+        for (body, said) in [
+            (json!({ "channel": "nope" }), "no_channel"),
+            (
+                json!({ "channel": "keyed", "token": "x", "more": "y" }),
+                "fields",
+            ),
+            (
+                json!({ "channel": "keyed", "fields": { "token": "x" } }),
+                "bad_ask",
+            ),
+            (json!({ "channel": "keyed", "token": 5 }), "bad_ask"),
+            (json!({ "channel": "keyed", "token": "x" }), "vault_locked"),
+            (json!({ "channel": "keyed" }), "vault_locked"),
+        ] {
+            assert_eq!(error(body.clone()), said, "{body}");
+        }
+        assert_eq!(state(&rig, "keyed"), "unlinked");
+
+        let _vault = opened(&rig);
         for (body, reason, field) in [
             (
                 json!({ "channel": "keyed" }),
@@ -3311,15 +3267,12 @@ mod tests {
         }
     }
 
+    /// What a form takes aside is handed to `link` and never sealed, so an
+    /// empty link, which pairs again off the sealed record, is handed none.
     #[test]
-    fn an_empty_link_pairs_again_off_the_sealed_record() {
+    fn an_empty_link_pairs_again_off_the_sealed_record_which_holds_nothing_aside() {
         let rig = rig(&[("keyed", true, None)], no_script);
-        let vault = tempfile::tempdir().unwrap();
-        *rig.vault.lock().unwrap() = Some(Arc::new(
-            taji_secrets::VaultHandle::open(vault.path())
-                .and_then(|h| h.unlock(&SecretBytes::from_slice(b"a-test-vault")))
-                .unwrap(),
-        ));
+        let _vault = opened(&rig);
         let (status, body) = post(&rig, "link", json!({ "channel": "keyed" }));
         assert_eq!((status, &body["error"]), (400, &json!("fields")));
         let (status, first) = post(&rig, "link", json!({ "channel": "keyed", "token": "t1" }));
@@ -3328,25 +3281,11 @@ mod tests {
             json!({ "channel": "keyed" }),
             json!({ "channel": "keyed", "token": "" }),
         ] {
-            let (status, again) = post(&rig, "link", body);
-            assert_eq!(status, 200);
-            assert_ne!(again["pair"], first["pair"]);
+            let (status, again) = post(&rig, "link", body.clone());
+            assert_eq!(status, 200, "{body}");
+            assert_ne!(again["pair"], first["pair"], "{body}");
             assert_eq!(again["pair"].as_str().map(str::len), Some(CODE_LEN));
         }
-        let seen = rig.fakes[0].linked_with.lock().unwrap();
-        assert_eq!(seen.len(), 3);
-        assert!(seen.iter().all(|s| s["token"] == "t1"));
-    }
-
-    #[test]
-    fn a_form_aside_is_admitted_handed_to_link_and_never_sealed() {
-        let rig = rig(&[("keyed", true, None)], no_script);
-        let vault = tempfile::tempdir().unwrap();
-        *rig.vault.lock().unwrap() = Some(Arc::new(
-            taji_secrets::VaultHandle::open(vault.path())
-                .and_then(|h| h.unlock(&SecretBytes::from_slice(b"a-test-vault")))
-                .unwrap(),
-        ));
         let (status, _) = post(
             &rig,
             "link",
@@ -3369,59 +3308,16 @@ mod tests {
             assert_eq!(post(&rig, "link", bad).1["error"], said);
         }
         let seen = rig.fakes[0].linked_with.lock().unwrap();
-        assert_eq!(seen[0]["phone"], "15550000123");
-        assert_eq!(seen[0]["token"], "t1");
         assert_eq!(
-            seen[1].get("phone"),
-            None,
-            "the sealed record held no number"
+            json!(*seen),
+            json!([
+                { "token": "t1" },
+                { "token": "t1" },
+                { "token": "t1" },
+                { "token": "t1", "phone": "15550000123" },
+                { "token": "t1" },
+            ])
         );
-        assert_eq!(seen[1]["token"], "t1");
-    }
-
-    #[test]
-    fn a_pending_link_serves_and_frames_its_code_until_it_settles() {
-        let rig = rig(&[("chat", true, Some("me"))], no_script);
-        let mut feed = rig.changes.subscribe();
-        let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
-        rig.fakes[0].link_gates.lock().unwrap().push_back(LinkGate {
-            at: vec!["scan".into()],
-            qrs: vec!["qr-1".into()],
-            codes: vec!["ABCD-1234".into(), "WXYZ-5678".into()],
-            gate: Some(gate_rx),
-            outcome: Ok(()),
-        });
-        let (worker, done_rx) = spawn_link(&rig, "chat");
-        until("saw the newest code", || {
-            row(&rig, "chat")["code"] == "WXYZ-5678"
-        });
-        assert_eq!(
-            row(&rig, "chat")["qr"],
-            "qr-1",
-            "a code lives beside the QR"
-        );
-        let mut framed = false;
-        while let Ok(Stamped(_, event)) = feed.try_recv() {
-            framed |= matches!(event, ModelEvent::Changed { path } if path == "channels");
-        }
-        assert!(framed, "a code frames channels");
-        gate_tx.send(()).unwrap();
-        assert_eq!(done_rx.recv_timeout(HANG).unwrap().0, 200);
-        worker.join().unwrap();
-        assert!(row(&rig, "chat")["code"].is_null(), "settled: no code");
-
-        // A link that fails drops its code too.
-        rig.fakes[0].link_gates.lock().unwrap().push_back(LinkGate {
-            at: vec![],
-            qrs: vec![],
-            codes: vec!["LAST-0000".into()],
-            gate: None,
-            outcome: Err(Failed::Word("no_scan".into())),
-        });
-        let (worker, done_rx) = spawn_link(&rig, "chat");
-        assert_eq!(done_rx.recv_timeout(HANG).unwrap().0, 502);
-        worker.join().unwrap();
-        assert!(row(&rig, "chat")["code"].is_null(), "failed: no code");
     }
 
     fn event(kind: &str, account: Value, fields: Value) -> Value {
@@ -3446,24 +3342,19 @@ mod tests {
         (frame.title, frame.body)
     }
 
+    /// Title then body: the stage, the act and the trade, over the account (its
+    /// alias, else its brokerage, then the tail its name does not carry), who
+    /// did it, who sent it when another did, and the venue's words.
     #[test]
     fn each_event_kind_is_told_as_the_table_says() {
-        let fill = json!({ "title": "Market order executed on AAPL", "side": "buy",
-            "qty": "10", "price": "191.40", "who": "agent" });
-        for kind in ["filled", "exit_fired"] {
-            let mut fields = fill.clone();
-            fields["title"] = json!(format!("{kind} on AAPL"));
-            for (live, stage) in [(false, "Paper"), (true, "Live")] {
-                let row = event(kind, account_row(live), fields.clone());
-                assert_eq!(
-                    message(&row),
-                    (
-                        format!("{stage}: {kind} on AAPL, Buy 10 at 191.4"),
-                        "Main ····0000, by agent".to_string()
-                    )
-                );
-            }
-        }
+        let fill = |kind: &str, live| {
+            event(
+                kind,
+                account_row(live),
+                json!({ "title": format!("{kind} on AAPL"), "side": "buy", "qty": "10",
+                    "price": "191.40", "who": "agent" }),
+            )
+        };
         let rejected = |live| {
             event(
                 "rejected",
@@ -3472,35 +3363,93 @@ mod tests {
                     "who": "you", "words": "insufficient buying power" }),
             )
         };
-        assert_eq!(
-            message(&rejected(true)),
+        let filled = |account: Value, fields: Value| event("filled", account, fields);
+        for (row, title, body) in [
             (
-                "Live: Order rejected, Sell 2.5".into(),
-                "Main ····0000, by you, insufficient buying power".into()
-            )
-        );
-        assert_eq!(
-            message(&rejected(false)).0,
-            "Paper: Order rejected, Sell 2.5"
-        );
-        let parked = event(
-            "parked",
-            account_row(true),
-            json!({ "title": "Buy 1 AAPL" }),
-        );
-        assert_eq!(
-            message(&parked),
+                fill("filled", false),
+                "Paper: filled on AAPL, Buy 10 at 191.4",
+                "Main ····0000, by agent",
+            ),
             (
-                "Live: approval needed, Buy 1 AAPL".into(),
-                "Main ····0000. Open Taji's window to approve or decline.".into()
-            )
-        );
+                fill("filled", true),
+                "Live: filled on AAPL, Buy 10 at 191.4",
+                "Main ····0000, by agent",
+            ),
+            (
+                fill("exit_fired", false),
+                "Paper: exit_fired on AAPL, Buy 10 at 191.4",
+                "Main ····0000, by agent",
+            ),
+            (
+                fill("exit_fired", true),
+                "Live: exit_fired on AAPL, Buy 10 at 191.4",
+                "Main ····0000, by agent",
+            ),
+            (
+                rejected(true),
+                "Live: Order rejected, Sell 2.5",
+                "Main ····0000, by you, insufficient buying power",
+            ),
+            (
+                rejected(false),
+                "Paper: Order rejected, Sell 2.5",
+                "Main ····0000, by you, insufficient buying power",
+            ),
+            (
+                event(
+                    "parked",
+                    account_row(true),
+                    json!({ "title": "Buy 1 AAPL" }),
+                ),
+                "Live: approval needed, Buy 1 AAPL",
+                "Main ····0000. Open Taji's window to approve or decline.",
+            ),
+            (
+                filled(
+                    account_row(false),
+                    json!({ "title": "Market order executed on AAPL", "who": "agent",
+                        "sent_by": "you" }),
+                ),
+                "Paper: Market order executed on AAPL",
+                "Main ····0000, by agent, sent by you",
+            ),
+            (
+                filled(
+                    json!({ "alias": "", "brokerage": "alpaca", "tail": "0000", "live": false }),
+                    json!({ "title": "Filled", "qty": "1" }),
+                ),
+                "Paper: Filled, 1",
+                "alpaca ····0000",
+            ),
+            (
+                filled(
+                    json!({ "alias": "sim", "brokerage": "sim", "tail": "", "live": false }),
+                    json!({ "title": "Filled" }),
+                ),
+                "Paper: Filled",
+                "sim",
+            ),
+            (
+                filled(
+                    json!({ "alias": "Alpaca paper ····0000", "brokerage": "alpaca",
+                        "tail": "0000", "live": false }),
+                    json!({ "title": "Filled" }),
+                ),
+                "Paper: Filled",
+                "Alpaca paper ····0000",
+            ),
+        ] {
+            assert_eq!(message(&row), (title.into(), body.into()), "{row}");
+        }
     }
 
-    /// A plugin's row reaches no channel, a notice or not: its notice is the window's alone.
+    /// A plugin's row reaches no channel, a notice or not: its notice is the
+    /// window's alone. Nor does a strategy's hold, which names its positions
+    /// and working orders: only Taji's own clients reading the events log hear
+    /// it. Nor an order's steps short of a fill.
     #[test]
     fn a_plugin_row_is_never_told() {
-        let row = |plugin: Value, notice: bool| {
+        let plugin = |plugin: Value, notice: bool| {
             event(
                 "plugin",
                 account_row(true),
@@ -3508,44 +3457,34 @@ mod tests {
                     "plugin": plugin, "notice": notice }),
             )
         };
-        let untold = [
-            row(json!("taji-gex"), true),
-            row(json!("taji-gex"), false),
-            row(Value::Null, true),
-        ];
-        for row in untold {
-            assert!(
-                super::told(&row, &json!({ "accounts": [] }), 0).is_none(),
-                "{row}"
-            );
-        }
-    }
-
-    /// A strategy's hold names its positions and working orders: no chat
-    /// account hears it, only Taji's own clients reading the events log.
-    #[test]
-    fn a_strategy_held_row_is_never_told() {
-        let row = event(
+        let held = event(
             "strategy_held",
             account_row(false),
             json!({ "title": "desk/echo/buyer held", "words": "crashed: it exited five times in ten minutes",
                 "strategy": { "key": "desk/echo/buyer", "holder": "kernel", "conditions": ["crashed"],
                     "positions": [{ "symbol": "SPY", "qty": "1" }], "working": [] } }),
         );
-        assert!(super::told(&row, &json!({ "accounts": [] }), 0).is_none());
-    }
-
-    #[test]
-    fn a_draft_sent_by_you_says_who_sent_it() {
-        let row = event(
-            "filled",
-            account_row(false),
-            json!({ "title": "Market order executed on AAPL", "who": "agent", "sent_by": "you" }),
-        );
-        assert_eq!(
-            message(&row).1,
-            "Main ····0000, by agent, sent by you".to_string()
-        );
+        let steps = [
+            "placed",
+            "modified",
+            "cancelled",
+            "refused",
+            "partial",
+            "trading_halted",
+        ]
+        .map(|kind| event(kind, account_row(false), json!({})));
+        let untold = [
+            plugin(json!("taji-gex"), true),
+            plugin(json!("taji-gex"), false),
+            plugin(Value::Null, true),
+            held,
+        ];
+        let link = json!({ "accounts": [] });
+        for row in untold.iter().chain(&steps) {
+            assert!(super::told(row, &link, 0).is_none(), "{row}");
+        }
+        let fill = event("filled", account_row(false), json!({}));
+        assert!(super::told(&fill, &link, 0).is_some(), "{fill}");
     }
 
     #[test]
@@ -3574,38 +3513,6 @@ mod tests {
             assert_eq!(
                 super::told(&row(at), &link, now).unwrap().title,
                 "Schwab sign-in has expired"
-            );
-        }
-    }
-
-    #[test]
-    fn an_account_with_no_alias_names_its_brokerage_then_tail_and_a_placed_row_is_not_told() {
-        let bare = json!({ "alias": "", "brokerage": "alpaca", "tail": "0000", "live": false });
-        let row = event("filled", bare, json!({ "title": "Filled", "qty": "1" }));
-        assert_eq!(
-            message(&row),
-            ("Paper: Filled, 1".into(), "alpaca ····0000".into())
-        );
-        let sim = json!({ "alias": "sim", "brokerage": "sim", "tail": "", "live": false });
-        assert_eq!(
-            message(&event("filled", sim, json!({ "title": "Filled" }))).1,
-            "sim"
-        );
-        let defaulted = json!({ "alias": "Alpaca paper ····0000", "brokerage": "alpaca", "tail": "0000", "live": false });
-        assert_eq!(
-            message(&event("filled", defaulted, json!({ "title": "Filled" }))).1,
-            "Alpaca paper ····0000"
-        );
-        for kind in [
-            "placed",
-            "modified",
-            "cancelled",
-            "refused",
-            "partial",
-            "trading_halted",
-        ] {
-            assert!(
-                super::told(&event(kind, account_row(false), json!({})), &Value::Null, 0).is_none()
             );
         }
     }
@@ -3738,7 +3645,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_link_serves_and_frames_its_qr_until_it_settles() {
+    fn a_pending_link_serves_and_frames_its_qr_and_code_until_it_settles() {
         let rig = rig(&[("chat", true, Some("me"))], no_script);
         let mut feed = rig.changes.subscribe();
         let mut framed = || {
@@ -3752,18 +3659,22 @@ mod tests {
         rig.fakes[0].link_gates.lock().unwrap().push_back(LinkGate {
             at: vec!["scan".into()],
             qrs: vec!["qr-1".into(), "qr-2".into()],
-            codes: vec![],
+            codes: vec!["ABCD-1234".into(), "WXYZ-5678".into()],
             gate: Some(gate_rx),
             outcome: Ok(()),
         });
         let (worker, done_rx) = spawn_link(&rig, "chat");
         let mut saw_frame = false;
-        until("saw pending qr-2", || {
+        until("saw the newest code", || {
             saw_frame |= framed();
-            saw_frame && row(&rig, "chat")["qr"] == "qr-2"
+            saw_frame && row(&rig, "chat")["code"] == "WXYZ-5678"
         });
         assert_eq!(row(&rig, "chat")["state"], "unlinked");
-        assert_eq!(row(&rig, "chat")["qr"], "qr-2");
+        assert_eq!(
+            row(&rig, "chat")["qr"],
+            "qr-2",
+            "a code lives beside the QR"
+        );
         gate_tx.send(()).unwrap();
         let (status, body) = done_rx.recv_timeout(HANG).unwrap();
         worker.join().unwrap();
@@ -3771,6 +3682,7 @@ mod tests {
         assert_eq!(body["channel"], "chat");
         assert_eq!(row(&rig, "chat")["state"], "linked");
         assert!(row(&rig, "chat")["qr"].is_null());
+        assert!(row(&rig, "chat")["code"].is_null(), "settled: no code");
         assert!(framed(), "channels framed when settled");
 
         // An arm that emits a QR then fails clears `qr` and frames `channels`.
@@ -3792,6 +3704,19 @@ mod tests {
         assert_eq!(body["reason"], "No phone scanned the QR.");
         assert!(row(&rig, "chat")["qr"].is_null());
         assert!(framed(), "channels framed when qr cleared on failure");
+
+        // A link that fails drops its code too.
+        rig.fakes[0].link_gates.lock().unwrap().push_back(LinkGate {
+            at: vec![],
+            qrs: vec![],
+            codes: vec!["LAST-0000".into()],
+            gate: None,
+            outcome: Err(Failed::Word("no_scan".into())),
+        });
+        let (worker, done_rx) = spawn_link(&rig, "chat");
+        assert_eq!(done_rx.recv_timeout(HANG).unwrap().0, 502);
+        worker.join().unwrap();
+        assert!(row(&rig, "chat")["code"].is_null(), "failed: no code");
     }
 
     /// A link asked while an unlink is ending the arm's session starts once it

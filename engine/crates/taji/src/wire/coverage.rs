@@ -2987,17 +2987,20 @@ mod tests {
         assert!(bare.is_empty(), "{bare:#?}");
     }
 
-    /// A source that reads only class-less products gets one line, not a grid
-    /// of `not measured` over every class.
+    /// A provider's page prints what Taji reads off it: one line for a source
+    /// that reads only class-less products, not a grid of `not measured` over
+    /// every class; `depth by order` on the line of a class whose live `depth`
+    /// comes so, not on another class's or provider's; and a product it sends
+    /// even with no declared offer.
     #[test]
-    fn a_provider_serving_no_class_prints_one_line() {
+    fn a_providers_page_prints_what_it_reads_off_it() {
         let row = |class: &str| {
             serde_json::json!({
                 "class": class, "provider": "src", "offered_data": null,
                 "reads": {"history": [], "live": [], "realtime": []},
             })
         };
-        let node = serde_json::json!({
+        let classless = serde_json::json!({
             "classes": ["equity", "index"],
             "data": [row("equity"), row("index")],
             "economic": {
@@ -3006,60 +3009,70 @@ mod tests {
                 "offered_data": {"history": ["economic"], "live": [], "realtime": []},
             },
         });
-        let page = render_provider(&node, "src");
-        assert!(
-            page.contains("Serves no instrument class; it reads `economic`."),
-            "{page}"
-        );
-        assert!(!page.contains("not measured"), "{page}");
-        assert!(!page.contains("| equity"), "{page}");
-        let readme = render(&node);
-        assert!(!readme.contains("| src | not measured"), "{readme}");
-    }
-
-    /// A class whose live `depth` comes order by order says so on its line;
-    /// another class, or another provider, does not.
-    #[test]
-    fn a_by_order_class_states_it_on_its_line() {
-        let row = |provider: &str, class: &str, by_order: bool| {
+        let depth = |provider: &str, class: &str, by_order: bool| {
             serde_json::json!({
                 "class": class, "provider": provider, "offered_data": null, "by_order": by_order,
                 "reads": {"history": [], "live": ["depth"], "realtime": []},
             })
         };
-        let node = serde_json::json!({
+        let by_order = serde_json::json!({
             "classes": ["equity", "future"],
             "data": [
-                row("book", "equity", false),
-                row("book", "future", true),
-                row("levels", "future", false),
+                depth("book", "equity", false),
+                depth("book", "future", true),
+                depth("levels", "future", false),
             ],
         });
-        let page = render_provider(&node, "book");
-        assert!(
-            page.contains("- future: not measured · depth by order\n"),
-            "{page}"
-        );
-        assert!(page.contains("- equity: not measured\n"), "{page}");
-        let page = render_provider(&node, "levels");
-        assert!(page.contains("- future: not measured\n"), "{page}");
-        assert!(!page.contains("by order"), "{page}");
-    }
-
-    /// A provider with no declared offer still prints what Taji reads off it,
-    /// not `not measured` over a product it sends.
-    #[test]
-    fn a_provider_with_no_offer_prints_what_it_reads() {
-        let node = serde_json::json!({
+        let unoffered = serde_json::json!({
             "classes": ["equity"],
             "data": [{
                 "class": "equity", "provider": "src", "offered_data": null,
                 "reads": {"history": ["bars"], "live": ["bars"], "realtime": []},
             }],
         });
-        let page = render_provider(&node, "src");
-        assert!(page.contains("| bars | sent"), "{page}");
-        assert!(!page.contains("| bars | not measured"), "{page}");
+        for (case, node, provider, said, unsaid) in [
+            (
+                "no class served",
+                &classless,
+                "src",
+                &["Serves no instrument class; it reads `economic`."][..],
+                &["not measured", "| equity"][..],
+            ),
+            (
+                "a class by order",
+                &by_order,
+                "book",
+                &[
+                    "- future: not measured · depth by order\n",
+                    "- equity: not measured\n",
+                ][..],
+                &[][..],
+            ),
+            (
+                "none by order",
+                &by_order,
+                "levels",
+                &["- future: not measured\n"][..],
+                &["by order"][..],
+            ),
+            (
+                "no declared offer",
+                &unoffered,
+                "src",
+                &["| bars | sent"][..],
+                &["| bars | not measured"][..],
+            ),
+        ] {
+            let page = render_provider(node, provider);
+            for words in said {
+                assert!(page.contains(words), "{case}: {words}: {page}");
+            }
+            for words in unsaid {
+                assert!(!page.contains(words), "{case}: {words}: {page}");
+            }
+        }
+        let readme = render(&classless);
+        assert!(!readme.contains("| src | not measured"), "{readme}");
     }
 
     /// `get/quotes` takes `tape=1s`, answered off the store with nothing

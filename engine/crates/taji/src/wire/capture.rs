@@ -321,58 +321,45 @@ mod tests {
 
     #[test]
     fn a_text_ask_frames_as_text_and_is_answered_by_the_rendered_post() {
-        let (read, frame, posted) = asked("pane=p1&as=text", |record| {
-            serde_json::json!({ "id": record["id"], "rendered": {
+        for rendered in [
+            serde_json::json!({
                 "text": "AAPL\t190.10", "labels": ["open 189"], "truncated": false,
                 "drawn_by": { "plugin": "scan", "source": "written" },
-            } })
-        });
-        assert_eq!(frame["record"]["as"], "text");
-        assert_eq!(frame["record"]["pane"], "p1");
-        assert_eq!(posted.status, 204);
-        assert_eq!((read.status, read.content_type), (200, "application/json"));
-        let body = json(&read);
-        assert_eq!(body["text"], "AAPL\t190.10");
-        assert_eq!(body["labels"], serde_json::json!(["open 189"]));
-        assert_eq!(body["truncated"], false);
-        assert_eq!(body["drawn_by"]["plugin"], "scan");
-        assert_eq!(body["drawn_by"]["source"], "written");
-    }
-
-    #[test]
-    fn a_built_ins_text_has_no_drawn_by() {
-        let (read, _, _) = asked("pane=p1&as=text", |record| {
-            serde_json::json!({ "id": record["id"], "rendered": {
+            }),
+            serde_json::json!({
                 "text": "x", "labels": [], "truncated": false, "drawn_by": null,
-            } })
-        });
-        assert_eq!(read.status, 200);
-        assert!(json(&read)["drawn_by"].is_null());
+            }),
+        ] {
+            let (read, frame, posted) = asked(
+                "pane=p1&as=text",
+                |record| serde_json::json!({ "id": record["id"], "rendered": rendered }),
+            );
+            assert_eq!(frame["record"]["as"], "text");
+            assert_eq!(frame["record"]["pane"], "p1");
+            assert_eq!(posted.status, 204);
+            assert_eq!((read.status, read.content_type), (200, "application/json"));
+            assert_eq!(json(&read), rendered);
+        }
     }
 
     #[test]
-    fn an_answer_of_the_other_kind_is_no_window() {
-        let (read, _, posted) = asked(
-            "pane=p1&as=text",
-            |record| serde_json::json!({ "id": record["id"], "png": "" }),
-        );
-        assert_eq!((posted.status, read.status), (204, 409));
-        assert_eq!(json(&read)["error"], "no_window");
-        let (read, _, posted) = asked("pane=p1", |record| {
-            serde_json::json!({ "id": record["id"], "rendered": {
-                "text": "x", "labels": [], "truncated": false, "drawn_by": null,
-            } })
+    fn an_ask_frames_its_kind_and_an_answer_of_the_other_is_no_window() {
+        let rendered = serde_json::json!({
+            "text": "x", "labels": [], "truncated": false, "drawn_by": null,
         });
-        assert_eq!((posted.status, read.status), (204, 409));
-    }
-
-    #[test]
-    fn a_png_ask_frames_as_png() {
-        let (_, frame, _) = asked(
-            "pane=p1",
-            |record| serde_json::json!({ "id": record["id"], "error": "no_pane" }),
-        );
-        assert_eq!(frame["record"]["as"], "png");
+        for (query, kind, other, answer) in [
+            ("pane=p1&as=text", "text", "png", serde_json::json!("")),
+            ("pane=p1", "png", "rendered", rendered),
+        ] {
+            let (read, frame, posted) = asked(query, |record| {
+                let mut post = serde_json::json!({ "id": record["id"] });
+                post[other] = answer;
+                post
+            });
+            assert_eq!(frame["record"]["as"], kind, "{query}");
+            assert_eq!((posted.status, read.status), (204, 409), "{query}");
+            assert_eq!(json(&read)["error"], "no_window", "{query}");
+        }
     }
 
     #[test]
@@ -386,31 +373,31 @@ mod tests {
         assert_eq!(capture.read("as=word").status, 400);
     }
 
+    /// A refused post leaves the read waiting, here until its time is up.
     #[test]
-    fn a_post_with_both_png_and_rendered_is_refused() {
-        let (read, _, posted) = asked("as=text", |record| {
-            serde_json::json!({ "id": record["id"], "png": "", "rendered": {
-                "text": "", "labels": [], "truncated": false, "drawn_by": null,
-            } })
-        });
-        assert_eq!(posted.status, 400);
-        assert_eq!(read.status, 504);
-    }
-
-    #[test]
-    fn a_text_of_64_kib_and_one_byte_is_400_and_64_kib_is_kept() {
-        let rendered = |bytes: usize| {
-            move |record: &serde_json::Value| {
-                serde_json::json!({ "id": record["id"], "rendered": {
-                    "text": "a".repeat(bytes), "labels": [], "truncated": false, "drawn_by": null,
-                } })
-            }
+    fn a_post_with_both_answers_or_a_text_past_64_kib_is_refused_and_64_kib_is_kept() {
+        let rendered = |text: String| {
+            serde_json::json!({
+                "text": text, "labels": [], "truncated": false, "drawn_by": null,
+            })
         };
-        let (read, _, posted) = asked("as=text", rendered(64 * 1024 + 1));
-        assert_eq!(posted.status, 400);
-        assert_eq!(read.status, 504);
-        let (read, _, posted) = asked("as=text", rendered(64 * 1024));
-        assert_eq!((posted.status, read.status), (204, 200));
+        let text = |bytes: usize| serde_json::json!({ "rendered": rendered("a".repeat(bytes)) });
+        for (case, answer, statuses) in [
+            (
+                "both png and rendered",
+                serde_json::json!({ "png": "", "rendered": rendered(String::new()) }),
+                (400, 504),
+            ),
+            ("64 KiB and one byte", text(64 * 1024 + 1), (400, 504)),
+            ("64 KiB", text(64 * 1024), (204, 200)),
+        ] {
+            let (read, _, posted) = asked("as=text", |record| {
+                let mut post = answer;
+                post["id"] = record["id"].clone();
+                post
+            });
+            assert_eq!((posted.status, read.status), statuses, "{case}");
+        }
     }
 
     #[test]
@@ -459,15 +446,11 @@ mod tests {
     }
 
     #[test]
-    fn a_text_ask_no_page_hears_is_no_window() {
-        let capture = Capture::new(Duration::from_millis(20));
-        let reply = capture.read("pane=p1&as=text");
-        assert_eq!(reply.status, 409);
-        assert_eq!(json(&reply)["error"], "no_window");
-    }
+    fn a_capture_no_page_hears_is_no_window_and_one_none_answers_is_504_its_id_gone() {
+        let unheard = Capture::new(Duration::from_millis(20)).read("pane=p1&as=text");
+        assert_eq!(unheard.status, 409);
+        assert_eq!(json(&unheard)["error"], "no_window");
 
-    #[test]
-    fn a_capture_no_page_answers_is_504_and_its_id_is_gone() {
         let capture = Capture::new(Duration::from_millis(20));
         let mut page = capture.page();
         let reply = capture.read("of=window");
