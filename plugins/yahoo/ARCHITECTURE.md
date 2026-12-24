@@ -4,9 +4,9 @@ Yahoo Finance is Taji's keyless default data source. From it Taji takes delayed 
 
 ## The vendor
 
-**No published API.** Yahoo documents no public market-data API, no auth scheme and no rate limit. Its terms forbid collecting data "using any automated means … without our express, prior permission" and forbid reuse "for any commercial purpose" ([Yahoo Terms of Service](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html), §2(d) and §2(e), fetched 2026-12-02). The interface Taji programs against is yfinance, an open-source client that "is not affiliated, endorsed, or vetted by Yahoo" and says Yahoo's API "is intended for personal use only" ([yfinance README](https://github.com/ranaroussi/yfinance), fetched 2026-12-02). Every vendor fact below is yfinance's code or docs at the pinned 1.8.0 tag, or Taji's own measurement in the README.
+**No published API.** Yahoo documents no public market-data API, no auth scheme and no rate limit. Its terms forbid collecting data "using any automated means … without our express, prior permission" and forbid reuse "for any commercial purpose" ([Yahoo Terms of Service](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html), §2(d) and §2(e), fetched 2026-12-02). The interface Taji programs against is yfinance, an open-source client that "is not affiliated, endorsed, or vetted by Yahoo" and says Yahoo's API "is intended for personal use only" ([yfinance README](https://github.com/ranaroussi/yfinance), fetched 2026-12-02). Every vendor fact below is yfinance's code or docs at the pinned 1.9.0 tag, or Taji's own measurement in the README.
 
-**Hosts and environments.** Yahoo has one environment: no paper, no sandbox. yfinance 1.8.0 calls:
+**Hosts and environments.** Yahoo has one environment: no paper, no sandbox. yfinance 1.9.0 calls:
 
 - `query1.finance.yahoo.com` and `query2.finance.yahoo.com`: the JSON pages (`yfinance/const.py:1-2`);
 - `fc.yahoo.com`, `guce.yahoo.com` and `consent.yahoo.com`: the cookie and consent handshake;
@@ -14,56 +14,57 @@ Yahoo Finance is Taji's keyless default data source. From it Taji takes delayed 
 
 The streamer is `wss://streamer.finance.yahoo.com/?version=2` (`yfinance/live.py:17`).
 
-**Auth.** Taji holds no credential, but yfinance sends a cookie and a crumb ([`yfinance/data.py` at 1.8.0](https://raw.githubusercontent.com/ranaroussi/yfinance/1.8.0/yfinance/data.py), fetched 2026-12-02). It gets them by one of two strategies:
+**Auth.** Taji holds no credential, but yfinance sends a cookie and a crumb ([`yfinance/data.py` at 1.9.0](https://raw.githubusercontent.com/ranaroussi/yfinance/1.9.0/yfinance/data.py), fetched 2026-12-24). It gets them by one of two strategies:
 
 - **`basic`:** a GET to `https://fc.yahoo.com` for the cookie, then `query1…/v1/test/getcrumb` for the crumb.
 - **`csrf`:** the consent form at `guce.yahoo.com/consent`, posted to `consent.yahoo.com/v2/collectConsent`, then `query2…/v1/test/getcrumb`.
 
 A response of 400 or more switches strategy, fetches a fresh cookie and crumb, and retries once. A 429 raises `YFRateLimitError`. Neither has a stated lifetime: yfinance caches the cookie on disk until it expires.
 
-**API families Taji calls**, through yfinance 1.8.0:
+**API families Taji calls**, through yfinance 1.9.0:
 
 | Family | Yahoo endpoint | yfinance call |
 |---|---|---|
-| Chart | `query2…/v8/finance/chart/{symbol}` (`scrapers/history.py:282`) | `Ticker.history` |
-| Quote summary | `query2…/v10/finance/quoteSummary` (`scrapers/quote.py:43`) | `Ticker.info`, `calendar`, `analyst_price_targets`, `recommendations`, `upgrades_downgrades`; `earningsTrend` through `Analysis._fetch_earnings_trend` (`scrapers/analysis.py:239`), as the frames yfinance builds of it drop `endDate` |
-| Quote | `query1…/v7/finance/quote?symbols=` (`scrapers/quote.py:671`), many symbols a request | `YfData().get_raw_json`, the call `Ticker.info` adds |
-| Options | `query2…/v7/finance/options/{ticker}` (`ticker.py:48`) | `Ticker.options`, `option_chain` |
-| Fundamentals timeseries | `query2…/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}` (`scrapers/fundamentals.py:125`) | `get_income_stmt`, `get_balance_sheet`, `get_cash_flow` |
+| Chart | `query2…/v8/finance/chart/{symbol}` (`scrapers/history.py:369`) | `Ticker.history` |
+| Quote summary | `query2…/v10/finance/quoteSummary` (`scrapers/quote.py:45`) | `Ticker.info`, `calendar`, `analyst_price_targets`, `recommendations`, `upgrades_downgrades`; `earningsTrend` through `Analysis._fetch_earnings_trend` (`scrapers/analysis.py:239`), as the frames yfinance builds of it drop `endDate` |
+| Quote | `query1…/v7/finance/quote?symbols=` (`scrapers/quote.py:726`), many symbols a request | `YfData().get_raw_json`, the call `Ticker.info` adds |
+| Options | `query2…/v7/finance/options/{ticker}` (`ticker.py:49`) | `Ticker.options`, `option_chain` |
+| Fundamentals timeseries | `query2…/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}` (`scrapers/fundamentals.py:156`) | `get_income_stmt`, `get_balance_sheet`, `get_cash_flow` |
 | Search | `query2…/v1/finance/search` (`search.py:84`) | `yf.Search(...).quotes`, `.news` |
 | Screener | `query1…/v1/finance/screener/predefined/saved` (`screener/screener.py:16`) | `yf.screen(name, count)` |
 | Visualization (calendars) | POST `query1…/v1/finance/visualization` (`calendars.py:78`) | `Calendars`; the economic calendar's body is built by `yahoo.py` itself |
 | Earnings page | `finance.yahoo.com` calendar page | `Ticker.get_earnings_dates` |
 | Streamer | `wss://streamer.finance.yahoo.com/?version=2` | none: Taji's own client in `plugins/yahoo/src/stream.rs` |
 
-The yfinance docs for these calls are the [API reference](https://ranaroussi.github.io/yfinance/reference/index.html) and its pages for [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), [`Search`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Search.html), [`Calendars`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Calendars.html), [`screen`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.screen.html) and [`WebSocket`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.WebSocket.html), all fetched 2026-12-02. The `Ticker.history` page lists no parameters, so its limits are read from [`scrapers/history.py` at 1.8.0](https://raw.githubusercontent.com/ranaroussi/yfinance/1.8.0/yfinance/scrapers/history.py) (fetched 2026-12-02).
+The yfinance docs for these calls are the [API reference](https://ranaroussi.github.io/yfinance/reference/index.html) and its pages for [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), [`Search`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Search.html), [`Calendars`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Calendars.html), [`screen`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.screen.html) and [`WebSocket`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.WebSocket.html), all fetched 2026-12-02. The `Ticker.history` page lists no parameters, so its limits are read from [`scrapers/history.py` at 1.9.0](https://raw.githubusercontent.com/ranaroussi/yfinance/1.9.0/yfinance/scrapers/history.py) (fetched 2026-12-24).
 
-**The streamer's protocol** ([`live.py` at 1.8.0](https://raw.githubusercontent.com/ranaroussi/yfinance/1.8.0/yfinance/live.py), fetched 2026-12-02):
+**The streamer's protocol** ([`live.py` at 1.9.0](https://raw.githubusercontent.com/ranaroussi/yfinance/1.9.0/yfinance/live.py), fetched 2026-12-24):
 
 - The client sends JSON text `{"subscribe": [...]}` and `{"unsubscribe": [...]}`.
-- The server sends `{"type": "pricing", "message": <base64>}`. The base64 holds a proto3 `PricingData` message ([`pricing.proto`](https://raw.githubusercontent.com/ranaroussi/yfinance/1.8.0/yfinance/pricing.proto), fetched 2026-12-02): `id` 1, `price` 2 (float), `time` 3 (sint64 ms), `last_size` 22, `price_hint` 27. It also declares `bid` 23 and `ask` 25, but no frame Taji measured carries them.
+- The server sends `{"type": "pricing", "message": <base64>}`. The base64 holds a proto3 `PricingData` message ([`pricing.proto`](https://raw.githubusercontent.com/ranaroussi/yfinance/1.9.0/yfinance/pricing.proto), fetched 2026-12-24): `id` 1, `price` 2 (float), `time` 3 (sint64 ms), `last_size` 22, `price_hint` 27. It also declares `bid` 23 and `ask` 25, but no frame Taji measured carries them.
 - `AsyncWebSocket` resends the whole subscribed set every 15 s (`live.py:23`). The sync `WebSocket.listen()` loops until interrupted.
 
 **Accounts and entitlements.** There are none. Every caller gets the same answer. Yahoo marks each symbol's delay in `exchangeDataDelayedBy` and `quoteSourceName`. Taji's measured delays are the README's [Stream](README.md#stream) and [Quotes](README.md#quotes) sections.
 
 **Stated limits.** Yahoo states none.
 
-- yfinance's own docs: a calendar `limit` that "YF caps at 100" (`calendars.py:233`); a screen of at most 250 (`screen`); "Intraday data cannot extend last 60 days" (`scrapers/history.py:123`).
-- yfinance's code: 1m defaults to 8 days a request (`:238`), and 1h reaches 730 days (`:242`, `:3043`).
+- yfinance's own docs: a calendar `limit` that "YF caps at 100" (`calendars.py:233`); a screen of at most 250 (`screen`); "Intraday data cannot extend last 60 days" (`scrapers/history.py:197`).
+- yfinance's code: 1m defaults to 8 days a request (`:320`), and 1h reaches 730 days (`:324`, `:3132`).
 
 ### Offered, not read
 
-What Taji reads, down to each field it fills, is [`docs/reference/coverage/yahoo.md`](../../docs/reference/coverage/yahoo.md). What Yahoo serves past that, through yfinance 1.8.0. Yahoo has no plan: every row is keyless. `Ticker`, `Search`, `screen` and the API reference are the [yfinance docs](https://ranaroussi.github.io/yfinance/reference/index.html) pages named above; `ticker.py`, `scrapers/history.py` and `pricing.proto` are read at the 1.8.0 tag.
+What Taji reads, down to each field it fills, is [`docs/reference/coverage/yahoo.md`](../../docs/reference/coverage/yahoo.md). What Yahoo serves past that, through yfinance 1.9.0. Yahoo has no plan: every row is keyless. `Ticker`, `Search`, `screen` and the API reference are the [yfinance docs](https://ranaroussi.github.io/yfinance/reference/index.html) pages named above; `ticker.py`, `scrapers/history.py` and `pricing.proto` are read at the 1.9.0 tag.
 
 | Offered | Endpoint | Source, fetched |
 |---|---|---|
-| A contract's `change`, `percentChange`, `inTheMoney`, `contractSize` and `currency`: `chain_row` reads the book, last, volume, open interest and implied volatility, and `chains` holds no column for the rest (its `multiplier` stays null). Yahoo states no greeks | `query2…/v7/finance/options/{ticker}`, `Ticker.option_chain` | `ticker.py:65-79`, 2026-12-04 |
+| A contract's `change`, `percentChange`, `inTheMoney`, `contractSize` and `currency`: `chain_row` reads the book, last, volume, open interest and implied volatility, and `chains` holds no column for the rest (its `multiplier` stays null). Yahoo states no greeks | `query2…/v7/finance/options/{ticker}`, `Ticker.option_chain` | `ticker.py:66-80`, 2026-12-24 |
 | A quote's `bidSize` and `askSize` (read, no unit stated, so `bid_size` and `ask_size` stay null) and `quoteSourceName` (read as `source`, used nowhere) | `query1…/v7/finance/quote` | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html) names no quote field; `yahoo.py` `quotes`, README [Quotes](README.md#quotes) |
 | The streamer frame's `exchange`, `change`, `change_percent` and `day_volume` (in the frame under Examples) and the rest of `PricingData`: a bid and ask with sizes, open, previous close, day high and low, currency, quote type, market hours, 24-hour volume, an option's strike, expiry and open interest, a coin's supply and market cap. `stream::decode` reads five fields, and no measured frame carries a bid or ask | `wss://streamer.finance.yahoo.com/?version=2` | `pricing.proto`, 2026-12-04 |
 | Analyst detail: `analyst_price_targets`' `current` and `median`, `recommendations`' counts of the three months before this one and each grade change's target action (`priceTargetAction`). `yahoo.py` `analyst` reads them all; `snapshot_rows` keeps the mean, low and high target, this month's counts and each change's target, `ratings` the rest of a change. Short interest's `shortPercentOfFloat` is read and dropped the same way | `quoteSummary` via `Ticker.analyst_price_targets`, `.recommendations`, `.upgrades_downgrades`, `.info` | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), 2026-12-04 |
 | Earnings estimates and surprise past the `Surprise(%)` the calendar page and the market's calendar state, which is read: `earnings_history` (`epsEstimate`, `epsActual`, `epsDifference`, `surprisePercent`), and by period (`0q`, `+1q`, `0y`, `+1y`) `eps_trend`, `eps_revisions`, `growth_estimates` and the year-ago figure and growth of `earnings_estimate` and `revenue_estimate`, whose low, mean, high and analysts `estimates` reads | `Ticker` properties | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), 2026-12-04 |
 | Holders and insiders: `major_holders`, `institutional_holders`, `mutualfund_holders`, `insider_purchases`, `insider_transactions`, `insider_roster_holders` | `Ticker` properties | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), 2026-12-04 |
-| `sec_filings`, `valuation` (nine measures by period), `shares`, `sustainability`, `funds_data` and `isin` | `Ticker` properties (`sec_filings`: `quoteSummary`'s `secFilings`) | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), `scrapers/quote.py`, 2026-12-04 |
+| `sec_filings`, `valuation` (nine measures by period), `shares`, `funds_data` and `isin` (`sustainability` is empty since 1.9.0: Yahoo serves no ESG data) | `Ticker` properties (`sec_filings`: `quoteSummary`'s `secFilings`) | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), `scrapers/quote.py`, 2026-12-24 |
+| Each firm's scores, rating and price target (`top_analysts`), a symbol's corporate actions with Yahoo's sentence on each (`corporate_actions`), and whether the next earnings date is an estimate (`calendar`'s `Is Earnings Date Estimate`) | `query1…/v2/ratings/`; `quoteSummary`'s `corporateActions` and `calendarEvents` | `scrapers/quote.py:585`, `:626`, `:966`, 2026-12-24 |
 | Capital gains of a fund or ETF: `Ticker.capital_gains`, and the `Capital Gains` column of `history` | chart, `Ticker.history` | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), `scrapers/history.py`, 2026-12-04 |
 | `history`'s `2m`, `15m`, `90m`, `5d`, `1wk`, `1mo` and `3mo` intervals: `Interval::of` maps Taji's 1m, 5m, 30m, 1h, 4h and D only, and the hub folds the rest. `Adj Close` and `auto_adjust`, dividends adjusted by Yahoo's own factor: a read answers on one basis ([0007](../../docs/decisions/0007-vendor-basis-as-given.md)) and `Close` is the split basis | chart, `Ticker.history` | `scrapers/history.py`, 2026-12-04 |
 | Trailing (`ttm`) statements (`ttm_income_stmt`, `ttm_cash_flow`), not read: the kernel sums the quarters. `ratios`, not read: Yahoo's reach `details`, and `kind=ratios` is the kernel's | fundamentals timeseries | [`Ticker`](https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html), 2026-12-04 |
@@ -203,7 +204,7 @@ Every 5 s, the socket releases the symbols no consumer holds. Once no symbol is 
 
 ## Why it is built this way
 
-- **yfinance in a worker, not Rust HTTP.** Yahoo publishes no API. yfinance owns the cookie, crumb and consent handshake and every page's parsing, and it is pinned (`yfinance==1.8.0` in `substrate/taji-python/requirements.lock`). One pinned version, never self-updating. A provider whose library is Python runs it in its own confined process ([provider guide](../../docs/plugins/provider.md), step 3). `python_gate.sh` (d) asserts that the kernel links no Python library.
+- **yfinance in a worker, not Rust HTTP.** Yahoo publishes no API. yfinance owns the cookie, crumb and consent handshake and every page's parsing, and it is pinned (`yfinance==1.9.0` in `substrate/taji-python/requirements.lock`). One pinned version, never self-updating. A provider whose library is Python runs it in its own confined process ([provider guide](../../docs/plugins/provider.md), step 3). `python_gate.sh` (d) asserts that the kernel links no Python library.
 - **The stream in Rust.** yfinance's sync `listen()` never returns, and the worker's Python thread serves one bounded call at a time (`plugins/yahoo/src/stream.rs` header). One socket serves the whole process, and each symbol is one fan-out.
 - **Last in every rank.** Yahoo is unofficial (comments in `engine/crates/taji-open/ties/src/lib.rs`). Yahoo is a provider like any other, in Massive's shape, ranked last, and a real-time Yahoo stream never leads a linked delayed feed.
 - **Split basis alone.** One basis per read, as the vendor gives it ([0007](../../docs/decisions/0007-vendor-basis-as-given.md)). `Close` is split-adjusted, and `Adj Close` uses Yahoo's own dividend factor. A restated dividend or EPS is served as given and flagged `split_restated` (README [Corporate actions](README.md#corporate-actions)).
@@ -305,16 +306,16 @@ Every test reads Yahoo only: there is no order, and no paper or SIM. The hub's o
 
 ## References
 
-All fetched 2026-12-02.
+Fetched 2026-12-02, yfinance's source and PyPI page 2026-12-24.
 
 - Yahoo Terms of Service: https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html
 - yfinance repository and disclaimer: https://github.com/ranaroussi/yfinance
-- yfinance on PyPI (1.8.0, uploaded 2026-11-03): https://pypi.org/project/yfinance/
+- yfinance on PyPI (1.9.0, uploaded 2026-12-17): https://pypi.org/project/yfinance/
 - yfinance API reference: https://ranaroussi.github.io/yfinance/reference/index.html
 - `Ticker`: https://ranaroussi.github.io/yfinance/reference/api/yfinance.Ticker.html
 - `Search`: https://ranaroussi.github.io/yfinance/reference/api/yfinance.Search.html
 - `Calendars`: https://ranaroussi.github.io/yfinance/reference/api/yfinance.Calendars.html
 - `screen`: https://ranaroussi.github.io/yfinance/reference/api/yfinance.screen.html
 - `WebSocket`: https://ranaroussi.github.io/yfinance/reference/api/yfinance.WebSocket.html
-- yfinance 1.8.0 source, cited by file and line above: https://github.com/ranaroussi/yfinance/tree/1.8.0/yfinance (`data.py`, `live.py`, `pricing.proto`, `const.py`, `calendars.py`, `search.py`, `ticker.py`, `scrapers/history.py`, `scrapers/fundamentals.py`, `scrapers/quote.py`, `screener/screener.py`)
+- yfinance 1.9.0 source, cited by file and line above: https://github.com/ranaroussi/yfinance/tree/1.9.0/yfinance (`data.py`, `live.py`, `pricing.proto`, `const.py`, `calendars.py`, `search.py`, `ticker.py`, `scrapers/history.py`, `scrapers/fundamentals.py`, `scrapers/quote.py`, `screener/screener.py`)
 - Measured behaviour: [README](README.md); cells: [coverage](../../docs/reference/coverage/yahoo.md); the data plane: [data architecture](../../docs/architecture/data.md)

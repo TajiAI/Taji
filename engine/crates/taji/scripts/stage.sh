@@ -392,8 +392,8 @@ list_crates() {
         tar -xzf "$META/checkers/$name.tar.gz" -C "$src" --strip-components "$strip"
         cargo about generate --format json -c "$META/checkers-about.toml" -m "$src/$manifest" --locked --fail -o "$META/checkers/$name.json" < /dev/null
     done << 'SOURCES'
-ruff 0.17.6 1 crates/ruff/Cargo.toml 0378ef60356caaad7b84653691a5d57a1d8b57fd59d173cfc27b0fd4a91a13f3 https://github.com/astral-sh/ruff/releases/download/0.17.6/source.tar.gz
-ty 1.3.0 0 ruff/crates/ty/Cargo.toml bae60cad812290dd8539b82effdfa7e5b8ec8ae26aca3d9488ce1cbb0b113a36 https://github.com/astral-sh/ty/releases/download/1.3.0/source.tar.gz
+ruff 0.17.8 1 crates/ruff/Cargo.toml 82306349ee9bd3229e85bc2f9f506a4ddb792da614584b84e0d8b28663b3157e https://github.com/astral-sh/ruff/releases/download/0.17.8/source.tar.gz
+ty 1.5.0 0 ruff/crates/ty/Cargo.toml 79eafb83b196babc660f538435de1db18919966d9a77f1e1684b49f4787842ca https://github.com/astral-sh/ty/releases/download/1.5.0/source.tar.gz
 biome 2.6.12 1 crates/biome_cli/Cargo.toml cc09654435a55849d9852af815674501778fa4eb5616f464404ec70e6b537c1e https://github.com/biomejs/biome/archive/refs/tags/%40biomejs%2Fbiome%402.6.12.tar.gz
 SOURCES
 }

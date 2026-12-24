@@ -8,9 +8,9 @@ What it serves, down to each field it fills: [Yahoo Finance coverage](../../docs
 
 ## Behaviour and limits
 
-Measured 2026-10-26 to 2026-11-07, each entry with its own date, on yfinance 1.7.0, the lock's pin until 2026-11-17: 1.8.0 reached PyPI on 2026-11-03 and was not measured. Against 1.7.0 its `history` rounds price columns only (not dividends, splits or capital gains) and repairs level shifts in non-forex bars; no figure here was re-measured on it.
+Measured 2026-10-26 to 2026-11-07, each entry with its own date, on yfinance 1.7.0, the lock's pin until 2026-11-17; no figure here was re-measured on 1.8.0 or 1.9.0. Since 1.8.0 `history` rounds price columns only (not dividends, splits or capital gains) and repairs level shifts in non-forex bars; since 1.9.0 it bins 30m bars from each day's session open, statements fill lines Yahoo's older codes leave empty, and calendar dates are read in UTC.
 
-Keyless, through yfinance on a confined CPython 3.15.3 worker: 1.8.0, pinned `yfinance==1.8.0` in `substrate/taji-python/requirements.lock` and never updated by Taji. No request carries a user's email or name. The source is on by default. `data.yahoo: false` turns it off, and the worker never starts.
+Keyless, through yfinance on a confined CPython 3.15.3 worker: 1.9.0, pinned `yfinance==1.9.0` in `substrate/taji-python/requirements.lock` and never updated by Taji. No request carries a user's email or name. The source is on by default. `data.yahoo: false` turns it off, and the worker never starts.
 
 ### What Taji calls
 
@@ -28,7 +28,7 @@ Every read answers now: Yahoo dates only a bar's close, an ex-date, an earnings 
 
 A currency pair is `EURUSD=X` (`EUR=X` is USD per EUR and unspelled), volume 0 on every bar. Read through `hub::serve` over 2026-10-26's week and daily back to 2010 (`yahoo_forex_live.rs`, measured 2026-10-31): 1m 7,035 bars over 2026-10-26 to 30, 5m 1,410, 30m 235, D 4,381 from 2010-01-01, each asked at its own size.
 
-1m reaches 30 days back, asked 7 days a request (`PIECE`; yfinance's own 1m window is 8 days, `scrapers/history.py:238`); 5m and 30m are asked native.
+1m reaches 30 days back, asked 7 days a request (`PIECE`; yfinance's own 1m window is 8 days, `scrapers/history.py:320`); 5m and 30m are asked native.
 
 Native `5m` and `30m` do not equal the `1m` fold (SPY, 2026-10-29 and 30, regular and `prepost`, probed 2026-10-31): start-labelled, the same bars and equal OHLC, but 46 of 156 regular 5m bars differ in volume, 40 by under 1,000 shares (native lower) and 6 by millions, where one 1m minute reads tens of millions of shares (6 on those days); the fold totals 2.2 times the native. Served as given. They reach 60 days (61 refuses), one request; 30 days is 1 request of 0.1 s against 5 for 1m; yfinance builds 30m from 15m.
 
@@ -66,7 +66,7 @@ The quote holds the forming day, `regularMarket{Open,DayHigh,DayLow,Price,Volume
 
 ### Stream
 
-yfinance 1.8.0 `live.py`: the async client resends the subscribed set every 15 s (`:23`, `:76-83`), the sync one never; a frame is a base64 protobuf `PricingData` (`:308-310`). Measured 2026-10-27 14:04-14:14 ET, no resubscribe.
+yfinance 1.9.0 `live.py`: the async client resends the subscribed set every 15 s (`:23`, `:76-83`), the sync one never; a frame is a base64 protobuf `PricingData` (`:317-319`). Measured 2026-10-27 14:04-14:14 ET, no resubscribe.
 
 No frame holds a bid or ask: prints only, equities too. Continuous futures (`ES=F`, `NQ=F`, `GC=F`, `CL=F`) and an option sent nothing; the dated `ESZ26.CME` did, so `@ES` streams the contract `ES=F` states, under `@ES` (`hub::contracts::traded`). A frame is not a print: 165 of AAPL's 583 repeat an earlier (`time`, `price`); `last_size` is absent on 183 (proto3 omits 0).
 

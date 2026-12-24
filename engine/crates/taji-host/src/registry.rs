@@ -45,6 +45,7 @@ impl Index {
     /// Its tool's environment beyond `HOME` and `TMPDIR`, under `scratch`.
     /// uv's cache named, as Windows' container hands the tool its own
     /// `LOCALAPPDATA`, where uv cannot rename a file into its cache.
+    /// Its roots are uv's own where the sandbox names no `SSL_CERT_FILE`: none grants the system's store.
     fn env(self, scratch: &Path) -> Vec<(String, String)> {
         let under = |name: &str| scratch.join(name).to_string_lossy().into_owned();
         let pairs = match self {
@@ -52,6 +53,7 @@ impl Index {
                 ("UV_NO_CONFIG", "1".into()),
                 ("UV_PYTHON_DOWNLOADS", "never".into()),
                 ("UV_LINK_MODE", "copy".into()),
+                ("UV_TLS_CA_STORE", "bundled".into()),
                 ("UV_CACHE_DIR", under("cache")),
             ],
             Self::Npm => vec![

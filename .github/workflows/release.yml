@@ -363,7 +363,7 @@ jobs:
       # The checkout's .python, which drives written_gate.sh's wire.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.10"
+          version: "0.14.0"
           enable-cache: false
       - run: bash engine/crates/taji/scripts/python.sh .python
       # The installed package's write. Windows Server lacks the process security environment, so its kernel's sandbox gate

@@ -30,7 +30,7 @@ const DATA_AUDITED: &str = "2026-10-31";
 
 const SOURCE: &str = "https://github.com/ranaroussi/yfinance";
 
-/// yfinance 1.8.0's `Ticker` and `Search`: Yahoo's chart, quote summary,
+/// yfinance 1.9.0's `Ticker` and `Search`: Yahoo's chart, quote summary,
 /// options, calendar and timeseries pages as they stand now, the quote one
 /// snapshot on request; `yf.screen`'s predefined equity queries; prints off the streamer (`plugins/yahoo/README.md`
 /// § Stream); its `Calendars` economic calendar is the class-less

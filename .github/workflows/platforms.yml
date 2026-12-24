@@ -99,11 +99,11 @@ jobs:
         with:
           version: "2026.12.16"
           cache: false
-      # uv, for `make setup`'s python.sh (which pins its own 0.13.10).
+      # uv, for `make setup`'s python.sh (which pins its own 0.14.0).
       - &uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.10"
+          version: "0.14.0"
           enable-cache: false
       # The toolchain rust-toolchain.toml pins; rustup does not install it on first use.
       - &toolchain

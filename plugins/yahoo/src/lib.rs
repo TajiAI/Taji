@@ -126,7 +126,7 @@ impl RateHold {
     }
 }
 
-/// What the worker may reach: Yahoo's hosts as yfinance 1.8.0 calls them.
+/// What the worker may reach: Yahoo's hosts as yfinance 1.9.0 calls them.
 pub const HOSTS: &[&str] = &[
     "query1.finance.yahoo.com",
     "query2.finance.yahoo.com",

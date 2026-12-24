@@ -599,19 +599,6 @@
   "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
  },
  {
-  "crate": "collection_literals",
-  "version": "1.0.2",
-  "name": "collection_literals 1.0.2",
-  "binaries": [
-   "checkers/ruff"
-  ],
-  "repo": "https://github.com/staedoix/collection_literals",
-  "commit": "bca8df6a403b774e817869a6a031f441e008712c",
-  "path": "LICENSE",
-  "file": "crates/collection_literals-LICENSE",
-  "sha256": "4db045835f216d50e0ac5bc3742ddd91756257a8c96578f9f98545d58a1237df"
- },
- {
   "crate": "libcst",
   "version": "1.9.0",
   "name": "libcst 1.9.0",
