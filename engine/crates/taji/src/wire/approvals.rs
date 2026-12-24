@@ -57,8 +57,8 @@ impl Ends {
     }
 
     /// The first end after `now` of the session `kind` is for, its soonest
-    /// leg's: `None` for a pair or a currency, which has none, and for a priced
-    /// order good till cancelled, which rests past them all.
+    /// leg's: `None` for a pair or a currency, which has none, and for an order that
+    /// waits for its price past the session.
     fn session(kind: &OrderKind, now: i64) -> Option<Self> {
         let auction = matches!(
             kind.entry(),
@@ -70,11 +70,17 @@ impl Ends {
                 Exec::Limit(_)
                     | Exec::Stop(_)
                     | Exec::StopLimit { .. }
+                    | Exec::TrailingStop(_)
+                    | Exec::TrailingStopLimit { .. }
                     | Exec::Mit(_)
                     | Exec::Lit { .. }
             )
         );
-        if priced && !auction && kind.tif() == Tif::Gtc {
+        let rests = matches!(
+            kind.tif(),
+            Tif::Gtc | Tif::Gtd(_) | Tif::EndOfWeek | Tif::EndOfMonth | Tif::NextEndOfMonth
+        );
+        if priced && rests && !auction {
             return None;
         }
         let now = jiff::Timestamp::from_second(now).ok()?;
@@ -875,12 +881,7 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
     let same = |a: &&Approval| {
         a.route == route && (a.ask.as_ref()).is_some_and(|held| held.asked == ask.asked)
     };
-    let refused = |a: &Approval| a.result.as_ref().is_some_and(|sent| sent.status >= 400);
-    let stands = |a: &&Approval| match a.state {
-        State::Pending | State::Approved => true,
-        State::Done => !refused(a),
-        State::Declined | State::Expired => false,
-    };
+    let stands = |a: &&Approval| a.state == State::Pending || !a.unsent();
     let staged = || (held.iter()).find(|a| ask.staged && stands(a) && same(a));
     let found = held.iter().find(named).or_else(staged)?;
     let id = found.id;
@@ -900,7 +901,11 @@ fn again(held: &[Approval], route: &str, ask: &Ask, window: bool) -> Option<Repl
             let why = format!("approval {id} is being sent; ask again once it answers");
             said(Code::InFlight, why)
         }
-        (State::Done, Some(sent)) if !refused(found) => {
+        // It may have gone out: said as it was answered, never as refused.
+        (State::Done, Some(sent)) if sent.status >= 400 && !found.unsent() => {
+            Some(Reply::of(sent.status, &sent.body))
+        }
+        (State::Done, Some(sent)) if sent.status < 400 => {
             let order = sent.body["intent_id"].as_str()?.parse().ok()?;
             let account = found.account.clone()?;
             Some(super::known(order, Known::Placed { account }))
@@ -1166,8 +1171,9 @@ mod tests {
 
     /// Asked for again, an order is told what became of its approval, before its preview and as it
     /// would park: under its `intent_id`, and a staged draft's `rev` under any until a no, its time
-    /// or a refusal ends that ask. Its `intent_id` with other terms or on another account is taken.
-    /// None of these parks another, nor takes what the agent read.
+    /// or a refusal ends that ask. One that may have gone out is said as it was answered. Its
+    /// `intent_id` with other terms or on another account is taken. None of these parks another, nor
+    /// takes what the agent read. A plan's arm is one ask while the plan stands as it was.
     #[test]
     fn an_order_asked_for_again_is_its_one_approval() {
         const HOME: &str = "trading/taji_sim/draft/place";
@@ -1183,6 +1189,7 @@ mod tests {
                 "waiting",
                 "being sent",
                 "sent",
+                "maybe sent",
                 "refused",
                 "declined",
                 "expired",
@@ -1218,6 +1225,7 @@ mod tests {
                         let node = format!("trading/taji_sim/orders/{}", id(2));
                         (200, json!({ "node": node, "intent_id": id(2) }))
                     }
+                    "maybe sent" => (500, json!({ "intent_id": id(2) })),
                     "refused" => state("was refused"),
                     "declined" => state("was declined"),
                     _ => state("expired"),
@@ -1264,6 +1272,10 @@ mod tests {
                         sends(202);
                         again(t0);
                     }
+                    "maybe sent" => {
+                        sends(500);
+                        again(t0);
+                    }
                     "refused" => {
                         sends(409);
                         again(t0);
@@ -1283,6 +1295,21 @@ mod tests {
                 );
             }
         }
+
+        let approvals = Approvals::new(Stamper::booted());
+        let arms = |plan_rev: u64| {
+            let arm = json!({ "symbol": "equity:AAPL", "rev": id(1), "plan_rev": plan_rev });
+            let parks = Parked {
+                route: "trading/taji_sim/plans/arm".into(),
+                ask: Ask::of(&arm),
+                body: arm,
+                ..parked()
+            };
+            body(&approvals.park(parks, false, t0))["approval"].clone()
+        };
+        let first = arms(1);
+        assert_eq!(arms(1), first, "the plan as it was");
+        assert_ne!(arms(2), first, "the plan revised");
     }
 
     /// `editable` is what an edit would answer: an order waiting, declined, expired or refused goes
@@ -1675,6 +1702,46 @@ mod tests {
                 of(es, json!({ "Limit": "5" }), "regular", "Gtc"),
                 "2026-12-16T16:40",
                 "2026-12-16T17:40",
+                hour,
+            ),
+            (
+                "a GTC trailing stop",
+                of(
+                    rklb,
+                    json!({ "TrailingStop": { "Percent": "5" } }),
+                    "regular",
+                    "Gtc",
+                ),
+                "2026-12-16T15:55",
+                "2026-12-16T16:55",
+                hour,
+            ),
+            (
+                "a trailing stop for the day",
+                of(
+                    rklb,
+                    json!({ "TrailingStop": { "Percent": "5" } }),
+                    "regular",
+                    "Day",
+                ),
+                "2026-12-16T15:55",
+                "2026-12-16T16:00",
+                regular,
+            ),
+            (
+                "a limit good till the week's end",
+                of(rklb, json!({ "Limit": "5" }), "regular", "EndOfWeek"),
+                "2026-12-16T15:55",
+                "2026-12-16T16:55",
+                hour,
+            ),
+            (
+                "a limit good till a date",
+                Some(order(json!({ "Order": {
+                    "instrument": rklb, "side": "Buy", "qty": "1", "entry": { "Limit": "5" },
+                    "session": "regular", "tif": { "Gtd": "2027-01-15" } } }))),
+                "2026-12-16T15:55",
+                "2026-12-16T16:55",
                 hour,
             ),
             (
