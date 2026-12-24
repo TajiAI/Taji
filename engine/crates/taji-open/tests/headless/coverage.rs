@@ -127,7 +127,9 @@ pub const EXCLUDED: &[(&str, Why)] = &[
     ("plugins/enable", Why::Elsewhere("plugin_install_gate.sh")),
     (
         "plugins/budget",
-        Why::Elsewhere("taji --lib wire::tests::a_plain_sheet_token_cannot_set_it"),
+        Why::Elsewhere(
+            "taji --lib wire::tests::only_the_by_hand_sheet_token_sets_a_plugins_budget",
+        ),
     ),
     ("plugins/disable", Why::Elsewhere("plugin_install_gate.sh")),
     (

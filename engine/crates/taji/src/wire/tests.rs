@@ -27859,11 +27859,13 @@ async fn a_sixth_pending_approval_is_429() {
     parks_as(addr, TOKEN, DOOR, &body);
 }
 
-/// A handle no `link.accounts` row has parks nothing, so it opens no cap of
-/// its own: each is 404 `account`.
+/// A place refused before it waits parks nothing: a handle no `link.accounts`
+/// row has is 404 `account`, so it opens no cap of its own, and one its preview
+/// refuses answers that refusal.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unlinked_handle_parks_nothing() {
+async fn a_place_refused_before_it_waits_parks_nothing() {
     let (_dir, _model, addr, _events) = approvals_wire(true).await;
+    let listed = || json(&get(addr, "/read/approvals").1);
     for n in 1..=6 {
         assert_eq!(
             refused(
@@ -27876,19 +27878,17 @@ async fn an_unlinked_handle_parks_nothing() {
             "x{n}"
         );
     }
-    assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
-}
+    assert_eq!(listed(), json!([]), "an unlinked handle");
 
-/// A place its preview refuses answers that refusal and parks nothing.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_preview_parks_nothing() {
-    let (_dir, _model, addr, _events) = approvals_wire(true).await;
     let body = door_place(Some("nobody_paper_0000")).to_string();
     let (status, said) = post(addr, DOOR, &body);
     let preview = post(addr, "/verb/trading/orders/equity/preview", &body);
     assert_ne!(preview.0, 200, "{}", preview.1);
     assert_eq!((status, json(&said)), (preview.0, json(&preview.1)));
-    assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
+    assert_eq!(listed(), json!([]), "a refused preview");
+
+    let id = parks_as(addr, TOKEN, DOOR, &door_place(Some(ACCOUNT)).to_string());
+    assert_eq!(listed()[0]["id"], json!(id), "a place that waits is listed");
 }
 
 /// `park` over a kernel that answers `answers` (`(method, path, status,
@@ -27958,7 +27958,10 @@ fn live_a1() -> Vec<(&'static str, String, u16, Value)> {
 
 /// A parked live equity place reads its stakes: the act's verb, the
 /// sentence with its dollars and share of buying power, the live side and
-/// the figures.
+/// the figures. An agent's `draft/place` parks with the reason it gave, and a
+/// preview of the draft that refuses leaves its figures `null` and parks all
+/// the same; it names its order however its `rev` is spelled: the send reads
+/// it as a UUID.
 #[test]
 fn a_parked_live_place_reads_its_stakes() {
     let body = json!({ "account": "a1", "kind": { "Order": {
@@ -27992,28 +27995,26 @@ fn a_parked_live_place_reads_its_stakes() {
         ),
         "{held}"
     );
-}
 
-/// An agent's `draft/place` parks with the reason it gave, and a preview of
-/// the draft that refuses leaves its figures `null` and parks all the same.
-#[test]
-fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
-    let rev = uuid::Uuid::nil();
-    let mut answers = live_a1();
-    answers.push((
-        "GET",
-        "/read/trading/a1/ticket".into(),
-        200,
-        json!({ "rev": rev, "send": "Send — 10 RKLB MARKET", "actor": { "rationale": "the shelf held" },
-            "kind": { "Order": { "instrument": { "Equity": { "symbol": "RKLB" } }, "side": "Buy",
-            "qty": "10", "entry": "Market", "tif": "Day" } } }),
-    ));
-    answers.push((
-        "GET",
-        "/read/trading/a1/draft".into(),
-        200,
-        json!({ "rev": rev, "replaces": null }),
-    ));
+    let kind = json!({ "Order": { "instrument": { "Equity": { "symbol": "RKLB" } },
+        "side": "Buy", "qty": "10", "entry": "Market", "tif": "Day" } });
+    let drafted = |rev: &str, ticket: Value| {
+        let mut answers = live_a1();
+        answers.push(("GET", "/read/trading/a1/ticket".into(), 200, ticket));
+        answers.push((
+            "GET",
+            "/read/trading/a1/draft".into(),
+            200,
+            json!({ "rev": rev, "replaces": null }),
+        ));
+        answers
+    };
+    let rev = uuid::Uuid::nil().to_string();
+    let mut answers = drafted(
+        &rev,
+        json!({ "rev": rev, "send": "Send — 10 RKLB MARKET",
+            "actor": { "rationale": "the shelf held" }, "kind": kind }),
+    );
     answers.push((
         "POST",
         "/verb/trading/orders/equity/preview".into(),
@@ -28044,28 +28045,10 @@ fn a_parked_draft_reads_its_rationale_and_parks_past_a_refused_preview() {
         Value::Null,
         "the approval's preview is the door's alone"
     );
-}
 
-/// A held `draft/place` names its order on the approval however its `rev` is
-/// spelled: the send reads it as a UUID.
-#[test]
-fn a_held_draft_place_names_its_order_in_every_spelling_of_its_rev() {
     let rev = "0199c3f0-0000-7000-8000-0000000000ab";
     for spelled in [rev.to_string(), rev.to_uppercase(), rev.replace('-', "")] {
-        let mut answers = live_a1();
-        answers.push((
-            "GET",
-            "/read/trading/a1/ticket".into(),
-            200,
-            json!({ "rev": rev, "kind": { "Order": { "instrument": { "Equity": { "symbol": "RKLB" } },
-                "side": "Buy", "qty": "10", "entry": "Market", "tif": "Day" } } }),
-        ));
-        answers.push((
-            "GET",
-            "/read/trading/a1/draft".into(),
-            200,
-            json!({ "rev": rev, "replaces": null }),
-        ));
+        let answers = drafted(rev, json!({ "rev": rev, "kind": kind }));
         let body = json!({ "rev": spelled });
         let held = parked_over("trading/a1/draft/place", &body, answers);
         assert_eq!(
@@ -28078,7 +28061,8 @@ fn a_held_draft_place_names_its_order_in_every_spelling_of_its_rev() {
 
 /// A local order door place on a sim book with approvals on parks with
 /// its stakes as the kernel figures them: the sim side, its size in dollars
-/// and its missing stop.
+/// and its missing stop. Its `summary` is the order in the ticket's words and
+/// the account it routed to.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_parked_place_reads_its_stakes_and_awaits() {
     let (_dir, _model, addr, _events) = approvals_wire(true).await;
@@ -28089,7 +28073,8 @@ async fn a_parked_place_reads_its_stakes_and_awaits() {
         "ref_price": "12.60",
     });
     let id = parks_as(addr, TOKEN, DOOR, &body.to_string());
-    let stakes = approval(addr, &id)["stakes"].clone();
+    let held = approval(addr, &id);
+    let stakes = &held["stakes"];
     assert_eq!(
         (
             &stakes["verb"],
@@ -28122,39 +28107,9 @@ async fn a_parked_place_reads_its_stakes_and_awaits() {
         (&json!(id), &json!("equity:RKLB"), &json!("12.50")),
         "{awaiting}"
     );
-}
-
-/// A held order door's `summary` is the order in the ticket's words and the
-/// account it routed to.
-#[tokio::test(flavor = "multi_thread")]
-async fn approvals_summary_words_a_held_order() {
-    let (_dir, _model, addr, _events) = approvals_wire(true).await;
-    let body = json!({
-        "kind": {"Order": {"instrument": {"Equity": {"symbol": "RKLB"}}, "side": "Buy",
-            "qty": "100", "entry": {"Limit": "12.50"}, "tif": "Day"}},
-        "account": ACCOUNT,
-        "ref_price": "12.60",
-    });
-    let id = parks_as(addr, TOKEN, DOOR, &body.to_string());
     assert_eq!(
-        approval(addr, &id)["summary"],
+        held["summary"],
         format!("RKLB · BUY · LIMIT 12.50 · 100 shares · DAY on {ACCOUNT}")
-    );
-}
-
-/// A held `account/market` is worded as the market order it sends.
-#[tokio::test(flavor = "multi_thread")]
-async fn approvals_summary_words_a_held_market_order() {
-    let (_dir, _model, addr, _events) = approvals_wire(true).await;
-    let id = parks_as(
-        addr,
-        TOKEN,
-        &format!("/verb/trading/{ACCOUNT}/account/market"),
-        r#"{"symbol": "equity:AAPL", "side": "buy", "qty": 1}"#,
-    );
-    assert_eq!(
-        approval(addr, &id)["summary"],
-        format!("AAPL · BUY · MARKET · 1 shares · DAY on {ACCOUNT}")
     );
 }
 
@@ -28191,12 +28146,24 @@ fn face_of(model: &TradingModel) -> Value {
     .expect("a draft has an entry")
 }
 
-/// A held `draft/place`'s `summary` words the staged draft its `rev` names,
-/// as the ticket's header reads it. The face is seated as the App composes it.
+/// A held `account/market`'s `summary` words the market order it sends, and a
+/// held `draft/place`'s the staged draft its `rev` names, as the ticket's
+/// header reads it. The face is seated as the App composes it.
 #[tokio::test(flavor = "multi_thread")]
-async fn approvals_summary_words_a_held_draft() {
+async fn approvals_summary_words_a_held_market_order_and_a_held_draft() {
     let (_dir, model, addr, _events) = approvals_wire(true).await;
     let verb = format!("/verb/trading/{ACCOUNT}");
+    let id = parks_as(
+        addr,
+        TOKEN,
+        &format!("{verb}/account/market"),
+        r#"{"symbol": "equity:AAPL", "side": "buy", "qty": 1}"#,
+    );
+    assert_eq!(
+        approval(addr, &id)["summary"],
+        format!("AAPL · BUY · MARKET · 1 shares · DAY on {ACCOUNT}")
+    );
+
     let (status, staged) = post_as(addr, AGENT, &format!("{verb}/draft/stage"), STAGE);
     assert_eq!(status, 200, "{staged}");
     let draft = model.draft().expect("the staged draft");
@@ -28259,7 +28226,9 @@ fn a_chat_tag_names_its_chat_on_the_request() {
 
 /// An agent's 2xx `draft/stage` or `draft/edit` records the marks it holds,
 /// kept, as its account's proposal origin and frames the ticket; a refused
-/// one, the page's, or a `draft/clear` records nothing.
+/// one, the page's, or a `draft/clear` records nothing. An order that drains
+/// the marks before an edit leaves the draft's origin, which the edit adds to
+/// and a new stage replaces.
 #[test]
 fn an_agents_stage_lists_what_it_read_on_its_draft() {
     let state = tempfile::tempdir().expect("a state dir");
@@ -28306,116 +28275,25 @@ fn an_agents_stage_lists_what_it_read_on_its_draft() {
     agents.mark(Served::Desk(desk, "third@1".into()));
     assert_eq!(post_as(addr, AGENT, &verb("clear"), "{}").0, 200);
     assert_eq!(names(), ["mine@2", "other@1"]);
-}
 
-/// An order that drains the marks between a stage and an edit leaves the
-/// draft's origin; a new stage replaces it, an edit adds the marks read since.
-#[test]
-fn an_agents_stage_replaces_its_origin_and_an_edit_adds() {
-    let state = tempfile::tempdir().expect("a state dir");
-    let agents = Arc::new(super::agents::Agents::boot(state.path()));
-    let answer = |_: Request| Reply::json(200, &json!({}));
-    let addr = wire_with(
-        state.path().to_path_buf(),
-        agents.clone(),
-        || false,
-        answer,
-        Stamper::booted(),
-        Default::default(),
-        Arc::default(),
-    )
-    .0;
-    let desk = desk_id();
-    let verb = |verb: &str| format!("/verb/trading/{ACCOUNT}/draft/{verb}");
-    let names = || {
-        (agents.proposed(ACCOUNT).origin.into_iter())
-            .map(|sourced| sourced.name)
-            .collect::<Vec<_>>()
-    };
-    agents.mark(Served::Desk(desk, "mine@2".into()));
-    assert_eq!(post_as(addr, AGENT, &verb("stage"), "{}").0, 200);
-    assert_eq!(names(), ["mine@2"]);
     agents.take();
     assert_eq!(post_as(addr, AGENT, &verb("edit"), "{}").0, 200);
-    assert_eq!(names(), ["mine@2"]);
-    agents.mark(Served::Desk(desk, "other@1".into()));
+    assert_eq!(names(), ["mine@2", "other@1"], "drained, then edited");
+    agents.mark(Served::Desk(desk, "late@1".into()));
     assert_eq!(post_as(addr, AGENT, &verb("edit"), "{}").0, 200);
-    assert_eq!(names(), ["mine@2", "other@1"]);
+    assert_eq!(names(), ["mine@2", "other@1", "late@1"]);
     agents.take();
     agents.mark(Served::Desk(desk, "fresh@1".into()));
     assert_eq!(post_as(addr, AGENT, &verb("stage"), "{}").0, 200);
-    assert_eq!(names(), ["fresh@1"]);
+    assert_eq!(names(), ["fresh@1"], "a new stage replaces it");
 }
 
 /// An agent's stage naming a kept comparison records it on its account's
 /// proposal; an edit keeps it, one naming `side` drops it, and a stage
-/// naming none records none.
+/// naming none records none. Another token's `compare`, or one the kernel does
+/// not keep, is 400 before the stage is heard.
 #[test]
-fn an_agents_stage_names_its_comparison() {
-    let state = tempfile::tempdir().expect("a state dir");
-    let agents = Arc::new(super::agents::Agents::boot(state.path()));
-    let answer = |_: Request| Reply::json(200, &json!({}));
-    let addr = wire_with(
-        state.path().to_path_buf(),
-        agents.clone(),
-        || false,
-        answer,
-        Stamper::booted(),
-        Default::default(),
-        Arc::default(),
-    )
-    .0;
-    let kept = agents.compare(crate::trading::ticket::tests::compared(&["equity:AMD"]));
-    let verb = |verb: &str| format!("/verb/trading/{ACCOUNT}/draft/{verb}");
-    let named = || agents.proposed(ACCOUNT).instruments.map(|c| c.id);
-    let stage = json!({ "compare": kept.id }).to_string();
-    assert_eq!(post_as(addr, AGENT, &verb("stage"), &stage).0, 200);
-    assert_eq!(named().as_deref(), Some(kept.id.as_str()));
-    assert_eq!(post_as(addr, AGENT, &verb("edit"), r#"{"qty":2}"#).0, 200);
-    assert_eq!(named().as_deref(), Some(kept.id.as_str()));
-    assert_eq!(
-        post_as(addr, AGENT, &verb("edit"), r#"{"side":"sell"}"#).0,
-        200
-    );
-    assert_eq!(named(), None);
-    assert_eq!(post_as(addr, AGENT, &verb("stage"), &stage).0, 200);
-    assert_eq!(post_as(addr, AGENT, &verb("stage"), "{}").0, 200);
-    assert_eq!(named(), None);
-}
-
-/// What a stage recorded, its comparison and the counter outlive a relaunch.
-#[test]
-fn an_agents_proposal_survives_a_relaunch() {
-    let state = tempfile::tempdir().expect("a state dir");
-    let agents = super::agents::Agents::boot(state.path());
-    let kept = agents.compare(crate::trading::ticket::tests::compared(&["equity:AMD"]));
-    agents.propose(ACCOUNT, Vec::new(), Some(Some(kept.id.clone())), false);
-    let again = super::agents::Agents::boot(state.path());
-    let back = again.proposed(ACCOUNT);
-    assert_eq!(back.instruments.map(|c| c.id), Some(kept.id));
-    let next = again.compare(crate::trading::ticket::tests::compared(&["equity:AMD"]));
-    assert_eq!(next.id, "cmp-2");
-}
-
-/// An unreadable file is an empty one.
-#[test]
-fn an_unreadable_proposal_file_boots_empty() {
-    let state = tempfile::tempdir().expect("a state dir");
-    std::fs::write(state.path().join("agent-proposals.json"), b"{").expect("write");
-    let agents = super::agents::Agents::boot(state.path());
-    assert!(agents.proposed(ACCOUNT).instruments.is_none());
-    assert_eq!(
-        agents
-            .compare(crate::trading::ticket::tests::compared(&["equity:AMD"]))
-            .id,
-        "cmp-1"
-    );
-}
-
-/// `compare` is the agent's, and names a comparison the kernel keeps:
-/// otherwise 400 before the stage is heard.
-#[test]
-fn a_stages_compare_is_the_agents_and_kept() {
+fn an_agents_stage_alone_names_a_comparison_and_a_kept_one() {
     let state = tempfile::tempdir().expect("a state dir");
     let agents = Arc::new(super::agents::Agents::boot(state.path()));
     let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -28437,24 +28315,62 @@ fn a_stages_compare_is_the_agents_and_kept() {
     )
     .0;
     let kept = agents.compare(crate::trading::ticket::tests::compared(&["equity:AMD"]));
-    let stage = format!("/verb/trading/{ACCOUNT}/draft/stage");
-    let refused = |token: &str, id: &str| {
-        let (status, body) = post_as(addr, token, &stage, &json!({ "compare": id }).to_string());
-        assert_eq!(status, 400, "{body}");
-        assert_eq!(json(&body)["error"], "bad_ask", "{body}");
-        json(&body)["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
-    };
-    assert_eq!(refused(TOKEN, &kept.id), "compare is the agent's");
-    assert_eq!(refused(AGENT, "cmp-9"), "no compare cmp-9: compare again");
+    let verb = |verb: &str| format!("/verb/trading/{ACCOUNT}/draft/{verb}");
+    let named = || agents.proposed(ACCOUNT).instruments.map(|c| c.id);
+    let naming = |id: &str| json!({ "compare": id }).to_string();
+    for (token, id, why) in [
+        (TOKEN, kept.id.as_str(), "compare is the agent's"),
+        (AGENT, "cmp-9", "no compare cmp-9: compare again"),
+    ] {
+        let (status, body) = post_as(addr, token, &verb("stage"), &naming(id));
+        let said = json(&body);
+        assert_eq!(
+            (status, &said["error"], &said["reason"]),
+            (400, &json!("bad_ask"), &json!(why)),
+            "{body}"
+        );
+    }
     assert_eq!(
         heard.load(std::sync::atomic::Ordering::SeqCst),
         0,
         "nothing staged"
     );
     assert!(agents.proposed(ACCOUNT).instruments.is_none());
+
+    let stage = naming(&kept.id);
+    assert_eq!(post_as(addr, AGENT, &verb("stage"), &stage).0, 200);
+    assert_eq!(named().as_deref(), Some(kept.id.as_str()));
+    assert_eq!(post_as(addr, AGENT, &verb("edit"), r#"{"qty":2}"#).0, 200);
+    assert_eq!(named().as_deref(), Some(kept.id.as_str()));
+    assert_eq!(
+        post_as(addr, AGENT, &verb("edit"), r#"{"side":"sell"}"#).0,
+        200
+    );
+    assert_eq!(named(), None);
+    assert_eq!(post_as(addr, AGENT, &verb("stage"), &stage).0, 200);
+    assert_eq!(post_as(addr, AGENT, &verb("stage"), "{}").0, 200);
+    assert_eq!(named(), None);
+}
+
+/// What a stage recorded, its comparison and the counter outlive a relaunch;
+/// an unreadable file is an empty one.
+#[test]
+fn an_agents_proposal_survives_a_relaunch_and_an_unreadable_file_is_empty() {
+    let compared = || crate::trading::ticket::tests::compared(&["equity:AMD"]);
+    let state = tempfile::tempdir().expect("a state dir");
+    let agents = super::agents::Agents::boot(state.path());
+    let kept = agents.compare(compared());
+    agents.propose(ACCOUNT, Vec::new(), Some(Some(kept.id.clone())), false);
+    let again = super::agents::Agents::boot(state.path());
+    let back = again.proposed(ACCOUNT);
+    assert_eq!(back.instruments.map(|c| c.id), Some(kept.id));
+    assert_eq!(again.compare(compared()).id, "cmp-2");
+
+    let state = tempfile::tempdir().expect("a state dir");
+    std::fs::write(state.path().join("agent-proposals.json"), b"{").expect("write");
+    let agents = super::agents::Agents::boot(state.path());
+    assert!(agents.proposed(ACCOUNT).instruments.is_none());
+    assert_eq!(agents.compare(compared()).id, "cmp-1");
 }
 
 /// Each read that serves a Desk custom's figure or a written plugin's, under
@@ -28707,47 +28623,12 @@ async fn an_agents_read_of_a_written_product_is_listed_on_its_next_order() {
     assert_eq!(origin("test-page", "origin-mine"), json!([]));
 }
 
-/// Any other held verb's `summary` names the act and the account.
-#[tokio::test(flavor = "multi_thread")]
-async fn approvals_summary_of_an_arm_names_the_act() {
-    let (_dir, model, addr, _events) = approvals_wire(true).await;
-    model.mark("AMD", Decimal::new(21310, 2), taji_types::clock::now());
-    model
-        .place_at_market(
-            &"equity:AMD".parse().unwrap(),
-            taji_brokerage::intent::Side::Buy,
-            Decimal::new(10, 0),
-            false,
-        )
-        .await
-        .expect("the sim fills at market");
-    let verb = format!("/verb/trading/{ACCOUNT}");
-    let (status, opened) = post_as(
-        addr,
-        HAND,
-        &format!("{verb}/plans/open"),
-        r#"{"symbol":"equity:AMD","stop":"200.00"}"#,
-    );
-    assert_eq!(status, 200, "{opened}");
-    let id = agent_parks(
-        addr,
-        &format!("{verb}/plans/arm"),
-        &arming(
-            addr,
-            &format!("trading/{ACCOUNT}"),
-            json!({ "symbol": "equity:AMD" }),
-        ),
-    );
-    assert_eq!(
-        approval(addr, &id)["summary"],
-        format!("plans/arm on {ACCOUNT}")
-    );
-}
-
 /// The agent's `plans/arm` parks only over a plan whose `rev` its `plan_rev`
 /// names: none is 404 `no_plan` and another `plan_rev` 409 `rev`, both
 /// parking nothing; a symbol the handler reads as the plan's item parks too;
 /// an edit before the approval makes each approve 409 `rev`, nothing armed.
+/// Its `summary`, as any held act's that is no order, names the act and the
+/// account.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approved_arm_of_an_edited_plan_is_409_rev() {
     let (_dir, model, addr, _events) = approvals_wire(true).await;
@@ -28789,6 +28670,7 @@ async fn an_approved_arm_of_an_edited_plan_is_409_rev() {
         &arm,
         &json!({ "symbol": "equity:AMD", "plan_rev": rev }).to_string(),
     );
+    let held = approval(addr, &id);
     let (status, created) = post_as(
         addr,
         HAND,
@@ -28805,6 +28687,7 @@ async fn an_approved_arm_of_an_edited_plan_is_409_rev() {
         (&done["state"], &done["result"]["status"]),
         (&json!("done"), &json!(409))
     );
+    assert_eq!(held["summary"], format!("plans/arm on {ACCOUNT}"));
 }
 
 /// The agent stages and places (parks), then edits the draft: the by-hand
@@ -29034,10 +28917,25 @@ fn a_one_click_send_is_refused_unless_the_setting_is_true() {
     assert_eq!(*heard.lock().expect("the heard"), sent);
 }
 
-/// A send that does not flag itself is a confirmed one, whatever the setting:
-/// no `one_click`, `one_click: false`, or a body that is not JSON reach the app.
+/// Any `one_click` but `false` flags a trading send: a string, null, a number
+/// or an object is refused with the setting off as `true` is. No `one_click`,
+/// `one_click: false` or a body that is not JSON is a confirmed send, which
+/// reaches the app whatever the setting, and so does the key on a verb outside
+/// `trading/**`, whose own business it is.
 #[test]
-fn an_unflagged_send_is_unchanged_with_one_click_off() {
+fn any_one_click_but_false_flags_a_trading_send_alone() {
+    let (addr, heard) = one_click_wire(Some(json!({ "one_click": false })));
+    let place = format!("/verb/trading/{ACCOUNT}/draft/place");
+    for flag in [json!("no"), json!(null), json!(0), json!({})] {
+        let (status, body) = post(addr, &place, &json!({ "one_click": flag }).to_string());
+        assert_eq!(
+            (status, json(&body)["error"].clone()),
+            (409, json!("one_click_off")),
+            "{flag}"
+        );
+    }
+    assert!(heard.lock().expect("the heard").is_empty());
+
     let (addr, heard) = one_click_wire(None);
     let mut sent = Vec::new();
     for body in [
@@ -29047,32 +28945,15 @@ fn an_unflagged_send_is_unchanged_with_one_click_off() {
         r#"{"one_click":false}"#,
         "not json",
     ] {
-        let path = format!("/verb/trading/{ACCOUNT}/draft/place");
-        let (status, answer) = transported(addr, &path, body);
+        let (status, answer) = transported(addr, &place, body);
         assert_eq!(status, 200, "{body}: {answer}");
-        sent.push((path, body.to_string()));
+        sent.push((place.clone(), body.to_string()));
     }
+    let body = r#"{"kind":"routing","value":"auto","one_click":true}"#;
+    let (status, answer) = post_as(addr, TOKEN, "/verb/link/prefer", body);
+    assert_eq!(status, 200, "{answer}");
+    sent.push(("/verb/link/prefer".to_string(), body.to_string()));
     assert_eq!(*heard.lock().expect("the heard"), sent);
-}
-
-/// Any `one_click` but `false` flags a send: a string, null, a number or an
-/// object is refused with the setting off as `true` is.
-#[test]
-fn a_one_click_that_is_not_a_boolean_flags_the_send() {
-    let (addr, heard) = one_click_wire(Some(json!({ "one_click": false })));
-    for flag in [json!("no"), json!(null), json!(0), json!({})] {
-        let (status, body) = post(
-            addr,
-            &format!("/verb/trading/{ACCOUNT}/draft/place"),
-            &json!({ "one_click": flag }).to_string(),
-        );
-        assert_eq!(
-            (status, json(&body)["error"].clone()),
-            (409, json!("one_click_off")),
-            "{flag}"
-        );
-    }
-    assert!(heard.lock().expect("the heard").is_empty());
 }
 
 /// Whatever the bytes of a connection, the request reader answers: a request,
@@ -29119,20 +29000,6 @@ fn the_request_reader_answers_whatever_it_is_sent() {
     assert!(
         answered > 0 && refused > 0 && silent > 0,
         "the mutations reach every outcome: {answered} read, {refused} refused, {silent} silent"
-    );
-}
-
-/// Only a `trading/**` verb reads the key: elsewhere it is the verb's own
-/// business, and the app hears it with One-click trading off.
-#[test]
-fn a_verb_outside_trading_ignores_one_click() {
-    let (addr, heard) = one_click_wire(None);
-    let body = r#"{"kind":"routing","value":"auto","one_click":true}"#;
-    let (status, answer) = post_as(addr, TOKEN, "/verb/link/prefer", body);
-    assert_eq!(status, 200, "{answer}");
-    assert_eq!(
-        *heard.lock().expect("the heard"),
-        [("/verb/link/prefer".to_string(), body.to_string())]
     );
 }
 
@@ -29235,62 +29102,59 @@ async fn one_click_walk(flag: bool) -> Vec<(u16, Value)> {
         .collect()
 }
 
-/// Two `draft/place` calls fired at once on the draft `stage` stages, both
-/// naming its rev: the door takes it once, so one order goes and the other
-/// call answers 409.
-async fn two_places_on_one_draft(stage: &str) {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    let changes = Stamper::booted();
-    let (spawn, running) = counted_spawner();
-    let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawn);
-    forward(&model, &changes);
-    let orders = || {
-        json(&get(addr, &format!("/read/trading/{ACCOUNT}/orders/history")).1)
-            .as_array()
-            .map_or(0, Vec::len)
-    };
-    let before = orders();
-    let (status, answer) = post(addr, &format!("/verb/trading/{ACCOUNT}/draft/stage"), stage);
-    assert_eq!(status, 200, "{answer}");
-    let body = json!({"rev": json(&get(addr, &format!("/read/trading/{ACCOUNT}/draft")).1)["rev"].clone(), "held": true}).to_string();
-    let gate = Arc::new(std::sync::Barrier::new(2));
-    let fire = || {
-        let (gate, body) = (gate.clone(), body.clone());
-        std::thread::spawn(move || {
-            gate.wait();
-            post(addr, &format!("/verb/trading/{ACCOUNT}/draft/place"), &body)
-        })
-    };
-    let (a, b) = (fire(), fire());
-    let (a, b) = (a.join().expect("a"), b.join().expect("b"));
-    let mut statuses = [a.0, b.0];
-    statuses.sort_unstable();
-    assert_eq!(statuses, [202, 409], "{} / {}", a.1, b.1);
-    let refused = if a.0 == 409 { &a.1 } else { &b.1 };
-    assert!(
-        ["stale_draft", "nothing_staged"]
-            .contains(&json(refused)["error"].as_str().unwrap_or_default()),
-        "{refused}"
-    );
-    sends_settled(&running, &model).await;
-    assert_eq!(orders() - before, 1, "one draft, one order");
-}
-
+/// Two `draft/place` calls fired at once on one staged draft, both naming its
+/// rev: the door takes it once, so one order goes and the other call answers
+/// 409.
 #[tokio::test(flavor = "multi_thread")]
-async fn l257_two_places_on_one_draft_send_once() {
-    two_places_on_one_draft(
-        r#"{"symbol":"equity:RKLB","price":"12.40","spot":"12.60","side":"buy"}"#,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn l261_two_places_on_one_bracket_send_once() {
-    two_places_on_one_draft(
-        r#"{"symbol":"equity:RKLB","price":"12.40","spot":"12.60","side":"buy","qty":"3","pairs":[{"take":"13.00","stop":"12.00"}]}"#,
-    )
-    .await;
+async fn two_places_on_one_draft_send_once() {
+    for (case, stage) in [
+        (
+            "an order",
+            r#"{"symbol":"equity:RKLB","price":"12.40","spot":"12.60","side":"buy"}"#,
+        ),
+        (
+            "a bracket",
+            r#"{"symbol":"equity:RKLB","price":"12.40","spot":"12.60","side":"buy","qty":"3","pairs":[{"take":"13.00","stop":"12.00"}]}"#,
+        ),
+    ] {
+        eprintln!("case: {case}");
+        let (_dir, model) = sim_model().await;
+        let id = desk_id();
+        let changes = Stamper::booted();
+        let (spawn, running) = counted_spawner();
+        let addr = trading_wire(Some((id, Tree::new(id))), live(&model), &changes, spawn);
+        forward(&model, &changes);
+        let orders = || {
+            json(&get(addr, &format!("/read/trading/{ACCOUNT}/orders/history")).1)
+                .as_array()
+                .map_or(0, Vec::len)
+        };
+        let before = orders();
+        let (status, answer) = post(addr, &format!("/verb/trading/{ACCOUNT}/draft/stage"), stage);
+        assert_eq!(status, 200, "{case}: {answer}");
+        let body = json!({"rev": json(&get(addr, &format!("/read/trading/{ACCOUNT}/draft")).1)["rev"].clone(), "held": true}).to_string();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let fire = || {
+            let (gate, body) = (gate.clone(), body.clone());
+            std::thread::spawn(move || {
+                gate.wait();
+                post(addr, &format!("/verb/trading/{ACCOUNT}/draft/place"), &body)
+            })
+        };
+        let (a, b) = (fire(), fire());
+        let (a, b) = (a.join().expect("a"), b.join().expect("b"));
+        let mut statuses = [a.0, b.0];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [202, 409], "{case}: {} / {}", a.1, b.1);
+        let refused = if a.0 == 409 { &a.1 } else { &b.1 };
+        assert!(
+            ["stale_draft", "nothing_staged"]
+                .contains(&json(refused)["error"].as_str().unwrap_or_default()),
+            "{case}: {refused}"
+        );
+        sends_settled(&running, &model).await;
+        assert_eq!(orders() - before, 1, "{case}: one draft, one order");
+    }
 }
 
 /// The second row beside [`ACCOUNT`] on [`held_rows`]' root.
@@ -29392,21 +29256,28 @@ async fn a_place_answers_once_its_intent_is_journaled() {
 }
 
 /// brokerage-2: one `intent_id` sent twice on each order door is one order, the
-/// repeat answered 200 with its id; it placed two.
+/// repeat answered 200 with its id; it placed two. A `draft/place` under the
+/// `intent_id` of an order on another instrument is 422 `intent_id_reused` and
+/// sends nothing; it answered 200 as the first order.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_repeated_intent_id_places_once_on_each_door() {
+async fn an_intent_id_places_its_one_order_once_on_each_door() {
     let (_dir, gate, root, addr) = held_rows().await;
     gate.add_permits(100);
-    let stage = format!("/verb/trading/{ACCOUNT}/draft/stage");
     let draft_place = format!("/verb/trading/{ACCOUNT}/draft/place");
     let market = format!("/verb/trading/{ACCOUNT}/account/market");
-    let (status, staged) = post(
-        addr,
-        &stage,
-        r#"{"symbol":"equity:RKLB","price":"12.20","spot":"12.40","side":"buy","qty":"1","tif":"GTC"}"#,
-    );
-    assert_eq!(status, 200, "{staged}");
-    let rev = json(&staged)["rev"].clone();
+    let staged = |symbol: &str| {
+        let (status, staged) = post(
+            addr,
+            &format!("/verb/trading/{ACCOUNT}/draft/stage"),
+            &format!(
+                r#"{{"symbol":"equity:{symbol}","price":"12.20","spot":"12.40","side":"buy","qty":"1","tif":"GTC"}}"#
+            ),
+        );
+        assert_eq!(status, 200, "{staged}");
+        json(&staged)["rev"].clone()
+    };
+    let rev = staged("RKLB");
+    let mut placed = Vec::new();
     for door in [DOOR_PLACE, &draft_place, &market] {
         let id = taji_types::ids::mint("intent");
         let body = if door == DOOR_PLACE {
@@ -29433,12 +29304,21 @@ async fn a_repeated_intent_id_places_once_on_each_door() {
         );
         let held = journaled(&root, ACCOUNT).await;
         assert_eq!(held.iter().filter(|held| **held == id).count(), 1, "{door}");
+        placed.push(id);
+        if door == draft_place {
+            let other = json!({"rev": staged("AMD"), "intent_id": id}).to_string();
+            let (status, said) = post(addr, door, &other);
+            assert_eq!(
+                (status, &json(&said)["error"]),
+                (422, &json!("intent_id_reused")),
+                "AMD: {said}"
+            );
+        }
     }
-    assert_eq!(
-        journaled(&root, ACCOUNT).await.len(),
-        3,
-        "one order per door"
-    );
+    let mut held = journaled(&root, ACCOUNT).await;
+    held.sort_unstable();
+    placed.sort_unstable();
+    assert_eq!(held, placed, "one order per door, nothing else sent");
 }
 
 /// An `intent_id` naming another order is 422 `intent_id_reused`: another
@@ -29516,39 +29396,6 @@ async fn an_intent_id_is_refused_reused_in_flight_or_not_v7() {
         (400, &json!("intent_id is a UUIDv7 the sender mints")),
         "{said}"
     );
-}
-
-/// A `draft/place` under the `intent_id` of an order on another instrument is
-/// 422 `intent_id_reused` and sends nothing; it answered 200 as the first order.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_draft_placed_under_another_orders_intent_id_is_refused() {
-    let (_dir, gate, root, addr) = held_rows().await;
-    gate.add_permits(100);
-    let id = taji_types::ids::mint("intent");
-    for (symbol, want) in [
-        ("RKLB", (202, json!(null))),
-        ("AMD", (422, json!("intent_id_reused"))),
-    ] {
-        let (status, staged) = post(
-            addr,
-            &format!("/verb/trading/{ACCOUNT}/draft/stage"),
-            &format!(
-                r#"{{"symbol":"equity:{symbol}","price":"12.20","spot":"12.40","side":"buy","qty":"1","tif":"GTC"}}"#
-            ),
-        );
-        assert_eq!(status, 200, "{staged}");
-        let (status, said) = post(
-            addr,
-            &format!("/verb/trading/{ACCOUNT}/draft/place"),
-            &json!({"rev": json(&staged)["rev"], "intent_id": id}).to_string(),
-        );
-        assert_eq!(
-            (status, json(&said)["error"].clone()),
-            want,
-            "{symbol}: {said}"
-        );
-    }
-    assert_eq!(journaled(&root, ACCOUNT).await, vec![id], "nothing sent");
 }
 
 /// Another client restages between the window's read and its edit: the edit,
@@ -29821,8 +29668,9 @@ fn a_capture_with_no_page_open_is_409_no_window_at_once() {
     assert_eq!(json(&String::from_utf8_lossy(&body))["error"], "no_window");
 }
 
+/// A capture answers what the page posts: its PNG, or its 404 `no_pane`.
 #[test]
-fn a_capture_answers_the_png_the_page_posts() {
+fn a_capture_answers_what_the_page_posts() {
     // The eight bytes of a PNG's signature: not text.
     let png = b"\x89PNG\r\n\x1a\n";
     let (read, record) = captured_by_page("?pane=p%201", |record| {
@@ -29836,10 +29684,7 @@ fn a_capture_answers_the_png_the_page_posts() {
         (json!("pane"), json!("p 1"))
     );
     assert_eq!(read, (200, "image/png".to_string(), png.to_vec()));
-}
 
-#[test]
-fn a_capture_of_no_such_pane_is_404_no_pane() {
     let (read, record) = captured_by_page(
         "?of=window",
         |record| json!({ "id": record["id"], "error": "no_pane" }),
@@ -30192,54 +30037,30 @@ fn gex_row(addr: SocketAddr) -> Value {
 
 const BUDGET: &str = "/verb/plugins/budget";
 
-/// Decision 12: the agent sets no plugin's budget; its token is 403 `scope`
-/// and the budget stays $0.
+/// Decision 12: the by-hand sheet token alone sets a plugin's budget. The
+/// agent's is 403 `scope`; `wire-token`, which any process running as you can
+/// read, and a plain sheet token, which any page script holding it could post,
+/// 403 `hand`, the budget $0 and nothing written. By hand an unknown id is 404
+/// and a malformed budget 400. A refusal frames nothing; a budget set frames
+/// `changed plugins`, whose rows read it.
 #[test]
-fn the_agent_token_cannot_set_a_plugins_budget() {
+fn only_the_by_hand_sheet_token_sets_a_plugins_budget() {
     let state = tempfile::tempdir().unwrap();
-    let (addr, _lanes) = budget_wire(state.path());
+    let (addr, lanes) = budget_wire(state.path());
+    framed_on(&lanes);
     let body = r#"{"id":"gex","data_budget":"5"}"#;
-    assert_eq!(refused(addr, AGENT, BUDGET, body), (403, json!("scope")));
-    assert_eq!(gex_row(addr)["data_budget"], "0");
-}
-
-/// A plain sheet token, which any page script holding it could post, is 403
-/// `hand`: only the by-hand sheet token sets a plugin's budget.
-#[test]
-fn a_plain_sheet_token_cannot_set_it() {
-    let state = tempfile::tempdir().unwrap();
-    let (addr, _lanes) = budget_wire(state.path());
-    let body = r#"{"id":"gex","data_budget":"5"}"#;
-    assert_eq!(
-        refused(addr, "test-sheet", BUDGET, body),
-        (403, json!("hand"))
-    );
-    assert_eq!(gex_row(addr)["data_budget"], "0");
-    let (status, said) = post_as(addr, HAND_SHEET, BUDGET, body);
-    assert_eq!(
-        (status, json(&said)),
-        (
-            200,
-            json!({ "id": "gex", "data_budget": "5", "spent_usd": "0" })
-        ),
-        "{said}"
-    );
-    assert_eq!(gex_row(addr)["data_budget"], "5");
-}
-
-/// `wire-token`, which any process running as you can read, is 403 `hand`;
-/// an unknown id is 404 and a malformed budget 400, even by hand.
-#[test]
-fn a_wire_token_cannot_set_a_plugins_budget() {
-    let state = tempfile::tempdir().unwrap();
-    let (addr, _lanes) = budget_wire(state.path());
-    let body = r#"{"id":"gex","data_budget":"5"}"#;
-    assert_eq!(refused(addr, TOKEN, BUDGET, body), (403, json!("hand")));
-    assert_eq!(gex_row(addr)["data_budget"], "0");
-    assert!(
-        !state.path().join("plugins/gex/data_budget.json").exists(),
-        "nothing written"
-    );
+    for (token, error) in [(AGENT, "scope"), (TOKEN, "hand"), ("test-sheet", "hand")] {
+        assert_eq!(
+            refused(addr, token, BUDGET, body),
+            (403, json!(error)),
+            "{token}"
+        );
+        assert_eq!(gex_row(addr)["data_budget"], "0", "{token}");
+        assert!(
+            !state.path().join("plugins/gex/data_budget.json").exists(),
+            "{token}: nothing written"
+        );
+    }
     let unknown = r#"{"id":"nope","data_budget":"5"}"#;
     assert_eq!(
         refused(addr, HAND_SHEET, BUDGET, unknown),
@@ -30255,30 +30076,19 @@ fn a_wire_token_cannot_set_a_plugins_budget() {
             "{malformed}"
         );
     }
-}
-
-/// A budget set by hand frames `changed plugins`, whose rows read it; a
-/// refused one frames nothing.
-#[test]
-fn a_budget_set_by_hand_frames_plugins_and_a_refused_one_nothing() {
-    let state = tempfile::tempdir().unwrap();
-    let (addr, lanes) = budget_wire(state.path());
-    framed_on(&lanes);
-    let body = r#"{"id":"gex","data_budget":"5"}"#;
-    assert_eq!(refused(addr, TOKEN, BUDGET, body), (403, json!("hand")));
-    assert_eq!(
-        refused(
-            addr,
-            HAND_SHEET,
-            BUDGET,
-            r#"{"id":"nope","data_budget":"5"}"#
-        ),
-        (404, json!("not_found"))
-    );
     assert!(framed_on(&lanes).is_empty(), "a refusal frames nothing");
+
     let (status, said) = post_as(addr, HAND_SHEET, BUDGET, body);
-    assert_eq!(status, 200, "{said}");
+    assert_eq!(
+        (status, json(&said)),
+        (
+            200,
+            json!({ "id": "gex", "data_budget": "5", "spent_usd": "0" })
+        ),
+        "{said}"
+    );
     assert_eq!(framed_on(&lanes), ["plugins"]);
+    assert_eq!(gex_row(addr)["data_budget"], "5");
 }
 
 /// Each row names the plugin's budget, set by hand, what its pulls cost, and
@@ -30526,74 +30336,16 @@ pub(crate) mod remote {
         assert_eq!(*phone.heard.lock().unwrap(), 2, "the two reads alone");
     }
 
+    /// The phone's door hears the device tokens it minted alone: the first
+    /// door's, an empty one and one nobody holds are 401 `token` before any
+    /// handler, and before the request's body. A device's is that door's alone.
     #[test]
-    fn no_local_agent_or_sheet_token_is_heard_remotely() {
-        let phone = phone();
-        for token in [TOKEN, AGENT, "test-page", "test-sheet", HAND] {
-            let (status, answer) = read(phone.door, token);
-            assert_eq!(
-                refused((status, json(&answer))),
-                (401, json!("token")),
-                "{token}"
-            );
-        }
-        let paired = pair(&phone, &mut SoftPasskey::new(true));
-        let (status, answer) = http(
-            phone.local,
-            &format!(
-                "GET /read/desks HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {}\r\n\r\n",
-                paired.token
-            ),
-        );
-        assert_eq!(
-            (status, json(&answer)["error"].clone()),
-            (401, json!("unauthorized")),
-            "a device token is the phone's door's alone"
-        );
-        assert_eq!(*phone.heard.lock().unwrap(), 0);
-    }
-
-    #[test]
-    fn a_remote_request_carries_the_arms_host_alone() {
-        let phone = phone();
-        let paired = pair(&phone, &mut SoftPasskey::new(true));
-        let token = &paired.token;
-        let refused = json!({ "error": "host", "reason": format!("the Host is not {HOST}") });
-        for head in [
-            "Host: localhost\r\n".to_string(),
-            format!("Host: 127.0.0.1:{}\r\n", phone.door.port()),
-            format!("Host: {HOST}:443\r\n"),
-            format!("Host: {}\r\n", HOST.to_uppercase()),
-            "Host: evil.example\r\n".to_string(),
-            String::new(),
-            format!("Host: {HOST}\r\nHost: evil.example\r\n"),
-        ] {
-            let (status, answer) = http(
-                phone.door,
-                &format!("GET /read/desks HTTP/1.1\r\n{head}x-taji-token: {token}\r\n\r\n"),
-            );
-            assert_eq!((status, json(&answer)), (421, refused.clone()), "{head:?}");
-        }
-        for request in [
-            format!("CONNECT 192.0.2.1:3478 HTTP/1.1\r\nHost: {HOST}\r\n\r\n"),
-            format!("GET https://{HOST}/read/desks HTTP/1.1\r\nHost: {HOST}\r\n\r\n"),
-        ] {
-            let (status, answer) = http(phone.door, &request);
-            assert_eq!(
-                (status, json(&answer)["error"].clone()),
-                (405, json!("not_a_proxy")),
-                "{request:?}"
-            );
-        }
-        assert_eq!(read(phone.door, token).0, 200);
-    }
-
-    #[test]
-    fn a_bad_or_empty_token_is_401_before_any_handler() {
+    fn no_token_but_a_devices_is_heard_remotely() {
         let phone = phone();
         let code = mint(&phone);
         let options = json!({ "code": code, "name": "iPhone" }).to_string();
-        for token in ["", "nope", &"0".repeat(64)] {
+        let first_doors = [TOKEN, AGENT, "test-page", "test-sheet", HAND];
+        for token in (first_doors.into_iter()).chain(["", "nope", &"0".repeat(64)]) {
             for (method, path, body) in [
                 ("GET", "/read/desks", ""),
                 ("GET", "/app/", ""),
@@ -30629,7 +30381,72 @@ pub(crate) mod remote {
             ),
         );
         assert_eq!(refused((status, json(&answer))), (400, json!("bad_ask")));
+        let (status, answer) = http(
+            phone.local,
+            &format!(
+                "GET /read/desks HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {}\r\n\r\n",
+                paired.token
+            ),
+        );
+        assert_eq!(
+            (status, json(&answer)["error"].clone()),
+            (401, json!("unauthorized")),
+            "a device token is the phone's door's alone"
+        );
         assert_eq!(*phone.heard.lock().unwrap(), 0);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_read_timeout(Some(HANG)).unwrap();
+        // Sent before the door opens, so its read never waits on this thread.
+        stream
+            .write_all(
+                format!(
+                    "POST /verb/remote/challenge HTTP/1.1\r\nHost: {HOST}\r\nx-taji-token: nope\r\nContent-Length: 1000\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let _phone = phone_on(listener, Arc::default());
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        // A door that waited for the body would cut it unanswered at `REMOTE_READ`.
+        assert!(raw.starts_with("HTTP/1.1 401 "), "{raw:?}");
+    }
+
+    #[test]
+    fn a_remote_request_carries_the_arms_host_alone() {
+        let phone = phone();
+        let paired = pair(&phone, &mut SoftPasskey::new(true));
+        let token = &paired.token;
+        let refused = json!({ "error": "host", "reason": format!("the Host is not {HOST}") });
+        for head in [
+            "Host: localhost\r\n".to_string(),
+            format!("Host: 127.0.0.1:{}\r\n", phone.door.port()),
+            format!("Host: {HOST}:443\r\n"),
+            format!("Host: {}\r\n", HOST.to_uppercase()),
+            "Host: evil.example\r\n".to_string(),
+            String::new(),
+            format!("Host: {HOST}\r\nHost: evil.example\r\n"),
+        ] {
+            let (status, answer) = http(
+                phone.door,
+                &format!("GET /read/desks HTTP/1.1\r\n{head}x-taji-token: {token}\r\n\r\n"),
+            );
+            assert_eq!((status, json(&answer)), (421, refused.clone()), "{head:?}");
+        }
+        for request in [
+            format!("CONNECT 192.0.2.1:3478 HTTP/1.1\r\nHost: {HOST}\r\n\r\n"),
+            format!("GET https://{HOST}/read/desks HTTP/1.1\r\nHost: {HOST}\r\n\r\n"),
+        ] {
+            let (status, answer) = http(phone.door, &request);
+            assert_eq!(
+                (status, json(&answer)["error"].clone()),
+                (405, json!("not_a_proxy")),
+                "{request:?}"
+            );
+        }
+        assert_eq!(read(phone.door, token).0, 200);
     }
 
     #[test]
@@ -30855,27 +30672,6 @@ pub(crate) mod remote {
         );
     }
 
-    #[test]
-    fn a_bad_token_is_401_before_its_body() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        stream.set_read_timeout(Some(HANG)).unwrap();
-        // Sent before the door opens, so its read never waits on this thread.
-        stream
-            .write_all(
-                format!(
-                    "POST /verb/remote/challenge HTTP/1.1\r\nHost: {HOST}\r\nx-taji-token: nope\r\nContent-Length: 1000\r\n\r\n"
-                )
-                .as_bytes(),
-            )
-            .unwrap();
-        let _phone = phone_on(listener, Arc::default());
-        let mut raw = String::new();
-        stream.read_to_string(&mut raw).unwrap();
-        // A door that waited for the body would cut it unanswered at `REMOTE_READ`.
-        assert!(raw.starts_with("HTTP/1.1 401 "), "{raw:?}");
-    }
-
     /// While serving, the kernel holds the program it keeps the computer
     /// awake with, ended by its own death; serving ends, and it is gone.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -31061,46 +30857,37 @@ pub(crate) mod remote {
         );
     }
 
-    /// The offline page, which the phone's worker replays with its head
-    /// while the Mac sleeps, may use its own inline style and nothing else.
+    /// A page under the phone's door names in its policy what it may load. The
+    /// page, which `/app/pair`, the typed code's, is too, names that origin
+    /// alone; the offline page, which the phone's worker replays with its head
+    /// while the Mac sleeps, its own inline style and nothing else.
     #[test]
-    fn the_offline_page_may_use_its_own_style_alone() {
+    fn a_page_under_the_phones_door_names_what_it_may_load() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "<!doctype html>page").unwrap();
         std::fs::write(dir.path().join("offline.html"), "<style>p{}</style>").unwrap();
         let mut env = crate::wire::app::Env::hold();
         env.set("TAJI_UI_DIR", dir.path());
         let phone = phone();
-        let head = head(
-            phone.door,
-            &format!("GET /app/offline.html HTTP/1.1\r\nHost: {HOST}\r\n\r\n"),
-        );
-        assert_eq!(head[0], "HTTP/1.1 200 OK", "{head:?}");
-        let policy = "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-        assert!(head.iter().any(|line| line == policy), "{head:?}");
-    }
-
-    /// The page under the phone's door names that origin alone, and
-    /// `/app/pair`, the typed code's page, is the page.
-    #[test]
-    fn the_phones_page_names_its_host() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("index.html"), "<!doctype html>page").unwrap();
-        let mut env = crate::wire::app::Env::hold();
-        env.set("TAJI_UI_DIR", dir.path());
-        let phone = phone();
-        let policy = format!(
+        let page = format!(
             "Content-Security-Policy: {}",
             super::super::csp(&[format!("https://{HOST}")], None)
         );
-        assert!(policy.contains(&format!("script-src https://{HOST}/app/assets/;")));
-        assert!(policy.contains(&format!("connect-src 'self' wss://{HOST};")));
-        for path in ["/app/", "/app/pair", "/app/pair?x=1"] {
+        assert!(page.contains(&format!("script-src https://{HOST}/app/assets/;")));
+        assert!(page.contains(&format!("connect-src 'self' wss://{HOST};")));
+        let offline = "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+        for (path, policy) in [
+            ("/app/", page.as_str()),
+            ("/app/pair", page.as_str()),
+            ("/app/pair?x=1", page.as_str()),
+            ("/app/offline.html", offline),
+        ] {
             let head = head(
                 phone.door,
                 &format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\n\r\n"),
             );
             assert_eq!(head[0], "HTTP/1.1 200 OK", "{path}: {head:?}");
-            assert!(head.contains(&policy), "{path}: {head:?}");
+            assert!(head.iter().any(|line| line == policy), "{path}: {head:?}");
         }
         assert_eq!(
             ask(phone.door, "GET", "/app/pair", None, "").1,
@@ -31498,23 +31285,6 @@ pub(crate) mod remote {
     }
 
     #[test]
-    fn a_resume_lists_its_kept_phones() {
-        let dir = tempfile::tempdir().unwrap();
-        served(dir.path(), &mut SoftPasskey::new(true));
-        let arm = signed_in(true);
-        let (local, _wire) = armed_at(&arm, dir.path().into());
-        let node = remote_node(local);
-        assert_eq!(
-            (&node["state"], &node["devices"][0]["name"]),
-            (&json!("linking"), &json!("iPhone")),
-            "{node}"
-        );
-        arm.go.as_ref().unwrap().add_permits(1);
-        until("on", || remote_node(local)["state"] == "on");
-        assert_eq!(remote_node(local)["devices"].as_array().unwrap().len(), 1);
-    }
-
-    #[test]
     fn a_resume_that_must_sign_in_is_signed_out() {
         let dir = tempfile::tempdir().unwrap();
         served(dir.path(), &mut SoftPasskey::new(true));
@@ -31549,10 +31319,16 @@ pub(crate) mod remote {
         let paired = served(dir.path(), &mut soft);
         let arm = signed_in(true);
         let (local, _wire) = armed_at(&arm, dir.path().into());
-        assert_eq!(remote_node(local)["state"], "linking");
+        let node = remote_node(local);
+        assert_eq!(
+            (&node["state"], &node["devices"][0]["name"]),
+            (&json!("linking"), &json!("iPhone")),
+            "listed before it serves: {node}"
+        );
         arm.go.as_ref().unwrap().add_permits(1);
         until("on", || remote_node(local)["state"] == "on");
         let node = remote_node(local);
+        assert_eq!(node["devices"].as_array().unwrap().len(), 1, "{node}");
         assert_eq!(node["devices"][0]["name"], "iPhone", "{node}");
         let door = arm.to.lock().unwrap()[0];
         assert_eq!(
@@ -31806,7 +31582,7 @@ pub(crate) mod remote {
     }
 
     #[test]
-    fn a_phone_forgets_itself_alone() {
+    fn a_phone_signs_out_and_forgets_itself_alone() {
         let arm = arm(false, None);
         let (local, wire, _state) = armed(&arm);
         let code = linked(&link(&wire)).pair;
@@ -31817,32 +31593,26 @@ pub(crate) mod remote {
             &linked(&link(&wire)).pair,
             &mut SoftPasskey::new(true),
         );
-        let ids: Vec<Value> = (remote_node(local)["devices"].as_array().unwrap().iter())
+        let devices = remote_node(local)["devices"].clone();
+        let ids: Vec<Value> = (devices.as_array().unwrap().iter())
             .map(|device| device["id"].clone())
             .collect();
-        let forget = |id: &Value| json!({ "device": id }).to_string();
-        let (status, answer) = ask(
-            door,
-            "POST",
-            "/verb/remote/forget",
-            Some(&first.token),
-            &forget(&ids[1]),
-        );
-        assert_eq!(refused((status, json(&answer))), (403, json!("hand")));
-        let (status, answer) = ask(
-            door,
-            "POST",
-            "/verb/remote/forget",
-            Some(&first.token),
-            &forget(&ids[0]),
-        );
-        let devices = json(&answer)["devices"].clone();
-        assert_eq!(
-            (status, devices[0]["id"].clone()),
-            (200, ids[1].clone()),
-            "{answer}"
-        );
-        assert_eq!(devices.as_array().unwrap().len(), 1);
+        let asks = |verb: &str, body: Value| {
+            let path = format!("/verb/remote/{verb}");
+            post_on(door, &first.token, &path, &body.to_string())
+        };
+        let session = &devices[1]["sessions"][0]["id"];
+        for (verb, body) in [
+            ("sign_out", json!({ "session": session })),
+            ("forget", json!({ "device": ids[1] })),
+        ] {
+            assert_eq!(refused(asks(verb, body)), (403, json!("hand")), "{verb}");
+            assert_eq!(read(door, &second.token).0, 200, "{verb}");
+        }
+        let (status, answer) = asks("forget", json!({ "device": ids[0] }));
+        let left = &answer["devices"];
+        assert_eq!((status, &left[0]["id"]), (200, &ids[1]), "{answer}");
+        assert_eq!(left.as_array().unwrap().len(), 1);
         assert_eq!(read(door, &second.token).0, 200);
     }
 
@@ -32035,30 +31805,6 @@ pub(crate) mod remote {
     }
 
     #[test]
-    fn a_phone_signs_out_its_own_sessions_alone() {
-        let arm = arm(false, None);
-        let (local, wire, _state) = armed(&arm);
-        let code = linked(&link(&wire)).pair;
-        let door = arm.to.lock().unwrap()[0];
-        let first = pair_on(door, &code, &mut SoftPasskey::new(true));
-        let second = pair_on(
-            door,
-            &linked(&link(&wire)).pair,
-            &mut SoftPasskey::new(true),
-        );
-        let second_session = remote_node(local)["devices"][1]["sessions"][0]["id"].clone();
-        let (status, answer) = ask(
-            door,
-            "POST",
-            "/verb/remote/sign_out",
-            Some(&first.token),
-            &json!({ "session": second_session }).to_string(),
-        );
-        assert_eq!(refused((status, json(&answer))), (403, json!("hand")));
-        assert_eq!(read(door, &second.token).0, 200);
-    }
-
-    #[test]
     fn stop_keeps_the_phones_and_link_serves_again_at_once() {
         let arm = arm(false, None);
         let (local, wire, state) = armed(&arm);
@@ -32184,10 +31930,44 @@ pub(crate) mod remote {
         (200, json!({ "scope": scope, "hand": true }))
     }
 
+    /// A fresh device token is by hand and reaches the page's verbs and the
+    /// sheet's, yet what is done in Taji's own window alone the phone's door
+    /// refuses 403 `hand`, saying so, and the app hears nothing: a plugin's
+    /// data budget, a written pane's fault and the device unlock.
     #[test]
-    fn a_device_token_reaches_the_sheets_routes() {
+    fn a_device_token_reaches_the_sheets_routes_but_no_act_of_tajis_own_window() {
         let phone = phone();
         let paired = pair(&phone, &mut SoftPasskey::new(true));
+        for (path, body, why) in [
+            (
+                "/verb/plugins/budget",
+                r#"{"id":"gex","data_budget":"5"}"#,
+                "a plugin's data budget is set in Taji's window on your device",
+            ),
+            (
+                "/verb/ui/pane_fault",
+                r#"{"plugin":"mine","message":"boom","stack":""}"#,
+                "a written pane's fault is reported by Taji's window on your device",
+            ),
+            (
+                "/verb/link/vault/unlock_device",
+                "{}",
+                "the device unlock is at your computer",
+            ),
+            (
+                "/verb/link/vault/enroll_device",
+                r#"{"password":"typed"}"#,
+                "the device unlock is at your computer",
+            ),
+        ] {
+            assert_eq!(
+                post_on(phone.door, &paired.token, path, body),
+                (403, json!({ "error": "hand", "reason": why })),
+                "{path}"
+            );
+        }
+        assert_eq!(*phone.heard.lock().unwrap(), 0, "the app heard none");
+
         for path in ["/verb/link/data/budget", "/verb/link/vault/unlock"] {
             assert_eq!(
                 post_on(phone.door, &paired.token, path, "{}"),
@@ -32228,62 +32008,6 @@ pub(crate) mod remote {
             post_on(phone.door, &paired.token, path, r#"{"id":"echo"}"#),
             by_hand("sheet")
         );
-    }
-
-    /// A fresh device token is by hand and admitted as the sheet, yet a
-    /// plugin's data budget is set in Taji's own window alone: the phone's
-    /// door refuses it 403 `hand` and the app hears nothing.
-    #[test]
-    fn the_phone_cannot_set_a_plugins_budget() {
-        let phone = phone();
-        let paired = pair(&phone, &mut SoftPasskey::new(true));
-        assert_eq!(
-            refused(post_on(
-                phone.door,
-                &paired.token,
-                "/verb/plugins/budget",
-                r#"{"id":"gex","data_budget":"5"}"#
-            )),
-            (403, json!("hand"))
-        );
-        assert_eq!(*phone.heard.lock().unwrap(), 0, "the app heard nothing");
-    }
-
-    #[test]
-    fn the_phones_door_refuses_a_pane_fault() {
-        let phone = phone();
-        let paired = pair(&phone, &mut SoftPasskey::new(true));
-        let body = r#"{"plugin":"mine","message":"boom","stack":""}"#;
-        assert_eq!(
-            refused(post_on(
-                phone.door,
-                &paired.token,
-                "/verb/ui/pane_fault",
-                body
-            )),
-            (403, json!("hand"))
-        );
-        assert_eq!(*phone.heard.lock().unwrap(), 0, "the app heard nothing");
-    }
-
-    #[test]
-    fn the_phones_door_refuses_device_vault_verbs() {
-        let phone = phone();
-        let paired = pair(&phone, &mut SoftPasskey::new(true));
-        for (path, body) in [
-            ("/verb/link/vault/unlock_device", "{}"),
-            ("/verb/link/vault/enroll_device", r#"{"password":"typed"}"#),
-        ] {
-            assert_eq!(
-                post_on(phone.door, &paired.token, path, body),
-                (
-                    403,
-                    json!({ "error": "hand", "reason": "the device unlock is at your computer" })
-                ),
-                "{path}"
-            );
-        }
-        assert_eq!(*phone.heard.lock().unwrap(), 0, "the app heard neither");
     }
 
     #[test]
@@ -32511,6 +32235,8 @@ pub(crate) mod remote {
         assert_eq!(approval(addr, &id)["by"], "page");
     }
 
+    /// A device token is heard until its day is up, and a socket it opened
+    /// closes with it.
     #[test]
     fn a_device_token_lapses_in_a_day() {
         let phone = phone();
@@ -32520,11 +32246,7 @@ pub(crate) mod remote {
         phone.remote.lock().unwrap().age(10);
         let (status, answer) = read(phone.door, &paired.token);
         assert_eq!(refused((status, json(&answer))), (401, json!("token")));
-    }
 
-    #[test]
-    fn a_socket_closes_at_its_tokens_day() {
-        let phone = phone();
         let paired = pair(&phone, &mut SoftPasskey::new(true));
         let mut socket = live_on(phone.door, &paired.token);
         // Twice `HANG` short of its day, then at it.
@@ -32598,20 +32320,16 @@ pub(crate) mod remote {
 }
 
 /// A Desk's list of studies is the app's to read, as one study is, so each
-/// `path` card's `today` moves on either read.
+/// `path` card's `today` moves on either read; so is its recipe.
 #[test]
-fn a_studies_list_is_read_by_the_app_as_one_study_is() {
+fn a_desks_studies_and_its_recipe_are_read_by_the_app() {
     let (desk, one) = (DeskId::new(), taji_types::ids::mint("study"));
     let list = super::study_read(&format!("desk/{desk}/studies"));
     assert!(matches!(list, Some(AppVerb::StudyRead { id: None, .. })));
     let read = super::study_read(&format!("desk/{desk}/studies/{one}"));
     assert!(matches!(read, Some(AppVerb::StudyRead { id: Some(id), .. }) if id == one));
     assert!(super::study_read(&format!("desk/{desk}/studies/{one}/cancel")).is_none());
-}
 
-#[test]
-fn a_desks_recipe_is_read_by_the_app() {
-    let desk = DeskId::new();
     let read = super::recipe_read(&format!("desk/{desk}/recipe"));
     assert!(matches!(read, Some(AppVerb::RecipeRead { desk: d }) if d == desk));
     assert!(super::recipe_read(&format!("desk/{desk}/recipes")).is_none());
@@ -33064,27 +32782,54 @@ fn untrusted_with(
     (status, field.map(str::to_string))
 }
 
-/// A Desk's own words are stamped `desk`; its layout and a core read, nothing.
+/// An answer says in its head whose words it carries. A Desk's own are stamped
+/// `desk`, a saved playbook, its run and a table among them, each holding its
+/// poster's words; a `get/` says the origin the data route stamped on it; a
+/// layout, a study's list, a playbook's seat and a core read, nothing.
 #[test]
-fn desk_text_is_stamped_desk() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
+fn an_answer_is_stamped_with_whose_words_it_carries() {
+    let addr = wire(
+        |request| {
+            let mut reply = Reply::json(200, &json!({}));
+            if request.path.starts_with("/get/") {
+                reply.data_origin = vec![super::DataOrigin::Vendor {
+                    product: "news".into(),
+                }];
+            }
+            reply
+        },
+        Stamper::booted(),
+    );
     let id = desk_id();
-    for path in [
-        "/read/desks".to_string(),
-        "/read/desks?q=gamma".to_string(),
-        format!("/read/desk/{id}"),
-        format!("/read/desk/{id}/instructions"),
-        format!("/read/desk/{id}/notes?from=1"),
-        format!("/read/desk/{id}/documents/plan.md"),
+    let desk = Some("desk");
+    for (method, path, stamp) in [
+        ("GET", "/read/desks".to_string(), desk),
+        ("GET", "/read/desks?q=gamma".to_string(), desk),
+        ("GET", format!("/read/desk/{id}"), desk),
+        ("GET", format!("/read/desk/{id}/instructions"), desk),
+        ("GET", format!("/read/desk/{id}/notes?from=1"), desk),
+        ("GET", format!("/read/desk/{id}/documents/plan.md"), desk),
+        ("GET", format!("/read/desk/{id}/playbooks"), desk),
+        ("GET", format!("/read/desk/{id}/playbooks/mine"), desk),
+        ("GET", format!("/read/desk/{id}/tables"), desk),
+        ("GET", format!("/read/desk/{id}/tables/t1"), desk),
+        ("POST", format!("/verb/desk/{id}/playbooks/run"), desk),
+        ("POST", format!("/verb/desk/{id}/playbooks/mine/run"), desk),
+        (
+            "GET",
+            "/get/news?symbols=equity:AAPL".to_string(),
+            Some("vendor; source=news"),
+        ),
+        ("GET", format!("/read/desk/{id}/layout"), None),
+        ("GET", format!("/read/desk/{id}/studies"), None),
+        ("POST", format!("/verb/desk/{id}/playbooks/mine/seat"), None),
+        ("GET", "/read/data".to_string(), None),
     ] {
         assert_eq!(
-            untrusted(addr, "GET", &path),
-            (200, Some("desk".into())),
-            "{path}"
+            untrusted(addr, method, &path),
+            (200, stamp.map(str::to_string)),
+            "{method} {path}"
         );
-    }
-    for path in [format!("/read/desk/{id}/layout"), "/read/data".into()] {
-        assert_eq!(untrusted(addr, "GET", &path), (200, None), "{path}");
     }
 }
 
@@ -33267,66 +33012,6 @@ description = "a figure"
             );
         }
     }
-}
-
-/// A desk-saved playbook and a table, each holding its poster's words, are
-/// the Desk's; a study's and a layout's reads are not stamped by that rule.
-#[test]
-fn a_desk_playbook_and_a_desk_table_are_stamped_desk() {
-    let addr = wire(|_| Reply::json(200, &json!({})), Stamper::booted());
-    let id = desk_id();
-    for path in [
-        format!("/read/desk/{id}/playbooks"),
-        format!("/read/desk/{id}/playbooks/mine"),
-        format!("/read/desk/{id}/tables"),
-        format!("/read/desk/{id}/tables/t1"),
-    ] {
-        assert_eq!(
-            untrusted(addr, "GET", &path),
-            (200, Some("desk".into())),
-            "{path}"
-        );
-    }
-    assert_eq!(
-        untrusted(addr, "GET", &format!("/read/desk/{id}/studies")),
-        (200, None)
-    );
-    for path in [
-        format!("/verb/desk/{id}/playbooks/run"),
-        format!("/verb/desk/{id}/playbooks/mine/run"),
-    ] {
-        assert_eq!(
-            untrusted(addr, "POST", &path),
-            (200, Some("desk".into())),
-            "{path}"
-        );
-    }
-    assert_eq!(
-        untrusted(
-            addr,
-            "POST",
-            &format!("/verb/desk/{id}/playbooks/mine/seat")
-        ),
-        (200, None)
-    );
-}
-
-/// A `get/` answer says the origin the data route stamped on it.
-#[test]
-fn a_stamped_answer_says_its_origin_in_its_head() {
-    let addr = wire(
-        |_| Reply {
-            data_origin: vec![super::DataOrigin::Vendor {
-                product: "news".into(),
-            }],
-            ..Reply::json(200, &json!({}))
-        },
-        Stamper::booted(),
-    );
-    assert_eq!(
-        untrusted(addr, "GET", "/get/news?symbols=equity:AAPL"),
-        (200, Some("vendor; source=news".into()))
-    );
 }
 
 /// An early answer, `GET /read/events` here, goes out through the one write
@@ -33571,45 +33256,35 @@ fn post_pane(addr: SocketAddr, token: &str, pane: &str, path: &str, body: &str) 
     (status, serde_json::from_str(&said).unwrap_or(Value::Null))
 }
 
-/// `x-taji-pane` is the window's host's alone: on the agent's token, the
-/// local one or the sheet's it is 403 `scope`, nothing heard.
+/// `x-taji-pane` is the window's host's alone, naming a seated plugin with a
+/// `[ui]` table: on the agent's token, the local one or the sheet's, or naming
+/// no such plugin, it is 403 `scope`, nothing heard.
 #[test]
-fn the_pane_header_on_the_agent_token_is_403_scope() {
+fn a_pane_header_off_the_windows_token_or_naming_no_seated_pane_is_403_scope() {
     let dir = tempfile::tempdir().unwrap();
     let addr = wire_over(Arc::new(pane_seated(dir.path(), true, Default::default())));
     let stage = format!("/verb/trading/{ACCOUNT}/draft/stage");
-    for token in [AGENT, TOKEN, "test-sheet"] {
-        let (status, said) = post_pane(addr, token, "mine", &stage, "{}");
+    let windows = "x-taji-pane is the window's to send";
+    for (token, pane, why) in [
+        (AGENT, "mine", windows),
+        (TOKEN, "mine", windows),
+        ("test-sheet", "mine", windows),
+        (
+            "test-page",
+            "nobody",
+            "no seated plugin nobody has a [ui] table",
+        ),
+        ("test-page", "", "no seated plugin  has a [ui] table"),
+    ] {
+        let (status, said) = post_pane(addr, token, pane, &stage, "{}");
         assert_eq!(
-            (status, &said["error"]),
-            (403, &json!("scope")),
-            "{token}: {said}"
-        );
-        assert_eq!(
-            said["reason"], "x-taji-pane is the window's to send",
-            "{token}: {said}"
+            (status, &said["error"], &said["reason"]),
+            (403, &json!("scope"), &json!(why)),
+            "{token} {pane:?}: {said}"
         );
     }
     let (status, said) = post_as(addr, "test-page", &stage, "{}");
     assert_eq!(status, 200, "{said}");
-}
-
-/// A pane header naming no seated plugin with a `[ui]` table is 403 `scope`.
-#[test]
-fn a_pane_header_naming_no_seated_pane_is_403_scope() {
-    let dir = tempfile::tempdir().unwrap();
-    let addr = wire_over(Arc::new(pane_seated(dir.path(), true, Default::default())));
-    let stage = format!("/verb/trading/{ACCOUNT}/draft/stage");
-    for pane in ["nobody", ""] {
-        let (status, said) = post_pane(addr, "test-page", pane, &stage, "{}");
-        assert_eq!(
-            (status, &said["error"]),
-            (403, &json!("scope")),
-            "{pane:?}: {said}"
-        );
-        let reason = said["reason"].as_str().unwrap_or_default();
-        assert!(reason.contains("no seated plugin"), "{pane:?}: {said}");
-    }
 }
 
 /// A pane never approves: `approvals/<id>/approve` with the header is 403
@@ -33625,13 +33300,33 @@ fn a_pane_header_on_approve_is_403_hand() {
     assert_ne!(status, 403, "{said}");
 }
 
-/// Under `[ui] trades` a pane's trading verbs are the draft's four: every
-/// other trading verb is 403 `scope`, naming why.
+/// A pane's trading verbs are the draft's four, and those under `[ui] trades`
+/// alone: every other, and a strategy's halt or disarm, which the page's own
+/// request may ask, is 403 `scope`, naming why.
 #[test]
-fn a_pane_header_on_a_trading_verb_but_the_draft_four_is_403_scope() {
+fn a_panes_trading_verbs_are_the_draft_four_and_only_under_trades() {
     let dir = tempfile::tempdir().unwrap();
-    let addr = wire_over(Arc::new(pane_seated(dir.path(), true, Default::default())));
+    let wired = |at: &str, trades: bool| {
+        wire_over(Arc::new(pane_seated(
+            &dir.path().join(at),
+            trades,
+            Default::default(),
+        )))
+    };
+    let refuses = |addr: SocketAddr, path: &str, body: &str, why: &str| {
+        let (status, said) = post_pane(addr, "test-page", "mine", path, body);
+        assert_eq!(
+            (status, &said["error"]),
+            (403, &json!("scope")),
+            "{path}: {said}"
+        );
+        let reason = said["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains(why), "{path}: {said}");
+    };
     let at = |rest: &str| format!("/verb/trading/{ACCOUNT}/{rest}");
+    let drafts = ["stage", "edit", "clear", "place"].map(|verb| at(&format!("draft/{verb}")));
+
+    let addr = wired("trades", true);
     for path in [
         "/verb/trading/orders/equity/place".to_string(),
         "/verb/trading/orders/equity/preview".to_string(),
@@ -33641,109 +33336,54 @@ fn a_pane_header_on_a_trading_verb_but_the_draft_four_is_403_scope() {
         at("plans/arm"),
         RESUME_TRADING.to_string(),
     ] {
-        let (status, said) = post_pane(addr, "test-page", "mine", &path, "{}");
-        assert_eq!(
-            (status, &said["error"]),
-            (403, &json!("scope")),
-            "{path}: {said}"
-        );
-        let reason = said["reason"].as_str().unwrap_or_default();
-        assert!(
-            reason.contains("draft/{stage,edit,clear,place}"),
-            "{path}: {said}"
-        );
+        refuses(addr, &path, "{}", "draft/{stage,edit,clear,place}");
     }
-    for verb in ["stage", "edit", "clear", "place"] {
-        let path = at(&format!("draft/{verb}"));
-        let (status, said) = post_pane(addr, "test-page", "mine", &path, "{}");
+    for path in &drafts {
+        let (status, said) = post_pane(addr, "test-page", "mine", path, "{}");
         assert_ne!(said["error"], "scope", "{path}: {status} {said}");
     }
-}
+    for (verb, body) in [("halt", r#"{"reason":"x"}"#), ("disarm", "{}")] {
+        let path = format!("/verb/strategies/d1/row/main/{verb}");
+        refuses(addr, &path, body, "nor disarms a strategy");
+        let (status, said) = post_as(addr, "test-page", &path, body);
+        assert_ne!(status, 403, "{path}: {said}");
+    }
 
-/// Without `[ui] trades` a pane's draft verbs are 403 `scope`, naming the grant.
-#[test]
-fn a_pane_without_trades_is_403_scope() {
-    let dir = tempfile::tempdir().unwrap();
-    let addr = wire_over(Arc::new(pane_seated(dir.path(), false, Default::default())));
-    for verb in ["stage", "edit", "clear", "place"] {
-        let path = format!("/verb/trading/{ACCOUNT}/draft/{verb}");
-        let (status, said) = post_pane(addr, "test-page", "mine", &path, "{}");
-        assert_eq!(
-            (status, &said["error"]),
-            (403, &json!("scope")),
-            "{path}: {said}"
-        );
-        let reason = said["reason"].as_str().unwrap_or_default();
-        assert!(reason.contains("[ui] trades"), "{path}: {said}");
+    let addr = wired("none", false);
+    for path in &drafts {
+        refuses(addr, path, "{}", "[ui] trades");
     }
 }
 
-/// A pane's stage is the pane's: the draft's actor names the plugin, its
-/// seated version and that your agent wrote it.
+/// A pane's stage is the pane's, and so is its edit of the agent's draft, whose
+/// rationale is gone: the draft's actor names the plugin, its seated version
+/// and that your agent wrote it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_panes_stage_marks_the_draft_actor_pane() {
-    let (_dir, model) = sim_model().await;
-    let id = desk_id();
-    let dir = tempfile::tempdir().unwrap();
-    let written = || crate::plugin::tests::written_at_two();
-    let seated = |at: &str| pane_seated(&dir.path().join(at), true, written());
-    let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
-    let agents = Arc::new(super::agents::Agents::boot(&state));
-    let answer = seated_answer(
-        seated("app"),
-        None,
-        Some((id, Tree::new(id))),
-        live(&model),
-        spawner(),
-    );
-    let small = Default::default();
-    let plugins = Arc::new(seated("wire"));
-    let changes = Stamper::booted();
-    let addr = wire_with(state, agents, || false, answer, changes, small, plugins).0;
+async fn a_panes_stage_or_edit_marks_the_draft_actor_pane() {
+    let (_dir, _packages, _model, addr, _events) =
+        pane_wire(false, false, crate::plugin::tests::written_at_two()).await;
     let draft = format!("trading/{ACCOUNT}/draft");
-    let stage = r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy"}"#;
+    let actor = || json(&get(addr, &format!("/read/{draft}")).1)["actor"].clone();
+    let pane = json!({ "pane": { "plugin": "mine", "version": "2", "written": true } });
     let (status, said) = post_pane(
         addr,
         "test-page",
         "mine",
         &format!("/verb/{draft}/stage"),
-        stage,
+        STAGE,
     );
     assert_eq!(status, 200, "{said}");
-    let staged = json(&get(addr, &format!("/read/{draft}")).1);
-    assert_eq!(
-        staged["actor"],
-        json!({ "pane": { "plugin": "mine", "version": "2", "written": true } }),
-        "{staged}"
-    );
-}
+    assert_eq!(actor(), pane, "staged");
 
-/// A pane neither halts nor disarms a strategy as the person: either,
-/// carrying the header, is 403 `scope`, which the page's own is not.
-#[test]
-fn a_pane_header_on_an_strategy_verb_is_403_scope() {
-    let dir = tempfile::tempdir().unwrap();
-    let addr = wire_over(Arc::new(pane_seated(dir.path(), true, Default::default())));
-    for verb in ["halt", "disarm"] {
-        let path = format!("/verb/strategies/d1/row/main/{verb}");
-        let body = if verb == "halt" {
-            r#"{"reason":"x"}"#
-        } else {
-            "{}"
-        };
-        let (status, said) = post_pane(addr, "test-page", "mine", &path, body);
-        assert_eq!(
-            (status, &said["error"]),
-            (403, &json!("scope")),
-            "{path}: {said}"
-        );
-        let (status, said) = post_as(addr, "test-page", &path, body);
-        assert_ne!(status, 403, "{path}: {said}");
-    }
+    let stage = r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy","rationale":"small starter"}"#;
+    let (status, staged) = post_as(addr, AGENT, &format!("/verb/{draft}/stage"), stage);
+    assert_eq!(status, 200, "{staged}");
+    assert_eq!(actor()["rationale"], "small starter", "the agent's");
+    let edit = json!({ "rev": json(&staged)["rev"], "qty": "1000" }).to_string();
+    let (status, said) = post_pane(addr, HAND, "mine", &format!("/verb/{draft}/edit"), &edit);
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(actor(), pane, "edited");
 }
-
-/// The `why` of plugin `mine`'s pane's place, `mine` written at version 2.
-const PANE_WHY: &str = "Asked from mine@2's pane. A pane's order always waits for you.";
 
 /// An installed plugin's row.
 fn installed_row() -> crate::plugin::listing::Origin {
@@ -33819,60 +33459,45 @@ fn pane_parked(status: u16, said: &Value) -> String {
     parked(status, &said.to_string())
 }
 
-/// A pane's place, relayed by the by-hand window, parks on a paper and a
-/// live row alike, `on` their approvals, and nothing is sent.
-async fn a_panes_place_parks(on: bool) {
-    for live_row in [false, true] {
-        let (_dir, _packages, model, addr, _events) =
-            pane_wire(on, live_row, crate::plugin::tests::written_at_two()).await;
-        let (status, said) = pane_places(addr, HAND);
-        let id = pane_parked(status, &said);
-        let held = approval(addr, &id);
-        assert_eq!(
-            (&held["state"], &held["why"]),
-            (&json!("pending"), &json!(PANE_WHY)),
-            "live {live_row}: {held}"
-        );
-        assert!(model.draft().is_some(), "the parked place claimed nothing");
-        assert!(book_window(addr).is_empty(), "live {live_row}");
-    }
-}
-
+/// A pane's place, relayed by the by-hand window, parks on a paper and a live
+/// row alike, whatever their approvals, and nothing is sent. Its approval names
+/// the pane, `<who>` by its id and version (`@` for a written plugin's), and no
+/// agent.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_panes_place_parks_with_approvals_on() {
-    a_panes_place_parks(true).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_panes_place_parks_with_approvals_off() {
-    a_panes_place_parks(false).await;
-}
-
-/// A pane's approval names the pane, `<who>` by its id and version (`@`
-/// for a written plugin's), and no agent.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_panes_place_names_the_pane_and_no_agent() {
-    for (row, who, version, written) in [
-        (crate::plugin::tests::written_at_two(), "mine@2", "2", true),
-        (installed_row(), "mine 0.1.0", "0.1.0", false),
+async fn a_panes_place_parks_whatever_the_approvals_and_names_the_pane() {
+    let mine = crate::plugin::tests::written_at_two;
+    for (on, live_row, row, who, version, written) in [
+        (true, false, mine(), "mine@2", "2", true),
+        (true, true, mine(), "mine@2", "2", true),
+        (false, false, mine(), "mine@2", "2", true),
+        (false, true, mine(), "mine@2", "2", true),
+        (false, false, installed_row(), "mine 0.1.0", "0.1.0", false),
     ] {
-        let (_dir, _packages, _model, addr, _events) = pane_wire(false, false, row).await;
+        let case = format!("{who}, approvals {on}, live {live_row}");
+        eprintln!("case: {case}");
+        let (_dir, _packages, model, addr, _events) = pane_wire(on, live_row, row).await;
         let (status, said) = pane_places(addr, HAND);
         let id = pane_parked(status, &said);
         let held = approval(addr, &id);
-        assert_eq!(
-            held["pane"],
-            json!({ "plugin": "mine", "version": version, "written": written }),
-            "{held}"
+        assert_eq!(held["state"], "pending", "{case}: {held}");
+        assert!(
+            model.draft().is_some(),
+            "{case}: the parked place claimed nothing"
         );
-        assert_eq!(held["agent"], Value::Null, "{held}");
+        assert!(book_window(addr).is_empty(), "{case}");
         assert_eq!(
             held["why"],
             format!("Asked from {who}'s pane. A pane's order always waits for you."),
-            "{held}"
+            "{case}: {held}"
         );
+        assert_eq!(
+            held["pane"],
+            json!({ "plugin": "mine", "version": version, "written": written }),
+            "{case}: {held}"
+        );
+        assert_eq!(held["agent"], Value::Null, "{case}: {held}");
         let listed = json(&get(addr, "/read/approvals").1);
-        assert_eq!(listed[0]["pane"], held["pane"], "{listed}");
+        assert_eq!(listed[0]["pane"], held["pane"], "{case}: {listed}");
     }
 }
 
@@ -33960,14 +33585,28 @@ async fn an_approved_panes_place_is_sent_as_human() {
 }
 
 /// A pane neither modifies nor cancels an order: its `stage` or `edit`
-/// naming `replaces` is 403 `scope`, nothing staged.
+/// naming `replaces` is 403 `scope`, nothing staged, and so is its place of a
+/// draft the person staged to modify a working order, nothing parked.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_panes_stage_or_edit_with_replaces_is_403_scope() {
+async fn a_panes_stage_edit_or_place_of_a_modify_is_403_scope() {
     let (_dir, _packages, model, addr, mut events) =
         pane_wire(false, false, crate::plugin::tests::written_at_two()).await;
     let node = resting(addr, &mut events);
     let working = node.rsplit('/').next().expect("the order id");
     let verb = format!("/verb/trading/{ACCOUNT}/draft");
+    let refuses = |act: &str, body: &str| {
+        let (status, said) = post_pane(addr, HAND, "mine", &format!("{verb}/{act}"), body);
+        assert_eq!(
+            (status, &said["error"]),
+            (403, &json!("scope")),
+            "{act}: {said}"
+        );
+        assert_eq!(
+            said["reason"],
+            "plugin mine's pane stages new orders: a pane does not modify or cancel an order",
+            "{act}"
+        );
+    };
     let stage = format!(
         r#"{{"symbol":"equity:RKLB","price":"12.40","spot":"12.60","side":"buy","replaces":"{working}"}}"#
     );
@@ -33975,70 +33614,16 @@ async fn a_panes_stage_or_edit_with_replaces_is_403_scope() {
         r#"{{"rev":"{}","replaces":"{working}"}}"#,
         taji_types::ids::mint("rev")
     );
-    for (path, body) in [
-        (format!("{verb}/stage"), stage),
-        (format!("{verb}/edit"), edit),
-    ] {
-        let (status, said) = post_pane(addr, HAND, "mine", &path, &body);
-        assert_eq!(
-            (status, &said["error"]),
-            (403, &json!("scope")),
-            "{path}: {said}"
-        );
-        assert_eq!(
-            said["reason"],
-            "plugin mine's pane stages new orders: a pane does not modify or cancel an order",
-        );
-        assert!(model.draft().is_none(), "{path}: staged");
+    for (act, body) in [("stage", &stage), ("edit", &edit)] {
+        refuses(act, body);
+        assert!(model.draft().is_none(), "{act}: staged");
     }
-}
 
-/// A pane's place of a draft the person staged to modify a working order is
-/// 403 `scope`, nothing parked.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_panes_place_of_a_modify_draft_is_403_scope() {
-    let (_dir, _packages, model, addr, mut events) =
-        pane_wire(false, false, crate::plugin::tests::written_at_two()).await;
-    let node = resting(addr, &mut events);
-    let working = node.rsplit('/').next().expect("the order id");
-    let verb = format!("/verb/trading/{ACCOUNT}/draft");
-    let stage = format!(
-        r#"{{"symbol":"equity:RKLB","price":"12.40","spot":"12.60","side":"buy","replaces":"{working}"}}"#
-    );
     let (status, staged) = post_as(addr, HAND, &format!("{verb}/stage"), &stage);
     assert_eq!(status, 200, "{staged}");
-    let place = json!({ "rev": json(&staged)["rev"] }).to_string();
-    let (status, said) = post_pane(addr, HAND, "mine", &format!("{verb}/place"), &place);
-    assert_eq!((status, &said["error"]), (403, &json!("scope")), "{said}");
-    assert_eq!(
-        said["reason"],
-        "plugin mine's pane stages new orders: a pane does not modify or cancel an order",
-    );
+    refuses("place", &json!({ "rev": json(&staged)["rev"] }).to_string());
     assert_eq!(json(&get(addr, "/read/approvals").1), json!([]));
     assert!(model.draft().is_some(), "the refused place claimed nothing");
-}
-
-/// A pane's edit of the agent's draft makes it the pane's: its actor names
-/// the pane, and the agent's rationale is gone.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_panes_edit_marks_the_draft_actor_pane() {
-    let (_dir, _packages, _model, addr, _events) =
-        pane_wire(false, false, crate::plugin::tests::written_at_two()).await;
-    let draft = format!("trading/{ACCOUNT}/draft");
-    let stage = r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy","rationale":"small starter"}"#;
-    let (status, staged) = post_as(addr, AGENT, &format!("/verb/{draft}/stage"), stage);
-    assert_eq!(status, 200, "{staged}");
-    let read = json(&get(addr, &format!("/read/{draft}")).1);
-    assert_eq!(read["actor"]["rationale"], "small starter", "{read}");
-    let edit = json!({ "rev": json(&staged)["rev"], "qty": "1000" }).to_string();
-    let (status, said) = post_pane(addr, HAND, "mine", &format!("/verb/{draft}/edit"), &edit);
-    assert_eq!(status, 200, "{said}");
-    let read = json(&get(addr, &format!("/read/{draft}")).1);
-    assert_eq!(
-        read["actor"],
-        json!({ "pane": { "plugin": "mine", "version": "2", "written": true } }),
-        "{read}"
-    );
 }
 
 /// A plugin whose `[ui]` holds items and no pane keeps its home frame's
