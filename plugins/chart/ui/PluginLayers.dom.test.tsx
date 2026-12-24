@@ -209,8 +209,6 @@ test.each([
     drawn = useLayers({ chart: "desk/d/chart/1", engine, canvas, lost: 0, indicators: BOUND, leased: none, hidden, times: bars, timeframe: "5m", session: null, mode: "linear", flip: false, palette: documentPalette(), camera, frame: () => view, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
     return null;
   }
-  // Held, since a build past `BUILD_CAP_MS` faults its row and a busy machine's is.
-  const clock = spyOn(performance, "now").mockReturnValue(0);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(["read", "plugins"], PLUGINS);
   const root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -226,7 +224,6 @@ test.each([
   // The legend's `.lg-fault` is a layer's `error` or `need` (Legend.tsx).
   expect(drawn.map((one) => [one.id, one.error, one.need])).toEqual([["b1", fault, null]]);
   await act(async () => root.unmount());
-  clock.mockRestore();
 });
 
 test("a new layer's legend row says what it reads while its first read waits, and its first streamed row draws before that read answers", async () => {
@@ -245,7 +242,6 @@ test("a new layer's legend row says what it reads while its first read waits, an
     drawn = useLayers({ chart: "desk/d/chart/1", engine, canvas, lost: 0, indicators: bound, leased: none, hidden, times: bars, timeframe: "5m", session: null, mode: "linear", flip: false, palette: documentPalette(), camera, frame: () => view, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
     return null;
   }
-  const clock = spyOn(performance, "now").mockReturnValue(0);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(["read", "plugins"], [walls]);
   client.setQueryData(["read", "desk/d/chart/1/view"], { symbol: "equity:AAPL" });
@@ -262,7 +258,6 @@ test("a new layer's legend row says what it reads while its first read waits, an
     act(() => root.unmount());
   } finally {
     jest.useRealTimers();
-    clock.mockRestore();
   }
 });
 

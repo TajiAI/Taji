@@ -35601,6 +35601,8 @@ async fn a_panes_stage_or_edit_marks_the_draft_actor_pane() {
     );
     assert_eq!(status, 200, "{said}");
     assert_eq!(actor(), pane, "staged");
+    let (status, said) = post_as(addr, HAND, &format!("/verb/{draft}/clear"), "{}");
+    assert_eq!(status, 200, "{said}");
 
     let stage = r#"{"symbol":"equity:RKLB","price":"12.50","spot":"12.60","side":"buy","rationale":"small starter"}"#;
     let (status, staged) = post_as(addr, AGENT, &format!("/verb/{draft}/stage"), stage);
