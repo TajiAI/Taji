@@ -424,7 +424,7 @@ mod heavy_tests {
     }
 
     #[test]
-    fn a_loop_past_its_fuel_is_a_fuel_fault_and_a_trap_past_a_refused_growth_a_memory_fault() {
+    fn a_turn_past_its_fuel_or_memory_or_trapping_faults_and_each_later_one_with_its_kind() {
         // A thousand operators an iteration, so the fuel runs out in microseconds, long before the deadline.
         fn spin(f: &mut InstructionSink) {
             f.loop_(wasm_encoder::BlockType::Empty);
@@ -468,28 +468,25 @@ mod heavy_tests {
                 },
                 Fault::new(FaultKind::Memory, "memory past 64 MiB"),
             ),
-        ] {
-            assert_eq!(guest.fault_at_turn(), fault, "{case}");
-        }
-    }
-
-    #[test]
-    fn after_a_fault_every_turn_is_refused_with_its_kind() {
-        let mut s = Strategy::new(
-            &Guest {
-                body: &|f| {
-                    f.unreachable();
+            (
+                "a trap",
+                Guest {
+                    body: &|f| {
+                        f.unreachable();
+                    },
+                    ..Guest::default()
                 },
-                ..Guest::default()
-            }
-            .wasm(),
-        )
-        .unwrap();
-        assert_eq!(s.turn(&Batch::default()).unwrap_err().kind, FaultKind::Trap);
-        assert_eq!(
-            s.turn(&Batch::default()).unwrap_err(),
-            Fault::new(FaultKind::Trap, "faulted on an earlier batch")
-        );
+                Fault::new(FaultKind::Trap, Trap::UnreachableCodeReached.to_string()),
+            ),
+        ] {
+            let mut s = Strategy::new(&guest.wasm()).unwrap();
+            assert_eq!(s.turn(&Batch::default()).unwrap_err(), fault, "{case}");
+            assert_eq!(
+                s.turn(&Batch::default()).unwrap_err(),
+                Fault::new(fault.kind, "faulted on an earlier batch"),
+                "{case}"
+            );
+        }
     }
 
     #[test]

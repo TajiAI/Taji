@@ -305,8 +305,14 @@ mod tests {
     }
 
     #[test]
-    fn a_429_holds_every_call_until_its_retry_after_and_only_extends() {
+    fn a_429_holds_every_call_until_the_retry_after_it_names_and_only_extends() {
         let hold = Hold::default();
+        for value in [None, Some("Wed, 21 Oct 2026 07:28:00 GMT"), Some("-1")] {
+            let why = said(hold.limited("Chat answered 429.", value));
+            assert_eq!(why, "Chat answered 429. It named no wait.", "{value:?}");
+            assert!(hold.check("Chat").is_ok(), "{value:?}");
+        }
+
         let now = Instant::now();
         assert!(hold.check_at("Chat", now).is_ok());
         let why = said(hold.limited_at("Chat answered 429.", Some("1.5"), now));
@@ -334,16 +340,6 @@ mod tests {
             hold.check_at("Chat", now + Duration::from_millis(1500))
                 .is_ok()
         );
-    }
-
-    #[test]
-    fn a_429_naming_no_seconds_holds_nothing() {
-        let hold = Hold::default();
-        for value in [None, Some("Wed, 21 Oct 2026 07:28:00 GMT"), Some("-1")] {
-            let why = said(hold.limited("Chat answered 429.", value));
-            assert_eq!(why, "Chat answered 429. It named no wait.", "{value:?}");
-            assert!(hold.check("Chat").is_ok(), "{value:?}");
-        }
     }
 
     #[test]

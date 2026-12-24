@@ -350,8 +350,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn not_before_holds() {
+    async fn a_gate_makes_no_call_unwanted_or_before_a_vendors_wait_ends() {
         let gate = Gate::new(SOCKETS);
+        let calls = AtomicUsize::new(0);
+        let gone = Read {
+            lane: Lane::Interactive,
+            wanted: Arc::new(AtomicBool::new(false)),
+        };
+        let answer = READ
+            .scope(
+                gone,
+                gate.call(async {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }),
+            )
+            .await;
+        assert!(matches!(
+            answer,
+            Err(VendorError::RateLimited { retry_after_ms: 0 })
+        ));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
         let limited = READ
             .scope(
                 read(Lane::Interactive),
@@ -363,7 +383,6 @@ mod tests {
             )
             .await;
         assert!(matches!(limited, Err(VendorError::RateLimited { .. })));
-        let calls = AtomicUsize::new(0);
         // The not-before ends past a live read's 10 s: refused at once, no call.
         let start = Instant::now();
         let live = READ
@@ -432,30 +451,6 @@ mod tests {
             "{live:?}"
         );
         assert_eq!(Instant::now(), start + Duration::from_secs(10));
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn unwanted_makes_no_call() {
-        let gate = Gate::new(SOCKETS);
-        let calls = AtomicUsize::new(0);
-        let gone = Read {
-            lane: Lane::Interactive,
-            wanted: Arc::new(AtomicBool::new(false)),
-        };
-        let answer = READ
-            .scope(
-                gone,
-                gate.call(async {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    Ok(())
-                }),
-            )
-            .await;
-        assert!(matches!(
-            answer,
-            Err(VendorError::RateLimited { retry_after_ms: 0 })
-        ));
         assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
 

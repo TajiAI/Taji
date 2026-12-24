@@ -399,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn each_name_is_refused_at_its_line_and_column() {
+    fn each_name_is_refused_where_it_stands_and_passes_in_comments_literals_and_longer_names() {
         let source = "fn f() {
     let a = include_str!(\"x\");
     let b = include_bytes!(\"x\");
@@ -451,11 +451,8 @@ mod m;
             found[0].message,
             "`path` can read a file at compile time, so Taji refuses the name anywhere (rename a variable that has it): an indicator reads only what Taji feeds it"
         );
-    }
 
-    #[test]
-    fn names_in_comments_and_literals_and_longer_identifiers_pass() {
-        let source = "//! env
+        let passes = "//! env
 // include_str!(\"x\")
 /* /* */ include_str */
 /* path */ /* /* env */ option_env */
@@ -473,7 +470,7 @@ fn f() {
     let include_strs = paths.path_len;
 }
 ";
-        assert_eq!(at(source), vec![]);
+        assert_eq!(at(passes), vec![]);
     }
 
     #[test]

@@ -430,7 +430,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dones_leave_only_from_the_front_in_order() {
+    async fn a_turn_ends_once_done_at_the_front_or_when_the_arm_reconnects() {
         let (says, mut rx) = mpsc::channel(16);
         let mut turns = Turns::default();
         turns.running.extend([(1, false), (2, true), (3, true)]);
@@ -442,6 +442,14 @@ mod tests {
         turns.running[0].1 = true;
         turns.flush(|t| t.1, |_| true, &says).await.unwrap();
         assert_eq!(said(&mut rx), [Output::Done, Output::Done, Output::Done]);
+        assert!(turns.running.is_empty());
+
+        turns.running.extend([(4, false), (5, true)]);
+        turns.reconnecting(&says).await.unwrap();
+        assert_eq!(
+            said(&mut rx),
+            [Output::Reconnecting, Output::Done, Output::Done]
+        );
         assert!(turns.running.is_empty());
     }
 
@@ -468,19 +476,6 @@ mod tests {
         assert_eq!(said(&mut rx), [Output::Began { spoken: false }]);
         let next = turns.flush(|done| *done, may, &says).await.unwrap();
         assert_eq!(next.as_deref(), Some("second"));
-    }
-
-    #[tokio::test]
-    async fn reconnecting_ends_every_running_turn() {
-        let (says, mut rx) = mpsc::channel(16);
-        let mut turns = Turns::default();
-        turns.running.extend([false, true]);
-        turns.reconnecting(&says).await.unwrap();
-        assert_eq!(
-            said(&mut rx),
-            [Output::Reconnecting, Output::Done, Output::Done]
-        );
-        assert!(turns.running.is_empty());
     }
 
     #[test]
