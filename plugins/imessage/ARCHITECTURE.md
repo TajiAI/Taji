@@ -218,7 +218,7 @@ Every test is offline. None needs a key, an Apple Account or Messages. The crate
 |---|---|
 | `cargo test -p taji-imessage` | The steps' `yours` flags; link order and hello; `access` and `no_chat`; an SMS self-chat never picked; the `osascript` words; the owner rule's database half; the mark; `attributedBody` with one-, two- and four-byte lengths; the watermark; `run` hearing only later rows, a rerun hearing the gap and a link starting afresh; argv sends |
 | `cargo test -p taji --lib -- channels` | The kernel side with fake arms: the owner rule table, cards, commands, the 120 s rule, Plain rendering and cutting, alerts, and a refusal word kept on its step (`a_standing_step_and_refusal_word_follow_link_run_and_send` uses iMessage's `no_chat` sentence) |
-| `cargo test --locked -p taji-open --test heavy_headless` | `channels_voice_and_remote_read_unlinked_and_refuse_what_they_do_not_hold` in `engine/crates/taji-open/tests/headless/surface.rs`: on macOS, `imessage` is among `GET /read/channels`' rows and reads `unlinked` |
+| `cargo test --locked -p taji-open --test heavy_headless` | `channels_and_voice_read_unlinked_and_refuse_what_they_do_not_hold` in `engine/crates/taji-open/tests/headless/surface.rs`: on macOS, `imessage` is among `GET /read/channels`' rows and reads `unlinked` |
 | `cargo test -p taji --lib wire::fixture` | `the_wire_fixture_is_the_kernels`, which holds the `imessage` form in `link-forms.json` |
 
 There is no `tests/live.rs` and no walk script. Today the real round trip is a person on a Mac:
