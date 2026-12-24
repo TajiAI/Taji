@@ -710,13 +710,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn plugin_check_draw_reads_its_binding_in_shader_ms() {
-        assert_eq!(shader_ms(Some("a:0.4 b:12.0"), "b"), Some("12.0"));
-        assert_eq!(shader_ms(Some("ab:0.4"), "a"), None);
-        assert_eq!(shader_ms(None, "a"), None);
-    }
-
     const CMD: &str = "bun run mock/app/check.ts a b c";
 
     /// A `LAYER` answer of a layer drawn as wanted, `fields` over it.
@@ -776,31 +769,11 @@ mod tests {
         parse_output(CMD, true, stdout, "", wants)
     }
 
-    /// A failed pack's line holds the packer's reason, file and line, not the
+    /// A harness's skip is the step's, and a harness or a pack that failed says
+    /// why: a pack's line holds the packer's reason, file and line, not the
     /// box corner it ends on; a packer that never built, its last line.
     #[test]
-    fn plugin_check_draw_says_why_a_pack_failed() {
-        let said = "[builtin:vite-transform] Unexpected token\n    ╭─[ plugin.tsx:10:11 ]\n    │\n 10 │ const x = ;\n    │           ┬  \n    │           ╰── \n────╯";
-        assert_eq!(
-            unpacked(
-                "pane",
-                "ui/plugin.tsx",
-                &format!("✗ Build failed in 101ms\nBuild failed with 1 error:\n\n{said}\n\n")
-            ),
-            format!("FAIL pane: packing ui/plugin.tsx failed: {said} — fix what it names")
-        );
-        assert_eq!(
-            unpacked(
-                "draw",
-                "its custom layers",
-                "error: Cannot find module 'vite'\n\nBun v1.4.4\n"
-            ),
-            "FAIL draw: packing its custom layers failed: error: Cannot find module 'vite' — fix what it names"
-        );
-    }
-
-    #[test]
-    fn plugin_check_draw_parses_harness_skips_and_failures() {
+    fn plugin_check_draw_says_why_its_harness_or_a_pack_skipped_or_failed() {
         let none = BTreeMap::new();
         assert_eq!(
             parsed("SKIP Chrome did not start: no binary\n", &none),
@@ -823,6 +796,24 @@ mod tests {
         assert_eq!(
             parsed(&layer("walls", ""), &none),
             ("PASS draw".into(), Some(vec![]))
+        );
+
+        let said = "[builtin:vite-transform] Unexpected token\n    ╭─[ plugin.tsx:10:11 ]\n    │\n 10 │ const x = ;\n    │           ┬  \n    │           ╰── \n────╯";
+        assert_eq!(
+            unpacked(
+                "pane",
+                "ui/plugin.tsx",
+                &format!("✗ Build failed in 101ms\nBuild failed with 1 error:\n\n{said}\n\n")
+            ),
+            format!("FAIL pane: packing ui/plugin.tsx failed: {said} — fix what it names")
+        );
+        assert_eq!(
+            unpacked(
+                "draw",
+                "its custom layers",
+                "error: Cannot find module 'vite'\n\nBun v1.4.4\n"
+            ),
+            "FAIL draw: packing its custom layers failed: error: Cannot find module 'vite' — fix what it names"
         );
     }
 
@@ -916,6 +907,11 @@ mod tests {
 
     #[test]
     fn plugin_check_budget_judges_a_shaders_frame_and_prints_the_pan_of_each_other_canvas_layer() {
+        // A binding's milliseconds are its own, never a longer id's.
+        assert_eq!(shader_ms(Some("a:0.4 b:12.0"), "b"), Some("12.0"));
+        assert_eq!(shader_ms(Some("ab:0.4"), "a"), None);
+        assert_eq!(shader_ms(None, "a"), None);
+
         let wants = wants();
         for (case, drawn, budget) in [
             (

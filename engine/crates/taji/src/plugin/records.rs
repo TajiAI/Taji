@@ -125,15 +125,25 @@ mod tests {
         data
     }
 
-    /// A link the plugin planted at `data/desks`, to a folder outside its
-    /// own, is never followed: a sweep and a make leave that folder as it was.
-    /// Nor is one to a folder of its own beyond its write grant: the sweep
-    /// changes no mode there and removes nothing.
+    /// A link the plugin puts at `data/desks` is never followed. One to a
+    /// folder outside its own, swapped in once its folder is checked and
+    /// opened: the removal is refused, and a sweep and a make leave that
+    /// folder as it was. One to a folder of its own beyond its write grant:
+    /// the sweep changes no mode there and removes nothing.
     #[test]
-    fn a_symlinked_desks_folder_is_left() {
+    fn a_link_at_the_desks_folder_is_never_followed() {
         let (state, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let held = data(state.path());
+        kept(&held.join("desks"), "d1");
         let x = kept(outside.path(), "d1");
-        symlink(outside.path(), data(state.path()).join("desks")).expect("a link out");
+        let homes = homes(state.path());
+        assert_eq!(homes.len(), 1, "p's folder");
+        std::fs::rename(held.join("desks"), held.join("was")).expect("moved away");
+        symlink(outside.path(), held.join("desks")).expect("a link out");
+        for (_, home) in &homes {
+            assert!(swept(home, "d1").is_err(), "refused");
+        }
+        assert!(x.exists(), "the removal followed the link swapped in");
         sweep(state.path(), "d1");
         assert!(x.exists(), "the sweep followed the link out");
         make(state.path(), "p", "d2");
@@ -153,24 +163,6 @@ mod tests {
         std::fs::set_permissions(&package, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(mode, 0o555, "the sweep chmodded through the link in");
         assert!(left, "the sweep removed through the link in");
-    }
-
-    /// A plugin's folder checked and opened, then its `data/desks` swapped for
-    /// a link out: the removal is refused rather than reaching outside.
-    #[test]
-    fn a_desks_link_swapped_in_after_the_check_is_not_followed() {
-        let (state, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let data = data(state.path());
-        kept(&data.join("desks"), "d1");
-        let x = kept(outside.path(), "d1");
-        let homes = homes(state.path());
-        assert_eq!(homes.len(), 1, "p's folder");
-        std::fs::rename(data.join("desks"), data.join("was")).expect("moved away");
-        symlink(outside.path(), data.join("desks")).expect("a link out");
-        for (_, home) in &homes {
-            assert!(swept(home, "d1").is_err(), "refused");
-        }
-        assert!(x.exists(), "the sweep followed the link swapped in");
     }
 
     /// A Desk's folder, a folder in it, `data/desks` and `data`, each locked

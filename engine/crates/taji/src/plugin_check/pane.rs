@@ -388,17 +388,16 @@ reads = ["/get/screener"]
         );
     }
 
+    /// A plugin is a `[process]`, `[[ui.panes]]` or both: the pane step is none
+    /// of one with no pane, and a manifest with neither fails.
     #[test]
-    fn plugin_check_pane_is_no_step_of_a_plugin_with_no_panes() {
+    fn plugin_check_needs_no_pane_beside_a_process_nor_a_process_beside_panes() {
         let m = Manifest::try_parse(
             "id = \"toy\"\nname = \"Toy\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n[process]\nrun = [\"toy\"]\n",
         )
         .unwrap();
         assert_eq!(step(Path::new("."), &m, &With::default(), None), None);
-    }
 
-    #[test]
-    fn plugin_check_manifest_takes_no_process_with_panes_alone() {
         let dir = tempfile::tempdir().unwrap();
         let write = |text: &str| std::fs::write(dir.path().join("taji-plugin.toml"), text).unwrap();
         write(TOY);

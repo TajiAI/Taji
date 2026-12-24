@@ -197,19 +197,32 @@ mod tests {
         (leases, desk, now)
     }
 
+    /// An undo or redo that moved a previewed binding ends its lease, so no
+    /// revert ever overwrites it; a close ends the rest its connection owns.
     #[test]
-    fn a_closed_connection_ends_its_own_leases_alone_expecting_what_they_showed() {
-        let (a, b) = (ObjectId::new(), ObjectId::new());
+    fn a_closed_connection_ends_its_own_unmoved_leases_alone_expecting_what_they_showed() {
+        let (a, moved, other) = (ObjectId::new(), ObjectId::new(), ObjectId::new());
         let (mut leases, desk, now) = opened(a, Some("one"));
         leases.landed(desk, &update(a, 60, true, None, Some("one")), None, now);
-        leases.landed(
-            desk,
-            &update(b, 20, true, None, Some("two")),
-            Some(json!({ "period": 14 })),
-            now,
-        );
+        for (id, client) in [(moved, "one"), (other, "two")] {
+            leases.landed(
+                desk,
+                &update(id, 20, true, None, Some(client)),
+                Some(json!({ "period": 14 })),
+                now,
+            );
+        }
+        leases.settle(|_, id| {
+            Some(if id == moved {
+                json!({ "period": 5 })
+            } else if id == a {
+                json!({ "period": 60 })
+            } else {
+                json!({ "period": 20 })
+            })
+        });
         let gone = leases.gone("one");
-        assert_eq!(gone.len(), 1);
+        assert_eq!(gone.len(), 1, "the undone one's lease ended");
         assert_eq!(
             (gone[0].0, &gone[0].1.base, &gone[0].1.shown),
             (a, &json!({ "period": 9 }), &json!({ "period": 60 }))
@@ -315,32 +328,5 @@ mod tests {
         leases.landed(desk, &update(id, 60, true, None, None), None, later);
         assert!(leases.due(now + LEASE).is_empty(), "renewed");
         assert_eq!(leases.due(later + LEASE).len(), 1);
-    }
-
-    /// An undo or redo that moved a previewed binding ends its lease, so no
-    /// revert ever overwrites it.
-    #[test]
-    fn a_binding_moved_off_its_last_preview_settles_its_lease() {
-        let (a, b) = (ObjectId::new(), ObjectId::new());
-        let (mut leases, desk, now) = opened(a, Some("one"));
-        leases.landed(
-            desk,
-            &update(b, 20, true, None, Some("one")),
-            Some(json!({ "period": 14 })),
-            now,
-        );
-        leases.settle(|_, id| {
-            Some(if id == a {
-                json!({ "period": 5 })
-            } else {
-                json!({ "period": 20 })
-            })
-        });
-        let gone = leases.gone("one");
-        assert_eq!(
-            (gone.len(), gone[0].0),
-            (1, b),
-            "the undone one's lease ended"
-        );
     }
 }

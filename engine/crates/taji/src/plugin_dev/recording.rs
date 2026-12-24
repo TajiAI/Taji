@@ -445,11 +445,9 @@ mod tests {
         assert_eq!(r.live["chains"][0]["spot"], "6000.00");
         let [_, open, _, _, close] = bar(&r, 1);
         assert_eq!([open, close], ["6000.00", "6002.50"]);
-    }
 
-    #[test]
-    fn plugin_dev_recording_of_the_tape_alone_drops_lost_and_stringifies_ts_event() {
-        let r = Recording::of(&set(&[("trades", &repo(TAPE))])).unwrap();
+        // The tape alone: its `lost` line dropped, each `ts_event` a string.
+        let r = Recording::of(&set(&[("trades", tape)])).unwrap();
         assert_eq!(r.clock, (1796050800, 60));
         let lines = &r.live["trades"];
         assert_eq!(lines.len(), 5);
@@ -670,8 +668,12 @@ mod tests {
         }
     }
 
+    /// Order flow's prints and footprint need `trades` with `size`, and the
+    /// GEX layers `chains` with `iv` and `open_interest` (quoted, so the kernel
+    /// holds the chain): the replay serves a need naming fields only where its
+    /// manifest states it fills them.
     #[test]
-    fn plugin_dev_lay_reads_bars_and_each_recorded_product() {
+    fn plugin_dev_lay_reads_bars_and_each_recorded_product_with_the_columns_it_fills() {
         let gex: &str = &repo("plugins/taji-gex/fixtures/chains.jsonl");
         let scaffold: &str = &repo(SCAFFOLD);
         let tape: &str = &repo(TAPE);
@@ -737,6 +739,35 @@ mod tests {
             let held = std::fs::read_to_string(tmp.path().join("recording/index.json")).unwrap();
             assert_eq!(held, index, "{case}");
         }
+
+        let fills = |files: &[(&str, &str)], product: &str| {
+            let (_tmp, m) = laid(files, "*");
+            (m.sources[0].reads.iter().flatten())
+                .filter(|r| r.product == product)
+                .map(|r| r.fills.clone())
+                .collect::<Vec<_>>()
+        };
+        let flow = ["depth", "trades"].map(|product| {
+            let text = repo(&format!("plugins/taji-orderflow/fixtures/{product}.jsonl"));
+            (product, text)
+        });
+        let flow = flow.each_ref().map(|(p, text)| (*p, text.as_str()));
+        assert_eq!(
+            fills(&flow, "trades"),
+            [["size", "exchange", "conditions", "aggressor"]]
+        );
+        assert_eq!(
+            fills(&flow, "depth"),
+            [
+                ["side", "price", "size", "count"],
+                ["side", "price", "size", "count"]
+            ]
+        );
+        assert!(fills(&flow, "bars").iter().all(Vec::is_empty));
+        assert_eq!(
+            fills(&[("chains", gex)], "chains"),
+            [["bid", "ask", "open_interest", "iv"]]
+        );
     }
 
     #[test]
@@ -780,46 +811,6 @@ mod tests {
             json!([{ "side": "bid", "level": 0, "price": "1.5", "size": "3" }])
         );
         assert!(lines[1].get("orders").is_none());
-    }
-
-    /// Order flow's prints and footprint need `trades` with `size`, and the
-    /// GEX layers `chains` with `iv` and `open_interest` (quoted, so the kernel
-    /// holds the chain): the replay serves a need naming fields only where its
-    /// manifest states it fills them.
-    #[test]
-    fn plugin_dev_lay_fills_the_columns_its_rows_state() {
-        let fixture = |plugin: &str, product: &str| {
-            repo(&format!("plugins/{plugin}/fixtures/{product}.jsonl"))
-        };
-        let fills = |files: &[(&str, &str)], product: &str| {
-            let (_tmp, m) = laid(files, "*");
-            (m.sources[0].reads.iter().flatten())
-                .filter(|r| r.product == product)
-                .map(|r| r.fills.clone())
-                .collect::<Vec<_>>()
-        };
-        let flow = [
-            ("depth", fixture("taji-orderflow", "depth")),
-            ("trades", fixture("taji-orderflow", "trades")),
-        ];
-        let flow = flow.each_ref().map(|(p, text)| (*p, text.as_str()));
-        assert_eq!(
-            fills(&flow, "trades"),
-            [["size", "exchange", "conditions", "aggressor"]]
-        );
-        assert_eq!(
-            fills(&flow, "depth"),
-            [
-                ["side", "price", "size", "count"],
-                ["side", "price", "size", "count"]
-            ]
-        );
-        assert!(fills(&flow, "bars").iter().all(Vec::is_empty));
-        let gex = fixture("taji-gex", "chains");
-        assert_eq!(
-            fills(&[("chains", &gex)], "chains"),
-            [["bid", "ask", "open_interest", "iv"]]
-        );
     }
 
     #[test]
