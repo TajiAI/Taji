@@ -33,7 +33,7 @@ arrow = { version = "60", default-features = false }
 # The store's pull log, `<root>/pulls.db`.
 rusqlite = { workspace = true, features = ["cache"] }
 # The store, `<root>/taji.duckdb`. `parquet` reads FinanceDatabase's files and
-# writes and loads `listings` (`hub::listings`); no `json` extension.
+# the user's, and writes and loads `listings` (`hub::listings`); no `json` extension.
 duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled", "appender-arrow", "parquet"] }
 # A store row's dataset id (`hub::store::layout::dataset_id`), the same hash `ui/walk/seed.py` takes.
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }

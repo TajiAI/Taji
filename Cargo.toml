@@ -90,7 +90,6 @@ futures-util = "0.3"
 # `HistoryPlane`, the one dyn seam whose methods are async.
 async-trait = "0.1"
 rand = "0.10"
-polars = { version = "0.55", features = ["parquet", "lazy", "dtype-datetime", "timezones", "dtype-decimal", "dtype-struct"], default-features = false }
 # JSON Schema of the agent-facing chart-mutation commands, checked before
 # deserializing (`taji-chart-objects`) and served per order class (`taji`).
 schemars = "1.2.1"
@@ -150,7 +149,7 @@ taji-gemini = { path = "plugins/gemini" }
 
 toml = "1.1"
 
-# Backtraces keep their lines; full debuginfo slowed every link, and made polars' rlibs past 1 GB (10 GB on Windows, more than lld-link reads).
+# Backtraces keep their lines; full debuginfo slowed every link.
 [profile.dev]
 debug = "line-tables-only"
 # DuckDB's C++ unoptimized is tens of times slower: every store read pays it.

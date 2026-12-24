@@ -1,9 +1,5 @@
 //! Period aggregation: downsample a finer-grained bar slice to a coarser
 //! target timeframe. Pure function over canonical `OHLCV` values.
-//!
-//! Lives in `taji-types` so client-side callers (the main-thread chart
-//! pipeline, which runs without the `live` feature in debug/static builds)
-//! can consume it without pulling in polars + tokio.
 
 use crate::{OHLCV, Timeframe, bar_start, bar_start_from};
 

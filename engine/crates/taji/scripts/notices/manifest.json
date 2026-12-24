@@ -387,26 +387,6 @@
   "sha256": "d9a1b1e30d633d5732ea18e3cba9538d293ebc53e1a9e4e96ab739e0c5c4f1cb"
  },
  {
-  "crate": "polars-arrow",
-  "version": "0.55.2",
-  "name": "polars-arrow 0.55.2",
-  "repo": "https://github.com/pola-rs/polars",
-  "commit": "d7488c71ecfbc77790292ff5b365b991c08380ce",
-  "path": "crates/polars-arrow/LICENSE",
-  "file": "crates/polars-arrow-LICENSE",
-  "sha256": "3b6a01cb120cb12798d0800824736f38011a066c6ddaea1e69e69966308959a9"
- },
- {
-  "crate": "polars-parquet",
-  "version": "0.55.2",
-  "name": "polars-parquet 0.55.2",
-  "repo": "https://github.com/pola-rs/polars",
-  "commit": "d7488c71ecfbc77790292ff5b365b991c08380ce",
-  "path": "crates/polars-parquet/LICENSE",
-  "file": "crates/polars-parquet-LICENSE",
-  "sha256": "33dc71bd3627a81f6d5b9a341e844fffa6e2290a72800ce2db71b9c11fa1a870"
- },
- {
   "crate": "tracelogging",
   "version": "1.2.4",
   "name": "tracelogging 1.2.4",
@@ -435,16 +415,6 @@
   "path": "NOTICE.txt",
   "file": "crates/arrow-NOTICE.txt",
   "sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6"
- },
- {
-  "crate": "object_store",
-  "version": "0.13.2",
-  "name": "Apache Arrow Object Store's NOTICE (object_store 0.13.2)",
-  "repo": "https://github.com/apache/arrow-rs-object-store",
-  "commit": "7a65b75b0d26fd8a282999462cb7030fb85fdcc3",
-  "path": "NOTICE.txt",
-  "file": "crates/object_store-NOTICE.txt",
-  "sha256": "ce50585d0a01fc345ea216f3c4fee8f1c4efcb6d79ef4af9a0af7e6ba78d7204"
  },
  {
   "crate": "block2",

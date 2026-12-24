@@ -1,10 +1,9 @@
 //! The process's one TLS crypto provider.
 //!
-//! Two `reqwest`s live in the kernel's tree: `0.13` (ours, `aws-lc-rs`) and the
-//! `0.12` that `polars-io`'s and `object_store 0.13`'s `cloud` reads pull in
-//! (`ring`). With both rustls features on, rustls refuses to pick a process
-//! default and the first TLS connect panics its tokio worker. This installs
-//! one, chosen.
+//! The kernel's one `rustls` is built with two: `reqwest` turns on `aws-lc-rs`
+//! and `taji-brokerage`'s WebSocket client, `yawc`, `ring`. With both features
+//! on, rustls refuses to pick a process default and the first TLS connect that
+//! asks for it panics its tokio worker. This installs one, chosen.
 
 /// Install `aws-lc-rs` as the process's rustls provider; a second call, or one
 /// after another holder installed, changes nothing.

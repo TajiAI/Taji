@@ -28,8 +28,6 @@ schemars.workspace = true
 # no credential. `taji` names no `Arc<dyn ExecutionOps>` and declares no
 # `stadium` (`taji-trading/tests/dependency_audit.rs`).
 taji-trading = { path = "../taji-trading" }
-# Parquet decode for `data/register` and the indicator tick scan.
-polars.workspace = true
 # `test-support`: the `fake` rigs' state dirs.
 tempfile = { version = "3", optional = true }
 # Money quantities and prices on the order path, the intent id, and the
@@ -90,7 +88,7 @@ tar = "0.4.46"
 flate2 = "1.1.10"
 # `Sec-WebSocket-Accept` (`wire::ws`), as RFC 6455 fixes it.
 sha1 = "0.11"
-# `/ws/market`'s bar batches and a `get` page's cursor (`wire::ws`); the major `taji-brokerage` encodes. `chrono-tz`: pretty-print reads a `UTC` column's zone through it.
+# `/ws/market`'s bar batches, a `get` page's cursor (`wire::ws`) and a registered parquet's cells; the major `taji-brokerage` encodes. `chrono-tz`: pretty-print reads a `UTC` column's zone through it.
 arrow = { version = "60", default-features = false, features = ["ipc", "prettyprint", "chrono-tz"] }
 # `chrono::Utc::now()` is the wall-clock input to relative-timestamp
 # formatting (e.g. desk timestamps).

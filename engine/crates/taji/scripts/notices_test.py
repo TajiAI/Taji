@@ -237,7 +237,7 @@ class Notices(unittest.TestCase):
     def test_apache_notice_files_ship_from_the_manifest_npm_go_and_uv(self):
         text = self.run_notices()
         for want in ["Apache Arrow\nCopyright", "This product includes software developed at\nThe Apache Software Foundation",
-                     "Apache Arrow Object Store", "winpkg notice", "gomod notice", "pep440 notice"]:
+                     "winpkg notice", "gomod notice", "pep440 notice"]:
             self.assertIn(want, text)
         self.assertRegex(text, r"NOTICE[^\n]*\n\n  Apache Arrow's NOTICE[^\n]*\(bin/taji\)")
 

@@ -77,8 +77,7 @@ pub(crate) const CRATE_DIR: &str = concat!(env!("TAJI_CHECKOUT"), "/engine/crate
 
 /// `read` run to its end on this thread, which no runtime drives: a door's,
 /// a plugin's or a blocking task's. A hub read inside spawns onto the hub's
-/// own runtime. No polars lazy `collect` may run inside `read`: polars calls
-/// `block_in_place`, which panics on a current-thread runtime.
+/// own runtime.
 pub fn block_on<F: std::future::Future>(read: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

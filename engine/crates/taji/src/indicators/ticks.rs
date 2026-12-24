@@ -11,7 +11,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use polars::prelude::{LazyFrame, PlRefPath, ScanArgsParquet};
+use arrow::array::{Array, AsArray};
+use arrow::datatypes::{Float64Type, Int64Type};
 use rust_decimal::Decimal;
 
 use super::tests::{engine, live_on, scripted, seat_as};
@@ -34,45 +35,47 @@ struct Trades {
 
 /// `path`'s trades, keyed on `(exchange, id)`, less the no-volume prints.
 fn trades(path: &Path) -> Trades {
-    let df = PlRefPath::try_from_path(path)
-        .and_then(|p| LazyFrame::scan_parquet(p, ScanArgsParquet::default()))
-        .and_then(LazyFrame::collect)
+    let file = taji_trading::hub::listings::parquet(path)
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let col = |name: &str| df.column(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let col = |name: &str| {
+        file.column_by_name(name)
+            .unwrap_or_else(|| panic!("{}: no column {name}", path.display()))
+    };
+    for name in ["ts", "price", "size", "id", "exchange"] {
+        assert_eq!(
+            col(name).null_count(),
+            0,
+            "{}: a null {name}",
+            path.display()
+        );
+    }
     let (ts, price, size, id) = (
-        col("ts").i64().unwrap(),
-        col("price").f64().unwrap(),
-        col("size").i64().unwrap(),
-        col("id").i64().unwrap(),
+        col("ts").as_primitive::<Int64Type>(),
+        col("price").as_primitive::<Float64Type>(),
+        col("size").as_primitive::<Int64Type>(),
+        col("id").as_primitive::<Int64Type>(),
     );
     let (exchange, conditions) = (
-        col("exchange").str().unwrap(),
-        col("conditions").list().unwrap(),
+        col("exchange").as_string::<i32>(),
+        col("conditions").as_list::<i32>(),
     );
     let mut seen = HashSet::new();
     let mut out = Trades {
-        rows: df.height(),
+        rows: file.num_rows(),
         no_volume: 0,
         duplicates: 0,
-        kept: Vec::with_capacity(df.height()),
+        kept: Vec::with_capacity(file.num_rows()),
     };
-    for (i, conds) in conditions.series_iter().enumerate() {
+    for (i, conds) in conditions.iter().enumerate() {
         let informational = conds.is_some_and(|c| {
-            c.str()
-                .unwrap()
-                .iter()
-                .any(|c| c.is_some_and(|c| NO_VOLUME.contains(&c)))
+            (c.as_string::<i32>().iter().flatten()).any(|c| NO_VOLUME.contains(&c))
         });
-        if !seen.insert((exchange.get(i).unwrap().to_string(), id.get(i).unwrap())) {
+        if !seen.insert((exchange.value(i), id.value(i))) {
             out.duplicates += 1;
         } else if informational {
             out.no_volume += 1;
         } else {
-            out.kept.push((
-                ts.get(i).unwrap(),
-                price.get(i).unwrap(),
-                size.get(i).unwrap(),
-            ));
+            out.kept.push((ts.value(i), price.value(i), size.value(i)));
         }
     }
     assert!(
