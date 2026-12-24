@@ -1969,6 +1969,14 @@ mod tests {
             "the indicator's own parameter map, shaped by its catalog row's `schema`",
         ),
         (
+            "wire.json IndicatorAnswer.params",
+            "the indicator's own parameter map, shaped by its catalog row's `schema`",
+        ),
+        (
+            "wire.json IndicatorAnswerAsk.params",
+            "the indicator's own parameter map, shaped by its catalog row's `schema`",
+        ),
+        (
             "wire.json ArrangedPane.props",
             "a pane kind's own props, shaped by the schema its `GET /read/plugins` pane row publishes",
         ),

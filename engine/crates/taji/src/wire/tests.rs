@@ -12314,11 +12314,12 @@ impl TestApp {
                 name,
                 source,
                 note,
+                expected,
             } => {
                 let path = self.desk_path(desk)?;
                 let customs = &self.indicators.customs;
                 let (answer, _) =
-                    crate::customs::write(customs, desk, &path, &name, &source, &note, None)?;
+                    crate::customs::write(customs, desk, &path, &name, &source, &note, expected)?;
                 self.changed(&format!("desk/{desk}/indicators/{name}/versions"));
                 Ok(super::to_wire(answer))
             }
@@ -12351,9 +12352,18 @@ impl TestApp {
                 }
                 Ok(super::to_wire(versions))
             }
-            AppVerb::IndicatorCheck { desk, source } => {
-                self.row(desk)?;
-                Ok(super::to_wire(crate::customs::check(&source, &[])))
+            AppVerb::IndicatorCheck {
+                desk,
+                source,
+                name,
+                expected,
+            } => {
+                let path = self.desk_path(desk)?;
+                let customs = &self.indicators.customs;
+                let cases = (expected
+                    .or_else(|| Some(crate::customs::expected(customs, desk, &path, &name?))))
+                .unwrap_or_default();
+                Ok(super::to_wire(crate::customs::check(&source, &cases)))
             }
             AppVerb::IndicatorCompare { desk, .. } => {
                 self.row(desk)?;

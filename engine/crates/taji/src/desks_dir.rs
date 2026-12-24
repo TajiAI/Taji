@@ -744,7 +744,8 @@ pub const PLAYBOOK_FILES: &[&str] = &["md"];
 /// Every version in `dir`, oldest first: one per `N` holding a `<N>.<ext>`,
 /// `ext` one of `exts` (any other file is no version), its note `<N>.note`
 /// (empty with none), its time the version file's modified time, which is
-/// never rewritten, and `runs` (a custom's marked by [`crate::customs::versions`]).
+/// never rewritten, and `runs` and `expected_changed` (a custom's marked by
+/// [`crate::customs::versions`]).
 #[must_use]
 pub fn kept(dir: &Path, exts: &[&str]) -> Vec<DeskVersion> {
     let Ok(files) = fs::read_dir(dir) else {
@@ -768,6 +769,7 @@ pub fn kept(dir: &Path, exts: &[&str]) -> Vec<DeskVersion> {
                 note: String::new(),
                 at_utc,
                 runs: true,
+                expected_changed: Vec::new(),
             })
         })
         .collect();
@@ -1292,6 +1294,7 @@ mod tests {
             note: note.to_string(),
             at_utc: mtime_utc(&at.join(format!("{n}.md"))),
             runs: true,
+            expected_changed: Vec::new(),
         };
         assert_eq!(
             kept(&at, PLAYBOOK_FILES),

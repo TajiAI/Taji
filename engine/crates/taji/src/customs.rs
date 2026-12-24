@@ -458,7 +458,8 @@ pub fn seat(
 }
 
 /// `name`'s versions on the Desk at `dir` ([`desks_dir::versions`]), each
-/// `runs` where `customs` holds it compiled.
+/// `runs` where `customs` holds it compiled, and telling which expected answers
+/// it changed.
 #[must_use]
 pub fn versions(
     customs: &Customs,
@@ -466,11 +467,13 @@ pub fn versions(
     dir: &Path,
     name: &str,
 ) -> crate::wire::DeskVersions {
-    let mut held = desks_dir::versions(
-        &dir.join(desks_dir::INDICATORS).join(name),
-        desks_dir::INDICATOR_FILES,
-    );
+    let at = dir.join(desks_dir::INDICATORS).join(name);
+    let mut held = desks_dir::versions(&at, desks_dir::INDICATOR_FILES);
+    let mut before = Vec::new();
     for k in &mut held.versions {
+        let cases = desks_dir::expected(&at, k.version);
+        k.expected_changed = moved_indicator(&before, &cases);
+        before = cases;
         k.runs = (customs.resolve(Some(desk), &format!("{name}@{}", k.version)))
             .is_some_and(|v| v.manifest.is_some());
     }
@@ -804,11 +807,11 @@ pub(crate) mod tests {
         assert_eq!(desks_dir::kept(&at, desks_dir::INDICATOR_FILES).len(), 1);
     }
 
-    const MEAN: &str = include_str!("../../taji-script/examples/ma_src.rs");
+    pub(crate) const MEAN: &str = include_str!("../../taji-script/examples/ma_src.rs");
 
     /// Three 15-minute closes of 10, 12 and 14 on a made-up symbol, and their
     /// two-bar means by hand.
-    fn two_bar_mean() -> Value {
+    pub(crate) fn two_bar_mean() -> Value {
         json!({
             "name": "two-bar-mean",
             "params": {"length": 2},

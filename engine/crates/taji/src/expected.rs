@@ -97,7 +97,7 @@ pub struct PluginAnswer {
     pub rows: Vec<BTreeMap<String, Value>>,
 }
 
-/// One bar `[time, open, high, low, close, volume]` of an [`IndicatorAnswer`].
+/// One bar of an indicator's expected answer: `[time, open, high, low, close, volume]`, its time the open in UTC seconds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExpectedBar(
     pub i64,
@@ -123,7 +123,7 @@ impl ExpectedBar {
     }
 }
 
-/// One bar's expected value in an [`IndicatorAnswer`].
+/// One bar's expected value in an indicator's expected answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedValue {
