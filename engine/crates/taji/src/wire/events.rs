@@ -1279,9 +1279,13 @@ mod tests {
         rig.rows().iter().map(row).collect()
     }
 
+    /// An order's place answers 202 and its refusal is an outcome; a close that fails once under way answers the words
+    /// its outcome holds. Neither is told again, whichever is read first; an outcome of other words, or one from before
+    /// the act parked, hides no refusal.
     #[test]
     fn an_approved_act_that_was_refused_is_told_once_with_its_reason() {
         const LIVE: &str = "alpaca_live_0000";
+        const SIM: &str = "taji_sim";
         let rig = Rig::new(1_700_000_100);
         let mut parked = answered("ap-1", json!(LIVE), 409, "the draft changed");
         let done = parked.clone();
@@ -1306,15 +1310,8 @@ mod tests {
                 json!(["refused", "ap-3", "act ap-3", "the vault is shut", null]),
             ]
         );
-    }
 
-    /// An order's place answers 202 and its refusal is an outcome; a close that fails once under way answers the words
-    /// its outcome holds. Neither is told again, whichever is read first; an outcome of other words, or one from before
-    /// the act parked, hides no refusal.
-    #[test]
-    fn a_refusal_its_accounts_outcomes_hold_is_not_told_twice() {
-        const SIM: &str = "taji_sim";
-        let rig = Rig::new(1_700_000_200);
+        rig.clock.store(1_700_000_200, Ordering::SeqCst);
         let refusal = |n: i64, kind: &str, words: &str| {
             let mut row = outcome(n, kind, "ord-1", "Order rejected");
             row["words"] = json!(words);
@@ -1343,7 +1340,7 @@ mod tests {
         rig.changed("approvals");
         let kinds = |row: &Value| json!([row[0], row[1]]);
         assert_eq!(
-            told(&rig).iter().map(kinds).collect::<Vec<_>>(),
+            told(&rig).iter().skip(3).map(kinds).collect::<Vec<_>>(),
             [
                 json!(["refused", "before"]),
                 json!(["refused", "stale"]),

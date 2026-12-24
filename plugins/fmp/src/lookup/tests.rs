@@ -116,7 +116,7 @@ async fn a_text_is_searched_as_a_symbol_then_as_a_name_which_off_the_plan_is_no_
 }
 
 #[tokio::test]
-async fn one_profile_states_the_instrument_and_its_details_and_an_unknown_symbol_is_no_source() {
+async fn one_profile_states_the_instrument_and_its_details_and_an_unknown_symbol_none() {
     let server = MockServer::start().await;
     Mock::given(path("/stable/profile"))
         .and(query_param("symbol", "ZZZ-B"))
@@ -159,13 +159,7 @@ async fn one_profile_states_the_instrument_and_its_details_and_an_unknown_symbol
         filled,
     );
 
-    let (_server, c) = answering(ResponseTemplate::new(200).set_body_json(json!([]))).await;
-    let got = profile(&c, &ask(DataProduct::Instrument)).await;
-    assert!(matches!(got, Err(VendorError::NoSource(_))), "{got:?}");
-}
-
-#[test]
-fn a_flag_names_the_kind_and_a_stock_image_is_no_logo() {
+    // A flag names the kind, and a stock image is no logo.
     let of = |changes: Value| {
         let mut profile = zed();
         for (key, value) in changes.as_object().unwrap() {
@@ -182,4 +176,8 @@ fn a_flag_names_the_kind_and_a_stock_image_is_no_logo() {
         (bare.employees, bare.sector, bare.list_date),
         (None, None, None)
     );
+
+    let (_server, c) = answering(ResponseTemplate::new(200).set_body_json(json!([]))).await;
+    let got = profile(&c, &ask(DataProduct::Instrument)).await;
+    assert!(matches!(got, Err(VendorError::NoSource(_))), "{got:?}");
 }

@@ -332,8 +332,11 @@ mod tests {
 
     /// While one write is out the caller goes on: the newest bytes of each
     /// file wait, a read sees them, and the bytes between are never written.
+    /// A forgotten directory's write in flight is waited out and its others
+    /// are dropped, one handed over during that wait too; what lies elsewhere
+    /// is still written.
     #[test]
-    fn the_newest_bytes_of_a_file_are_written_and_read_before_they_land() {
+    fn while_a_write_is_out_the_newest_bytes_wait_and_a_forgotten_directorys_are_dropped() {
         let disk = gated(NEVER);
         disk.put("a", "1");
         assert_eq!(disk.asked(), wrote("a", "1"));
@@ -354,6 +357,26 @@ mod tests {
             "3"
         );
         assert_eq!(disk.read("deep/b"), "x");
+
+        disk.put("gone/a", "1");
+        assert_eq!(disk.asked(), wrote("gone/a", "1"));
+        for file in ["gone/a", "gone/b", "kept"] {
+            disk.put(file, "2");
+        }
+        let (writer, gone) = (disk.writer.clone(), disk.dir.path().join("gone"));
+        let b = gone.join("b");
+        let forgetting = std::thread::spawn(move || writer.forget(&gone));
+        until("the drop", || disk.writer.of(&b, |_| ()).is_none());
+        // Dropped by the forget only if that still waits for the write in flight.
+        disk.put("gone/c", "3");
+        disk.lands(true);
+        assert_eq!(disk.asked(), wrote("kept", "2"));
+        forgetting.join().expect("forgotten");
+        disk.lands(true);
+        // For a write of `c`, which must not come.
+        disk.lands(true);
+        disk.writer.flush();
+        assert!(disk.asked.try_recv().is_err(), "nothing more under it");
     }
 
     /// A refused write is kept, read and said until it lands: tried again once
@@ -389,32 +412,5 @@ mod tests {
         assert_eq!(disk.asked(), wrote("b", "x"));
         disk.lands(true);
         disk.writer.flush();
-    }
-
-    /// A forgotten directory's write in flight is waited out and its others
-    /// are dropped, one handed over during that wait too; what lies elsewhere
-    /// is still written.
-    #[test]
-    fn a_forgotten_directory_takes_no_more_writes() {
-        let disk = gated(NEVER);
-        disk.put("gone/a", "1");
-        assert_eq!(disk.asked(), wrote("gone/a", "1"));
-        for file in ["gone/a", "gone/b", "kept"] {
-            disk.put(file, "2");
-        }
-        let (writer, gone) = (disk.writer.clone(), disk.dir.path().join("gone"));
-        let b = gone.join("b");
-        let forgetting = std::thread::spawn(move || writer.forget(&gone));
-        until("the drop", || disk.writer.of(&b, |_| ()).is_none());
-        // Dropped by the forget only if that still waits for the write in flight.
-        disk.put("gone/c", "3");
-        disk.lands(true);
-        assert_eq!(disk.asked(), wrote("kept", "2"));
-        forgetting.join().expect("forgotten");
-        disk.lands(true);
-        // For a write of `c`, which must not come.
-        disk.lands(true);
-        disk.writer.flush();
-        assert!(disk.asked.try_recv().is_err(), "nothing more under it");
     }
 }

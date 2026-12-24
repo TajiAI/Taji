@@ -10,7 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::source::FACTS;
-use crate::tests::{answering, client, sent};
+use crate::tests::{client, sent};
 
 /// 2026-12-21 14:30Z, 09:30 in New York.
 const OPEN: i64 = 1_797_863_400;
@@ -52,7 +52,8 @@ fn ok(rows: Value) -> ResponseTemplate {
 }
 
 #[tokio::test]
-async fn news_is_a_symbols_stories_and_releases_inside_the_span_or_the_markets_latest() {
+async fn news_is_a_symbols_stories_and_releases_inside_the_span_or_the_markets_latest_a_story_once()
+{
     let server = MockServer::start().await;
     for (route, rows) in [
         (
@@ -119,10 +120,8 @@ async fn news_is_a_symbols_stories_and_releases_inside_the_span_or_the_markets_l
     let rows = news_rows(&news(&c, &latest).await.unwrap(), OPEN);
     assert!(rows[0].symbols.is_empty());
     assert_eq!(rows[0].published_utc, 1_782_912_600, "13:30Z in summer");
-}
 
-#[test]
-fn one_story_under_several_symbols_is_one_row_naming_them_all() {
+    // One story under several symbols is one row naming them all.
     let at = "2026-12-21 09:30:00";
     let body = json!({"rows": [
         written(json!("ZZZ-B"), at, "both"),
@@ -222,7 +221,7 @@ fn screened(symbol: &str) -> Value {
 }
 
 #[tokio::test]
-async fn each_hotlist_is_its_own_route_and_a_screen_carries_its_filter() {
+async fn each_hotlist_is_its_own_route_and_a_screen_its_filter_one_fmp_would_ignore_unsent() {
     let server = MockServer::start().await;
     let routes = ["biggest-gainers", "biggest-losers", "most-actives"];
     for route in routes {
@@ -244,7 +243,30 @@ async fn each_hotlist_is_its_own_route_and_a_screen_carries_its_filter() {
         .expect(1)
         .mount(&server)
         .await;
+    // Any other screen.
+    Mock::given(path("/stable/company-screener"))
+        .respond_with(ResponseTemplate::new(402).set_body_string(RESTRICTED))
+        .mount(&server)
+        .await;
     let c = client(&server);
+
+    for (scan, filter) in [
+        ("screen", "abovePrice=10"),
+        ("screen", "sector=Energy;pricemorethan=10"),
+        ("gainers", "sector=Energy"),
+    ] {
+        let words = [("scan", scan), ("filter", filter)];
+        let got = screener(&c, &ask(DataProduct::Screener, &words)).await;
+        assert!(
+            matches!(got, Err(VendorError::NoSource(_))),
+            "{filter}: {got:?}"
+        );
+    }
+    let words = [("scan", "screen"), ("filter", "sector")];
+    let got = screener(&c, &ask(DataProduct::Screener, &words)).await;
+    assert!(matches!(got, Err(VendorError::Ask(_))), "{got:?}");
+    assert_eq!(sent(&server).await, 0);
+
     let mut filled = BTreeSet::new();
     for (hotlist, route) in HOTLISTS.iter().zip(routes) {
         let body = screener(&c, &ask(DataProduct::Screener, hotlist.words))
@@ -280,32 +302,12 @@ async fn each_hotlist_is_its_own_route_and_a_screen_carries_its_filter() {
         DataProduct::Screener,
         filled,
     );
-}
 
-#[tokio::test]
-async fn a_filter_fmp_would_ignore_is_refused_unsent_and_a_screen_off_the_plan_is_no_source() {
-    let (server, c) = answering(ResponseTemplate::new(402).set_body_string(RESTRICTED)).await;
-    for (scan, filter) in [
-        ("screen", "abovePrice=10"),
-        ("screen", "sector=Energy;pricemorethan=10"),
-        ("gainers", "sector=Energy"),
-    ] {
-        let words = [("scan", scan), ("filter", filter)];
-        let got = screener(&c, &ask(DataProduct::Screener, &words)).await;
-        assert!(
-            matches!(got, Err(VendorError::NoSource(_))),
-            "{filter}: {got:?}"
-        );
-    }
-    let words = [("scan", "screen"), ("filter", "sector")];
-    let got = screener(&c, &ask(DataProduct::Screener, &words)).await;
-    assert!(matches!(got, Err(VendorError::Ask(_))), "{got:?}");
-    assert_eq!(sent(&server).await, 0);
-
+    let before = sent(&server).await;
     let got = screener(&c, &ask(DataProduct::Screener, &[("scan", "screen")])).await;
     assert!(
         matches!(&got, Err(VendorError::NoSource(why)) if why.contains(RESTRICTED)),
-        "{got:?}"
+        "off the plan: {got:?}"
     );
-    assert_eq!(sent(&server).await, 1);
+    assert_eq!(sent(&server).await, before + 1);
 }

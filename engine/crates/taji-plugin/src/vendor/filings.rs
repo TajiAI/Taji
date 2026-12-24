@@ -148,15 +148,6 @@ mod tests {
     }
 
     #[test]
-    fn an_untitled_insider_is_a_director_before_an_owner() {
-        let (yes, no) = (Some(true), Some(false));
-        assert_eq!(untitled_role(yes, yes), "Director");
-        assert_eq!(untitled_role(no, yes), "10% owner");
-        assert_eq!(untitled_role(no, no), "Other");
-        assert_eq!(untitled_role(None, None), "Other");
-    }
-
-    #[test]
     fn a_change_in_holdings_is_a_percent_of_what_was_held() {
         let change = |shares: i64, after: i64| holdings_change(shares.into(), after.into());
         assert_eq!(change(-25, 75), Some((-25).into()));

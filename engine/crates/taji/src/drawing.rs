@@ -259,10 +259,17 @@ mod tests {
     const STAT: &str =
         r#"{"type":"stat","label":"x","value":{"product":"quotes","column":"last"}}"#;
 
+    /// A part is drawn once it is whole and what it reads stands.
     #[test]
     fn a_view_grows_a_whole_part_at_a_time_however_its_input_is_split() {
         let whole = props_of(WRITTEN);
         let by_one = drawn(WRITTEN, 1);
+        assert_eq!(
+            updates(WRITTEN, 1)[0],
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
+                "rawInput": { "route": ROUTE, "body": { "kind": "taji.view", "provisional": true, "props": by_one[0] } } }),
+            "the call's own input so far"
+        );
         // The slider, the card with its first figure, its second, its action, the repeat, the last section.
         let parts: Vec<(usize, usize)> = (by_one.iter())
             .map(|props| {
@@ -292,49 +299,32 @@ mod tests {
             );
             assert_eq!(split.last(), Some(&whole), "{size}");
         }
-    }
 
-    #[test]
-    fn an_update_is_the_calls_own_input_so_far() {
-        let update = updates(WRITTEN, 1).remove(0);
-        let props = update["rawInput"]["body"]["props"].clone();
-        assert_eq!(
-            update,
-            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "toolu_1",
-                "rawInput": { "route": ROUTE, "body": { "kind": "taji.view", "provisional": true, "props": props } } })
-        );
-    }
-
-    #[test]
-    fn punctuation_inside_a_string_cuts_nothing() {
+        // Each written a character at a time: how often it is drawn, whole at the last.
         let label = r#"a \"}]}\" {\"children\": [{}, {}], \\"#;
-        let text = format!(
+        let punctuated = format!(
             r#"{{"route": "{ROUTE}", "body": {{"kind": "taji.view", "provisional": true, "props": {{"root": {{"type": "stack", "children": [{{"type": "stat", "label": "{label}", "value": {{"product": "quotes", "column": "last"}}}}, {{"type": "section", "title": "{label}", "children": []}}]}}}}}}}}"#
         );
-        let drawn = drawn(&text, 1);
-        assert_eq!(drawn.len(), 2, "{drawn:?}");
-        assert_eq!(
-            drawn[0]["root"]["children"][0]["label"],
-            r#"a "}]}" {"children": [{}, {}], \"#
-        );
-        assert_eq!(drawn[1], props_of(&text));
-    }
-
-    #[test]
-    fn params_written_after_the_root_that_reads_them_hold_the_view_until_they_stand() {
-        let text = format!(
+        let params_last = format!(
             r#"{{"route": "{ROUTE}", "body": {{"kind": "taji.view", "provisional": true, "props": {{"root": {{"type": "stack", "children": [{{"type": "table", "source": {{"product": "bars", "words": {{"symbols": "$pick"}}}}}}, {{"type": "segmented", "param": "pick"}}]}}, "params": {{"pick": {{"type": "select", "default": "equity:SPY", "options": [{{"value": "equity:SPY"}}]}}}}}}}}}}"#
         );
-        assert_eq!(drawn(&text, 1), [props_of(&text)]);
-    }
-
-    #[test]
-    fn a_route_written_last_holds_the_view_until_the_call_is_whole() {
         let props = two(STAT);
-        let text = format!(
+        let route_last = format!(
             r#"{{"body":{{"kind":"taji.view",{PROVISIONAL}"props":{props}}},"route":"{ROUTE}"}}"#
         );
-        assert_eq!(drawn(&text, 1), [props_of(&text)]);
+        for (case, text, draws) in [
+            ("punctuation inside a string cuts nothing", &punctuated, 2),
+            ("params after the root that reads them", &params_last, 1),
+            ("the route after the props", &route_last, 1),
+        ] {
+            let drawn = drawn(text, 1);
+            assert_eq!(drawn.len(), draws, "{case}: {drawn:?}");
+            assert_eq!(drawn[draws - 1], props_of(text), "{case}");
+        }
+        assert_eq!(
+            drawn(&punctuated, 1)[0]["root"]["children"][0]["label"],
+            r#"a "}]}" {"children": [{}, {}], \"#
+        );
     }
 
     #[test]
@@ -362,20 +352,13 @@ mod tests {
             assert_eq!(drawn(&text, 1), [] as [Value; 0], "{text}");
             assert_eq!(drawn(&text, text.len()), [] as [Value; 0], "{text}");
         }
-    }
-
-    #[test]
-    fn another_tools_input_draws_nothing() {
         for name in ["mcp__taji__commit", "mcp__other__call", "Write"] {
             let mut drawing = Drawing::default();
             for event in [start(name), delta(WRITTEN), stop()] {
                 assert_eq!(drawing.heard(&event), None, "{name}");
             }
         }
-    }
-
-    #[test]
-    fn a_call_is_dropped_once_its_route_or_kind_is_another() {
+        // Dropped once its route or kind is whole and another's.
         for (stands, falls) in [
             (r#"{"route": "verb/desk/d1/layout/set_props"#, r#"""#),
             (

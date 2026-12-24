@@ -1,12 +1,16 @@
 //! Financial Modeling Prep's live suite (the contract: `taji-live`'s header),
 //! against the user's own key: `cargo test -p taji-fmp --test live --
-//! --ignored --test-threads=1 [filter]`. Without `FMP_API_KEY` a test prints
-//! SKIP, and a read the key's plan lacks prints `SKIP plan`. Reads only;
+//! --ignored --test-threads=1 [filter]`. The reads are the rows of one test: a
+//! failed one prints `FAIL` and the others still run. Without `FMP_API_KEY` a
+//! read prints SKIP, and one the key's plan lacks `SKIP plan`. Reads only;
 //! `check` sends a made-up key and needs none.
 
 use std::collections::BTreeSet;
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
+use futures_util::FutureExt;
+use futures_util::future::LocalBoxFuture;
 use rust_decimal::Decimal;
 use taji_brokerage::egress::{Egress, Grant, Login};
 use taji_brokerage::reference::corporate_actions::Row as Action;
@@ -81,38 +85,149 @@ fn answered<T>(word: &str, got: Result<T, BrokerageError>) -> Option<T> {
     panic!("{word}: {e}")
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn quote() {
-    let Some(fmp) = client("quotes") else { return };
-    let got = fmp.quote("AAPL").await.map_err(Into::into);
-    let Some(row) = answered("quotes", got) else {
-        return;
-    };
-    let row = row.expect("AAPL is quoted");
-    assert!(
-        row["price"].is_number() && row["timestamp"].is_i64(),
-        "{row}"
-    );
-    cell("quotes", "PASS");
+/// The name a read fails under, and the read, unsent until it is awaited.
+type Row = (&'static str, LocalBoxFuture<'static, ()>);
+
+fn row<F: Future<Output = ()> + 'static>(
+    name: &'static str,
+    read: impl FnOnce(&'static str) -> F,
+) -> Row {
+    (name, read(name).boxed_local())
 }
 
 #[tokio::test]
 #[ignore = "needs FMP_API_KEY"]
-async fn quote_list() {
-    let Some(fmp) = client("quote_list") else {
+async fn every_read_answers_or_is_off_the_plan() {
+    let (day, half_hour) = (Timeframe::Daily, Timeframe::ThirtyMinute);
+    let (split, raw) = (Adjustment::SplitSpinoff, Adjustment::Raw);
+    let dividend = Adjustment::SplitDividendSpinoff;
+    let mut table = vec![
+        row("quotes", |word| quote(word, "AAPL")),
+        row("index quotes", |word| quote(word, "^GSPC")),
+        row("crypto quotes", |word| quote(word, "BTCUSD")),
+        row("forex quotes", |word| quote(word, "EURUSD")),
+        row("quote_list", |word| quote_list(word, &["AAPL", "MSFT"])),
+        row("index quote_list", |word| {
+            quote_list(word, &["^GSPC", "BTCUSD", "EURUSD"])
+        }),
+        row("bars", |word| bars(word, "equity:AAPL", day, split, 15)),
+        row("bars_raw", |word| bars(word, "equity:AAPL", day, raw, 15)),
+        row("bars_dividend", |word| {
+            bars(word, "equity:AAPL", day, dividend, 15)
+        }),
+        row("index bars", |word| {
+            bars(word, "index:$SPX", day, split, 15)
+        }),
+        row("crypto bars", |word| {
+            bars(word, "crypto:BTC/USD", day, split, 25)
+        }),
+        row("forex bars", |word| {
+            bars(word, "forex:EUR/USD", day, split, 15)
+        }),
+        // 15 sessions of 13 half hours at least, so a page's cap that paging
+        // does not follow fails here.
+        row("bars_30m", |word| {
+            bars(word, "equity:AAPL", half_hour, split, 195)
+        }),
+        row("bars_30m_raw", |word| {
+            bars(word, "equity:AAPL", half_hour, raw, 195)
+        }),
+        row("index bars_30m", |word| {
+            bars(word, "index:$SPX", half_hour, split, 195)
+        }),
+        row("search", search),
+        row("instrument", instrument),
+        row("income", |word| fundamentals(word, Line::NetIncome)),
+        row("balance", |word| fundamentals(word, Line::TotalAssets)),
+        row("cash_flow", |word| {
+            fundamentals(word, Line::OperatingCashFlow)
+        }),
+        row("float", |word| fundamentals(word, Line::Float)),
+        row("analyst", |word| fundamentals(word, Line::TargetPrice)),
+        row("earnings", |word| earnings(word, None)),
+        row("earnings_market", |word| earnings(word, Some(7))),
+        row("corporate_actions", |word| corporate_actions(word, None)),
+        row("corporate_actions_market", |word| {
+            corporate_actions(word, Some(30))
+        }),
+        row("ipos", ipos),
+        row("news", |word| news_of(word, false)),
+        row("news_latest", |word| news_of(word, true)),
+        row("screen", screen),
+        row("insider_trades", insider_trades_of_aapl),
+        row("latest_insider_trades_then_an_insiders", |_| {
+            latest_insider_trades_then_an_insiders()
+        }),
+        row("political_trades", political_trades_of_aapl),
+        row("latest_political_trades_then_a_members", |_| {
+            latest_political_trades_then_a_members()
+        }),
+        row("executive_comp", executive_comp),
+        row("index constituents", |word| {
+            constituents(word, "index:$SPX", 490)
+        }),
+        row("index constituents_ndx", |word| {
+            constituents(word, "index:$NDX", 95)
+        }),
+        row("index constituents_dji", |word| {
+            constituents(word, "index:$DJI", 30)
+        }),
+        row("constituents", constituents_of_a_fund),
+        row("estimates", |word| estimates(word, Period::Annual)),
+        row("estimates_quarterly", |word| {
+            estimates(word, Period::Quarterly)
+        }),
+        row("ratings", |word| ratings_of(word, false)),
+        row("ratings_latest", |word| ratings_of(word, true)),
+        row("transcripts_and_a_call", |_| transcripts_and_a_call()),
+        row("economic", economic),
+    ];
+    table.extend(
+        (FACTS.hotlists.iter()).map(|list| row(list.list, |word| hotlist(word, list.words))),
+    );
+    let (reads, mut failed) = (table.len(), Vec::new());
+    for (name, read) in table {
+        // A panic's message may not name its read: it prints under this line.
+        println!("read: {name}");
+        if AssertUnwindSafe(read).catch_unwind().await.is_err() {
+            cell(name, "FAIL");
+            failed.push(name);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {reads} reads failed: {}",
+        failed.len(),
+        failed.join(", ")
+    );
+}
+
+async fn quote(word: &str, symbol: &str) {
+    let Some(fmp) = client(word) else { return };
+    let got = fmp.quote(symbol).await.map_err(Into::into);
+    let Some(row) = answered(word, got) else {
         return;
     };
-    let got = fmp.quotes(&["AAPL", "MSFT"]).await.map_err(Into::into);
-    let Some(rows) = answered("quote_list", got) else {
+    let row = row.expect("quoted");
+    assert!(
+        row["price"].is_number() && row["timestamp"].is_i64(),
+        "{row}"
+    );
+    cell(word, "PASS");
+}
+
+async fn quote_list(word: &str, symbols: &[&str]) {
+    let Some(fmp) = client(word) else { return };
+    let got = fmp.quotes(symbols).await.map_err(Into::into);
+    let Some(rows) = answered(word, got) else {
         return;
     };
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), symbols.len(), "{rows:?}");
     assert!(
         (rows.iter()).all(|row| row["price"].is_number() && row["timestamp"].is_i64()),
         "{rows:?}"
     );
-    cell("quote_list", "PASS");
+    cell(word, "PASS");
 }
 
 /// The last 30 days of `item`, `least` bars or more.
@@ -128,85 +243,6 @@ async fn bars(word: &str, item: &str, timeframe: Timeframe, basis: Adjustment, l
     let bars = parse_bars(raw.format, &raw.pages, &item, timeframe, span).expect("bar rows");
     assert!(bars.len() >= least, "{} bars in 30 days", bars.len());
     assert!(bars.iter().all(|bar| bar.is_structurally_valid()));
-    cell(word, "PASS");
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn bars_split_spinoff() {
-    let (day, basis) = (Timeframe::Daily, Adjustment::SplitSpinoff);
-    bars("bars", "equity:AAPL", day, basis, 15).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn bars_raw() {
-    let (day, basis) = (Timeframe::Daily, Adjustment::Raw);
-    bars("bars_raw", "equity:AAPL", day, basis, 15).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn bars_dividend() {
-    let (day, basis) = (Timeframe::Daily, Adjustment::SplitDividendSpinoff);
-    bars("bars_dividend", "equity:AAPL", day, basis, 15).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn bars_of_each_class() {
-    let (day, basis) = (Timeframe::Daily, Adjustment::SplitSpinoff);
-    bars("index bars", "index:$SPX", day, basis, 15).await;
-    bars("crypto bars", "crypto:BTC/USD", day, basis, 25).await;
-    bars("forex bars", "forex:EUR/USD", day, basis, 15).await;
-}
-
-/// 15 sessions of 13 half hours at least, so a page's cap that paging does not
-/// follow fails here.
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn bars_intraday() {
-    let (half_hour, split) = (Timeframe::ThirtyMinute, Adjustment::SplitSpinoff);
-    bars("bars_30m", "equity:AAPL", half_hour, split, 195).await;
-    bars(
-        "bars_30m_raw",
-        "equity:AAPL",
-        half_hour,
-        Adjustment::Raw,
-        195,
-    )
-    .await;
-    bars("index bars_30m", "index:$SPX", half_hour, split, 195).await;
-}
-
-/// An index, a coin and a pair, each alone, then together on the list.
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn quotes_of_each_class() {
-    let symbols = ["^GSPC", "BTCUSD", "EURUSD"];
-    for (word, symbol) in ["index quotes", "crypto quotes", "forex quotes"]
-        .into_iter()
-        .zip(symbols)
-    {
-        let Some(fmp) = client(word) else { return };
-        let got = fmp.quote(symbol).await.map_err(Into::into);
-        let Some(row) = answered(word, got) else {
-            continue;
-        };
-        let row = row.expect("quoted");
-        assert!(
-            row["price"].is_number() && row["timestamp"].is_i64(),
-            "{row}"
-        );
-        cell(word, "PASS");
-    }
-    let word = "index quote_list";
-    let Some(fmp) = client(word) else { return };
-    let got = fmp.quotes(&symbols).await.map_err(Into::into);
-    let Some(rows) = answered(word, got) else {
-        return;
-    };
-    assert_eq!(rows.len(), symbols.len(), "{rows:?}");
     cell(word, "PASS");
 }
 
@@ -263,27 +299,23 @@ async fn mapped(word: &str, ask: &Unit) -> Option<Rows> {
     }
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn search() {
-    let got = mapped("search", &ask(DataProduct::Search, &[("search", "AAPL")])).await;
+async fn search(word: &str) {
+    let got = mapped(word, &ask(DataProduct::Search, &[("search", "AAPL")])).await;
     let Some(Rows::Search(rows)) = got else {
         return;
     };
     assert!(rows.iter().any(|row| row.symbol == "AAPL"), "{rows:?}");
-    cell("search", "PASS");
+    cell(word, "PASS");
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn instrument() {
-    let got = mapped("instrument", &ask(DataProduct::Instrument, &[])).await;
+async fn instrument(word: &str) {
+    let got = mapped(word, &ask(DataProduct::Instrument, &[])).await;
     let Some(Rows::Instrument(rows)) = got else {
         return;
     };
     assert_eq!(rows[0].kind.as_deref(), Some("stock"));
     assert!(rows[0].listed_date.is_some(), "{rows:?}");
-    cell("instrument", "PASS");
+    cell(word, "PASS");
 }
 
 /// AAPL's `kind`: `line` among its rows, each known by now and two days or more
@@ -304,36 +336,6 @@ async fn fundamentals(kind: &str, line: Line) {
     cell(kind, "PASS");
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn fundamentals_income() {
-    fundamentals("income", Line::NetIncome).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn fundamentals_balance() {
-    fundamentals("balance", Line::TotalAssets).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn fundamentals_cash_flow() {
-    fundamentals("cash_flow", Line::OperatingCashFlow).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn fundamentals_float() {
-    fundamentals("float", Line::Float).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn fundamentals_analyst() {
-    fundamentals("analyst", Line::TargetPrice).await;
-}
-
 /// AAPL's reports, or a week of the market's: each known by now, one of them out.
 async fn earnings(word: &str, market: Option<i64>) {
     let got = mapped(word, &spanning(DataProduct::Earnings, market)).await;
@@ -345,18 +347,6 @@ async fn earnings(word: &str, market: Option<i64>) {
     assert!(rows.iter().any(|row| row.eps_actual.is_some()), "{rows:?}");
     assert!(rows.iter().any(|row| row.timing.is_some()), "{rows:?}");
     cell(word, "PASS");
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn earnings_of_a_stock() {
-    earnings("earnings", None).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn earnings_of_the_market() {
-    earnings("earnings_market", Some(7)).await;
 }
 
 /// AAPL's actions, or a month of the market's: a dividend paid and a split of
@@ -377,24 +367,10 @@ async fn corporate_actions(word: &str, market: Option<i64>) {
     cell(word, "PASS");
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn corporate_actions_of_a_stock() {
-    corporate_actions("corporate_actions", None).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn corporate_actions_of_the_market() {
-    corporate_actions("corporate_actions_market", Some(30)).await;
-}
-
 /// A month's offerings, some with a company, a status and a price: the fields
 /// are read off FMP's client types, not a measured answer.
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn ipos() {
-    let got = mapped("ipos", &spanning(DataProduct::Ipos, Some(30))).await;
+async fn ipos(word: &str) {
+    let got = mapped(word, &spanning(DataProduct::Ipos, Some(30))).await;
     let Some(Rows::Ipos(rows)) = got else {
         return;
     };
@@ -402,7 +378,7 @@ async fn ipos() {
     assert!(rows.iter().any(|row| row.status.is_some()), "{rows:?}");
     let priced = |row: &Offering| row.price_low.is_some() || row.offer_price.is_some();
     assert!(rows.iter().any(priced), "{rows:?}");
-    cell("ipos", "PASS");
+    cell(word, "PASS");
 }
 
 /// A week's stories, none published later than now: read as New York time, a
@@ -438,48 +414,30 @@ async fn news_of(word: &str, wide: bool) {
     cell(word, "PASS");
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn news() {
-    news_of("news", false).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn news_latest() {
-    news_of("news_latest", true).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn hotlists() {
-    for hotlist in FACTS.hotlists {
-        let ask = ask(DataProduct::Screener, hotlist.words);
-        let Some(Rows::Screener(rows)) = mapped(hotlist.list, &ask).await else {
-            continue;
-        };
-        assert!(!rows.is_empty(), "{} is empty", hotlist.list);
-        for row in &rows {
-            assert!(row.last.is_some() && row.change_pct.is_some(), "{row:?}");
-        }
-        cell(hotlist.list, "PASS");
+async fn hotlist(word: &str, words: &[(&str, &str)]) {
+    let ask = ask(DataProduct::Screener, words);
+    let Some(Rows::Screener(rows)) = mapped(word, &ask).await else {
+        return;
+    };
+    assert!(!rows.is_empty(), "{word} is empty");
+    for row in &rows {
+        assert!(row.last.is_some() && row.change_pct.is_some(), "{row:?}");
     }
+    cell(word, "PASS");
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn screen() {
+async fn screen(word: &str) {
     let filter = "priceMoreThan=100;exchange=NASDAQ;isEtf=false";
     let words = [("scan", "screen"), ("filter", filter)];
     let ask = ask(DataProduct::Screener, &words);
-    let Some(Rows::Screener(rows)) = mapped("screen", &ask).await else {
+    let Some(Rows::Screener(rows)) = mapped(word, &ask).await else {
         return;
     };
     assert!(rows.iter().any(|row| row.symbol == "AAPL"), "{rows:?}");
     for row in &rows {
         assert!(row.last.is_some_and(|last| last >= 100.into()), "{row:?}");
     }
-    cell("screen", "PASS");
+    cell(word, "PASS");
 }
 
 /// `ask`'s insiders' trades, each known by now and some a buy or a sale; `None`
@@ -500,17 +458,13 @@ async fn insider_trades(word: &str, ask: &Unit) -> Option<Vec<Trade>> {
     Some(rows)
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn insider_trades_of_a_stock() {
+async fn insider_trades_of_aapl(word: &str) {
     let ask = ask(DataProduct::InsiderTrades, &[]);
-    insider_trades("insider_trades", &ask).await;
+    insider_trades(word, &ask).await;
 }
 
 /// The market's latest, then the first insider's of it.
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn insider_trades_of_the_market_and_an_insider() {
+async fn latest_insider_trades_then_an_insiders() {
     let latest = Unit {
         asked: None,
         ..ask(DataProduct::InsiderTrades, &[])
@@ -548,10 +502,7 @@ async fn political_trades(word: &str, ask: &Unit) -> Option<Vec<Disclosed>> {
     Some(rows)
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn political_trades_of_a_stock() {
-    let word = "political_trades";
+async fn political_trades_of_aapl(word: &str) {
     let ask = ask(DataProduct::PoliticalTrades, &[]);
     if political_trades(word, &ask).await.is_some() {
         cell(word, "PASS");
@@ -559,9 +510,7 @@ async fn political_trades_of_a_stock() {
 }
 
 /// Both chambers' latest, then the first member's of them by name.
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn political_trades_of_the_market_and_a_member() {
+async fn latest_political_trades_then_a_members() {
     let word = "political_trades_latest";
     let latest = Unit {
         asked: None,
@@ -587,10 +536,7 @@ async fn political_trades_of_the_market_and_a_member() {
     cell(word, "PASS");
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn executive_comp() {
-    let word = "executive_comp";
+async fn executive_comp(word: &str) {
     let got = mapped(word, &ask(DataProduct::ExecutiveComp, &[])).await;
     let Some(Rows::ExecutiveComp(rows)) = got else {
         return;
@@ -602,32 +548,21 @@ async fn executive_comp() {
     cell(word, "PASS");
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn constituents() {
-    for (index, word, least) in [
-        ("index:$SPX", "index constituents", 490),
-        ("index:$NDX", "index constituents_ndx", 95),
-        ("index:$DJI", "index constituents_dji", 30),
-    ] {
-        let ask = Unit {
-            class: InstrumentClass::Index,
-            asked: Some(index.parse().expect("an item")),
-            ..ask(DataProduct::Constituents, &[])
-        };
-        let Some(Rows::Constituents(rows)) = mapped(word, &ask).await else {
-            continue;
-        };
-        assert!(rows.len() >= least, "{index}: {} members", rows.len());
-        assert!(rows.iter().all(|row| row.name.is_some()), "{rows:?}");
-        cell(word, "PASS");
-    }
+async fn constituents(word: &str, index: &str, least: usize) {
+    let ask = Unit {
+        class: InstrumentClass::Index,
+        asked: Some(index.parse().expect("an item")),
+        ..ask(DataProduct::Constituents, &[])
+    };
+    let Some(Rows::Constituents(rows)) = mapped(word, &ask).await else {
+        return;
+    };
+    assert!(rows.len() >= least, "{index}: {} members", rows.len());
+    assert!(rows.iter().all(|row| row.name.is_some()), "{rows:?}");
+    cell(word, "PASS");
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn fund_constituents() {
-    let word = "constituents";
+async fn constituents_of_a_fund(word: &str) {
     let ask = Unit {
         asked: Some("equity:QQQ".parse().expect("an item")),
         ..ask(DataProduct::Constituents, &[])
@@ -645,41 +580,40 @@ async fn fund_constituents() {
     cell(word, "PASS");
 }
 
-/// AAPL's consensus of each period: its lines in order, revenue and EPS each of
-/// some analysts, one of them of a period to come.
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn estimates() {
-    for (period, word) in [
-        (Period::Annual, "estimates"),
-        (Period::Quarterly, "estimates_quarterly"),
-    ] {
-        let ask = ask(DataProduct::Estimates, &[("period", period.word())]);
-        let Some(Rows::Estimates(rows)) = mapped(word, &ask).await else {
-            continue;
-        };
-        let today = taji_plugin::clock::now().as_second();
-        let today = (chrono::DateTime::from_timestamp(today, 0).expect("now")).date_naive();
-        for line in [EstimateLine::Revenue, EstimateLine::Eps] {
-            let mut of = rows.iter().filter(|row| row.line == Some(line));
-            assert!(of.any(|row| row.analysts.is_some()), "{line:?}: {rows:?}");
-        }
-        assert!(rows.iter().any(|row| row.period_end_date > Some(today)));
-        for row in &rows {
-            assert_eq!(row.period, Some(period));
-            let stated: Vec<_> = [row.low, row.mean, row.high]
-                .into_iter()
-                .flatten()
-                .collect();
-            assert!(stated.is_sorted(), "low, mean, high: {row:?}");
-        }
-        cell(word, "PASS");
+/// AAPL's consensus of each `period`: its lines in order, revenue and EPS each
+/// of some analysts, one of them of a period to come.
+async fn estimates(word: &str, period: Period) {
+    let ask = ask(DataProduct::Estimates, &[("period", period.word())]);
+    let Some(Rows::Estimates(rows)) = mapped(word, &ask).await else {
+        return;
+    };
+    let today = taji_plugin::clock::now().as_second();
+    let today = (chrono::DateTime::from_timestamp(today, 0).expect("now")).date_naive();
+    for line in [EstimateLine::Revenue, EstimateLine::Eps] {
+        let mut of = rows.iter().filter(|row| row.line == Some(line));
+        assert!(of.any(|row| row.analysts.is_some()), "{line:?}: {rows:?}");
     }
+    assert!(rows.iter().any(|row| row.period_end_date > Some(today)));
+    for row in &rows {
+        assert_eq!(row.period, Some(period));
+        let stated: Vec<_> = [row.low, row.mean, row.high]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert!(stated.is_sorted(), "low, mean, high: {row:?}");
+    }
+    cell(word, "PASS");
 }
 
-/// `ask`'s ratings, the newest first, each a grade or a target.
-async fn ratings_of(word: &str, ask: &Unit) {
-    let Some(Rows::Ratings(rows)) = mapped(word, ask).await else {
+/// AAPL's ratings, or where `wide` the market's, the newest first, each a grade
+/// or a target.
+async fn ratings_of(word: &str, wide: bool) {
+    let aapl = ask(DataProduct::Ratings, &[]);
+    let ask = Unit {
+        asked: aapl.asked.clone().filter(|_| !wide),
+        ..aapl
+    };
+    let Some(Rows::Ratings(rows)) = mapped(word, &ask).await else {
         return;
     };
     assert!(!rows.is_empty(), "{word} is empty");
@@ -696,27 +630,9 @@ async fn ratings_of(word: &str, ask: &Unit) {
     cell(word, "PASS");
 }
 
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn ratings() {
-    ratings_of("ratings", &ask(DataProduct::Ratings, &[])).await;
-}
-
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn ratings_latest() {
-    let latest = Unit {
-        asked: None,
-        ..ask(DataProduct::Ratings, &[])
-    };
-    ratings_of("ratings_latest", &latest).await;
-}
-
 /// AAPL's calls, the newest first, then the newest of them: turns in order, the
 /// operator among several speakers.
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn transcripts() {
+async fn transcripts_and_a_call() {
     let word = "transcripts";
     let got = mapped(word, &ask(DataProduct::Transcripts, &[])).await;
     let Some(Rows::Transcripts(calls)) = got else {
@@ -803,10 +719,7 @@ async fn check() {
 
 /// The US calendar of the last 31 days: each headline event a month holds is
 /// there by FMP's name, some with an estimate in a unit.
-#[tokio::test]
-#[ignore = "needs FMP_API_KEY"]
-async fn economic() {
-    let word = "economic";
+async fn economic(word: &str) {
     let Some(client) = client(word) else { return };
     let now = taji_plugin::clock::now().as_second();
     let day = |at: i64| (chrono::DateTime::from_timestamp(at, 0).expect("a day")).date_naive();

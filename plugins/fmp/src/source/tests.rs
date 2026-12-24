@@ -4,7 +4,7 @@ use taji_plugin::vendor::brokerage::egress::Egress;
 use taji_plugin::vendor::brokerage::read::Filled;
 use taji_plugin::vendor::brokerage::{Get, Policy};
 use taji_trading::hub::{Hub, fake};
-use wiremock::matchers::{path, query_param};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
@@ -26,12 +26,6 @@ fn row(symbol: &str, timestamp: i64) -> Value {
            "change": 1.0, "volume": 1000, "dayLow": 9.0, "dayHigh": 12.0, "yearHigh": 20.0,
            "yearLow": 5.0, "marketCap": null, "priceAvg50": 10.0, "priceAvg200": 9.5,
            "exchange": "NYSE", "open": 10.0, "previousClose": 10.0, "timestamp": timestamp})
-}
-
-#[test]
-fn the_manifest_parses_and_names_the_source() {
-    let manifest = taji_plugin::Plugin::manifest(&crate::Plugin);
-    assert_eq!(manifest.id, crate::ID);
 }
 
 /// FMP counts requests against a key it knows and answers any other a 401, so
@@ -63,26 +57,10 @@ async fn a_key_out_of_requests_links_and_an_unknown_one_does_not() {
     }
 }
 
-#[test]
-fn a_quote_is_the_last_price_and_the_stated_day_with_no_book() {
-    let pair = quote_pair(("ZZZ", EQUITY), &row("ZZZ", OPEN + 60), NOW);
-    let (quote, trade) = pair;
-    let (quote, trade) = (quote.expect("the day"), trade.expect("the print"));
-    assert_eq!((quote.bid_price, quote.ask_price), (None, None));
-    assert_eq!(quote.volume, Some(1000.into()));
-    let day = quote.day.expect("stated");
-    assert_eq!(
-        [day.prev_close, day.change, day.change_pct],
-        [Some(10.into()), Some(1.into()), Some(10.into())]
-    );
-    assert_eq!(trade.price, 11.into());
-    assert_eq!(trade.ts_event, Some((OPEN + 60) * 1_000_000_000));
-    assert_eq!((quote.delayed, trade.delayed), (None, None));
-}
-
 #[tokio::test]
-async fn an_index_a_coin_and_a_pair_are_quoted_as_their_class_a_coin_alone_with_volume() {
+async fn a_quote_is_the_last_price_and_stated_day_with_no_book_nor_volume_where_none_is_traded() {
     for (item, class, fmp, volume) in [
+        ("equity:ZZZ", EQUITY, "ZZZ", Some(1000.into())),
         ("index:$SPX", INDEX, "^GSPC", None),
         ("crypto:BTC/USD", CRYPTO, "BTCUSD", Some(1000.into())),
         ("forex:EUR/USD", FOREX, "EURUSD", None),
@@ -104,7 +82,16 @@ async fn an_index_a_coin_and_a_pair_are_quoted_as_their_class_a_coin_alone_with_
             (&*item.key(), volume)
         );
         assert_eq!((quote.class, trade.class), (class, class));
+        assert_eq!((quote.bid_price, quote.ask_price), (None, None), "{item}");
+        let day = quote.day.expect("stated");
+        assert_eq!(
+            [day.prev_close, day.change, day.change_pct],
+            [Some(10.into()), Some(1.into()), Some(10.into())],
+            "{item}"
+        );
         assert_eq!(trade.price, 11.into());
+        assert_eq!(trade.ts_event, Some((OPEN + 60) * 1_000_000_000), "{item}");
+        assert_eq!((quote.delayed, trade.delayed), (None, None), "{item}");
     }
 }
 
@@ -119,7 +106,7 @@ fn printed(symbol: &str) -> Value {
 }
 
 #[test]
-fn a_socket_quote_is_a_book_and_a_trade_a_print_and_a_quotes_last_and_a_zero_is_not_stated() {
+fn a_socket_frame_is_a_book_or_a_print_at_its_instant_in_any_unit_and_a_zero_is_not_stated() {
     let of = ("ZZZ", EQUITY);
     let Some(TickEvent::Quote(quote)) = tick(of, DataProduct::Quotes, &quoted("ZZZ"), NOW) else {
         panic!("no quote");
@@ -167,14 +154,8 @@ fn a_socket_quote_is_a_book_and_a_trade_a_print_and_a_quotes_last_and_a_zero_is_
     assert_eq!(trade.size, None);
     frame["lp"] = json!(0);
     assert_eq!(tick(of, DataProduct::Trades, &frame, NOW), None);
-}
 
-fn px(text: &str) -> Option<Decimal> {
-    text.parse().ok()
-}
-
-#[test]
-fn a_socket_instants_unit_is_its_size() {
+    // An instant's unit is its size.
     let ns = OPEN * 1_000_000_000;
     for t in [OPEN, OPEN * 1_000, OPEN * 1_000_000, ns] {
         assert_eq!(instant(&json!(t)), Some(ns), "{t}");
@@ -191,10 +172,27 @@ fn a_socket_instants_unit_is_its_size() {
     }
 }
 
+fn px(text: &str) -> Option<Decimal> {
+    text.parse().ok()
+}
+
 /// A bar fills what the facts declare, and a quote now and a live one do between
 /// them; each class's tiers are what its client asks for, at their own size.
 #[test]
-fn each_class_serves_its_tiers_and_its_bars_quotes_and_trades_fill_what_facts_declares() {
+fn it_declares_its_id_its_keys_hosts_and_the_tiers_and_fields_each_class_serves() {
+    assert_eq!(
+        Fmp::default().hosts(),
+        [
+            "financialmodelingprep.com",
+            "websockets.financialmodelingprep.com",
+            "crypto.financialmodelingprep.com",
+            "forex.financialmodelingprep.com",
+        ],
+        "its key reaches these alone"
+    );
+    let manifest = taji_plugin::Plugin::manifest(&crate::Plugin);
+    assert_eq!(manifest.id, crate::ID);
+
     for (item, class, streams, minutes) in [
         ("equity:ZZZ", EQUITY, true, true),
         ("index:$SPX", INDEX, false, true),
@@ -310,10 +308,11 @@ async fn a_hold_streams_off_its_classes_socket_until_the_plan_refuses_it() {
 }
 
 #[tokio::test]
-async fn what_fmp_does_not_stream_is_no_source() {
+async fn ticks_need_a_product_fmp_streams_and_a_logins_sockets_which_end_when_it_is_replaced() {
     let (_tmp, hub) = no_source_hub();
     let cx = fake::cx(&hub, provider());
-    let fmp = Fmp::default();
+    // A loopback port nothing listens at.
+    let fmp = Fmp::at("http://127.0.0.1:1");
     let open = |product, item: &str| {
         let (tx, _rx) = taji_plugin::vendor::tick_channel(8);
         fmp.open_ticks(&cx, &hold(product, item), tx)
@@ -330,13 +329,8 @@ async fn what_fmp_does_not_stream_is_no_source() {
         matches!(unlinked, Err(VendorError::NoStoredCredentials)),
         "{unlinked:?}"
     );
-}
 
-#[tokio::test]
-async fn a_new_logins_sockets_replace_the_old_ones_and_the_same_logins_stay() {
     let egress = Egress::new();
-    // A loopback port nothing listens at.
-    let fmp = Fmp::at("http://127.0.0.1:1");
     let stock = || fmp.streams.lock().unwrap()[0].1.clone();
     let login = admitted(&egress, "FIRST000000000000000000000000000");
     fmp.stream_on(Some(login.clone()));
@@ -359,11 +353,12 @@ async fn a_new_logins_sockets_replace_the_old_ones_and_the_same_logins_stay() {
 }
 
 #[tokio::test]
-async fn one_symbol_asks_quote_and_two_ask_batch_quote() {
+async fn one_symbol_asks_quote_and_two_the_list_which_off_the_plan_is_no_source_and_no_fan_out() {
     let server = MockServer::start().await;
     Mock::given(path("/stable/quote"))
         .and(query_param("symbol", "ZZZ"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([row("ZZZ", OPEN)])))
+        .up_to_n_times(1)
         .expect(1)
         .mount(&server)
         .await;
@@ -371,31 +366,17 @@ async fn one_symbol_asks_quote_and_two_ask_batch_quote() {
     Mock::given(path("/stable/batch-quote"))
         .and(query_param("symbols", "ZZZ,ZZ-B"))
         .respond_with(ResponseTemplate::new(200).set_body_json(listed))
+        .up_to_n_times(1)
         .expect(1)
         .mount(&server)
         .await;
+    // Every later one, and one that should go unsent.
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(402).set_body_string(RESTRICTED))
+        .mount(&server)
+        .await;
     let c = client(&server);
-    let (zzz, zzb) = (it("equity:ZZZ"), it("equity:ZZ.B"));
 
-    let one = quotes(&c, EQUITY, std::slice::from_ref(&zzz), NOW)
-        .await
-        .unwrap();
-    assert_eq!(one.len(), 1);
-    assert_eq!(one[0].0, zzz);
-
-    let two = quotes(&c, EQUITY, &[zzz, zzb.clone()], NOW).await.unwrap();
-    assert_eq!(two.len(), 1, "a symbol unanswered or unasked is left out");
-    let (item, pair) = &two[0];
-    let trade = pair.as_ref().unwrap().1.as_ref().unwrap();
-    assert_eq!((item, trade.symbol.as_str()), (&zzb, "ZZ.B"));
-}
-
-const RESTRICTED: &str =
-    "Restricted Endpoint: This endpoint is not available under your current subscription";
-
-#[tokio::test]
-async fn an_unspelled_item_and_a_list_off_the_plan_are_no_source_and_never_a_fan_out() {
-    let (server, c) = answering(ResponseTemplate::new(402).set_body_string(RESTRICTED)).await;
     let index = it("index:$PUT");
     let one = quote(&c, &index, NOW).await;
     assert!(matches!(one, Err(VendorError::NoSource(_))), "{one:?}");
@@ -404,6 +385,17 @@ async fn an_unspelled_item_and_a_list_off_the_plan_are_no_source_and_never_a_fan
     assert_eq!(sent(&server).await, 0, "unspelled");
 
     let items = [it("equity:ZZZ"), it("equity:ZZ.B")];
+    let one = quotes(&c, EQUITY, &items[..1], NOW).await.unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].0, items[0]);
+
+    let two = quotes(&c, EQUITY, &items, NOW).await.unwrap();
+    assert_eq!(two.len(), 1, "a symbol unanswered or unasked is left out");
+    let (item, pair) = &two[0];
+    let trade = pair.as_ref().unwrap().1.as_ref().unwrap();
+    assert_eq!((item, trade.symbol.as_str()), (&items[1], "ZZ.B"));
+    assert_eq!(sent(&server).await, 2);
+
     for _ in 0..2 {
         let got = quotes(&c, EQUITY, &items, NOW).await;
         assert!(
@@ -411,78 +403,43 @@ async fn an_unspelled_item_and_a_list_off_the_plan_are_no_source_and_never_a_fan
             "{got:?}"
         );
     }
-    assert_eq!(sent(&server).await, 1, "the second list is unsent");
+    assert_eq!(sent(&server).await, 3, "the second list is unsent");
     let one = quotes(&c, EQUITY, &items[..1], NOW).await;
     assert!(matches!(one, Err(VendorError::PlanRefused(_))), "{one:?}");
 }
 
-#[test]
-fn the_forming_day_is_the_opens_own() {
-    let day = day_of(EQUITY, &row("ZZZ", OPEN + 60), OPEN).expect("today's");
-    assert_eq!(day.as_of, OPEN + 60);
-    assert_eq!(day.bar.time, OPEN - 52_200, "UTC midnight");
-    assert_eq!(
-        [
-            day.bar.open,
-            day.bar.high,
-            day.bar.low,
-            day.bar.close,
-            day.bar.volume
-        ],
-        [10, 12, 9, 11, 1000].map(Into::into)
-    );
-    assert_eq!(day_of(EQUITY, &row("ZZZ", OPEN - 86_400), OPEN), None);
-}
+const RESTRICTED: &str =
+    "Restricted Endpoint: This endpoint is not available under your current subscription";
 
 #[tokio::test]
-async fn an_index_and_a_coin_form_a_day_and_a_pair_none_unsent() {
+async fn the_forming_day_is_the_opens_own_an_index_without_volume_and_a_pair_none_unsent() {
     let answer = json!([row("ANY", OPEN + 60)]);
     let (server, c) = answering(ResponseTemplate::new(200).set_body_json(answer)).await;
-    for (item, volume) in [("index:$SPX", 0), ("crypto:BTC/USD", 1000)] {
+    for (item, volume) in [
+        ("equity:ZZZ", 1000),
+        ("index:$SPX", 0),
+        ("crypto:BTC/USD", 1000),
+    ] {
         let day = forming_day(&c, &it(item), OPEN).await.unwrap();
-        assert_eq!(day.expect("today's").bar.volume, volume.into(), "{item}");
+        let day = day.expect("today's");
+        assert_eq!(day.as_of, OPEN + 60, "{item}");
+        assert_eq!(day.bar.time, OPEN - 52_200, "{item}: UTC midnight");
+        assert_eq!(
+            [
+                day.bar.open,
+                day.bar.high,
+                day.bar.low,
+                day.bar.close,
+                day.bar.volume
+            ],
+            [10, 12, 9, 11, volume].map(Into::into),
+            "{item}"
+        );
     }
     let pair = forming_day(&c, &it("forex:EUR/USD"), OPEN).await.unwrap();
     assert_eq!(pair, None);
-    assert_eq!(sent(&server).await, 2);
-}
-
-/// Each refusal of the bars client, as the hub routes it.
-#[test]
-fn a_bars_refusal_keeps_its_route() {
-    let (fmp, item) = (Fmp::default(), it("equity:ZZZ"));
-    let routed = |e: FmpError| fmp.error(&item, e.into());
-    assert!(matches!(
-        routed(FmpError::PlanRefused("x".into())),
-        VendorError::PlanRefused(_)
-    ));
-    assert!(matches!(
-        routed(FmpError::NoSource("x".into())),
-        VendorError::NoSource(_)
-    ));
-    assert!(matches!(
-        routed(FmpError::RateLimited { retry_after_s: 60 }),
-        VendorError::RateLimited {
-            retry_after_ms: 60_000
-        }
-    ));
-    assert!(matches!(
-        routed(FmpError::Refused("x".into())),
-        VendorError::Vendor(_)
-    ));
-}
-
-#[test]
-fn its_key_reaches_fmps_hosts_alone() {
-    assert_eq!(
-        Fmp::default().hosts(),
-        [
-            "financialmodelingprep.com",
-            "websockets.financialmodelingprep.com",
-            "crypto.financialmodelingprep.com",
-            "forex.financialmodelingprep.com",
-        ]
-    );
+    assert_eq!(sent(&server).await, 3);
+    assert_eq!(day_of(EQUITY, &row("ZZZ", OPEN - 86_400), OPEN), None);
 }
 
 /// Asked of a hub, which keeps a span's rows by their `ts_utc` and drops one

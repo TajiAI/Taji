@@ -8,7 +8,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::source::{FACTS, answer};
-use crate::tests::{MONDAY, RESTRICTED_BODY, answering, client, past_limit, sent, text};
+use crate::tests::{MONDAY, RESTRICTED_BODY, client, past_limit, sent, text};
 
 const DAY: i64 = 86_400;
 
@@ -123,7 +123,7 @@ fn a_past_report_is_known_at_its_dates_end_and_the_next_when_fetched() {
 }
 
 #[test]
-fn dividends_splits_and_a_spin_off_map_to_corporate_actions() {
+fn dividends_splits_and_a_spin_off_are_actions_a_dividends_under_one_id_and_known_once_declared() {
     let mut rows = stamped(
         vec![dividend("ZZ-B", "2026-11-10")],
         "dividend",
@@ -177,10 +177,7 @@ fn dividends_splits_and_a_spin_off_map_to_corporate_actions() {
         DataProduct::CorporateActions,
         rows.iter().flat_map(Filled::filled),
     );
-}
 
-#[test]
-fn a_dividend_keeps_its_id_across_asks_and_is_known_once_declared_else_on_its_ex_date() {
     let mut later = dividend("ZZ-B", "2026-11-10");
     later["adjDividend"] = json!(0.0625);
     later["yield"] = json!(1.4);
@@ -195,6 +192,7 @@ fn a_dividend_keeps_its_id_across_asks_and_is_known_once_declared_else_on_its_ex
     let special = stock("dividend", vec![special]);
     assert_ne!(ids(&first, SEEN), ids(&special, SEEN));
 
+    // Known once declared, else on its ex-date.
     let known = |ex: &str, declared: &str| {
         let mut row = dividend("ZZ-B", ex);
         row["declarationDate"] = json!(declared);
@@ -265,7 +263,7 @@ fn an_offering_is_known_when_fetched_and_its_price_is_a_range_or_one() {
 }
 
 #[tokio::test]
-async fn a_market_ask_names_its_days_drops_another_markets_and_clips_to_the_span() {
+async fn a_market_ask_names_its_days_or_goes_unsent_and_drops_what_is_not_of_them_or_of_the_us() {
     let server = MockServer::start().await;
     let days = |route: &str| {
         Mock::given(path(route))
@@ -306,10 +304,23 @@ async fn a_market_ask_names_its_days_drops_another_markets_and_clips_to_the_span
         .expect(1)
         .mount(&server)
         .await;
+    for route in ["/stable/earnings", "/stable/dividends", "/stable/splits"] {
+        on_route(&server, route, rows_of(json!([]))).await;
+    }
     let c = client(&server);
+
+    for product in [
+        DataProduct::Earnings,
+        DataProduct::CorporateActions,
+        DataProduct::Ipos,
+    ] {
+        let got = answer(&c, &ask(product, None, None)).await;
+        assert!(matches!(got, Err(VendorError::Vendor(_))), "{got:?}");
+    }
+    assert_eq!(sent(&server).await, 0, "of no span");
+
     let week = Some((MONDAY - 7 * DAY, MONDAY - 2 * DAY));
     let read = async |product| answer(&c, &ask(product, None, week)).await.unwrap();
-
     let reports = read(DataProduct::Earnings).await;
     assert_eq!(days_of(&reports), ["2026-12-14", "2026-12-18"]);
     assert!(
@@ -325,6 +336,14 @@ async fn a_market_ask_names_its_days_drops_another_markets_and_clips_to_the_span
     let offered = ipos_rows(&read(DataProduct::Ipos).await, SEEN);
     assert_eq!(offered.len(), 1);
     assert_eq!(offered[0].symbol, "ZZZ");
+
+    // A stock's needs no span. One FMP lists nothing of has no reports; no
+    // actions are an answer.
+    let of = |product| ask(product, Some("equity:ZZZ"), None);
+    let none = answer(&c, &of(DataProduct::Earnings)).await;
+    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
+    let none = answer(&c, &of(DataProduct::CorporateActions)).await;
+    assert_eq!(none.unwrap(), json!({"rows": []}));
 }
 
 /// A calendar as FMP answers one: its days from `from`, or from 90 days before
@@ -394,7 +413,7 @@ fn text_of(value: &Value) -> String {
 
 /// The cut may split the oldest row's day, so the reach is its end.
 #[tokio::test]
-async fn a_stocks_events_are_clipped_and_reach_as_far_as_the_learned_limit() {
+async fn a_stocks_events_are_clipped_and_reach_as_far_as_the_learned_limit_of_their_nearer_route() {
     let server = MockServer::start().await;
     let dates = ["2027-01-28", "2026-10-29"];
     Mock::given(path("/stable/earnings"))
@@ -410,32 +429,6 @@ async fn a_stocks_events_are_clipped_and_reach_as_far_as_the_learned_limit() {
         .expect(1)
         .mount(&server)
         .await;
-    let c = client(&server);
-    let read = async |from: &str| {
-        let span = Some((utc(&format!("{from}T00:00:00Z")), MONDAY));
-        let ask = ask(DataProduct::Earnings, Some("equity:ZZ.B"), span);
-        answer(&c, &ask).await.unwrap()
-    };
-    let cut = read("2025-01-01").await;
-    assert_eq!(days_of(&cut), ["2026-10-29"]);
-    assert_eq!(cut["reach_utc"], utc("2026-10-30T00:00:00Z"));
-    let whole = read("2026-10-30").await;
-    assert!(days_of(&whole).is_empty());
-    assert_eq!(whole.get("reach_utc"), None);
-
-    let before = Some((utc("2025-01-01T00:00:00Z"), utc("2026-01-01T00:00:00Z")));
-    let ask = ask(DataProduct::Earnings, Some("equity:ZZ.B"), before);
-    let older = answer(&c, &ask).await.unwrap();
-    assert!(days_of(&older).is_empty());
-    assert_eq!(
-        older["reach_utc"], cut["reach_utc"],
-        "the kernel's to pass on or to answer off rows it holds"
-    );
-}
-
-#[tokio::test]
-async fn actions_reach_as_far_as_their_nearer_route() {
-    let server = MockServer::start().await;
     for (route, rows) in [
         (
             "/stable/dividends",
@@ -456,16 +449,59 @@ async fn actions_reach_as_far_as_their_nearer_route() {
         .respond_with(past_limit(2))
         .mount(&server)
         .await;
+    let c = client(&server);
+    let read = async |from: &str| {
+        let span = Some((utc(&format!("{from}T00:00:00Z")), MONDAY));
+        let ask = ask(DataProduct::Earnings, Some("equity:ZZ.B"), span);
+        answer(&c, &ask).await.unwrap()
+    };
+    let cut = read("2025-01-01").await;
+    assert_eq!(days_of(&cut), ["2026-10-29"]);
+    assert_eq!(cut["reach_utc"], utc("2026-10-30T00:00:00Z"));
+    let whole = read("2026-10-30").await;
+    assert!(days_of(&whole).is_empty());
+    assert_eq!(whole.get("reach_utc"), None);
+
+    let before = Some((utc("2025-01-01T00:00:00Z"), utc("2026-01-01T00:00:00Z")));
+    let older = ask(DataProduct::Earnings, Some("equity:ZZ.B"), before);
+    let older = answer(&c, &older).await.unwrap();
+    assert!(days_of(&older).is_empty());
+    assert_eq!(
+        older["reach_utc"], cut["reach_utc"],
+        "the kernel's to pass on or to answer off rows it holds"
+    );
+
+    // Dividends cut at two, splits whole.
     let span = Some((0, MONDAY));
-    let ask = ask(DataProduct::CorporateActions, Some("equity:ZZZ"), span);
-    let got = answer(&client(&server), &ask).await.unwrap();
+    let actions = ask(DataProduct::CorporateActions, Some("equity:ZZZ"), span);
+    let got = answer(&c, &actions).await.unwrap();
     assert_eq!(days_of(&got), ["2021-08-02", "2026-08-10", "2026-11-10"]);
     assert_eq!(got["reach_utc"], utc("2026-08-11T00:00:00Z"));
 }
 
+/// A calendar off the plan leaves a stock's own route on; offerings have no
+/// other.
 #[tokio::test]
-async fn a_from_off_the_plan_passes_that_ask_on_in_fmps_words() {
-    let (server, c) = answering(text(402, REFUSED_FROM)).await;
+async fn a_from_off_the_plan_passes_that_ask_on_and_a_calendar_off_it_ends_offerings_alone() {
+    let server = MockServer::start().await;
+    on_route(
+        &server,
+        "/stable/earnings",
+        rows_of(json!([report("ZZZ", "2026-10-29")])),
+    )
+    .await;
+    on_route(&server, "/stable/dividends", rows_of(json!([]))).await;
+    on_route(&server, "/stable/splits", text(402, RESTRICTED_BODY)).await;
+    // The week's calendars, then a year's.
+    Mock::given(query_param("from", "2026-12-14"))
+        .respond_with(text(402, RESTRICTED_BODY))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(text(402, REFUSED_FROM))
+        .mount(&server)
+        .await;
+    let c = client(&server);
     let year = Some((MONDAY - 365 * DAY, MONDAY));
     for product in [
         DataProduct::Earnings,
@@ -482,25 +518,7 @@ async fn a_from_off_the_plan_passes_that_ask_on_in_fmps_words() {
             assert!(sent(&server).await > before, "{product:?} ask {asks}");
         }
     }
-}
 
-/// A calendar off the plan leaves a stock's own route on; offerings have no
-/// other.
-#[tokio::test]
-async fn a_calendar_off_the_plan_ends_offerings_alone() {
-    let server = MockServer::start().await;
-    on_route(
-        &server,
-        "/stable/earnings",
-        rows_of(json!([report("ZZZ", "2026-10-29")])),
-    )
-    .await;
-    on_route(&server, "/stable/dividends", rows_of(json!([]))).await;
-    Mock::given(method("GET"))
-        .respond_with(text(402, RESTRICTED_BODY))
-        .mount(&server)
-        .await;
-    let c = client(&server);
     let week = Some((MONDAY - 7 * DAY, MONDAY));
     for (product, item) in [
         (DataProduct::Earnings, None),
@@ -517,25 +535,4 @@ async fn a_calendar_off_the_plan_ends_offerings_alone() {
     answer(&c, &stock).await.expect("its own route");
     let got = answer(&c, &ask(DataProduct::Ipos, None, week)).await;
     assert!(matches!(got, Err(VendorError::PlanRefused(_))), "{got:?}");
-}
-
-#[tokio::test]
-async fn an_ask_of_no_span_is_refused_unsent_of_the_market_and_asked_of_a_stock() {
-    let (server, c) = answering(rows_of(json!([]))).await;
-    for product in [
-        DataProduct::Earnings,
-        DataProduct::CorporateActions,
-        DataProduct::Ipos,
-    ] {
-        let got = answer(&c, &ask(product, None, None)).await;
-        assert!(matches!(got, Err(VendorError::Vendor(_))), "{got:?}");
-    }
-    assert_eq!(sent(&server).await, 0);
-
-    // One FMP lists nothing of has no reports; no actions are an answer.
-    let of = |product| ask(product, Some("equity:ZZZ"), None);
-    let none = answer(&c, &of(DataProduct::Earnings)).await;
-    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
-    let none = answer(&c, &of(DataProduct::CorporateActions)).await;
-    assert_eq!(none.unwrap(), json!({"rows": []}));
 }

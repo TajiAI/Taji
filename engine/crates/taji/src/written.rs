@@ -3066,19 +3066,6 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             assert!(home.join("1").is_dir() && home.join("run/tsc.log").exists());
         }
 
-        #[test]
-        #[ignore = "lays from a registry: needs the network"]
-        fn a_first_write_its_check_refuses_leaves_no_run() {
-            let rig = checked();
-            let broken = vec![
-                file("main.ts", "const n: number = \"one\";\n"),
-                file(MANIFEST, &manifest("mine", "")),
-            ];
-            let (status, error, _) = refused(write(&rig, "mine", None, broken));
-            assert_eq!((status, error.as_str()), (422, "check"));
-            assert!(!rig.state().join("plugins/mine").exists());
-        }
-
         /// Offline, a write not held by `busy` reaches its check and answers 503.
         #[test]
         fn a_write_while_its_id_is_busy_is_409_and_another_ids_is_not() {

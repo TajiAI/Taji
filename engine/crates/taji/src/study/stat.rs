@@ -1749,7 +1749,7 @@ mod tests {
     /// that fires alone keeps its own bars, the one before the other's first
     /// included.
     #[test]
-    fn a_case_of_several_names_counts_the_bars_they_all_have() {
+    fn a_case_of_several_names_counts_the_bars_they_all_have_each_judged_at_its_own() {
         let a = figures(&[Some(1.0), Some(3.0), Some(-1.0), Some(2.0), Some(1.0)]);
         // First listed on bar 1, and with no bar 3.
         let b = figures(&[None, Some(-1.0), Some(-1.0), None, Some(-2.0)]);
@@ -1765,12 +1765,16 @@ mod tests {
         // Two of A's events weigh twice: 5/3, -1 and 0.
         assert_eq!(of(&[0, 0, 1]), 1.0 / 3.0);
         assert_eq!(of(&[0, 0]), 4.0 / 5.0);
-    }
 
-    /// A row's threshold and level are each symbol's own events' mean, never
-    /// a quiet symbol's bars judged at a wild one's.
-    #[test]
-    fn each_names_bars_are_judged_at_its_own_events_threshold_and_level() {
+        // Bars that never start together, a stock's and a future's session
+        // opens, still have a usual rate: the mean of their own.
+        let a = figures(&[Some(1.0), None, Some(1.0)]);
+        let b = figures(&[None, Some(-1.0), None, Some(1.0)]);
+        let events = [(0, 0.0, 0.0), (1, 0.0, 0.0)];
+        assert_eq!(usual_of(&events, &[&a, &b], &Hit::Up), 0.75);
+
+        // A row's threshold and level are each symbol's own events' mean, never
+        // a quiet symbol's bars judged at a wild one's.
         let sized = |sizes: &[f64]| {
             [Base {
                 sizes: Some(sizes.to_vec()),
@@ -1806,16 +1810,6 @@ mod tests {
         // Each at its own level, both reached it on bar 0 alone: half is not most.
         let rate = usual_of(&[(0, 0.0, 10.0), (1, 0.0, 100.0)], &base, &hit);
         assert_eq!(rate, 1.0 / 3.0);
-    }
-
-    /// Symbols whose base bars never start together, a stock's and a future's
-    /// session opens, still have a usual rate: the mean of their own.
-    #[test]
-    fn names_that_share_no_bar_take_the_mean_of_their_own_rates() {
-        let a = figures(&[Some(1.0), None, Some(1.0)]);
-        let b = figures(&[None, Some(-1.0), None, Some(1.0)]);
-        let events = [(0, 0.0, 0.0), (1, 0.0, 0.0)];
-        assert_eq!(usual_of(&events, &[&a, &b], &Hit::Up), 0.75);
     }
 
     /// The recent fifth is judged against its own periods' names, not the

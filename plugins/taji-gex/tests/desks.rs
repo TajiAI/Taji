@@ -1053,28 +1053,38 @@ fn unquoted(day: Date) -> Value {
 }
 
 /// A live chain with no quote says so where Taji holds no day that draws, a day held while
-/// unquoted among them; levels of an earlier day stand unsaid.
+/// unquoted among them; levels of an earlier day stand unsaid. Once quoted it is read whole, one too
+/// large for an answer in two windows of expiries.
 #[test]
-fn a_live_chain_of_no_quote_says_why_where_nothing_is_drawn() {
+fn a_live_chain_says_why_while_nothing_is_drawn_and_is_then_read_whole() {
     let shut = json!({ "shut": { "sub": 3, "reason": "Most of this symbol's options have no quotes right now, so GEX has no levels to draw. They draw once its options are quoted." } });
-    let (told, read) = told_live("none-held", Store::new(&[], |_, _| Vec::new()), false);
-    assert_eq!((&told[0], &read[..]), (&shut, &[WHOLE.to_owned()][..]));
+    let window = |days: &str| format!("{WHOLE}&dte_from={days}");
+    let windows = [
+        WHOLE.to_owned(),
+        window("0&dte_to=14"),
+        window("15&dte_to=60"),
+    ];
+    let empty = || Store::new(&[], |_, _| Vec::new());
     let bare = Store::new(&[("equity:SPY", &[THU])], |_, day| vec![unquoted(day)]);
-    assert_eq!(told_live("unquoted-held", bare, false).0[0], shut);
     let drawn = Store::new(&[("equity:SPY", &[WED, THU])], |_, day| match day {
         THU => vec![unquoted(day)],
         _ => vec![chain_row(close(day), true)],
     });
-    assert_eq!(told_live("priced-held", drawn, false).0.len(), 1);
-}
-
-#[test]
-fn a_chain_too_large_for_one_answer_is_read_in_two_windows_of_expiries() {
-    let (told, read) = told_live("large", Store::new(&[], |_, _| Vec::new()), true);
-    assert!(told.last().unwrap().get("push").is_some(), "{told:?}");
-    let window = |days: &str| format!("{WHOLE}&dte_from={days}");
-    assert_eq!(
-        read,
-        [WHOLE.into(), window("0&dte_to=14"), window("15&dte_to=60")]
-    );
+    for (name, store, large, said, reads) in [
+        ("none-held", empty(), false, true, &windows[..1]),
+        ("unquoted-held", bare, false, true, &windows[..1]),
+        ("priced-held", drawn, false, false, &windows[..1]),
+        ("large", empty(), true, true, &windows[..]),
+    ] {
+        println!("{name}");
+        let (told, read) = told_live(name, store, large);
+        let (drawn, before) = told.split_last().unwrap();
+        assert!(drawn.get("push").is_some(), "{name}: {told:?}");
+        let said: &[Value] = if said {
+            std::slice::from_ref(&shut)
+        } else {
+            &[]
+        };
+        assert_eq!((before, &read[..]), (said, reads), "{name}");
+    }
 }

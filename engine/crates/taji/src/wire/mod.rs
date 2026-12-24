@@ -13074,9 +13074,23 @@ mod agent_requests_tests {
         (tests::wire(double, ws::Stamper::booted()), pressed)
     }
 
+    /// The window's and the phone's page take one back; an agent takes back none, its own included.
     #[test]
-    fn agent_requests_are_read_and_taken_back() {
+    fn agent_requests_are_read_and_taken_back_by_the_window_alone() {
         let (addr, pressed) = wire();
+        let body = json!({ "request": ONE }).to_string();
+        for token in [tests::AGENT, "test-sheet"] {
+            let (status, refused) = tests::post_as(addr, token, UNDO, &body);
+            let refused: Value = serde_json::from_str(&refused).expect("json");
+            assert_eq!((status, &refused["error"]), (403, &json!("scope")));
+        }
+        assert!(pressed.lock().unwrap().is_empty());
+        assert_eq!(tests::post_as(addr, "test-page", UNDO, &body).0, 200);
+        assert_eq!(
+            std::mem::take(&mut *pressed.lock().unwrap()),
+            [(ONE, false)]
+        );
+
         let (status, read) = tests::get_as(addr, tests::TOKEN, READ);
         answers::conforms("GET", READ, "", status, "application/json", &read)
             .unwrap_or_else(|fault| panic!("{fault}"));
@@ -13102,20 +13116,6 @@ mod agent_requests_tests {
         let (status, refused) = tests::post(addr, UNDO, r#"{"request":"level"}"#);
         assert_eq!(status, 400, "{refused}");
         assert_eq!(*pressed.lock().unwrap(), [(ONE, false), (ONE, true)]);
-    }
-
-    /// The window's and the phone's page alone: an agent does not take back its own request.
-    #[test]
-    fn agent_undo_is_the_windows_alone() {
-        let (addr, pressed) = wire();
-        let body = json!({ "request": ONE }).to_string();
-        for token in [tests::AGENT, "test-sheet"] {
-            let (status, refused) = tests::post_as(addr, token, UNDO, &body);
-            let refused: Value = serde_json::from_str(&refused).expect("json");
-            assert_eq!((status, &refused["error"]), (403, &json!("scope")));
-        }
-        assert!(pressed.lock().unwrap().is_empty());
-        assert_eq!(tests::post_as(addr, "test-page", UNDO, &body).0, 200);
     }
 
     /// The loop files what it answers at once. An answer it owes later files

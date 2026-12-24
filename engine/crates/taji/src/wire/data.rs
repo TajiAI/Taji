@@ -5834,11 +5834,21 @@ pub(super) mod tests {
 
     /// Friday 03:00 EST again, over a provider that states the day: its three
     /// figures stand, only Taji's extended-hours ones `computed`; a row stating
-    /// none, or a previous close alone, has every figure Taji's, each named.
+    /// none, or a previous close alone, has every figure Taji's, each named. A
+    /// class Taji keeps no day of (a future option) states its provider's, a
+    /// tick's change off that base included, and nothing where it states none.
     #[test]
-    fn a_providers_stated_day_stands_and_tajis_is_named() {
-        let filled = |stated: StatedDay| {
-            let mut row = [taji_brokerage::read::QuoteRow {
+    fn a_providers_stated_day_stands_and_tajis_is_named_where_it_keeps_one() {
+        use taji_brokerage::read::QuoteRow;
+        let filled = |item: &str, row: QuoteRow| {
+            let mut row = [row];
+            let now = jiff::Timestamp::from_second(NOW).unwrap();
+            crate::block_on(Days::default().fill(&mut row, &[crate::it(item)], &Dailies, now));
+            let [row] = row;
+            row
+        };
+        let stock = |stated: StatedDay| {
+            let row = QuoteRow {
                 symbol: "AAPL".into(),
                 ts: NOW * 1_000_000,
                 last: Some(d(105.0)),
@@ -5846,24 +5856,16 @@ pub(super) mod tests {
                 prev_close: stated.prev_close,
                 change: stated.change,
                 change_pct: stated.change_pct,
-                ..taji_brokerage::read::QuoteRow::default()
-            }];
-            let now = jiff::Timestamp::from_second(NOW).unwrap();
-            crate::block_on(Days::default().fill(
-                &mut row,
-                &[crate::it("equity:AAPL")],
-                &Dailies,
-                now,
-            ));
-            let [row] = row;
-            row
+                ..QuoteRow::default()
+            };
+            filled("equity:AAPL", row)
         };
         let day = StatedDay {
             prev_close: Some(d(99.99)),
             change: Some(d(2.02)),
             change_pct: Some(d(2.02)),
         };
-        let row = filled(day);
+        let row = stock(day);
         assert_eq!(
             (row.prev_close, row.change, row.change_pct),
             (day.prev_close, day.change, day.change_pct)
@@ -5872,11 +5874,11 @@ pub(super) mod tests {
         let extended = ["session_close", "session_change", "session_change_pct"];
         assert_eq!(row.computed, extended);
 
-        let row = filled(StatedDay {
+        let row = stock(StatedDay {
             prev_close: day.prev_close,
             ..StatedDay::default()
         });
-        let tajis = filled(StatedDay::default());
+        let tajis = stock(StatedDay::default());
         assert_eq!(row, tajis, "a base alone may be Thursday's own close");
         assert_eq!(
             (tajis.prev_close, tajis.change),
@@ -5884,48 +5886,42 @@ pub(super) mod tests {
         );
         assert_eq!(tajis.computed, QUOTE_DAY);
         assert_eq!(
-            filled(StatedDay {
+            stock(StatedDay {
                 prev_close: None,
                 ..day
             }),
             tajis,
             "a change off an unnamed base is not served, nor passed off as stated"
         );
-    }
 
-    /// A class Taji keeps no day of (a future option) states its provider's,
-    /// a tick's change off that base included, and nothing where it states none.
-    #[test]
-    fn a_class_with_no_day_keeps_its_providers() {
-        let filled = |prev_close| {
-            let item = crate::it("future_option:NQZ26 C30750");
-            let mut row = [taji_brokerage::read::QuoteRow {
-                symbol: item.key(),
+        let option = |prev_close| {
+            let item = "future_option:NQZ26 C30750";
+            let row = QuoteRow {
+                symbol: crate::it(item).key(),
                 last: Some(d(12.5)),
                 prev_close,
-                ..taji_brokerage::read::QuoteRow::default()
-            }];
-            let now = jiff::Timestamp::from_second(NOW).unwrap();
-            crate::block_on(Days::default().fill(&mut row, &[item], &Dailies, now));
-            let [row] = row;
-            row
+                ..QuoteRow::default()
+            };
+            filled(item, row)
         };
-        let row = filled(Some(d(10.0)));
+        let row = option(Some(d(10.0)));
         assert_eq!(
             (row.prev_close, row.change, row.change_pct),
             (Some(d(10.0)), Some(d(2.5)), Some(d(25.0)))
         );
         assert_eq!(row.computed, ["change", "change_pct"]);
-        let row = filled(None);
+        let row = option(None);
         assert_eq!((row.prev_close, row.change), (None, None));
         assert!(row.computed.is_empty());
     }
 
     /// Friday 10:00 EST: a tick after a snapshot that stated its day keeps that
     /// base, its change worked out on it; the next stated one is as stated, and
-    /// another provider's tick is on no base but Taji's.
+    /// another provider's tick is on no base but Taji's. A base stated alone is
+    /// served until its session closes; from there Taji's is and `computed` names
+    /// it, and past the next regular open it is held no more.
     #[test]
-    fn a_tick_after_a_stated_snapshot_changes_on_its_base() {
+    fn a_stated_base_is_its_providers_next_ticks_until_its_session_ends() {
         const OPEN: i64 = NOW + 7 * 3_600;
         let day = StatedDay {
             prev_close: Some(d(101.0)),
@@ -5980,24 +5976,12 @@ pub(super) mod tests {
                 names(&["prev_close", "change", "change_pct"])
             )
         );
-    }
 
-    /// A base held from an earlier tick is served until its session closes;
-    /// from there, stated alone, Taji's is and `computed` names it, and past
-    /// the next regular open it is held no more.
-    #[test]
-    fn a_stated_base_ends_with_its_session() {
-        const OPEN: i64 = NOW + 7 * 3_600;
         let day = StatedDay {
             prev_close: Some(d(101.0)),
             ..StatedDay::default()
         };
-        let mut quoted = Quoted::default();
-        quoted.fold(&Update::Quote(taji_brokerage::QuoteTick {
-            day: Some(day),
-            ..quote_tick(OPEN * 1_000_000_000)
-        }));
-        let mut days = Days::default();
+        quoted.fold(&stating(Some(day)));
         let mut base = |after: i64| {
             let trade = trade_tick((OPEN + after) * 1_000_000_000);
             let mut row = quoted.fold(&Update::Trade(trade)).expect("a tick");

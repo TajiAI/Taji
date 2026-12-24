@@ -2548,74 +2548,79 @@ pub(crate) mod tests {
 
     /// AAPL after hours: its day's change is the regular session's on both
     /// decoders, never `netChange`, which has moved with the extended last; the
-    /// percent only off `/quotes`, where its unit is known.
+    /// percent only off `/quotes`, where its unit is known. The other classes'
+    /// one session is `netChange`'s: an index states it with no book, a future's
+    /// percent (a fraction) is left out, and an option that has not traded
+    /// states no change, its `0` none.
     #[test]
-    fn an_equitys_day_is_its_regular_sessions() {
-        let d = |text: &str| Some(text.parse::<Decimal>().expect("a decimal"));
-        let entry = json!({"realtime": true,
-            "regular": {"regularMarketLastPrice": 102.0, "regularMarketNetChange": 2.0,
-                "regularMarketPercentChange": 2.0},
-            "quote": {"lastPrice": 105.0, "closePrice": 100.0, "netChange": 5.0,
-                "netPercentChange": 5.0, "bidPrice": 104.9, "askPrice": 105.1}});
-        let day = |pair: Pair| {
-            let day = pair.0?.day?;
-            Some((day.prev_close, day.change, day.change_pct))
-        };
-        let equity = InstrumentClass::Equity;
-        assert_eq!(
-            day(quotes_row("AAPL", equity, &entry, NOW)),
-            Some((d("100"), d("2"), d("2")))
-        );
-        let row = json!({"key": "AAPL", "delayed": false, "BID_PRICE": 104.9,
-            "ASK_PRICE": 105.1, "LAST_PRICE": 105.0, "CLOSE_PRICE": 100.0, "NET_CHANGE": 5.0,
-            "NET_CHANGE_PERCENT": 5.0, "REGULAR_MARKET_NET_CHANGE": 2.0,
-            "REGULAR_MARKET_CHANGE_PERCENT": 2.0});
-        assert_eq!(
-            day(level_one_row("AAPL", equity, &row, NOW)),
-            Some((d("100"), d("2"), None))
-        );
-    }
-
-    /// The other classes' one session is `netChange`'s: an index states it with
-    /// no book, a future's percent (a fraction) is left out, and an option that
-    /// has not traded states no change, its `0` none.
-    #[test]
-    fn a_one_session_classs_day_is_its_net_change() {
-        let d = |text: &str| Some(text.parse::<Decimal>().expect("a decimal"));
-        let day = |class, quote: Value| {
-            let entry = json!({"realtime": true, "quote": quote});
-            let day = quotes_row("X", class, &entry, NOW).0?.day?;
-            Some((day.prev_close, day.change, day.change_pct))
-        };
-        assert_eq!(
-            day(
-                InstrumentClass::Index,
-                json!({"lastPrice": 5050.0, "closePrice": 5000.0, "netChange": 50.0,
-                    "netPercentChange": 1.0})
+    fn a_quotes_day_is_its_regular_sessions_else_its_net_change() {
+        use InstrumentClass::{Equity, Future, Index, Option as Opt};
+        let quote = |quote: Value| json!({"realtime": true, "quote": quote});
+        for (case, class, row, streamed, want) in [
+            (
+                "an equity's entry",
+                Equity,
+                json!({"realtime": true,
+                    "regular": {"regularMarketLastPrice": 102.0, "regularMarketNetChange": 2.0,
+                        "regularMarketPercentChange": 2.0},
+                    "quote": {"lastPrice": 105.0, "closePrice": 100.0, "netChange": 5.0,
+                        "netPercentChange": 5.0, "bidPrice": 104.9, "askPrice": 105.1}}),
+                false,
+                [Some("100"), Some("2"), Some("2")],
             ),
-            Some((d("5000"), d("50"), d("1")))
-        );
-        assert_eq!(
-            day(
-                InstrumentClass::Future,
-                json!({"lastPrice": 5050.0, "closePrice": 5000.0, "netChange": 50.0,
-                    "futurePercentChange": 0.01})
+            (
+                "an equity's stream",
+                Equity,
+                json!({"key": "AAPL", "delayed": false, "BID_PRICE": 104.9,
+                    "ASK_PRICE": 105.1, "LAST_PRICE": 105.0, "CLOSE_PRICE": 100.0, "NET_CHANGE": 5.0,
+                    "NET_CHANGE_PERCENT": 5.0, "REGULAR_MARKET_NET_CHANGE": 2.0,
+                    "REGULAR_MARKET_CHANGE_PERCENT": 2.0}),
+                true,
+                [Some("100"), Some("2"), None],
             ),
-            Some((d("5000"), d("50"), None))
-        );
-        assert_eq!(
-            day(
-                InstrumentClass::Option,
-                json!({"lastPrice": 0, "closePrice": 2.5, "netChange": 0,
-                    "netPercentChange": 0, "bidPrice": 1.0, "askPrice": 1.2})
+            (
+                "an index's entry",
+                Index,
+                quote(
+                    json!({"lastPrice": 5050.0, "closePrice": 5000.0, "netChange": 50.0,
+                    "netPercentChange": 1.0}),
+                ),
+                false,
+                [Some("5000"), Some("50"), Some("1")],
             ),
-            Some((d("2.5"), None, None))
-        );
-        let untraded = json!({"CLOSE_PRICE": 2.5, "LAST_PRICE": 0, "NET_CHANGE": 0,
-            "BID_PRICE": 1.0, "ASK_PRICE": 1.2});
-        let quote = level_one_row("X", InstrumentClass::Option, &untraded, NOW).0;
-        let day = quote.and_then(|q| q.day).expect("its day");
-        assert_eq!((day.prev_close, day.change), (d("2.5"), None));
+            (
+                "a future's entry",
+                Future,
+                quote(
+                    json!({"lastPrice": 5050.0, "closePrice": 5000.0, "netChange": 50.0,
+                    "futurePercentChange": 0.01}),
+                ),
+                false,
+                [Some("5000"), Some("50"), None],
+            ),
+            (
+                "an untraded option's entry",
+                Opt,
+                quote(json!({"lastPrice": 0, "closePrice": 2.5, "netChange": 0,
+                    "netPercentChange": 0, "bidPrice": 1.0, "askPrice": 1.2})),
+                false,
+                [Some("2.5"), None, None],
+            ),
+            (
+                "an untraded option's stream",
+                Opt,
+                json!({"CLOSE_PRICE": 2.5, "LAST_PRICE": 0, "NET_CHANGE": 0,
+                    "BID_PRICE": 1.0, "ASK_PRICE": 1.2}),
+                true,
+                [Some("2.5"), None, None],
+            ),
+        ] {
+            let read = if streamed { level_one_row } else { quotes_row };
+            let day = read("X", class, &row, NOW).0.and_then(|q| q.day);
+            let day = day.unwrap_or_else(|| panic!("{case}: its day"));
+            let want = want.map(|n| n.map(|n| n.parse::<Decimal>().expect("a decimal")));
+            assert_eq!([day.prev_close, day.change, day.change_pct], want, "{case}");
+        }
     }
 
     #[test]

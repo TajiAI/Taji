@@ -75,7 +75,7 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/fmp.m
 | `plugins/fmp/src/tests.rs`, `plugins/fmp/src/*/tests.rs` | The offline tests of each, over a mock FMP. | none |
 | `plugins/fmp/tests/egress.rs` | The bytes FMP is sent, over HTTP and a socket, a redirect left unfollowed, and a refused send to an ungranted host. | `rest` |
 | `plugins/fmp/tests/egress/*.txt` | The golden of every request each egress test sends. | none |
-| `plugins/fmp/tests/live.rs` | The live suite against your key, one `CELL` per read. | `quote` |
+| `plugins/fmp/tests/live.rs` | The live suite against your key, one `CELL` per read. | `every_read_answers_or_is_off_the_plan` |
 
 ## How it plugs into Taji
 

@@ -197,11 +197,12 @@ async fn earnings() {
     taji_live::cell("yahoo", "equity", "earnings", "PASS");
 }
 
-/// AAPL's two quarters and two years ahead, each dated and covered; a fund has
-/// none.
+/// AAPL's two quarters and two years ahead, each dated and covered, and its
+/// rating changes, each a firm's at an instant, a target on some; a fund has
+/// none of either.
 #[tokio::test]
 #[ignore = "reads Yahoo"]
-async fn estimates() {
+async fn estimates_and_ratings() {
     let yahoo = yahoo();
     let read = async |symbol: &str| {
         (yahoo.one::<Vec<taji_yahoo::Estimate>>("estimates", vec![symbol.into()]))
@@ -225,14 +226,7 @@ async fn estimates() {
     let fund = read("SPY").await;
     assert!(fund.is_empty(), "{fund:?}");
     taji_live::cell("yahoo", "equity", "estimates", "PASS");
-}
 
-/// AAPL's rating changes, each a firm's at an instant, a target on some; a
-/// fund has none.
-#[tokio::test]
-#[ignore = "reads Yahoo"]
-async fn ratings() {
-    let yahoo = yahoo();
     let read = async |symbol: &str| {
         (yahoo.one::<Vec<taji_yahoo::Rated>>("ratings", vec![symbol.into()]))
             .await
