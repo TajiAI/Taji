@@ -613,7 +613,7 @@ p.run();
             &[],
             &[("bars", bars_jsonl)],
         );
-        let m = crate::plugin_check::manifest(tmp.path()).unwrap();
+        let m = crate::plugin_check::manifest(tmp.path(), Kind::Written { version: 0 }).unwrap();
         let with = With {
             fixtures: Some(crate::plugin_check::with(tmp.path(), &m).unwrap()),
             strict: true,
