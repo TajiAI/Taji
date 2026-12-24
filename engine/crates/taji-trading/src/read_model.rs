@@ -21,7 +21,7 @@ use stadium::event::{AdjustmentBody, Event, EventKind, TerminalSource, TerminalS
 use stadium::fillpath::FillPathSummary;
 use stadium::gate::{SourceConfig, position_limit, position_limit_key};
 use stadium::halt::{HaltRecord, HaltScope, HaltTaxonomy};
-use stadium::lifecycle::OrderLifecycle;
+use stadium::lifecycle::{OrderLifecycle, OrderState};
 use stadium::projection::{
     Projections, canonical_id, claim_keys, fill_of, instrument_underlying_key, leg_instrument,
     source_key, underlying_key,
@@ -122,6 +122,8 @@ pub struct Stamps {
     pub acked: Option<i64>,
     pub replaced: Vec<i64>,
     pub ended: Option<i64>,
+    /// When reconcile ended it `Unknown`, as the pass that did began.
+    pub unknown: Option<jiff::Timestamp>,
 }
 
 /// One account's whole derived picture at the moment it was folded.
@@ -744,10 +746,14 @@ impl VenueHeld {
         self.with(account, |h| h.orders.clone())
     }
 
-    /// `order_id` is ours now, ahead of the next listing.
+    /// `order_id` is ours now, held as it was listed, ahead of the next listing.
     pub(crate) fn adopted(&self, account: &str, order_id: &str) {
-        if let Some(held) = self.0.write().expect("venue-held lock").get_mut(account) {
-            held.orders.retain(|o| o.order_id != order_id);
+        if let Some(held) = self.0.write().expect("venue-held lock").get_mut(account)
+            && let Some(at) = held.orders.iter().position(|o| o.order_id == order_id)
+        {
+            let order = held.orders.remove(at);
+            held.ours.insert(order_id.to_string(), true);
+            held.groups.insert(order_id.to_string(), order);
         }
     }
 
@@ -1104,6 +1110,23 @@ impl ReadModel {
     pub fn order(&self, account: &str, intent_id: Uuid) -> Option<OrderView> {
         self.with(account, |v| v.orders.get(&intent_id).cloned())
             .flatten()
+    }
+
+    /// Whether the venue's last listing leaves room for `order`, not terminal,
+    /// to work: one ended `Unknown` does only while it is listed or, never
+    /// acked, until a listing is read since. Listed with no ref of ours, that
+    /// one is among [`VenueHeld::orders`].
+    pub(crate) fn may_work(&self, account: &str, order: &OrderView) -> bool {
+        order.lifecycle.state != OrderState::Unknown
+            || self.lists(account, order)
+            || (order.lifecycle.order_id().is_none()
+                && order.stamps.unknown >= self.venue_held.as_of(account))
+    }
+
+    /// Whether the venue's last listing names `order` as one it holds.
+    pub(crate) fn lists(&self, account: &str, order: &OrderView) -> bool {
+        (order.lifecycle.order_id())
+            .is_some_and(|id| self.venue_held.holds(account, id) == Some(true))
     }
 
     pub fn fill_path(&self, account: &str) -> Option<FillPathSummary> {
@@ -2101,6 +2124,11 @@ fn fold(
             EventKind::OrderReplaced { intent_id, .. } => {
                 stamps.entry(*intent_id).or_default().replaced.push(at)
             }
+            EventKind::OrderTerminated {
+                intent_id,
+                state: TerminalState::Unknown,
+                ..
+            } => stamps.entry(*intent_id).or_default().unknown = Some(event.ts),
             _ => {}
         }
     }
@@ -2470,7 +2498,6 @@ mod tests {
     use super::*;
 
     use stadium::event::EventId;
-    use stadium::lifecycle::OrderState;
     use taji_brokerage::EquitySession;
     use taji_brokerage::FillSource;
     use taji_brokerage::intent::{self, Instrument, OrderKind, OrderSource, Side, Tif};
@@ -4328,7 +4355,8 @@ mod tests {
             Stamps {
                 acked: Some(101),
                 replaced: vec![105],
-                ended: Some(109)
+                ended: Some(109),
+                unknown: None,
             }
         );
 
