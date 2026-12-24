@@ -722,29 +722,31 @@ mod tests {
                     "{product:?} {item}"
                 );
             }
-            r.chart(chart);
-            r.block(Some(Blocked::Hidden));
-            r.future_rows(BTreeSet::from(["/MNQ".to_string()]), []);
-            for &item in served {
-                assert_eq!(why(item), None, "{product:?} {item}");
-            }
             let other = Some("Robinhood Legend's chart is showing /MES for another pane");
-            assert_eq!(
-                why("future:MESM27").as_deref(),
-                other,
-                "{product:?}: a back month"
-            );
-            assert_eq!(
-                why("future:MNQH27").as_deref(),
-                other,
-                "{product:?}: a root a comparison or a futures row carries"
-            );
-            r.chart(vec![on(DataProduct::Depth, "AAPL", Cause::Held)]);
-            assert_eq!(
-                why("future:MESH27").as_deref(),
-                Some("Robinhood Legend's chart is showing AAPL for another pane"),
-                "{product:?}"
-            );
+            for (blocked, row) in [(None, Some("/MNQ")), (Some(Blocked::Hidden), None)] {
+                r.chart(chart.clone());
+                r.block(blocked);
+                r.future_rows(row.map(str::to_string).into_iter().collect(), []);
+                for &item in served {
+                    assert_eq!(why(item), None, "{product:?} {item}, {blocked:?}");
+                }
+                assert_eq!(
+                    why("future:MESM27").as_deref(),
+                    other,
+                    "{product:?}: a back month, {blocked:?}"
+                );
+                assert_eq!(
+                    why("future:MNQH27").as_deref(),
+                    other,
+                    "{product:?}: a root a comparison or a futures row carries, {blocked:?}"
+                );
+                r.chart(vec![on(DataProduct::Depth, "AAPL", Cause::Held)]);
+                assert_eq!(
+                    why("future:MESH27").as_deref(),
+                    Some("Robinhood Legend's chart is showing AAPL for another pane"),
+                    "{product:?}, {blocked:?}"
+                );
+            }
         }
     }
 
