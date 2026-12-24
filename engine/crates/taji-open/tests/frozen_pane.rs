@@ -90,15 +90,10 @@ fn a_frozen_load_reveals_its_window_with_the_forward_pad_or_refuses() {
             (FrozenApplyOutcome::Refused(VisibleRangeError::OutOfExtent { .. }), None) => continue,
             (other, anchor) => panic!("{case}: expected {anchor:?}, got {other:?}"),
         };
-        // The visible bar range covers the window's bars.
+        // Framed to the window's bars: `set_data` alone shows every bar.
         let bars = engine.bars();
-        let lo_idx = bars.partition_point(|b| b.time < start) as u32;
-        let hi_idx = (bars.partition_point(|b| b.time <= end) - 1) as u32;
-        let [vis_start, vis_end] = engine.viewport_bar_range();
-        assert!(
-            vis_start <= lo_idx && vis_end >= hi_idx,
-            "{case}: visible bar range [{vis_start}, {vis_end}] must cover the exhibit's \
-             bar indices [{lo_idx}, {hi_idx}]"
-        );
+        let first = bars.partition_point(|b| b.time < start);
+        let last = bars.partition_point(|b| b.time <= end) - 1;
+        assert_eq!(engine.window_bars(), Some((first, last)), "{case}");
     }
 }

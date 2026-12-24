@@ -521,6 +521,14 @@ fn undo_of_an_edited_drawing_restores_it_and_redo_reapplies_the_edit_byte_identi
                 },
             ),
         ),
+        {
+            let ann = mk_rectangle();
+            let op = ChartCommand::SetZOrder {
+                id: ann.id,
+                z_index: 7,
+            };
+            ("a rectangle reordered", (ann, op))
+        },
         (
             "a position moved",
             move_to(

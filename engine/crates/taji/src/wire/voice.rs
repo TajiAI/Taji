@@ -2398,6 +2398,8 @@ impl Voices {
 mod tests {
     use super::*;
     use std::net::{SocketAddr, TcpListener, TcpStream};
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use taji_plugin::async_trait;
     use taji_plugin::voice::{Failed, Format, Preset};
@@ -3011,10 +3013,14 @@ mod tests {
 
     /// [`desks`], answering `GET /read/approvals` with `rows`.
     #[cfg(unix)]
-    fn approving(rows: Arc<Mutex<Value>>) -> Answer {
+    fn approving(rows: Arc<Mutex<Value>>, reads: Arc<AtomicUsize>) -> Answer {
         let desks = desks();
         Arc::new(move |request: Request| match request.path.as_str() {
-            "/read/approvals" => Reply::of(200, &*rows.lock().unwrap()),
+            "/read/approvals" => {
+                let reply = Reply::of(200, &*rows.lock().unwrap());
+                reads.fetch_add(1, Ordering::SeqCst);
+                reply
+            }
             _ => desks(request),
         })
     }
@@ -3836,6 +3842,8 @@ mod tests {
         rig: Rig,
         socket: Client,
         rows: Arc<Mutex<Value>>,
+        /// How many reads of `rows` were answered.
+        reads: Arc<AtomicUsize>,
     }
 
     #[cfg(unix)]
@@ -3848,8 +3856,11 @@ mod tests {
             .map(|id| approval(id, &sessions[0]))
             .collect();
         let rows = Arc::new(Mutex::new(Value::Array(waiting)));
-        let mut socket = started(serve_with(&rig.voices, &agent, approving(rows.clone())));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let app = approving(rows.clone(), reads.clone());
+        let mut socket = started(serve_with(&rig.voices, &agent, app));
         ready(&mut socket);
+        until("the bind's read", || reads.load(Ordering::SeqCst) > 0);
         let session = sessions[0].clone();
         Parking {
             agent,
@@ -3858,13 +3869,22 @@ mod tests {
             rig,
             socket,
             rows,
+            reads,
         }
     }
 
+    /// The approvals changed, twice: the relay reads them for the second once it has sent
+    /// the session what it tells of the first.
     #[cfg(unix)]
-    fn changed_approvals(rig: &Rig) {
-        rig.changes.send(ModelEvent::Changed {
-            path: "approvals".into(),
+    fn changed_approvals(rig: &Rig, reads: &AtomicUsize) {
+        let before = reads.load(Ordering::SeqCst);
+        for _ in 0..2 {
+            rig.changes.send(ModelEvent::Changed {
+                path: "approvals".into(),
+            });
+        }
+        until("the relay read both changes", || {
+            reads.load(Ordering::SeqCst) >= before + 2
         });
     }
 
@@ -3877,6 +3897,7 @@ mod tests {
             arm,
             rig,
             mut socket,
+            reads,
             ..
         } = parking(
             vec![
@@ -3888,7 +3909,7 @@ mod tests {
         utter(&mut socket);
         assert_eq!(inputs(&arm, 2)[1], result("c1", SENT));
         assert_eq!(prompts(&agent, &session), ["hold"]);
-        changed_approvals(&rig);
+        changed_approvals(&rig, &reads);
         only(&mut socket, &rig.voices, &arm, 2);
     }
 
@@ -3908,10 +3929,11 @@ mod tests {
             rig,
             mut socket,
             rows,
+            reads,
         } = parking(script, &["a0"]);
         // a0 waited at the bind, and a1 is parked with no hand-off pending.
         *rows.lock().unwrap() = json!([approval("a0", &session), approval("a1", &session)]);
-        changed_approvals(&rig);
+        changed_approvals(&rig, &reads);
         only(&mut socket, &rig.voices, &arm, 0);
         utter(&mut socket);
         assert_eq!(inputs(&arm, 2)[1], result("c1", SENT));
@@ -3923,11 +3945,11 @@ mod tests {
             approval("a2", "another")
         ]);
         *rows.lock().unwrap() = held.clone();
-        changed_approvals(&rig);
+        changed_approvals(&rig, &reads);
         only(&mut socket, &rig.voices, &arm, 2);
         held.as_array_mut().unwrap().push(approval("a3", &session));
         *rows.lock().unwrap() = held;
-        changed_approvals(&rig);
+        changed_approvals(&rig, &reads);
         let line = "[waiting on the user] approval: AAPL · BUY · MARKET · 1 shares · DAY on taji_sim. Approvals are on for this account.";
         assert_eq!(
             only(&mut socket, &rig.voices, &arm, 3)[2..],
@@ -3945,7 +3967,7 @@ mod tests {
         );
         assert_eq!(caption["from"], "Claude Code");
         // The same rows again tell nothing more.
-        changed_approvals(&rig);
+        changed_approvals(&rig, &reads);
         only(&mut socket, &rig.voices, &arm, 3);
     }
 
@@ -5233,10 +5255,12 @@ mod tests {
     #[test]
     fn an_approval_pauses_progress_until_the_next_step() {
         let rows = Arc::new(Mutex::new(json!([])));
-        let mut s = stepping(true, approving(rows.clone()), finishing());
+        let reads = Arc::new(AtomicUsize::new(0));
+        let app = approving(rows.clone(), reads.clone());
+        let mut s = stepping(true, app, finishing());
         s.step("read");
         *rows.lock().unwrap() = json!([approval("a1", &s.session)]);
-        changed_approvals(&s.rig);
+        changed_approvals(&s.rig, &reads);
         let heard = inputs(&s.arm, 4);
         assert!(
             matches!(&heard[3], Input::Tell(line) if line.starts_with("[waiting on the user] approval:")),
@@ -5819,53 +5843,55 @@ mod tests {
         }
     }
 
+    /// The failure is told before the hand-off lands wherever `select!` starts on another
+    /// branch than the landing's, so each round but one in nine.
     #[cfg(unix)]
     #[test]
     fn a_hand_off_that_fails_immediately_then_close_tells_nothing_more() {
         let (agent, sessions) = chatting(&["d1"]);
-        let rounds = 10;
+        let rounds = 3;
         let mut script = Vec::new();
         for n in 0..rounds {
-            script.push(("audio", vec![began(true), send(&format!("c{n}"), "fail")]));
-            script.push(("result", vec![Output::Done]));
-            script.push(("tell", vec![began(false), Output::Done]));
+            // More than the socket holds unread.
+            let audio = Output::Audio(vec![0; 8 << 20]);
+            let calls = vec![began(true), send(&format!("c{n}"), "fail"), audio];
+            script.extend([
+                ("audio", calls),
+                ("result", vec![Output::Done]),
+                told_turn(),
+            ]);
         }
-        script.push(("tell", vec![began(false), Output::Done]));
         let arm = played("alpha", "Alpha", script);
         let rig = linked(&arm);
-        let slow: Answer = Arc::new(|request: Request| {
-            if request.method == "GET" && request.path == "/read/desks" {
-                std::thread::sleep(Duration::from_millis(50));
-                return Reply::of(200, &json!([{ "id": "d1", "name": "Main" }]));
-            }
-            Reply::refusal(Code::UnknownRoute, "no route")
-        });
-        let mut socket = started(serve_with(&rig.voices, &agent, slow));
+        // On a clock that stands still, audio unread never closes the socket.
+        let mut socket = started(serve_on(&rig.voices, &agent, desks(), frozen()));
         ready(&mut socket);
-
+        let mut session = sessions[0].clone();
+        let mut told = Vec::new();
         for n in 0..rounds {
             utter(&mut socket);
-            // Hold the select loop briefly in `start` so both `ran_rx` and `told_rx` are ready together.
-            says(&mut socket, &json!({ "type": "start", "desk": "d1" }));
-            next_of(&mut socket, "ready");
-            only(&mut socket, &rig.voices, &arm, (n + 1) * 3);
-        }
+            // The session waits on its audio, unread, while the hand-off lands and fails.
+            until("the relay took the failure in", || {
+                let kept = agent.frames(&session).unwrap().0;
+                kept.iter().any(|frame| frame.starts_with("event: error"))
+                    && crate::agent::tests::unread(&agent, &session) == 0
+            });
+            next_of(&mut socket, "audio");
+            told.extend([
+                uttered(),
+                result(&format!("c{n}"), SENT),
+                Input::Tell("[failed] boom".into()),
+            ]);
+            assert_eq!(only(&mut socket, &rig.voices, &arm, told.len()), told);
 
-        let closed = agent.delete(crate::agent::DeskChat {
-            desk: "d1".into(),
-            session: sessions[0].clone(),
-        });
-        assert_eq!(closed.status, 200);
-        next_of(&mut socket, "ready");
-        let heard = only(&mut socket, &rig.voices, &arm, rounds * 3);
-        let tells: Vec<&Input> = heard
-            .iter()
-            .filter(|input| matches!(input, Input::Tell(_)))
-            .collect();
-        assert_eq!(
-            tells.len(),
-            rounds,
-            "close after immediate failures must tell nothing more: {tells:?}"
-        );
+            let closed = agent.delete(crate::agent::DeskChat {
+                desk: "d1".into(),
+                session,
+            });
+            assert_eq!(closed.status, 200);
+            let successor = next_of(&mut socket, "ready")["session"].clone();
+            session = successor.as_str().unwrap().to_string();
+            assert_eq!(only(&mut socket, &rig.voices, &arm, told.len()), told);
+        }
     }
 }

@@ -218,8 +218,8 @@ mod tests {
 
         let time_at_anchor = vp.screen_to_time(anchor_x);
         let price_at_anchor = vp.screen_to_price(anchor_y);
-        let (_, t_max_before) = vp.visible_time_range();
-        let (_, p_max_before) = vp.visible_price_range();
+        let (t_min_before, t_max_before) = vp.visible_time_range();
+        let (p_min_before, p_max_before) = vp.visible_price_range();
 
         vp.zoom(2.0, 2.0, anchor_x, anchor_y); // zoom in 2x
 
@@ -236,17 +236,10 @@ mod tests {
 
         let (t_min_after, t_max_after) = vp.visible_time_range();
         let (p_min_after, p_max_after) = vp.visible_price_range();
-        let range_before = t_max_before - vp.visible_time_range().0;
-        let range_after = t_max_after - t_min_after;
-        assert!(
-            range_after < range_before,
-            "zoom in should narrow time range"
-        );
-        let price_range_after = p_max_after - p_min_after;
-        assert!(
-            price_range_after < (p_max_before - 30.0 + 1.0),
-            "zoom in should narrow price range"
-        );
+        let times = (t_max_before - t_min_before) / (t_max_after - t_min_after);
+        assert!((times - 2.0).abs() < 1e-6, "times narrowed {times}x");
+        let prices = (p_max_before - p_min_before) / (p_max_after - p_min_after);
+        assert!((prices - 2.0).abs() < 1e-6, "prices narrowed {prices}x");
     }
 
     #[test]

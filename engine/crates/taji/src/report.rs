@@ -1645,7 +1645,10 @@ mod tests {
         let state = booted();
         let id = written(state.path());
         let dir = state.path().join("reports").join(&id);
-        let (url, heard) = site(Vec::new());
+        let (url, heard) = site(vec![(
+            "200 OK",
+            json!({ "receipt": "0123456789ab" }).to_string(),
+        )]);
         let refused = |file: &str, rule: &str, field: Option<&str>| {
             let reply = sent(state.path(), &id, at(state.path(), &url));
             let text = String::from_utf8_lossy(&reply.body).into_owned();
@@ -1712,10 +1715,6 @@ mod tests {
             r#"{"account": "ibkr_live_0000", "account_number": "****1234", "api_key": "", "key_count": 3}"#,
         )
         .unwrap();
-        let (url, _) = site(vec![(
-            "200 OK",
-            json!({ "receipt": "0123456789ab" }).to_string(),
-        )]);
         let reply = sent(state.path(), &id, at(state.path(), &url));
         assert_eq!(
             reply.status,
@@ -1723,13 +1722,21 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&reply.body)
         );
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "the site hears what is sent"
+        );
     }
 
     #[test]
     fn an_unknown_or_malformed_id_is_404_or_400_and_posts_nothing() {
         let state = booted();
-        written(state.path());
-        let (url, heard) = site(Vec::new());
+        let written = written(state.path());
+        let (url, heard) = site(vec![(
+            "200 OK",
+            json!({ "receipt": "0123456789ab" }).to_string(),
+        )]);
         for id in ["20260930T000000Z-abcdef", "..", "../wire-token"] {
             assert_eq!(
                 sent(state.path(), id, at(state.path(), &url)).status,
@@ -1753,6 +1760,13 @@ mod tests {
         assert_eq!(unknown.status, 400);
         assert!(String::from_utf8_lossy(&unknown.body).contains("bad_ask"));
         assert!(heard.lock().unwrap().is_empty());
+        let reply = sent(state.path(), &written, at(state.path(), &url));
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "the site hears what is sent"
+        );
     }
 
     /// `secret_scan.sh` and the Rust rule read one name pattern: the script's

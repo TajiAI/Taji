@@ -158,7 +158,7 @@ fn implied_move() {
 /// also holds its 15th-of-next-month one, the same date on a few days a
 /// year) centred on spot keeps the three strikes nearest 101.15, each at the
 /// fake's premium: the 101 call is 3.15 (0.15 in the money, 3.00 of time
-/// value) either side of its nickel, the 99 put 2.60.
+/// value) either side of its nickel, the 100 put 2.80.
 ///
 /// The put vertical short 101 long 99 nets 3.00 - 2.60 = 0.40 a share: a
 /// credit of $40 that is also its best case, its worst the $2.00 width less

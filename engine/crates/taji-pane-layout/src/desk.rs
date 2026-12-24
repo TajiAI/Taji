@@ -3187,64 +3187,40 @@ mod tests {
 
     // ── Single-desk continuity ──────────────
 
-    #[test]
-    fn on_window_resized_single_desk_matches_route_through() {
-        let (_tmp_a, layout_a) = fresh_pane_layout();
-        let (_tmp_b, mut layout_b) = fresh_pane_layout();
-
-        let mut stack = Desks::empty();
-        stack.add(Desk::new(layout_a));
-        let new_bounds = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: 1200.0,
-            height: 800.0,
-        };
-
-        let stack_dirty = stack.on_window_resized(new_bounds);
-        let route_dirty = layout_b.on_window_resized(new_bounds);
-
-        // With one desk, the fan-out result is identical to the
-        // route-through result on a fresh sibling layout (same starter
-        // PaneLayout shape).
-        assert_eq!(stack_dirty, route_dirty);
-        // Active desk's cache is now current — second call with same
-        // bounds returns empty (PaneLayout's idempotent early-return path).
-        let second_call = stack.on_window_resized(new_bounds);
-        assert!(
-            second_call.is_empty(),
-            "idempotent on no-change: cached_window_bounds tracked"
-        );
-    }
-
+    /// Every pane of every desk resizes with the window, the inactive desks'
+    /// too; the same bounds again resize none.
     #[test]
     fn on_window_resized_fans_out_to_all_desks() {
-        let (_tmp_a, layout_a) = fresh_pane_layout();
-        let (_tmp_b, layout_b) = fresh_pane_layout();
-
-        let mut stack = Desks::empty();
-        stack.add(Desk::new(layout_a));
-        // Push a second desk directly, reaching into
-        // the field to stage the multi-desk assertion.
-        stack.desks.push(Desk::new(layout_b));
-        assert_eq!(stack.len(), 2);
-
-        let new_bounds = Rect {
+        let charts = |ids: [PaneId; 2]| {
+            let panes = ids.map(|id| (id, chart_pane_box(id)));
+            desk_of(Preset::TwoCol, panes.into(), ids[0])
+        };
+        let bounds = Rect {
             x: 0.0,
             y: 0.0,
             width: 1024.0,
             height: 768.0,
         };
-        // First call propagates to both desks; second call is idempotent
-        // for both (each PaneLayout's early-return absorbs the no-change path).
-        let _ = stack.on_window_resized(new_bounds);
-        let second_call = stack.on_window_resized(new_bounds);
-        assert!(
-            second_call.is_empty(),
-            "every desk's cached_window_bounds must track the current window — \
-             without fan-out, the inactive desk would still emit dirty reasons \
-             on the second call (its cache lagged)"
-        );
+        for (case, desks) in [
+            ("one desk", vec![[1, 2]]),
+            ("two desks", vec![[1, 2], [3, 4]]),
+        ] {
+            let mut stack = Desks::empty();
+            let mut alone = HashMap::new();
+            for ids in desks {
+                // Pushed, not added: only the first is active.
+                if stack.is_empty() {
+                    stack.add(charts(ids));
+                } else {
+                    stack.desks.push(charts(ids));
+                }
+                let dirty = charts(ids).on_window_resized(bounds);
+                assert_eq!(dirty.len(), 2, "{case}: {dirty:?}");
+                alone.extend(dirty);
+            }
+            assert_eq!(stack.on_window_resized(bounds), alone, "{case}");
+            assert!(stack.on_window_resized(bounds).is_empty(), "{case}: again");
+        }
     }
 
     /// A pane that is no chart.

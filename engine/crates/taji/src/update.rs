@@ -264,7 +264,8 @@ mod tests {
         let changes = Stamper::booted();
         let mut events = changes.subscribe();
         for entries in [json!({}), json!({ "update_url": "" })] {
-            settings(state.path(), entries);
+            settings(state.path(), entries.clone());
+            assert_eq!(page(state.path(), None), None, "{entries} names no page");
             update.check(&changes).await;
             assert_eq!(
                 (to_wire(update.node()), framed(&mut events)),

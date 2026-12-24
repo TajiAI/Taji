@@ -844,8 +844,10 @@ mod tests {
         })
         .expect("a popup");
         let read = of(&desk, Some(dir.path()));
-        let notify = serde_json::to_value(&read.recipe.alerts[0].notify).unwrap();
-        assert_ne!(notify["agent"], json!(true), "{notify}");
+        for alert in &read.recipe.alerts {
+            let notify = serde_json::to_value(&alert.notify).unwrap();
+            assert_ne!(notify["agent"], json!(true), "{notify}");
+        }
         for said in [
             "1 alert starting your agent: rebuilt without it",
             "1 alert on a drawing",

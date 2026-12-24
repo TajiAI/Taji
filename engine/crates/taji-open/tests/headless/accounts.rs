@@ -282,13 +282,15 @@ fn parked_until_answered() {
     assert_eq!(code, 403, "{said}");
     refused(&said, "scope");
     let id = park(&mut kernel, "vault/ttl", lifetime);
-    park(&mut kernel, "account/alias", &rename);
+    let renamed = park(&mut kernel, "account/alias", &rename);
     assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));
     assert_eq!(kernel.sim_row()["alias"], "sim");
 
     let (code, held) = kernel.json("GET", "/read/approvals", "");
     assert_eq!(code, 200, "{held}");
-    assert!(held.to_string().contains(&id), "{held}");
+    for id in [&id, &renamed] {
+        assert!(held.to_string().contains(id), "{id}: {held}");
+    }
     let (code, said) = kernel.json("POST", &format!("/verb/approvals/{id}/decline"), "{}");
     assert_eq!(code, 200, "{said}");
     assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));

@@ -792,7 +792,9 @@ mod heavy_tests {
             let floor = crate::floor::refused(&source);
             assert_eq!(floor.len(), 1, "{read}");
             assert!(floor[0].message.contains("can read a file at compile time"));
+            let before = rustc_runs();
             assert_eq!(failed(&source), floor, "{read}");
+            assert_eq!(rustc_runs(), before, "{read}: rustc ran");
         }
     }
 

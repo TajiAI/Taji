@@ -914,8 +914,10 @@ fn a_one_chart_desk_reads_its_own_pane_named_or_not_and_no_unknown_path() {
     let tree = tree();
     let pane = tree.charts[0].pane.pane_id;
     assert_eq!(
-        tree.read(&node(&format!("chart/{pane}/indicators"))),
-        tree.read(&node("chart/indicators")),
+        tree.read(&node(&format!("chart/{pane}/indicators")))
+            .expect("the pane's indicators"),
+        tree.read(&node("chart/indicators"))
+            .expect("the one chart's indicators"),
     );
     assert!(
         tree.read(&node(&format!("chart/{}/view", pane + 1)))
@@ -971,7 +973,9 @@ fn an_indicator_reads_its_definition_series_and_provenance() {
     let list = tree
         .read(&node("chart/indicators"))
         .expect("the indicators node");
-    for row in list.as_array().expect("rows") {
+    let rows = list.as_array().expect("rows");
+    assert_eq!(rows.len(), record().panes[0].indicators.len());
+    for row in rows {
         assert!(
             row.get("values").is_none() && row.get("provenance").is_none(),
             "{row}"

@@ -1108,11 +1108,7 @@ mod heavy_tests {
                 (before.0, before.1 + 1),
                 "{what}: compiled again, rustc not run"
             );
-            assert_eq!(
-                std::fs::read(&cwasm).unwrap().len(),
-                whole.len(),
-                "{what}: replaced"
-            );
+            assert!(std::fs::read(&cwasm).unwrap() == whole, "{what}: replaced");
             assert_bitwise(&again, &first, what);
             let before = compiles();
             rsi_on(&over(&dir), &source);

@@ -1392,6 +1392,8 @@ mod tests {
         let mut engine = ChartEngine::new(800.0, 600.0);
         let bars = daily_bars(60);
         engine.set_data(bars.clone());
+        engine.zoom_to_latest_day();
+        assert!(engine.auto_anchored_to_latest);
 
         // Request bars 10..=19 by their UTC times.
         engine

@@ -652,16 +652,16 @@ mod tests {
         assert_eq!(week, 5, "Mon..Sun, daily: weekend days do not count");
 
         let day = estimated_max_bars(Timeframe::OneMinute, MON, MON + DAY - 1);
-        assert!(day >= 960, "at least one full ETH day: {day}");
-        assert!(day <= 1920, "no more than the 2-day date-span bound: {day}");
+        assert_eq!(day, 960, "one full ETH day");
 
         // 4 calendar days, 2 of them trading days: a 1m window crossing a
         // weekend stays renderable, where calendar seconds would refuse it.
         let fri = MON - 3 * DAY;
         let weekend = estimated_max_bars(Timeframe::OneMinute, fri, MON + DAY - 1);
-        assert!(
-            weekend <= 3 * 960,
-            "Fri..Mon at 1m: weekend days must not count: {weekend}"
+        assert_eq!(
+            weekend,
+            2 * 960,
+            "Fri..Mon at 1m: weekend days do not count"
         );
     }
 

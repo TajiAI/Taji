@@ -2972,6 +2972,7 @@ seal = [{{ url = "{token}", fields = ["/access_token", "/refresh_token"] }}]
                 400,
                 r#"{"error":"invalid_client","code":"CODE-TEST"}"#,
             ),
+            ("a refusal over a whole grant", 400, SCHWAB_GRANT),
             (
                 "no access token",
                 200,

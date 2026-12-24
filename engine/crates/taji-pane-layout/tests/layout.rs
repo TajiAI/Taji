@@ -718,14 +718,29 @@ fn an_extra_pane_binds_as_the_focused_chart_else_any_chart_else_spy_5m() {
         layout.set_active_pane(focused).unwrap();
         DeskLayout::Grid(layout)
     };
+    // One layout for both: the first chart found is the same whichever is focused.
+    let mut two = Desk::new(laid(Preset::TwoCol, &[1, 2], |id| {
+        if id == 1 {
+            chart("MSFT", Timeframe::OneHour)(id)
+        } else {
+            aapl(id)
+        }
+    }));
+    for (focused, symbol, timeframe) in [
+        (1, "MSFT", Timeframe::OneHour),
+        (2, "AAPL", Timeframe::FiveMinute),
+    ] {
+        let grid = two.layout.as_grid_mut().expect("a grid");
+        grid.set_active_pane(focused).unwrap();
+        let binding = two.resolve_extra_pane_binding();
+        assert_eq!(
+            (binding.symbol, binding.timeframe),
+            (item(symbol), timeframe),
+            "chart {focused} focused"
+        );
+    }
     let no_chart = DeskLayout::Grid(laid(Preset::Single, &[1], stub));
     for (case, layout, symbol, timeframe) in [
-        (
-            "the focused chart",
-            beside_a_chart(1),
-            "MSFT",
-            Timeframe::OneHour,
-        ),
         (
             "any chart, the focused pane none",
             beside_a_chart(2),

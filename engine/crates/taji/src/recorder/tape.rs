@@ -549,15 +549,17 @@ mod tests {
     fn another_products_update_is_ignored() {
         let mut fold = fold(DataProduct::Trades);
         fold.advance(100);
-        fold.apply(&quote(103 * NS - 3, 1));
+        // Read, it would write the seconds before its own.
+        assert_eq!(fold.apply(&quote(103 * NS - 3, 1)).len(), 0);
         assert!(
             fold.advance(103)
                 .iter()
                 .all(|row| json(row) == json!({"n": 0}))
         );
         let mut fold = self::fold(DataProduct::Quotes);
-        fold.apply(&print(100 * NS, 1, 1, 1));
-        assert!(fold.advance(102).is_empty());
+        fold.apply(&quote(100 * NS, 1));
+        assert_eq!(fold.apply(&print(103 * NS, 1, 1, 1)).len(), 0);
+        assert_eq!(fold.advance(103).len(), 3, "the standing quote's seconds");
     }
 
     fn fed(product: DataProduct, provider: ProviderId) -> (taji_plugin::vendor::TickTx, Feed) {

@@ -1084,6 +1084,28 @@ mod tests {
                 Err(UnlockError::Locked)
             );
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            unlock_at(dir, &minted).expect("unlocked");
+            let open = session();
+            let path = dir.join(VAULT_FILE);
+            std::fs::remove_file(&path).unwrap();
+            let fifo = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: mkfifo(2) on a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            std::thread::spawn(move || {
+                // Opens once the proof reads the file, past its first look at the lock.
+                let mut proving = std::fs::File::options().write(true).open(path).unwrap();
+                lock_session();
+                std::io::Write::write_all(&mut proving, &file).unwrap();
+            });
+            assert_eq!(
+                proof(dir, open, &minted),
+                Err(UnlockError::Locked),
+                "locked during the proof"
+            );
+        }
         lock_session();
     }
 

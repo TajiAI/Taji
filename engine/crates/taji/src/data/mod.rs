@@ -5108,7 +5108,7 @@ pub(crate) mod static_pipeline_tests {
         first.ends();
         joiner.ends();
         let mut again = rig.socket("equity:AAPL");
-        again.until("load", loaded);
+        again.until("liveness", live);
         asked_once("a revisit within the linger");
         assert!(rig.vendor.left().is_empty(), "let go within the linger");
 
