@@ -108,17 +108,14 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ## [0.5.4] - 2026-12-24
 
-Order fixes. Update before you trade real money: when a venue's answer to an order was lost (a timeout, a dropped connection), 0.5.3 called the order refused though it may have been working. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+Fixes since 0.5.3. Orders, brackets and exits work as in 0.5.3, but for Interactive Brokers contracts quoted in cents; Known limits names order faults both versions have. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
 
 ### Changed
 
-- An outcome for an order whose answer never came is of kind `refused` and titled `… order unconfirmed on …`; it was `rejected`, though the order may be working. No schema change.
 - Plugin contract 0.4.0, additive: `HelloAnswer.replay` is `true` where `taji plugin check` plays a plugin's feeds from fixtures, and the kits read it as `replay`: such a run waits for a batch, never for a clock.
 
 ### Fixed
 
-- A bracket whose entry's answer is lost keeps its stop and target while Taji looks for the entry; 0.5.3 dropped both and left the ticket ready to send again. Where Taji can't tell whether the venue has it, a notice says so, names the exits that are off, and asks you to check the venue's orders before sending again.
-- Dragging a stop or target of an armed plan with more than one pair never drops another pair: where Taji held a pair, dragging one target past another, or any leg of a pair the venue had refused, took its stop and target off the plan, which still read armed.
 - `taji plugin check` on the order-flow plugin gives the same rows on a slow machine; it could fail there on rows the plugin had stopped waiting for.
 - An IBKR contract quoted in cents (corn) reads its multiplier, ticks and strikes in cents too; a point was worth 100 times too much, and an option at the listed strike was refused.
 - The window waits for a first start that takes over a minute, up to five; it said "Taji did not open".
@@ -128,7 +125,8 @@ Order fixes. Update before you trade real money: when a venue's answer to an ord
 ### Known limits
 
 - [0.5.1's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.1) still hold.
-- At Schwab, Robinhood and TradeStation an entry whose answer is lost cannot be found by reference, since the venue's list carries none of Taji's: check the venue before sending again.
+- When a venue's answer to an order is lost (a timeout, a dropped connection), Taji calls the order rejected though it may be working. A bracket then drops its stop and target and leaves its ticket ready to send again. Check the venue's orders before sending again; at Schwab, Robinhood and TradeStation Taji cannot find the order by reference later either.
+- Where Taji holds an armed plan's exits itself, dragging one target past another, or any leg of a pair the venue refused, can take another pair's stop and target off the plan, which still reads armed. Check the plan's lines after such a drag.
 - Where a venue never answers for an exit, check that account's orders there. Until you do, arming the plan again can send a second exit over the same shares, closing the position from Taji can be refused, and a moved stop can read Working with nothing resting.
 - Quitting or crashing while a bracket's entry is on its way can bring its ticket back at the next start, ready to send: check the venue first. One while an order is being moved can leave the moved order working with no plan over it.
 - A bracket that replaces a resting entry cancels that entry first; where the bracket is then refused, neither is left working.
