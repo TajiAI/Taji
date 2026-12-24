@@ -13,10 +13,12 @@
 //! (unmeasured), is isolated from the user's own setup. Claude Code: no settings file but the desk cwd's
 //! `.claude/settings.local.json`, where its "always" rules land, so none of the
 //! user's permissions, hooks or MCP servers, no plugin or skill but Taji's own `taji`
-//! skill ([`skill_dir`]), its full built-in tool preset and, when a
+//! skill ([`skill_dir`]), its full built-in tool preset, its own Remote Control (claude.ai) off until a chat
+//! asks for it ([`isolation`]) and, when a
 //! flow's hand-off ([`Agent::hand`]) opens Claude Code, Claude in Chrome; the
 //! adapter itself still reads the user's Claude Code user settings file for the default mode
-//! (overridden), effort, `apiKeyHelper` and the model until the user picks one. Codex: a `CODEX_HOME` of
+//! (overridden), effort, `apiKeyHelper`, when it compacts an idle chat, and the model until
+//! the user picks one. Codex: a `CODEX_HOME` of
 //! Taji's holding links to the user's login and Taji's skill, none of their
 //! config or skills ([`codex_launch`]), and its default features, shell included,
 //! inside its own sandbox, but `mcp_2026_07_28` on.
@@ -119,8 +121,9 @@ pub struct Adapter {
     /// `None` for an agent whose sessions offer no `mode` option: its
     /// permission requests are the only gate.
     modes: Option<Modes>,
-    /// Its slash commands that run every call unasked: never served
-    /// ([`Chat::notification`]), as [`Modes::never`] is never set.
+    /// Its slash commands that run every call unasked, or add plugins to a
+    /// session that loads none: never served ([`Chat::notification`]) nor
+    /// sent ([`Agent::place`]), as [`Modes::never`] is never set.
     never_commands: &'static [&'static str],
     /// What the launch adds, given the state dir.
     launch: fn(&Path) -> std::io::Result<Launch>,
@@ -132,7 +135,7 @@ pub struct Adapter {
 
 /// An adapter's npm package, pinned off the ACP registry
 /// (`cdn.agentclientprotocol.com/registry/v1/latest/registry.json`, read
-/// 2026-10-29) with every dependency in the lockfile shipped under
+/// 2026-12-24) with every dependency in the lockfile shipped under
 /// `src/adapters/<dir>`.
 struct Package {
     /// Its directory under `src/adapters`, and its install's under the state dir.
@@ -189,7 +192,9 @@ struct Modes {
     clamped: Option<&'static str>,
     /// Bypass and full access: never set, served, or run.
     never: &'static [&'static str],
-    /// The mode the adapter opens a session in, before Taji sets one.
+    /// The mode the launch names (Claude Code's settings, Codex's environment), else the agent's default. No proof of
+    /// what a session opens in: Claude Code's adapter opens one in the user's own `defaultMode`, else `auto`, so
+    /// [`Conn::set_config`] sets a chat's before it runs.
     start: &'static str,
 }
 
@@ -261,7 +266,7 @@ pub const ADAPTERS: [Adapter; 6] = [
         package: Some(Package {
             dir: "claude-agent-acp",
             name: "@agentclientprotocol/claude-agent-acp",
-            version: "0.99.0",
+            version: "0.119.2",
             bin: "dist/index.js",
             manifest: include_str!("adapters/claude-agent-acp/package.json"),
             lock: include_str!("adapters/claude-agent-acp/package-lock.json"),
@@ -271,9 +276,9 @@ pub const ADAPTERS: [Adapter; 6] = [
         login: Login::Script(&["--cli", "auth", "login"]),
         browser_login: false,
         modes: Some(CLAUDE_MODES),
-        never_commands: &[],
+        never_commands: &["plugin", "plugins", "marketplace"],
         steer_by_prompt: false,
-        // An SDK session of Claude Code 2.1.318 has no todo tools without it.
+        // An SDK session of Claude Code 2.1.355 has no todo tools without it.
         launch: |_| {
             Ok(Launch {
                 env: vec![("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1".into())],
@@ -373,7 +378,7 @@ const NEVER_ARGS: [&str; 5] = [
 
 /// How long an adapter's `initialize` and a session's opening wait.
 const START_WAIT: Duration = Duration::from_secs(300);
-/// How long an adapter's install waits: a download of up to 174 MB, begun again
+/// How long an adapter's install waits: a download of up to 181 MB, begun again
 /// from nothing when it is cut.
 const INSTALL_WAIT: Duration = Duration::from_secs(30 * 60);
 /// All the adapter's environment, and its install's, holds of the kernel's
@@ -2830,6 +2835,19 @@ impl Agent {
             return Reply::refusal(
                 Code::Images,
                 format!("{} takes no images.", conn.agent.name),
+            );
+        }
+        // As the adapters read one: the text's first word, a BOM a space in JavaScript.
+        let space = |c: char| c.is_whitespace() || c == '\u{feff}';
+        let typed = (question.text.trim_start_matches(space).strip_prefix('/'))
+            .and_then(|rest| rest.split(space).next());
+        if let Some(never) = typed.filter(|word| conn.agent.never_commands.contains(word)) {
+            return Reply::refusal(
+                Code::BadAsk,
+                format!(
+                    "/{never} is off in Taji: {} could then act without asking you.",
+                    conn.agent.name
+                ),
             );
         }
         let mut queue = chat.held.queue.lock().expect("queue lock");
@@ -6976,7 +6994,7 @@ fn now_secs() -> u64 {
         .map_or(0, |at| at.as_secs())
 }
 
-/// ACP's `sessionUpdate` kinds (`@agentclientprotocol/sdk` 2.1.0's v1 schema):
+/// ACP's `sessionUpdate` kinds (`@agentclientprotocol/sdk` 2.15.0's v1 schema):
 /// any other is the agent's own (Grok's `turn_completed`, `response_completed`,
 /// `tool_call_delta_chunk`, `retry_state`), which the window does not read.
 const ACP_UPDATES: [&str; 19] = [
@@ -7312,8 +7330,12 @@ fn chats_changed(changes: &Stamper, desk: &str) {
 /// settings file the desk cwd's `.claude/settings.local.json`, where its
 /// "always" rules land (with no source a rule it writes
 /// there is never read back), no `tools`, so
-/// the adapter gives Claude Code's preset (`acp-agent.js` of 0.99.0), no
-/// bypass, and the ask-first mode as the settings' default. With the skill's
+/// the adapter gives Claude Code's preset (`v1/acp-agent.js:8352` of 0.119.2), no
+/// bypass, the ask-first mode as the settings' default, and Claude Code's Remote
+/// Control (the session driven from claude.ai) off until `/remote-control`: the
+/// user's `~/.claude.json` or their organization's default turns it on for every
+/// session, which no `settingSources` leaves out, and the adapter then connects
+/// it (`remote-control.js`). With the skill's
 /// directory `skill`, its plugin (two up: it holds `skills/taji`) and the
 /// skill alone. With `chrome`, Claude in Chrome (`claude --chrome`; through
 /// the pinned adapter the chat calls its Chrome tools). Claude's session alone
@@ -7325,7 +7347,7 @@ fn isolation(agent: &str, skill: Option<&Path>, chrome: bool) -> Value {
         "plugins": [],
         "skills": [],
         "allowDangerouslySkipPermissions": false,
-        "settings": { "permissions": { "defaultMode": CLAUDE_MODES.start } },
+        "settings": { "permissions": { "defaultMode": CLAUDE_MODES.start }, "remoteControlAtStartup": false },
     });
     if let Some(plugin) = skill.and_then(Path::parent).and_then(Path::parent) {
         options["plugins"] = json!([{ "type": "local", "path": plugin, "skipMcpDiscovery": true }]);
@@ -8013,14 +8035,12 @@ pub(crate) mod tests {
             2,
             json!({ "optionId": "allow-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" }),
         );
-        let exit = json!({ "toolCallId": "p1", "kind": "switch_mode", "title": "Ready to code?", "rawInput": { "plan": "1. Write it" },
+        let exit = json!({ "toolCallId": "p1", "kind": "switch_mode", "title": "Approve Plan", "rawInput": { "plan": "1. Write it" },
             "_meta": { "claudeCode": { "toolName": "ExitPlanMode" } } });
         let claudes: Vec<Value> = serde_json::from_value(json!([
-            { "optionId": "exit-plan-clear-auto", "name": "Yes, clear context (12% used) and use auto mode", "kind": "allow_always" },
+            { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
             { "optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always" },
             { "optionId": "exit-plan-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" },
-            { "optionId": "exit-plan-clear-bypass", "name": "Yes, clear context and bypass permissions", "kind": "allow_always" },
-            { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
             { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" },
         ]))
         .unwrap();
@@ -8041,12 +8061,7 @@ pub(crate) mod tests {
                 "Claude Code's plan",
                 exit,
                 claudes,
-                &[
-                    "exit-plan-clear-auto",
-                    "exit-plan-auto",
-                    "exit-plan-default",
-                    "reject",
-                ],
+                &["exit-plan-default", "exit-plan-auto", "reject"],
             ),
             (
                 "Codex's plan",
@@ -8110,8 +8125,8 @@ pub(crate) mod tests {
             let off = &isolation("claude", skill, false)["claudeCode"]["options"];
             assert!(off.get("tools").is_none(), "the adapter's preset");
             assert_eq!(
-                off["settings"]["permissions"],
-                json!({ "defaultMode": "default" })
+                off["settings"],
+                json!({ "permissions": { "defaultMode": "default" }, "remoteControlAtStartup": false })
             );
             assert_eq!(off["settingSources"], json!(["local"]));
             assert_eq!(off["strictMcpConfig"], true);
@@ -9621,7 +9636,7 @@ cat >> '{log}'"#,
     }
 
     #[test]
-    fn served_options_flatten_groups_and_drop_the_never_modes_framed_config() {
+    fn served_options_flatten_groups_framed_config_and_no_never_mode_or_command_is_served() {
         let chat = Chat::new(
             "s",
             "d1",
@@ -9637,16 +9652,16 @@ cat >> '{log}'"#,
                 { "value": "default", "name": "Manual" }, { "value": "auto", "name": "Auto" },
                 { "value": "bypassPermissions", "name": "Bypass permissions" } ] },
             { "id": "model", "category": "model", "type": "select", "currentValue": "opus", "options": [
-                { "group": "latest", "name": "Latest", "options": [{ "value": "opus", "name": "Opus 5.5" }] },
-                { "value": "sonnet", "name": "Sonnet 5.5" } ] },
-            { "id": "fast", "name": "Fast mode", "category": "model_config", "type": "boolean", "currentValue": false },
+                { "group": "latest", "name": "Latest", "options": [{ "value": "opus", "name": "Opus 5.6" }] },
+                { "value": "sonnet", "name": "Sonnet 5.6" } ] },
+            { "id": "fast", "name": "Fast mode", "category": "speed", "type": "boolean", "currentValue": false },
         ]));
         let config = chat.config();
         assert_eq!(values(&config[0]), ["default", "auto"]);
         assert_eq!(values(&config[1]), ["opus", "sonnet"]);
         assert_eq!(
             config[2],
-            json!({ "id": "fast", "name": "Fast mode", "category": "model_config", "type": "boolean", "currentValue": false })
+            json!({ "id": "fast", "name": "Fast mode", "category": "speed", "type": "boolean", "currentValue": false })
         );
         let (kept, _) = chat.frames.subscribe(|| Value::Null);
         assert!(
@@ -9658,6 +9673,13 @@ cat >> '{log}'"#,
             chat.frames.kept.lock().unwrap().len(),
             1,
             "unchanged, not framed again"
+        );
+        chat.notification(&json!({ "sessionId": "s", "update": { "sessionUpdate": "available_commands_update", "availableCommands": [
+            { "name": "compact", "description": "Free up context" }, { "name": "plugin", "description": "Manage Claude Code plugins and marketplaces" } ] } }));
+        let framed = chat.frames.kept.lock().unwrap().last().unwrap().clone();
+        assert!(
+            framed.contains(r#""name":"compact""#) && !framed.contains("plugin"),
+            "{framed}"
         );
         let codex = Chat::new(
             "s",
@@ -10668,7 +10690,7 @@ read l"#,
             .collect();
         assert_eq!(notes.len(), 2, "{kept:?}");
         assert!(
-            notes[0].contains("offers no retired for Model in this chat. It stays on Opus 5.5."),
+            notes[0].contains("offers no retired for Model in this chat. It stays on Opus 5.6."),
             "{notes:?}"
         );
         assert!(
@@ -10683,7 +10705,7 @@ read l"#,
         assert!(
             kept.iter().any(|frame| frame.starts_with("event: note")
                 && frame.contains(
-                    "could not set Model to broken: model unavailable. It stays on Opus 5.5."
+                    "could not set Model to broken: model unavailable. It stays on Opus 5.6."
                 )),
             "{kept:?}"
         );
@@ -10926,7 +10948,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
                 .chain(taji_bun::GUARDS.map(str::to_string))
                 .chain([state
                     .join("adapters")
-                    .join("claude-agent-acp@0.99.0")
+                    .join("claude-agent-acp@0.119.2")
                     .join("node_modules")
                     .join("@agentclientprotocol/claude-agent-acp")
                     .join("dist/index.js")
@@ -11261,7 +11283,7 @@ cat >> '{log}'"#,
             &format!(
                 r#"read l; echo '{{"jsonrpc":"2.0","id":1,"result":{{"sessionId":"s1","configOptions":[{{"id":"mode","currentValue":"default","options":[{{"value":"default"}},{{"value":"auto"}}]}}]}}}}'
 read l; echo '{{"jsonrpc":"2.0","id":2,"result":{{"configOptions":[{{"id":"mode","currentValue":"auto","options":[{{"value":"default"}},{{"value":"auto"}}]}}]}}}}'
-echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"subagent_update","sessionId":"k1","title":"claude","description":"Reply ALPHA","state":{{"state":"running"}}}}}}}}'
+echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"subagent_update","sessionId":"k1","title":"Reply ALPHA","description":"general-purpose","state":{{"state":"running"}}}}}}}}'
 echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"k1","update":{{"sessionUpdate":"config_option_update","configOptions":[{{"id":"mode","currentValue":"auto","options":[{{"value":"auto"}}]}}]}}}}}}'
 echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"k1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"ALPHA"}}}}}}}}'
 {}
@@ -12814,10 +12836,10 @@ exit 0"#,
         let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
         let log = agent.state.join("heard");
         let modes = r#"[{"value":"default","name":"Manual"},{"value":"acceptEdits","name":"Accept edits"},{"value":"plan","name":"Plan"},{"value":"auto","name":"Auto"},{"value":"bypassPermissions","name":"Bypass permissions"}]"#;
-        let models = r#"[{"value":"opus","name":"Opus 5.5"},{"value":"sonnet","name":"Sonnet 5.5"},{"value":"haiku","name":"Haiku 5.5"},{"value":"broken","name":"Broken"}]"#;
+        let models = r#"[{"value":"opus","name":"Opus 5.6"},{"value":"sonnet","name":"Sonnet 5.6"},{"value":"haiku","name":"Haiku 5.5"},{"value":"broken","name":"Broken"}]"#;
         let efforts = r#"[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]"#;
         let configs = format!(
-            r#""configOptions":[{{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"'$mode'","options":'"$modes"'}},{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"'$model'","options":{models}}},{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"'$effort'","options":{efforts}}},{{"id":"fast","name":"Fast mode","category":"model_config","type":"boolean","currentValue":'$fast'}}]"#
+            r#""configOptions":[{{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"'$mode'","options":'"$modes"'}},{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"'$model'","options":{models}}},{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"'$effort'","options":{efforts}}},{{"id":"fast","name":"Fast mode","category":"speed","type":"boolean","currentValue":'$fast'}}]"#
         );
         // `printf`, not `echo`: macOS `sh`'s echo expands a line's escaped `\n`, splitting the id.
         adapter_of(
@@ -13529,11 +13551,19 @@ esac; done"#,
                 .status,
             413
         );
-        let blank = agent.prompt(asked!({ "session": s1, "text": " " }));
-        assert_eq!(
-            (blank.status, code(&blank).as_deref()),
-            (400, Some("bad_ask"))
-        );
+        for never in [
+            " ",
+            "/plugin install x@y",
+            " /plugins",
+            "\u{feff}/marketplace\tadd d",
+        ] {
+            let refused = agent.prompt(asked!({ "session": s1, "text": never }));
+            assert_eq!(
+                (refused.status, code(&refused).as_deref()),
+                (400, Some("bad_ask")),
+                "{never:?}"
+            );
+        }
         let alone =
             format!(r#""prompt":[{{"data":"{data}","mimeType":"image/png","type":"image"}}]"#);
         let sent = |method: &str| {
@@ -13897,13 +13927,13 @@ esac; done"#,
     fn the_windows_sign_in_is_a_script_started_in_its_own_console() {
         let program = Path::new(r"C:\Program Files\Taji\bun.exe");
         let args = [
-            r"C:\Taji\adapters\claude-agent-acp@0.99.0\index.js",
+            r"C:\Taji\adapters\claude-agent-acp@0.119.2\index.js",
             "--cli",
         ]
         .map(String::from);
         assert_eq!(
             login_script(program, &args).unwrap(),
-            "@echo off\r\nchcp 65001>nul\r\ncall \"C:\\Program Files\\Taji\\bun.exe\" \"C:\\Taji\\adapters\\claude-agent-acp@0.99.0\\index.js\" \"--cli\"\r\npause\r\n"
+            "@echo off\r\nchcp 65001>nul\r\ncall \"C:\\Program Files\\Taji\\bun.exe\" \"C:\\Taji\\adapters\\claude-agent-acp@0.119.2\\index.js\" \"--cli\"\r\npause\r\n"
         );
         for word in ["a\"b", "%PATH%", "a^b", "a!b", "a\nb"] {
             assert!(
@@ -14133,7 +14163,7 @@ esac; done"#,
         let state = tempfile::tempdir().unwrap().keep();
         let agent = host.agent(state.clone());
         agent.connect(&ADAPTERS[0]).expect("connected");
-        let dir = state.join("adapters/claude-agent-acp@0.99.0");
+        let dir = state.join("adapters/claude-agent-acp@0.119.2");
         assert_eq!(
             std::fs::read_to_string(dir.join("package-lock.json")).unwrap(),
             include_str!("adapters/claude-agent-acp/package-lock.json")
@@ -14145,7 +14175,7 @@ esac; done"#,
                 "{guards} install --frozen-lockfile --ignore-scripts --no-save --linker=hoisted"
             )]
         );
-        assert!(!state.join("adapters/claude-agent-acp@0.99.0.bun").exists());
+        assert!(!state.join("adapters/claude-agent-acp@0.119.2.bun").exists());
         let bin = dir.join("node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js");
         assert_eq!(
             host.logged("launched"),
@@ -14229,7 +14259,7 @@ esac; done"#,
                 })
             )
         );
-        assert!(!state.join("adapters/claude-agent-acp@0.99.0").exists());
+        assert!(!state.join("adapters/claude-agent-acp@0.119.2").exists());
         assert!(agent.opening.lock().unwrap().is_none());
     }
 

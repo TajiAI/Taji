@@ -72,7 +72,7 @@ export function said(session: string) {
     called: (id: string, tool: string, input: object, answer?: object): [Frame, Frame] => {
       const name = `mcp__taji__${tool}`;
       return [
-        update({ sessionUpdate: "tool_call", toolCallId: id, title: name, status: "pending", rawInput: input, _meta: { claudeCode: { toolName: name } } }),
+        update({ sessionUpdate: "tool_call", toolCallId: id, title: `taji: ${tool}`, status: "pending", rawInput: input, _meta: { claudeCode: { toolName: name } } }),
         update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", content: [{ type: "content", content: { type: "text", text: JSON.stringify(answer ?? {}) } }] }),
       ];
     },

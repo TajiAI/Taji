@@ -30,7 +30,7 @@ import { VoiceLayer, VoiceNotice, VoiceToggle } from "./VoiceLayer";
 import VoiceCard from "./VoiceCard";
 import { VoiceBar, VoiceDock } from "./VoiceBar";
 import { tokens, type Command, type Option, type Picture, type Queued, type Usage } from "./transcript";
-import { ModelPicker, ModePicker, modeRows, nextMode, type Config, type Sets } from "./Options";
+import { MODEL_OPTIONS, ModelPicker, ModePicker, modeRows, nextMode, type Config, type Sets } from "./Options";
 import type { ChatState, Chip, Offer } from "./Chat";
 import { chatsOf, type Chat } from "./chats";
 import FlowCard from "./FlowCard";
@@ -88,7 +88,7 @@ const OWN: { name: Own; description: string }[] = [
 ];
 
 /** The config option `/fast` toggles: the model's fast switch, where the agent offers one. */
-const fastOf = (config: Config) => config.find((one) => one.category === "model_config" && one.id.startsWith("fast"));
+const fastOf = (config: Config) => config.find((one) => MODEL_OPTIONS.includes(one.category ?? "") && one.id.startsWith("fast"));
 /** The sets `/fast` and `/plan` take; null where the agent offers no such option. */
 export function ownSets(name: "fast" | "plan", config: Config): Sets | null {
   if (name === "plan") return modeRows(config).rows.find((row) => row.value === "plan")?.sets ?? null;

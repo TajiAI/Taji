@@ -18,7 +18,7 @@ const { default: Chat, useChat } = await import("./Chat");
 
 const update = (one: object) => ({ update: one });
 const done = (id: string, route: string, body: object, answer: object) => [
-  update({ sessionUpdate: "tool_call", toolCallId: id, title: "mcp__taji__call", status: "pending", rawInput: { route, body }, _meta: { claudeCode: { toolName: "mcp__taji__call" } } }),
+  update({ sessionUpdate: "tool_call", toolCallId: id, title: "taji: call", status: "pending", rawInput: { route, body }, _meta: { claudeCode: { toolName: "mcp__taji__call" } } }),
   update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", content: [{ type: "content", content: { type: "text", text: JSON.stringify(answer) } }] }),
 ];
 const acted = (call: string) => ({ kind: "acted", call, desk: "d1", node: "desk/d1/layout" });

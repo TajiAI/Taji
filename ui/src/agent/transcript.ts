@@ -102,7 +102,7 @@ export type Tool = {
   exit?: number | null;
 };
 
-/** ACP's `PlanEntry`: Claude Code's TodoWrite (claude-agent-acp tools.js:22-28), Codex's `update_plan`. */
+/** ACP's `PlanEntry`: Claude Code's to-do list (claude-agent-acp plans.js:26-28), Codex's `update_plan`. */
 export type PlanEntry = { content: string; status: "pending" | "in_progress" | "completed"; priority: "high" | "medium" | "low" };
 
 /** `waiting` is ACP's `requires_action` (its card waits); an end no stop reason explains (`idle` bare, `unknown`,
@@ -112,14 +112,15 @@ const stateOf = ({ state, stopReason }: { state: string; stopReason?: string }):
   state === "running" ? "running" : state === "requires_action" ? "waiting" : stopReason === "error" ? "failed" : stopReason === "cancelled" ? "cancelled" : "done";
 
 /**
- * A subagent as its agent reports it (ACP's `subagent_update`, merged): `title` Claude's agent type
- * or Codex's name, `task` Claude's description or the task it was sent, `result` what it sent back (Claude's
- * `session_message`, Codex's own message chunks), `started`/`ended` the kernel's `at` stamps, `cancel` whether it may be
+ * A subagent as its agent reports it (ACP's `subagent_update`, merged): `title` Claude's name or short description of it,
+ * or Codex's name, `role` its type as `description` says it, `task` what it was sent, `result` what it sent back
+ * (Claude's `session_message`, its own message chunks), `started`/`ended` the kernel's `at` stamps, `cancel` whether it may be
  * stopped now.
  */
 export type Subagent = {
   id: string;
   title?: string;
+  role?: string;
   task?: string;
   state: SubagentState;
   result: string;
@@ -441,8 +442,9 @@ export function diffLines(before: string | null | undefined, after: string): Dif
   return out;
 }
 
-/** A text wholly inside one fence: its language and its inside. Claude sends a command's output as ```console. */
-const FENCED = /^```(\w*)\n([\s\S]*)\n```$/;
+/** A text wholly inside one fence: the fence, its language and its inside. Claude sends a command's output as ```console,
+ *  the fence longer than any the output holds. */
+const FENCED = /^(`{3,})(\w*)\n([\s\S]*)\n\1$/;
 
 /** The text of an MCP result as Codex reports it (`rawOutput = {result, error}`): its text blocks, else its error. */
 function mcpText(raw: unknown): string | undefined {
@@ -472,8 +474,8 @@ export function output(tool: Tool): Output {
   for (const item of tool.content ?? []) {
     if (item.type === "content" && item.content.type === "text" && item.content.text) {
       const fenced = FENCED.exec(item.content.text);
-      if (fenced?.[1] === "console") out.console = fenced[2];
-      else texts.push(fenced ? fenced[2]! : item.content.text);
+      if (fenced?.[2] === "console") out.console = fenced[3];
+      else texts.push(fenced ? fenced[3]! : item.content.text);
     }
   }
   if (tool.output) out.console = tool.output;
@@ -598,6 +600,13 @@ function changed(at: Transcript, id: string, change: (agent: Subagent) => Subage
   };
 }
 
+/** What a subagent's row says: its title beside its type where its agent gives one, else what it was sent beside its name.
+ *  `claude`, Claude Code's catch-all type, names nothing and is not shown. */
+export const subagentLabels = ({ title, role, task }: Pick<Subagent, "title" | "role" | "task">) => ({
+  label: (role ? title : (task ?? title)) ?? "Subagent",
+  meta: role === "claude" ? undefined : (role ?? (task ? title : undefined)),
+});
+
 /** A `subagent_update` merged into its subagent, a new one joining the turn's list (one per turn, where the first came). */
 function spawned(at: Transcript, update: Update, stamp: number | undefined): Transcript {
   const id = update.sessionId!;
@@ -606,7 +615,7 @@ function spawned(at: Transcript, update: Update, stamp: number | undefined): Tra
       ...was,
       ...(update.state && { state: stateOf(update.state) }),
       ...(update.title != null && { title: update.title }),
-      ...(update.description != null && { task: update.description }),
+      ...(update.description != null && { role: update.description }),
       ...(update.capabilities && { cancel: Boolean(update.capabilities.cancel) }),
       ...(was.started === undefined && stamp !== undefined && { started: stamp }),
     };

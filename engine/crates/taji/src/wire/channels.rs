@@ -2287,12 +2287,11 @@ mod tests {
     fn a_plan_card() -> Vec<Said> {
         let frame = |event: &str, data: Value| format!("event: {event}\ndata: {data}\n\n");
         let options = json!([
-            { "optionId": "exit-plan-clear-auto", "name": "Yes, clear context (12% used) and use auto mode", "kind": "allow_always" },
-            { "optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always" },
             { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
+            { "optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always" },
             { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" },
         ]);
-        let call = json!({ "toolCallId": "p1", "kind": "switch_mode", "title": "Ready to code?",
+        let call = json!({ "toolCallId": "p1", "kind": "switch_mode", "title": "Approve Plan",
             "rawInput": { "plan": "1. Write it" }, "_meta": { "claudeCode": { "toolName": "ExitPlanMode" } } });
         let mut relay = crate::agent::Relay::new("claude");
         [

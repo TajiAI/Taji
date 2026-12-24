@@ -1,7 +1,7 @@
 // The film's scripted agent: an ACP adapter over stdio that the kernel starts as Antigravity's `agy` (the harness's shim
 // leads the kernel's PATH), so no model runs. A prompt plays the calls `act` left in `<dir>/calls.json`, each posted as
 // the MCP bridge posts it (the session's `taji` server env: its port, state dir's `agent-token`, `x-taji-chat`) and
-// reported in Claude Code's adapter's shape for a Taji MCP tool call (claude-agent-acp 0.99.0
+// reported in Claude Code's adapter's shape for a Taji MCP tool call (claude-agent-acp 0.119.2
 // `dist/tool-calls/renderer.js` `toolCall`, `refinement`, `result`; `agent.rs` `taji_tool`). Each turn's answers go to
 // `<dir>/answers.json`. A prompt with no calls waiting (an ask pressed on the page) gets one text reply.
 //
@@ -64,13 +64,15 @@ async function play(sessionId: string, list: Call[]): Promise<Answer[]> {
   for (const { route, body } of list) {
     await Bun.sleep(THINK_MS);
     const toolCallId = `toolu_film_${++calls}`;
-    const toolName = `mcp__taji__${await toolOf(bridge, route)}`;
+    const tool = await toolOf(bridge, route);
+    const toolName = `mcp__taji__${tool}`;
+    const title = `taji: ${tool}`;
     const _meta = { claudeCode: { toolName } };
     const post = route.startsWith("verb/");
     const input = post ? { route, body: body ?? {} } : { route };
     // The stream's start, its input not yet in; then the complete input; then the result.
-    update(sessionId, { _meta, toolCallId, sessionUpdate: "tool_call", name: toolName, rawInput: {}, status: "pending", title: toolName, kind: "other", content: [] });
-    update(sessionId, { _meta, toolCallId, sessionUpdate: "tool_call_update", rawInput: input, title: toolName, kind: "other", content: [] });
+    update(sessionId, { _meta, toolCallId, sessionUpdate: "tool_call", name: toolName, rawInput: {}, status: "pending", title, kind: "other", content: [] });
+    update(sessionId, { _meta, toolCallId, sessionUpdate: "tool_call_update", rawInput: input });
     const response = await fetch(`http://127.0.0.1:${bridge.port}/${route}`, {
       method: post ? "POST" : "GET",
       headers: headersOf(bridge),
@@ -101,7 +103,7 @@ async function answer({ id, method, params = {} }: Rpc): Promise<void> {
       const sessionId = String(params.sessionId);
       const file = join(dir!, "calls.json");
       // No calls waiting: a person's words (an ask pressed on the takeaway), so a turn of one reply and no tool call,
-      // its text as Claude Code's adapter sends it (claude-agent-acp 0.99.0 `dist/acp-agent.js:10497-10504`); no answers.
+      // its text as Claude Code's adapter sends it (claude-agent-acp 0.119.2 `dist/sdk-to-acp.js:196-206`); no answers.
       if (!existsSync(file)) {
         await Bun.sleep(THINK_MS);
         update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: REPLY } });

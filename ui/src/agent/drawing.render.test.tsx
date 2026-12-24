@@ -93,7 +93,7 @@ const view = (...labels: string[]): Shape => ({ title: "Gap days", root: { type:
 const landed = (pane = 10, props = view("a", "b", "c")) => answer(pane, "taji.view", props, props.title!);
 
 const update = (one: object): [string, unknown] => ["update", { sessionId: "s1", update: one }];
-const begun = (id: string) => update({ sessionUpdate: "tool_call", toolCallId: id, title: "mcp__taji__call", status: "pending", rawInput: {}, _meta: { claudeCode: { toolName: "mcp__taji__call" } } });
+const begun = (id: string) => update({ sessionUpdate: "tool_call", toolCallId: id, title: "taji: call", status: "pending", rawInput: {}, _meta: { claudeCode: { toolName: "mcp__taji__call" } } });
 /** The kernel's frame of call `id` as far as it is written. */
 const grew = (id: string, props: Shape) => update({ sessionUpdate: "tool_call_update", toolCallId: id, rawInput: { route: `verb/${LAYOUT}/add_pane`, body: { kind: "taji.view", provisional: true, props } } });
 const ended = (id: string, status: "completed" | "failed", pane = 10) =>

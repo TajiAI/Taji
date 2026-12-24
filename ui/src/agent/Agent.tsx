@@ -43,7 +43,7 @@ import type { LayoutNode } from "@taji/kit/shell/layout";
 import "./agent.css";
 import "./kit.css";
 import Corner, { fit, type Size } from "@taji/kit/ui/Corner";
-import { said, type Acts, type Artifact, type CardOrder, type FileDiff, type Mention, type Option, orderWords, type Output, type PlanApproval, type PlanEntry, type Steer, type Subagent, type SubagentState } from "./transcript";
+import { said, type Acts, type Artifact, type CardOrder, type FileDiff, type Mention, type Option, orderWords, type Output, type PlanApproval, type PlanEntry, type Steer, type Subagent, subagentLabels, type SubagentState } from "./transcript";
 import { AttachActs, ComposerChips, ComposerEnd, ComposerOver, ComposerTriggers, drawnComposer, MentionChip, panelKeys } from "./composer";
 import Float, { grow, slide } from "@taji/kit/ui/Float";
 import { PopoverPop, PopoverTrigger } from "@taji/kit/ui/Pop";
@@ -278,7 +278,7 @@ export function ToolCall({ deskId, agent, name, ...props }: ToolCallMessagePartP
       <ToolFallback {...props} work={artifact.work} result={out?.text} argsView={command ?? details} />
       {grants.length > 0 && <PermissionReach className="cp-grants" data-eid="agent.card.grants" reach={grants} />}
       {shell && (
-        // An exit Claude leaves unsaid reads as its own rule does (claude-agent-acp renderer.js:254-257): 1 for a failure, else 0.
+        // An exit Claude leaves unsaid reads as its own rule does (claude-agent-acp renderer.js:283-288): 1 for a failure, else 0.
         <TerminalBlock className="cp-out" data-eid="agent.tool.console" command={(running ?? out)?.command ?? props.toolName} lines={shell} visibleCount={shell.length} done={!running} exitCode={out?.exit ?? (props.isError ? 1 : 0)} maxCollapsedLines={FOLD} />
       )}
       {artifact.diffs?.map((diff, n) => <Diff key={n} diff={diff} />)}
@@ -402,9 +402,7 @@ function SubagentList({ agents }: { agents: Subagent[] }) {
         <TaskCard
           key={agent.id}
           data-eid="agent.subagent"
-          label={agent.task ?? agent.title ?? "Subagent"}
-          // claude-agent-acp titles a subagent by its name or type (`rfdLabels`); an untyped one came titled `claude`.
-          meta={agent.task && agent.title !== "claude" ? agent.title : undefined}
+          {...subagentLabels(agent)}
           state={TASK[agent.state]}
           elapsed={agent.started === undefined ? undefined : elapsedOf((agent.ended ?? now) - agent.started)}
           trailing={busyAgent(agent) && agent.cancel ? <IconAct label="Stop this agent" eid="agent.subagent.stop" icon={Square} onClick={() => void stop(agent.id)} /> : undefined}

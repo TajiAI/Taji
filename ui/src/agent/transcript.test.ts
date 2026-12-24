@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { until } from "@taji/kit/test/until";
 import wire from "../../../schema/wire.json";
-import { asked, contentOf, diffLines, drawingOf, EMPTY, fold, follow, lastPick, messages, orderWords, output, panesNamed, pend, postedOf, questionAt, replayed, retired, said, taken, tokens, toolName, unpend, type Artifact, type CardOrder, type Output, type Phase, type Tool, type Transcript } from "./transcript";
+import { asked, contentOf, diffLines, drawingOf, EMPTY, fold, follow, lastPick, messages, orderWords, output, panesNamed, pend, postedOf, questionAt, replayed, retired, said, subagentLabels, taken, tokens, toolName, unpend, type Artifact, type CardOrder, type Subagent, type Output, type Phase, type Tool, type Transcript } from "./transcript";
 import { workOf } from "./work";
 
 const update = (update: object) => ({ sessionId: "s", update });
@@ -16,7 +16,7 @@ test("chunks of one kind join; a tool row takes its updates by id", () => {
       update({
         sessionUpdate: "tool_call",
         toolCallId: "t1",
-        title: "mcp__taji__read",
+        title: "taji: read",
         status: "pending",
         _meta: { claudeCode: { toolName: "mcp__taji__read" } },
       }),
@@ -307,9 +307,8 @@ test("questions follow the form's required order, the rest in natural order, eac
 
 const planCard = (title: string, plan: string, options: object[]) => ({ request: "8", toolCall: { toolCallId: "p1", title, kind: "switch_mode", rawInput: { plan } }, acts: null, options });
 const exitPlan = [
-  { optionId: "exit-plan-clear-auto", name: "Yes, clear context (12% used) and use auto mode", kind: "allow_always" },
-  { optionId: "exit-plan-auto", name: "Yes, and use auto mode", kind: "allow_always" },
   { optionId: "exit-plan-default", name: "Yes, manually approve edits", kind: "allow_once" },
+  { optionId: "exit-plan-auto", name: "Yes, and use auto mode", kind: "allow_always" },
   { optionId: "reject", name: "No, keep planning", kind: "reject_once" },
 ];
 
@@ -322,7 +321,7 @@ test("a plan card is its own part, never a tool row: its question, the plan unle
   expect(parts()).toEqual([{ type: "data-plan-approval", data: { question: "Approve Plan", text: "## Plan\n1. Write plan.txt", request: "8", options: exitPlan, picked: null } }]);
   expect(messages(at, "claude").at(-1)?.status).toEqual({ type: "requires-action", reason: "interrupt" });
   const approved = fold(at, "answered", { request: "8", option: "exit-plan-default" });
-  expect((messages(approved, "claude").at(-1)!.content as unknown as { data: { picked: unknown } }[])[0]!.data.picked).toEqual(exitPlan[2]);
+  expect((messages(approved, "claude").at(-1)!.content as unknown as { data: { picked: unknown } }[])[0]!.data.picked).toEqual(exitPlan[0]);
   const codex = [
     { optionId: "implement_plan", name: "Yes, implement this plan", kind: "allow_once" },
     { optionId: "revise_plan", name: "No, and tell Codex what to do differently", kind: "reject_once" },
@@ -488,7 +487,7 @@ test("a refused agent verb says the kernel's reason, else its code, and never wo
 });
 
 // Frames as the pinned adapters send them to a client like Taji's (no AIR, no terminal, no `_meta.terminal_output`):
-// Claude `@agentclientprotocol/claude-agent-acp@0.99.0` dist/, Codex `codex-acp` v2.5.0 src/.
+// Claude `@agentclientprotocol/claude-agent-acp@0.119.2` dist/, Codex `codex-acp` v2.5.0 src/.
 const toolOf = (frames: [string, unknown][]) => tool(run(frames));
 const part = (at: Transcript) => messages(at, "claude").at(-1)!.content as unknown as Record<string, unknown>[];
 
@@ -507,13 +506,18 @@ test("a Codex shell command's streamed output and exit code are its console", ()
 });
 
 test("Claude's command output without the terminal capability is a console fence, under its command", () => {
-  // tool-calls/renderer.js:259-272.
-  const bash = toolOf([
-    ["update", update({ sessionUpdate: "tool_call", toolCallId: "b1", kind: "execute", title: "`ls`", status: "pending", _meta: { claudeCode: { toolName: "Bash" } } })],
-    ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "b1", rawInput: { command: "ls", description: "List files" } })],
-    ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "b1", status: "completed", content: [{ type: "content", content: { type: "text", text: "```console\na.txt\nb.txt\n```" } }] })],
-  ]);
-  expect(output(bash)).toEqual({ console: "a.txt\nb.txt", command: "ls" });
+  // tool-calls/renderer.js:295-307, its fence longer than any the output holds (tool-calls/content.js:164-172).
+  for (const [text, console] of [
+    ["```console\na.txt\nb.txt\n```", "a.txt\nb.txt"],
+    ["````console\n# Notes\n```\nls\n```\n````", "# Notes\n```\nls\n```"],
+  ]) {
+    const bash = toolOf([
+      ["update", update({ sessionUpdate: "tool_call", toolCallId: "b1", kind: "execute", title: "ls", status: "pending", _meta: { claudeCode: { toolName: "Bash" } } })],
+      ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "b1", rawInput: { command: "ls", description: "List files" } })],
+      ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "b1", status: "completed", content: [{ type: "content", content: { type: "text", text } }] })],
+    ]);
+    expect(output(bash)).toEqual({ console, command: "ls" });
+  }
 });
 
 test("a patch is a diff per hunk, a new file all added, drawn from its card on and its input's JSON not drawn", () => {
@@ -581,9 +585,9 @@ test("a Taji tool's text result is its text, Codex's in rawOutput and Claude's i
   ]);
   expect(codex.title).toBe("read");
   expect(output(codex)).toEqual({ text: '{"symbol":"SPY"}' });
-  // Claude tool-calls/content.js:46-76 the content, acp-agent.js:10707 the MCP blocks again as rawOutput.
+  // Claude tool-calls/content.js:60-92 the content, tool-calls/renderer.js:342-345 the MCP blocks again as rawOutput.
   const claude = toolOf([
-    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m2", title: "mcp__taji__read", status: "pending", locations: [{ path: "/w" }], _meta: { claudeCode: { toolName: "mcp__taji__read" } } })],
+    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m2", title: "taji: read", status: "pending", locations: [{ path: "/w" }], _meta: { claudeCode: { toolName: "mcp__taji__read" } } })],
     ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "m2", status: "completed", content: [{ type: "content", content: { type: "text", text: "SPY" } }], rawOutput: [{ type: "text", text: "SPY" }] })],
   ]);
   expect(claude.locations).toEqual([{ path: "/w" }]);
@@ -598,7 +602,7 @@ test("a Taji tool's text result is its text, Codex's in rawOutput and Claude's i
 });
 
 test("an image chunk is an image part", () => {
-  // acp-agent.js:10540-10548: base64 `data` and `mimeType`, or a `uri`.
+  // sdk-to-acp.js:209-218: base64 `data` and `mimeType`, or a `uri`.
   const at = run([
     ["update", update({ sessionUpdate: "agent_message_chunk", content: { type: "image", data: "iVBOR", mimeType: "image/png" } })],
     ["update", update({ sessionUpdate: "agent_message_chunk", content: { type: "image", data: "", mimeType: "", uri: "https://x/y.png" } })],
@@ -610,7 +614,7 @@ test("an image chunk is an image part", () => {
 });
 
 test("a notice is a note drawn as a notice, and does not end the turn", () => {
-  // session-notices.js:10-17 (sent once the client advertises `session.notices`, :7-9).
+  // session-notices.js:11-18 (sent once the client advertises `session.notices`, :7-10).
   const at = run([["update", update({ sessionUpdate: "notice", severity: "warning", title: "Auto mode unavailable", description: "This chat asks before each tool." })]]);
   expect(at.items.at(-1)).toEqual({ kind: "note", text: "Auto mode unavailable", severity: "warning", description: "This chat asks before each tool." });
   expect(part(at)).toEqual([{ type: "data-notice", data: { severity: "warning", title: "Auto mode unavailable", description: "This chat asks before each tool." } }]);
@@ -646,7 +650,7 @@ test("a reopened chat's replayed tool calls fold as the live ones did", () => {
   expect(part(run(frames, EMPTY))).toMatchObject([{ type: "tool-call", toolName: "ls", result: { console: "a.txt\n", exit: 2 } }]);
 });
 
-// Claude Code's TodoWrite as a `plan` update, sent whole each time (claude-agent-acp tools.js:22-28, acp-agent.js:2586).
+// Claude Code's to-do list as a `plan` update, sent whole each time (claude-agent-acp plans.js:26-28).
 const plan = (...statuses: string[]) => update({ sessionUpdate: "plan", entries: statuses.map((status, n) => ({ content: `Step ${n + 1}`, status, priority: "medium" })) });
 
 test("a plan folds to one item; a second in the turn replaces it in place, and an empty one removes it", () => {
@@ -718,11 +722,11 @@ const between = (from: string, to: string, text: string, on: string) => ({
   update: { sessionUpdate: "session_message", messageId: "toolu_1", senderSessionId: from, recipientSessionId: to, content: [{ type: "text", text }] },
 });
 
-test("Claude's subagents fold into the turn's one list: task, state, times, and the result its message sent back", () => {
+test("Claude's subagents fold into the turn's one list: title, type, task, state, times, and the result its message sent back", () => {
   const at = run([
-    ["update", spawn("a1", 1000, { title: "claude", description: "Reply ALPHA", capabilities: { cancel: {} }, state: { state: "running" } })],
+    ["update", spawn("a1", 1000, { title: "Reply ALPHA", description: "general-purpose", capabilities: { cancel: {} }, state: { state: "running" } })],
     ["update", between("s", "a1", "Reply with the single word ALPHA.", "s")],
-    ["update", spawn("b1", 1200, { title: "claude", description: "Reply BETA", capabilities: { cancel: {} }, state: { state: "running" } })],
+    ["update", spawn("b1", 1200, { title: "Reply BETA", description: "Explore", capabilities: { cancel: {} }, state: { state: "running" } })],
     // The child's own options and its copy of the messages are its own.
     ["update", { sessionId: "a1", update: { sessionUpdate: "config_option_update", configOptions: [] } }],
     ["update", between("a1", "s", "ALPHA", "a1")],
@@ -735,12 +739,18 @@ test("Claude's subagents fold into the turn's one list: task, state, times, and 
     {
       kind: "subagents",
       agents: [
-        { id: "a1", title: "claude", task: "Reply ALPHA", state: "done", result: "ALPHA", started: 1000, ended: 4000, cancel: true },
-        { id: "b1", title: "claude", task: "Reply BETA", state: "running", result: "", started: 1200, cancel: true },
+        { id: "a1", title: "Reply ALPHA", role: "general-purpose", task: "Reply with the single word ALPHA.", state: "done", result: "ALPHA", started: 1000, ended: 4000, cancel: true },
+        { id: "b1", title: "Reply BETA", role: "Explore", state: "running", result: "", started: 1200, cancel: true },
       ],
     },
     { kind: "message", text: "ALPHA and" },
   ]);
+  const labels = (at.items[1] as { agents: Subagent[] }).agents.map(subagentLabels);
+  expect(labels).toEqual([{ label: "Reply ALPHA", meta: "general-purpose" }, { label: "Reply BETA", meta: "Explore" }]);
+  // `claude` is its catch-all type; Codex types a child only by the role it assigned, so without one what it was sent leads.
+  expect(subagentLabels({ title: "Reply ALPHA", role: "claude", task: "Reply." })).toEqual({ label: "Reply ALPHA", meta: undefined });
+  expect(subagentLabels({ title: "Alpha", task: "Reply ALPHA" })).toEqual({ label: "Reply ALPHA", meta: "Alpha" });
+  expect(subagentLabels({ title: "Alpha" })).toEqual({ label: "Alpha", meta: undefined });
   expect(messages(at, "claude").at(-1)?.content).toEqual([{ type: "data-subagents", data: { agents: (at.items[1] as { agents: unknown }).agents } }, { type: "text", text: "ALPHA and" }]);
 });
 
@@ -765,14 +775,14 @@ test("Codex's subagents: a name, partial updates, and the child's own words as i
 test("a subagent's card is the chat's card, and its call moves on once allowed; a later turn's subagents are its own list", () => {
   const child = "a1";
   const at = run([
-    ["update", spawn(child, 1, { title: "claude", state: { state: "running" } })],
+    ["update", spawn(child, 1, { title: "Reply ALPHA", description: "general-purpose", state: { state: "running" } })],
     ["update", { sessionId: child, update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "Bash", status: "pending" } }],
     ["permission", { sessionId: child, request: "1", toolCall: { toolCallId: "c1", title: "ls", _meta: { claudeCode: { toolName: "Bash" } } }, options }],
     ["answered", { request: "1", option: "allow" }],
     ["update", { sessionId: child, update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" } }],
     ["done", { stopReason: "end_turn" }],
     ["prompt", { text: "Again." }],
-    ["update", spawn("a2", 5, { title: "claude", state: { state: "running" } })],
+    ["update", spawn("a2", 5, { title: "Reply BETA", description: "general-purpose", state: { state: "running" } })],
   ]);
   expect(at.items.map((item) => item.kind)).toEqual(["user", "subagents", "tool", "user", "subagents"]);
   expect(tool(at)).toMatchObject({ id: "c1", title: "Bash", status: "completed", ask: { picked: "allow" } });

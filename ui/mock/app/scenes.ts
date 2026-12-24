@@ -10693,8 +10693,10 @@ SCENES.push(
 const AGENT_SESSION = "00000000-0000-4000-8000-000000000030";
 const acp = (update: object): [string, unknown] => ["update", { sessionId: AGENT_SESSION, update }];
 const chunk = (kind: "agent_thought_chunk" | "agent_message_chunk", text: string) => acp({ sessionUpdate: kind, content: { type: "text", text } });
+/** A tool's title as claude-agent-acp words it: an MCP tool's `<server>: <tool>`, the name itself for the rest here. */
+const titled = (name: string) => name.replace(/^mcp__(.+?)__/, "$1: ");
 const call = (id: string, name: string, status: "pending" | "in_progress" | "completed") =>
-  acp({ sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call", toolCallId: id, title: name, status, _meta: { claudeCode: { toolName: name } } });
+  acp({ sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call", toolCallId: id, title: titled(name), status, _meta: { claudeCode: { toolName: name } } });
 const THINKING: [string, unknown][] = [chunk("agent_thought_chunk", "The user wants the trend on the active chart. "), chunk("agent_thought_chunk", "I'll read the chart's view and bars first.")];
 const READ: [string, unknown][] = [...THINKING, call("t1", "mcp__taji__read", "pending"), call("t1", "mcp__taji__read", "completed"), call("t2", "mcp__taji__read", "pending"), call("t2", "mcp__taji__read", "completed")];
 const ANSWER =
@@ -10705,8 +10707,30 @@ const AGENTS = [
   { id: "antigravity", name: "Antigravity", installed: true, why: null, last: false },
   { id: "grok", name: "Grok Build", installed: true, why: null, last: false },
 ];
-/** Claude Code's options as claude-agent-acp 0.99.0 serves them (three of its models), less bypass. */
+/** Claude Code's options as claude-agent-acp 0.119.2 serves them (three of its models), less bypass. */
 const CLAUDE_CONFIG = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "opus",
+    options: [
+      { value: "opus", name: "Opus 5.6", description: "For complex work and everyday tasks" },
+      { value: "fable", name: "Fable 5.2", description: "For your toughest challenges" },
+      { value: "sonnet", name: "Sonnet 5.6", description: "Most efficient for simpler tasks" },
+    ],
+  },
+  {
+    id: "effort",
+    name: "Effort",
+    category: "thought_level",
+    type: "select",
+    currentValue: "medium",
+    options: ["Default", "Low", "Medium", "High", "Xhigh", "Max"].map((name) => ({ value: name.toLowerCase(), name })),
+  },
+  { id: "fast", name: "Fast mode", description: "Faster responses on supported models", category: "speed", type: "boolean", currentValue: false },
+  { id: "ultracode", name: "Ultracode", description: "Dynamic workflows on every task, at any effort level", category: "model_config", type: "boolean", currentValue: false },
   {
     id: "mode",
     name: "Mode",
@@ -10720,28 +10744,6 @@ const CLAUDE_CONFIG = [
       { value: "auto", name: "Auto", description: "Claude handles permission decisions" },
     ],
   },
-  {
-    id: "model",
-    name: "Model",
-    category: "model",
-    type: "select",
-    currentValue: "opus",
-    options: [
-      { value: "opus", name: "Opus 5.5", description: "For complex work and everyday tasks" },
-      { value: "fable", name: "Fable 5.1", description: "For your toughest challenges" },
-      { value: "sonnet", name: "Sonnet 5.5", description: "Most efficient for simpler tasks" },
-    ],
-  },
-  {
-    id: "effort",
-    name: "Effort",
-    category: "thought_level",
-    type: "select",
-    currentValue: "medium",
-    options: ["Default", "Low", "Medium", "High", "Xhigh", "Max"].map((name) => ({ value: name.toLowerCase(), name })),
-  },
-  { id: "fast", name: "Fast mode", description: "Faster responses on supported models", category: "model_config", type: "boolean", currentValue: false },
-  { id: "ultracode", name: "Ultracode", description: "Dynamic workflows on every task, at any effort level", category: "model_config", type: "boolean", currentValue: false },
 ];
 /** Codex's as codex-acp 2.5.0 serves them, less full access. */
 const CODEX_CONFIG = [
@@ -10797,14 +10799,13 @@ const started = (agent: "claude" | "codex" | "antigravity" | "grok", values: Rec
 /** A card as the kernel frames it: the call merged with its last update, the kernel's own options. */
 const card = (request: string, id: string, name: string, rawInput: object, options: object[], acts?: object): [string, unknown] => [
   "permission",
-  { request, toolCall: { toolCallId: id, title: name, rawInput, _meta: { claudeCode: { toolName: name } } }, options, acts: acts ?? null },
+  { request, toolCall: { toolCallId: id, title: titled(name), rawInput, _meta: { claudeCode: { toolName: name } } }, options, acts: acts ?? null },
 ];
 const ONCE = { optionId: "allow-once", name: "Yes", kind: "allow_once" };
 const PLAN = "## Plan: SPY's swing levels\n\n1. Write `levels.py`: read SPY's 1D bars through Taji's `read get/bars`.\n2. Mark each swing high and low over the last 60 sessions.\n3. Print the three nearest levels above and below the last close.\n\nNothing is written until you approve.";
-/** ExitPlanMode's choices as the kernel passed them on in the walk: the adapter's, in its order, less bypass. */
+/** ExitPlanMode's choices as the kernel passes them on: claude-agent-acp's, in its order, less bypass. */
 const EXIT_PLAN = [
   { optionId: "exit-plan-default", name: "Yes, manually approve edits", kind: "allow_once" },
-  { optionId: "exit-plan-clear-auto", name: "Yes, clear context (18% used) and use auto mode", kind: "allow_always" },
   { optionId: "exit-plan-auto", name: "Yes, and use auto mode", kind: "allow_always" },
   { optionId: "reject", name: "No, keep planning", kind: "reject_once" },
 ];
@@ -10813,10 +10814,10 @@ const CODEX_PLAN = [
   { optionId: "revise_plan", name: "No, and tell Codex what to do differently", kind: "reject_once" },
 ];
 const REJECT = { optionId: "reject", name: "No", kind: "reject_once" };
-/** Claude Code's own always for a Taji tool (claude-agent-acp 0.99.0 `buildFallbackPermissionOptions`), its rule named only in the words. */
-const TREE_ALWAYS = { optionId: "allow-with-updates", name: "Yes, and don't ask again for mcp__taji__read commands", kind: "allow_always" };
-/** A subagent's frames as the kernel sends them on its parent (claude-agent-acp 0.99.0): the kernel's `at` stamp on each update. */
-const spawn = (child: string, at: number, fields: object): [string, unknown] => ["update", { sessionId: AGENT_SESSION, at, update: { sessionUpdate: "subagent_update", sessionId: child, title: "general-purpose", capabilities: { cancel: {} }, ...fields } }];
+/** Claude Code's own always for a Taji tool (claude-agent-acp 0.119.2 `buildFallbackPermissionOptions`), its rule named only in the words. */
+const TREE_ALWAYS = { optionId: "allow-with-updates", name: "Yes, and don't ask again for Read commands", kind: "allow_always" };
+/** A subagent's frames as the kernel sends them on its parent (claude-agent-acp 0.119.2): the kernel's `at` stamp on each update. */
+const spawn = (child: string, at: number, fields: object): [string, unknown] => ["update", { sessionId: AGENT_SESSION, at, update: { sessionUpdate: "subagent_update", sessionId: child, description: "general-purpose", capabilities: { cancel: {} }, ...fields } }];
 const sent = (from: string, to: string, text: string): [string, unknown] => [
   "update",
   { sessionId: AGENT_SESSION, update: { sessionUpdate: "session_message", messageId: "toolu_01", senderSessionId: from, recipientSessionId: to, content: [{ type: "text", text }] } },
@@ -10861,7 +10862,7 @@ const agentBeside = (): LayoutNode => ({
     { paneId: 2, kind: "agent" },
   ],
 });
-/** A Claude Code chat open on Opus 5.5, the options its session serves. */
+/** A Claude Code chat open on Opus 5.6, the options its session serves. */
 const modelled = () => ({
   url: "?view=desk",
   tree: { ...axisScene(TICKER), "agent/adapters": AGENTS },
@@ -11019,7 +11020,7 @@ const CODEX_TOOLS: [string, unknown][] = [
   acp({ sessionUpdate: "tool_call", toolCallId: "m1", kind: "execute", title: "mcp.taji.read", status: "in_progress", rawInput: { server: "taji", tool: "read", arguments: { route: "read/desk/d1/chart/1/view" } }, _meta: { is_mcp_tool_call: true } }),
   acp({ sessionUpdate: "tool_call_update", toolCallId: "m1", status: "completed", rawOutput: { result: { content: [{ type: "text", text: '{"symbol":"SPY","timeframe":"1D","last":776.50}' }] }, error: null } }),
 ];
-/** Claude Code's built-ins as claude-agent-acp 0.99.0 frames them with no terminal capability: a Bash run's output a
+/** Claude Code's built-ins as claude-agent-acp 0.119.2 frames them with no terminal capability: a Bash run's output a
  *  ```console fence, an Edit a diff. */
 const CLAUDE_TOOLS: [string, unknown][] = [
   acp({ sessionUpdate: "tool_call", toolCallId: "b1", kind: "execute", title: "ls", status: "pending", rawInput: { command: "ls", description: "List the desk's files" }, _meta: { claudeCode: { toolName: "Bash" } } }),
@@ -11041,15 +11042,15 @@ const TODOS = ["Read the chart's view and bars", "Find the swing highs and lows"
 const AGENT_IMAGE = btoa(
   '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120"><rect width="320" height="120" fill="#0f0f0f"/><polyline fill="none" stroke="#1fc7a0" stroke-width="2" points="0,100 40,90 80,95 120,70 160,75 200,50 240,55 280,30 320,20"/></svg>',
 );
-/** Claude Code's commands as claude-agent-acp sends them after a session's setup (`acp-agent.js:8229-8262`), trimmed. */
+/** Claude Code's commands as claude-agent-acp sends them after a session's setup (`v1/acp-agent.js:7677-7748`), trimmed. */
 const CLAUDE_COMMANDS = acp({
   sessionUpdate: "available_commands_update",
   availableCommands: [
-    { name: "compact", description: "Clear conversation history but keep a summary in context", input: { hint: "<optional custom summarization instructions>" } },
-    { name: "context", description: "Visualize current context usage as a colored grid", input: null },
-    { name: "cost", description: "Show the total cost and duration of the current session", input: null },
-    { name: "init", description: "Initialize a new AGENTS.md file with codebase documentation", input: null },
-    { name: "review", description: "Review a pull request", input: null },
+    { name: "compact", description: "Free up context by summarizing the conversation so far", input: { hint: "<optional custom summarization instructions>" } },
+    { name: "usage", description: "Show session cost, plan usage, and what's contributing to your limits", input: null },
+    { name: "context", description: "Show current context usage", input: null },
+    { name: "simplify", description: "Review the changed code for reuse, simplification, efficiency, and altitude cleanups, then apply the fixes.", input: { hint: "[<target>]" } },
+    { name: "init", description: "Initialize a new CLAUDE.md file with codebase documentation", input: null },
     { name: "security-review", description: "Complete a security review of the pending changes on the current branch", input: null },
   ],
 });
@@ -11147,9 +11148,9 @@ SCENES.push(
   },
   {
     id: "agent-model-pick",
-    title: "Sonnet 5.5 picked, High effort and Fast mode on: each set sent at once, the trigger reading Sonnet 5.5 High ↯, kept for the next start",
+    title: "Sonnet 5.6 picked, High effort and Fast mode on: each set sent at once, the trigger reading Sonnet 5.6 High ↯, kept for the next start",
     ...modelled(),
-    press: ["Model", "Sonnet 5.5", "High", "Fast mode"],
+    press: ["Model", "Sonnet 5.6", "High", "Fast mode"],
   },
   {
     id: "agent-float",
@@ -11243,7 +11244,7 @@ SCENES.push(
       ...{ account: null, approval: null, instrument: null, order: null, price: null, qty: null, side: null, source: null, stop: null, venue: null, was: null, words: null },
     });
     const done = (id: string, route: string, body: object, answer: object): [string, unknown][] => [
-      acp({ sessionUpdate: "tool_call", toolCallId: id, title: "mcp__taji__call", status: "pending", rawInput: { route, body }, _meta: { claudeCode: { toolName: "mcp__taji__call" } } }),
+      acp({ sessionUpdate: "tool_call", toolCallId: id, title: titled("mcp__taji__call"), status: "pending", rawInput: { route, body }, _meta: { claudeCode: { toolName: "mcp__taji__call" } } }),
       acp({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", content: [{ type: "content", content: { type: "text", text: JSON.stringify(answer) } }], _meta: { claudeCode: { toolName: "mcp__taji__call" } } }),
     ];
     const scene = asking([
@@ -11646,7 +11647,7 @@ SCENES.push(
   lazy(
     {
       id: "agent-plan",
-      title: "Claude Code in Plan: ExitPlanMode's card with the plan drawn under its title, Approve Plan and its four choices, no bypass",
+      title: "Claude Code in Plan: ExitPlanMode's card with the plan drawn under its title, Approve Plan and its three choices, no bypass",
       answers: { "agent/start": started("claude", { mode: "plan" }) },
     },
     ["url", "tree", "book", "settings", "enter", "after", "agent"],
@@ -11717,10 +11718,10 @@ SCENES.push(
         const now = Date.now();
         return [
           chunk("agent_thought_chunk", "Three symbols, three agents in parallel."),
-          spawn("a1", now - 14_000, { description: "Read SPY's 1D trend and its nearest swing levels", state: { state: "running" } }),
+          spawn("a1", now - 14_000, { title: "Read SPY's 1D trend and its nearest swing levels", state: { state: "running" } }),
           sent(AGENT_SESSION, "a1", "Read SPY's 1D bars through Taji and give the trend and the nearest swing high and low."),
-          spawn("a2", now - 13_000, { description: "Read QQQ's 1D trend and its nearest swing levels", state: { state: "running" } }),
-          spawn("a3", now - 12_000, { description: "Check IWM's last week of volume against its 20-day average, every session", title: "Explore", state: { state: "running" } }),
+          spawn("a2", now - 13_000, { title: "Read QQQ's 1D trend and its nearest swing levels", state: { state: "running" } }),
+          spawn("a3", now - 12_000, { title: "Check IWM's last week of volume against its 20-day average, every session", description: "Explore", state: { state: "running" } }),
           sent("a1", AGENT_SESSION, "Up. Higher highs and lows since September; swing high 780.00, swing low 765.00."),
           spawn("a1", now - 6_000, { state: { state: "idle", stopReason: "end_turn" } }),
         ];
@@ -17783,7 +17784,7 @@ function clipBacktest() {
   const tool = (call: string, route: string, input: object, answer: object): [string, unknown][] => {
     const _meta = { claudeCode: { toolName: route.startsWith("get/") ? "mcp__taji__read" : "mcp__taji__call" } };
     return [
-      acp({ sessionUpdate: "tool_call", toolCallId: call, title: _meta.claudeCode.toolName, status: "pending", rawInput: { route, ...input }, _meta }),
+      acp({ sessionUpdate: "tool_call", toolCallId: call, title: titled(_meta.claudeCode.toolName), status: "pending", rawInput: { route, ...input }, _meta }),
       acp({ sessionUpdate: "tool_call_update", toolCallId: call, status: "completed", content: [{ type: "content", content: { type: "text", text: JSON.stringify(answer) } }], _meta }),
     ];
   };
@@ -18348,7 +18349,7 @@ SCENES.push(
     const _meta = { claudeCode: { toolName: "mcp__taji__call" } };
     const scene = asking([
       ...THINKING,
-      acp({ sessionUpdate: "tool_call", toolCallId: "t3", title: "mcp__taji__call", status: "pending", rawInput: { route, body: { kind: "taji.view", provisional: true, props: VIEWS.valuation } }, _meta }),
+      acp({ sessionUpdate: "tool_call", toolCallId: "t3", title: titled("mcp__taji__call"), status: "pending", rawInput: { route, body: { kind: "taji.view", provisional: true, props: VIEWS.valuation } }, _meta }),
       acp({ sessionUpdate: "tool_call_update", toolCallId: "t3", status: "completed", content: [{ type: "content", content: { type: "text", text: JSON.stringify({ node: `desk/${DESK}/layout`, pane_ids: [10] }) } }], _meta }),
       chunk("agent_message_chunk", "Sweep the three guesses: the fair value and its path follow."),
       ["done", { stopReason: "end_turn" }],

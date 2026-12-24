@@ -29,7 +29,9 @@ export type Config = ConfigOption[];
 export type Sets = [string, Value][];
 
 const configKey = (agent: string) => `taji.agent.config.${agent}`;
-const KEPT = ["model", "thought_level", "model_config"];
+/** The categories of a model's options beside its effort: ACP's `speed` is a fast mode (Claude Code's), in an adapter's older words a `model_config` too. */
+export const MODEL_OPTIONS = ["model_config", "speed"];
+const KEPT = ["model", "thought_level", ...MODEL_OPTIONS];
 
 /** The picks a new chat of `agent` starts with: `agent/start`'s `config`. */
 export const keptConfig = (agent: string) => setting<Record<string, Value>>(configKey(agent), {});
@@ -111,7 +113,7 @@ export function ModelPicker({ config, onSet }: { config: Config; onSet: (sets: S
   const model = config.find((one) => one.category === "model");
   if (!model?.options?.length) return null;
   const effort = config.find((one) => one.category === "thought_level");
-  const configs = config.filter((one) => one.category === "model_config");
+  const configs = config.filter((one) => MODEL_OPTIONS.includes(one.category ?? ""));
   const fast = configs.some((one) => one.id.startsWith("fast") && (one.currentValue === true || one.currentValue === "on"));
   return (
     <Popover.Root>
