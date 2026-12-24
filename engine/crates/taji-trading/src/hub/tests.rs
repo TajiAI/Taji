@@ -24727,33 +24727,68 @@ fn a_pairs_4h_bars_count_from_17_00_new_york() {
     }
 }
 
-/// A 15m read off Alpaca asks 5m and stores the 5m tier alone.
+/// A coarse read asks its vendor for one tier and stores that alone: a 15m
+/// one off Alpaca the 5m, a CME bitcoin future's 1h, its session opening at
+/// 17:02 ET, minutes.
 #[test]
-fn a_fifteen_minute_read_is_stored_at_five_minutes() {
-    let (_tmp, store) = store();
-    let asked = Mutex::new(Vec::new());
-    let answer = serve(
-        &tier_ask(Timeframe::FifteenMinute, EquitySession::Regular),
+fn a_coarse_read_asks_and_stores_its_tier_alone() {
+    let read = |item: &str, timeframe, provider| {
+        let (_tmp, store) = store();
+        let asked = Mutex::new(Vec::new());
+        let ask = HistoryAsk {
+            item: it(item),
+            ..tier_ask(timeframe, EquitySession::Regular)
+        };
+        let answer = serve(
+            &ask,
+            provider,
+            &store,
+            &Paid::default(),
+            AFTER_CLOSE,
+            (None, None),
+            false,
+            &|tf, from, to| Ok(tier_vendor(&asked, tf, from, to)),
+        )
+        .expect("the bars");
+        let asked: Vec<Timeframe> = (asked.lock().expect("the asked log").iter())
+            .map(|a| a.0)
+            .collect();
+        let held: Vec<Interval> = (Interval::ALL.into_iter())
+            .filter(|&i| {
+                let found = store.find(
+                    &ask.item.key(),
+                    i,
+                    ask.adjustment,
+                    Some(provider),
+                    EquitySession::Regular,
+                );
+                found.is_some()
+            })
+            .collect();
+        (answer.rows, asked, held)
+    };
+    let (rows, asked, stored) = read(
+        "equity:AAPL",
+        Timeframe::FifteenMinute,
         taji_alpaca::provider(),
-        &store,
-        &Paid::default(),
-        AFTER_CLOSE,
-        (None, None),
-        false,
-        &|tf, from, to| Ok(tier_vendor(&asked, tf, from, to)),
-    )
-    .expect("the bars");
-    assert_eq!(answer.rows.len(), 26);
-    assert_eq!(answer.rows[1].time, TIER_OPEN + 900);
-    let asked = asked.lock().expect("the asked log");
+    );
+    assert_eq!(rows.len(), 26);
+    assert_eq!(rows[1].time, TIER_OPEN + 900);
     assert!(
-        asked.iter().all(|a| a.0 == Timeframe::FiveMinute),
+        asked.iter().all(|tf| *tf == Timeframe::FiveMinute),
         "{asked:?}"
     );
-    assert_eq!(
-        tiers_held(&store, taji_alpaca::provider()),
-        [Interval::FiveMinute]
+    assert_eq!(stored, [Interval::FiveMinute]);
+    let (_, asked, stored) = read(
+        "future:BTCZ26",
+        Timeframe::OneHour,
+        taji_tradestation::provider(),
     );
+    assert!(
+        !asked.is_empty() && asked.iter().all(|tf| *tf == Timeframe::OneMinute),
+        "{asked:?}"
+    );
+    assert_eq!(stored, [Interval::OneMinute]);
 }
 
 /// A folding vendor's pages refused part way, the minutes landed from 10:07:
@@ -24890,47 +24925,6 @@ fn regular_hours_count_from_0930_extended_from_the_clock() {
     }
 }
 
-/// A CME bitcoin future's 1h read, its session opening at 17:02 ET, asks and
-/// stores minutes: no 5m or 30m tier.
-#[test]
-fn a_cme_crypto_hour_read_is_stored_at_one_minute() {
-    let (_tmp, store) = store();
-    let asked = Mutex::new(Vec::new());
-    let ask = HistoryAsk {
-        item: it("future:BTCZ26"),
-        ..tier_ask(Timeframe::OneHour, EquitySession::Regular)
-    };
-    serve(
-        &ask,
-        taji_tradestation::provider(),
-        &store,
-        &Paid::default(),
-        AFTER_CLOSE,
-        (None, None),
-        false,
-        &|tf, from, to| Ok(tier_vendor(&asked, tf, from, to)),
-    )
-    .expect("the hours");
-    let asked = asked.lock().expect("the asked log");
-    assert!(
-        !asked.is_empty() && asked.iter().all(|a| a.0 == Timeframe::OneMinute),
-        "{asked:?}"
-    );
-    let held: Vec<Interval> = (Interval::ALL.into_iter())
-        .filter(|&i| {
-            let found = store.find(
-                "BTCZ26",
-                i,
-                ask.adjustment,
-                Some(taji_tradestation::provider()),
-                EquitySession::Regular,
-            );
-            found.is_some()
-        })
-        .collect();
-    assert_eq!(held, [Interval::OneMinute]);
-}
-
 /// Every tiered chart session's open, 2024 to 2026: US equities' regular,
 /// extended and 24h days and each Globex calendar's hours but CME crypto's,
 /// which reads 1m ([`Interval::of`]). A bucket counted from an open off the
@@ -24967,61 +24961,92 @@ fn every_tiered_session_open_is_half_hour_aligned() {
 }
 
 /// `bars` off a metered vendor: one pull, `ok`, its rows and the ask's price
-/// on it, the series' fetch and the whole spend.
+/// on it, the series' fetch and the whole spend. A plugin's buy names the
+/// plugin and the call's desk in columns of their own, the pull's ask the
+/// vendor's words alone, and its cost counts in the plugin's spend.
 #[test]
-fn a_bars_read_is_one_pull_at_its_price() {
+fn a_bars_read_is_one_pull_at_its_price_naming_its_buyer() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let hub = stored_hub(&runtime, &store);
-    hub.seat(taji_databento::provider(), Arc::new(FakeHistory::new()));
-    let ask = HistoryAsk {
-        item: it("future:ESZ26"),
-        timeframe: Timeframe::OneMinute,
-        from: MINUTE,
-        to: MINUTE + 3_600,
-        adjustment: Adjustment::Raw,
-        session: EquitySession::Regular,
-        limit: None,
-    };
-    let policy = Policy {
-        buy: true,
-        ..pinned(Some(taji_databento::provider()))
-    };
-    let paid = Paid {
-        cost_usd: Decimal::new(25, 2),
-        ..Paid::default()
-    };
-    sole_part(
-        HistoryPlane::fetch(&*hub, &bars_get(std::slice::from_ref(&ask)), &policy, &paid).block(),
-    )
-    .expect("the buy");
-    let rows = store.pull_rows().expect("the log");
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    let pull = &rows[0];
-    assert_eq!(
+    let price = Decimal::new(25, 2);
+    for (case, by, named, spent) in [
+        ("no plugin's buy", None, (None, None), Decimal::ZERO),
         (
-            pull.status.as_str(),
-            pull.provider.as_str(),
-            pull.product.as_str()
+            "a plugin's buy",
+            Some(buyer("gex")),
+            (Some("gex"), Some("D1")),
+            price,
         ),
-        ("ok", "databento", "bars")
-    );
-    assert_eq!(pull.rows, Some(1));
-    assert_eq!(pull.cost_usd, Decimal::new(25, 2));
-    assert_eq!(
-        pull.dataset,
-        store::layout::dataset_id("bars:databento:ESZ26:1m:raw")
-    );
-    assert_eq!(pull.ask["symbol"], "ESZ26");
-    assert_eq!(
-        pull.request,
-        serde_json::json!([{"op": "get_bars_session"}])
-    );
-    assert_eq!(store.spend(), Decimal::new(25, 2));
-    store.settled().expect("landed");
-    let held = store::find_id(&store.root, "bars:databento:ESZ26:1m:raw").expect("the series");
-    assert_eq!(held.fetches().len(), 1);
-    assert_eq!(held.cost_usd, Decimal::new(25, 2));
+    ] {
+        let (_tmp, store) = store();
+        let hub = stored_hub(&runtime, &store);
+        hub.seat(taji_databento::provider(), Arc::new(FakeHistory::new()));
+        let ask = HistoryAsk {
+            item: it("future:ESZ26"),
+            timeframe: Timeframe::OneMinute,
+            from: MINUTE,
+            to: MINUTE + 3_600,
+            adjustment: Adjustment::Raw,
+            session: EquitySession::Regular,
+            limit: None,
+        };
+        let policy = Policy {
+            buy: true,
+            ..pinned(Some(taji_databento::provider()))
+        };
+        let paid = Paid {
+            cost_usd: price,
+            buyer: by,
+            ..Paid::default()
+        };
+        sole_part(
+            HistoryPlane::fetch(&*hub, &bars_get(std::slice::from_ref(&ask)), &policy, &paid)
+                .block(),
+        )
+        .expect("the buy");
+        let rows = store.pull_rows().expect("the log");
+        let [pull] = rows.as_slice() else {
+            panic!("{case}: one pull: {rows:?}")
+        };
+        assert_eq!(pull.cost_usd, price, "{case}");
+        assert_eq!(store.spend(), price, "{case}");
+        assert_eq!(
+            (pull.plugin.as_deref(), pull.desk.as_deref()),
+            named,
+            "{case}"
+        );
+        assert_eq!(store.spend_of("gex"), spent, "{case}");
+        assert_eq!(store.spend_of("another"), Decimal::ZERO, "{case}");
+        assert_eq!(
+            (
+                pull.status.as_str(),
+                pull.provider.as_str(),
+                pull.product.as_str()
+            ),
+            ("ok", "databento", "bars"),
+            "{case}"
+        );
+        assert_eq!(pull.rows, Some(1), "{case}");
+        assert_eq!(
+            pull.dataset,
+            store::layout::dataset_id("bars:databento:ESZ26:1m:raw"),
+            "{case}"
+        );
+        assert_eq!(pull.ask["symbol"], "ESZ26", "{case}");
+        assert!(
+            pull.ask.get("plugin").is_none() && pull.ask.get("desk").is_none(),
+            "{case}: {}",
+            pull.ask
+        );
+        assert_eq!(
+            pull.request,
+            serde_json::json!([{"op": "get_bars_session"}]),
+            "{case}"
+        );
+        store.settled().expect("landed");
+        let held = store::find_id(&store.root, "bars:databento:ESZ26:1m:raw").expect("the series");
+        assert_eq!(held.fetches().len(), 1, "{case}");
+        assert_eq!(held.cost_usd, price, "{case}");
+    }
 }
 
 /// `plugin`'s buy inside a call on desk `D1`, under a $10 budget.
@@ -25031,54 +25056,6 @@ fn buyer(plugin: &str) -> store::Buyer {
         ceiling: Decimal::TEN,
         desk: "D1".into(),
     }
-}
-
-/// A plugin's bars buy: its pull names the plugin and the call's desk in
-/// columns of their own, its ask the vendor's words alone, and its cost
-/// counts in the plugin's spend.
-#[test]
-fn a_buys_pull_names_its_plugin_and_desk() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let hub = stored_hub(&runtime, &store);
-    hub.seat(taji_databento::provider(), Arc::new(FakeHistory::new()));
-    let ask = HistoryAsk {
-        item: it("future:ESZ26"),
-        timeframe: Timeframe::OneMinute,
-        from: MINUTE,
-        to: MINUTE + 3_600,
-        adjustment: Adjustment::Raw,
-        session: EquitySession::Regular,
-        limit: None,
-    };
-    let policy = Policy {
-        buy: true,
-        ..pinned(Some(taji_databento::provider()))
-    };
-    let paid = Paid {
-        cost_usd: Decimal::new(25, 2),
-        buyer: Some(buyer("gex")),
-        ..Paid::default()
-    };
-    sole_part(
-        HistoryPlane::fetch(&*hub, &bars_get(std::slice::from_ref(&ask)), &policy, &paid).block(),
-    )
-    .expect("the buy");
-    let rows = store.pull_rows().expect("the log");
-    let [pull] = rows.as_slice() else {
-        panic!("one pull: {rows:?}")
-    };
-    assert_eq!(
-        (pull.plugin.as_deref(), pull.desk.as_deref()),
-        (Some("gex"), Some("D1"))
-    );
-    assert!(
-        pull.ask.get("plugin").is_none() && pull.ask.get("desk").is_none(),
-        "{}",
-        pull.ask
-    );
-    assert_eq!(store.spend_of("gex"), Decimal::new(25, 2));
-    assert_eq!(store.spend_of("another"), Decimal::ZERO);
 }
 
 /// A metered source of its own product at $0.50 a read, which notes the
@@ -25480,8 +25457,9 @@ fn a_range_and_a_now_read_are_one_pull_each() {
     assert_eq!(hub.store.spend(), Decimal::ZERO);
 }
 
-/// An Alpaca bars read over a local vendor, its pull's raw answer, and the replay
-/// of that answer with no vendor at all.
+/// An Alpaca, a Schwab and a TradeStation bars read over a local vendor, each
+/// pull's raw answer, and the replay of every vendor's raw bars with no vendor
+/// at all.
 mod raw {
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -25609,10 +25587,6 @@ mod raw {
     }
 
     /// What the store answers for `a`, read off nothing but the store.
-    fn read_of(store: &Store, a: &HistoryAsk) -> String {
-        read_from(store, a, taji_alpaca::provider())
-    }
-
     fn read_from(store: &Store, a: &HistoryAsk, provider: ProviderId) -> String {
         let interval = Interval::of_item(a.timeframe, &a.item);
         let held = store
@@ -25834,7 +25808,7 @@ mod raw {
         assert!(log.iter().all(|pull| pull.body.is_some()), "pulls stay");
     }
 
-    /// Every read the rebuild is held to.
+    /// Every read the Alpaca rebuild is held to.
     fn asked_of_rebuild() -> Vec<HistoryAsk> {
         vec![
             week("AAPL"),
@@ -25865,72 +25839,6 @@ mod raw {
                 (JAN_2 + 5 * DAY, JAN_2 + 10 * DAY),
             ),
         ]
-    }
-
-    /// The first life of [`a_rebuild_answers_the_same_bars_from_the_log`]: what it
-    /// read goes to `TAJI_STORE_CRASH_READ`.
-    #[test]
-    #[ignore = "a rebuild test's first life"]
-    fn rebuild_child() {
-        let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-            return;
-        };
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let (server, price) = vendor(&rt);
-        let store = Store::new(root.into());
-        let hub = stored_hub(&rt, &store);
-        let client = client(&rt, &server.uri());
-        let asks = asked_of_rebuild();
-        for a in &asks {
-            if a.item.key() == "NVDA" && a.from > JAN_2 {
-                price.store(20, Ordering::Relaxed);
-            }
-            let served = hub
-                .many_on(
-                    std::slice::from_ref(a),
-                    taji_alpaca::provider(),
-                    &client,
-                    &Paid::default(),
-                    false,
-                )
-                .block();
-            assert!(served[0].is_ok(), "{a:?}: {served:?}");
-            store.settled().expect("landed");
-        }
-        let read: Vec<String> = asks.iter().map(|a| read_of(&store, a)).collect();
-        std::fs::write(
-            std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-            read.join("\n"),
-        )
-        .expect("written");
-    }
-
-    #[test]
-    fn a_rebuild_answers_the_same_bars_from_the_log() {
-        let tmp = tempfile::tempdir().expect("a root");
-        let root = tmp.path().join("store");
-        let read = tmp.path().join("read");
-        let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args(["--exact", "hub::tests::raw::rebuild_child", "--ignored"])
-            .env("TAJI_STORE_CRASH_ROOT", &root)
-            .env("TAJI_STORE_CRASH_READ", &read)
-            .output()
-            .expect("the child");
-        assert!(first.status.success(), "{first:?}");
-        for file in ["catalog.db", "taji.duckdb"] {
-            for suffix in ["", "-wal", "-shm", ".wal"] {
-                let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-            }
-        }
-        let store = Store::new(root);
-        let asks = asked_of_rebuild();
-        let again: Vec<String> = asks.iter().map(|a| read_of(&store, a)).collect();
-        let before = std::fs::read_to_string(&read).expect("the first life's");
-        assert_eq!(before, again.join("\n"));
-        let nvda = read_of(&store, &asks[5]);
-        let window = format!("[({}, {})]", asks[5].from, asks[5].to);
-        assert!(nvda.starts_with(&window), "only the window is held: {nvda}");
-        assert!(nvda.contains("20.5") && !nvda.contains("10.5"), "{nvda}");
     }
 
     /// Answers any `pricehistory` ask: a daily candle per UTC day stamped at
@@ -26043,8 +25951,8 @@ mod raw {
         }
     }
 
-    /// Every read the Schwab rebuild is held to.
-    fn asked_of_schwab_rebuild() -> Vec<HistoryAsk> {
+    /// Every read the Schwab and the Robinhood rebuild are held to.
+    fn asked_of_aapl() -> Vec<HistoryAsk> {
         vec![
             week("AAPL"),
             ask(
@@ -26060,93 +25968,6 @@ mod raw {
                 (JAN_2 + 14 * 3_600, JAN_2 + 16 * 3_600),
             ),
         ]
-    }
-
-    /// The first life of [`a_schwab_rebuild_answers_the_same_bars_with_no_vendor`].
-    #[test]
-    #[ignore = "a rebuild test's first life"]
-    fn schwab_rebuild_child() {
-        let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-            return;
-        };
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let server = schwab_vendor(&rt);
-        let store = Store::new(root.into());
-        let hub = stored_hub(&rt, &store);
-        let client = schwab(&rt, &server);
-        let asks = asked_of_schwab_rebuild();
-        for a in &asks {
-            let served = hub
-                .many_on(
-                    std::slice::from_ref(a),
-                    taji_schwab::provider(),
-                    &client,
-                    &Paid::default(),
-                    false,
-                )
-                .block();
-            assert!(served[0].is_ok(), "{a:?}: {served:?}");
-            store.settled().expect("landed");
-        }
-        let read: Vec<String> = asks
-            .iter()
-            .map(|a| read_from(&store, a, taji_schwab::provider()))
-            .collect();
-        std::fs::write(
-            std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-            read.join("\n"),
-        )
-        .expect("written");
-    }
-
-    #[test]
-    fn a_schwab_rebuild_answers_the_same_bars_with_no_vendor() {
-        let tmp = tempfile::tempdir().expect("a root");
-        let root = tmp.path().join("store");
-        let read = tmp.path().join("read");
-        let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args([
-                "--exact",
-                "hub::tests::raw::schwab_rebuild_child",
-                "--ignored",
-            ])
-            .env("TAJI_STORE_CRASH_ROOT", &root)
-            .env("TAJI_STORE_CRASH_READ", &read)
-            .output()
-            .expect("the child");
-        assert!(first.status.success(), "{first:?}");
-        for file in ["catalog.db", "taji.duckdb"] {
-            for suffix in ["", "-wal", "-shm", ".wal"] {
-                let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-            }
-        }
-        // The vendor died with the child, and nothing below holds a client.
-        let store = Store::new(root);
-        let asks = asked_of_schwab_rebuild();
-        let again: Vec<String> = asks
-            .iter()
-            .map(|a| read_from(&store, a, taji_schwab::provider()))
-            .collect();
-        let before = std::fs::read_to_string(&read).expect("the first life's");
-        assert_eq!(before, again.join("\n"));
-        assert!(!before.contains("[]"), "something was held: {before}");
-        let now = taji_types::clock::now().as_second();
-        for a in &asks {
-            let answer = serve(
-                a,
-                taji_schwab::provider(),
-                &store,
-                &Paid::default(),
-                now,
-                (None, None),
-                false,
-                &|_, _, _| panic!("a vendor call"),
-            )
-            .expect("held");
-            assert_eq!(answer.source, "cache", "{a:?}");
-            assert!(!answer.rows.is_empty(), "{a:?}");
-        }
-        assert_eq!(store.pull_rows().expect("the log").len(), 3);
     }
 
     /// TradeStation's `barcharts` as a local vendor: the bars of each ask, a bar a
@@ -26250,22 +26071,6 @@ mod raw {
         ]
     }
 
-    /// What the store answers for `a` off TradeStation.
-    fn read_of_tradestation(store: &Store, a: &HistoryAsk) -> String {
-        let interval = Interval::of_item(a.timeframe, &a.item);
-        let held = store
-            .find(
-                &a.item.key().to_uppercase(),
-                interval,
-                a.adjustment,
-                Some(taji_tradestation::provider()),
-                a.session,
-            )
-            .expect("held");
-        let rows = store.read(&held, a.timeframe, a.from, a.to).expect("rows");
-        format!("{:?} {:?} {:?}", held.held(), held.sessions(), rows)
-    }
-
     /// A TradeStation pull stores the windows' bytes back to back, its requests
     /// beside them, and the rows it answers are those bytes parsed.
     #[test]
@@ -26316,78 +26121,183 @@ mod raw {
         );
     }
 
-    /// The first life of [`a_tradestation_rebuild_answers_the_same_bars_from_the_log`].
+    /// What a vendor reads a rebuild's asks off: its local server where it has
+    /// one, up until dropped, a client of it, and the price of its figures.
+    type Vendor = (Option<MockServer>, Arc<dyn HistoricalData>, Arc<AtomicI64>);
+
+    /// One vendor's two lives: its asks, NVDA's restated at 20 where they hold
+    /// a later week of it, and what the rebuilt store also shows, `again` what
+    /// it holds of each ask.
+    struct Life {
+        provider: ProviderId,
+        asks: Vec<HistoryAsk>,
+        vendor: fn(&tokio::runtime::Runtime) -> Vendor,
+        rebuilt: fn(&Store, ProviderId, &[HistoryAsk], &[String]),
+    }
+
+    fn lives() -> Vec<Life> {
+        vec![
+            Life {
+                provider: taji_alpaca::provider(),
+                asks: asked_of_rebuild(),
+                vendor: |rt| {
+                    let (server, price) = vendor(rt);
+                    let client = client(rt, &server.uri());
+                    (Some(server), client, price)
+                },
+                rebuilt: |_, _, asks, again| restated_alone(&asks[5], &again[5]),
+            },
+            Life {
+                provider: taji_schwab::provider(),
+                asks: asked_of_aapl(),
+                vendor: |rt| {
+                    let server = schwab_vendor(rt);
+                    let client = schwab(rt, &server);
+                    (Some(server), client, Arc::default())
+                },
+                rebuilt: every_ask_held,
+            },
+            Life {
+                provider: taji_tradestation::provider(),
+                asks: asked_of_tradestation(),
+                vendor: |_| (None, Arc::new(StampedTape), Arc::default()),
+                rebuilt: |_, _, _, again| {
+                    assert!(again.concat().contains("10.5"), "rows were read: {again:?}");
+                },
+            },
+            Life {
+                provider: taji_massive::provider(),
+                asks: super::raw_massive::asked_of_rebuild(),
+                vendor: |rt| {
+                    let (server, price) = super::raw_massive::vendor(rt);
+                    let client = super::raw_massive::client(rt, &server.uri());
+                    (Some(server), client, price)
+                },
+                rebuilt: |store, provider, asks, again| {
+                    restated_alone(&asks[4], &again[4]);
+                    assert_eq!(from_cache(store, provider, &asks[0]).len(), 5);
+                },
+            },
+            Life {
+                provider: taji_robinhood::provider(),
+                asks: asked_of_aapl(),
+                vendor: |_| (None, Arc::new(super::raw_robinhood::Mcp), Arc::default()),
+                rebuilt: every_ask_held,
+            },
+        ]
+    }
+
+    /// A restated series is `a`'s window at the new price, nothing before it.
+    fn restated_alone(a: &HistoryAsk, held: &str) {
+        let window = format!("[({}, {})]", a.from, a.to);
+        assert!(held.starts_with(&window), "only the window is held: {held}");
+        assert!(held.contains("20.5") && !held.contains("10.5"), "{held}");
+    }
+
+    /// `a`'s bars off the store alone: the vendor would panic.
+    fn from_cache(store: &Store, provider: ProviderId, a: &HistoryAsk) -> Vec<OHLCV> {
+        let answer = serve(
+            a,
+            provider,
+            store,
+            &Paid::default(),
+            taji_types::clock::now().as_second(),
+            (None, None),
+            false,
+            &|_, _, _| panic!("a vendor call"),
+        )
+        .expect("held");
+        assert_eq!(answer.source, "cache", "{a:?}");
+        answer.rows
+    }
+
+    /// Each of the three asks holds rows and is served with no pull of its own.
+    fn every_ask_held(store: &Store, provider: ProviderId, asks: &[HistoryAsk], again: &[String]) {
+        assert!(
+            again.iter().all(|read| !read.contains("[]")),
+            "something was held: {again:?}"
+        );
+        for a in asks {
+            assert!(!from_cache(store, provider, a).is_empty(), "{a:?}");
+        }
+        assert_eq!(store.pull_rows().expect("the log").len(), 3);
+    }
+
+    /// The first life of [`a_rebuild_answers_the_same_bars_from_the_log`]: each
+    /// vendor's asks read into a store of its own, what that store then answers
+    /// written beside it.
     #[test]
     #[ignore = "a rebuild test's first life"]
-    fn tradestation_rebuild_child() {
+    fn rebuild_child() {
         let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
             return;
         };
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let store = Store::new(root.into());
-        let hub = stored_hub(&rt, &store);
-        let client: Arc<dyn HistoricalData> = Arc::new(StampedTape);
-        let asks = asked_of_tradestation();
-        for a in &asks {
-            let served = hub
-                .many_on(
-                    std::slice::from_ref(a),
-                    taji_tradestation::provider(),
-                    &client,
-                    &Paid::default(),
-                    false,
-                )
-                .block();
-            assert!(served[0].is_ok(), "{a:?}: {served:?}");
-            store.settled().expect("landed");
+        for life in lives() {
+            let vendor = life.provider.wire();
+            eprintln!("case: {vendor}");
+            let dir = Path::new(&root).join(vendor);
+            std::fs::create_dir_all(&dir).expect("its directory");
+            let rt = tokio::runtime::Runtime::new().expect("a runtime");
+            let (_server, client, price) = (life.vendor)(&rt);
+            let store = Store::new(dir.join("store"));
+            let hub = stored_hub(&rt, &store);
+            for a in &life.asks {
+                if a.item.key() == "NVDA" && a.from > JAN_2 {
+                    price.store(20, Ordering::Relaxed);
+                }
+                let served = hub
+                    .many_on(
+                        std::slice::from_ref(a),
+                        life.provider,
+                        &client,
+                        &Paid::default(),
+                        false,
+                    )
+                    .block();
+                assert!(served[0].is_ok(), "{a:?}: {served:?}");
+                store.settled().expect("landed");
+            }
+            let read: Vec<String> = (life.asks.iter())
+                .map(|a| read_from(&store, a, life.provider))
+                .collect();
+            std::fs::write(dir.join("read"), read.join("\n")).expect("written");
         }
-        let read: Vec<String> = asks
-            .iter()
-            .map(|a| read_of_tradestation(&store, a))
-            .collect();
-        std::fs::write(
-            std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-            read.join("\n"),
-        )
-        .expect("written");
     }
 
-    /// With `catalog.db` and `taji.duckdb` gone, an open rebuilds every TradeStation
-    /// series from `pulls.db` alone: the same bars, no client in this process.
+    /// With `catalog.db` and `taji.duckdb` gone, an open rebuilds each vendor's
+    /// series from `pulls.db` alone: the same bars, the vendor gone with the
+    /// first life and no client in this one.
     #[test]
-    fn a_tradestation_rebuild_answers_the_same_bars_from_the_log() {
+    fn a_rebuild_answers_the_same_bars_from_the_log() {
         let tmp = tempfile::tempdir().expect("a root");
-        let root = tmp.path().join("store");
-        let read = tmp.path().join("read");
         let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args([
-                "--exact",
-                "hub::tests::raw::tradestation_rebuild_child",
-                "--ignored",
-            ])
-            .env("TAJI_STORE_CRASH_ROOT", &root)
-            .env("TAJI_STORE_CRASH_READ", &read)
+            .args(["--exact", "hub::tests::raw::rebuild_child", "--ignored"])
+            .env("TAJI_STORE_CRASH_ROOT", tmp.path())
             .output()
             .expect("the child");
         assert!(first.status.success(), "{first:?}");
-        for file in ["catalog.db", "taji.duckdb"] {
-            for suffix in ["", "-wal", "-shm", ".wal"] {
-                let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
+        for life in lives() {
+            let vendor = life.provider.wire();
+            eprintln!("case: {vendor}");
+            let dir = tmp.path().join(vendor);
+            let root = dir.join("store");
+            for file in ["catalog.db", "taji.duckdb"] {
+                for suffix in ["", "-wal", "-shm", ".wal"] {
+                    let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
+                }
             }
+            let store = Store::new(root);
+            let again: Vec<String> = (life.asks.iter())
+                .map(|a| read_from(&store, a, life.provider))
+                .collect();
+            let before = std::fs::read_to_string(dir.join("read")).expect("the first life's");
+            assert_eq!(before, again.join("\n"), "{vendor}");
+            (life.rebuilt)(&store, life.provider, &life.asks, &again);
         }
-        let store = Store::new(root);
-        let again: Vec<String> = asked_of_tradestation()
-            .iter()
-            .map(|a| read_of_tradestation(&store, a))
-            .collect();
-        let before = std::fs::read_to_string(&read).expect("the first life's");
-        assert_eq!(before, again.join("\n"));
-        assert!(before.contains("10.5"), "rows were read: {before}");
     }
 }
 
-/// A Massive bars read over a local vendor, its pull's raw answer, and the
-/// replay of that answer with no vendor at all.
+/// A Massive bars read over a local vendor and its pull's raw answer.
 mod raw_massive {
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -26461,14 +26371,14 @@ mod raw_massive {
         }
     }
 
-    fn client(rt: &tokio::runtime::Runtime, base: &str) -> Arc<dyn HistoricalData> {
+    pub(super) fn client(rt: &tokio::runtime::Runtime, base: &str) -> Arc<dyn HistoricalData> {
         let _inside = rt.enter();
         let (_, login) =
             taji_brokerage::egress::harness::fixed("massive", &["key"], &[("key", KEY)]);
         Arc::new(taji_massive::MassiveClient::new(login, base))
     }
 
-    fn vendor(rt: &tokio::runtime::Runtime) -> (MockServer, Arc<AtomicI64>) {
+    pub(super) fn vendor(rt: &tokio::runtime::Runtime) -> (MockServer, Arc<AtomicI64>) {
         let price = Arc::new(AtomicI64::new(10));
         let server = rt.block_on(async {
             let server = MockServer::start().await;
@@ -26508,21 +26418,6 @@ mod raw_massive {
             EquitySession::Regular,
             (JAN_2, JAN_2 + 5 * DAY),
         )
-    }
-
-    fn read_of(store: &Store, a: &HistoryAsk) -> String {
-        let interval = Interval::of_item(a.timeframe, &a.item);
-        let held = store
-            .find(
-                &a.item.key().to_uppercase(),
-                interval,
-                a.adjustment,
-                Some(taji_massive::provider()),
-                a.session,
-            )
-            .expect("held");
-        let rows = store.read(&held, a.timeframe, a.from, a.to).expect("rows");
-        format!("{:?} {:?} {:?}", held.held(), held.sessions(), rows)
     }
 
     /// A lone pull keeps the vendor's bytes, its pages in order, and not the key.
@@ -26603,7 +26498,8 @@ mod raw_massive {
         );
     }
 
-    fn asked_of_rebuild() -> Vec<HistoryAsk> {
+    /// Every read [`super::raw`]'s rebuild is held to off Massive.
+    pub(super) fn asked_of_rebuild() -> Vec<HistoryAsk> {
         vec![
             week("AAPL"),
             ask(
@@ -26627,90 +26523,6 @@ mod raw_massive {
                 (JAN_2 + 5 * DAY, JAN_2 + 10 * DAY),
             ),
         ]
-    }
-
-    /// The first life of [`a_rebuild_answers_the_same_bars_from_the_log`]: what it
-    /// read goes to `TAJI_STORE_CRASH_READ`.
-    #[test]
-    #[ignore = "a rebuild test's first life"]
-    fn rebuild_child() {
-        let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-            return;
-        };
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let (server, price) = vendor(&rt);
-        let store = Store::new(root.into());
-        let hub = stored_hub(&rt, &store);
-        let client = client(&rt, &server.uri());
-        let asks = asked_of_rebuild();
-        for a in &asks {
-            if a.item.key() == "NVDA" && a.from > JAN_2 {
-                price.store(20, Ordering::Relaxed);
-            }
-            let served = hub
-                .many_on(
-                    std::slice::from_ref(a),
-                    taji_massive::provider(),
-                    &client,
-                    &Paid::default(),
-                    false,
-                )
-                .block();
-            assert!(served[0].is_ok(), "{a:?}: {served:?}");
-            store.settled().expect("landed");
-        }
-        let read: Vec<String> = asks.iter().map(|a| read_of(&store, a)).collect();
-        std::fs::write(
-            std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-            read.join("\n"),
-        )
-        .expect("written");
-    }
-
-    #[test]
-    fn a_rebuild_answers_the_same_bars_from_the_log() {
-        let tmp = tempfile::tempdir().expect("a root");
-        let root = tmp.path().join("store");
-        let read = tmp.path().join("read");
-        let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args([
-                "--exact",
-                "hub::tests::raw_massive::rebuild_child",
-                "--ignored",
-            ])
-            .env("TAJI_STORE_CRASH_ROOT", &root)
-            .env("TAJI_STORE_CRASH_READ", &read)
-            .output()
-            .expect("the child");
-        assert!(first.status.success(), "{first:?}");
-        for file in ["catalog.db", "taji.duckdb"] {
-            for suffix in ["", "-wal", "-shm", ".wal"] {
-                let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-            }
-        }
-        // The vendor died with the child, and nothing below holds a client.
-        let store = Store::new(root);
-        let asks = asked_of_rebuild();
-        let again: Vec<String> = asks.iter().map(|a| read_of(&store, a)).collect();
-        let before = std::fs::read_to_string(&read).expect("the first life's");
-        assert_eq!(before, again.join("\n"));
-        let nvda = read_of(&store, &asks[4]);
-        let window = format!("[({}, {})]", asks[4].from, asks[4].to);
-        assert!(nvda.starts_with(&window), "only the window is held: {nvda}");
-        assert!(nvda.contains("20.5") && !nvda.contains("10.5"), "{nvda}");
-        let answer = serve(
-            &asks[0],
-            taji_massive::provider(),
-            &store,
-            &Paid::default(),
-            taji_types::clock::now().as_second(),
-            (None, None),
-            false,
-            &|_, _, _| panic!("a vendor call"),
-        )
-        .expect("held");
-        assert_eq!(answer.source, "cache");
-        assert_eq!(answer.rows.len(), 5);
     }
 }
 
@@ -26750,132 +26562,85 @@ mod raw_databento {
         ask(Timeframe::OneMinute, session, (OPEN, OPEN + 180))
     }
 
-    /// Bars that will not parse keep their bytes and their cost; asked again they
-    /// are read again and refused, nothing bought.
+    /// Bars that will not parse keep their bytes, their cost and their buyer;
+    /// asked again, by another plugin's buy on another desk too, they are read
+    /// again and refused, nothing bought.
     #[test]
     fn paid_bars_that_will_not_parse_are_kept_and_not_bought_again() {
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let server = rt.block_on(async {
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .and(path("/v0/timeseries.get_range"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_bytes(zstd::encode_all(&b"not dbn"[..], 0).expect("zstd")),
-                )
-                .mount(&server)
-                .await;
-            server
-        });
-        let (_tmp, store) = store();
-        let hub = stored_hub(&rt, &store);
-        let client = client(&rt, &server.uri());
-        let asks = [minutes(EquitySession::Regular)];
-        let paid = Paid {
-            cost_usd: Decimal::new(25, 2),
-            ..Paid::default()
-        };
-        let read = || {
-            hub.many_on(&asks, taji_databento::provider(), &client, &paid, false)
-                .block()
-                .remove(0)
-        };
-        let kept = || {
-            let rows = store.pull_rows().expect("the log");
-            rows.into_iter()
-                .filter(|row| row.status == "unparsed")
-                .collect::<Vec<_>>()
-        };
-        assert!(read().is_err());
-        let rows = kept();
-        let [pull] = rows.as_slice() else {
-            panic!("one kept: {rows:?}")
-        };
-        assert!(pull.body.as_deref().is_some_and(|body| !body.is_empty()));
-        assert_eq!(pull.cost_usd, Decimal::new(25, 2));
-        assert_eq!(rt.block_on(server.received_requests()).unwrap().len(), 1);
-        let (spent, pulls) = (store.spend(), store.pull_rows().expect("the log").len());
-
-        let refused = read().expect_err("still does not parse");
-        assert!(
-            refused.to_string().contains("not bought again"),
-            "{refused}"
-        );
-        assert_eq!(
-            rt.block_on(server.received_requests()).unwrap().len(),
-            1,
-            "no second purchase"
-        );
-        assert_eq!(store.pull_rows().expect("the log").len(), pulls);
-        assert_eq!(store.spend(), spent);
-    }
-
-    /// A paid answer kept unparsed off one plugin's buy on one desk is read
-    /// again, not bought again, by another plugin's buy on another desk.
-    #[test]
-    fn a_kept_unparsed_answer_is_read_again_for_another_buyer() {
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let server = rt.block_on(async {
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .and(path("/v0/timeseries.get_range"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_bytes(zstd::encode_all(&b"not dbn"[..], 0).expect("zstd")),
-                )
-                .mount(&server)
-                .await;
-            server
-        });
-        let (_tmp, store) = store();
-        let hub = stored_hub(&rt, &store);
-        let client = client(&rt, &server.uri());
-        let asks = [minutes(EquitySession::Regular)];
-        let read = |plugin: &str, desk: &str| {
-            let paid = Paid {
-                cost_usd: Decimal::new(25, 2),
-                buyer: Some(store::Buyer {
-                    desk: desk.into(),
-                    ..buyer(plugin)
-                }),
-                ..Paid::default()
-            };
-            hub.many_on(&asks, taji_databento::provider(), &client, &paid, false)
-                .block()
-                .remove(0)
-        };
-        assert!(read("gex", "D1").is_err());
-        let rows = store.pull_rows().expect("the log");
-        let [kept] = rows.as_slice() else {
-            panic!("one kept: {rows:?}")
-        };
-        assert_eq!(
+        for (case, first, second) in [
+            ("no plugin's buy, twice", None, None),
             (
-                kept.status.as_str(),
-                kept.plugin.as_deref(),
-                kept.desk.as_deref()
+                "one plugin's buy, then another's",
+                Some(("gex", "D1")),
+                Some(("flow", "D2")),
             ),
-            ("unparsed", Some("gex"), Some("D1"))
-        );
+        ] {
+            let rt = tokio::runtime::Runtime::new().expect("a runtime");
+            let server = rt.block_on(async {
+                let server = MockServer::start().await;
+                Mock::given(method("POST"))
+                    .and(path("/v0/timeseries.get_range"))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_bytes(zstd::encode_all(&b"not dbn"[..], 0).expect("zstd")),
+                    )
+                    .mount(&server)
+                    .await;
+                server
+            });
+            let (_tmp, store) = store();
+            let hub = stored_hub(&rt, &store);
+            let client = client(&rt, &server.uri());
+            let asks = [minutes(EquitySession::Regular)];
+            let read = |by: Option<(&str, &str)>| {
+                let paid = Paid {
+                    cost_usd: Decimal::new(25, 2),
+                    buyer: by.map(|(plugin, desk)| store::Buyer {
+                        desk: desk.into(),
+                        ..buyer(plugin)
+                    }),
+                    ..Paid::default()
+                };
+                hub.many_on(&asks, taji_databento::provider(), &client, &paid, false)
+                    .block()
+                    .remove(0)
+            };
+            let bought = || rt.block_on(server.received_requests()).unwrap().len();
+            assert!(read(first).is_err(), "{case}");
+            let rows = store.pull_rows().expect("the log");
+            let [pull] = rows.as_slice() else {
+                panic!("{case}: one kept: {rows:?}")
+            };
+            assert_eq!(pull.status, "unparsed", "{case}");
+            assert_eq!(
+                (pull.plugin.as_deref(), pull.desk.as_deref()),
+                first.unzip(),
+                "{case}"
+            );
+            assert!(
+                pull.body.as_deref().is_some_and(|body| !body.is_empty()),
+                "{case}"
+            );
+            assert_eq!(pull.cost_usd, Decimal::new(25, 2), "{case}");
+            assert_eq!(bought(), 1, "{case}");
+            let spent = store.spend();
 
-        let refused = read("flow", "D2").expect_err("still does not parse");
-        assert!(
-            refused.to_string().contains("not bought again"),
-            "{refused}"
-        );
-        assert_eq!(
-            rt.block_on(server.received_requests()).unwrap().len(),
-            1,
-            "no second purchase"
-        );
-        assert_eq!(store.pull_rows().expect("the log").len(), 1);
-        assert_eq!(store.spend_of("flow"), Decimal::ZERO);
+            let refused = read(second).expect_err("still does not parse");
+            assert_eq!(bought(), 1, "{case}: no second purchase");
+            assert!(
+                refused.to_string().contains("not bought again"),
+                "{case}: {refused}"
+            );
+            assert_eq!(store.pull_rows().expect("the log").len(), 1, "{case}");
+            assert_eq!(store.spend(), spent, "{case}");
+            assert_eq!(store.spend_of("flow"), Decimal::ZERO, "{case}");
+        }
     }
 }
 
 /// A Robinhood bars read over a stand-in for its MCP session (the real session
-/// has no local endpoint outside its own crate's tests), its pull's raw answer,
-/// and the replay of that answer with no vendor at all.
+/// has no local endpoint outside its own crate's tests) and its pull's raw
+/// answer.
 mod raw_robinhood {
     use super::*;
 
@@ -26923,7 +26688,7 @@ mod raw_robinhood {
     }
 
     /// Answers every ask raw, the frame generated.
-    struct Mcp;
+    pub(super) struct Mcp;
 
     impl HistoricalData for Mcp {
         fn get_bars(
@@ -26978,21 +26743,6 @@ mod raw_robinhood {
         )
     }
 
-    fn read_of(store: &Store, a: &HistoryAsk) -> String {
-        let interval = Interval::of_item(a.timeframe, &a.item);
-        let held = store
-            .find(
-                &a.item.key().to_uppercase(),
-                interval,
-                a.adjustment,
-                Some(taji_robinhood::provider()),
-                a.session,
-            )
-            .expect("held");
-        let rows = store.read(&held, a.timeframe, a.from, a.to).expect("rows");
-        format!("{:?} {:?} {:?}", held.held(), held.sessions(), rows)
-    }
-
     /// A pull keeps the tool's frames and the call's words.
     #[test]
     fn a_robinhood_pull_keeps_its_raw_answer() {
@@ -27029,104 +26779,6 @@ mod raw_robinhood {
         for secret in ["Bearer", "Authorization", "access", "refresh"] {
             assert!(!request.contains(secret), "{secret} in {request}");
         }
-    }
-
-    /// Every read the Robinhood rebuild is held to.
-    fn asked_of_rebuild() -> Vec<HistoryAsk> {
-        vec![
-            week("AAPL"),
-            ask(
-                "AAPL",
-                Timeframe::OneMinute,
-                EquitySession::Regular,
-                (JAN_2 + 14 * 3_600 + 1_800, JAN_2 + 15 * 3_600),
-            ),
-            ask(
-                "AAPL",
-                Timeframe::OneMinute,
-                EquitySession::Extended,
-                (JAN_2 + 14 * 3_600, JAN_2 + 16 * 3_600),
-            ),
-        ]
-    }
-
-    /// The first life of [`a_robinhood_rebuild_answers_the_same_bars_with_no_vendor`].
-    #[test]
-    #[ignore = "a rebuild test's first life"]
-    fn robinhood_rebuild_child() {
-        let Ok(root) = std::env::var("TAJI_STORE_CRASH_ROOT") else {
-            return;
-        };
-        let rt = tokio::runtime::Runtime::new().expect("a runtime");
-        let store = Store::new(root.into());
-        let hub = stored_hub(&rt, &store);
-        let client: Arc<dyn HistoricalData> = Arc::new(Mcp);
-        let asks = asked_of_rebuild();
-        for a in &asks {
-            let served = hub
-                .many_on(
-                    std::slice::from_ref(a),
-                    taji_robinhood::provider(),
-                    &client,
-                    &Paid::default(),
-                    false,
-                )
-                .block();
-            assert!(served[0].is_ok(), "{a:?}: {served:?}");
-            store.settled().expect("landed");
-        }
-        let read: Vec<String> = asks.iter().map(|a| read_of(&store, a)).collect();
-        std::fs::write(
-            std::env::var("TAJI_STORE_CRASH_READ").expect("where"),
-            read.join("\n"),
-        )
-        .expect("written");
-    }
-
-    #[test]
-    fn a_robinhood_rebuild_answers_the_same_bars_with_no_vendor() {
-        let tmp = tempfile::tempdir().expect("a root");
-        let root = tmp.path().join("store");
-        let read = tmp.path().join("read");
-        let first = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args([
-                "--exact",
-                "hub::tests::raw_robinhood::robinhood_rebuild_child",
-                "--ignored",
-            ])
-            .env("TAJI_STORE_CRASH_ROOT", &root)
-            .env("TAJI_STORE_CRASH_READ", &read)
-            .output()
-            .expect("the child");
-        assert!(first.status.success(), "{first:?}");
-        for file in ["catalog.db", "taji.duckdb"] {
-            for suffix in ["", "-wal", "-shm", ".wal"] {
-                let _ = std::fs::remove_file(root.join(format!("{file}{suffix}")));
-            }
-        }
-        let store = Store::new(root);
-        let asks = asked_of_rebuild();
-        let again: Vec<String> = asks.iter().map(|a| read_of(&store, a)).collect();
-        let before = std::fs::read_to_string(&read).expect("the first life's");
-        assert_eq!(before, again.join("\n"));
-        assert!(!before.contains("[]"), "something was held: {before}");
-        let now = taji_types::clock::now().as_second();
-        for a in &asks {
-            let answer = serve(
-                a,
-                taji_robinhood::provider(),
-                &store,
-                &Paid::default(),
-                now,
-                (None, None),
-                false,
-                &|_, _, _| panic!("a vendor call"),
-            )
-            .expect("held");
-            assert_eq!(answer.source, "cache", "{a:?}");
-            assert!(!answer.rows.is_empty(), "{a:?}");
-        }
-        assert_eq!(store.pull_rows().expect("the log").len(), 3);
     }
 }
 
@@ -27224,46 +26876,26 @@ async fn a_source_booted_off_is_told_false_and_never_true() {
     assert!(source.told().iter().all(|on| !on), "{:?}", source.told());
 }
 
-/// Switching a seated source's data off then on tells it false then true.
+/// A seated source is told each change of whether it is read and no other:
+/// nothing of another provider's data, false then true as its own goes off and
+/// on, and false once it is taken off the hub.
 #[tokio::test]
-async fn data_off_then_on_tells_false_then_true() {
-    static TOGGLED: plugin::Facts = plugin::Facts {
-        id: "switch-toggled",
+async fn a_seated_source_is_told_each_change_of_its_own_data_alone() {
+    static TOLD: plugin::Facts = plugin::Facts {
+        id: "switch-told",
         ..plugin::Facts::NONE
     };
     let dir = tempfile::tempdir().expect("a state dir");
-    let (hub, source, p) = switched(dir.path(), &TOGGLED, &[]);
-    assert_eq!(source.told(), [true]);
-    hub.data_off(vec![p]);
-    hub.data_off(Vec::new());
-    assert_eq!(source.told(), [true, false, true]);
-}
-
-/// A source taken off the hub is told it is no longer read.
-#[tokio::test]
-async fn an_unseated_source_is_told_false() {
-    static UNSEATED: plugin::Facts = plugin::Facts {
-        id: "switch-unseated",
-        ..plugin::Facts::NONE
-    };
-    let dir = tempfile::tempdir().expect("a state dir");
-    let (hub, source, p) = switched(dir.path(), &UNSEATED, &[]);
-    hub.unseat_source(p, "taken out");
-    assert_eq!(source.told(), [true, false]);
-}
-
-/// `data_off` tells only a provider whose membership in the list changed.
-#[tokio::test]
-async fn data_off_tells_nothing_to_a_provider_it_does_not_toggle() {
-    static KEPT_ON: plugin::Facts = plugin::Facts {
-        id: "switch-kept-on",
-        ..plugin::Facts::NONE
-    };
-    let dir = tempfile::tempdir().expect("a state dir");
-    let (hub, source, _) = switched(dir.path(), &KEPT_ON, &[]);
+    let (hub, source, p) = switched(dir.path(), &TOLD, &[]);
+    assert_eq!(source.told(), [true], "seated");
     hub.data_off(vec![taji_yahoo::provider()]);
     hub.data_off(Vec::new());
-    assert_eq!(source.told(), [true]);
+    assert_eq!(source.told(), [true], "another's data off and on");
+    hub.data_off(vec![p]);
+    hub.data_off(Vec::new());
+    assert_eq!(source.told(), [true, false, true], "its own off and on");
+    hub.unseat_source(p, "taken out");
+    assert_eq!(source.told(), [true, false, true, false], "taken out");
 }
 
 /// The products only [`Optioned`]'s option serves.
@@ -27346,9 +26978,10 @@ async fn a_seated_plan_survives_relink_and_forget() {
 }
 
 /// A venue's provider its row wants and its seat does not read (the vault
-/// locked at boot) is told its option is off when it is switched on.
+/// locked at boot) is told its option is off when it is switched on, and again
+/// at each switch of its data, off and back on.
 #[tokio::test]
-async fn an_option_of_an_unseated_provider_is_told_off() {
+async fn an_unseated_provider_is_only_ever_told_its_option_is_off() {
     static FACTS: plugin::Facts = optioned("unseated-window");
     static VENUE: taji_plugin::vendor::VenueFacts = taji_plugin::vendor::VenueFacts {
         name: "Unseated",
@@ -27377,43 +27010,12 @@ async fn an_option_of_an_unseated_provider_is_told_off() {
     assert!(lock(&hub.wanted).contains(&p), "its row wants it");
     hub.options_on(vec![(p, "window")]);
     assert_eq!(*lock(&source.2), [("window".to_string(), false)]);
-}
-
-/// Data switched back on for a provider its row wants and its seat does not read starts none of its options.
-#[tokio::test]
-async fn data_back_on_for_an_unseated_provider_starts_no_option() {
-    static FACTS: plugin::Facts = optioned("unseated-data-on");
-    static VENUE: taji_plugin::vendor::VenueFacts = taji_plugin::vendor::VenueFacts {
-        name: "Unseated data on",
-        handle: "unseateddataon",
-        ..taji_plugin::vendor::VenueFacts::NONE
-    };
-    let dir = tempfile::tempdir().expect("a state dir");
-    let source = Arc::new(Optioned(&FACTS, false, Mutex::default()));
-    let vendors = Vendors::of(vec![source.clone()], Vec::new());
-    let venue = crate::venues::standin::venue(FACTS.id, &VENUE);
-    let p = ProviderId::from_wire(FACTS.id).expect("registered");
-    let row = Account::new(
-        Brokerage::of(venue),
-        true,
-        "1234".into(),
-        "hash".into(),
-        String::new(),
-        FACTS.id.into(),
-        &[],
-    );
-    let hub = Hub::boot(
-        &config_on(dir.path(), None, &[row], Egress::new()),
-        tokio::runtime::Handle::current(),
-        &vendors,
-    );
-    hub.options_on(vec![(p, "window")]);
     hub.data_off(vec![p]);
     hub.data_off(Vec::new());
-    assert!(
-        !lock(&source.2).iter().any(|(_, on)| *on),
-        "{:?}",
-        lock(&source.2)
+    assert_eq!(
+        *lock(&source.2),
+        vec![("window".to_string(), false); 3],
+        "its data off, then on"
     );
 }
 

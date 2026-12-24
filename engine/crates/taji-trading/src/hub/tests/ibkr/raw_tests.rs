@@ -361,7 +361,8 @@ fn applied(store: &Store) -> Vec<Option<String>> {
 }
 
 /// Each pull: `format`, the decoded frame in `body`, one `request` entry per
-/// Gateway call and never the account.
+/// Gateway call and never the account; a read that asks the Gateway nothing is
+/// an `empty` one with nothing to replay.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stored_ibkr_product_keeps_its_raw_answer() {
     let (_tmp, store) = a_store();
@@ -417,21 +418,17 @@ async fn a_stored_ibkr_product_keeps_its_raw_answer() {
     assert_eq!(rows[3].request[1]["method"], "reqHeadTimestamp");
     assert_eq!(body(10)["headlines"][1]["body"]["binary"], json!(true));
     assert_eq!(rows[10].request[1]["method"], "reqHistoricalNews");
-}
-
-/// A read that asks the Gateway nothing is an `empty` pull with nothing to replay.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_ibkr_read_that_asks_nothing_is_an_empty_pull() {
-    let (_tmp, store) = a_store();
-    let (hub, _) = seated(&tokio::runtime::Handle::current(), &store);
     for (format, ask) in nothing() {
+        let before = store.pull_rows().expect("the log").len();
         let body = hub
             .serve_product(taji_ibkr::provider(), &ask, &store)
             .await
             .expect("answered");
         assert_eq!(body["rows"], json!([]), "{ask:?}");
         let rows = store.pull_rows().expect("the log");
-        let pull = rows.last().expect("a pull");
+        let [pull] = &rows[before..] else {
+            panic!("one pull of {ask:?}: {:?}", &rows[before..])
+        };
         assert_eq!(pull.status, "empty", "{ask:?}");
         assert_eq!(pull.format.as_deref(), Some(format));
         assert_eq!(pull.request, json!([]));

@@ -36,10 +36,29 @@ fn hub_on(server: &MockServer, client: Arc<FakeStream>) -> Arc<Hub> {
     hub
 }
 
+/// The first event of `@NQ`'s minutes on [`hub_on`] `server`, the continuous
+/// asked for and no contract of it.
+async fn first_heard(server: &MockServer) -> FeedEvent {
+    let client = FakeStream::without_continuous();
+    let hub = hub_on(server, client.clone());
+    let session = EquitySession::default_for(InstrumentClass::Future, Timeframe::OneMinute);
+    let mut feed = hub
+        .stream(&minutes(&at_nq(), session), &Policy::default())
+        .expect("held");
+    let mut events = feed.events();
+    let first = tokio::time::timeout(fake::HANG, events.recv())
+        .await
+        .expect("an event");
+    assert_eq!(client.asked().len(), 1, "no contract subscribed: {first:?}");
+    first.expect("an event")
+}
+
 /// No contract stated (`@NQ` unknown, its root listing none), the minutes are
 /// refused for good, `not_served` naming the provider's words, never re-opened.
+/// A statement whose read fails for now (a 429) lapses them, for the series to
+/// re-open: never refused for good, never the contract.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_continuous_with_no_stated_contract_is_refused_for_good() {
+async fn a_continuous_is_refused_with_no_stated_contract_and_lapses_where_unread() {
     let server = MockServer::start().await;
     let unknown = json!({"Symbols": [], "Errors": [{"Symbol": "@NQ", "Error": "NotFound", "Message": "INVALID SYMBOL"}]});
     Mock::given(method("GET"))
@@ -52,17 +71,8 @@ async fn a_continuous_with_no_stated_contract_is_refused_for_good() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
         .mount(&server)
         .await;
-    let client = FakeStream::without_continuous();
-    let hub = hub_on(&server, client.clone());
-    let session = EquitySession::default_for(InstrumentClass::Future, Timeframe::OneMinute);
-    let mut feed = hub
-        .stream(&minutes(&at_nq(), session), &Policy::default())
-        .expect("held");
-    let mut events = feed.events();
-    let first = tokio::time::timeout(fake::HANG, events.recv())
-        .await
-        .expect("an event");
-    let Ok(FeedEvent::Refused(ReadError::NotServed { skipped, .. })) = first else {
+    let first = first_heard(&server).await;
+    let FeedEvent::Refused(ReadError::NotServed { skipped, .. }) = first else {
         panic!("{first:?}");
     };
     assert!(skipped[0].provider == taji_tradestation::provider() && skipped[0].continuous);
@@ -72,31 +82,15 @@ async fn a_continuous_with_no_stated_contract_is_refused_for_good() {
             .starts_with("the fake streams no continuous"),
         "{skipped:?}"
     );
-    assert_eq!(client.asked().len(), 1, "no contract subscribed");
-}
 
-/// A statement whose read fails for now (a 429) lapses the minutes, for the
-/// series to re-open them: never refused for good, never the contract.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_continuous_whose_statement_fails_for_now_lapses() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path_regex("^/v3/marketdata/symbols/"))
         .respond_with(ResponseTemplate::new(429))
         .mount(&server)
         .await;
-    let client = FakeStream::without_continuous();
-    let hub = hub_on(&server, client.clone());
-    let session = EquitySession::default_for(InstrumentClass::Future, Timeframe::OneMinute);
-    let mut feed = hub
-        .stream(&minutes(&at_nq(), session), &Policy::default())
-        .expect("held");
-    let mut events = feed.events();
-    let first = tokio::time::timeout(fake::HANG, events.recv())
-        .await
-        .expect("an event");
-    assert!(matches!(first, Ok(FeedEvent::Lapsed(_))), "{first:?}");
-    assert_eq!(client.asked().len(), 1, "no contract subscribed");
+    let first = first_heard(&server).await;
+    assert!(matches!(first, FeedEvent::Lapsed(_)), "{first:?}");
 }
 
 /// A bars vendor that serves no continuous future, as Massive, listing
