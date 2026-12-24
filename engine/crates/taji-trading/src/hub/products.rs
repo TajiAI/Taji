@@ -5337,7 +5337,7 @@ mod tests {
                 (taji_alpaca::provider(), "alpaca"),
                 None,
                 (|_: i64| ask(DataProduct::Chains, None, None)) as Asked,
-                json!({ "symbol": "AAPL" }),
+                json!({ "symbol": "AAPL", "rows": [] }),
                 vec![
                     (SATURDAY, false, SATURDAY),
                     (SATURDAY + 4, false, SATURDAY),
@@ -5512,7 +5512,7 @@ mod tests {
             ),
             (
                 "a book now",
-                (taji_robinhood::provider(), "robinhood"),
+                (taji_robinhood::provider(), "robinhood-agentic"),
                 ask(DataProduct::Depth, None, None),
                 book,
                 Some(1),
