@@ -41,7 +41,7 @@ jobs:
           persist-credentials: false
       # GitHub's dependency graph does not read two-document pnpm lockfiles or uv's requirements.lock.
       # --config: found on its own, osv-scanner.toml governs only the lockfiles beside it.
-      - uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+      - uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         with:
           scan-args: |-
             --config=osv-scanner.toml
@@ -58,7 +58,7 @@ jobs:
           collect: workflows
           advanced-security: false
       - run: rustup toolchain install
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-deny@0.22.1
       - run: cargo deny check advisories
@@ -74,7 +74,7 @@ jobs:
           done
           exit $red
       # Go at .mise.toml's line; govulncheck needs mise's go first on PATH.
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: "2026.12.15"
           cache: false
