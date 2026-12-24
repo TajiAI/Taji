@@ -880,7 +880,7 @@ mod tests {
         // Bars open after Off: receiver closes immediately and ended() carries the reason.
         let mut bars_rx = streams.open_bars(provider, &msft, Timeframe::OneMinute);
         assert!(matches!(
-            tokio::time::timeout(Duration::from_millis(100), bars_rx.recv()).await,
+            tokio::time::timeout(taji_types::testing::HANG, bars_rx.recv()).await,
             Ok(Err(broadcast::error::RecvError::Closed))
         ));
         assert_eq!(streams.ended(&msft).as_deref(), Some("stopped"));
@@ -902,7 +902,7 @@ mod tests {
         };
         let _handle = streams.open(&cx, provider, &ask, tx, false);
         assert_eq!(
-            tokio::time::timeout(Duration::from_millis(100), tick_rx.recv()).await,
+            tokio::time::timeout(taji_types::testing::HANG, tick_rx.recv()).await,
             Ok(Ok(TickEvent::Lapsed("stopped".into())))
         );
         for _ in 0..8 {

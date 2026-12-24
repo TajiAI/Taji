@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use rust_decimal::Decimal;
 use stadium::boot::{AccountBindings, AccountSources, fold_and_reconcile};
-use stadium::clock::Clock;
+use stadium::clock::{Clock, VirtualClock};
 use stadium::event::{EventKind, NewEvent, TerminalSource, TerminalState};
 use stadium::halt::{HaltController, HaltScope, HaltTaxonomy};
 use stadium::journal::Journal;
@@ -397,8 +397,9 @@ async fn a_relaunch_over_a_confirmed_halt_halts_without_confirming_again() {
     let (accounts, srcs) = (bindings(), sources());
     let mut labels = Vec::new();
     let mut last_halt = None;
+    let clock = Arc::new(VirtualClock::new(Clock::Wall.now()));
     for n in 0..3 {
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        clock.advance(1);
         let halt = Arc::new(HaltController::new(
             journal.clone(),
             dir.join(n.to_string()),
@@ -412,7 +413,7 @@ async fn a_relaunch_over_a_confirmed_halt_halts_without_confirming_again() {
             &BTreeMap::new(),
             &BTreeMap::new(),
             "tok",
-            &Clock::Wall,
+            &Clock::Virtual(clock.clone()),
             &halt,
             &mut None,
         )

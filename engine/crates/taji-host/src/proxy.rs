@@ -741,6 +741,8 @@ async fn serve(mut client: TcpStream, ctx: &Ctx) {
 pub(crate) mod tests {
     use std::sync::{Condvar, PoisonError};
 
+    use futures_util::FutureExt;
+
     use super::*;
 
     fn hosts(decl: &[&str]) -> Result<Hosts, String> {
@@ -949,12 +951,10 @@ pub(crate) mod tests {
         const HANG: Duration = Duration::from_secs(60);
         let cap = u64::try_from(RESOLVES).unwrap();
         block_on(async {
+            // Polled once, then given up on.
+            let glance = || ctx.decide("slow.example.com", 443).now_or_never();
             for _ in 0..RESOLVES {
-                let decided = tokio::time::timeout(
-                    Duration::from_millis(50),
-                    ctx.decide("slow.example.com", 443),
-                );
-                assert!(decided.await.is_err(), "the resolver is stuck");
+                assert!(glance().is_none(), "the resolver is stuck");
             }
             // The resolves run on blocking threads, so this one may wait.
             let (all, _) = STARTED
@@ -962,16 +962,14 @@ pub(crate) mod tests {
                 .wait_timeout_while(lock(&STARTED.0), HANG, |n| *n < cap)
                 .unwrap_or_else(PoisonError::into_inner);
             drop(all);
-            let ninth = tokio::time::timeout(
-                Duration::from_millis(300),
-                ctx.decide("slow.example.com", 443),
-            )
-            .await;
+            let free = ctx.resolves.available_permits();
+            let ninth = glance();
             let started = *lock(&STARTED.0);
             // Freed before any assertion, so a failure ends rather than waits on stuck threads.
             *lock(&OPEN.0) = true;
             OPEN.1.notify_all();
-            assert!(ninth.is_err(), "the ninth waits for a slot");
+            assert_eq!(free, 0, "a stuck resolve holds its slot");
+            assert!(ninth.is_none(), "the ninth waits for a slot");
             assert_eq!(started, cap, "no ninth blocking call");
             assert_eq!(
                 ctx.decide("slow.example.com", 443).await,
