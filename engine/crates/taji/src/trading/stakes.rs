@@ -299,8 +299,9 @@ const fn to(effect: Option<PositionIntentEffect>) -> &'static str {
 }
 
 /// What `moved` does to the position in `on`, naming what other orders it
-/// counted; `None` for a plain buy from flat.
-fn moving(moved: &Moved, on: &str) -> Option<String> {
+/// counted, and how many are left where the order is `sized`, not in dollars;
+/// `None` for a plain buy from flat.
+fn moving(moved: &Moved, on: &str, sized: bool) -> Option<String> {
     let (held, after) = (moved.held, moved.after());
     let adds = held.is_sign_negative() == (moved.side == Side::Sell);
     let opens = || {
@@ -309,7 +310,10 @@ fn moving(moved: &Moved, on: &str) -> Option<String> {
         } else {
             "long"
         };
-        format!("opens a {way} of {}", shares(after.abs()))
+        match after.is_zero() {
+            true => "opens a short".into(),
+            false => format!("opens a {way} of {}", shares(after.abs())),
+        }
     };
     let does = if held.is_zero() {
         if moved.side == Side::Buy && moved.working.is_empty() {
@@ -320,7 +324,7 @@ fn moving(moved: &Moved, on: &str) -> Option<String> {
         format!("adds to {} {on}", shares(held))
     } else if adds {
         format!("adds to a short of {}", shares(held.abs()))
-    } else if after.is_zero() {
+    } else if after.is_zero() && sized {
         "closes your position".into()
     } else if moved.reduces() {
         let what = if held > Decimal::ZERO {
@@ -328,8 +332,13 @@ fn moving(moved: &Moved, on: &str) -> Option<String> {
         } else {
             "short"
         };
-        let (from, left) = (shares(held.abs()), shares(after.abs()));
-        format!("reduces your {what} from {from} to {left}")
+        match sized {
+            true => {
+                let (from, left) = (shares(held.abs()), shares(after.abs()));
+                format!("reduces your {what} from {from} to {left}")
+            }
+            false => format!("reduces your {what}"),
+        }
     } else {
         format!("closes your position and {}", opens())
     };
@@ -514,6 +523,13 @@ fn held_leg(label: &str, alone: bool) -> String {
 }
 
 /// Whether the order is itself a stop: it protects, and needs none.
+/// `price` as it is, to two decimals at least: a net, or what an option's strike and
+/// premium come to, is on no contract's tick.
+fn exact(price: Decimal) -> String {
+    let price = price.normalize();
+    format!("{price:.0$}", price.scale().max(2) as usize)
+}
+
 const fn stops_itself(exec: &Exec) -> bool {
     matches!(
         exec,
@@ -591,7 +607,10 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     let reduces = moved.is_some_and(Moved::reduces);
     let protective = entry.is_some_and(stops_itself) || entry.is_none();
     let opens = !spread && !reduces && !protective;
-    let buying_power_pct = notional.filter(|_| !reduces && !protective).and_then(|n| {
+    // A sale of what may be held already: neither an opening order nor a closing one.
+    let unsure = opens && side == Side::Sell && stands.moves.is_none();
+    let spends = !reduces && !protective && !unsure;
+    let buying_power_pct = notional.filter(|_| spends).and_then(|n| {
         let power = buying_power_of(inputs.money, class?)?;
         funds_pct(Decimal::ONE, n, Decimal::ONE, power)
     });
@@ -612,15 +631,19 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         .flatten();
     let payoff = &preview["payoff"];
     let unstopped = spread && stops.is_empty();
-    let max_loss = (unstopped && payoff.is_object()).then(|| decimal(&payoff["max_loss"]));
+    // A stop bounds no loss: one with no bound is said beside the risk to the stop.
+    let max_loss = (spread && payoff.is_object())
+        .then(|| decimal(&payoff["max_loss"]))
+        .filter(|loss| unstopped || loss.is_none());
     let unstated = unstopped && payoff.is_null() && class == Some(InstrumentClass::Option);
     let risk = stop_risk.or(max_loss.flatten()).map(|r| r.round_dp(2));
     let fee = decimal(&preview["fee"]);
-    let at = |p: Decimal| px(&item, p);
+    // A net moves by its own tick, not a leg's.
+    let at = |p: Decimal| if spread { exact(p) } else { px(&item, p) };
     let on = contract(kind.instrument());
     let naked = (stands.naked == Some(true)).then(|| match (kind.instrument(), priced) {
         (Instrument::Option { strike, .. }, Some(premium)) => {
-            format!("unlimited above {}", px(&item, strike + premium))
+            format!("unlimited above {}", exact(strike + premium))
         }
         _ => "unlimited".into(),
     });
@@ -660,8 +683,11 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         Some(account) => format!("{lead} on {account}"),
         None => lead,
     });
-    let position = moved.and_then(|moved| moving(moved, &on));
+    let position = moved.and_then(|moved| moving(moved, &on, dollars.is_none()));
     clauses.extend(position.clone());
+    if unsure {
+        clauses.push(format!("what the account holds of {on} is not known"));
+    }
     clauses.extend(legs_effect(kind.legs()));
     if let Some(n) = cost {
         let about = if at_market { "about " } else { stood };
@@ -673,12 +699,16 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     if spread {
         match max_loss {
             Some(Some(_)) => clauses.extend(risk.map(|r| format!("max loss {stood}{}", money(r)))),
-            Some(None) => clauses.push("max loss unbounded".into()),
+            Some(None) => {
+                clauses.push("max loss unbounded".into());
+                clauses.extend(risk.map(|r| format!("risk {stood}{}", money(r))));
+            }
             None if unstated => clauses.push("max loss not known".into()),
             None => clauses.extend(risk.map(|r| format!("risk {stood}{}", money(r)))),
         }
     } else if opens {
         match stops.as_slice() {
+            [] if unsure => {}
             [] => clauses.push("no stop".into()),
             [one] => clauses.push(format!("stop {}", at(*one))),
             many => clauses.push(format!(
@@ -711,12 +741,16 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
                 .is_some_and(|m| leg.effect == Some(PositionIntentEffect::Close) && !m.reduces()),
             ..row(
                 &format!("Leg {}", i + 1),
-                match does.and_then(|moved| moving(moved, &contract)) {
+                match does.and_then(|moved| moving(moved, &contract, true)) {
                     Some(does) => format!("{head} · {does}"),
                     None => head,
                 },
             )
         });
+    }
+    if unsure {
+        let why = unknown(&format!("what the account holds of {on}"));
+        details.push(warned("Position", &why));
     }
     if let (Some(position), Some(moved)) = (position, moved) {
         // It leaves the account on the other side of flat, or short from it.
@@ -789,11 +823,14 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
         let exit = format!("{of}: {take}, stop {stop}");
         details.push(row(&format!("Exit {}", i + 1), exit));
     }
-    if stops.is_empty() && opens {
+    if stops.is_empty() && opens && !unsure {
         details.push(warned("Stop", "None"));
     }
     match max_loss {
-        Some(None) => details.push(warned("Max loss", "Unbounded")),
+        Some(None) => {
+            details.push(warned("Max loss", "Unbounded"));
+            details.extend(risk.map(|r| row("Risk to stop", as_stood(r))));
+        }
         Some(Some(_)) => details.extend(risk.map(|r| row("Max loss", as_stood(r)))),
         None if unstated => details.push(warned(
             "Max loss",
@@ -1817,6 +1854,126 @@ mod tests {
                 "no {want:?} in {stakes:?}"
             );
         }
+    }
+
+    /// A card's prices and its worst case are the order's own: a spread's exits and a
+    /// chase's step at the net's tick, not a leg's; a loss with no bound said over
+    /// whatever stop; a naked call's break-even to the cent; a sale in dollars of what
+    /// is held no opening order, and one of what is not known to be held neither.
+    #[test]
+    fn a_card_rounds_no_net_and_hides_no_unbounded_loss() {
+        let spread = |root: &str, right: &str, (first, second): (u32, u32), ratio: u32, exits| {
+            kind(json!({ "Spread": {
+                "legs": [
+                    { "instrument": format!("option:{root}261016{right}0{first}000"), "side": "Buy", "ratio": 1 },
+                    { "instrument": format!("option:{root}261016{right}0{second}000"), "side": "Sell", "ratio": ratio },
+                ],
+                "qty": "2", "net": { "Credit": "2.15" }, "tif": "Day", "exits": [exits],
+                "chase": { "every_secs": 5, "step": "0.01", "cap": "2.01", "then": "hold" } } }))
+        };
+        for (root, take, stop) in [("SPXW", "1.05", "4.35"), ("RUTW", "1.07", "4.29")] {
+            let exits = json!({ "qty": "2", "take": take, "stop": { "price": stop } });
+            let order = spread(root, "P", (4950, 5000), 1, exits);
+            let stakes = card(&order, Beside::default());
+            let rows = labelled(&stakes);
+            for want in [
+                ("Stop", stop, false),
+                ("Take profit", take, false),
+                ("Walk", "0.01 every 5 s to 2.01, then rests there", false),
+            ] {
+                assert!(rows.contains(&want), "{root}: {rows:?}");
+            }
+        }
+
+        let exits = json!({ "qty": "2", "take": "0.60", "stop": { "price": "2.50" } });
+        let ratio = spread("SPY", "C", (5000, 5100), 2, exits);
+        for (max_loss, said, row) in [
+            (
+                Value::Null,
+                "max loss unbounded · risk $70.00",
+                Some("Unbounded"),
+            ),
+            (json!("1000"), "risk $70.00", None),
+        ] {
+            let preview =
+                json!({ "contract": { "multiplier": "100" }, "payoff": { "max_loss": max_loss } });
+            let stakes = figured(&ratio, &preview, &Value::Null);
+            assert!(stakes.sentence.ends_with(said), "{}", stakes.sentence);
+            let rows = labelled(&stakes);
+            let worst = rows.iter().find(|(label, ..)| *label == "Max loss");
+            assert_eq!(
+                worst.map(|(_, value, warn)| (*value, *warn)),
+                row.map(|row| (row, true))
+            );
+            assert!(
+                rows.contains(&("Risk to stop", "$70.00", false)),
+                "{rows:?}"
+            );
+        }
+
+        for (strike, premium, above) in [("150", "1.23", "151.23"), ("152.5", "2.99", "155.49")] {
+            let call = kind(json!({ "Order": {
+                "instrument": { "Option": { "root": "AAPL", "expiry": "2026-12-18",
+                    "strike": strike, "right": "Call" } }, "side": "Sell", "qty": "1",
+                "entry": { "Limit": premium }, "tif": "Day" } }));
+            let stands = Stands {
+                naked: Some(true),
+                ..Stands::default()
+            };
+            let said = card(
+                &call,
+                Beside {
+                    stands,
+                    ..Beside::default()
+                },
+            )
+            .sentence;
+            assert!(said.contains(&format!("unlimited above {above}")), "{said}");
+        }
+
+        for (held, does) in [
+            (
+                "100",
+                "Sell $500.00 of AAPL at market · reduces your position · $500.00",
+            ),
+            (
+                "0",
+                "Sell $500.00 of AAPL at market · opens a short · $500.00",
+            ),
+        ] {
+            let dollars = kind(json!({ "Order": {
+                "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Sell", "qty": "0",
+                "notional": "500", "entry": "Market", "tif": "Day" } }));
+            let stands = moves(held, Side::Sell, "0", &[]);
+            let said = card(
+                &dollars,
+                Beside {
+                    stands,
+                    ..Beside::default()
+                },
+            )
+            .sentence;
+            assert!(said.starts_with(does), "{said}");
+            assert_eq!(said.contains("no stop"), held == "0", "{said}");
+        }
+
+        let unheard = card(
+            &aapl(json!({ "Limit": "190" }), "Sell", "10", json!([])),
+            Beside {
+                money: json!({ "buying_power": "100000" }),
+                ..Beside::default()
+            },
+        );
+        assert_eq!(
+            unheard.sentence,
+            "Sell 10 AAPL at 190.00 limit · what the account holds of AAPL is not known · $1,900.00"
+        );
+        let row = (
+            "Position",
+            "Not known: what the account holds of AAPL",
+            true,
+        );
+        assert!(labelled(&unheard).contains(&row), "{unheard:?}");
     }
 
     /// Every member an order can differ in, down to a stop's limit and each
