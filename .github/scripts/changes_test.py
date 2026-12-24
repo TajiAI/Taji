@@ -1,5 +1,6 @@
 import glob
 import importlib.util
+import json
 import os
 import re
 import unittest
@@ -12,7 +13,9 @@ members, dependents, suites = changes.members, changes.dependents, changes.suite
 PACKAGES = members()
 GRAPH = dependents()
 INCLUDES = changes.included(PACKAGES)
-EVERYTHING = {"rust": True, "filter": "", "scope": "--workspace", "shards": "[1, 2, 3, 4]", "substrate": True, "ts": True, "docs": True, "gates": True, "workspaces": True, "code": True, "sidecar": True, "setup": True}
+EVERY_SHARD = changes.shards()
+DOCS_SHARD = changes.shards(["taji-docs"])
+EVERYTHING = {"rust": True, "filter": "", "scope": "--workspace", "shards": EVERY_SHARD, "substrate": True, "ts": True, "docs": True, "gates": True, "workspaces": True, "code": True, "sidecar": True}
 DOCS_TEST = "binary_id(taji-docs::docs) | binary_id(taji-docs::legacy_words)"
 SOURCE_SCAN = "binary_id(taji-bun::checkout)"
 FIXTURE_TEST = "(binary_id(taji) & test(=wire::fixture::the_wire_fixture_is_the_kernels))"
@@ -20,6 +23,13 @@ FIXTURE_TEST = "(binary_id(taji) & test(=wire::fixture::the_wire_fixture_is_the_
 
 def run(*paths):
     return suites(list(paths), PACKAGES, GRAPH, INCLUDES)
+
+
+def groups(shards):
+    out = {}
+    for entry in json.loads(shards):
+        out.setdefault(entry["crates"], []).append(entry)
+    return out
 
 
 class Suites(unittest.TestCase):
@@ -32,7 +42,7 @@ class Suites(unittest.TestCase):
     def test_a_plugin_change_tests_that_plugin_and_what_depends_on_it(self):
         self.assertEqual(
             run("plugins/discord/src/lib.rs"),
-            {"rust": True, "filter": f"{SOURCE_SCAN} | {DOCS_TEST} | rdeps(taji-discord)", "scope": "-p taji -p taji-bun -p taji-discord -p taji-docs -p taji-open", "shards": "[1, 2, 3, 4]", "substrate": False, "ts": False, "docs": False, "gates": False, "workspaces": False, "code": True, "sidecar": False, "setup": True},
+            {"rust": True, "filter": f"{SOURCE_SCAN} | {DOCS_TEST} | rdeps(taji-discord)", "scope": "-p taji -p taji-bun -p taji-discord -p taji-docs -p taji-open", "shards": changes.shards(["taji", "taji-bun", "taji-discord", "taji-docs", "taji-open"], ["taji", "taji-open"]), "substrate": False, "ts": False, "docs": False, "gates": False, "workspaces": False, "code": True, "sidecar": False},
         )
 
     def test_any_rust_source_runs_the_checkout_scan(self):
@@ -49,7 +59,7 @@ class Suites(unittest.TestCase):
         self.assertNotIn("taji-discord", scope)
 
     def test_a_docs_page_runs_the_docs_test_alone(self):
-        self.assertEqual(run("docs/guide/alerts.md"), {"rust": True, "filter": DOCS_TEST, "scope": "-p taji-docs", "shards": "[1]", "substrate": False, "ts": False, "docs": True, "gates": False, "workspaces": False, "code": False, "sidecar": False, "setup": False})
+        self.assertEqual(run("docs/guide/alerts.md"), {"rust": True, "filter": DOCS_TEST, "scope": "-p taji-docs", "shards": DOCS_SHARD, "substrate": False, "ts": False, "docs": True, "gates": False, "workspaces": False, "code": False, "sidecar": False})
 
     def test_a_gate_script_or_a_plugins_python_runs_the_gates(self):
         for path in ("engine/crates/taji/scripts/python_gate.sh", "engine/crates/taji/scripts/contend.py", "plugins/edgar/python/edgar_worker.py"):
@@ -61,7 +71,7 @@ class Suites(unittest.TestCase):
         self.assertEqual(run("plugins/discord/README.md")["filter"], f"{DOCS_TEST} | rdeps(taji-discord)")
 
     def test_the_window_runs_typescript_and_the_docs_test_which_scans_it_for_variables(self):
-        self.assertEqual(run("window/src/main.ts"), {"rust": True, "filter": DOCS_TEST, "scope": "-p taji-docs", "shards": "[1]", "substrate": False, "ts": True, "docs": False, "gates": False, "workspaces": False, "code": False, "sidecar": False, "setup": False})
+        self.assertEqual(run("window/src/main.ts"), {"rust": True, "filter": DOCS_TEST, "scope": "-p taji-docs", "shards": DOCS_SHARD, "substrate": False, "ts": True, "docs": False, "gates": False, "workspaces": False, "code": False, "sidecar": False})
 
     def test_every_root_the_docs_test_scans_runs_it(self):
         for path in ("engine/crates/taji-open/src/main.rs", "plugins/echo/src/main.rs", "plugins/tailscale/src/lib.rs", "agent/src/mcp/stdio.ts", "schema/wire.json", "plugins/taji-gex/src/lib.rs"):
@@ -82,10 +92,28 @@ class Suites(unittest.TestCase):
                 self.assertTrue(result["ts"])
         self.assertIn("rdeps(taji-tailscale)", run("ui/public/offline.html")["filter"])
 
-    def test_a_narrowed_run_reaching_taji_takes_four_shards_and_one_that_does_not_takes_one(self):
-        self.assertEqual(run("engine/crates/taji-trading/src/lib.rs")["shards"], "[1, 2, 3, 4]")
-        self.assertEqual(run("engine/crates/taji-open/src/main.rs")["shards"], "[1]")
-        self.assertEqual(run("docs/guide/app.md")["shards"], "[1]")
+    def test_every_member_is_built_by_one_group_of_shards_and_each_groups_slices_are_whole(self):
+        built = []
+        for entries in groups(EVERY_SHARD).values():
+            self.assertEqual([(e["slice"], e["of"]) for e in entries], [(n + 1, len(entries)) for n in range(len(entries))])
+            scope = entries[0]["scope"]
+            self.assertEqual({e["scope"] for e in entries}, {scope})
+            left_out = re.findall(r"--exclude (\S+)", scope)
+            built += sorted(set(PACKAGES.values()) - set(left_out)) if scope.startswith("--workspace") else re.findall(r"-p (\S+)", scope)
+        self.assertEqual(sorted(built), sorted(PACKAGES.values()))
+
+    def test_a_narrowed_run_builds_what_it_reaches_and_slices_a_group_a_change_reaches(self):
+        def built(path):
+            return [(e["crates"], e["scope"], e["of"]) for e in json.loads(run(path)["shards"]) if e["slice"] == 1]
+
+        for path in ("engine/crates/taji-trading/src/lib.rs", "plugins/discord/src/lib.rs", "docs/plugins/examples/strategy/strategy/src/lib.rs", "schema/wire.json"):
+            crates = re.findall(r"-p (\S+)", " ".join(scope for _, scope, _ in built(path)))
+            self.assertEqual(sorted(crates), re.findall(r"-p (\S+)", run(path)["scope"]), path)
+        self.assertEqual(built("plugins/discord/src/lib.rs"), [("kernel", "-p taji", 2), ("app", "-p taji-open", 2), ("rest", "-p taji-bun -p taji-discord -p taji-docs", 1)])
+        self.assertEqual(built("engine/crates/taji-open/src/main.rs"), [("app", "-p taji-open", 2), ("rest", "-p taji-bun -p taji-docs", 1)])
+        # One named test of a group's crates, none of them reached: one slice.
+        self.assertEqual(built("schema/wire.json"), [("kernel", "-p taji", 1), ("rest", "-p taji-docs", 1)])
+        self.assertEqual(built("docs/guide/app.md"), [("rest", "-p taji-docs", 1)])
 
     def test_a_separate_workspace_runs_its_job_and_not_the_root_suite(self):
         for path in ("plugins/taji-gex/src/lib.rs", "plugins/taji-darkpool/Cargo.lock", "plugins/taji-orderflow/src/lib.rs", "docs/plugins/examples/sidecars/sidecars/src/main.rs"):
@@ -116,20 +144,20 @@ class Suites(unittest.TestCase):
                 self.assertEqual(run("docs/guide/app.md", path), EVERYTHING)
 
     def test_substrate_runs_its_workspace_and_the_root_in_full(self):
-        self.assertEqual(run("substrate/taji-types/src/lib.rs"), {"rust": True, "filter": "", "scope": "--workspace", "shards": "[1, 2, 3, 4]", "substrate": True, "ts": False, "docs": False, "gates": True, "workspaces": False, "code": True, "sidecar": False, "setup": True})
+        self.assertEqual(run("substrate/taji-types/src/lib.rs"), {"rust": True, "filter": "", "scope": "--workspace", "shards": EVERY_SHARD, "substrate": True, "ts": False, "docs": False, "gates": True, "workspaces": False, "code": True, "sidecar": False})
 
     def test_the_docs_site_runs_neither(self):
-        self.assertEqual(run("docs-site/src/css/custom.css"), {"rust": False, "filter": "", "scope": "--workspace", "shards": "[1, 2, 3, 4]", "substrate": False, "ts": False, "docs": True, "gates": False, "workspaces": False, "code": False, "sidecar": False, "setup": True})
+        self.assertEqual(run("docs-site/src/css/custom.css"), {"rust": False, "filter": "", "scope": "--workspace", "shards": EVERY_SHARD, "substrate": False, "ts": False, "docs": True, "gates": False, "workspaces": False, "code": False, "sidecar": False})
 
     def test_a_plugins_manifest_runs_the_docs_site_and_its_rust_code_does_not(self):
         self.assertTrue(run("plugins/discord/taji.json")["docs"])
         self.assertFalse(run("plugins/discord/src/lib.rs")["docs"])
 
     def test_an_unknown_path_runs_both_in_full(self):
-        self.assertEqual(run("somewhere/new.txt"), {"rust": True, "filter": "", "scope": "--workspace", "shards": "[1, 2, 3, 4]", "substrate": False, "ts": True, "docs": True, "gates": True, "workspaces": False, "code": False, "sidecar": False, "setup": True})
+        self.assertEqual(run("somewhere/new.txt"), {"rust": True, "filter": "", "scope": "--workspace", "shards": EVERY_SHARD, "substrate": False, "ts": True, "docs": True, "gates": True, "workspaces": False, "code": False, "sidecar": False})
 
     def test_the_templates_and_dependabot_run_nothing_but_the_always_on_jobs(self):
-        idle = {"rust": False, "filter": "", "scope": "--workspace", "shards": "[1, 2, 3, 4]", "substrate": False, "ts": False, "docs": False, "gates": False, "workspaces": False, "code": False, "sidecar": False, "setup": True}
+        idle = {"rust": False, "filter": "", "scope": "--workspace", "shards": EVERY_SHARD, "substrate": False, "ts": False, "docs": False, "gates": False, "workspaces": False, "code": False, "sidecar": False}
         for path in (".github/pull_request_template.md", ".github/dependabot.yml", ".github/allowed_signers", ".github/ISSUE_TEMPLATE/bug.yml", ".github/ISSUE_TEMPLATE/config.md"):
             with self.subTest(path=path):
                 self.assertEqual(run(path), idle)
@@ -138,7 +166,7 @@ class Suites(unittest.TestCase):
         for path in (".github/readme/logo.svg", ".github/hero.gif", ".github/social.png"):
             with self.subTest(path=path):
                 result = run(path)
-                self.assertEqual((result["filter"], result["scope"], result["shards"]), (DOCS_TEST, "-p taji-docs", "[1]"))
+                self.assertEqual((result["filter"], result["scope"], result["shards"]), (DOCS_TEST, "-p taji-docs", DOCS_SHARD))
                 self.assertFalse(any(result[k] for k in ("ts", "docs", "gates", "code", "sidecar")))
 
     def test_a_script_an_always_on_job_tests_runs_the_docs_tests_alone(self):
@@ -146,7 +174,7 @@ class Suites(unittest.TestCase):
             path = name.replace("*", "x")
             with self.subTest(path=path):
                 result = run(path)
-                self.assertEqual((result["filter"], result["scope"], result["shards"], result["gates"]), (DOCS_TEST, "-p taji-docs", "[1]", False))
+                self.assertEqual((result["filter"], result["scope"], result["shards"], result["gates"]), (DOCS_TEST, "-p taji-docs", DOCS_SHARD, False))
         self.assertIn("rdeps(taji)", run("engine/crates/taji/scripts/secret_scan.sh")["filter"])
 
     def test_no_rust_code_names_a_script_tested_elsewhere(self):

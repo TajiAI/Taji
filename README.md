@@ -6,7 +6,7 @@
 
 **The open source operating system for trading, built for you and your agent.**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/TajiAI/Taji/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/TajiAI/Taji/actions/workflows/ci.yml) [![Discord](https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/xSPSSp3VFb) [![Licence](https://img.shields.io/badge/licence-Apache--2.0-C9A961?style=flat-square)](LICENSING.md) ![macOS, Windows and Linux](https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-supported-4c4c4c?style=flat-square) ![Telemetry](https://img.shields.io/badge/telemetry-none-2ea44f?style=flat-square)
+[![CI](https://img.shields.io/github/actions/workflow/status/TajiAI/Taji/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/TajiAI/Taji/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/TajiAI/Taji?style=flat-square&label=release)](https://github.com/TajiAI/Taji/releases/latest) [![Discord](https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/xSPSSp3VFb) [![Licence](https://img.shields.io/badge/licence-Apache--2.0-C9A961?style=flat-square)](LICENSING.md) ![macOS, Windows and Linux](https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-supported-4c4c4c?style=flat-square) ![Telemetry](https://img.shields.io/badge/telemetry-none-2ea44f?style=flat-square)
 
 [Install](#install) · [Quickstart](docs/guide/first-session.md) · [Connect your agent](docs/guide/agent.md) · [Build a plugin](docs/plugins/README.md) · [Docs](https://docs.taji.is)
 
@@ -95,6 +95,8 @@ Taji is the common ground: a kernel on your machine that every brokerage, data f
 | macOS 27+, Apple Silicon | [Download `Taji-macos-arm64.dmg`](https://github.com/TajiAI/Taji/releases/latest/download/Taji-macos-arm64.dmg) | [Build from source](docs/guide/install.md) |
 | Windows 11 24H2 build 26100.9278+ with KB5120998 for process plugins, x64 | [Download `Taji-windows-x64-setup.exe`](https://github.com/TajiAI/Taji/releases/latest/download/Taji-windows-x64-setup.exe) | [Build from source](docs/guide/install.md#windows) |
 | Debian 13+ or Ubuntu 26.04+, x64 | [Download `Taji-linux-x64.deb`](https://github.com/TajiAI/Taji/releases/latest/download/Taji-linux-x64.deb) | [Build from source](docs/guide/install.md#linux) |
+
+Taji is 0.x: start on the simulator, and place your first live orders small.
 
 Every release and its notes are on [GitHub Releases](https://github.com/TajiAI/Taji/releases); [Install Taji](docs/guide/app.md) walks each route, then verifying a download, updating and uninstalling. From source, with the toolchain installed, at the repository root:
 

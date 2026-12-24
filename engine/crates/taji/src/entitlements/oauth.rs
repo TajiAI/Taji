@@ -48,9 +48,10 @@ use taji_types::Venue;
 
 use super::CeremonyOutcome;
 use super::ceremony::Proving;
+use super::linking::SIGN_IN;
 use crate::wire::Code;
 
-/// No sign-in was completed inside [`WAIT`].
+/// No sign-in was completed inside [`SIGN_IN`].
 pub const TIMEOUT: Code = Code::Timeout;
 /// The venue redirected with `error=` under our `state`.
 pub const DENIED: Code = Code::Denied;
@@ -119,9 +120,6 @@ pub fn paste(url: &str) -> Result<(), Code> {
     }
 }
 
-/// How long a sign-in may take. The user has to reach a browser, log in, and
-/// approve.
-const WAIT: Duration = Duration::from_secs(900);
 /// How often the listener wakes to check the deadline. The socket is
 /// non-blocking so the wait CAN end — a blocking `accept` would hold its thread
 /// past every timeout, and the port with it.
@@ -517,7 +515,7 @@ impl Declared {
         // ends the wait and frees the port.
         let (sent, code) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
-            let deadline = Instant::now() + WAIT;
+            let deadline = Instant::now() + SIGN_IN;
             let got = match &tls {
                 Some(tls) => {
                     wait_for_tls_redirect(&listeners, tls, &state, &path, deadline, || {

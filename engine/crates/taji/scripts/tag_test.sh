@@ -68,7 +68,8 @@ grep -q -F 'gh release create' <<< "$steps" && fail "the printed steps create a 
 grep -q -F 'gpg.minTrustLevel=fully' "$tmp/out/notes.md" || fail "notes.md's tag check lacks minTrustLevel"
 grep -q '^\[0\.1\.0\]: ' "$tmp/out/notes.md" && fail "notes.md carries the section's link definition"
 for want in '## Install' 'releases/download/v0.1.0/Taji-macos-arm64.dmg' 'releases/download/v0.1.0/Taji-windows-x64-setup.exe' \
-  'releases/download/v0.1.0/Taji-linux-x64.deb' 'gh attestation verify' SHA256SUMS.sig; do
+  'releases/download/v0.1.0/Taji-linux-x64.deb' 'gh attestation verify' SHA256SUMS.sig \
+  'https://docs.taji.is/guide/app/#verify-the-download' 'shasum -a 256 --ignore-missing -c SHA256SUMS' 'gh auth login'; do
   grep -q -F -e "$want" "$tmp/out/notes.md" || fail "notes.md does not name $want"
 done
 

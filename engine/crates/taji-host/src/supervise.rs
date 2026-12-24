@@ -381,7 +381,7 @@ impl Slot {
         self.0.book(exit.at, asked || exit.asked, &exit.live)
     }
 
-    /// Off, said: a start with no hello.
+    /// Off, said: a start that failed.
     pub fn off(&self, why: &str) {
         lock(&self.0.book).off = Some(why.into());
     }

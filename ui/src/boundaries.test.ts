@@ -6,7 +6,8 @@
 // `link/Sheet.tsx`'s `import()`, which a phone alone runs.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { toPosix } from "./sources";
 
@@ -228,6 +229,18 @@ test("every `cargo test` CI or a gate runs is on the test clock, which only next
   });
   // The live legs read a vendor's own now; a plugin's python_gate.sh is sourced by the kernel's, which pins it.
   expect(unpinned).toEqual(["engine/crates/taji-open/scripts/vendor_live.sh", "plugins/edgar/scripts/python_gate.sh", "plugins/yahoo/scripts/python_gate.sh"]);
+});
+
+test("an exported state, store or home reaches no test nextest runs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "taji-nextest-"));
+  try {
+    const set = join(dir, "env");
+    const mine = { TAJI_STATE_DIR: "/mine", TAJI_STORE_DIR: "/mine", TAJI_HOME: "/mine" };
+    execFileSync("bash", [".config/test_clock.sh"], { cwd: REPO, env: { ...process.env, ...mine, NEXTEST_ENV: set } });
+    expect(readFileSync(set, "utf8").split("\n")).toEqual(expect.arrayContaining(Object.keys(mine).map((name) => `${name}=`)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a plugin's Python reads the kernel's clock, `taji.now()`, so a test's pin reaches it", () => {

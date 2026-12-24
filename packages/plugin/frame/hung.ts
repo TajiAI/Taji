@@ -68,7 +68,7 @@ export async function stopped(plugin: string): Promise<boolean> {
   }
 }
 
-/** The trader's Restart of `plugin`: each of its held frames that was stopped mounts again, in a new frames process. */
+/** The trader's Restart of `plugin`: each of its held frames that was stopped, or said no hello, mounts again. */
 export function restart(plugin: string): void {
   for (const one of [...(HELD.get(plugin) ?? [])]) one.restart?.();
 }
