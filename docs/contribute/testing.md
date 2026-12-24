@@ -22,7 +22,14 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked --workspace --test '*live' -- -D warnings  # the vendors' live suites, which no build of every test includes
 ```
 
-A change touching `cfg(windows)` or `cfg(unix)` code, or a test using unix-only items, also runs `cargo xwin clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings` (cargo-xwin, with the LLVM `stage.sh` names), as CI's Windows clippy may not run.
+A pull request builds nothing for Windows, so a break there reaches `main`. Before you merge a change to a file that holds `cfg(unix)` or `cfg(windows)`, or to a test that starts or stops calling a helper gated so, run Windows' clippy; it works from any system:
+
+```sh
+# cargo-xwin, and clang-cl on PATH: on a Mac, PATH="$(brew --prefix llvm@21)/bin:$PATH"
+cargo xwin clippy --locked --workspace --all-targets --keep-going --target x86_64-pc-windows-msvc -- -D warnings
+```
+
+Two slips compile everywhere else: an import gated `#[cfg(unix)]` that every system's tests use, and a Windows helper whose last caller went. It runs no test: a change to a test only Windows runs shows in the nightly, or once merged with `gh workflow run platforms.yml --ref main -f part=rest`.
 
 TypeScript: `make lint` (Biome's `useExhaustiveDependencies`, `useHookAtTopLevel` and `noImportCycles`; per-file counts in `scripts/lint-baseline.json` only fall).
 
@@ -35,6 +42,7 @@ TypeScript: `make lint` (Biome's `useExhaustiveDependencies`, `useHookAtTopLevel
 | You changed | Run | Needs |
 |---|---|---|
 | The kernel (`engine/crates/`), the order path, `substrate/` | `cargo test -p <crate>` or `make test-unit` (stage 1; `FILTER` narrows it) while you work, and before a push `make test-unit test-heavy` (stage 1, then stage 2 only when it passed: [which stage](test-strategy.md#which-stage-does-a-test-run-in)) and `cargo test --doc --workspace`, and `cargo test --workspace` in `substrate/`. A new `pub` item in `taji-trading` is listed in its `tests/dependency_audit.rs`. The kernel's test rigs (`taji::fake`) reach a dependent's tests behind the crate's `test-support` feature, which `engine/crates/taji-open/tests/fake.rs` holds to compiling outside `cfg(test)`: gate what a rig stands on `#[cfg(any(test, feature = "test-support"))]`. Never `-- --ignored` across a workspace: the vendor legs rest a paper order wherever a key is found | The Rust toolchain; the `make` targets also `cargo-nextest` (`cargo install --locked cargo-nextest`) |
+| What sends, changes, cancels or settles an order, an exit or a plan (`engine/crates/taji-trading/src/`, `substrate/stadium/`, a venue's place, replace and cancel) | The kernel row; then your tests, and those of a reader told to break the change, on the last release as well ([why](test-strategy.md#what-does-a-change-to-order-code-have-to-beat)): `git worktree add --detach <dir> "$(git describe --tags --abbrev=0)"`, the same tests copied in, and `cargo nextest run -p <crate> <test>` in both | The release tags (`git fetch --tags`) |
 | A workflow or a release script (`.github/`, `package.sh`, `tag.sh`) | The `workflows` job's commands: `actionlint`, `uvx zizmor@1.33.1 --offline .github/workflows`, `python3 -I .github/scripts/changes_test.py`, `python3 -I engine/crates/taji/scripts/release_test.py` and `bash engine/crates/taji/scripts/tag_test.sh` | `actionlint`, `uv` |
 | A `Makefile` target, added, removed or renamed | `cargo test -p taji --test makefile`: it runs the targets under a Windows profile; `make test` holds `dev` and `test-changed` | `make` |
 | An environment variable the kernel or a script reads, added or removed | `cargo test -p taji-docs --test docs`: `env_vars_documented` holds each to its section of `docs/reference/configuration.md` | none |
