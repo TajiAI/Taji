@@ -85,6 +85,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A read from before what a provider keeps, such as earnings past Robinhood's eight quarters, goes on to your next provider: it answered as if there were none. A read a provider cut short says so beside the rows it has: only bars did.
 - `political_trades` keeps to the `kinds` and `politician` you ask for: it took both words and ignored them.
 - The economic calendar's figures from Yahoo are on one scale: housing starts read 1.19 beside FRED's 1,190 thousand. When no calendar answers, each is named with its reason.
+- On Interactive Brokers a future quoted in cents states what one point of its price is worth: corn's reads $50 a contract, where it read $5,000, and its tick a quarter of a cent. An option on it is asked for at the strike its chain lists, 450 and not 4.5.
 
 ### Security
 

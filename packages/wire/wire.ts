@@ -1286,10 +1286,10 @@ export interface components {
             /** A zero `pnl` is neither a win nor a loss. */
             wins: number;
         };
-        /** A point or interval the annotation is pinned to in chart space. Choose the variant by `kind`: `time_price` (a point at a time AND a price), `price_only` (a price level, any time), `time_only` (a moment in time, any price), or `time_range` (a time interval). `time` values are UTC seconds; `price` values are in the symbol's quote currency. */
+        /** A point or interval the annotation is pinned to in chart space. Choose the variant by `kind`: `time_price` (a point at a time AND a price), `price_only` (a price level, any time), `time_only` (a moment in time, any price), or `time_range` (a time interval). `time` values are UTC seconds; `price` values are as the symbol is quoted. */
         Anchor: ({
             kind: "time_price";
-            /** Price component, in the symbol's quote currency. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
+            /** Price component, as the symbol is quoted. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
             price: number;
             /** Time component, in UTC seconds since the Unix epoch. Bounded to roughly the years 1900..2200 — a finite window that blocks `f64` overflow, not a data-availability claim. */
             time: number;
@@ -1299,7 +1299,7 @@ export interface components {
             time: number;
         } | {
             kind: "price_only";
-            /** Price, in the symbol's quote currency. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
+            /** Price, as the symbol is quoted. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
             price: number;
         } | {
             /** Interval end, in UTC seconds (years ~1900..2200). Must be later than `start`. */
@@ -4753,7 +4753,7 @@ export interface components {
                  * `anchor` is a `price_only` anchor.
                  */
                 payload: {
-                    /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is in the symbol's quote currency. The line spans the full visible time range. */
+                    /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is as the symbol is quoted. The line spans the full visible time range. */
                     anchor: ({
                         kind: "time_price";
                         /** The price as a decimal string, `null` where it is not finite. */
@@ -4783,7 +4783,7 @@ export interface components {
                  * endpoint to the viewport edge. `a` / `b` are `time_price` anchors.
                  */
                 payload: {
-                    /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is in the symbol's quote currency. */
+                    /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is as the symbol is quoted. */
                     a: ({
                         kind: "time_price";
                         /** The price as a decimal string, `null` where it is not finite. */
@@ -5050,9 +5050,9 @@ export interface components {
                     });
                     /** `long` or `short`; fixed once drawn. */
                     side: ("long" | "short");
-                    /** The stop price, in the symbol's quote currency: below the entry for a long, above it for a short. */
+                    /** The stop price, as the symbol is quoted: below the entry for a long, above it for a short. */
                     stop: number;
-                    /** The target price, in the symbol's quote currency: above the entry for a long, below it for a short. */
+                    /** The target price, as the symbol is quoted: above the entry for a long, below it for a short. */
                     target: number;
                 };
             } | {
@@ -6781,7 +6781,7 @@ export interface components {
          * `anchor` is a `price_only` anchor.
          */
         HorizontalV1: {
-            /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is in the symbol's quote currency. The line spans the full visible time range. */
+            /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is as the symbol is quoted. The line spans the full visible time range. */
             anchor: components["schemas"]["Anchor"];
         };
         Hours: ("24/7" | "weekdays" | "working");
@@ -10897,9 +10897,9 @@ export interface components {
             entry: components["schemas"]["Anchor"];
             /** `long` or `short`; fixed once drawn. */
             side: components["schemas"]["PositionSide"];
-            /** The stop price, in the symbol's quote currency: below the entry for a long, above it for a short. */
+            /** The stop price, as the symbol is quoted: below the entry for a long, above it for a short. */
             stop: number;
-            /** The target price, in the symbol's quote currency: above the entry for a long, below it for a short. */
+            /** The target price, as the symbol is quoted: above the entry for a long, below it for a short. */
             target: number;
         };
         /**
@@ -14770,7 +14770,7 @@ export interface components {
          * endpoint to the viewport edge. `a` / `b` are `time_price` anchors.
          */
         TrendlineV1: {
-            /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is in the symbol's quote currency. */
+            /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is as the symbol is quoted. */
             a: components["schemas"]["Anchor"];
             /** The second endpoint, as a time/price anchor (same shape as `a`). */
             b: components["schemas"]["Anchor"];

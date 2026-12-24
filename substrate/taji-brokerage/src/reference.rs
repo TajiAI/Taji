@@ -2229,9 +2229,10 @@ mod tests {
         const ORDINAL: &str = "names a year, a quarter or a place in an order";
         const DELAY: &str = "seconds";
         const SIDE: &str = "a sign, 1 or -1";
-        const BY_CLASS: &str = "shares, contracts or coins by the row's class";
+        const BY_CLASS: &str = "shares, contracts or coins by the row's class, a currency pair's as its provider counts";
         const BY_ROW: &str = "the row's own `unit` or `stat` says";
         const MULTIPLIER: &str = "dollars per 1.0 of price per contract";
+        const LADDER: &str = "prices inside a list, each rung's `from` and `increment`";
         const GREEK: &str =
             "price per day, per point of volatility or rate, or per price: no unit's word";
         const ISSUERS: &str = "the issuer's reporting currency, which the row does not name";
@@ -2253,6 +2254,7 @@ mod tests {
             ),
             (MULTIPLIER, "multiplier"),
             (GREEK, "gamma theta vega rho"),
+            (LADDER, "ticks spread_ticks"),
         ];
         let with = |own: &[(&'static str, &'static str)]| [&chain[..], own].concat();
         let bars = vec![
@@ -2328,6 +2330,7 @@ mod tests {
                 instrument::schema(),
                 vec![
                     ("price", "tick_size strike"),
+                    (LADDER, "tick_schedule"),
                     (MULTIPLIER, "multiplier"),
                     (BY_CLASS, "quantity_step min_quantity"),
                     (INSTANT, "knowable_utc last_trade_utc"),
@@ -2580,6 +2583,14 @@ mod tests {
             "percent",
             "count",
         ];
+        /// Whether a column holds numbers, alone or within a list.
+        fn numbers(held: &DataType) -> bool {
+            match held {
+                DataType::List(item) => numbers(item.data_type()),
+                DataType::Struct(fields) => fields.iter().any(|f| numbers(f.data_type())),
+                held => held.is_numeric(),
+            }
+        }
         for (product, schema, says) in &listed {
             let mut want: Vec<(&str, Option<&str>)> = says
                 .iter()
@@ -2590,7 +2601,7 @@ mod tests {
                 .collect();
             let mut states: Vec<(&str, Option<&str>)> = (schema.fields().iter())
                 .map(|f| (f, f.metadata().get("unit").map(String::as_str)))
-                .filter(|(f, unit)| f.data_type().is_numeric() || unit.is_some())
+                .filter(|(f, unit)| numbers(f.data_type()) || unit.is_some())
                 .map(|(f, unit)| (f.name().as_str(), unit))
                 .collect();
             want.sort_unstable();
