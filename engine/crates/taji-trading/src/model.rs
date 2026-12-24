@@ -3484,6 +3484,50 @@ fn market_answer(class: InstrumentClass, side: Side, now: jiff::Timestamp) -> St
 /// The answer word of an order that waits for the next regular open.
 const QUEUED: &str = "QUEUED";
 
+/// What an order does to the account's position in one instrument
+/// ([`TradingModel::moves`]).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Moved {
+    /// The signed net held.
+    pub held: Decimal,
+    pub side: Side,
+    /// What the order trades on `side`.
+    pub qty: Decimal,
+    /// What each other entry working on `side` still has to trade.
+    pub working: Vec<Decimal>,
+}
+
+impl Moved {
+    /// The signed net once this order and every one counted in `working` fills.
+    #[must_use]
+    pub fn after(&self) -> Decimal {
+        let traded = self.qty + self.working.iter().sum::<Decimal>();
+        match self.side {
+            Side::Buy => self.held + traded,
+            Side::Sell => self.held - traded,
+        }
+    }
+
+    /// Whether the order takes from the position and never past flat.
+    #[must_use]
+    pub fn reduces(&self) -> bool {
+        match self.side {
+            Side::Buy => self.held < Decimal::ZERO && self.after() <= Decimal::ZERO,
+            Side::Sell => self.held > Decimal::ZERO && self.after() >= Decimal::ZERO,
+        }
+    }
+}
+
+/// [`Draft::queues_for_open`] of an order as it is sent.
+#[must_use]
+pub fn waits_for_open(kind: &OrderKind, clock: EquitySession) -> bool {
+    let exec = match kind.entry() {
+        Some(entry) => entry_exec(entry).map(|(exec, _)| exec),
+        None => (!kind.legs().is_empty()).then_some(Exec::Lmt),
+    };
+    exec.is_some_and(|exec| queues_for_open(Some(kind.class()), exec, kind.session(), clock))
+}
+
 /// The next regular equity open after `now` as a person reads it, `Mon 09:30
 /// ET`, the date beside the weekday when it is more than six days away (`Mon
 /// Dec 28 09:30 ET`).
@@ -5757,6 +5801,110 @@ impl TradingModel {
             "what {} holds of {symbol} is unknown ({why}); place it with its effect named, Open or Close",
             self.account
         )))
+    }
+
+    /// What `kind` does to the account's position in each instrument it trades,
+    /// a spread's in its legs' order, `replaces` the working order it takes the
+    /// place of. `None` where a holding is unknown ([`Self::held_net`]) or the
+    /// order states dollars.
+    #[must_use]
+    pub fn moves(&self, kind: &OrderKind, replaces: Option<Uuid>) -> Option<Vec<Moved>> {
+        let trades = match kind {
+            OrderKind::Order {
+                notional: Some(_), ..
+            } => return None,
+            OrderKind::Order {
+                instrument,
+                side,
+                qty,
+                ..
+            } => vec![(instrument.id(), *side, *qty)],
+            OrderKind::Spread { legs, qty, .. } => (legs.iter())
+                .map(|leg| {
+                    (
+                        leg.instrument.id(),
+                        leg.side,
+                        qty * Decimal::from(leg.ratio),
+                    )
+                })
+                .collect(),
+        };
+        (trades.into_iter())
+            .map(|(symbol, side, qty)| {
+                Some(Moved {
+                    held: self.held_net(&symbol).ok()?,
+                    side,
+                    qty,
+                    working: self.entries(&symbol, side, replaces),
+                })
+            })
+            .collect()
+    }
+
+    /// What each entry working on `side` of `symbol` but `replaced` still has to
+    /// trade, ours and the venue's own. An exit that waits for its price goes
+    /// with the position, so none is counted; a close Taji has sent is.
+    fn entries(&self, symbol: &str, side: Side, replaced: Option<Uuid>) -> Vec<Decimal> {
+        let read = self.root.read_model();
+        let Some(view) = read.account(&self.account) else {
+            return Vec::new();
+        };
+        let seated = (self.read_state().plans.get(symbol))
+            .filter(|m| matches!(m.plan.plan.anchor, PlanAnchor::Position { .. }))
+            .map(|m| m.orders.clone())
+            .unwrap_or_default();
+        let enters = |intent: &OrderIntent| {
+            let entry = match &intent.kind {
+                OrderKind::Order { side: on, .. } => intent.kind.entry().is_some() && *on == side,
+                OrderKind::Spread { .. } => true,
+            };
+            entry
+                && replaced != Some(intent.intent_id)
+                && !(matches!(intent.source, OrderSource::Exit(_))
+                    && matches!(intent.kind.entry(), Some(intent::Exec::Stop(_))))
+                && !seated.contains_key(&intent.intent_id)
+        };
+        let ours = (view.orders.values())
+            .filter(|order| !order.lifecycle.is_terminal() && enters(&order.intent))
+            .map(|order| crate::exits::working(order, &view, symbol, side));
+        let theirs = (read.venue_held().orders(&self.account).into_iter())
+            .filter(|order| order.asked.as_ref().is_some_and(|asked| asked.side == side))
+            .map(|order| crate::exits::outside_working(&order, symbol, side));
+        ours.chain(theirs).filter(|qty| !qty.is_zero()).collect()
+    }
+
+    /// Whether `kind` sells a call to open with no long share or call on its
+    /// underlying held to cover it: its loss has no bound. False where what is
+    /// held is unknown.
+    #[must_use]
+    pub fn naked_call(&self, kind: &OrderKind) -> bool {
+        let OrderKind::Order {
+            instrument:
+                on @ Instrument::Option {
+                    right: intent::OptionRight::Call,
+                    ..
+                },
+            side: Side::Sell,
+            ..
+        } = kind
+        else {
+            return false;
+        };
+        let opens = (self.moves(kind, None))
+            .is_some_and(|moves| moves.iter().all(|moved| moved.after() < Decimal::ZERO));
+        opens
+            && self.held_net(on.underlying()).is_ok()
+            && !self.book().iter().any(|row| {
+                row.net > Decimal::ZERO
+                    && row.instrument.underlying() == on.underlying()
+                    && !matches!(
+                        row.instrument,
+                        Instrument::Option {
+                            right: intent::OptionRight::Put,
+                            ..
+                        }
+                    )
+            })
     }
 
     /// On the sim a price only the caller states would be the fill itself, so
@@ -14793,11 +14941,13 @@ fn held_by(view: &AccountView, room: &crate::exits::Room) -> Option<String> {
         .filter_map(|order| {
             let kind = &order.intent.kind;
             let line = kind_line(kind)?;
-            let (exec, _) = entry_exec(kind.entry()?)?;
-            let queued = queues_for_open(Some(kind.class()), exec, kind.session(), clock);
             Some(format!(
                 "{} {line}",
-                if queued { "queued" } else { "working" }
+                if waits_for_open(kind, clock) {
+                    "queued"
+                } else {
+                    "working"
+                }
             ))
         })
         .collect();
@@ -32809,6 +32959,206 @@ mod tests {
                 fixed: None,
             }),
             why: None,
+        }
+    }
+
+    /// What an order does to the position counts what every other entry on its
+    /// side still has to trade, the venue's own among them, and no exit: a
+    /// second sell of shares the first still has to sell opens a short. Over an
+    /// open break it is not known.
+    #[tokio::test]
+    async fn what_an_order_does_to_the_position_counts_the_other_entries() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let model = model(dir.path()).await;
+        let order = |side, qty| {
+            let mut kind =
+                market_kind(Instrument::of_symbol("AMD").unwrap(), side, d(qty, 0), None);
+            if let OrderKind::Order { entry, .. } = &mut kind {
+                *entry = Some(intent::Exec::Limit(d(900, 0)));
+            }
+            kind
+        };
+        let does = |side, qty, replaces| {
+            let moves = model
+                .moves(&order(side, qty), replaces)
+                .expect("a known holding");
+            let [moved] = moves.as_slice() else {
+                panic!("one instrument: {moves:?}");
+            };
+            (moved.after(), moved.working.clone(), moved.reduces())
+        };
+        let none = Vec::new;
+        let unread = model.moves(&order(Side::Sell, 50), None);
+        assert_eq!(unread, None, "no pass has listed the venue");
+        model.root.sighted(ACCOUNT).await.expect("a pass");
+        assert_eq!(
+            does(Side::Sell, 50, None),
+            (d(-50, 0), none(), false),
+            "from flat"
+        );
+
+        let amd = item("equity:AMD");
+        (model.seed_filled_oto(&amd, d(100, 0), d(210, 0), d(200, 0))).await;
+        for (side, qty, after, reduces) in [
+            (Side::Sell, 60, 40, true),
+            (Side::Sell, 100, 0, true),
+            (Side::Sell, 150, -50, false),
+            (Side::Buy, 10, 110, false),
+        ] {
+            assert_eq!(
+                does(side, qty, None),
+                (d(after, 0), none(), reduces),
+                "{side:?} {qty} over 100 whose stop rests at the venue"
+            );
+        }
+
+        let first = taji_types::ids::mint("intent");
+        model.mark("AMD", d(210, 0), taji_types::clock::now());
+        (model.place_order(
+            order(Side::Sell, 30),
+            None,
+            Actor::Human,
+            false,
+            None,
+            first,
+        ))
+        .await
+        .expect("a resting sell");
+        model.settle().await;
+        for (qty, after, reduces) in [(60, 10, true), (70, 0, true), (100, -30, false)] {
+            assert_eq!(
+                does(Side::Sell, qty, None),
+                (d(after, 0), vec![d(30, 0)], reduces),
+                "a sell of {qty} beside one of 30"
+            );
+        }
+        assert_eq!(
+            does(Side::Buy, 10, None),
+            (d(110, 0), none(), false),
+            "the other side"
+        );
+        assert_eq!(
+            does(Side::Sell, 100, Some(first)),
+            (d(0, 0), none(), true),
+            "in its place"
+        );
+
+        let mut foreign = foreign_order();
+        foreign.asked.as_mut().expect("its ask").side = Side::Sell;
+        foreign.legs[0].side = Side::Sell;
+        (model.root.sim(ACCOUNT).expect("a sim-armed account")).inject_foreign(foreign);
+        model.root.sighted(ACCOUNT).await.expect("a pass");
+        assert_eq!(
+            does(Side::Sell, 70, None),
+            (d(-5, 0), vec![d(30, 0), d(5, 0)], false),
+            "beside one placed outside Taji"
+        );
+
+        model.seed_break("AMD", d(100, 0), d(90, 0)).await;
+        assert_eq!(
+            model.moves(&order(Side::Sell, 60), None),
+            None,
+            "a break is open"
+        );
+    }
+
+    /// An exit waiting at the venue, a plan's over the position or a stop Taji
+    /// moved, goes with the position and is not counted; a close Taji sent is.
+    #[tokio::test]
+    async fn an_exit_that_waits_is_not_counted_and_a_close_sent_is() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let model = model(dir.path()).await;
+        let basis = hundred_held(&model).await;
+        let far = (basis + d(500, 2)).round_dp(2);
+        let sell = |qty, entry| {
+            let mut kind = market_kind(
+                Instrument::of_symbol("AMD").unwrap(),
+                Side::Sell,
+                d(qty, 0),
+                None,
+            );
+            if let OrderKind::Order { entry: at, .. } = &mut kind {
+                *at = Some(entry);
+            }
+            kind
+        };
+        let working = || {
+            let moves = model.moves(&sell(60, intent::Exec::Limit(far)), None);
+            moves.expect("a known holding")[0].working.clone()
+        };
+        (model.create_leg(&item("equity:AMD"), Some(far), None, None)).expect("a plan's take");
+        (model.arm_plan("AMD", false, false).await).expect("the plan arms");
+        model.settle().await;
+        assert_eq!(
+            model.read_state().tranches("AMD").len(),
+            1,
+            "its seat rests"
+        );
+        assert_eq!(working(), [], "the plan's take");
+        for (what, entry, counted) in [
+            ("a stop Taji moved", intent::Exec::Stop(d(1, 0)), vec![]),
+            (
+                "a close Taji sent",
+                intent::Exec::Limit(far),
+                vec![d(30, 0)],
+            ),
+        ] {
+            let order = HumanOrder {
+                hedge_ref: None,
+                account: ACCOUNT.into(),
+                ref_price: basis,
+                ref_price_asof: taji_types::clock::now(),
+                kind: sell(30, entry),
+            };
+            let (exit, id) = (
+                OrderSource::Exit(Box::new(OrderSource::Human)),
+                taji_types::ids::mint("intent"),
+            );
+            (model.root)
+                .place_as(
+                    exit,
+                    id,
+                    order,
+                    crate::commands::Track::Ack,
+                    &Clearance::exempt(),
+                )
+                .await
+                .expect("it rests");
+            model.settle().await;
+            assert_eq!(working(), counted, "{what}");
+        }
+    }
+
+    /// A call sold to open is naked with nothing long on its underlying, and
+    /// covered by a share or a call held, never by a put.
+    #[tokio::test]
+    async fn a_call_sold_over_nothing_long_is_naked() {
+        for (held, naked) in [
+            (None, true),
+            (Some("AMD"), false),
+            (Some("AMD301220C00110000"), false),
+            (Some("AMD301220P00110000"), true),
+            (Some("MSFT"), true),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let (sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+            sim.set_positions(
+                ACCOUNT,
+                (held.into_iter())
+                    .map(|symbol| taji_brokerage::execution::InstrumentPosition {
+                        instrument_id: symbol.to_string(),
+                        side_quantity: d(100, 0),
+                        avg_entry_price: Some(d(1, 0)),
+                        current_price: Some(d(1, 0)),
+                    })
+                    .collect(),
+            );
+            let model = launch(dir.path(), &ops).await;
+            model.root.sighted(ACCOUNT).await.expect("a pass");
+            let call = |side| call_order(side, 200, intent::Exec::Limit(d(5, 0)), None);
+            assert_eq!(model.naked_call(&call(Side::Sell)), naked, "over {held:?}");
+            let bought = call(Side::Buy);
+            assert!(!model.naked_call(&bought), "a call bought");
         }
     }
 
