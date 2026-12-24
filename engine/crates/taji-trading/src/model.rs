@@ -5154,9 +5154,9 @@ impl TradingModel {
 
     /// The staged entry and its pairs as venue groups: the plan over the
     /// draft, armed, a bracket per target pair and an OTO for a stop-only one.
-    /// The draft is spent only once the venue accepts a slice; every refusal
-    /// leaves it staged and no plan seated. Answers the first accepted slice's
-    /// intent.
+    /// The draft is spent only once the venue accepts a slice or may hold it;
+    /// every refusal leaves it staged and no plan seated. Answers the first
+    /// accepted slice's intent.
     async fn place_bracket(
         &self,
         draft: &Draft,
@@ -5212,6 +5212,7 @@ impl TradingModel {
             .and_then(|m| m.orders.keys().next().copied());
         match (armed, first) {
             (Ok(()), Some(id)) => Ok(id),
+            (Err(err @ TradingError::AmbiguousSubmit { .. }), _) => Err(err),
             (armed, _) => {
                 let _ = self.discard_plan(&key);
                 if let Some(seed) = seed {
@@ -9646,10 +9647,11 @@ impl TradingModel {
         // A plan is armed when the venue holds part of it. Position-anchored
         // is all or nothing: every seat the venue holds and every held leg's
         // feed, else nothing stays; Order-anchored is armed only once its order
-        // was accepted — refused, the venue holds nothing this plan named, and
-        // a plan reading `armed` would render legs WORKING over an entry that
-        // does not exist.
+        // was accepted or may rest — refused, the venue holds nothing this plan
+        // named, and a plan reading `armed` would render legs WORKING over an
+        // entry that does not exist.
         let mut armed = true;
+        let mut lost = None;
         match plan.plan.anchor {
             PlanAnchor::Position { .. } => {
                 self.arming_feed(symbol).inspect_err(|err| {
@@ -9716,10 +9718,18 @@ impl TradingModel {
                     )
                     .await;
                 // The order IS the entry, so the single-order draft it replaced
-                // must not also be armable — but only once it rests. A refused
-                // order spent nothing, and the draft the human staged is still
-                // the entry. A draft staged meanwhile is not the entry, and stays.
-                if let Ok(id) = placed {
+                // must not also be armable — but only once it rests, or may. A
+                // refused order spent nothing, and the draft the human staged is
+                // still the entry. A draft staged meanwhile is not the entry, and
+                // stays.
+                let rests = match placed {
+                    Ok(id) => Some(id),
+                    Err((may_rest, _)) => {
+                        lost = may_rest;
+                        lost.as_ref().map(|(id, _)| *id)
+                    }
+                };
+                if let Some(id) = rests {
                     if let Some(staged) = &staged {
                         self.spend(staged);
                     }
@@ -9738,7 +9748,7 @@ impl TradingModel {
                         m.orders = BTreeMap::from([(id, order.tranches)]);
                     }
                 }
-                armed = placed.is_ok();
+                armed = rests.is_some();
             }
         }
         {
@@ -9754,7 +9764,13 @@ impl TradingModel {
                 claim.release(&mut state);
             }
         }
-        self.settle().await;
+        let answer = match lost {
+            Some((id, err)) => Err(self.unconfirmed(id, err).await),
+            None => {
+                self.settle().await;
+                Ok(())
+            }
+        };
         self.plan_changed(&plan.symbol);
         // Each order placed, as a direct place frames it: the notices hear
         // `orders/<id>` and nothing coarser.
@@ -9762,7 +9778,7 @@ impl TradingModel {
         for id in placed {
             self.changed(&format!("orders/{id}"));
         }
-        Ok(())
+        answer
     }
 
     /// Place each seat the compile made over the held shares as ONE venue
@@ -9830,7 +9846,13 @@ impl TradingModel {
                 Ok(id) => {
                     accepted.insert(id, vec![tranche]);
                 }
-                Err((may_rest, why)) => return (accepted, Some((tranche, may_rest, why))),
+                Err((may_rest, why)) => {
+                    let may_rest = may_rest.map(|(id, _)| id);
+                    if let Some(id) = may_rest {
+                        self.failed(&format!("orders/{id}"), &format!("{tranche} · {why}"));
+                    }
+                    return (accepted, Some((tranche, may_rest, why)));
+                }
             }
         }
         (accepted, None)
@@ -9838,8 +9860,8 @@ impl TradingModel {
 
     /// Place one of the plan's orders as working, through the one path a
     /// ticket's resting order takes: its id once the venue accepted it, else
-    /// the refusal framed on `orders/<id>` under `what` and, unless the venue
-    /// provably holds nothing ([`unplaced`]), the id it may hold, with why.
+    /// why. A refusal is framed on `orders/<id>` under `what`; one the venue
+    /// may hold anyway (not [`unplaced`]) carries its id and error, unframed.
     #[allow(clippy::too_many_arguments)] // the order, its plan and its clearance
     async fn place_plan_order(
         &self,
@@ -9850,7 +9872,7 @@ impl TradingModel {
         what: &str,
         id: Uuid,
         cleared: &Clearance,
-    ) -> Result<Uuid, (Option<Uuid>, String)> {
+    ) -> Result<Uuid, (Option<(Uuid, TradingError)>, String)> {
         self.record_plan_sent(symbol, id);
         let intent = actor.compose(
             HumanOrder {
@@ -9872,9 +9894,13 @@ impl TradingModel {
                 self.failed(&format!("orders/{id}"), &format!("{what} · {why}"));
                 Err((None, why))
             }
-            Err(e) => {
+            Err(e) if unplaced(&e) => {
                 self.failed(&format!("orders/{id}"), &format!("{what} · {e}"));
-                Err(((!unplaced(&e)).then_some(id), e.to_string()))
+                Err((None, e.to_string()))
+            }
+            Err(e) => {
+                let why = e.to_string();
+                Err((Some((id, e)), why))
             }
         }
     }
@@ -12441,7 +12467,9 @@ impl TradingModel {
             let symbol = plan.symbol.key();
             let orders: Vec<Uuid> = m.orders.keys().copied().collect();
             let entry = matches!(plan.plan.anchor, PlanAnchor::Order { .. });
-            let died = entry && !orders.is_empty() && orders.iter().all(|id| self.dead(*id));
+            let died = entry
+                && !orders.is_empty()
+                && (orders.iter()).all(|id| self.dead(*id) || self.never_found(*id));
             let concluded = plan.armed
                 && self.held(&symbol).is_zero()
                 && !orders.iter().any(|id| self.venue_live(*id));
@@ -12678,6 +12706,14 @@ impl TradingModel {
             })
     }
 
+    /// Reconcile ended `id` as one the venue never listed: `Unknown` and never
+    /// acked, so no fill is ever tied to it.
+    fn never_found(&self, id: Uuid) -> bool {
+        self.order_view(id).is_some_and(|view| {
+            view.lifecycle.state == OrderState::Unknown && view.lifecycle.order_id().is_none()
+        })
+    }
+
     /// The venue still works something of `id`: the order itself, not yet
     /// terminal, or a filled bracket's or OTO's exits. `Unknown` is not a
     /// terminal the fold reached, so it counts as working.
@@ -12760,22 +12796,26 @@ impl TradingModel {
                     Ok(intent_id)
                 }
             },
-            // The venue may hold it: pending for reconcile, never re-placed,
-            // and ambiguous to every caller whatever the error.
-            Err(err) if may_rest(&err) => {
-                let detail = match TradingError::from(err) {
-                    TradingError::AmbiguousSubmit { detail, .. } => detail,
-                    other => other.to_string(),
-                };
-                let routed = self.routed(intent_id, detail.clone());
-                log::warn!("{} {path}: unconfirmed: {routed}", self.account);
-                self.settle_answered(intent_id, format!("UNCONFIRMED · {routed}"))
-                    .await;
-                self.changed(&path);
-                Err(TradingError::AmbiguousSubmit { intent_id, detail })
-            }
+            Err(err) if may_rest(&err) => Err(self.unconfirmed(intent_id, err.into()).await),
             Err(err) => self.unsent(intent_id, kind, err.into()).await,
         }
+    }
+
+    /// The venue may hold `intent_id`, its place answered `err`: pending for
+    /// reconcile, never re-placed, and ambiguous to every caller whatever the
+    /// error.
+    async fn unconfirmed(&self, intent_id: Uuid, err: TradingError) -> TradingError {
+        let path = format!("orders/{intent_id}");
+        let detail = match err {
+            TradingError::AmbiguousSubmit { detail, .. } => detail,
+            other => other.to_string(),
+        };
+        let routed = self.routed(intent_id, detail.clone());
+        log::warn!("{} {path}: unconfirmed: {routed}", self.account);
+        self.settle_answered(intent_id, format!("UNCONFIRMED · {routed}"))
+            .await;
+        self.changed(&path);
+        TradingError::AmbiguousSubmit { intent_id, detail }
     }
 
     /// A place that provably never rests answered `FAILED`, framed `failed`.
@@ -24823,6 +24863,232 @@ mod tests {
             "{frames:?}"
         );
         assert!(model.draft().is_some(), "the draft is still staged");
+    }
+
+    /// The one price AMD is quoted at now, which the sim fills on; none until set.
+    #[derive(Debug, Default)]
+    struct Trading(std::sync::Mutex<Option<Decimal>>);
+
+    impl stadium::sim::Marks for Trading {
+        fn last(&self, _: &str) -> Option<stadium::sim::Mark> {
+            None
+        }
+
+        fn quote(&self, _: &str) -> Option<stadium::sim::Quote> {
+            (*self.0.lock().unwrap()).map(|px| stadium::sim::Quote {
+                at: taji_types::clock::now(),
+                bid: px,
+                ask: px,
+                source: taji_alpaca::provider(),
+                delayed: false,
+            })
+        }
+    }
+
+    /// AMD trades at `px`: two passes read what the venue filled on it, and
+    /// what Taji holds is judged on it.
+    async fn trades_at(model: &TradingModel, market: &Trading, px: i64, after: i64) {
+        *market.0.lock().unwrap() = Some(d(px, 2));
+        print(model.root.exits(), px, after).await;
+        for _ in 0..2 {
+            model.root.sighted(ACCOUNT).await.expect("a pass");
+        }
+        model.settle().await;
+    }
+
+    /// A 3-share AMD bracket at 205.00, its take 215.00 and its stop 200.00,
+    /// placed over the gated double with its entry's answer lost, the venue
+    /// having it when `taken`: one resting the pair on the entry where
+    /// `native`, else one holding none, the pair Taji's. No pass reads the
+    /// venue until the test lets go of the gate's `passes`.
+    async fn lost_bracket(
+        dir: &std::path::Path,
+        native: bool,
+        taken: bool,
+    ) -> (
+        TradingModel,
+        Arc<crate::journal::NotifyingJournal>,
+        Arc<stadium::sim::SimBroker>,
+        Arc<crate::arms::Gate>,
+        Arc<Trading>,
+    ) {
+        let refuses = if native {
+            crate::arms::Refuses::Nothing
+        } else {
+            crate::arms::Refuses::NoPairs
+        };
+        let market = Arc::new(Trading::default());
+        let sim = Arc::new(stadium::sim::SimBroker::with_marks(
+            Clock::Wall,
+            market.clone(),
+        ));
+        let (gate, ops) = crate::arms::Refusing::gated_on(sim.clone(), refuses);
+        let (mut model, journal) = launch_on(
+            &ops,
+            TradingConfig {
+                carry: Some(crate::config::Carry::hub(crate::hub::tests::hub_over(
+                    crate::hub::tests::FakeStream::new(),
+                ))),
+                ..config(dir)
+            },
+        )
+        .await;
+        if native {
+            model.declared = Declared::of(crate::arms::declaration_only_alpaca().as_ref());
+        }
+        let mut draft = draft();
+        draft.qty = d(3, 0);
+        draft.tif = Tif::Gtc;
+        draft.session = Some(EquitySession::Regular);
+        draft.pairs = vec![pair(d(21500, 2), d(20000, 2))];
+        model.stage(draft).expect("a staged bracket");
+        *gate.next_place.lock().unwrap() = Some((
+            taken,
+            taji_brokerage::error::BrokerageError::Network("operation timed out".into()),
+        ));
+        (model, journal, sim, gate, market)
+    }
+
+    /// A bracket whose entry's answer is lost is one the venue may hold: its
+    /// plan stands bound to the entry, its draft is spent and the sender hears
+    /// ambiguous, never refused, until the book says which. Found and filled,
+    /// its stop sells once; never found, nothing is left armed.
+    #[tokio::test]
+    async fn a_bracket_whose_entrys_answer_is_lost_keeps_its_plan_until_the_book_says() {
+        enum Book {
+            Finds,
+            NeverPlaced,
+            NeverLists,
+        }
+        for (native, book, row) in [
+            (true, Book::Finds, "the venue's exits, found"),
+            (false, Book::Finds, "Taji's exits, found"),
+            (true, Book::NeverPlaced, "the venue's exits, never placed"),
+            (false, Book::NeverPlaced, "Taji's exits, never placed"),
+            (true, Book::NeverLists, "the venue's exits, never listed"),
+            (false, Book::NeverLists, "Taji's exits, never listed"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let taken = matches!(book, Book::Finds);
+            let (model, journal, sim, gate, market) = lost_bracket(dir.path(), native, taken).await;
+            let passes = gate.passes.write().await;
+            let staged = model.draft().expect("staged");
+            let id = taji_types::ids::mint("intent");
+            let mut heard = model.subscribe();
+
+            let answer = (model.place_staged(staged.clone(), false, Actor::Human, id)).await;
+
+            assert!(
+                matches!(&answer, Err(TradingError::AmbiguousSubmit { intent_id, .. }) if *intent_id == id),
+                "{row}: the sender hears the entry it may have placed: {answer:?}"
+            );
+            let plan = model.plan("AMD");
+            assert!(
+                plan.as_ref().is_some_and(|p| p.armed),
+                "{row}: the plan stands armed: {plan:?}"
+            );
+            assert_eq!(
+                model.orders_of("AMD"),
+                [id],
+                "{row}: the plan is bound to the entry"
+            );
+            assert!(model.draft().is_none(), "{row}: the draft is spent");
+            assert!(
+                !model.read_state().seeds.contains_key("AMD"),
+                "{row}: its seed is spent"
+            );
+            let node = model.read_tail(&format!("orders/{id}")).expect("the row");
+            assert_eq!(node["state"], "PendingIntent", "{row}: {node}");
+            assert_eq!(
+                node["answer"], "UNCONFIRMED · network: operation timed out",
+                "{row}: the entry reads unconfirmed"
+            );
+            let refused = failures(&mut heard);
+            assert!(
+                !refused.iter().any(|(path, _)| path.contains("/orders/")),
+                "{row}: the entry is not said refused: {refused:?}"
+            );
+
+            let again = (model.place_staged(staged, false, Actor::Human, id)).await;
+            assert!(again.is_err(), "{row}: {again:?}");
+            assert_eq!(
+                gate.sent.lock().unwrap().len(),
+                1,
+                "{row}: a second place of one intent sends nothing more"
+            );
+            assert!(
+                model.plan("AMD").is_some_and(|p| p.armed),
+                "{row}: nor does it drop the plan"
+            );
+
+            match book {
+                Book::Finds | Book::NeverPlaced => reconcile_a_minute_on(&model, &sim).await,
+                Book::NeverLists => lose(&model, &journal, id).await,
+            }
+            if !taken {
+                assert!(
+                    model.plan("AMD").is_none(),
+                    "{row}: nothing is left armed: {:?}",
+                    model.plan("AMD")
+                );
+                assert!(
+                    model.root.exits().held(ACCOUNT, "AMD").is_empty(),
+                    "{row}: Taji holds no leg of it"
+                );
+                continue;
+            }
+            drop(passes);
+            assert!(model.is_working(id), "{row}: the entry works");
+            trades_at(&model, &market, 20450, 0).await;
+            assert_eq!(model.held("AMD"), d(3, 0), "{row}: the entry filled");
+            assert_eq!(
+                model.holds_exits(id),
+                native,
+                "{row}: the venue rests the exits only where it takes them"
+            );
+
+            trades_at(&model, &market, 19900, 1).await;
+            trades_at(&model, &market, 19800, 2).await;
+            assert_eq!(model.held("AMD"), Decimal::ZERO, "{row}: sold once");
+            let sold: &[Decimal] = if native { &[] } else { &[d(3, 0)] };
+            assert_eq!(market_sells(&model), sold, "{row}: Taji's own exits");
+            assert!(model.plan("AMD").is_none(), "{row}: the plan concluded");
+        }
+    }
+
+    /// An arm by hand of a plan over the staged entry loses the answer the
+    /// same: the plan is armed over an entry the venue may hold, so a second
+    /// arm sends no second one.
+    #[tokio::test]
+    async fn an_arm_by_hand_whose_entrys_answer_is_lost_sends_no_second_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, _, _, gate, _) = lost_bracket(dir.path(), false, true).await;
+        let _passes = gate.passes.write().await;
+        model
+            .open_plan(
+                &item("equity:AMD"),
+                &[pair(d(21500, 2), d(20000, 2))],
+                false,
+            )
+            .expect("a plan over the staged entry");
+
+        let answer = model.arm_plan("AMD", false, true).await;
+
+        let [id] = model.orders_of("AMD")[..] else {
+            panic!("the plan is bound to the entry")
+        };
+        assert!(
+            matches!(&answer, Err(TradingError::AmbiguousSubmit { intent_id, .. }) if *intent_id == id),
+            "{answer:?}"
+        );
+        assert!(model.plan("AMD").is_some_and(|p| p.armed && p.held));
+        assert!(model.draft().is_none(), "the draft is spent");
+        let again = model.arm_plan("AMD", false, true).await;
+        assert!(
+            matches!(&again, Err(TradingError::Config(words)) if words == "no unarmed plan to confirm"),
+            "{again:?}"
+        );
+        assert_eq!(gate.sent.lock().unwrap().len(), 1, "one entry sent");
     }
 
     /// No pairs promise no bracket: the entry goes by itself.
@@ -39973,22 +40239,31 @@ mod tests {
         model: &TradingModel,
         journal: &crate::journal::NotifyingJournal,
     ) -> Uuid {
-        use stadium::event::{EventKind, NewEvent, TerminalSource};
-        use stadium::journal::Journal;
-
         model
             .close_position("AMD", false, &Actor::Human, taji_types::ids::mint("intent"))
             .await
             .expect_err("its answer was lost");
         model.settle().await;
         let close = first_close(model);
+        lose(model, journal, close).await;
+        let exits = model.root.exits();
+        crate::hub::tests::settle("the latch dropped", || exits.parked().is_empty()).await;
+        model.settle().await;
+        close
+    }
+
+    /// Reconcile finds no row for `id`, on a venue whose listing proves nothing.
+    async fn lose(model: &TradingModel, journal: &crate::journal::NotifyingJournal, id: Uuid) {
+        use stadium::event::{EventKind, NewEvent, TerminalSource};
+        use stadium::journal::Journal;
+
         journal
             .append_money(&[NewEvent::new(
                 ACCOUNT,
                 taji_types::clock::now(),
                 EventKind::OrderTerminated {
-                    intent_id: close,
-                    order_id: close.to_string(),
+                    intent_id: id,
+                    order_id: id.to_string(),
                     state: stadium::event::TerminalState::Unknown,
                     terminal_source: TerminalSource::ReconcilerLostIntent,
                     broker: "sim".into(),
@@ -39997,10 +40272,7 @@ mod tests {
             )])
             .await
             .expect("the journal takes it");
-        let exits = model.root.exits();
-        crate::hub::tests::settle("the latch dropped", || exits.parked().is_empty()).await;
         model.settle().await;
-        close
     }
 
     /// The first market sell on AMD the fold holds: a close's.
