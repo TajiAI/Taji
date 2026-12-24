@@ -50,21 +50,14 @@ fn fresh_stack() -> Desks {
 // ─── Group 9 ────────────────────────────────────────────────────────────────
 
 /// Every mint draws from the one stack-level counter, so no two desks' panes
-/// share an id.
+/// share an id. The first is 1 (matches `Desks::empty` initializer per the
+/// rustdoc contract).
 #[test]
 fn mint_pane_id_monotonic_across_1000_calls() {
     let mut stack = fresh_stack();
-    let mut prev: PaneId = 0;
-    for _ in 0..1000 {
-        let id = stack.mint_pane_id();
-        assert!(
-            id > prev,
-            "mint_pane_id must be strictly increasing — prev={prev}, got={id}",
-        );
-        prev = id;
+    for n in 1..=1000 {
+        assert_eq!(stack.mint_pane_id(), n, "each mint is the last one plus 1");
     }
-    // First mint returns 1 (matches `Desks::empty` initializer per the
-    // rustdoc contract); after 1000 mints the counter must be at 1001.
     assert_eq!(stack.next_pane_id(), 1001);
 }
 

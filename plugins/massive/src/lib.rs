@@ -1010,8 +1010,10 @@ mod tests {
         }
     }
 
+    /// Every class is written as Massive spells it; a pair is read back from
+    /// each of the vendor's spellings, and the socket dashes it.
     #[test]
-    fn an_item_is_spelled_as_massive_spells_it() {
+    fn an_item_is_written_as_massive_spells_it_and_a_pair_read_back_from_any_spelling() {
         let spelled = |item: &str| spell(&it(item));
         assert_eq!(spelled("equity:aapl").as_deref(), Some("AAPL"));
         assert_eq!(
@@ -1034,24 +1036,34 @@ mod tests {
         ] {
             assert_eq!(spelled(none), None, "{none}");
         }
+
+        assert_eq!(ws_spell(&it("crypto:BTC/USD")).as_deref(), Some("BTC-USD"));
+        for ticker in [
+            "BTC/USD",
+            "BTC-USD",
+            "BTCUSD",
+            "X:BTCUSD",
+            "btcusd",
+            "X:BTC-USD",
+        ] {
+            assert_eq!(vendor_pair(ticker).as_deref(), Some("BTC/USD"), "{ticker}");
+        }
+        assert_eq!(vendor_pair("ETHUSDT").as_deref(), Some("ETH/USDT"));
+        for refused in ["BTC", "USD", "X:", "BTC/", "/USD"] {
+            assert_eq!(vendor_pair(refused), None, "{refused}");
+        }
     }
 
     #[test]
-    fn the_probe_day_is_a_weekday_two_or_more_days_back() {
+    fn the_probe_asks_a_weekday_two_or_more_days_back_of_the_front_future_still_listed() {
         let day = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
         // Monday → Saturday → Friday.
         assert_eq!(probe_day(day("2026-09-28")), day("2026-09-25"));
         assert_eq!(probe_day(day("2026-09-30")), day("2026-09-28"));
-    }
 
-    #[test]
-    fn the_futures_probe_asks_the_front_contract_still_listed() {
         let (_, login) = fixed("massive", &["key"], &[("key", "k")]);
         let client = MassiveClient::new(login, "http://h");
-        let url = |d: &str| {
-            let day = NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
-            client.probe_url(InstrumentClass::Future, day)
-        };
+        let url = |d: &str| client.probe_url(InstrumentClass::Future, day(d));
         assert!(url("2026-09-25").contains("/futures/v1/aggs/ESZ6?"));
         assert!(
             url("2026-09-25").contains("window_start.gte=2026-09-25&window_start.lt=2026-09-26")
@@ -1059,103 +1071,38 @@ mod tests {
         assert!(url("2026-12-28").contains("/futures/v1/aggs/ESH7?"));
     }
 
+    /// Each size asks its own `range/{n}/{unit}`, a future its `resolution`
+    /// (`api.massive.com/openapi`, fetched 2026-12-06), and keeps the vendor's
+    /// start stamp. The index's 5m and 30m, a stock's hours outside its
+    /// extended session, a future's and a pair's 4h and every other class's
+    /// hours refuse without a GET.
     #[tokio::test]
-    async fn bars_follow_next_url_across_pages() {
+    async fn each_size_is_asked_only_where_the_vendors_grid_is_tajis() {
         let server = MockServer::start().await;
-        let second = format!(
-            "{}/v2/aggs/ticker/AAPL/range/1/minute/cursor?cursor=abc",
-            server.uri()
+        let (s1, m5, m30) = (
+            Timeframe::OneSecond,
+            Timeframe::FiveMinute,
+            Timeframe::ThirtyMinute,
         );
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/v2/aggs/ticker/AAPL/range/1/minute/{}/{}",
-                OPEN * 1000,
-                (OPEN + 180) * 1000
-            )))
-            .and(query_param("adjusted", "false"))
-            .and(query_param("limit", "50000"))
-            .and(header("authorization", format!("Bearer {KEY}").as_str()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "status": "OK",
-                "results": [{"t": OPEN * 1000, "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 100.0, "vw": 1.2, "n": 42}],
-                "next_url": second.replace(&server.uri(), "https://api.massive.com"),
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v2/aggs/ticker/AAPL/range/1/minute/cursor"))
-            .and(query_param("cursor", "abc"))
-            .and(header("authorization", format!("Bearer {KEY}").as_str()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "status": "OK",
-                "results": [
-                    {"t": (OPEN + 60) * 1000, "o": 1.5, "h": 2.5, "l": 1.0, "c": 2.0, "v": 50.0},
-                    // The vendor's `to` is inclusive; the ask is not.
-                    {"t": (OPEN + 180) * 1000, "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "v": 1.0},
-                ],
-            })))
-            .mount(&server)
-            .await;
-        let bars = client(&server)
-            .get_bars_adjusted(
-                &it("equity:AAPL"),
-                Timeframe::OneMinute,
-                OPEN,
-                OPEN + 180,
-                Adjustment::Raw,
-            )
-            .await
-            .expect("two pages");
-        assert_eq!(
-            bars.iter().map(|b| b.time).collect::<Vec<_>>(),
-            [OPEN, OPEN + 60]
-        );
-        assert_eq!(bars[0].vwap, Some(Decimal::new(12, 1)));
-        assert_eq!(bars[1].close, Decimal::from(2));
-        assert_eq!(bars[0].trade_count, Some(Decimal::from(42)));
-        assert_eq!(bars[1].trade_count, None);
-        source::tests::holds(InstrumentClass::Equity, DataProduct::Bars, &bars);
-    }
-
-    /// 1s, 5m and 30m bars ask `range/1/second` and `range/{n}/minute`, a
-    /// future's `resolution=1sec` and `{n}min` (`api.massive.com/openapi`,
-    /// fetched 2026-12-06), and keep the vendor's start stamp; the index
-    /// refuses 5m and 30m without a GET.
-    #[tokio::test]
-    async fn seconds_and_coarse_minutes_ask_their_own_size_and_the_index_no_coarse_minute() {
-        let server = MockServer::start().await;
+        let (h1, h4) = (Timeframe::OneHour, Timeframe::FourHour);
         let second = [("equity:AAPL", "AAPL")];
+        let spy_option = ("option:SPY261120C00775000", "O:SPY261120C00775000");
         let coarse = [
             ("equity:SPY", "SPY"),
-            ("option:SPY261120C00775000", "O:SPY261120C00775000"),
+            spy_option,
             ("crypto:BTC/USD", "X:BTCUSD"),
             ("forex:EUR/USD", "C:EURUSD"),
         ];
+        let hour = [coarse[0], coarse[2], coarse[3]];
         let (mnq, es) = (("future:MNQZ26", "MNQZ6"), ("future:ESZ26", "ESZ6"));
         let sizes = [
-            (
-                Timeframe::OneSecond,
-                ("1/second", "1sec"),
-                3,
-                &second[..],
-                mnq,
-            ),
-            (
-                Timeframe::FiveMinute,
-                ("5/minute", "5min"),
-                3_600,
-                &coarse[..],
-                es,
-            ),
-            (
-                Timeframe::ThirtyMinute,
-                ("30/minute", "30min"),
-                3_600,
-                &coarse[..],
-                es,
-            ),
+            (s1, "1/second", 3, &second[..], Some((mnq, "1sec"))),
+            (m5, "5/minute", 3_600, &coarse[..], Some((es, "5min"))),
+            (m30, "30/minute", 3_600, &coarse[..], Some((es, "30min"))),
+            (h1, "1/hour", 3_600, &hour[..], Some((es, "1hour"))),
+            (h4, "4/hour", 3_600, &hour[..2], None),
         ];
-        for (_, (range, resolution), secs, aggs, (_, future)) in sizes {
+        for (_, range, secs, aggs, future) in sizes {
             for (_, ticker) in aggs {
                 Mock::given(path(format!(
                     "/v2/aggs/ticker/{ticker}/range/{range}/{}/{}",
@@ -1170,7 +1117,10 @@ mod tests {
                 .mount(&server)
                 .await;
             }
-            Mock::given(path(format!("/futures/v1/aggs/{future}")))
+            let Some(((_, ticker), resolution)) = future else {
+                continue;
+            };
+            Mock::given(path(format!("/futures/v1/aggs/{ticker}")))
                 .and(query_param("resolution", resolution))
                 .respond_with(
                     ResponseTemplate::new(200).set_body_json(json!({"results": [{
@@ -1183,12 +1133,20 @@ mod tests {
                 .await;
         }
         let client = client(&server);
-        for (timeframe, _, secs, aggs, future) in sizes {
-            for (item, _) in aggs.iter().copied().chain([future]) {
-                let bars = client
-                    .get_bars_adjusted(&it(item), timeframe, OPEN, OPEN + secs, Adjustment::Raw)
-                    .await
-                    .expect("a bar");
+        let read = async |item: &str, timeframe, secs: i64, session| {
+            let (item, end) = (it(item), OPEN + secs);
+            client
+                .get_bars_session(&item, timeframe, OPEN, end, Adjustment::Raw, session)
+                .await
+        };
+        for (timeframe, range, secs, aggs, future) in sizes {
+            for (item, _) in aggs.iter().copied().chain(future.map(|(item, _)| item)) {
+                let session = if item == "equity:SPY" && range.ends_with("hour") {
+                    EquitySession::Extended
+                } else {
+                    EquitySession::Regular
+                };
+                let bars = read(item, timeframe, secs, session).await.expect("a bar");
                 assert_eq!(
                     bars.iter().map(|b| b.time).collect::<Vec<_>>(),
                     [OPEN],
@@ -1196,230 +1154,127 @@ mod tests {
                 );
             }
         }
-        for timeframe in [Timeframe::FiveMinute, Timeframe::ThirtyMinute] {
+        for timeframe in [m5, m30] {
             assert!(matches!(
-                client
-                    .get_bars(&it("index:SPX"), timeframe, OPEN, OPEN + 3_600)
-                    .await,
+                read("index:SPX", timeframe, 3_600, EquitySession::Regular).await,
                 Err(BrokerageError::Unsupported(_))
             ));
         }
-        assert!(
-            server
-                .received_requests()
-                .await
-                .unwrap_or_default()
-                .iter()
-                .all(|r| !r.url.path().contains("I:SPX")),
-            "no GET for the index"
-        );
-    }
-
-    /// 1h and 4h ask `range/{n}/hour` for a stock's extended session and a
-    /// coin, a forex pair's 1h alone, a future's `resolution=1hour` alone; a
-    /// stock's regular and `24h` sessions, a future's and a pair's 4h and every
-    /// other class refuse without a GET.
-    #[tokio::test]
-    async fn hour_tiers_are_asked_only_where_the_vendors_grid_is_tajis() {
-        let server = MockServer::start().await;
-        let row = json!({"results": [{"t": OPEN * 1000, "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 100.0}]});
-        for (ticker, n) in [
-            ("SPY", 1),
-            ("SPY", 4),
-            ("X:BTCUSD", 1),
-            ("X:BTCUSD", 4),
-            ("C:EURUSD", 1),
+        for (item, timeframes, session) in [
+            ("equity:SPY", &[h1, h4][..], EquitySession::Regular),
+            ("equity:SPY", &[h1, h4][..], EquitySession::H24),
+            ("index:SPX", &[h1, h4][..], EquitySession::Regular),
+            (spy_option.0, &[h1, h4][..], EquitySession::Regular),
+            ("forex:EUR/USD", &[h4][..], EquitySession::Regular),
+            ("future:ESZ26", &[h4][..], EquitySession::Regular),
         ] {
-            Mock::given(path(format!(
-                "/v2/aggs/ticker/{ticker}/range/{n}/hour/{}/{}",
-                OPEN * 1000,
-                (OPEN + 3_600) * 1000
-            )))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&row))
-            .expect(1)
-            .mount(&server)
-            .await;
-        }
-        Mock::given(path("/futures/v1/aggs/ESZ6"))
-            .and(query_param("resolution", "1hour"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"results": [{
-                    "window_start": OPEN * 1_000_000_000, "session_end_date": "2024-01-02",
-                    "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 100
-                }]})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let client = client(&server);
-        let end = OPEN + 3_600;
-        for tf in [Timeframe::OneHour, Timeframe::FourHour] {
-            for item in ["equity:SPY", "crypto:BTC/USD"] {
-                let bars = client
-                    .get_bars_session(
-                        &it(item),
-                        tf,
-                        OPEN,
-                        end,
-                        Adjustment::Raw,
-                        if item.starts_with("equity") {
-                            EquitySession::Extended
-                        } else {
-                            EquitySession::Regular
-                        },
-                    )
-                    .await
-                    .expect("an hour bar");
-                assert_eq!(bars.len(), 1, "{item} {tf:?}");
-            }
-            for session in [EquitySession::Regular, EquitySession::H24] {
-                assert!(
-                    client
-                        .get_bars_session(
-                            &it("equity:SPY"),
-                            tf,
-                            OPEN,
-                            end,
-                            Adjustment::Raw,
-                            session
-                        )
-                        .await
-                        .is_err(),
-                    "{tf:?} {session:?}"
-                );
-            }
-            for item in ["index:SPX", "option:SPY261120C00775000"] {
-                assert!(client.get_bars(&it(item), tf, OPEN, end).await.is_err());
+            for timeframe in timeframes {
+                let refused = read(item, *timeframe, 3_600, session).await;
+                assert!(refused.is_err(), "{item} {timeframe:?} {session:?}");
             }
         }
-        let pair = it("forex:EUR/USD");
-        assert_eq!(
-            client
-                .get_bars(&pair, Timeframe::OneHour, OPEN, end)
-                .await
-                .expect("a forex hour")
-                .len(),
-            1
-        );
-        assert!(
-            client
-                .get_bars(&pair, Timeframe::FourHour, OPEN, end)
-                .await
-                .is_err()
-        );
-        client
-            .get_bars(&it("future:ESZ26"), Timeframe::OneHour, OPEN, end)
-            .await
-            .expect("a future hour");
-        assert!(
-            client
-                .get_bars(&it("future:ESZ26"), Timeframe::FourHour, OPEN, end)
-                .await
-                .is_err()
-        );
         let asked = server.received_requests().await.expect("recorded");
-        assert_eq!(asked.len(), 6, "a refusal sends no GET: {asked:?}");
+        assert_eq!(asked.len(), 18, "a refusal sends no GET: {asked:?}");
     }
 
-    /// A forex pair's daily bar is stamped at UTC midnight and its `v` is a
-    /// quote count (2026-10-31, `C:EURUSD`).
+    /// Each class's aggregates in the keys its path's schema names
+    /// (`api.massive.com/openapi`, fetched 2026-12-04). An index carries
+    /// `o h l c t` alone; a forex pair's daily bar is stamped at UTC midnight
+    /// and its `v` is a quote count (2026-10-31, `C:EURUSD`); a future's stamp
+    /// is in nanoseconds, its session candle kept under its `session_end_date`.
     #[tokio::test]
-    async fn a_forex_pair_reads_its_aggs_with_the_quote_count_as_volume() {
-        let server = MockServer::start().await;
-        Mock::given(path_regex("^/v2/aggs/ticker/C:EURUSD/range/1/day/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "ticker": "C:EURUSD", "status": "OK",
-                "results": [{"v": 1000, "vw": 1.1005, "o": 1.10125, "c": 1.10250,
-                    "h": 1.1050, "l": 1.0990, "t": 1_792_454_400_000_i64, "n": 1000}],
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let bars = client(&server)
-            .get_bars(
-                &it("forex:EUR/USD"),
-                Timeframe::Daily,
-                1_792_454_400,
-                1_792_540_800,
-            )
-            .await
-            .expect("a forex day");
-        assert_eq!(bars.len(), 1);
-        assert_eq!(bars[0].time, 1_792_454_400);
-        assert_eq!(bars[0].open.to_string(), "1.10125");
-        assert_eq!(bars[0].volume, Decimal::from(1000));
-        source::tests::holds(InstrumentClass::Forex, DataProduct::Bars, &bars);
-    }
-
-    /// A price f64 cannot hold reads as its text; a fractional volume is
-    /// rounded (half to even) except a pair's.
-    #[test]
-    fn a_row_reads_exactly_and_a_share_is_whole() {
-        let row = |v: f64| json!({"t": OPEN * 1000, "o": 1234.5678901, "h": 1234.5678901, "l": 0.1, "c": 0.3, "v": v});
-        let bar = row_bar(&row(100.0), InstrumentClass::Equity, false).unwrap();
-        assert_eq!(bar.open.to_string(), "1234.5678901");
-        assert_eq!(bar.close.to_string(), "0.3");
-        let rounded = |v: f64| {
-            row_bar(&row(v), InstrumentClass::Equity, false)
-                .unwrap()
-                .volume
-        };
-        assert_eq!(rounded(10.5), Decimal::from(10));
-        assert_eq!(rounded(8452.014341), Decimal::from(8452));
-        let coin = row_bar(&row(0.25), InstrumentClass::Crypto, false).unwrap();
-        assert_eq!(coin.volume, Decimal::new(25, 2));
-    }
-
-    #[tokio::test]
-    async fn a_future_reads_the_futures_aggs_in_nanoseconds() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/futures/v1/aggs/MNQZ6"))
-            .and(query_param("resolution", "1min"))
-            .and(query_param(
-                "window_start.gte",
-                (i128::from(OPEN) * 1_000_000_000).to_string().as_str(),
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "status": "OK",
-                "results": [{
-                    "ticker": "MNQZ6", "window_start": OPEN * 1_000_000_000,
-                    "session_end_date": "2024-01-02", "open": 10.0, "high": 11.0,
-                    "low": 9.0, "close": 10.5, "transactions": 3, "volume": 7,
-                    "dollar_volume": 70.0,
-                }],
-            })))
-            .mount(&server)
-            .await;
-        let bars = client(&server)
-            .get_bars(&it("future:MNQZ26"), Timeframe::OneMinute, OPEN, OPEN + 60)
-            .await
-            .expect("a future");
-        assert_eq!(bars.len(), 1);
-        assert_eq!((bars[0].time, bars[0].volume), (OPEN, Decimal::from(7)));
-        assert_eq!(bars[0].trade_count, Some(Decimal::from(3)));
-        source::tests::holds(InstrumentClass::Future, DataProduct::Bars, &bars);
-    }
-
-    /// A contract's, an index's and a pair's aggregates in the keys each path's
-    /// schema names (`api.massive.com/openapi`, fetched 2026-12-04): an index
-    /// carries `o h l c t` alone.
-    #[test]
-    fn an_options_an_indexs_and_a_coins_aggregates_fill_what_facts_declares() {
-        let page = |row: Value| Bytes::from(json!({"status": "OK", "results": [row]}).to_string());
-        let full = json!({"t": OPEN * 1000, "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 100.0, "vw": 1.2, "n": 42});
+    async fn each_classes_aggregates_are_read_off_its_own_path_keys_and_stamp() {
+        const DAY: i64 = 86_400;
+        const FOREX_DAY: i64 = 1_792_454_400;
+        const MIDNIGHT: i64 = OPEN - 14 * 3_600 - 1_800;
         let index = json!({"t": OPEN * 1000, "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5});
-        for (class, item, row) in [
+        let full = json!({"t": OPEN * 1000, "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 100.0, "vw": 1.2, "n": 42});
+        let forex = json!({"v": 1000, "vw": 1.1005, "o": 1.10125, "c": 1.10250,
+            "h": 1.1050, "l": 1.0990, "t": FOREX_DAY * 1000, "n": 1000});
+        let future = json!({
+            "ticker": "MNQZ6", "window_start": OPEN * 1_000_000_000,
+            "session_end_date": "2024-01-02", "open": 10.0, "high": 11.0,
+            "low": 9.0, "close": 10.5, "transactions": 3, "volume": 7,
+            "dollar_volume": 70.0,
+        });
+        let minute = (Timeframe::OneMinute, OPEN, 60);
+        let gte = OPEN * 1_000_000_000;
+        let server = MockServer::start().await;
+        for (class, item, (timeframe, start, secs), asks, row, (time, open, volume, trades)) in [
             (
                 InstrumentClass::Option,
                 "option:SPY261218C00600000",
-                full.clone(),
+                minute,
+                "/v2/aggs/ticker/O:SPY261218C00600000/range/1/minute/".to_string(),
+                &full,
+                (OPEN, "1.0", 100, Some(42)),
             ),
-            (InstrumentClass::Index, "index:$SPX", index),
-            (InstrumentClass::Crypto, "crypto:BTC/USD", full),
+            (
+                InstrumentClass::Index,
+                "index:$SPX",
+                minute,
+                "/v2/aggs/ticker/I:SPX/range/1/minute/".into(),
+                &index,
+                (OPEN, "1.0", 0, None),
+            ),
+            (
+                InstrumentClass::Crypto,
+                "crypto:BTC/USD",
+                minute,
+                "/v2/aggs/ticker/X:BTCUSD/range/1/minute/".into(),
+                &full,
+                (OPEN, "1.0", 100, Some(42)),
+            ),
+            (
+                InstrumentClass::Forex,
+                "forex:EUR/USD",
+                (Timeframe::Daily, FOREX_DAY, DAY),
+                "/v2/aggs/ticker/C:EURUSD/range/1/day/".into(),
+                &forex,
+                (FOREX_DAY, "1.10125", 1000, Some(1000)),
+            ),
+            (
+                InstrumentClass::Future,
+                "future:MNQZ26",
+                minute,
+                format!("/futures/v1/aggs/MNQZ6?resolution=1min&window_start.gte={gte}&"),
+                &future,
+                (OPEN, "10.0", 7, Some(3)),
+            ),
+            (
+                InstrumentClass::Future,
+                "future:MNQZ26",
+                (Timeframe::Daily, MIDNIGHT, DAY),
+                "/futures/v1/aggs/MNQZ6?resolution=1session&".into(),
+                &future,
+                (MIDNIGHT, "10.0", 7, Some(3)),
+            ),
         ] {
-            let bars = parse_bars(BARS_FORMAT, &[page(row)], &it(item), Timeframe::OneMinute)
-                .expect("a bar");
+            let case = format!("{item} {timeframe:?}");
+            server.reset().await;
+            Mock::given(method("GET"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"status": "OK", "results": [row]})),
+                )
+                .mount(&server)
+                .await;
+            let bars = client(&server)
+                .get_bars(&it(item), timeframe, start, start + secs)
+                .await
+                .expect(&case);
+            let asked = server.received_requests().await.expect("recorded");
+            assert_eq!(asked.len(), 1, "{case}");
+            let url = &asked[0].url;
+            let url = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+            assert!(url.starts_with(&asks), "{case}: {url}");
+            assert_eq!(bars.len(), 1, "{case}");
+            assert_eq!(
+                (bars[0].time, bars[0].open.to_string(), bars[0].volume),
+                (time, open.to_string(), Decimal::from(volume)),
+                "{case}"
+            );
+            assert_eq!(bars[0].trade_count, trades.map(Decimal::from), "{case}");
             source::tests::holds(class, DataProduct::Bars, &bars);
         }
     }
@@ -1460,10 +1315,11 @@ mod tests {
     }
 
     /// A 429 is the caller's at once: sent once, never slept off, the wait
-    /// its `Retry-After`. On stocks it makes stocks a Basic class; options,
-    /// never refused, stay unlimited.
+    /// its `Retry-After`. On stocks it makes stocks a Basic class for every
+    /// client on the login (the seated one, the boot check and a rebuilt one);
+    /// options, never refused, stay unlimited, and another key has its own set.
     #[tokio::test]
-    async fn a_429_is_answered_at_once_and_leaves_the_other_classes_unlimited() {
+    async fn a_429_is_answered_at_once_and_holds_its_class_alone_for_every_client_on_the_key() {
         let server = MockServer::start().await;
         Mock::given(path_regex("^/v2/aggs/ticker/AAPL/"))
             .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "30"))
@@ -1474,8 +1330,24 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []})))
             .mount(&server)
             .await;
-        let client = client(&server);
-        let stocks = client
+        let (table, login) = fixed("massive", &["key"], &[("key", KEY)]);
+        let on = |login: Login| MassiveClient::new(login, &server.uri());
+        let (one, two) = (on(login.clone()), on(login));
+        assert!(Arc::ptr_eq(&one.limits, &two.limits));
+        let other = on(table.admit(Grant {
+            plugin: "massive",
+            record: "other",
+            identity: &["key"],
+            fields: vec![("key", zeroize::Zeroizing::new("mk-FAKE-0001".into()))],
+            hosts: &["127.0.0.1"],
+            reveal: &[],
+        }));
+        assert!(
+            !Arc::ptr_eq(&one.limits, &other.limits),
+            "another key, another set"
+        );
+
+        let stocks = one
             .get_bars(&it("equity:AAPL"), Timeframe::OneMinute, OPEN, OPEN + 60)
             .await;
         assert!(
@@ -1487,21 +1359,25 @@ mod tests {
             ),
             "{stocks:?}"
         );
+        assert!(matches!(
+            two.get_bars(&it("equity:AAPL"), Timeframe::OneMinute, OPEN, OPEN + 60)
+                .await,
+            Err(BrokerageError::RateLimited { .. })
+        ));
         assert_eq!(server.received_requests().await.expect("recorded").len(), 1);
         for _ in 0..10 {
-            client
-                .get_bars(
-                    &it("option:SPY240119C00470000"),
-                    Timeframe::OneMinute,
-                    OPEN,
-                    OPEN + 60,
-                )
-                .await
-                .expect("options are not stocks");
+            one.get_bars(
+                &it("option:SPY240119C00470000"),
+                Timeframe::OneMinute,
+                OPEN,
+                OPEN + 60,
+            )
+            .await
+            .expect("options are not stocks");
         }
-        let options = client.limits.budget(ratelimit::Class::Options).spend();
+        let options = one.limits.budget(ratelimit::Class::Options).spend();
         assert_eq!((options.quota, options.held_until), (None, None));
-        let stocks = client.limits.budget(ratelimit::Class::Stocks).spend();
+        let stocks = one.limits.budget(ratelimit::Class::Stocks).spend();
         assert_eq!(stocks.quota, Some(5));
         assert!(stocks.held_until.is_some());
     }
@@ -1537,42 +1413,6 @@ mod tests {
             "{sixth:?}"
         );
         assert_eq!(server.received_requests().await.expect("recorded").len(), 5);
-    }
-
-    /// The seated client, the boot check and a rebuilt one on one login count
-    /// against one set of classes.
-    #[tokio::test]
-    async fn two_clients_on_one_key_share_its_classes() {
-        let server = MockServer::start().await;
-        Mock::given(path_regex("^/v2/aggs/ticker/AAPL/"))
-            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "30"))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let (table, login) = fixed("massive", &["key"], &[("key", KEY)]);
-        let on = |login: Login| MassiveClient::new(login, &server.uri());
-        let (one, two) = (on(login.clone()), on(login));
-        assert!(Arc::ptr_eq(&one.limits, &two.limits));
-        let other = on(table.admit(Grant {
-            plugin: "massive",
-            record: "other",
-            identity: &["key"],
-            fields: vec![("key", zeroize::Zeroizing::new("mk-FAKE-0001".into()))],
-            hosts: &["127.0.0.1"],
-            reveal: &[],
-        }));
-        assert!(
-            !Arc::ptr_eq(&one.limits, &other.limits),
-            "another key, another set"
-        );
-        let _ = one
-            .get_bars(&it("equity:AAPL"), Timeframe::OneMinute, OPEN, OPEN + 60)
-            .await;
-        assert!(matches!(
-            two.get_bars(&it("equity:AAPL"), Timeframe::OneMinute, OPEN, OPEN + 60)
-                .await,
-            Err(BrokerageError::RateLimited { .. })
-        ));
     }
 
     /// A `next_url` is followed on this client's host with any `apiKey`
@@ -1865,34 +1705,49 @@ mod tests {
         );
     }
 
-    /// The raw answer is every page as sent but for the key, a request entry per page with no
-    /// key, and `parse_bars` of it is what the live read answers.
+    /// A read follows `next_url`, its key in the header alone. The raw answer
+    /// is every page as sent but for the key, a request entry per page with no
+    /// key; the live read is `parse_bars` of it, cut to the half-open ask.
     #[tokio::test]
-    async fn the_raw_answer_is_the_pages_as_sent_and_parses_to_the_bars() {
+    async fn a_paged_answer_is_kept_as_sent_but_for_the_key_and_parses_to_the_live_bars() {
         let server = MockServer::start().await;
         let first = format!(
-            r#"{{"status":"OK","results":[{{"t":{},"o":1.0,"h":2.0,"l":0.5,"c":1.5,"v":100.0}}],"next_url":"https://api.massive.com/v2/aggs/ticker/AAPL/range/1/minute/cursor?cursor=abc&apiKey=SECRET"}}"#,
+            r#"{{"status":"OK","results":[{{"t":{},"o":1.0,"h":2.0,"l":0.5,"c":1.5,"v":100.0,"vw":1.2,"n":42}}],"next_url":"https://api.massive.com/v2/aggs/ticker/AAPL/range/1/minute/cursor?cursor=abc&apiKey=SECRET"}}"#,
             OPEN * 1000
         );
+        // The vendor's `to` is inclusive; the ask is not.
         let last = format!(
-            r#"{{"status":"OK","results":[{{"t":{},"o":1.5,"h":2.5,"l":1.0,"c":2.0,"v":50.0}}]}}"#,
-            (OPEN + 60) * 1000
+            r#"{{"status":"OK","results":[{{"t":{},"o":1.5,"h":2.5,"l":1.0,"c":2.0,"v":50.0}},{{"t":{},"o":1.0,"h":1.0,"l":1.0,"c":1.0,"v":1.0}}]}}"#,
+            (OPEN + 60) * 1000,
+            (OPEN + 180) * 1000
         );
-        Mock::given(path("/v2/aggs/ticker/AAPL/range/1/minute/cursor"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(last.clone()))
-            .mount(&server)
-            .await;
-        Mock::given(path_regex(r"/range/1/minute/\d+/\d+$"))
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v2/aggs/ticker/AAPL/range/1/minute/{}/{}",
+                OPEN * 1000,
+                (OPEN + 180) * 1000
+            )))
+            .and(query_param("adjusted", "false"))
+            .and(query_param("limit", "50000"))
+            .and(header("authorization", format!("Bearer {KEY}").as_str()))
             .respond_with(ResponseTemplate::new(200).set_body_string(first.clone()))
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path("/v2/aggs/ticker/AAPL/range/1/minute/cursor"))
+            .and(query_param("cursor", "abc"))
+            .and(header("authorization", format!("Bearer {KEY}").as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_string(last.clone()))
+            .mount(&server)
+            .await;
+        let client = client(&server);
         let item = it("equity:AAPL");
-        let raw = client(&server)
+        let raw = client
             .get_bars_session_raw(
                 &item,
                 Timeframe::OneMinute,
                 OPEN,
-                OPEN + 120,
+                OPEN + 180,
                 Adjustment::Raw,
                 EquitySession::Regular,
             )
@@ -1927,27 +1782,26 @@ mod tests {
             !request.contains(KEY) && !request.contains("SECRET"),
             "{request}"
         );
-        let bars = parse_bars(raw.format, &raw.pages, &item, Timeframe::OneMinute).unwrap();
-        assert_eq!(
-            bars.iter().map(|b| b.time).collect::<Vec<_>>(),
-            [OPEN, OPEN + 60]
-        );
         assert!(parse_bars("alpaca.bars.v1", &raw.pages, &item, Timeframe::OneMinute).is_err());
-    }
+        let parsed = parse_bars(raw.format, &raw.pages, &item, Timeframe::OneMinute).unwrap();
+        let times = |bars: &[OHLCV]| bars.iter().map(|b| b.time).collect::<Vec<_>>();
+        assert_eq!(times(&parsed), [OPEN, OPEN + 60, OPEN + 180]);
 
-    /// A future's session candle is kept under its `session_end_date`, an
-    /// intraday one under its `window_start`: the timeframe tells them apart.
-    #[test]
-    fn a_future_row_is_dated_by_the_timeframe_it_was_asked_at() {
-        let page = Bytes::from(format!(
-            r#"{{"results":[{{"window_start":{},"session_end_date":"2024-01-02","open":1,"high":2,"low":0.5,"close":1.5,"volume":7}}]}}"#,
-            OPEN * 1_000_000_000
-        ));
-        let item = it("future:MNQZ26");
-        let time = |timeframe| {
-            parse_bars(BARS_FORMAT, std::slice::from_ref(&page), &item, timeframe).unwrap()[0].time
-        };
-        assert_eq!(time(Timeframe::OneMinute), OPEN);
-        assert_eq!(time(Timeframe::Daily), OPEN - 14 * 3_600 - 1_800);
+        let bars = client
+            .get_bars_adjusted(
+                &item,
+                Timeframe::OneMinute,
+                OPEN,
+                OPEN + 180,
+                Adjustment::Raw,
+            )
+            .await
+            .expect("two pages");
+        assert_eq!(times(&bars), [OPEN, OPEN + 60], "the live read is cut");
+        assert_eq!(bars[0].vwap, Some(Decimal::new(12, 1)));
+        assert_eq!(bars[1].close, Decimal::from(2));
+        assert_eq!(bars[0].trade_count, Some(Decimal::from(42)));
+        assert_eq!(bars[1].trade_count, None);
+        source::tests::holds(InstrumentClass::Equity, DataProduct::Bars, &bars);
     }
 }

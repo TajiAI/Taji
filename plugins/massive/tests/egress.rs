@@ -31,7 +31,9 @@ fn headers(sent: &[Sent]) -> Vec<&std::collections::BTreeMap<String, String>> {
         .collect()
 }
 
-/// An option quote, then a paged read whose first `next_url` carries an `apiKey`.
+/// An option quote, then a paged read whose first `next_url` carries an `apiKey`,
+/// then the probe: its URL carries today's date, so it is no golden, and its
+/// headers are a read's.
 #[tokio::test]
 async fn rest() {
     let up = Upstream::start().await;
@@ -57,6 +59,7 @@ async fn rest() {
         .expect("both pages");
     assert!(!clamped);
     assert_eq!(rows.len(), 2);
+    let read = up.sent().await.len();
     golden(
         concat!(
             env!("TAJI_CHECKOUT"),
@@ -64,6 +67,12 @@ async fn rest() {
         ),
         &up.sent().await,
     );
+
+    let _ = client.probe_class(InstrumentClass::Equity).await;
+    let sent = up.sent().await;
+    let all = headers(&sent);
+    assert_eq!(all.len(), read + 1, "one GET");
+    assert_eq!(all[read], all[0], "a probe's headers differ from a read's");
 }
 
 /// The stocks probe's handshake and auth frame.
@@ -86,24 +95,6 @@ async fn socket() {
             "/plugins/massive/tests/egress/socket.txt"
         ),
         &up.sent().await,
-    );
-}
-
-/// The probe's URL carries today's date, so it is no golden: its headers are a read's.
-#[tokio::test]
-async fn the_probe_sends_what_a_read_sends() {
-    let up = Upstream::start().await;
-    let client = client(&up);
-    let _ = client.probe_class(InstrumentClass::Equity).await;
-    let probed = up.sent().await.len();
-    assert_eq!(probed, 1, "one GET");
-    let _ = client.quote(&it("equity:AAPL")).await;
-    let sent = up.sent().await;
-    let all = headers(&sent);
-    assert_eq!(all.len(), probed + 1);
-    assert_eq!(
-        all[0], all[probed],
-        "a probe's headers differ from a read's"
     );
 }
 
