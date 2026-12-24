@@ -10122,14 +10122,14 @@ taji::export!(Boom);
     fn heavy_params_a_script_refuses_fault_a_custom_by_its_version_and_a_plugins_by_its_name() {
         let bars = ohlcv(120);
         let (mut store, customs, desk) = scripted(&[("x", 1, CROSS_RS)]);
-        let (mut engine, _) = engine(&bars, &[]);
-        let bare = seat(&mut engine, "x", json!({"ma_length": 9}));
-        pass(&mut store, &[(1, &engine)], Instant::now());
+        let (mut chart, _) = engine(&bars, &[]);
+        let bare = seat(&mut chart, "x", json!({"ma_length": 9}));
+        pass(&mut store, &[(1, &chart)], Instant::now());
         assert!(store.read(bare).unwrap().fault.is_none());
         reads(&store, bare, &bars, &lane_batch(CROSS_RS, &bars));
 
         customs.insert(Some(desk), version("x", 2, RSI_RS));
-        pass(&mut store, &[(1, &engine)], Instant::now());
+        pass(&mut store, &[(1, &chart)], Instant::now());
         let read = store.read(bare).unwrap();
         assert_eq!(
             read.fault.as_ref().map(ToString::to_string).as_deref(),
