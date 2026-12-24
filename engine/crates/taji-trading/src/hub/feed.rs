@@ -1259,6 +1259,34 @@ mod tests {
                 FeedEvent::Forming(bar(MINUTE + 600, 2.0)),
             ],
         );
+
+        // A re-dial inside a window: the reconnect's seam confirms it and the
+        // window after, and a window begun once the socket was back closes on
+        // the clock and is confirmed on the next window's frame.
+        let mut state = RelayState::new(60, true, 0, i64::MIN);
+        lands(&mut state, MINUTE + 10, first(), &formed);
+        state.saw(MINUTE + 30, true);
+        clock(&mut state, due, &clocked);
+        state.saw(MINUTE + 80, false);
+        let seam = BarEvent::Seam(vec![bar(MINUTE, 1.5), bar(end, 2.0)]);
+        let both = [
+            FeedEvent::closed(bar(MINUTE, 1.5)),
+            FeedEvent::closed(bar(end, 2.0)),
+        ];
+        lands(&mut state, MINUTE + 121, seam, &both);
+        let back = MINUTE + 120;
+        let forming = FeedEvent::Forming(bar(back, 3.0));
+        lands(&mut state, back + 2, live(back, 3.0, false), &[forming]);
+        clock(&mut state, due + 120, &[partial(bar(back, 3.0))]);
+        lands(
+            &mut state,
+            MINUTE + 190,
+            live(MINUTE + 180, 4.0, false),
+            &[
+                FeedEvent::closed(bar(back, 3.0)),
+                FeedEvent::Forming(bar(MINUTE + 180, 4.0)),
+            ],
+        );
     }
 
     /// The bounds the runner reads instead of polling a venue calendar, and the
@@ -1327,9 +1355,11 @@ mod tests {
         utc.parse().expect("an instant")
     }
 
-    /// An intraday bar runs from its instrument's session open: Globex's 18:00 ET, crypto's UTC midnight, an equity's
-    /// 09:30 ET regular open or 04:00 ET extended one. Tue 2026-09-15 is EDT
-    /// (UTC-4); its Globex session opened Mon 22:00Z.
+    /// An intraday bar runs from its instrument's session open: Globex's
+    /// 18:00 ET, crypto's UTC midnight, an equity's 09:30 ET regular open or
+    /// 04:00 ET extended one. Tue 2026-09-15 is EDT (UTC-4); its Globex session
+    /// opened Mon 22:00Z. Aggregating, one calendar read serves a session's run
+    /// of bars, and the next session's first bar opens a new period.
     #[test]
     fn an_intraday_bar_runs_from_the_instruments_session_open() {
         use taji_brokerage::EquitySession::{Extended, Regular};
@@ -1403,12 +1433,7 @@ mod tests {
             start("SPY", Extended, "2026-09-15T08:00:00Z", h1),
             "2026-09-15T08:00:00Z"
         );
-    }
 
-    /// One calendar read serves a session's run of bars; the next session's
-    /// first bar opens a new period.
-    #[test]
-    fn aggregating_through_session_opens_restarts_at_each_open() {
         let minute = |utc| OHLCV {
             time: at(utc).as_second(),
             open: d(1.0),
@@ -1428,11 +1453,7 @@ mod tests {
         let out = taji_types::aggregate_from(
             &bars,
             Timeframe::FourHour,
-            super::super::session_opens(
-                "ESZ26",
-                InstrumentClass::Future,
-                taji_brokerage::EquitySession::Extended,
-            ),
+            super::super::session_opens("ESZ26", InstrumentClass::Future, Extended),
         );
         let times: Vec<i64> = out.iter().map(|bar| bar.time).collect();
         assert_eq!(
@@ -1614,7 +1635,9 @@ mod tests {
     /// An intraday bar forms until its bucket ends; a daily one until its
     /// instrument's own session closes (an equity's bell, 13:00 ET on a half
     /// day, a future's Globex 17:00 ET, crypto's UTC midnight), not at the next
-    /// midnight; a week and a month until their last session closes.
+    /// midnight, whatever the bar's stamp inside its date, and one dated on a
+    /// holiday until the next 00:00 UTC; a week and a month until their last
+    /// session closes.
     #[test]
     fn a_bar_forms_until_its_bucket_or_its_last_session_closes() {
         let equity = ("AAPL", InstrumentClass::Equity);
@@ -1704,6 +1727,18 @@ mod tests {
             }
         }
 
+        for ((symbol, class), date, stamp, end) in [
+            (equity, "2026-09-15", 4 * 3600, "2026-09-15T20:00:00Z"),
+            (equity, "2026-11-27", 0, "2026-11-27T18:00:00Z"),
+            (equity, "2026-12-25", 0, "2026-12-26T00:00:00Z"),
+            (future, "2026-09-15", 0, "2026-09-15T21:00:00Z"),
+            (future, "2026-11-26", 0, "2026-11-26T18:00:00Z"),
+            (crypto, "2026-09-15", 0, "2026-09-16T00:00:00Z"),
+        ] {
+            let ends = session_end(symbol, class, day(date) + stamp);
+            assert_eq!(ends, at(end).as_second(), "{symbol}'s {date}");
+        }
+
         let intraday = |tf, bar, now| {
             let now = jiff::Timestamp::from_second(now).expect("an instant");
             forming("AAPL", InstrumentClass::Equity, tf, bar, now)
@@ -1713,39 +1748,6 @@ mod tests {
         let five = bar_start(MINUTE, Timeframe::FiveMinute);
         assert!(intraday(Timeframe::FiveMinute, five, five + 299));
         assert!(!intraday(Timeframe::FiveMinute, five, five + 300));
-    }
-
-    /// Each class's daily bar ends at its own session's end: an equity's
-    /// 16:00 ET, a half day's 13:00, a future's Globex 17:00 ET (early halts
-    /// too) and a pair's or a holiday's next 00:00 UTC, whatever the bar's
-    /// stamp inside its date.
-    #[test]
-    fn the_session_end_is_the_classs_daily_close() {
-        let end = |symbol, class, bar| session_end(symbol, class, bar);
-        let tuesday = day("2026-09-15");
-        let equity = InstrumentClass::Equity;
-        assert_eq!(
-            end("AAPL", equity, tuesday + 4 * 3600),
-            at("2026-09-15T20:00:00Z").as_second()
-        );
-        assert_eq!(
-            end("AAPL", equity, day("2026-11-27")),
-            at("2026-11-27T18:00:00Z").as_second()
-        );
-        assert_eq!(end("AAPL", equity, day("2026-12-25")), day("2026-12-26"));
-        let future = InstrumentClass::Future;
-        assert_eq!(
-            end("ESZ26", future, tuesday),
-            at("2026-09-15T21:00:00Z").as_second()
-        );
-        assert_eq!(
-            end("ESZ26", future, day("2026-11-26")),
-            at("2026-11-26T18:00:00Z").as_second()
-        );
-        assert_eq!(
-            end("BTC/USD", InstrumentClass::Crypto, tuesday),
-            day("2026-09-16")
-        );
     }
 
     /// 09:30 ET, the session's open and a 5m bucket's start.
@@ -1897,42 +1899,6 @@ mod tests {
         assert_eq!(state.due(), Some(OPEN + 1 + 1 + CLOSE_GRACE_S));
         let due = OPEN + 2 + CLOSE_GRACE_S;
         clock(&mut state, due, &[partial(bar(OPEN + 1, 2.0))]);
-    }
-
-    /// A re-dial inside a window: its clock close is unconfirmed, the
-    /// reconnect's seam confirms it and the window after, and a window begun
-    /// once the socket was back closes unconfirmed on the clock and confirmed
-    /// on the next window's frame.
-    #[test]
-    fn a_dial_inside_a_window_leaves_its_clock_close_unconfirmed_and_the_vendor_confirms_it() {
-        let mut state = RelayState::new(60, true, 0, i64::MIN);
-        let _ = relay_step(&mut state, &live(MINUTE, 1.0, false), MINUTE + 10);
-        state.saw(MINUTE + 30, true);
-        assert_eq!(
-            relay_due(&mut state, MINUTE + 60 + CLOSE_GRACE_S),
-            vec![partial(bar(MINUTE, 1.0))]
-        );
-        state.saw(MINUTE + 80, false);
-        let seam = BarEvent::Seam(vec![bar(MINUTE, 1.5), bar(MINUTE + 60, 2.0)]);
-        assert_eq!(
-            relay_step(&mut state, &seam, MINUTE + 121),
-            vec![
-                FeedEvent::closed(bar(MINUTE, 1.5)),
-                FeedEvent::closed(bar(MINUTE + 60, 2.0))
-            ]
-        );
-        let _ = relay_step(&mut state, &live(MINUTE + 120, 3.0, false), MINUTE + 122);
-        assert_eq!(
-            relay_due(&mut state, MINUTE + 180 + CLOSE_GRACE_S),
-            vec![partial(bar(MINUTE + 120, 3.0))]
-        );
-        assert_eq!(
-            relay_step(&mut state, &live(MINUTE + 180, 4.0, false), MINUTE + 190),
-            vec![
-                FeedEvent::closed(bar(MINUTE + 120, 3.0)),
-                FeedEvent::Forming(bar(MINUTE + 180, 4.0)),
-            ]
-        );
     }
 
     /// The fold's clock beating the 1m wire's clock close of the bucket's

@@ -686,10 +686,18 @@ mod tests {
         }
     }
 
-    /// Yahoo is a vendor like Massive, ranked last among them, and `listings`
-    /// after it in identity and profile, for the classes it holds.
+    /// Every provider a class ranks maps its reads. Yahoo is a vendor like
+    /// Massive, ranked last among them, and `listings` after it in identity and
+    /// profile, for the classes it holds.
     #[test]
-    fn yahoo_ranks_last_among_vendors_and_listings_after_it() {
+    fn every_ranked_provider_maps_its_reads_yahoo_last_and_listings_after_it() {
+        for class in InstrumentClass::ALL {
+            for provider in providers(ties::build(), class) {
+                assert!(!reads(provider).is_empty(), "{provider:?}");
+            }
+        }
+        assert!(providers(ties::build(), InstrumentClass::Forex).is_empty());
+
         let equity = ranks(InstrumentClass::Equity);
         let (identity, profile) = (&equity[0], &equity[1]);
         assert_eq!(
@@ -722,15 +730,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn every_ranked_provider_maps_its_reads() {
-        for class in InstrumentClass::ALL {
-            for provider in providers(ties::build(), class) {
-                assert!(!reads(provider).is_empty(), "{provider:?}");
-            }
-        }
-        assert!(providers(ties::build(), InstrumentClass::Forex).is_empty());
     }
 }

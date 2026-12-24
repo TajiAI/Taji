@@ -247,77 +247,86 @@ mod tests {
 
     /// Each close hands back the levels changed since the last, a pulled one
     /// once at size 0, each at its peak since then: the size it opened at, or
-    /// the largest a frame stated.
+    /// the largest a frame stated. A keyframe then those rows rebuild the
+    /// standing book.
     #[test]
     fn a_close_hands_back_each_changed_level_at_its_size_and_peak() {
-        let mut book = Book::new();
-        for (at, levels, peaks, want) in [
+        for (walk, frames, standing) in [
             (
-                0,
-                &[(true, 100, 5), (false, 101, 7)][..],
-                None,
-                vec![delta(0, false, 101, 7, 7), delta(0, true, 100, 5, 5)],
+                "resized, then pulled",
+                vec![
+                    (
+                        &[(true, 100, 5), (false, 101, 7)][..],
+                        None,
+                        vec![delta(0, false, 101, 7, 7), delta(0, true, 100, 5, 5)],
+                    ),
+                    (
+                        &[(true, 100, 3), (false, 101, 7)][..],
+                        None,
+                        vec![delta(100, true, 100, 3, 5)],
+                    ),
+                    (
+                        &[(false, 101, 7)][..],
+                        None,
+                        vec![delta(200, true, 100, 0, 3)],
+                    ),
+                ],
+                vec![delta(300, false, 101, 7, 7)],
             ),
             (
-                100,
-                &[(true, 100, 3), (false, 101, 7)][..],
-                None,
-                vec![delta(100, true, 100, 3, 5)],
+                "a stated peak",
+                vec![
+                    (&[(true, 100, 5)][..], None, vec![delta(0, true, 100, 5, 5)]),
+                    (&[(true, 100, 5)][..], None, Vec::new()),
+                    (
+                        &[(true, 100, 5), (true, 99, 0)][..],
+                        Some(&[9, 4][..]),
+                        vec![delta(200, true, 99, 0, 4), delta(200, true, 100, 5, 9)],
+                    ),
+                ],
+                vec![delta(300, true, 100, 5, 5)],
             ),
             (
-                200,
-                &[(false, 101, 7)][..],
-                None,
-                vec![delta(200, true, 100, 0, 3)],
+                "one resized, one pulled, one new",
+                vec![
+                    (
+                        &[(true, 100, 5), (true, 99, 2), (false, 101, 7)][..],
+                        None,
+                        vec![
+                            delta(0, false, 101, 7, 7),
+                            delta(0, true, 99, 2, 2),
+                            delta(0, true, 100, 5, 5),
+                        ],
+                    ),
+                    (
+                        &[(true, 100, 3), (false, 101, 7), (false, 102, 1)][..],
+                        None,
+                        vec![
+                            delta(100, false, 102, 1, 1),
+                            delta(100, true, 99, 0, 2),
+                            delta(100, true, 100, 3, 5),
+                        ],
+                    ),
+                ],
+                vec![
+                    delta(300, false, 101, 7, 7),
+                    delta(300, false, 102, 1, 1),
+                    delta(300, true, 100, 3, 3),
+                ],
             ),
         ] {
-            book.take(&frame(levels, peaks)).unwrap();
-            assert_eq!(book.close(at), want, "{at}");
+            let (mut book, mut rebuilt) = (Book::new(), Book::new());
+            for (at, (levels, peaks, want)) in [0, 100, 200].into_iter().zip(frames) {
+                book.take(&frame(levels, peaks)).unwrap();
+                let rows = book.close(at);
+                assert_eq!(rows, want, "{walk}: {at}");
+                let key = book.standing(at);
+                rebuilt.apply(if at == 0 { &key } else { &rows });
+                assert_eq!(rebuilt.standing(at), key, "{walk}: rebuilt at {at}");
+            }
+            assert_eq!(book.close(300), Vec::new(), "{walk}");
+            assert_eq!(book.standing(300), standing, "{walk}");
         }
-        assert_eq!(book.close(300), Vec::new());
-        assert_eq!(book.standing(300), vec![delta(300, false, 101, 7, 7)]);
-
-        let mut book = Book::new();
-        for (at, levels, peaks, want) in [
-            (
-                0,
-                &[(true, 100, 5)][..],
-                None,
-                vec![delta(0, true, 100, 5, 5)],
-            ),
-            (100, &[(true, 100, 5)][..], None, Vec::new()),
-            (
-                200,
-                &[(true, 100, 5), (true, 99, 0)][..],
-                Some(&[9, 4][..]),
-                vec![delta(200, true, 99, 0, 4), delta(200, true, 100, 5, 9)],
-            ),
-        ] {
-            book.take(&frame(levels, peaks)).unwrap();
-            assert_eq!(book.close(at), want, "a stated peak: {at}");
-        }
-    }
-
-    #[test]
-    fn a_keyframe_then_deltas_rebuild_the_standing_book() {
-        let mut live = Book::new();
-        live.take(&frame(
-            &[(true, 100, 5), (true, 99, 2), (false, 101, 7)],
-            None,
-        ))
-        .unwrap();
-        live.close(0);
-        let key = live.standing(0);
-        live.take(&frame(
-            &[(true, 100, 3), (false, 101, 7), (false, 102, 1)],
-            None,
-        ))
-        .unwrap();
-        let rows = live.close(100);
-        let mut rebuilt = Book::new();
-        rebuilt.apply(&key);
-        rebuilt.apply(&rows);
-        assert_eq!(rebuilt.standing(100), live.standing(100));
     }
 
     /// Two seconds of frames every 50 ms: a level that only shrinks inside a second, one pulled

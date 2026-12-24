@@ -199,8 +199,10 @@ mod tests {
         ]
     }
 
+    /// A body decodes to what was encoded; bytes that are no such body, or a
+    /// product with none, are an error.
     #[test]
-    fn a_body_round_trips() {
+    fn a_body_round_trips_and_bytes_of_none_are_an_error() {
         let prints = vec![
             Print {
                 ts_event: FROM * 1_000_000 + 7,
@@ -233,10 +235,7 @@ mod tests {
             let bytes = encode(&body, FROM);
             assert_eq!(decode(&bytes, FROM, tier, product), Ok(body));
         }
-    }
 
-    #[test]
-    fn a_body_that_does_not_decode_is_an_error() {
         let bytes = encode(&Body::Book(deltas()), FROM);
         let raw = zstd::decode_all(bytes.as_slice()).unwrap();
         let mut short = raw.clone();
@@ -245,13 +244,16 @@ mod tests {
         long.push(0);
         let mut version = raw;
         version[0] = 2;
-        for bad in [
-            b"not zstd".to_vec(),
-            zstd::encode_all(&short[..], 3).unwrap(),
-            zstd::encode_all(&long[..], 3).unwrap(),
-            zstd::encode_all(&version[..], 3).unwrap(),
+        for (case, bad) in [
+            ("not zstd", b"not zstd".to_vec()),
+            ("short", zstd::encode_all(&short[..], 3).unwrap()),
+            ("long", zstd::encode_all(&long[..], 3).unwrap()),
+            ("version", zstd::encode_all(&version[..], 3).unwrap()),
         ] {
-            assert!(decode(&bad, FROM, 100, DataProduct::Depth).is_err());
+            assert!(
+                decode(&bad, FROM, 100, DataProduct::Depth).is_err(),
+                "{case}"
+            );
         }
         assert!(decode(&bytes, FROM, 100, DataProduct::Bars).is_err());
     }

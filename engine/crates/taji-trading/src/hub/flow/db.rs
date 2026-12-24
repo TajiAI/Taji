@@ -872,8 +872,10 @@ pub(crate) mod tests {
         }
     }
 
+    /// A segment off its dataset's tiers, window or bodies seals none of its
+    /// run; a key sealed once is never written again, whoever seals it.
     #[test]
-    fn a_seal_is_all_or_none() {
+    fn a_seal_is_all_or_none_and_writes_a_key_once() {
         let flow = Flow::memory();
         let ds = book(&flow);
         let mut segments = minute(T0, true);
@@ -905,21 +907,15 @@ pub(crate) mod tests {
             )]
         );
         assert_eq!(count(&flow, ds, 0), 1);
-    }
 
-    #[test]
-    fn a_second_seal_of_one_key_changes_nothing() {
-        let flow = Flow::memory();
-        let ds = book(&flow);
-        flow.seal(ds, &recorded("coinbase"), &minute(T0, true))
-            .unwrap();
         let before = (flow.bytes(), flow.segments(ds, 1_000, 0, i64::MAX, None));
         let mut other = minute(T0, true);
         other[1].body = Body::Book(Vec::new());
         flow.seal(ds, &recorded("kraken"), &other).unwrap();
         assert_eq!(
             (flow.bytes(), flow.segments(ds, 1_000, 0, i64::MAX, None)),
-            before
+            before,
+            "a second seal of one key"
         );
     }
 
@@ -954,9 +950,14 @@ pub(crate) mod tests {
         );
     }
 
+    /// What an item's store holds: `covered` its runs merged, split at a gap
+    /// and at a provider; `held` each provider's first instant and rows at the
+    /// finest tier, the one reaching latest first.
     #[test]
-    fn covered_merges_a_run_and_splits_at_a_gap_and_a_provider() {
+    fn covered_merges_a_providers_runs_and_held_counts_its_rows_latest_first() {
         let flow = Flow::memory();
+        let item = parse_item("crypto:BTC/USD").unwrap();
+        assert_eq!(flow.held(DataProduct::Depth, &item), Vec::new());
         let ds = book(&flow);
         let cb = recorded("coinbase");
         for m in [0, 1, 2, 5] {
@@ -976,10 +977,15 @@ pub(crate) mod tests {
             flow.covered(ds, T0 + 30_000, T0 + 2 * MIN),
             Ok(vec![span(T0 + 30_000, T0 + 2 * MIN, &cb)])
         );
+        assert_eq!(
+            flow.held(DataProduct::Depth, &item),
+            vec![
+                (provider("kraken"), (T0 + 6 * MIN) / 1_000, 60),
+                (provider("coinbase"), T0 / 1_000, 240),
+            ]
+        );
 
-        let trades = flow
-            .dataset(DataProduct::Trades, &parse_item("crypto:BTC/USD").unwrap())
-            .unwrap();
+        let trades = flow.dataset(DataProduct::Trades, &item).unwrap();
         let prints = |from| Segment {
             tier_ms: 0,
             from_ms: from,
@@ -1110,27 +1116,6 @@ pub(crate) mod tests {
         flow.prune(T0, 0).unwrap();
         assert_eq!(froms(&flow), [(5, Origin::Bought)]);
         assert_eq!(flow.bytes(), (0, bought_bytes));
-    }
-
-    #[test]
-    fn held_names_each_provider_latest_first() {
-        let flow = Flow::memory();
-        let item = parse_item("crypto:BTC/USD").unwrap();
-        assert_eq!(flow.held(DataProduct::Depth, &item), Vec::new());
-        let ds = book(&flow);
-        flow.seal(ds, &recorded("coinbase"), &minute(T0, true))
-            .unwrap();
-        flow.seal(ds, &recorded("kraken"), &minute(T0 + MIN, true))
-            .unwrap();
-        flow.seal(ds, &recorded("kraken"), &minute(T0 + 2 * MIN, false))
-            .unwrap();
-        assert_eq!(
-            flow.held(DataProduct::Depth, &item),
-            vec![
-                (provider("kraken"), (T0 + MIN) / 1_000, 120),
-                (provider("coinbase"), T0 / 1_000, 60),
-            ]
-        );
     }
 
     #[test]

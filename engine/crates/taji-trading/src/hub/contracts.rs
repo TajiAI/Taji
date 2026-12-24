@@ -819,18 +819,21 @@ mod tests {
 
     /// A contract an SPX chain answer listed is found by a search of
     /// `contracts`, the vendor unasked; a narrowed chain landing after the full
-    /// one keeps what only the full one held.
+    /// one keeps what only the full one held. A rebuild off the pulls finds the
+    /// same: a reused chain writes none, so a search would answer less until the
+    /// next session's.
     #[test]
     fn a_chains_contract_is_found_without_the_vendor() {
         type Vendor = fn(&str) -> (u16, &'static str);
         let rt = tokio::runtime::Runtime::new().unwrap();
-        for (case, vendor, chains, search, contract) in [
+        for (case, vendor, chains, search, contract, both) in [
             (
                 "one chain",
                 spx_chain as Vendor,
                 &["expiry=2099-12-18"][..],
                 "spxw991218c05000000",
                 "SPXW991218C05000000",
+                "SPXW991218",
             ),
             (
                 "a narrowed chain after a full one",
@@ -841,6 +844,7 @@ mod tests {
                 ][..],
                 "spxw360630p05000000",
                 "SPXW360630P05000000",
+                "SPXW3606",
             ),
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -887,29 +891,16 @@ mod tests {
                 "{case}"
             );
             assert_eq!(seen.try_iter().count(), 0, "{case}: no vendor call");
-        }
-    }
 
-    /// A chain's contracts come back on a rebuild off its pull: a reused chain
-    /// writes none, so a search would answer less until the next session's.
-    #[test]
-    fn a_rebuild_finds_a_chains_contracts() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let (hub, _seen) = super::super::tests::massive_hub_on(&rt, dir.path(), spx_chain);
-        let chain = products::chain_ask(&"index:SPX".parse().unwrap(), "expiry=2099-12-18");
-        super::super::sole_part(rt.block_on(hub.fetch_cut(&chain, &Policy::default())))
-            .expect("massive's chain");
-        let now = taji_types::clock::now().as_second();
-        let found_in = |store: &Store| found(store, InstrumentClass::Option, "SPXW991218", 10, now);
-        hub.store.settled().expect("landed");
-        assert_eq!(found_in(&hub.store).len(), 2);
-        hub.store.checkpoint().expect("folded");
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::copy(hub.store.root.join("pulls.db"), tmp.path().join("pulls.db"))
-            .expect("the log");
-        let again = Store::new(tmp.path().to_path_buf());
-        assert_eq!(found_in(&again), found_in(&hub.store));
+            let found_in = |store: &Store| found(store, InstrumentClass::Option, both, 10, now);
+            assert_eq!(found_in(&hub.store).len(), 2, "{case}");
+            hub.store.checkpoint().expect("folded");
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::copy(hub.store.root.join("pulls.db"), tmp.path().join("pulls.db"))
+                .expect("the log");
+            let again = Store::new(tmp.path().to_path_buf());
+            assert_eq!(found_in(&again), found_in(&hub.store), "{case}: rebuilt");
+        }
     }
 
     /// Massive's SPX chain: one contract asked by its expiry, two (that one
@@ -1058,89 +1049,88 @@ mod tests {
 
     /// A second `contracts=ES` listing inside 7 days asks no vendor and
     /// answers the vendor's rows, the continuous one first; at 7 days, or
-    /// once the front contract expired, the vendor lists it again.
+    /// once the front contract expired, the vendor lists it again. Off the
+    /// vendor and off the table alike a dated row carries `dte`, whole days from
+    /// the New York date to the expiry, the continuous row none; a contract past
+    /// its expiry is never answered, by search or listing.
     #[tokio::test]
     async fn a_roots_listing_is_kept_seven_days_or_until_its_front_expires() {
         crate::hub::plugin::seeded();
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::new(tmp.path().to_path_buf());
         let calls = AtomicUsize::new(0);
-        listed(&store, MAR_18 - 5 * DAY, &calls).await;
-        let kept = listed(&store, MAR_18, &calls).await;
-        assert_eq!(calls.load(SeqCst), 1, "the second listing asked no vendor");
-        let symbols: Vec<&str> = kept["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|row| row["symbol"].as_str())
-            .collect();
-        assert_eq!(symbols, ["@ES", "ESH26", "ESM26"]);
-        assert_eq!(
-            (&kept["source"], &kept["provider"]),
-            (&json!("cache"), &json!("tradestation"))
-        );
-        listed(&store, MAR_18 + 2 * DAY, &calls).await;
-        assert_eq!(calls.load(SeqCst), 2, "seven days on, listed again");
-        listed(&store, MAR_18 + 3 * DAY, &calls).await;
-        assert_eq!(calls.load(SeqCst), 3, "ESH26 expired: listed again");
-        let refreshed = Unit {
-            refresh: true,
-            ..es_listing()
+        let dte = |body: &Value| -> Vec<(String, Value)> {
+            let rows = body["rows"].as_array().unwrap().iter();
+            rows.map(|row| (row["symbol"].as_str().unwrap().into(), row["dte"].clone()))
+                .collect()
         };
-        let asked = AtomicUsize::new(0);
-        through(&store, &refreshed, true, MAR_18 + 3 * DAY, || async {
-            asked.fetch_add(1, SeqCst);
-            Ok(json!({"provider": "tradestation", "rows": []}))
-        })
-        .await
-        .unwrap();
-        assert_eq!(asked.load(SeqCst), 1, "refresh asks the vendor");
-    }
-
-    /// A root's dated contracts carry `dte`, whole days from the New York
-    /// date to the expiry, off the vendor and off the table alike; the
-    /// continuous row none.
-    #[tokio::test]
-    async fn a_roots_dated_contracts_carry_days_to_expiry() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Store::new(tmp.path().to_path_buf());
-        let calls = AtomicUsize::new(0);
-        for at in [MAR_18, MAR_18 + DAY] {
-            let body = listed(&store, at, &calls).await;
-            let dte: Vec<(&str, &Value)> = body["rows"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| (row["symbol"].as_str().unwrap(), &row["dte"]))
-                .collect();
-            let shift = (at - MAR_18) / DAY;
-            let (h, m) = (json!(2 - shift), json!(92 - shift));
-            let mut want = vec![("ESM26", &m), ("@ES", &Value::Null), ("ESH26", &h)];
-            if body["source"] == "cache" {
-                want = vec![want[1], want[2], want[0]];
-            }
-            assert_eq!(dte, want, "{body}");
-        }
-        assert_eq!(calls.load(SeqCst), 1, "the second off the table");
-    }
-
-    /// A contract past its expiry is never answered, by search or listing.
-    #[tokio::test]
-    async fn an_expired_contract_is_never_answered() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Store::new(tmp.path().to_path_buf());
-        let calls = AtomicUsize::new(0);
-        listed(&store, MAR_18, &calls).await;
+        let days = |rows: [(&str, Value); 3]| rows.map(|(symbol, dte)| (symbol.to_string(), dte));
         let found = |now| {
             found(&store, InstrumentClass::Future, "es", 10, now)
                 .iter()
                 .filter_map(|row| row["symbol"].as_str().map(str::to_string))
                 .collect::<Vec<_>>()
         };
+
+        let vendors = listed(&store, MAR_18 - 5 * DAY, &calls).await;
+        assert_eq!(
+            dte(&vendors),
+            days([
+                ("ESM26", json!(97)),
+                ("@ES", Value::Null),
+                ("ESH26", json!(7))
+            ]),
+            "off the vendor: {vendors}"
+        );
+        let kept = listed(&store, MAR_18, &calls).await;
+        assert_eq!(calls.load(SeqCst), 1, "the second listing asked no vendor");
+        assert_eq!(
+            dte(&kept),
+            days([
+                ("@ES", Value::Null),
+                ("ESH26", json!(2)),
+                ("ESM26", json!(92))
+            ]),
+            "off the table: {kept}"
+        );
+        assert_eq!(
+            (&kept["source"], &kept["provider"]),
+            (&json!("cache"), &json!("tradestation"))
+        );
         assert_eq!(found(MAR_18), ["ESH26", "ESM26", "@ES"]);
+        let kept = listed(&store, MAR_18 + DAY, &calls).await;
+        assert_eq!(calls.load(SeqCst), 1, "the third off the table");
+        assert_eq!(
+            dte(&kept),
+            days([
+                ("@ES", Value::Null),
+                ("ESH26", json!(1)),
+                ("ESM26", json!(91))
+            ]),
+            "a day on: {kept}"
+        );
+
+        listed(&store, MAR_18 + 2 * DAY, &calls).await;
+        assert_eq!(calls.load(SeqCst), 2, "seven days on, listed again");
+
         let after = MAR_18 + 3 * DAY;
-        assert_eq!(found(after), ["ESM26", "@ES"]);
+        assert_eq!(found(after), ["ESM26", "@ES"], "ESH26 expired");
         assert!(listing(&store, &es_listing(), after).is_none());
+        listed(&store, after, &calls).await;
+        assert_eq!(calls.load(SeqCst), 3, "ESH26 expired: listed again");
+
+        let refreshed = Unit {
+            refresh: true,
+            ..es_listing()
+        };
+        let asked = AtomicUsize::new(0);
+        through(&store, &refreshed, true, after, || async {
+            asked.fetch_add(1, SeqCst);
+            Ok(json!({"provider": "tradestation", "rows": []}))
+        })
+        .await
+        .unwrap();
+        assert_eq!(asked.load(SeqCst), 1, "refresh asks the vendor");
     }
 
     /// NQ's listing on 2026-03-18: H26 expired on the 13th (a hand-kept row; a
