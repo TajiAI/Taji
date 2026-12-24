@@ -144,8 +144,6 @@ jobs:
         run: make deps
       - if: needs.changes.outputs.setup == 'true'
         run: pnpm --filter @taji/ui build
-      - if: needs.changes.outputs.filter == ''
-        run: cargo build --locked -p taji-open
       - run: read -ra scope <<< "$SCOPE" && cargo nextest run --locked --profile ci "${scope[@]}" --no-run
       # The workspaces of their own that taji-open's heavy tests build offline (catalog, flow, strategies): the two plugins
       # built here, so a test's own build is a no-op inside its timeout; the strategy example builds in its test's dir.
@@ -223,7 +221,7 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-  # What nextest does not run, beside the shards: doc tests, the release profile's tests, substrate's own workspaces, and
+  # What nextest does not run, beside the shards: doc tests, a release build's own tests, substrate's own workspaces, and
   # the gates.
   test-extras:
     needs: changes
@@ -286,15 +284,14 @@ jobs:
       - *offline
       - if: needs.changes.outputs.code == 'true'
         run: read -ra scope <<< "$SCOPE" && offline cargo test --locked --doc "${scope[@]}"
-      # The release profile's own tests (`cfg(not(debug_assertions))`), which every debug run compiles out: a release
-      # kernel's written plugin names no address (decision 14), and a release sidecar runs no checkout source and no Bun
-      # from PATH. Unoptimized: which code the cfg keeps is what they test, and optimizing taji alone took 20 minutes.
-      # Filtered, as taji's release write routes need a staged taji-process.js beside the test binary.
+      # taji-host's tests of what a release build alone does (`cfg(not(debug_assertions))`): its written plugin names no
+      # address (decision 14), its sidecar runs no checkout source and no Bun from PATH, and it starts nothing unsandboxed.
+      # The dev build with those two crates' debug assertions off: the release profile would build every crate again.
       - if: needs.changes.outputs.code == 'true'
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "off"
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
-        run: offline cargo nextest run --cargo-profile release --locked --profile ci -p taji-host -p taji --lib --test heavy_sidecar -E 'test(a_release_build)'
+        run: >-
+          offline cargo nextest run --locked --profile ci -p taji-host --lib --test heavy_sidecar
+          --config 'profile.dev.package.taji-host.debug-assertions=false'
+          --config 'profile.dev.package.taji-bun.debug-assertions=false' -E 'test(a_release_build)'
       - if: needs.changes.outputs.substrate == 'true'
         run: offline cargo nextest run --locked --profile ci --workspace && offline cargo test --locked --doc --workspace
         working-directory: substrate
