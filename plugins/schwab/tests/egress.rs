@@ -174,50 +174,40 @@ async fn a_streamer_on_an_ungranted_host_hears_no_login() {
     );
 }
 
-/// An order POST or a read answered with a redirect is that answer: the order
-/// is not sent twice, nor the bearer sent on.
+/// An order POST, a read or a refresh answered with a redirect is that answer:
+/// the order is not sent twice, nor the bearer, the Basic credential or the
+/// refresh token sent on.
 #[tokio::test]
-async fn a_write_or_read_redirect_is_not_followed() {
-    for (case, status, body) in [("a write", 201, ""), ("a read", 200, "{}")] {
+async fn a_redirect_is_not_followed() {
+    let token = minted(ACCESS_ONE);
+    for (case, status, body) in [
+        ("a write", 201, ""),
+        ("a read", 200, "{}"),
+        ("a mint", 200, token.as_str()),
+    ] {
         let up = Upstream::start().await;
         up.redirect(307, &format!("{}/elsewhere", up.http())).await;
         up.answer(status, body).await;
-        let client = client(&up);
-        let got = if case == "a write" {
-            client
+        let got = match case {
+            "a write" => client(&up)
                 .write(reqwest::Method::POST, ORDERS, Some(&json!({})))
                 .await
-                .map(drop)
-        } else {
-            market::quotes(&client, &["AAPL".into()]).await.map(drop)
+                .map(drop),
+            "a read" => market::quotes(&client(&up), &["AAPL".into()])
+                .await
+                .map(drop),
+            _ => tokens(&up).token().await.map(drop),
         };
         assert_eq!(
             up.sent().await.len(),
             1,
             "{case}: one request, never the redirect's"
         );
-        assert!(
-            matches!(got, Err(SchwabError::Status { status: 307, .. })),
-            "{case}: {got:?}"
-        );
+        let refused = match &got {
+            Err(SchwabError::Status { status: 307, .. }) => case != "a mint",
+            Err(SchwabError::Auth(why)) => case == "a mint" && why == "token endpoint returned 307",
+            _ => false,
+        };
+        assert!(refused, "{case}: {got:?}");
     }
-}
-
-/// A refresh answered with a redirect is that answer: the Basic credential
-/// and the refresh token are not sent on.
-#[tokio::test]
-async fn a_mint_redirect_is_not_followed() {
-    let up = Upstream::start().await;
-    up.redirect(307, &format!("{}/elsewhere", up.http())).await;
-    up.answer(200, &minted(ACCESS_ONE)).await;
-    let got = tokens(&up).token().await;
-    assert!(
-        matches!(got, Err(SchwabError::Auth(ref why)) if why == "token endpoint returned 307"),
-        "{got:?}"
-    );
-    assert_eq!(
-        up.sent().await.len(),
-        1,
-        "one request, never the redirect's"
-    );
 }
