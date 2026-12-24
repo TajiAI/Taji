@@ -363,9 +363,10 @@ mod tests {
     use rust_decimal::Decimal;
     use taji_plugin::vendor::brokerage::{EquitySession, OrderSource, Side};
 
-    /// A crypto row's leg states its `cumulative_quantity`, at 0 too, and a `failed` row reads as finished.
+    /// A crypto row's leg states its `cumulative_quantity`, at 0 too, a `failed` row reads as finished,
+    /// and a cancelled one whose part fill has no price keeps its mark, as an equity's does.
     #[test]
-    fn a_crypto_leg_states_its_cumulative() {
+    fn a_crypto_row_states_its_fill_and_how_it_finished() {
         let row = |filled: &str| {
             serde_json::json!({"id": "C", "state": "filled", "side": "buy",
                 "currency_code": "BTC", "cumulative_quantity": filled,
@@ -382,22 +383,22 @@ mod tests {
         let failed = |filled: &str| {
             let mut row = row(filled);
             row["state"] = "failed".into();
-            snapshot(&row).expect("decodes").state
+            row
         };
-        assert_eq!(failed("0"), "rejected");
-        assert_eq!(failed("0.001"), "cancelled");
-    }
-
-    /// A cancelled order whose part fill has no price keeps its mark, as an equity's does.
-    #[test]
-    fn a_cancelled_crypto_order_with_an_unpriced_part_fill_is_a_terminal_partial() {
-        let row = serde_json::json!({"id": "C", "state": "cancelled", "side": "buy",
+        let unpriced = serde_json::json!({"id": "C", "state": "cancelled", "side": "buy",
             "currency_code": "BTC", "cumulative_quantity": "0.001", "average_price": null,
             "type": "market", "quantity": "0.002"});
-        assert_eq!(
-            snapshot(&row).expect("decodes").state,
-            crate::mcp::broker::TERMINAL_PARTIAL_STATE
-        );
+        for (case, row, state) in [
+            ("failed, nothing filled", failed("0"), "rejected"),
+            ("failed after a part fill", failed("0.001"), "cancelled"),
+            (
+                "cancelled after an unpriced part fill",
+                unpriced,
+                crate::mcp::broker::TERMINAL_PARTIAL_STATE,
+            ),
+        ] {
+            assert_eq!(snapshot(&row).expect(case).state, state, "{case}");
+        }
     }
 
     /// The 2026-11-19 walk: 50.123456789 DOGE previewed as 50.12 with
@@ -495,29 +496,11 @@ mod tests {
         }
     }
 
-    /// A vol order is IB's word; the crypto tool refuses it by name.
-    #[test]
-    fn a_vol_exec_is_unsent() {
-        let account = RhsAccount::new("999000006").expect("digits");
-        let vol = Exec::Vol {
-            volatility: Decimal::new(25, 2),
-            per: taji_plugin::vendor::brokerage::VolPer::Annual,
-            continuous: false,
-            reference: taji_plugin::vendor::brokerage::VolReference::NbboAverage,
-            stock_range: None,
-            hedge: None,
-        };
-        let err = build_order(&account, &intent(vol, Tif::Gtc, Decimal::ONE, None)).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            BrokerageError::unsent(BROKER_ID, "vol").to_string()
-        );
-    }
-
     /// Dollars reach the wire as `dollar_amount`, the pair as the venue spells it,
-    /// and a market or limit order takes `gtc` alone.
+    /// a market or limit order takes `gtc` alone, and a vol order, IB's word, is
+    /// refused by name.
     #[test]
-    fn a_crypto_intent_maps_to_the_tools_words() {
+    fn a_crypto_intent_maps_to_the_tools_words_or_is_unsent() {
         let account = RhsAccount::new("999000006").expect("digits");
         let (dollars, snapshot) = build_order(
             &account,
@@ -562,6 +545,19 @@ mod tests {
                 other => panic!("expected a refusal, got {other:?}"),
             }
         }
+        let vol = Exec::Vol {
+            volatility: Decimal::new(25, 2),
+            per: taji_plugin::vendor::brokerage::VolPer::Annual,
+            continuous: false,
+            reference: taji_plugin::vendor::brokerage::VolReference::NbboAverage,
+            stock_range: None,
+            hedge: None,
+        };
+        let err = build_order(&account, &intent(vol, Tif::Gtc, Decimal::ONE, None)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            BrokerageError::unsent(BROKER_ID, "vol").to_string()
+        );
     }
 
     /// A `market_orders_only` pair refuses limit and stop orders before

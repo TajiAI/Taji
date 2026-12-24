@@ -856,75 +856,65 @@ mod tests {
     }
 
     /// "Passing a parameter the chosen type does not accept is rejected": the
-    /// tool's table, one study per row shape.
+    /// tool's table, one study per row shape. Its other words: no `5second`,
+    /// `regular` or `extended` bounds, `all` adjustment on a day or coarser, and
+    /// `classic` the one pivot method.
     #[test]
-    fn an_indicator_refuses_a_parameter_its_type_does_not_accept() {
+    fn an_indicator_takes_only_the_parameters_sessions_and_intervals_the_tool_lists() {
         let start: jiff::Timestamp = "2026-09-01T00:00:00Z".parse().unwrap();
-        let study = |kind| {
-            TechnicalIndicators::new("AAPL", kind, Interval::Day, start).expect("a day study")
-        };
-        let period = || Tuning {
+        let study = |kind, interval| TechnicalIndicators::new("AAPL", kind, interval, start);
+        let day = |kind| study(kind, Interval::Day).expect("a day study");
+        let period = Tuning {
             period: Some(14),
             ..Tuning::default()
         };
-        assert!(study(IndicatorKind::Rsi).tuned(period()).is_ok());
-        assert!(study(IndicatorKind::Macd).tuned(period()).is_err());
-        assert!(study(IndicatorKind::Vwap).tuned(period()).is_err());
         let num_std = Tuning {
             num_std: Some(2.0),
             ..Tuning::default()
         };
-        assert!(study(IndicatorKind::Rsi).tuned(num_std.clone()).is_err());
-        assert!(study(IndicatorKind::BollingerBands).tuned(num_std).is_ok());
         let multiplier = Tuning {
             multiplier: Some(3.0),
             ..Tuning::default()
         };
-        assert!(study(IndicatorKind::Ema).tuned(multiplier.clone()).is_err());
-        assert!(study(IndicatorKind::Supertrend).tuned(multiplier).is_ok());
-        let method = Tuning {
-            method: Some("classic".to_string()),
-            ..Tuning::default()
-        };
-        assert!(study(IndicatorKind::Sma).tuned(method.clone()).is_err());
-        let pivots = study(IndicatorKind::PivotPoints)
-            .tuned(method)
-            .expect("classic");
-        assert_eq!(pivots.arguments()["method"], "classic");
         let macd = Tuning {
             fast_period: Some(12),
             slow_period: Some(26),
             signal_period: Some(9),
             ..Tuning::default()
         };
-        assert!(study(IndicatorKind::Adx).tuned(macd.clone()).is_err());
-        assert!(study(IndicatorKind::Macd).tuned(macd).is_ok());
-    }
-
-    /// The tool's other words: no `5second`, `regular` or `extended` bounds,
-    /// `all` adjustment on a day or coarser, and `classic` the one pivot method.
-    #[test]
-    fn an_indicator_takes_only_the_sessions_intervals_and_method_the_tool_lists() {
-        let start: jiff::Timestamp = "2026-09-01T00:00:00Z".parse().unwrap();
-        let study =
-            |interval| TechnicalIndicators::new("AAPL", IndicatorKind::Rsi, interval, start);
-        assert!(study(Interval::FiveSecond).is_err());
-        let day = study(Interval::Day).expect("a day study");
-        assert!(day.clone().with_bounds(Bounds::Extended).is_ok());
-        assert!(day.clone().with_bounds(Bounds::Hours24x5).is_err());
-        assert!(day.clone().with_adjustment(Adjustment::All).is_ok());
-        let hour = study(Interval::Hour).expect("an hour study");
-        assert!(hour.clone().with_adjustment(Adjustment::All).is_err());
-        assert!(hour.with_adjustment(Adjustment::Split).is_ok());
-        let pivots =
-            TechnicalIndicators::new("AAPL", IndicatorKind::PivotPoints, Interval::Day, start)
-                .expect("a day study");
         let method = |m: &str| Tuning {
             method: Some(m.to_string()),
             ..Tuning::default()
         };
-        assert!(pivots.clone().tuned(method("fibonacci")).is_err());
-        assert!(pivots.tuned(method("classic")).is_ok());
+        for (kind, tuning, taken) in [
+            (IndicatorKind::Rsi, period.clone(), true),
+            (IndicatorKind::Macd, period.clone(), false),
+            (IndicatorKind::Vwap, period, false),
+            (IndicatorKind::Rsi, num_std.clone(), false),
+            (IndicatorKind::BollingerBands, num_std, true),
+            (IndicatorKind::Ema, multiplier.clone(), false),
+            (IndicatorKind::Supertrend, multiplier, true),
+            (IndicatorKind::Adx, macd.clone(), false),
+            (IndicatorKind::Macd, macd, true),
+            (IndicatorKind::Sma, method("classic"), false),
+            (IndicatorKind::PivotPoints, method("fibonacci"), false),
+        ] {
+            let case = format!("{} tuned {tuning:?}", kind.wire());
+            assert_eq!(day(kind).tuned(tuning).is_ok(), taken, "{case}");
+        }
+        let pivots = day(IndicatorKind::PivotPoints)
+            .tuned(method("classic"))
+            .expect("classic");
+        assert_eq!(pivots.arguments()["method"], "classic");
+
+        assert!(study(IndicatorKind::Rsi, Interval::FiveSecond).is_err());
+        let rsi = day(IndicatorKind::Rsi);
+        assert!(rsi.clone().with_bounds(Bounds::Extended).is_ok());
+        assert!(rsi.clone().with_bounds(Bounds::Hours24x5).is_err());
+        assert!(rsi.with_adjustment(Adjustment::All).is_ok());
+        let hour = study(IndicatorKind::Rsi, Interval::Hour).expect("an hour study");
+        assert!(hour.clone().with_adjustment(Adjustment::All).is_err());
+        assert!(hour.with_adjustment(Adjustment::Split).is_ok());
     }
 
     /// An optional field that was never set is an ABSENT key, because every schema

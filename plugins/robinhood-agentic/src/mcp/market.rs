@@ -693,9 +693,10 @@ mod tests {
     }
 
     /// A period's row keeps the tool's order and its three lines as numbers; an
-    /// annual period has no `fiscal_quarter`, and `net_margin` is not carried.
+    /// annual period has no `fiscal_quarter`, and `net_margin` is not carried. A
+    /// period with no end date is no row's key: the decoder fails closed.
     #[test]
-    fn financials_decode_one_row_per_period_as_given() {
+    fn financials_decode_one_row_per_period_as_given_and_refuse_one_without_its_end() {
         let annual = decode_financials(&financials("annual"), NOW).unwrap();
         assert_eq!(annual.len(), 2);
         assert_eq!(
@@ -718,15 +719,11 @@ mod tests {
                 (json!(3), json!("2026-06-27"))
             ]
         );
-    }
 
-    /// A period with no end date is no row's key: the decoder fails closed.
-    #[test]
-    fn a_financials_period_without_its_end_is_a_shape_error() {
-        let frame = json!({"result": {"structuredContent": {"data": {"results": [{
+        let endless = json!({"result": {"structuredContent": {"data": {"results": [{
             "symbol": "AAPL", "period": "annual", "financials": [{"revenue": "1"}]}]}}}});
         assert!(matches!(
-            decode_financials(&frame, NOW),
+            decode_financials(&endless, NOW),
             Err(McpError::Shape(_))
         ));
     }

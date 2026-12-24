@@ -533,32 +533,38 @@ mod tests {
         assert_eq!(req.arguments()["created_at_gte"], "2026-09-01T00:00:00Z");
     }
 
-    /// The review is the place without the idempotency key, and both spell the
-    /// schema's `limit_price`.
+    /// The review is the place without the idempotency key; an equity order's
+    /// spells the schema's `limit_price`, an OCO's is in the regular session.
     #[test]
     fn a_review_is_the_place_without_the_idempotency_key() {
-        let order = EquityOrder::new(
-            account(),
-            Uuid::nil(),
-            "AAPL",
-            EquitySide::Buy,
+        let limit = plain(
             EquitySize::Shares(Decimal::from(1)),
             EquityKind::Limit(px("100")),
             EquityTif::Gfd,
             EquityHours::Regular,
         )
         .expect("a plain limit");
-        let place = order.arguments();
+        let pair = oco(EquitySide::Sell, "10", "120.50", "90").expect("a sell OCO");
+        for (case, place, review) in [
+            ("a plain limit", limit.arguments(), limit.review_arguments()),
+            ("a sell OCO", pair.arguments(), pair.review_arguments()),
+        ] {
+            assert_eq!(place["ref_id"], Uuid::nil().to_string(), "{case}");
+            assert!(review.get("ref_id").is_none(), "{case}: {review}");
+            let mut without_ref = place;
+            without_ref
+                .as_object_mut()
+                .expect("an object")
+                .remove("ref_id");
+            assert_eq!(without_ref, review, "{case}");
+        }
+        let place = limit.arguments();
         assert_eq!(place["limit_price"], "100");
         assert!(place.get("price").is_none(), "{place}");
-        let review = order.review_arguments();
-        assert!(review.get("ref_id").is_none(), "{review}");
-        let mut without_ref = place;
-        without_ref
-            .as_object_mut()
-            .expect("an object")
-            .remove("ref_id");
-        assert_eq!(without_ref, review);
+        let review = pair.review_arguments();
+        assert_eq!(review["market_hours"], "regular_hours");
+        assert_eq!(review["take_profit_limit_price"], "120.5");
+        assert_eq!(review["quantity"], "10");
     }
 
     fn plain(
@@ -579,64 +585,66 @@ mod tests {
         )
     }
 
-    /// `place_equity_order`: `dollar_amount` takes `gfd` as well as market and
-    /// regular hours.
+    /// `place_equity_order`: `dollar_amount` and a fractional quantity, the latter
+    /// to 6 decimal places, are each market + gfd + regular hours.
     #[test]
-    fn a_dollar_order_is_a_gfd_regular_market_order() {
+    fn a_dollar_or_fractional_order_is_a_gfd_regular_market_order() {
         let usd = EquitySize::Dollars(px("50"));
-        assert!(
-            plain(
-                usd,
-                EquityKind::Market,
-                EquityTif::Gfd,
-                EquityHours::Regular
-            )
-            .is_ok()
-        );
-        let gtc = plain(
-            usd,
-            EquityKind::Market,
-            EquityTif::Gtc,
-            EquityHours::Regular,
-        );
-        assert!(gtc.is_err(), "{gtc:?}");
-        assert!(plain(usd, EquityKind::Market, EquityTif::Gfd, EquityHours::AllDay).is_err());
-        assert!(
-            plain(
-                usd,
-                EquityKind::Limit(px("100")),
-                EquityTif::Gfd,
-                EquityHours::Regular
-            )
-            .is_err()
-        );
-    }
-
-    /// `place_equity_order`: a fractional quantity is market + gfd + regular
-    /// hours, to 6 decimal places.
-    #[test]
-    fn a_fractional_quantity_is_a_gfd_regular_market_order_to_six_places() {
         let share = |text: &str| EquitySize::Shares(px(text));
-        let market = |size, tif| plain(size, EquityKind::Market, tif, EquityHours::Regular);
-        assert!(market(share("0.123456"), EquityTif::Gfd).is_ok());
-        assert!(market(share("0.1234560"), EquityTif::Gfd).is_ok());
-        assert!(market(share("0.1234567"), EquityTif::Gfd).is_err());
-        assert!(market(share("1.5"), EquityTif::Gtc).is_err());
-        assert!(market(share("2"), EquityTif::Gtc).is_ok());
-        let limit = plain(
-            share("1.5"),
-            EquityKind::Limit(px("100")),
-            EquityTif::Gfd,
-            EquityHours::Regular,
-        );
-        assert!(limit.is_err(), "{limit:?}");
-        let limit = plain(
-            share("2"),
-            EquityKind::Limit(px("100")),
-            EquityTif::Gtc,
-            EquityHours::Extended,
-        );
-        assert!(limit.is_ok(), "{limit:?}");
+        let (market, limit) = (EquityKind::Market, EquityKind::Limit(px("100")));
+        let (gfd, gtc) = (EquityTif::Gfd, EquityTif::Gtc);
+        let regular = EquityHours::Regular;
+        for (case, size, kind, tif, hours, taken) in [
+            ("dollars", usd, market, gfd, regular, true),
+            ("dollars gtc", usd, market, gtc, regular, false),
+            (
+                "dollars all day",
+                usd,
+                market,
+                gfd,
+                EquityHours::AllDay,
+                false,
+            ),
+            ("dollars at a limit", usd, limit, gfd, regular, false),
+            ("six places", share("0.123456"), market, gfd, regular, true),
+            (
+                "six places and a zero",
+                share("0.1234560"),
+                market,
+                gfd,
+                regular,
+                true,
+            ),
+            (
+                "seven places",
+                share("0.1234567"),
+                market,
+                gfd,
+                regular,
+                false,
+            ),
+            ("a fraction gtc", share("1.5"), market, gtc, regular, false),
+            ("whole shares gtc", share("2"), market, gtc, regular, true),
+            (
+                "a fraction at a limit",
+                share("1.5"),
+                limit,
+                gfd,
+                regular,
+                false,
+            ),
+            (
+                "whole shares at an extended limit",
+                share("2"),
+                limit,
+                gtc,
+                EquityHours::Extended,
+                true,
+            ),
+        ] {
+            let got = plain(size, kind, tif, hours);
+            assert_eq!(got.is_ok(), taken, "{case}: {got:?}");
+        }
     }
 
     fn lot(id: &str, qty: &str) -> TaxLot {
@@ -744,18 +752,5 @@ mod tests {
         assert!(oco(EquitySide::Sell, "10", "100.05", "100").is_err());
         assert!(oco(EquitySide::Sell, "1.5", "120", "90").is_err());
         assert!(oco(EquitySide::Sell, "0", "120", "90").is_err());
-    }
-
-    #[test]
-    fn an_oco_review_is_its_place_without_the_key_in_the_regular_session() {
-        let order = oco(EquitySide::Sell, "10", "120.50", "90").expect("a sell OCO");
-        let review = order.review_arguments();
-        assert_eq!(review["market_hours"], "regular_hours");
-        assert_eq!(review["take_profit_limit_price"], "120.5");
-        assert_eq!(review["quantity"], "10");
-        let mut place = order.arguments();
-        assert_eq!(place["ref_id"], Uuid::nil().to_string());
-        place.as_object_mut().expect("an object").remove("ref_id");
-        assert_eq!(place, review);
     }
 }
