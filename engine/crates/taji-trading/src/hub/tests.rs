@@ -19951,78 +19951,90 @@ fn vault_at(dir: &Path) -> Arc<UnlockedVault> {
     )
 }
 
-/// The chart's delay is the figure `data/freshness` reports as `lag_s`.
+/// How late a class's product runs is its plan's word (Alpaca Basic, 15 min; ATP, live), else its
+/// provider's facts': keyless Yahoo's futures quotes and prints are CME's, 10 min late, its
+/// equities' real time. A class whose bars are history only still says how late its others run:
+/// its bars' own word names none.
 #[test]
 fn delay_s_matches_freshness() {
-    let tier = |atp| Grants::tier(taji_alpaca::provider(), if atp { "atp" } else { "basic" });
-    let delay = |p, class, atp| delay_s(p, class, None, &tier(atp));
-    assert_eq!(
-        delay(taji_alpaca::provider(), InstrumentClass::Equity, false),
-        Some(900)
-    );
-    assert_eq!(
-        delay(taji_alpaca::provider(), InstrumentClass::Option, false),
-        Some(900)
-    );
-    assert_eq!(
-        delay(taji_alpaca::provider(), InstrumentClass::Crypto, false),
-        None
-    );
-    assert_eq!(
-        delay(taji_alpaca::provider(), InstrumentClass::Equity, true),
-        None
-    );
-    assert_eq!(
-        delay(
-            taji_tradestation::provider(),
-            InstrumentClass::Equity,
-            false
-        ),
-        None
-    );
-}
-
-/// Keyless Yahoo's futures quotes and prints are CME's, 10 min late as its facts declare, and
-/// its equities' real time: what a tick stream's status and each delayed row's `delay_s` say.
-#[test]
-fn keyless_yahoo_futures_are_ten_minutes_late() {
-    let grants = Grants::default();
-    let late = |class, product| delay_s(taji_yahoo::provider(), class, Some(product), &grants);
-    assert_eq!(
-        late(InstrumentClass::Future, DataProduct::Quotes),
-        Some(600)
-    );
-    assert_eq!(
-        late(InstrumentClass::Future, DataProduct::Trades),
-        Some(600)
-    );
-    assert_eq!(late(InstrumentClass::Equity, DataProduct::Quotes), None);
-}
-
-/// A plan whose class is delayed but whose bars are history only still says
-/// how late the class's other products run: its bars' own word names none.
-#[test]
-fn a_delayed_class_with_history_bars_is_still_late() {
-    let grants = Grants::default().with(
-        taji_alpaca::provider(),
-        InstrumentClass::Equity,
+    use DataProduct::{Bars, Quotes, Trades};
+    use InstrumentClass::{Crypto, Equity, Future, Option as Opt};
+    let (alpaca, yahoo) = (taji_alpaca::provider(), taji_yahoo::provider());
+    let [basic, atp] = ["basic", "atp"].map(|tier| Grants::tier(alpaca, tier));
+    let none = Grants::default();
+    let history_bars = Grants::default().with(
+        alpaca,
+        Equity,
         super::grants::ClassGrant {
             access: Some(Access::Delayed { late_s: 900 }),
-            products: [(DataProduct::Bars, Access::History)].into(),
+            products: [(Bars, Access::History)].into(),
             ..Default::default()
         },
     );
-    let late = |product| {
-        delay_s(
-            taji_alpaca::provider(),
-            InstrumentClass::Equity,
-            product,
-            &grants,
-        )
-    };
-    assert_eq!(late(Some(DataProduct::Bars)), Some(900));
-    assert_eq!(late(Some(DataProduct::Quotes)), Some(900));
-    assert_eq!(late(None), Some(900));
+    for (case, provider, class, product, grants, want) in [
+        ("basic equity", alpaca, Equity, None, &basic, Some(900)),
+        ("basic option", alpaca, Opt, None, &basic, Some(900)),
+        ("basic crypto", alpaca, Crypto, None, &basic, None),
+        ("atp equity", alpaca, Equity, None, &atp, None),
+        (
+            "tradestation",
+            taji_tradestation::provider(),
+            Equity,
+            None,
+            &basic,
+            None,
+        ),
+        (
+            "yahoo future quotes",
+            yahoo,
+            Future,
+            Some(Quotes),
+            &none,
+            Some(600),
+        ),
+        (
+            "yahoo future trades",
+            yahoo,
+            Future,
+            Some(Trades),
+            &none,
+            Some(600),
+        ),
+        (
+            "yahoo equity quotes",
+            yahoo,
+            Equity,
+            Some(Quotes),
+            &none,
+            None,
+        ),
+        (
+            "history bars",
+            alpaca,
+            Equity,
+            Some(Bars),
+            &history_bars,
+            Some(900),
+        ),
+        (
+            "quotes beside history bars",
+            alpaca,
+            Equity,
+            Some(Quotes),
+            &history_bars,
+            Some(900),
+        ),
+        (
+            "the class beside history bars",
+            alpaca,
+            Equity,
+            None,
+            &history_bars,
+            Some(900),
+        ),
+    ] {
+        assert_eq!(delay_s(provider, class, product, grants), want, "{case}");
+    }
 }
 
 /// A paper seat's pick admits Alpaca Basic and says how late it is; the
@@ -20111,62 +20123,50 @@ fn picked(hub: &Arc<Hub>, session: EquitySession, now: i64) -> Result<ProviderId
         .map_err(|e| reason(&e).to_string())
 }
 
-/// By day a `24h` pane's minutes open on live TradeStation over delayed
-/// Alpaca Basic, though Alpaca streams the night.
+/// By day a `24h` pane's minutes open on live TradeStation over delayed Alpaca Basic, though
+/// Alpaca streams the night. Overnight they open on a provider that streams it, delayed Alpaca
+/// Basic's `overnight` tape or Robinhood's polled `24_5`, over TradeStation, which has none; with
+/// none linked, on the ranking's choice. An `extended` pane stays on TradeStation.
 #[tokio::test]
-async fn a_24h_ask_by_day_opens_on_the_live_provider_over_a_delayed_one() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(
-        dir.path(),
-        [taji_tradestation::provider(), taji_alpaca::provider()],
-        None,
-    );
-    alpaca_tier(&hub, "basic");
-    assert_eq!(
-        picked(&hub, EquitySession::H24, TUE_1100),
-        Ok(taji_tradestation::provider())
-    );
-}
-
-/// Overnight a `24h` pane's minutes open on delayed Alpaca Basic, whose
-/// `overnight` tape streams the night, over TradeStation, which has none; an
-/// `extended` pane stays on TradeStation.
-#[tokio::test]
-async fn a_24h_ask_overnight_opens_on_a_delayed_provider_with_the_night() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(
-        dir.path(),
-        [taji_tradestation::provider(), taji_alpaca::provider()],
-        None,
-    );
-    alpaca_tier(&hub, "basic");
-    assert_eq!(
-        picked(&hub, EquitySession::H24, TUE_2200),
-        Ok(taji_alpaca::provider())
-    );
-    assert_eq!(
-        picked(&hub, EquitySession::Extended, TUE_2200),
-        Ok(taji_tradestation::provider())
-    );
-}
-
-/// Overnight a `24h` pane's minutes open on Robinhood, which polls `24_5`,
-/// over TradeStation; with no provider streaming the night linked, on the
-/// ranking's choice.
-#[tokio::test]
-async fn a_24h_ask_overnight_opens_on_robinhood_over_tradestation() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let both = [taji_tradestation::provider(), taji_robinhood::provider()];
-    let hub = tiered(dir.path(), both, None);
-    assert_eq!(
-        picked(&hub, EquitySession::H24, TUE_2200),
-        Ok(taji_robinhood::provider())
-    );
-    let hub = tiered(dir.path(), [taji_tradestation::provider()], None);
-    assert_eq!(
-        picked(&hub, EquitySession::H24, TUE_2200),
-        Ok(taji_tradestation::provider())
-    );
+async fn a_24h_ask_opens_live_by_day_and_on_a_provider_with_the_night_overnight() {
+    use EquitySession::{Extended, H24};
+    let [alpaca, robinhood] = [taji_alpaca::provider(), taji_robinhood::provider()];
+    let ts = taji_tradestation::provider();
+    let dirs = [(); 4].map(|()| tempfile::tempdir().expect("a state dir"));
+    let [by_day, overnight] = [&dirs[0], &dirs[1]].map(|dir| {
+        let hub = tiered(dir.path(), [ts, alpaca], None);
+        alpaca_tier(&hub, "basic");
+        hub
+    });
+    let beside_robinhood = tiered(dirs[2].path(), [ts, robinhood], None);
+    let alone = tiered(dirs[3].path(), [ts], None);
+    for (case, hub, session, now, want) in [
+        ("by day over alpaca basic", &by_day, H24, TUE_1100, ts),
+        (
+            "overnight beside alpaca basic",
+            &overnight,
+            H24,
+            TUE_2200,
+            alpaca,
+        ),
+        (
+            "extended beside alpaca basic",
+            &overnight,
+            Extended,
+            TUE_2200,
+            ts,
+        ),
+        (
+            "overnight beside robinhood",
+            &beside_robinhood,
+            H24,
+            TUE_2200,
+            robinhood,
+        ),
+        ("overnight with no night linked", &alone, H24, TUE_2200, ts),
+    ] {
+        assert_eq!(picked(hub, session, now), Ok(want), "{case}");
+    }
 }
 
 /// A live-only stream refuses a delayed plan's bars, `lagged` or not, naming
@@ -20265,15 +20265,19 @@ async fn a_lagged_reader_resumes_at_the_oldest_kept_bar() {
     );
 }
 
+/// The row's tick is the relay's arrival, whether or not anyone has read, and
 /// `events` hands over what arrived before the call, not only what follows.
 #[tokio::test]
-async fn events_carries_what_arrived_before_the_call() {
+async fn what_arrives_ticks_the_row_unread_and_waits_for_events() {
     let vendor = FakeStream::new();
     let hub = hub_over(vendor.clone());
     let mut bars = attach(&hub, SYMBOL, Policy::default()).expect("linked");
     settle("the relay subscribed", || !vendor.asked().is_empty()).await;
 
     vendor.publish(FakeStream::closed_bar(MINUTE, 12.5));
+    settle("the bar forwarded", || hub.rows()[0].bars == 1).await;
+    let rows = hub.rows();
+    assert!(rows[0].last_tick_utc.is_some(), "{rows:?}");
     vendor.publish(FakeStream::closed_bar(MINUTE + 60, 12.75));
     settle("both forwarded", || hub.rows()[0].bars == 2).await;
 
@@ -20285,20 +20289,6 @@ async fn events_carries_what_arrived_before_the_call() {
             "{got:?}"
         );
     }
-}
-
-/// The row's tick is the relay's arrival, whether or not anyone has read.
-#[tokio::test]
-async fn the_tick_is_the_relays_arrival() {
-    let vendor = FakeStream::new();
-    let hub = hub_over(vendor.clone());
-    let _bars = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    settle("the relay subscribed", || !vendor.asked().is_empty()).await;
-
-    vendor.publish(FakeStream::closed_bar(MINUTE, 12.5));
-    settle("the bar forwarded", || hub.rows()[0].bars == 1).await;
-    let rows = hub.rows();
-    assert!(rows[0].last_tick_utc.is_some(), "{rows:?}");
 }
 
 /// A word is a provider or a handle whose venue serves data.
@@ -20532,41 +20522,35 @@ fn a_read_inside_the_ceiling_lag_holds_no_just_closed_day() {
 
 /// A chain asked by its underlying with no class, an index's or an equity's
 /// spelling, is the underlying's options, and reaches a source declaring
-/// `chains` for class `option` alone.
+/// `chains` for class `option` alone. `Hub::fetch` answers it typed, a chain
+/// batch with the source's spot.
 #[test]
-fn a_chain_asked_by_its_underlying_reads_its_options() {
+fn a_chain_asked_by_its_underlying_reads_its_options_typed_with_their_spot() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let (hub, _server) = schwab_chain_hub(&runtime, &store, [4.0, 4.0]);
-    let answer = hub
-        .fetch_cut(&chain_ask(&["index:SPX", "equity:SPX"]), &Policy::default())
-        .block()
-        .expect("both answered");
-    assert!(answer.missing.is_empty(), "{:?}", answer.missing);
-    for part in &answer.parts {
-        assert_eq!(
-            (part.class, part.provider),
-            (Some(InstrumentClass::Option), Some(taji_schwab::provider())),
-            "{part:?}"
+    for symbols in [&["index:SPX", "equity:SPX"][..], &["index:SPX"][..]] {
+        let (_tmp, store) = store();
+        let (hub, _server) = schwab_chain_hub(&runtime, &store, [4.0, 4.0]);
+        let answer = hub
+            .fetch_cut(&chain_ask(symbols), &Policy::default())
+            .block()
+            .unwrap_or_else(|e| panic!("{symbols:?}: {e:?}"));
+        assert!(
+            answer.missing.is_empty(),
+            "{symbols:?}: {:?}",
+            answer.missing
         );
+        assert_eq!(answer.parts.len(), symbols.len(), "{symbols:?}");
+        for part in &answer.parts {
+            assert_eq!(
+                (part.class, part.provider),
+                (Some(InstrumentClass::Option), Some(taji_schwab::provider())),
+                "{symbols:?}: {part:?}"
+            );
+            assert!(part.rows.batch().is_some(), "{symbols:?}: {:?}", part.rows);
+            assert_eq!(chain_seen(part)["spot"], 5_801.5, "{symbols:?}");
+            assert_eq!(part.count, 2, "{symbols:?}");
+        }
     }
-    assert_eq!(answer.parts.len(), 2);
-}
-
-/// `Hub::fetch` answers a chain typed, a chain batch with the source's spot.
-#[test]
-fn a_chain_read_is_typed_with_its_spot() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let (hub, _server) = schwab_chain_hub(&runtime, &store, [4.0, 4.0]);
-    let part = sole_part(
-        hub.fetch_cut(&chain_ask(&["index:SPX"]), &Policy::default())
-            .block(),
-    )
-    .expect("a chain");
-    assert!(part.rows.batch().is_some(), "{:?}", part.rows);
-    assert_eq!(chain_seen(&part)["spot"], 5_801.5);
-    assert_eq!(part.count, 2);
 }
 
 // ── get ────────────────────────────────────────────────────────────────
@@ -21651,103 +21635,66 @@ fn snapshots(answer: &Answer) -> Vec<(Option<i64>, usize)> {
 }
 
 /// A held chain read: every snapshot in `[from, to]`, one part each; `at`
-/// cuts a later one; a New York day with no file is a gap.
+/// cuts a later one; a New York day with no file is a gap. A part's
+/// `snapshot_dt` is its held instant, whether its rows quote no vendor time or
+/// one an hour before.
 #[test]
 fn held_chain_snapshots_read_cut_and_miss() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    hold_snapshot(&store, OCT_8_1430 * 1_000_000);
-    hold_snapshot(&store, (OCT_8_1430 + 60) * 1_000_000);
-    let hub = stored_hub(&runtime, &store);
-    let held = Policy {
-        store_only: true,
-        ..alpaca()
-    };
-    let read = |g: &Get| {
-        hub.get(g, &held, OCT_8_1430 + 7 * DAY)
-            .block()
-            .expect("an answer")
-    };
+    for quoted_before in [None, Some(3_600_000_000)] {
+        eprintln!("case: quoted {quoted_before:?} us before");
+        let (_tmp, store) = store();
+        for at_us in [OCT_8_1430 * 1_000_000, (OCT_8_1430 + 60) * 1_000_000] {
+            let quoted = quoted_before.map(|us| at_us - us);
+            hold_snapshot_quoted(&store, taji_alpaca::provider(), at_us, quoted);
+        }
+        let hub = stored_hub(&runtime, &store);
+        let held = Policy {
+            store_only: true,
+            ..alpaca()
+        };
+        let read = |g: &Get| {
+            hub.get(g, &held, OCT_8_1430 + 7 * DAY)
+                .block()
+                .expect("an answer")
+        };
 
-    let both = read(&chain_get(OCT_8_1430 - 10, OCT_8_1430 + 60, None, None)).expect("rows");
-    assert_eq!(
-        snapshots(&both),
-        [(Some(OCT_8_1430 + 1), 2), (Some(OCT_8_1430 + 61), 2)]
-    );
-    let stamped: Vec<i64> = (both.parts.iter())
-        .map(|part| {
-            let Rows::Batch(batch) = &part.rows else {
-                panic!("a batch");
-            };
-            (batch.column_by_name("snapshot_dt").expect("snapshot_dt"))
-                .as_any()
-                .downcast_ref::<arrow::array::TimestampMicrosecondArray>()
-                .expect("an instant")
-                .value(0)
-        })
-        .collect();
-    assert_eq!(
-        stamped,
-        [OCT_8_1430 * 1_000_000, (OCT_8_1430 + 60) * 1_000_000],
-        "rows quoting no instant are stamped their own snapshot's, not the chain's last fetch"
-    );
+        let both = read(&chain_get(OCT_8_1430 - 10, OCT_8_1430 + 60, None, None)).expect("rows");
+        assert_eq!(
+            snapshots(&both),
+            [(Some(OCT_8_1430 + 1), 2), (Some(OCT_8_1430 + 61), 2)]
+        );
+        let stamped: Vec<i64> = (both.parts.iter())
+            .map(|part| {
+                let Rows::Batch(batch) = &part.rows else {
+                    panic!("a batch");
+                };
+                (batch.column_by_name("snapshot_dt").expect("snapshot_dt"))
+                    .as_any()
+                    .downcast_ref::<arrow::array::TimestampMicrosecondArray>()
+                    .expect("an instant")
+                    .value(0)
+            })
+            .collect();
+        assert_eq!(
+            stamped,
+            [OCT_8_1430 * 1_000_000, (OCT_8_1430 + 60) * 1_000_000],
+            "rows are stamped their own snapshot's, not the vendor's time or the chain's last fetch"
+        );
 
-    let at = OCT_8_1430 + 30;
-    let cut = read(&chain_get(OCT_8_1430 - 10, at, Some(at), None)).expect("rows");
-    assert_eq!(snapshots(&cut), [(Some(OCT_8_1430 + 1), 2)]);
+        let at = OCT_8_1430 + 30;
+        let cut = read(&chain_get(OCT_8_1430 - 10, at, Some(at), None)).expect("rows");
+        assert_eq!(snapshots(&cut), [(Some(OCT_8_1430 + 1), 2)]);
 
-    let next_day = OCT_8_1430 + DAY;
-    let miss = read(&chain_get(OCT_8_1430, next_day, None, None)).expect_err("a miss");
-    assert_eq!(miss.gaps.len(), 1, "{miss:?}");
-    assert_eq!(
-        (miss.gaps[0].from, miss.gaps[0].to),
-        (1_791_518_400, 1_791_604_800),
-        "2026-10-09 in New York"
-    );
-}
-
-/// Two held snapshots whose rows quote a vendor time an hour before each: a
-/// part's `snapshot_dt` is its held instant, the rows' `ts` the vendor's.
-#[test]
-fn held_chain_snapshot_dt_is_its_held_instant() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let held_at = [OCT_8_1430 * 1_000_000, (OCT_8_1430 + 60) * 1_000_000];
-    for at_us in held_at {
-        hold_snapshot_quoted(
-            &store,
-            taji_alpaca::provider(),
-            at_us,
-            Some(at_us - 3_600_000_000),
+        let next_day = OCT_8_1430 + DAY;
+        let miss = read(&chain_get(OCT_8_1430, next_day, None, None)).expect_err("a miss");
+        assert_eq!(miss.gaps.len(), 1, "{miss:?}");
+        assert_eq!(
+            (miss.gaps[0].from, miss.gaps[0].to),
+            (1_791_518_400, 1_791_604_800),
+            "2026-10-09 in New York"
         );
     }
-    let hub = stored_hub(&runtime, &store);
-    let held = Policy {
-        store_only: true,
-        ..alpaca()
-    };
-    let answer = hub
-        .get(
-            &chain_get(OCT_8_1430 - 10, OCT_8_1430 + 60, None, None),
-            &held,
-            OCT_8_1430 + 7 * DAY,
-        )
-        .block()
-        .expect("an answer")
-        .expect("rows");
-    let stamped: Vec<i64> = (answer.parts.iter())
-        .map(|part| {
-            let Rows::Batch(batch) = &part.rows else {
-                panic!("a batch");
-            };
-            (batch.column_by_name("snapshot_dt").expect("snapshot_dt"))
-                .as_any()
-                .downcast_ref::<arrow::array::TimestampMicrosecondArray>()
-                .expect("an instant")
-                .value(0)
-        })
-        .collect();
-    assert_eq!(stamped, held_at);
 }
 
 /// A held day clamped at its limit continues from the second after the last
@@ -22226,32 +22173,23 @@ fn held_spans_page_whole_by_cursor() {
         &held,
         now,
     );
-}
-
-/// The market's news feed, no `symbols`, pages through its cursor.
-#[test]
-fn a_market_wide_news_feed_pages_by_cursor() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let news = (D0, D0 + DAY);
+    // The market's feed, no `symbols`, in a store without `SYMBOL`'s own stories.
+    eprintln!("case: the market's news");
+    let (_tmp, store) = self::store();
     hold_product(
         &store,
         (DataProduct::News, InstrumentClass::Equity, None),
         taji_alpaca::provider(),
         news,
-        &stories(&edge_seconds(D0, 60), &["AAPL", "MSFT"]),
-        D0 + 30 * DAY,
+        &stories(&seconds, &["AAPL", "MSFT"]),
+        fetched,
     );
     let hub = stored_hub(&runtime, &store);
-    let held = Policy {
-        store_only: true,
-        ..Policy::default()
-    };
     assert_pages_whole(
         &*hub,
         &span_get(DataProduct::News, InstrumentClass::Equity, &[], news),
         &held,
-        taji_types::clock::now().as_second(),
+        now,
     );
 }
 
@@ -22339,25 +22277,6 @@ fn edge_massive(line: &str) -> (u16, &'static str) {
     }
 }
 
-/// A `trades` and a `quotes` span off the vendor page through their cursor
-/// across a second two ticks share at a page edge.
-#[test]
-fn trades_and_quotes_spans_page_whole_by_cursor() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let (hub, _) = massive_hub_on(&rt, dir.path(), edge_massive);
-    let span = (D0, D0 + 3_600);
-    let now = taji_types::clock::now().as_second();
-    for product in [DataProduct::Trades, DataProduct::Quotes] {
-        assert_pages_whole(
-            &*hub,
-            &span_get(product, InstrumentClass::Equity, &[SYMBOL], span),
-            &Policy::default(),
-            now,
-        );
-    }
-}
-
 /// Databento's book records, read through on every ask as the hub serves a
 /// depth span ([`products::serve_read`]), nothing stored.
 struct Booked(Store, Vec<Value>);
@@ -22413,10 +22332,23 @@ impl HistoryPlane for Booked {
     }
 }
 
-/// A `depth` span pages through its cursor across a second two book records
-/// share at a page edge.
+/// A `trades`, a `quotes` and a `depth` span off the vendor page through their
+/// cursor across a second two ticks share at a page edge.
 #[test]
-fn a_depth_span_pages_whole_by_cursor() {
+fn a_span_read_off_its_vendor_pages_whole_by_cursor() {
+    let dir = tempfile::tempdir().expect("a state dir");
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let (hub, _) = massive_hub_on(&rt, dir.path(), edge_massive);
+    let span = (D0, D0 + 3_600);
+    let now = taji_types::clock::now().as_second();
+    for product in [DataProduct::Trades, DataProduct::Quotes] {
+        assert_pages_whole(
+            &*hub,
+            &span_get(product, InstrumentClass::Equity, &[SYMBOL], span),
+            &Policy::default(),
+            now,
+        );
+    }
     let (_tmp, store) = store();
     let book = json!({"levels": [{"bid_px": "10.1", "ask_px": "10.2", "bid_sz": 3,
         "ask_sz": 4, "bid_ct": 1, "ask_ct": 2}]});
@@ -22800,36 +22732,11 @@ fn chain_pages_lose_no_snapshot_inside_a_second() {
     assert_eq!(seen, 3);
 }
 
-/// A chain cursor's page whose `from` reaches `to` reads the held snapshot at
-/// `to` (a chain span is closed at `to`), never the chain now.
+/// A chain page mid-span reads on the caller's policy; the page whose `from`
+/// reached `to` reads the held snapshot at `to` (a chain span is closed at
+/// `to`) held alone, never the chain now, and is the last.
 #[test]
-fn a_chain_page_from_its_to_reads_the_held_instant() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    hold_snapshot(&store, OCT_8_1430 * 1_000_000);
-    hold_snapshot(&store, (OCT_8_1430 + 1) * 1_000_000);
-    let hub = stored_hub(&runtime, &store);
-    let g = chain_get(OCT_8_1430 - 10, OCT_8_1430 + 1, None, Some(1));
-    let now = OCT_8_1430 + 7 * DAY;
-    let page = super::page(&*hub, &g, &alpaca(), now)
-        .block()
-        .expect("a page")
-        .expect("rows");
-    assert_eq!(snapshots(&page.answer), [(Some(OCT_8_1430 + 1), 2)]);
-    let cursor = page.cursor.expect("a clamped page's cursor");
-    let next = super::next_page(&*hub, &cursor)
-        .block()
-        .expect("a live cursor")
-        .expect("a page")
-        .expect("rows");
-    assert_eq!(snapshots(&next.answer), [(Some(OCT_8_1430 + 2), 2)]);
-    assert_eq!(next.cursor, None);
-}
-
-/// A chain page mid-span reads on the caller's policy; only the page whose
-/// `from` reached `to` reads held alone.
-#[test]
-fn a_mid_span_chain_page_keeps_the_callers_policy() {
+fn only_the_chain_page_from_its_to_reads_held_alone() {
     struct Asked<'a>(&'a Hub, Mutex<Vec<(Option<i64>, bool)>>);
     #[async_trait::async_trait]
     impl HistoryPlane for Asked<'_> {
@@ -22844,90 +22751,117 @@ fn a_mid_span_chain_page_keeps_the_callers_policy() {
         }
     }
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    for second in [OCT_8_1430, OCT_8_1430 + 60, OCT_8_1430 + 61] {
-        hold_snapshot(&store, second * 1_000_000);
-    }
-    let hub = stored_hub(&runtime, &store);
-    let asked = Asked(&hub, Mutex::default());
-    let g = chain_get(OCT_8_1430 - 10, OCT_8_1430 + 61, None, Some(1));
-    let mut page = super::page(&asked, &g, &alpaca(), OCT_8_1430 + 7 * DAY)
-        .block()
-        .expect("a page")
-        .expect("rows");
-    while let Some(cursor) = page.cursor {
-        page = super::next_page(&asked, &cursor)
+    for (case, seconds, asks) in [
+        (
+            "the second page is at to",
+            &[0_i64, 1][..],
+            &[(-10_i64, false), (1, true)][..],
+        ),
+        (
+            "a page mid-span",
+            &[0, 60, 61][..],
+            &[(-10, false), (1, false), (61, true)][..],
+        ),
+    ] {
+        eprintln!("case: {case}");
+        let (_tmp, store) = store();
+        for second in seconds {
+            hold_snapshot(&store, (OCT_8_1430 + second) * 1_000_000);
+        }
+        let hub = stored_hub(&runtime, &store);
+        let asked = Asked(&hub, Mutex::default());
+        let to = OCT_8_1430 + seconds[seconds.len() - 1];
+        let g = chain_get(OCT_8_1430 - 10, to, None, Some(1));
+        let mut page = super::page(&asked, &g, &alpaca(), OCT_8_1430 + 7 * DAY)
             .block()
-            .expect("a live cursor")
             .expect("a page")
             .expect("rows");
+        let mut pages = vec![snapshots(&page.answer)];
+        while let Some(cursor) = page.cursor {
+            page = super::next_page(&asked, &cursor)
+                .block()
+                .expect("a live cursor")
+                .expect("a page")
+                .expect("rows");
+            pages.push(snapshots(&page.answer));
+        }
+        let asks: Vec<_> = (asks.iter())
+            .map(|&(from, held)| (Some(OCT_8_1430 + from), held))
+            .collect();
+        assert_eq!(*lock(&asked.1), asks, "{case}");
+        let each: Vec<_> = (seconds.iter())
+            .map(|second| vec![(Some(OCT_8_1430 + second + 1), 2)])
+            .collect();
+        assert_eq!(pages, each, "{case}");
     }
-    assert_eq!(
-        *lock(&asked.1),
-        [
-            (Some(OCT_8_1430 - 10), false),
-            (Some(OCT_8_1430 + 1), false),
-            (Some(OCT_8_1430 + 61), true)
-        ]
-    );
 }
 
-/// An unpinned fetch with no basis named reads every equity on split-spinoff:
+/// An unpinned fetch, a span or a tail, reads every equity on split-spinoff:
 /// Databento, preferred and holding AAPL raw, is passed over for Alpaca.
 #[test]
-fn an_unpinned_fetch_reads_one_basis() {
+fn an_unpinned_span_and_tail_read_one_basis() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    // 2025-01-02, inside Databento's daily range.
-    let from = 1_735_776_000;
-    hold_daily(
-        &store,
-        "AAPL",
-        taji_databento::provider(),
-        Adjustment::Raw,
-        (from, from + 20 * DAY),
-    );
-    let hub = stored_hub(&runtime, &store);
-    hub.seat(taji_alpaca::provider(), Arc::new(FakeHistory::new()));
-    hub.seat(taji_databento::provider(), Arc::new(FakeHistory::new()));
-    *lock(&hub.wanted) = vec![taji_alpaca::provider(), taji_databento::provider()];
-    let aapl = daily_ask(from, from + 10 * DAY);
-    let msft = HistoryAsk {
-        item: it("equity:MSFT"),
-        ..aapl.clone()
-    };
-    let mut ask = bars_get(&[aapl, msft]);
-    ask.words.remove("adjustment");
-    let answer = hub
-        .fetch_cut(
-            &ask,
-            &Policy {
-                prefer: Some(taji_databento::provider()),
-                ..Policy::default()
-            },
-        )
-        .block()
-        .expect("an answer");
-    let bases: Vec<_> = answer
-        .parts
-        .iter()
-        .map(|p| (p.symbol.clone(), p.provider, stated(p).1))
-        .collect();
-    assert_eq!(
-        bases,
-        [
-            (
-                Some("equity:AAPL".parse().unwrap()),
-                Some(taji_alpaca::provider()),
-                Some("split-spinoff")
-            ),
-            (
-                Some("equity:MSFT".parse().unwrap()),
-                Some(taji_alpaca::provider()),
-                Some("split-spinoff")
-            ),
-        ]
-    );
+    for tail in [false, true] {
+        eprintln!("case: tail {tail}");
+        let (_tmp, store) = store();
+        // 2025-01-02, inside Databento's daily range.
+        let from = 1_735_776_000;
+        hold_daily(
+            &store,
+            "AAPL",
+            taji_databento::provider(),
+            Adjustment::Raw,
+            (from, from + 20 * DAY),
+        );
+        let hub = stored_hub(&runtime, &store);
+        hub.seat(taji_alpaca::provider(), Arc::new(FakeHistory::new()));
+        hub.seat(taji_databento::provider(), Arc::new(FakeHistory::new()));
+        *lock(&hub.wanted) = vec![taji_alpaca::provider(), taji_databento::provider()];
+        let aapl = daily_ask(from, from + 10 * DAY);
+        let msft = HistoryAsk {
+            item: it("equity:MSFT"),
+            ..aapl.clone()
+        };
+        let mut ask = bars_get(&[aapl, msft]);
+        if tail {
+            ask.adjustment = None;
+            ask.from = None;
+            ask.to = from + 10 * DAY;
+            ask.limit = Some(5);
+        } else {
+            ask.words.remove("adjustment");
+        }
+        let answer = hub
+            .fetch_cut(
+                &ask,
+                &Policy {
+                    prefer: Some(taji_databento::provider()),
+                    ..Policy::default()
+                },
+            )
+            .block()
+            .expect("an answer");
+        let bases: Vec<_> = answer
+            .parts
+            .iter()
+            .map(|p| (p.symbol.clone(), p.provider, stated(p).1))
+            .collect();
+        assert_eq!(
+            bases,
+            [
+                (
+                    Some("equity:AAPL".parse().unwrap()),
+                    Some(taji_alpaca::provider()),
+                    Some("split-spinoff")
+                ),
+                (
+                    Some("equity:MSFT".parse().unwrap()),
+                    Some(taji_alpaca::provider()),
+                    Some("split-spinoff")
+                ),
+            ]
+        );
+    }
 }
 
 /// A provider answers only the bases it states, pinned or not: Massive
@@ -23003,67 +22937,6 @@ fn a_provider_answers_only_the_bases_it_states() {
     assert!(
         refused_by(&refused, taji_databento::provider()),
         "{refused:?}"
-    );
-}
-
-/// A tail is judged on the basis like a span: unpinned with no basis named,
-/// Databento, preferred and holding AAPL raw, is passed over for Alpaca.
-#[test]
-fn an_unpinned_tail_reads_one_basis() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    // 2025-01-02, inside Databento's daily range.
-    let from = 1_735_776_000;
-    hold_daily(
-        &store,
-        "AAPL",
-        taji_databento::provider(),
-        Adjustment::Raw,
-        (from, from + 20 * DAY),
-    );
-    let hub = stored_hub(&runtime, &store);
-    hub.seat(taji_alpaca::provider(), Arc::new(FakeHistory::new()));
-    hub.seat(taji_databento::provider(), Arc::new(FakeHistory::new()));
-    *lock(&hub.wanted) = vec![taji_alpaca::provider(), taji_databento::provider()];
-    let aapl = daily_ask(from, from + 10 * DAY);
-    let msft = HistoryAsk {
-        item: it("equity:MSFT"),
-        ..aapl.clone()
-    };
-    let mut ask = bars_get(&[aapl, msft]);
-    ask.adjustment = None;
-    ask.from = None;
-    ask.to = from + 10 * DAY;
-    ask.limit = Some(5);
-    let answer = hub
-        .fetch_cut(
-            &ask,
-            &Policy {
-                prefer: Some(taji_databento::provider()),
-                ..Policy::default()
-            },
-        )
-        .block()
-        .expect("an answer");
-    let bases: Vec<_> = answer
-        .parts
-        .iter()
-        .map(|p| (p.symbol.clone(), p.provider, stated(p).1))
-        .collect();
-    assert_eq!(
-        bases,
-        [
-            (
-                Some("equity:AAPL".parse().unwrap()),
-                Some(taji_alpaca::provider()),
-                Some("split-spinoff")
-            ),
-            (
-                Some("equity:MSFT".parse().unwrap()),
-                Some(taji_alpaca::provider()),
-                Some("split-spinoff")
-            ),
-        ]
     );
 }
 
@@ -23324,10 +23197,11 @@ fn a_miss_names_a_provider_that_would_fetch_its_gap() {
     }
 }
 
-/// The `first_source` fallback does not call a linked Massive whose plan
-/// lacks the class unlinked.
+/// A linked Massive whose plan does not serve the class is no gap's provider,
+/// as its fetch would refuse at serve, and the `first_source` fallback does not
+/// call it unlinked.
 #[test]
-fn an_unentitled_linked_massive_is_not_named_unlinked() {
+fn an_unentitled_linked_massive_names_no_gap_and_is_not_named_unlinked() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let (_tmp, store) = store();
     let hub = stored_hub(&runtime, &store);
@@ -23356,21 +23230,6 @@ fn an_unentitled_linked_massive_is_not_named_unlinked() {
     assert!(
         !(named.contains("massive") && named.contains("not linked")),
         "{reason}"
-    );
-}
-
-/// A linked Massive whose plan does not serve the class is no gap's
-/// provider: its fetch would refuse at serve.
-#[test]
-fn an_unentitled_linked_massive_names_no_gap() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let hub = stored_hub(&runtime, &store);
-    hub.seat(taji_massive::provider(), Arc::new(FakeHistory::new()));
-    *lock(&hub.wanted) = vec![taji_massive::provider()];
-    hub.seat_grants(
-        taji_massive::provider(),
-        BTreeMap::from([(InstrumentClass::Equity, granted(Access::Refused))]),
     );
     let Got::Miss(miss) = hub
         .got(
@@ -23742,26 +23601,35 @@ fn minute_gap_body(timeframe: Timeframe, session: EquitySession) -> serde_json::
     serde_json::to_value(&miss.gaps[0]).expect("a gap body")
 }
 
-/// A read's gap says its session, so its `fetch` buys that tape.
+/// A read's gap says its session, so its `fetch` buys that tape, and the tier
+/// `fetch` buys, a 15m read's `5m`. Each word of its body reads back through
+/// the word functions `fetch`'s parser (`taji` `wire/data.rs` `parse_fetch`)
+/// calls on the same key.
 #[test]
-fn a_gap_carries_the_reads_session() {
-    let body = minute_gap_body(Timeframe::OneMinute, EquitySession::Extended);
-    assert_eq!(body["session"], "extended", "{body}");
-    let body = minute_gap_body(Timeframe::OneMinute, EquitySession::Regular);
-    assert_eq!(body["session"], "regular", "{body}");
-}
-
-/// A 15m read's gap names the tier `fetch` buys, `5m`.
-#[test]
-fn a_gap_names_the_tier() {
-    let body = minute_gap_body(Timeframe::FifteenMinute, EquitySession::Regular);
-    assert_eq!(body["timeframe"], "5m", "{body}");
-}
-
-/// Each word of a gap body reads back through the word functions `fetch`'s
-/// parser (`taji` `wire/data.rs` `parse_fetch`) calls on the same key.
-#[test]
-fn a_gap_body_reads_as_fetch_reads_it() {
+fn a_gap_body_says_the_reads_session_and_tier_as_fetch_reads_them() {
+    for (timeframe, session, key, want) in [
+        (
+            Timeframe::OneMinute,
+            EquitySession::Extended,
+            "session",
+            "extended",
+        ),
+        (
+            Timeframe::OneMinute,
+            EquitySession::Regular,
+            "session",
+            "regular",
+        ),
+        (
+            Timeframe::FifteenMinute,
+            EquitySession::Regular,
+            "timeframe",
+            "5m",
+        ),
+    ] {
+        let body = minute_gap_body(timeframe, session);
+        assert_eq!(body[key], want, "{timeframe} {session:?}: {body}");
+    }
     let body = minute_gap_body(Timeframe::FiveMinute, EquitySession::Extended);
     let word = |key: &str| body[key].as_str().unwrap_or_default();
     assert_eq!(
@@ -24465,9 +24333,12 @@ fn no_hour_row_at_or_past_its_session_floored_ceiling() {
 }
 
 /// Every provider and class: 1m and D are asked at their own size, 5m and 30m
-/// at theirs only where a vendor's probe passed, else at 1m.
+/// at theirs only where a vendor's probe passed, else at 1m. IBKR's equity 5m
+/// and 30m are native in the regular and extended sessions alone; its 24h ones,
+/// unmeasured, fold from 1m.
 #[test]
 fn the_fetched_size_is_native_where_the_probe_passed() {
+    use EquitySession::{Extended, H24, Regular};
     use InstrumentClass as C;
     let providers = [
         taji_alpaca::provider(),
@@ -24524,6 +24395,16 @@ fn the_fetched_size_is_native_where_the_probe_passed() {
                     "{p:?} {c:?} {i:?}"
                 );
             }
+        }
+    }
+    for i in [Interval::FiveMinute, Interval::HalfHour] {
+        for (s, want) in [
+            (Regular, i.timeframe()),
+            (Extended, i.timeframe()),
+            (H24, Timeframe::OneMinute),
+        ] {
+            let got = fetched(taji_ibkr::provider(), InstrumentClass::Equity, s, i);
+            assert_eq!(got, want, "{s:?} {i:?}");
         }
     }
 }
@@ -24596,23 +24477,6 @@ fn an_hour_tier_is_native_exactly_in_the_vendor_tables_cells() {
                     assert_eq!(fetched(p, c, s, i), want, "{p:?} {c:?} {s:?} {i:?}");
                 }
             }
-        }
-    }
-}
-
-/// IBKR's equity 5m and 30m are asked native in the regular and extended
-/// sessions alone; its 24h ones, unmeasured, fold from 1m.
-#[test]
-fn ibkr_equity_5m_and_30m_are_native_but_in_24h() {
-    use EquitySession::{Extended, H24, Regular};
-    for i in [Interval::FiveMinute, Interval::HalfHour] {
-        for (s, want) in [
-            (Regular, i.timeframe()),
-            (Extended, i.timeframe()),
-            (H24, Timeframe::OneMinute),
-        ] {
-            let got = fetched(taji_ibkr::provider(), InstrumentClass::Equity, s, i);
-            assert_eq!(got, want, "{s:?} {i:?}");
         }
     }
 }
@@ -24715,12 +24579,7 @@ fn an_index_session_runs_to_1610() {
         let late = fold(item, InstrumentClass::Option, Timeframe::FiveMinute);
         assert_eq!(late.last().map(|bar| bar.time), Some(close + 600), "{item}");
     }
-}
-
-/// An index's 1m read holds no bar at or after its 16:10 close though the
-/// vendor answers minutes to 16:37, and its 5m read is the same either way.
-#[test]
-fn an_index_1m_read_ends_at_its_1610_close() {
+    // IBKR answers minutes past the close, to 16:37: the 1m read holds none, and the 5m is the same.
     let close = TIER_OPEN + 6 * 3_600 + 40 * 60;
     // 15:30 to 16:37 ET, a minute each.
     let tape: Vec<OHLCV> = (close - 2_400..close + 28 * 60)
