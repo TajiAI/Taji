@@ -1210,8 +1210,7 @@ mod tests {
                 position_limits: [(position_limit_key(SEATED, "AMD"), Decimal::ONE)].into(),
                 max_contracts: Decimal::ONE,
                 max_future_contracts: Decimal::ONE,
-                // Past any wait a loaded run makes between a quote and the gate.
-                max_ref_price_age_ms: 60_000,
+                max_ref_price_age_ms: 5_000,
                 capped_only: true,
                 hours: None,
             },
@@ -1623,6 +1622,8 @@ mod tests {
             .into();
         row.gate.max_contracts = Decimal::TEN;
         row.gate.max_future_contracts = Decimal::TEN;
+        // Past any wait a loaded run makes between a quote and the gate.
+        row.gate.max_ref_price_age_ms = 60_000;
         row
     }
 
