@@ -26,7 +26,7 @@ fn api_moves_with_the_schema() {
         (API, sha.as_str()),
         (
             "0.4.0",
-            "7e3f9e512a7a8243ed3ac7c2db08999049547a36ecd43378e661025cf4582c68"
+            "75d23adb6f5c90489b2cba96133ac89546c640fd34410d15b196fae29ce8ea98"
         ),
         "schema/taji.json moved: removing or retyping a member, or adding a required one, bumps API's minor while 0.x (and `version` with it); an optional addition re-pins the hash only"
     );
@@ -121,6 +121,18 @@ fn a_read_its_rows_and_its_refusal_validate() {
     if let Err(e) = of("KernelMessage").validate(&read) {
         panic!("{e}");
     }
+    let mut with_bodies = read.clone();
+    with_bodies["read"]["bodies"] =
+        json!({ "short_interest.csv": "settlement_date,short_interest\n" });
+    if let Err(e) = of("KernelMessage").validate(&with_bodies) {
+        panic!("{e}");
+    }
+    let mut bad_bodies = read.clone();
+    bad_bodies["read"]["bodies"] = json!({ "short_interest.csv": 1500 });
+    assert!(
+        of("KernelMessage").validate(&bad_bodies).is_err(),
+        "bodies must map strings to strings"
+    );
     let rows = [
         json!({ "symbol": "$TOY", "ts_utc": 1_704_153_600, "open": "10.0", "high": "11.0",
             "low": "9.5", "close": "10.5", "knowable_utc": 1_704_254_400 }),

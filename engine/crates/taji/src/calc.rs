@@ -1908,7 +1908,8 @@ impl Calc {
                         self.said(by),
                         self.said(side)
                     );
-                    let how = format!("{} takes one unit", step.word);
+                    let how = (self.scaled(step, sides, row))
+                        .unwrap_or_else(|| format!("{} takes one unit", step.word));
                     return Err(self.refuse(step.at, &what, &how));
                 }
                 (Unstated, Unstated) => Unstated,
@@ -1918,6 +1919,26 @@ impl Calc {
             }
         }
         Ok(counts)
+    }
+
+    /// How to move a figure by a percent, where `step` adds or takes one off.
+    fn scaled(&self, step: &Step, sides: &[&Held], row: usize) -> Option<String> {
+        let percent = |side: &Held| side.cells[row].counts == PERCENT;
+        let (figure, by) = match (step.word, sides) {
+            ("+" | "-", [figure, by]) if percent(by) => (figure, by),
+            ("+", [by, figure]) if percent(by) => (figure, by),
+            _ => return None,
+        };
+        let whole = |of: &Held| {
+            let text = self.written(of);
+            if text.contains(|sign: char| " +-*/^".contains(sign)) {
+                format!("({text})")
+            } else {
+                text.to_owned()
+            }
+        };
+        let (figure, by) = (whole(figure), whole(by));
+        Some(format!("write {figure} * (1 {} {by})", step.word))
     }
 
     /// `plain` beside `percent`.
@@ -2504,7 +2525,27 @@ mod tests {
             (
                 "details",
                 "x = high_52w - 1%",
-                "x: details.high_52w counts price and 1% counts percent at 14: - takes one unit",
+                "x: details.high_52w counts price and 1% counts percent at 14: write high_52w * (1 - 1%)",
+            ),
+            (
+                "details",
+                "x = (high_52w - price(1)) - (high_52w - price(2)) + dividend_yield / 2",
+                "x: (high_52w - price(1)) - (high_52w - price(2)) counts price and dividend_yield / 2 counts percent at 51: write ((high_52w - price(1)) - (high_52w - price(2))) * (1 + (dividend_yield / 2))",
+            ),
+            (
+                "details",
+                "x = 5% + high_52w",
+                "x: 5% counts percent and details.high_52w counts price at 8: write high_52w * (1 + 5%)",
+            ),
+            (
+                "details",
+                "x = 5% - high_52w",
+                "x: 5% counts percent and details.high_52w counts price at 8: - takes one unit",
+            ),
+            (
+                "details",
+                "x = high_52w < 1%",
+                "x: details.high_52w counts price and 1% counts percent at 14: < takes one unit",
             ),
             (
                 "details",

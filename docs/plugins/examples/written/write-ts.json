@@ -4,6 +4,7 @@
   "seated": 1,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {

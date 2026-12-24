@@ -70,6 +70,26 @@ test("a pinned product read names the pin after its words, one that names a prov
   expect(asked().sort()).toEqual([...own, "filings?symbols=equity:A&provider=one", "filings?symbols=equity:B", "filings?symbols=equity:C"].sort());
 });
 
+test("in a pane any product of which takes the pin, a read worked out of other reads and a plugin's own product take none", async () => {
+  const Reads = () => {
+    useProductEach([
+      { product: "calc", query: "calc=a%20%3D%201" },
+      { product: "news", query: "symbols=equity:A" },
+      { product: "my.rows", query: "" },
+    ]);
+    return null;
+  };
+  await mountIn(
+    <Panes>
+      <PaneSource value={pane(1, "any", "one")}>
+        <Reads />
+      </PaneSource>
+    </Panes>,
+  );
+  await until(() => sent.length >= 3);
+  expect(asked().map((path) => path.replace(/\?$/, "")).sort()).toEqual(["calc?calc=a = 1", "my.rows", "news?symbols=equity:A&provider=one"]);
+});
+
 test("a route's path takes the pane's pin for the product it is off: none stays none, its own provider is kept, and Auto's path is untouched", async () => {
   const paths = [null, "options/surface?symbols=equity%3ASPY&strikes=all", "options/surface?symbols=equity%3ASPY&provider=own", "options/surface?provider=own", "options/surface"];
   const seen: Record<string, (string | null)[]> = {};

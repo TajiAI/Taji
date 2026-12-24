@@ -2116,7 +2116,7 @@ impl ColumnType {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Unit {
-    /// A price in the item's quote currency.
+    /// A price as the item is quoted: corn's in cents.
     Price,
     /// US dollars.
     Usd,
@@ -2137,7 +2137,7 @@ pub const KERNELS: [&str; 4] = ["knowable_utc", "recorded", "version", "stated"]
 
 /// The words the kernel reads on a product's read (`get`, a `fetch` body, a
 /// `/ws/market` stream's members), so none is a product's own.
-pub const READ_WORDS: [&str; 38] = [
+pub const READ_WORDS: [&str; 39] = [
     "symbols",
     "from",
     "to",
@@ -2176,6 +2176,7 @@ pub const READ_WORDS: [&str; 38] = [
     "grid",
     "where",
     "sort_by",
+    "calc",
 ];
 
 impl ProductDecl {

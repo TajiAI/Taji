@@ -53809,6 +53809,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -54061,6 +54065,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -54416,6 +54424,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -54682,6 +54694,10 @@
               "0",
               "1"
             ],
+            "type": "string"
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
             "type": "string"
           },
           "class": {
@@ -55232,6 +55248,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -55509,6 +55529,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -55711,6 +55735,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -55922,6 +55950,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -56141,6 +56173,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -56371,6 +56407,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -56580,6 +56620,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -56758,6 +56802,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -57020,6 +57068,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -57255,6 +57307,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -57467,6 +57523,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -57660,6 +57720,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -57841,6 +57905,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -58033,6 +58101,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -58202,6 +58274,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -58368,6 +58444,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "call": {
             "description": "One earnings call by its fiscal quarter (`2025Q3`), a row per speaker's turn; without it, the list of calls.",
@@ -58584,6 +58664,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -58850,6 +58934,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -59027,6 +59115,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -59211,6 +59303,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -59549,6 +59645,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -60022,6 +60122,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -60144,6 +60248,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -60306,6 +60414,10 @@
       "schema": {
         "additionalProperties": false,
         "properties": {
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -60546,6 +60658,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -60646,6 +60762,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "countries": {
             "description": "Two-letter country codes, a comma list, any case; every one where absent.",
             "type": "string"
@@ -60698,6 +60818,10 @@
       "schema": {
         "additionalProperties": false,
         "properties": {
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "from": {
             "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
             "type": [
@@ -60753,6 +60877,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "from": {
             "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
@@ -60910,6 +61038,10 @@
             ],
             "type": "string"
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "from": {
             "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
             "type": [
@@ -61056,6 +61188,10 @@
       "schema": {
         "additionalProperties": false,
         "properties": {
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "from": {
             "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
             "type": [

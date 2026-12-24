@@ -73,8 +73,8 @@ fn key(event: &Event) -> (i64, String, String) {
     (event.time, event.country.clone(), event.name.clone())
 }
 
-/// `row` as an event, its figures as FMP's `unit` says: `%`, or a count in
-/// `K`, `M`, `B` or `T`, none on an index.
+/// `row` as an event, its figures as FMP's `unit` says: `%`, or a level in
+/// `K`, `M`, `B` or `T`, money or a count unsaid; none on an index.
 fn event(row: &Value) -> Option<Event> {
     let (name, period) = named(row["event"].as_str()?);
     let country = read::text(&row["country"])?;
@@ -104,7 +104,10 @@ fn event(row: &Value) -> Option<Event> {
         Some("T") => 12,
         _ => return Some(event),
     };
-    Some(event.counted(Decimal::from(10_i64.pow(ones))))
+    Some(Event {
+        measure: Some(Measure::Level),
+        ..event.counted(Decimal::from(10_i64.pow(ones)))
+    })
 }
 
 /// `event`'s name, and the month, quarter or week it ends in

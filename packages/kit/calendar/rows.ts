@@ -227,7 +227,7 @@ export function economicOf(answer: unknown): Economic[] | null {
 export const nextRelease = (rows: Economic[], now: number): number => Math.min(...rows.flatMap((row) => (row.timeUtc !== null && row.timeUtc * 1000 > now ? [row.timeUtc] : [])));
 
 /** `n` in its `unit` as the calendar writes it: `0.6%`, `29K` (thousands), `218K` (a count), `-59.6B` (USD millions);
- *  with no unit (its provider does not say one) exactly as stated. */
+ *  with no unit (its provider does not say one) as stated, from 10,000 as a count. */
 export function economicText(n: number | null, unit: string | null, decimals: number | null): string | null {
   if (n === null) return null;
   const short = (v: number) => {
@@ -242,7 +242,7 @@ export function economicText(n: number | null, unit: string | null, decimals: nu
     case "usd_millions":
       return short(n * 1e6);
     case null:
-      return String(n);
+      return Math.abs(n) < 1e4 ? String(n) : short(n);
     default:
       return short(n);
   }

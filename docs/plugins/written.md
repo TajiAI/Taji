@@ -37,7 +37,7 @@ A write is `POST /verb/plugins/<id>/write` with the plugin's files: `taji-plugin
 - **`note`** says what the version changes, 1 KiB at most; it is kept with the version for good.
 - **`from`**, optional, starts a new id from another written plugin's files (`<other>` for its head, `<other>@<n>` for a version), your `files` replacing the ones their paths name; `chain` starts it from Taji's option chain, or, with `base` a fork's head, re-bases that fork ([fork the option chain](#how-do-you-fork-the-option-chain)).
 
-The answer is `PluginWritten`: `name` (`<id>@<N>`), `version`, `seated` (the version now serving, `null` when the plugin is pinned to another or disabled), `hosts` and `added` (the hosts it reaches, and those the version that last ran did not), and `report`, the check's lines. The write runs off the kernel's turn, so the wire stays live while it checks, and a check that outlives its caller still finishes and stores. A second write to the same id while one checks is `409 busy`; writes to different ids run side by side.
+The answer is `PluginWritten`: `name` (`<id>@<N>`), `version`, `seated` (the version now serving, `null` when the plugin is pinned to another or disabled), `hosts` and `added` (the hosts it reaches, and those the version that last ran did not), `expected_changed` (kernel-written sentences for any expected-answer case this write changed or dropped), and `report`, the check's lines. The write runs off the kernel's turn, so the wire stays live while it checks, and a check that outlives its caller still finishes and stores. A second write to the same id while one checks is `409 busy`; writes to different ids run side by side.
 
 Two more verbs work on the same files. `POST /verb/plugins/<id>/edit` takes `{base, edits: [{file, old, new}], note}`: each `old` must occur exactly once in its file, the edits apply in order to the head's files, and the result is written as a write; if any edit misses, nothing changes and the answer is `400 edit {index, found}`. `POST /verb/plugins/<id>/check` takes `{files}` and runs the check a write would, storing nothing.
 
@@ -51,7 +51,7 @@ The manifest decides the kind. A process is a backend or a source, by whether it
 | Declares | `[grants] reads`, no hosts | `[grants.net] hosts`, `[sign_in]` with its own hosts, or both |
 | Its network | none | its own proxy, to the hosts it names |
 | A key | none | a marker the relay swaps for your key toward `[sign_in] hosts` alone |
-| Its check | `packages`, `lint`, `types`, then its rows replayed on fixtures | `packages`, `lint`, `types`, then `manifest` and `hello` alone |
+| Its check | `packages`, `lint`, `types`, its rows replayed on fixtures, then any `expected/` cases | `packages`, `lint`, `types`, `manifest`, `hello`, then any `expected/` cases on recorded bodies |
 | Its `history` rows | stamped when Taji could know them: `stated: false` | dated by the vendor: `stated: true` |
 
 Both serve their own `[[products]]` alone, read as `GET /get/<id>.<name>`; neither serves a core product such as `bars`. That read takes `where` (`score.gt.1,rank.lt.10`) and `sort_by` (`rank.desc`) over the product's own number columns, which Taji applies to the rows served, as on `get/screener`, and never sends to the plugin; a read too long for one page is refused. A backend may draw its product with a `[[ui.layers]]` row on one of Taji's renderers; `taji.marks` draws rects, bands, segments, circles and labels from its columns ([Draw marks](layer.md#draw-marks)). A source whose key is not yet typed waits: its products' readiness reads `<id>@<N>: waiting for you to type its key`, and the link sheet names the hosts the key is sent to, in Taji's own words, above anything the plugin says.
@@ -103,7 +103,7 @@ Every write first runs `packages`: the language's checkers laid, then the versio
 1. **`lint`.** Python: `ruff check --isolated --select E9,F`, syntax errors and pyflakes' findings such as an unused import. TypeScript: Biome's recommended correctness rules and, in `ui/`, `noRestrictedImports`: a pane imports `react`, `@taji/plugin`, `@taji/plugin/chart`, `@taji/plugin/kit`, the packages its `package.json` declares and its own files alone, so an undeclared `lodash`, `react-dom`, `@taji/plugin/window`, `node:*`, a URL or a JSON file is refused at its line.
 2. **`types`.** Python: ty, against Taji's Python, the SDK and the version's environment. TypeScript: `tsc`, strict, with the ES2024 and DOM libraries and `@taji/process` as the only declarations given, so `Bun.*`, `node:*`, `process` and any undeclared package are type errors at their line. A pane's `.tsx` is in the same project, with React's types, the pane's three declarations and its declared packages in place of `@taji/process`, so a member a pane is not given is `TS2305` at its line.
 3. **The fixture steps**, a backend's: `manifest`, `hello`, `rows`, `determinism`, `prefix` and `read`, run as `taji plugin check` runs them ([Build a feature plugin](feature.md)), with `determinism` and `prefix` strict: a skip refuses. Its `get` of `bars` is answered from the kernel's own 1,024 fifteen-minute bars in eight batches of 128, whatever `timeframe` it asks, and of `chains` from the kernel's own option chain; any other product it reads needs a fixture of its own in `fixtures/<product>.jsonl`, or the write is refused naming it.
-   A source runs `manifest` and `hello` alone, with no network and no key (`p.login` is `null`), since without its vendor there is nothing to replay. A pane with no `[process]` runs `manifest` alone.
+   A source runs `manifest` and `hello`, with no network and no key (`p.login` is `null`), then any `expected/<case>/` cases on their recorded `bodies/`. A backend runs any `expected/<case>/` cases after `read`, on each case's own `fixtures/` (the kernel's own bars do not replace them). A pane with no `[process]` runs `manifest` alone and refuses any `expected/` directory.
 
 A pane beside a Python backend is checked in both languages: ruff and ty over its `.py` files, Biome and `tsc` over its `.ts` and `.tsx`, their findings in one `lint` and one `types` line.
 
@@ -237,6 +237,7 @@ The write answered `place@1`, seated. Its report holds one line a step: `package
   "seated": 1,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -355,6 +356,7 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
   "seated": 2,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -422,7 +424,8 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
       "note": "Where each minute closed in its range",
       "at_utc": 1796398200,
       "hosts": [],
-      "from": null
+      "from": null,
+      "expected_changed": []
     },
     {
       "version": 2,
@@ -430,7 +433,8 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
       "note": "Read a day back, not a week",
       "at_utc": 1796398200,
       "hosts": [],
-      "from": null
+      "from": null,
+      "expected_changed": []
     }
   ]
 }
@@ -577,6 +581,7 @@ Its write resolved a `bun.lock` for `@uwdata/flechette` and passed the same step
   "seated": 1,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -767,6 +772,7 @@ The write's answer: `hosts` names the vendor, and the report holds `packages`, `
     "127.0.0.1:47391"
   ],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -926,6 +932,7 @@ The write answered `moves@1`, seated. `packages` found none declared, its `pane`
   "seated": 1,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {

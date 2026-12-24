@@ -1497,7 +1497,8 @@
                     "min_size",
                     "grid",
                     "where",
-                    "sort_by"
+                    "sort_by",
+                    "calc"
                   ]
                 }
               }
@@ -2315,7 +2316,7 @@
       ]
     },
     "ReadAsk": {
-      "description": "A read call's body: one item's ask of a product. Every key is always present.",
+      "description": "A read call's body: one item's ask of a product. Every key but bodies is always present.",
       "type": "object",
       "properties": {
         "source": {
@@ -2358,6 +2359,13 @@
         },
         "words": {
           "description": "The product's other words, as asked.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "bodies": {
+          "description": "Recorded vendor response bodies, keyed by file name; sent by the expected-answer check alone, absent in live reads.",
           "type": "object",
           "additionalProperties": {
             "type": "string"

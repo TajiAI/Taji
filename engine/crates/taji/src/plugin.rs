@@ -780,11 +780,12 @@ fn taken_source(m: &Manifest) -> Result<(), String> {
 }
 
 /// Each `[grants] reads` word a data product: a core product's
-/// ([`DataProduct::ALL`]) or a plugin's `<id>.<name>`, so no grant reaches an
-/// account read such as `positions`.
+/// ([`DataProduct::ALL`]), `calc`, which reads nothing itself, or a plugin's
+/// `<id>.<name>`, so no grant reaches an account read such as `positions`.
 pub(crate) fn granted(m: &Manifest) -> Result<(), String> {
     let product = |read: &str| {
-        DataProduct::ALL.iter().any(|p| p.wire() == read)
+        read == crate::wire::sums::CALC
+            || DataProduct::ALL.iter().any(|p| p.wire() == read)
             || read
                 .split_once('.')
                 .is_some_and(|(id, name)| !id.is_empty() && !name.is_empty() && !name.contains('.'))
@@ -4929,7 +4930,7 @@ reads = ["{read}"]
             ))
             .unwrap()
         };
-        for read in ["bars", "tide.daily"] {
+        for read in ["bars", "tide.daily", "calc"] {
             assert_eq!(process_admits(&granting(read)), Ok(()), "{read}");
         }
         assert_eq!(
@@ -6629,7 +6630,7 @@ done
         assert!(!host.scripts().is_empty());
         for (version, owner) in host.scripts().iter() {
             let plugin = &owner.plugin;
-            let answer = crate::wire::to_wire(crate::customs::check(&version.source));
+            let answer = crate::wire::to_wire(crate::customs::check(&version.source, &[]));
             let what = format!("{plugin} {}: {answer}", version.name);
             assert_eq!(answer["errors"], json!([]), "{what}");
             let report = &answer["report"];

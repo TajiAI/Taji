@@ -14,6 +14,7 @@ export interface paths {
     "/describe/{path}": { get: { responses: { 200: { content: { "application/json": components["schemas"]["Line"] } } } } };
     "/fetch": {};
     "/get/bars": {};
+    "/get/calc": {};
     "/get/chains": {};
     "/get/constituents": {};
     "/get/corporate_actions": {};
@@ -1286,10 +1287,10 @@ export interface components {
             /** A zero `pnl` is neither a win nor a loss. */
             wins: number;
         };
-        /** A point or interval the annotation is pinned to in chart space. Choose the variant by `kind`: `time_price` (a point at a time AND a price), `price_only` (a price level, any time), `time_only` (a moment in time, any price), or `time_range` (a time interval). `time` values are UTC seconds; `price` values are in the symbol's quote currency. */
+        /** A point or interval the annotation is pinned to in chart space. Choose the variant by `kind`: `time_price` (a point at a time AND a price), `price_only` (a price level, any time), `time_only` (a moment in time, any price), or `time_range` (a time interval). `time` values are UTC seconds; `price` values are as the symbol is quoted. */
         Anchor: ({
             kind: "time_price";
-            /** Price component, in the symbol's quote currency. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
+            /** Price component, as the symbol is quoted. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
             price: number;
             /** Time component, in UTC seconds since the Unix epoch. Bounded to roughly the years 1900..2200 — a finite window that blocks `f64` overflow, not a data-availability claim. */
             time: number;
@@ -1299,7 +1300,7 @@ export interface components {
             time: number;
         } | {
             kind: "price_only";
-            /** Price, in the symbol's quote currency. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
+            /** Price, as the symbol is quoted. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
             price: number;
         } | {
             /** Interval end, in UTC seconds (years ~1900..2200). Must be later than `start`. */
@@ -2223,6 +2224,8 @@ export interface components {
             /** The device's data budget in USD, a decimal string. */
             data_budget: string;
         };
+        /** Who vouches for an expected answer. */
+        By: ("trader" | "hand" | "last");
         /** What this device keeps: one handle per class and interval of bars. */
         Cache: {
             rows: components["schemas"]["Handle"][];
@@ -2535,6 +2538,8 @@ export interface components {
             columns?: (components["schemas"]["CatalogColumn"][] | null);
             /** A playbook's: whether it has a `## Desk`. */
             desk?: boolean;
+            /** The expected answers this version of an indicator was held to; absent with none. */
+            expected?: components["schemas"]["IndicatorAnswer"][];
             /** A pane's: whether `write {from: "<id>"}` starts a written plugin from it. */
             forkable?: boolean;
             /**
@@ -4005,6 +4010,8 @@ export interface components {
         };
         /** A Rust indicator, checked and stored on a Desk. */
         CustomIndicator: {
+            /** The answers this version must give, each run on its own bars before it is stored: 16 cases and 256 KiB at most. Unset carries the newest version's over, a list replaces them, `[]` drops them. */
+            expected: (components["schemas"]["IndicatorAnswerAsk"][] | null);
             /** `[a-z][a-z0-9_]*`, 64 at most, and no registered indicator's, but one the Desk already holds. */
             name: string;
             /** What this version changes, kept with it: 1 KiB at most. */
@@ -4391,6 +4398,8 @@ export interface components {
         DeskVersion: {
             /** When it was stored. */
             at_utc: number;
+            /** Kernel-written sentences naming each expected-answer case this version changed or dropped against the one before it; empty for the first version, when none did, and for a playbook's. */
+            expected_changed: string[];
             /** The note its write carried; empty with none. */
             note: string;
             /**
@@ -4753,7 +4762,7 @@ export interface components {
                  * `anchor` is a `price_only` anchor.
                  */
                 payload: {
-                    /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is in the symbol's quote currency. The line spans the full visible time range. */
+                    /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is as the symbol is quoted. The line spans the full visible time range. */
                     anchor: ({
                         kind: "time_price";
                         /** The price as a decimal string, `null` where it is not finite. */
@@ -4783,7 +4792,7 @@ export interface components {
                  * endpoint to the viewport edge. `a` / `b` are `time_price` anchors.
                  */
                 payload: {
-                    /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is in the symbol's quote currency. */
+                    /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is as the symbol is quoted. */
                     a: ({
                         kind: "time_price";
                         /** The price as a decimal string, `null` where it is not finite. */
@@ -5050,9 +5059,9 @@ export interface components {
                     });
                     /** `long` or `short`; fixed once drawn. */
                     side: ("long" | "short");
-                    /** The stop price, in the symbol's quote currency: below the entry for a long, above it for a short. */
+                    /** The stop price, as the symbol is quoted: below the entry for a long, above it for a short. */
                     stop: number;
-                    /** The target price, in the symbol's quote currency: above the entry for a long, below it for a short. */
+                    /** The target price, as the symbol is quoted: above the entry for a long, below it for a short. */
                     target: number;
                 };
             } | {
@@ -5325,7 +5334,8 @@ export interface components {
         EquitySession: (("regular" | "extended") | "24h" | "pre" | "post");
         /**
          * One thing that happened: an order's outcome, an approval parked, an approved act refused, a venue's relink due, an
-         * agent's desk write, a phone signed in, a strategy held, or a plugin's row. A member a kind does not carry is `null`.
+         * agent's desk write or its plugin write that changed an expected answer, a phone signed in, a strategy held, or a
+         * plugin's row. A member a kind does not carry is `null`.
          */
         Event: {
             /**
@@ -5395,7 +5405,7 @@ export interface components {
             was: (components["schemas"]["Was"] | null);
             /** The source as a person reads it: `you`, `flatten`, `reconciler`, `Taji`, `agent` or a seat's name. */
             who: (string | null);
-            /** A refusal's or rejection's reason, a halt's reason, a `plugin` row's detail. */
+            /** A refusal's or rejection's reason, a halt's reason, a `plugin` row's detail, an `acted` row's `expected_changed`, one sentence to a line. */
             words: (string | null);
         };
         /** An account as an event names it. */
@@ -5722,6 +5732,24 @@ export interface components {
          * size, a percent of the account's equity.
          */
         ExitUnit: ("ticks" | "pct" | "usd" | "balance_pct");
+        /** One bar of an indicator's expected answer: `[time, open, high, low, close, volume]`, its time the open in UTC seconds. */
+        ExpectedBar: [number, string, string, string, string, string];
+        /** One bar of an indicator's expected answer: `[time, open, high, low, close, volume]`, its time the open in UTC seconds. */
+        ExpectedBarAsk: [number, (string | number), (string | number), (string | number), (string | number), (string | number)];
+        /** One bar's expected value in an indicator's expected answer. */
+        ExpectedValue: {
+            /** The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date. */
+            at: number;
+            /** Expected numeric value, or `null` for na. */
+            value: (string | null);
+        };
+        /** One bar's expected value in an indicator's expected answer. */
+        ExpectedValueAsk: {
+            /** The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date. */
+            at: number;
+            /** Expected numeric value, or `null` for na. */
+            value?: (string | number | null);
+        };
         ExpiryType: ("regular" | "weekly" | "quarterly" | "daily");
         /**
          * One contract's facts. `multiplier` is dollars per 1.0 of price per
@@ -6356,7 +6384,7 @@ export interface components {
              */
             would: string[];
         };
-        /** A client's one-shot read of `GET /get/<product>?<query>`, answered once under its `id`. */
+        /** A client's one-shot read of `GET /get/<product>?<query>`, `get/calc` included, answered once under its `id`. */
         Get: {
             /** The client's own id for the read. */
             id: string;
@@ -6364,6 +6392,8 @@ export interface components {
             product: string;
             /** That product's query string, `cursor=<id>` included. */
             query: (string | null);
+            /** The products the pane that asks was granted, said by the window that frames it: a get of another, itself or under a sum (`calc`), is 403 `scope`, and so is one with `refresh`. Absent, the socket's own token alone bounds it. */
+            reads: (string[] | null);
             /** `get`. */
             type: "get";
         };
@@ -6781,7 +6811,7 @@ export interface components {
          * `anchor` is a `price_only` anchor.
          */
         HorizontalV1: {
-            /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is in the symbol's quote currency. The line spans the full visible time range. */
+            /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is as the symbol is quoted. The line spans the full visible time range. */
             anchor: components["schemas"]["Anchor"];
         };
         Hours: ("24/7" | "weekdays" | "working");
@@ -6904,6 +6934,52 @@ export interface components {
             /** The legend's name. */
             short: string;
         };
+        /** One expected-answer case for a written indicator. */
+        IndicatorAnswer: {
+            /** Synthetic bars to run the indicator on. */
+            bars: components["schemas"]["ExpectedBar"][];
+            /** Provenance of the expected answer. */
+            by: components["schemas"]["By"];
+            /** Case name, `[a-z0-9-]{1,64}`. */
+            name: string;
+            /** Parameters passed to the indicator. */
+            params: { [key: string]: unknown };
+            /** Plot name; unset selects the indicator's only plot. */
+            plot: (string | null);
+            /** One line of 1 to 200 characters explaining where the answer came from. */
+            said: string;
+            /** The item, `kind:key`. */
+            symbol: string;
+            /** Bar interval word (`15m`, `D`). */
+            timeframe: string;
+            /** Explicit numeric tolerance; unset uses half a unit of the finest fractional digit. */
+            tol: (string | null);
+            /** Expected plot values at named bar opens. */
+            values: components["schemas"]["ExpectedValue"][];
+        };
+        /** One expected-answer case for a written indicator. */
+        IndicatorAnswerAsk: {
+            /** Synthetic bars to run the indicator on. */
+            bars: components["schemas"]["ExpectedBarAsk"][];
+            /** Provenance of the expected answer. */
+            by: components["schemas"]["By"];
+            /** Case name, `[a-z0-9-]{1,64}`. */
+            name: string;
+            /** Parameters passed to the indicator. */
+            params: { [key: string]: unknown };
+            /** Plot name; unset selects the indicator's only plot. */
+            plot: (string | null);
+            /** One line of 1 to 200 characters explaining where the answer came from. */
+            said: string;
+            /** The item, `kind:key`. */
+            symbol: string;
+            /** Bar interval word (`15m`, `D`). */
+            timeframe: string;
+            /** Explicit numeric tolerance; unset uses half a unit of the finest fractional digit. */
+            tol: (string | number | null);
+            /** Expected plot values at named bar opens. */
+            values: components["schemas"]["ExpectedValueAsk"][];
+        };
         /**
          * Data-only snapshot of indicator-binding state.
          *
@@ -6933,6 +7009,10 @@ export interface components {
         };
         /** A Rust indicator compiled and checked on the fixture without storing. */
         IndicatorCheck: {
+            /** The answers it is held to, as `write`'s. */
+            expected: (components["schemas"]["IndicatorAnswerAsk"][] | null);
+            /** The Desk's indicator whose newest version's `expected` it is held to where `expected` is unset. */
+            name: (string | null);
             /** A Rust indicator: one file, `use taji::*;`, compiled on this machine to wasm, 256 KiB at most. */
             source: string;
         };
@@ -7055,6 +7135,8 @@ export interface components {
         IndicatorWritten: {
             /** `<name>@<N>`. */
             definition: string;
+            /** Kernel-written sentences naming each expected-answer case this write changed or dropped against the version before it; empty when none did, on a first version, or on an identical write. */
+            expected_changed: string[];
             /** The check the source passed. */
             report: components["schemas"]["CheckReport"];
         };
@@ -7221,7 +7303,7 @@ export interface components {
             detail: (string | null);
             /** How to fix it. */
             fix: string;
-            /** Which invariant: `determinism`, `prefix`, `ticks_then_close` or `declared` (every input read and every plot written). */
+            /** Which invariant: `determinism`, `prefix`, `ticks_then_close`, `declared` (every input read and every plot written) or `expected` (one of the write's own expected answers). */
             name: string;
             /** Whether the run held it. */
             ok: boolean;
@@ -10675,6 +10757,8 @@ export interface components {
         PluginVersion: {
             /** When it was stored. */
             at_utc: number;
+            /** Kernel-written sentences naming each expected-answer case this version changed or dropped against the previous stored version; empty for the first version or when none did. */
+            expected_changed: string[];
             /** The written plugin version, `<other>@<n>`, its `write {from}` took its files from; `null` for any other write. */
             from: (string | null);
             /** Its manifest's `[grants.net] hosts` and `[sign_in] hosts`, sorted, each once. */
@@ -10712,6 +10796,8 @@ export interface components {
         PluginWritten: {
             /** Those of `hosts` the version that last started did not reach; empty where none did, or where this write starts nothing (the plugin pins another or is disabled). */
             added: string[];
+            /** Kernel-written sentences naming each expected-answer case this write changed or dropped against the head it built on; empty when none did, on a new plugin, or on identical files. */
+            expected_changed: string[];
             /** Its manifest's `[grants.net] hosts` and `[sign_in] hosts`, sorted, each once. */
             hosts: string[];
             /** `<id>@<version>`. */
@@ -10897,9 +10983,9 @@ export interface components {
             entry: components["schemas"]["Anchor"];
             /** `long` or `short`; fixed once drawn. */
             side: components["schemas"]["PositionSide"];
-            /** The stop price, in the symbol's quote currency: below the entry for a long, above it for a short. */
+            /** The stop price, as the symbol is quoted: below the entry for a long, above it for a short. */
             stop: number;
-            /** The target price, in the symbol's quote currency: above the entry for a long, below it for a short. */
+            /** The target price, as the symbol is quoted: above the entry for a long, below it for a short. */
             target: number;
         };
         /**
@@ -14770,7 +14856,7 @@ export interface components {
          * endpoint to the viewport edge. `a` / `b` are `time_price` anchors.
          */
         TrendlineV1: {
-            /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is in the symbol's quote currency. */
+            /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is as the symbol is quoted. */
             a: components["schemas"]["Anchor"];
             /** The second endpoint, as a time/price anchor (same shape as `a`). */
             b: components["schemas"]["Anchor"];

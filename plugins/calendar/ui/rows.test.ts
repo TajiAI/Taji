@@ -141,5 +141,8 @@ test("economic figures are written in their unit", () => {
   expect(economicText(0.6, null, null)).toBe("0.6");
   expect(economicText(1926, null, null)).toBe("1926");
   expect(economicText(-59.6, null, null)).toBe("-59.6");
+  expect(economicText(51.1, null, null)).toBe("51.1");
+  expect(economicText(-60_000_000_000, null, 0)).toBe("-60B");
+  expect(economicText(218_000, null, 0)).toBe("218K");
   expect(economicText(null, "percent", 1)).toBeNull();
 });

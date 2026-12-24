@@ -76,7 +76,7 @@ export const PROTOCOL = "taji-plugin/1";
 /** The longest line either way, before its newline; a longer one ends the session. */
 export const MAX_LINE = 16 << 20;
 
-/** A `read` call's body: one item's ask of a product. Every key is present. */
+/** A `read` call's body: one item's ask of a product. Every key but `bodies` is present. */
 export interface ReadAsk {
   /** The `[[sources]]` id asked. */
   source: string;
@@ -92,6 +92,8 @@ export interface ReadAsk {
   limit: number | null;
   /** The product's other words, as asked. */
   words: Record<string, string>;
+  /** Recorded vendor response bodies, keyed by file name; sent by the expected-answer check alone. */
+  bodies?: Record<string, string>;
 }
 
 export type Row = Record<string, unknown>;

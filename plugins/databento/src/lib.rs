@@ -46,7 +46,7 @@ use taji_plugin::vendor::brokerage::traits::{Raw, RawBars};
 use taji_plugin::vendor::brokerage::{
     BrokerageError, EquitySession, HistoricalData, InstrumentClass, Subject,
 };
-use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, enforce_canonical};
+use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe, enforce_canonical, px};
 
 pub mod live;
 mod mbo;
@@ -1137,6 +1137,30 @@ pub fn imbalance_of(record: &RecordRef<'_>) -> databento::dbn::Result<Option<Imb
     }))
 }
 
+/// Dollars 1.0 of price is worth on a contract: its size by `price_scale` of <https://databento.com/docs/examples/instrument-definitions/contract-notional>.
+fn multiplier(msg: &InstrumentDefMsg) -> Option<Decimal> {
+    let positive = |raw| fixed(raw).filter(|v| *v > Decimal::ZERO);
+    let size = positive(msg.unit_of_measure_qty)?;
+    let scale = if msg.main_fraction == u8::MAX {
+        let figure = |raw| positive(raw).map(px::to_f64);
+        let tick_value = figure(msg.min_price_increment_amount)? / figure(msg.display_factor)?;
+        let scale = tick_value / (figure(msg.min_price_increment)? * px::to_f64(size));
+        let power = 10_f64.powf(scale.log10().round());
+        if (scale - power).abs() <= 1e-9 * scale.max(power) {
+            power
+        } else {
+            let off = |convention: &f64| (scale / convention).log10().abs();
+            [1.0, 0.01]
+                .into_iter()
+                .min_by(|a, b| off(a).total_cmp(&off(b)))
+                .filter(|nearest| off(nearest) < 1.0)?
+        }
+    } else {
+        0.01
+    };
+    Some(size.checked_mul(px::from_f64(scale)?)?.normalize())
+}
+
 /// One listed `definition` record as a [`Definition`]; a record with no strike
 /// (`UNDEF_PRICE`) or no expiration (`UNDEF_TIMESTAMP`) is not a listed option and is `None`.
 pub fn definition_of(record: &RecordRef<'_>) -> databento::dbn::Result<Option<Definition>> {
@@ -1150,13 +1174,13 @@ pub fn definition_of(record: &RecordRef<'_>) -> databento::dbn::Result<Option<De
             expiration_ns: stamp(msg.expiration)?,
             strike_price: fixed(msg.strike_price)?,
             instrument_class: char_of(msg.instrument_class),
-            multiplier: fixed(msg.unit_of_measure_qty).filter(|m| *m > Decimal::ZERO),
+            multiplier: multiplier(msg),
         })
     }))
 }
 
 /// One outright future's `definition` record as a [`FutureDefinition`]; a spread
-/// (`instrument_class` not `F`) or a record with no expiration, tick or multiplier is `None`.
+/// (`instrument_class` not `F`) or a record with no expiration or tick is `None`.
 pub fn future_definition_of(
     record: &RecordRef<'_>,
 ) -> databento::dbn::Result<Option<FutureDefinition>> {
@@ -1170,14 +1194,14 @@ pub fn future_definition_of(
                 exchange: msg.exchange().ok()?.to_string(),
                 expiration_ns: stamp(msg.expiration)?,
                 tick: fixed(msg.min_price_increment)?,
-                multiplier: fixed(msg.unit_of_measure_qty)?,
+                multiplier: multiplier(msg),
             })
         }))
 }
 
 /// One `definition` record (dbn `InstrumentDefMsg`): an instrument listed that
-/// day, stamps in nanoseconds, the strike at 1e-9, the multiplier
-/// (`unit_of_measure_qty`) `None` where it is undefined or not positive.
+/// day, stamps in nanoseconds, the strike at 1e-9, the multiplier `None` where
+/// the record does not give it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Definition {
     pub ts_event_ns: i64,
@@ -1192,8 +1216,8 @@ pub struct Definition {
 }
 
 /// One outright future's `definition` record: when it was sent, the contract,
-/// its expiration, tick (`min_price_increment`) and multiplier
-/// (`unit_of_measure_qty`), both at 1e-9.
+/// its expiration, tick (`min_price_increment`, at 1e-9) and multiplier, `None`
+/// where the record does not give it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FutureDefinition {
     pub ts_recv_ns: i64,
@@ -1202,7 +1226,7 @@ pub struct FutureDefinition {
     pub exchange: String,
     pub expiration_ns: i64,
     pub tick: Decimal,
-    pub multiplier: Decimal,
+    pub multiplier: Option<Decimal>,
 }
 
 /// One `statistics` record (dbn `StatMsg`): a value the venue published, by
@@ -1916,6 +1940,85 @@ mod tests {
             ..listed
         };
         assert_eq!(through(&undated, definition_of), None);
+    }
+
+    /// The ten futures of Databento's contract-notional page, their records synthetic, then
+    /// records it gives no scale: each is listed, its multiplier the dollars of 1.0 of price.
+    #[test]
+    fn a_futures_multiplier_is_its_contract_size_in_dollars_of_its_price() {
+        use databento::dbn::{RecordHeader, rtype};
+        const NONE: f64 = f64::NAN;
+        const DECIMAL: u8 = u8::MAX;
+        // Symbol, contract size, main fraction, tick, tick amount, display factor, multiplier.
+        type Row = (&'static str, f64, u8, f64, f64, f64, Option<f64>);
+        let table: [Row; 16] = [
+            ("ZCZ6", 5_000.0, 8, 0.25, 1.0, 0.01, Some(50.0)),
+            ("MZCZ6", 500.0, 8, 0.5, 1.0, 0.01, Some(5.0)),
+            ("HEV6", 40_000.0, DECIMAL, 0.025, 0.01, 0.001, Some(400.0)),
+            ("ZLZ6", 60_000.0, DECIMAL, 0.01, 0.06, 0.01, Some(600.0)),
+            ("ZNZ6", 100_000.0, 32, 0.015625, 0.001, 1.0, Some(1_000.0)),
+            ("SIZ6", 5_000.0, DECIMAL, 0.005, 0.005, 0.001, Some(5_000.0)),
+            ("GCZ6", 100.0, DECIMAL, 0.1, 1.0, 0.1, Some(100.0)),
+            ("CLV6", 1_000.0, DECIMAL, 0.01, 0.1, 0.01, Some(1_000.0)),
+            ("ESU6", 50.0, DECIMAL, 0.25, 0.125, 0.01, Some(50.0)),
+            (
+                "6EU6",
+                125_000.0,
+                DECIMAL,
+                0.00005,
+                0.000625,
+                0.0001,
+                Some(125_000.0),
+            ),
+            ("no amount", 5_000.0, DECIMAL, 0.25, NONE, 0.01, None),
+            ("an amount of 0", 5_000.0, DECIMAL, 0.25, 0.0, 0.01, None),
+            (
+                "no display factor",
+                5_000.0,
+                DECIMAL,
+                0.25,
+                0.125,
+                NONE,
+                None,
+            ),
+            ("no size", NONE, DECIMAL, 0.25, 0.125, 0.01, None),
+            ("a fraction, no size", NONE, 8, 0.25, 1.0, 0.01, None),
+            (
+                "20 times the contract",
+                50.0,
+                DECIMAL,
+                0.25,
+                2.5,
+                0.01,
+                None,
+            ),
+        ];
+        let raw = |v: f64| {
+            if v.is_nan() {
+                i64::MAX
+            } else {
+                (v * 1e9).round() as i64
+            }
+        };
+        let read = table.map(|(name, size, main_fraction, tick, amount, display, _)| {
+            let msg = InstrumentDefMsg {
+                hd: RecordHeader::new::<InstrumentDefMsg>(rtype::INSTRUMENT_DEF, 1, 1, 0),
+                instrument_class: b'F' as std::ffi::c_char,
+                expiration: 1_797_552_000_000_000_000,
+                unit_of_measure_qty: raw(size),
+                main_fraction,
+                min_price_increment: raw(tick),
+                min_price_increment_amount: raw(amount),
+                display_factor: raw(display),
+                ..Default::default()
+            };
+            let listed = through(&msg, future_definition_of);
+            (name, listed.map(|future| future.multiplier))
+        });
+        assert_eq!(
+            read,
+            table.map(|(name, .., want)| (name, Some(want.map(d))))
+        );
     }
 
     /// A usage key asking OPRA past its licensed end, as measured 2026-09-24.

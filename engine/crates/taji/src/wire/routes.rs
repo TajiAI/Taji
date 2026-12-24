@@ -1780,7 +1780,7 @@ pub(crate) fn plugin_product(
     product: &taji_plugin::ProductDecl,
 ) -> Route {
     let fixed = [
-        "symbols", "from", "to", "limit", "provider", "where", "sort_by",
+        "symbols", "from", "to", "limit", "provider", "where", "sort_by", "calc",
     ]
     .map(|w| {
         let schema = super::coverage::data_word(w).expect("a core read word");

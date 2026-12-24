@@ -1194,9 +1194,24 @@ fn stored_only(
     })
 }
 
+/// Refuses a process plugin a sum (`calc`), as a word or as `get/calc`: a read
+/// under one could be of a product its manifest does not grant.
+///
+/// # Errors
+/// `400 bad_ask`.
+pub fn sums_nothing(product: &str, query: &str) -> Result<(), Refusal> {
+    let mut keys = (query.split('&')).filter_map(|pair| Some(pair.split_once('=')?.0));
+    if product == "calc" || keys.any(|key| key == "calc") {
+        return Err(Refusal::new(400, "bad_ask", "calc is not a plugin's word"));
+    }
+    Ok(())
+}
+
 /// `403 not_granted` unless `manifest` reads `product` and `query` pins no
-/// source but its own and forces no vendor fetch.
+/// source but its own and forces no vendor fetch, and `query` asks no sum
+/// ([`sums_nothing`]).
 fn granted(manifest: &Manifest, product: &str, query: &str) -> Result<(), Refusal> {
+    sums_nothing(product, query)?;
     if !manifest.reads(product) {
         return Err(Refusal::new(
             403,
@@ -2130,6 +2145,48 @@ mod tests {
             held(chains.clone()).expect("granted"),
             json!({ "rows": [], "asked": chains })
         );
+        assert_eq!(reached(), 1);
+    }
+
+    /// P4: a sum reads what its text names, so a plugin's `get` of one is
+    /// refused before the kernel's door, `calc` and the products it names
+    /// granted or not.
+    #[test]
+    fn a_sum_is_no_process_plugins_word() {
+        let manifest = Manifest::parse(
+            "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\n\n[grants]\nreads = [\"bars\", \"calc\"]\n",
+        );
+        let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = reached.clone();
+        let get: Get = Arc::new(move |_, _| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { (200, "text/plain".into(), Vec::new()) })
+        });
+        let asks = Asks { get, ..idle() };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let ask = |product: &str, query: &str| {
+            let body = json!({ "product": product, "query": query });
+            let answer = asked(&manifest, &asks, &Arc::default(), false, "get", &body);
+            runtime.block_on(answer)
+        };
+        for (product, query) in [
+            ("bars", "symbols=equity:SPY&calc=x%3Dquotes.last"),
+            ("bars", "symbols=equity:SPY&calc=x%3Dclose*2"),
+            ("calc", "calc=x%3Dpositions%5Ba%3Db%5D.qty"),
+            ("calc", ""),
+        ] {
+            let refused = ask(product, query).expect_err(query);
+            assert_eq!(
+                (refused.status, &*refused.error, &*refused.reason),
+                (400, "bad_ask", "calc is not a plugin's word"),
+                "{product}?{query}"
+            );
+        }
+        let reached = || reached.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(reached(), 0, "the door is never called");
+        ask("bars", "symbols=equity:SPY").expect("granted");
         assert_eq!(reached(), 1);
     }
 

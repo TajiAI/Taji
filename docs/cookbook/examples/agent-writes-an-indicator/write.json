@@ -1,5 +1,6 @@
 {
   "definition": "stretch@1",
+  "expected_changed": [],
   "report": {
     "bars": 1024,
     "ms": 0.0,

@@ -111,7 +111,14 @@ test("a sum over quotes asks for them, wherever it is asked, and one over none d
   const stat = (words: Record<string, string>, product = "calc") => readsOf({ root: { type: "stat", label: "Sum", value: { product, words, column: "x" } } });
   expect(readsOf(SUMS)).toEqual(["calc", "details", "quotes"]);
   expect([stat({ calc: "x = 2 * quotes[symbols=equity:SPY].last" }), stat({ calc: "x = abs( quotes.last )" }, "details")]).toEqual([["calc", "quotes"], ["details", "quotes"]]);
-  expect([stat({ calc: "x = 50000 * 1%" }), stat({ calc: "x = old_quotes / my.quotes.last" }, "details")]).toEqual([["calc"], ["details"]]);
+  expect([stat({ calc: "x = 50000 * 1%" }), stat({ calc: "x = old_quotes / my.quotes.last" }, "details")]).toEqual([["calc"], ["details", "my.quotes"]]);
+});
+
+test("a sum asks for each product it reads, in a bracket or in a bracket's sum, and for none of its words", () => {
+  const reads = (calc: string) => readsOf({ root: { type: "stat", label: "Sum", value: { product: "calc", words: { calc }, column: "x" } } });
+  expect(reads("x = bars[symbols=equity:SPY&timeframe=D&limit=20].close * 1.5")).toEqual(["bars", "calc"]);
+  expect(reads("x = stdev(bars[symbols=equity:BRK.B&calc=r = ln(close / quotes.last)&limit=60].r); y = x - details[symbols=equity:SPY].high_52w")).toEqual(["bars", "calc", "details", "quotes"]);
+  expect(reads("x = taji-gex.levels[symbols=index:SPX].flip-taji.sessions.gap - 2e-3")).toEqual(["calc", "taji-gex.levels", "taji.sessions"]);
 });
 
 test("words in a view stay words in its code: none runs, and none makes an element", () => {

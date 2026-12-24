@@ -263,6 +263,19 @@ test("a get or stream of a product its grant does not read, or carrying refresh,
   expect(sent.slice(before).map((ask) => ask.id)).toEqual(["g3", "s2"]);
 });
 
+test("a get goes on with its grant's reads beside it, whatever the frame put there, and a stream with none", async () => {
+  const { socket } = await market();
+  const before = sent.length;
+  const query = "calc=" + encodeURIComponent("x = chains[symbols=equity:SPY].strike");
+  await socket.send({ type: "get", id: "g1", product: "screener.rows", query, reads: ["chains"] });
+  await socket.send({ type: "stream", id: "s1", product: "screener.rows", symbols: ["equity:SPY"] });
+  await until(() => sent.length - before === 2);
+  expect(sent.slice(before) as unknown[]).toEqual([
+    { type: "get", id: "g1", product: "screener.rows", query, reads: GRANT.reads },
+    { type: "stream", id: "s1", product: "screener.rows", symbols: ["equity:SPY"] },
+  ]);
+});
+
 test("a frame granted chains has its get and stream of chains sent on; one not granted is answered grant", async () => {
   const granted = open({ ...GRANT, reads: ["chains"] });
   await granted.frame.call("hello", { api: API, offer: OFFER });

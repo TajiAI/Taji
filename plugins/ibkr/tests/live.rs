@@ -974,7 +974,7 @@ async fn nq_live_options(
         strikes: Some(2),
         ..taji_ibkr::data::ChainAsk::default()
     };
-    let contracts = taji_ibkr::data::future_option_contracts(tws, &future, &ask)
+    let (contracts, _) = taji_ibkr::data::future_option_contracts(tws, &future, &ask)
         .await
         .ok()?;
     Some((future, contracts))

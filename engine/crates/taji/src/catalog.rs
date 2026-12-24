@@ -182,6 +182,9 @@ pub struct Indicator {
 pub struct Authored {
     /// The script's Rust source, a playbook's file text.
     pub source: String,
+    /// The expected answers this version of an indicator was held to; absent with none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<crate::expected::IndicatorAnswer>,
 }
 
 /// Where an indicator draws.
@@ -801,6 +804,7 @@ pub fn saved_playbook(dir: &Path, id: &str, world: &World) -> Option<CatalogRow>
     Some(CatalogRow {
         authored: Some(Authored {
             source: p.written().text(),
+            expected: Vec::new(),
         }),
         ..playbook_row(&p, world, Origin::Yours)
     })

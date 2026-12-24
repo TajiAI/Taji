@@ -3,7 +3,8 @@
 //! registered table, the calendar and seasonals reads, and the `data` node
 //! (coverage, freshness, panels, hub, liveness, datasets, cache) with its
 //! verbs `register`, `dump` and `cache/set`, each answer following from
-//! `examples/headless/reference.rs` or the kernel's own state. `get/index_daily`
+//! `examples/headless/reference.rs` or the kernel's own state, and `get/calc`,
+//! its sums over the fake's quote. `get/index_daily`
 //! reads an index Cboe publishes, which the fake does not list.
 
 use std::net::TcpStream;
@@ -38,6 +39,7 @@ pub const COVERS: &[(&str, fn())] = &[
     ("/get/series", registered),
     ("data/dump", registered),
     ("data/cache/set", cache),
+    ("/get/calc", sums),
 ];
 
 /// Fri 2026-11-13's open, 14:30Z.
@@ -112,6 +114,41 @@ fn reads() {
     assert_eq!(top.cell("item", 0), "equity:FAKE");
     assert_eq!(top.dec("last", 0), "101.15");
     assert_eq!(top.dec("volume", 0), "390000");
+}
+
+/// `get/calc` is one row of its sums, over a product read under them or none;
+/// a column the product lacks is refused, naming it.
+#[test]
+fn sums() {
+    let kernel = boot();
+    let ask = |calc: &str| {
+        let calc = calc.replace('%', "%25").replace('&', "%26");
+        format!(
+            "/get/calc?calc={}",
+            calc.replace('+', "%2B").replace(' ', "%20")
+        )
+    };
+    let fake = "quotes[symbols=equity:FAKE&provider=fake]";
+
+    let row = table(
+        &kernel,
+        &ask(&format!(
+            "size = floor(usd(100000) * 1% / (price(450) - price(440))); \
+             mid = ({fake}.bid + {fake}.ask) / 2"
+        )),
+    );
+    assert_eq!(row.len(), 1);
+    for (sum, worked) in [("size", 100.0), ("mid", 101.15)] {
+        let said = row.cell(sum, 0).parse::<f64>().unwrap();
+        assert!((said - worked).abs() < 1e-9, "{sum}: {said}, not {worked}");
+    }
+
+    let (code, said) = kernel.json("GET", &ask(&format!("x = {fake}.lst * 2")), "");
+    assert_eq!(code, 400, "{said}");
+    assert!(
+        said["reason"].to_string().contains("lst is no column"),
+        "{said}"
+    );
 }
 
 /// The tick reads from the open: two status rows (a halt, then the resume a
