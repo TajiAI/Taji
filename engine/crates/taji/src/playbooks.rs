@@ -2367,7 +2367,8 @@ mod tests {
     #[test]
     fn a_step_failing_after_the_answer_leaves_its_reason_in_the_read_back() {
         let (open, gate) = mpsc::channel();
-        let (runs, dir) = (Runs::default(), tempfile::tempdir().unwrap());
+        let (mut runs, dir) = (Runs::default(), tempfile::tempdir().unwrap());
+        runs.answer = std::time::Duration::from_millis(1);
         let setup = Setup {
             desk: taji_chart_objects::DeskId::new(),
             dir: dir.path().to_owned(),

@@ -170,7 +170,7 @@ pub struct Runs {
     /// Where each run's progress and end are framed; `None` frames nothing.
     changes: Option<Stamper>,
     /// How long [`Self::answer`] waits for a run's end before answering progress.
-    answer: Duration,
+    pub(crate) answer: Duration,
     /// What a run's `elapsed_ms` is measured on.
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
