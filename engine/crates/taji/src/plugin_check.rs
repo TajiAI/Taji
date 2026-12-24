@@ -108,6 +108,7 @@ const SPEC: &str = "change what it names";
 const LIVE_WAIT: Duration = Duration::from_secs(60);
 
 mod draw;
+mod expected;
 mod kernel;
 mod pane;
 mod read;
@@ -356,6 +357,8 @@ fn each_step(dir: &Path, with: &With, say: &mut dyn FnMut(String)) {
     if with.upto != Upto::Every {
         if m.process.is_some() {
             crate::block_on(run(dir, &m, with, &python, say));
+        } else {
+            expected::pane_only(dir, say);
         }
         return;
     }
@@ -368,6 +371,7 @@ fn each_step(dir: &Path, with: &With, say: &mut dyn FnMut(String)) {
         }
         played
     } else {
+        expected::pane_only(dir, say);
         None
     };
     if let Some(line) = pane::step(dir, &m, with, played.as_ref()) {
@@ -513,6 +517,7 @@ async fn run(
             Ok((process, ..)) => {
                 process.stop().await;
                 say("PASS hello".into());
+                expected::step(&dir, manifest, with, python, say).await;
             }
             Err(Failed::Hello { why, fix } | Failed::Rows { why, fix }) => {
                 say(fail("hello", &why, &fix));
@@ -568,6 +573,7 @@ async fn run(
         skip(say, &["prefix"], "determinism failed");
     }
     read::step(&dir, manifest, &full, &first, with, python, say).await;
+    expected::step(&dir, manifest, with, python, say).await;
     Some(first)
 }
 
