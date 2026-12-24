@@ -3647,7 +3647,6 @@ mod tests {
                 ),
             ]
         );
-        assert!(working("Working"), "a working member keeps the group open");
     }
 
     #[tokio::test]

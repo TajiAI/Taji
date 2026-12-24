@@ -1691,7 +1691,6 @@ mod tests {
             origin: Origin::Recorded,
             pull: None,
         };
-        let day_ms = 86_400_000;
         let start = |at: i64| at * 1_000 - (at * 1_000).rem_euclid(60_000);
         let (old, yesterday, today) = (
             start(CLOSE - 3 * 86_400),
@@ -1702,20 +1701,21 @@ mod tests {
         let (one, _) = flow.bytes();
         flow.seal(ds, &run, &[minute(old), minute(yesterday)])
             .expect("sealed");
-        let mut recorder = Recorder::new(at(CLOSE - 10), Listing::default(), Stamper::booted());
-        let tape = Tape {
-            days: 2,
-            gb: (one + 1) as f64 / 1e9,
-            ..Tape::default()
-        };
-        tape_poll(&mut recorder, CLOSE - 9, false, &tape, &plane, &store, &rt);
-        let kept = flow
-            .covered(ds, 0, i64::MAX)
-            .expect("covered")
-            .iter()
-            .map(|s| s.from_ms)
-            .collect::<Vec<_>>();
-        assert_eq!(kept, [today], "{:?}", (old / day_ms, yesterday / day_ms));
+        for (gb, kept) in [
+            (Tape::default().gb, vec![yesterday, today]),
+            ((one + 1) as f64 / 1e9, vec![today]),
+        ] {
+            let mut recorder = Recorder::new(at(CLOSE - 10), Listing::default(), Stamper::booted());
+            let tape = Tape {
+                days: 2,
+                gb,
+                ..Tape::default()
+            };
+            tape_poll(&mut recorder, CLOSE - 9, false, &tape, &plane, &store, &rt);
+            let covered = flow.covered(ds, 0, i64::MAX).expect("covered");
+            let starts: Vec<i64> = covered.iter().map(|s| s.from_ms).collect();
+            assert_eq!(starts, kept, "{gb} GB");
+        }
     }
 
     /// The order-flow manifest: a heatmap's `cells` and a `values` product,

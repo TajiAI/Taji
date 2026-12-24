@@ -1488,13 +1488,6 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/v1/order/list"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"accessToken": "SECRET-tok"})),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
             .and(path("/v1/fill/list"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!({
                 "errorText": "Access is denied", "accessToken": "SECRET-tok",

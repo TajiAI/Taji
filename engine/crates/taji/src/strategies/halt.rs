@@ -742,11 +742,9 @@ pub(crate) mod tests {
 
     /// 2b's held stop under your halt: the row's stop over its position is
     /// left working and never cancelled, its entry resting is cancelled, its
-    /// position stays, and its next place is refused. What this proves: the
-    /// halt leaves the stop in force. What it leaves to G1: the stop's fire
-    /// itself, which needs a live print this quiet hub never streams.
+    /// position stays, and its next place is refused.
     #[test]
-    fn a_halted_strategies_held_stop_still_fires() {
+    fn a_halt_leaves_the_stop_working_and_cancels_the_resting_entry() {
         let mut bench = Bench::new(as_is);
         trading(&mut bench, "buyer");
         let (stop, resting) = bought(&bench, "buyer");

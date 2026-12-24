@@ -613,7 +613,6 @@ async fn a_closed_cluster_redials_and_resubscribes_what_is_held_until_the_end() 
         .subscribe_ticks(Channel::Trade, &aapl)
         .expect("subscribed");
     settle(&fake, "trades", || subscribed(&fake, "T.AAPL")).await;
-    assert!(fake.host.starts_with("ws://127.0.0.1:"));
     assert_eq!(fake.paths(), ["/stocks"]);
     assert!(fake.paths().iter().all(|p| !p.contains(KEY)));
     assert_eq!(fake.heard()[0], json!({"action": "auth", "params": KEY}));

@@ -1538,7 +1538,8 @@ mod tests {
         let bad = asked("reprice", bad);
         assert_eq!(words(&bad), Ok((400, "bad_ask")), "{bad:?}");
         let moved = asked("reprice", json!({"intent": id, "price": "99"}));
-        assert!(moved.is_ok(), "{moved:?}");
+        let moved = moved.expect("moved");
+        assert!(moved["outcome"]["Accepted"].is_object(), "{moved}");
 
         let root = state.bridge.as_ref().expect("a root").root.clone();
         let seat = "desk/echo/buyer";
@@ -1547,7 +1548,9 @@ mod tests {
         assert_eq!(words(&held), Ok((409, "held")), "{held:?}");
         assert!(desk.rt.block_on(root.release_as_person(seat)));
         let cancelled = asked("cancel", json!({"intent": id}));
-        assert!(cancelled.is_ok(), "{cancelled:?}");
+        cancelled.expect("cancelled");
+        let facts = asked("facts", json!({})).expect("facts");
+        assert_eq!(facts["working"], json!([]), "{facts}");
     }
 
     /// `feed` opens on the row's own facts from its cursor; a cursor past

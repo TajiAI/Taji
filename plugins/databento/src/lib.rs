@@ -2540,7 +2540,7 @@ mod tests {
     #[test]
     fn debug_hides_the_key() {
         let client = DatabentoClient::new(login(KEY, LOOPBACK));
-        assert!(!format!("{client:?}").contains("FAKEKEY"));
+        assert!(!format!("{client:?}").contains(KEY));
     }
 
     /// A client that did not build answers its call with why, and nothing reaches the
