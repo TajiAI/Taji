@@ -434,7 +434,7 @@ pub struct Plugin {
     /// it): its rows gain `plugin_off`.
     pub off: bool,
     /// Its own process turned off (its fifth exit in ten minutes, a start
-    /// without its hello): its `process` rows gain `plugin_off`.
+    /// that failed): its `process` rows gain `plugin_off`.
     pub down: bool,
 }
 
