@@ -579,7 +579,7 @@ fn spread_refusal(draft: &Draft) -> Option<&'static str> {
 pub const EXTENDED_BRACKET: &str = "an extended-hours entry cannot carry a bracket";
 
 /// Why `pairs` cannot stand over an entry at `anchor` on `side`: a take
-/// or a stop on the wrong side of it, or a second runner.
+/// or a stop on the wrong side of it or at zero or below, or a second runner.
 fn pairs_refusal(side: Side, anchor: Decimal, pairs: &[ExitPair]) -> Option<&'static str> {
     legs_refusal(side, anchor, &drawn(pairs))
 }
@@ -623,6 +623,9 @@ fn stop_refusal(side: Side, anchor: Decimal, (price, on): &DrawnStop) -> Option<
 
 /// Why one `leg` at `price` cannot stand over an entry at `anchor` on `side`.
 fn leg_refusal(side: Side, anchor: Decimal, leg: Leg, price: Decimal) -> Option<&'static str> {
+    if price <= Decimal::ZERO {
+        return Some(NOT_A_PRICE);
+    }
     let above = matches!(
         (side, leg),
         (Side::Buy, Leg::Take) | (Side::Sell, Leg::Stop)
@@ -26976,6 +26979,26 @@ mod tests {
                 Err("a stop rests past the entry"),
             ),
             (
+                "a stop at zero",
+                amd(Exec::Lmt, &|draft| {
+                    draft.pairs = vec![stop_only(Decimal::ZERO)];
+                }),
+                Err("a leg is not a price"),
+            ),
+            (
+                "a stop below zero",
+                amd(Exec::Lmt, &|draft| draft.pairs = vec![stop_only(d(-1, 0))]),
+                Err("a leg is not a price"),
+            ),
+            (
+                "a short's take at zero",
+                amd(Exec::Lmt, &|draft| {
+                    draft.inferred.side = Side::Sell;
+                    draft.pairs = vec![pair(Decimal::ZERO, d(21000, 2))];
+                }),
+                Err("a leg is not a price"),
+            ),
+            (
                 "live on a paper row",
                 amd(Exec::Lmt, &|draft| draft.live = true),
                 Err("first_paper_xxxx is not a live account; send live: false or name a live one"),
@@ -29721,6 +29744,7 @@ mod tests {
         assert!(plan(&[]).contains("a plan names at least one pair"));
         assert!(plan(&[pair(d(9000, 2), d(8000, 2))]).contains("a take rests past the entry"));
         assert!(plan(&[pair(d(11000, 2), d(10100, 2))]).contains("a stop rests past the entry"));
+        assert!(plan(&[stop_only(Decimal::ZERO)]).contains(NOT_A_PRICE));
         assert!(
             plan(&[stop_only(d(9000, 2)), stop_only(d(8000, 2))])
                 .contains("one stop-only pair at most")
