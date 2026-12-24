@@ -778,10 +778,12 @@ mod tests {
             {"exchange": "CME"}]})
     }
 
-    /// The venue states no instant, so `knowable_utc` is the first fetch.
+    /// One answer fills both products. The venue states no instant, so `knowable_utc` is the
+    /// first fetch.
     #[test]
-    fn an_instrument_row_maps_every_field() {
-        let rows = instrument_rows(&instrument_answer(), 1_700_000_000);
+    fn an_instrument_answer_maps_every_field_of_its_instrument_and_details_rows() {
+        let answer = instrument_answer();
+        let rows = instrument_rows(&answer, 1_700_000_000);
         assert_eq!(rows.len(), 1, "the symbol-less row is dropped");
         let r = &rows[0];
         assert_eq!(r.symbol, "MNQZ26");
@@ -798,6 +800,22 @@ mod tests {
         assert_eq!(r.tradable, None);
         reference::instrument::to_batch(&rows).unwrap();
         holds(InstrumentClass::Future, DataProduct::Instrument, &rows);
+
+        let rows = details_rows(&answer, 1_700_000_000);
+        assert_eq!(rows.len(), 1, "the symbol-less row is dropped");
+        let r = &rows[0];
+        assert_eq!(r.symbol, "MNQZ26");
+        assert_eq!(r.knowable_utc, 1_700_000_000);
+        assert_eq!(r.kind.as_deref(), Some("future"));
+        assert_eq!(r.exchange.as_deref(), Some("CME"));
+        assert_eq!(r.currency.as_deref(), Some("USD"));
+        assert_eq!(r.session_hours.as_deref(), Some("17:00-16:00"));
+        assert_eq!(r.session_liquid_hours, None);
+        assert_eq!(r.session_time_zone.as_deref(), Some("America/Chicago"));
+        assert_eq!(r.expiry_date, NaiveDate::from_ymd_opt(2026, 12, 18));
+        assert_eq!(r.tradable, None);
+        reference::details::to_batch(&rows).unwrap();
+        holds(InstrumentClass::Future, DataProduct::Details, &rows);
     }
 
     #[test]
@@ -819,25 +837,6 @@ mod tests {
         assert_eq!(r.underlying.as_deref(), Some("MNQ"));
         reference::search::to_batch(&rows).unwrap();
         holds(InstrumentClass::Future, DataProduct::Search, &rows);
-    }
-
-    #[test]
-    fn a_details_row_maps_every_field() {
-        let rows = details_rows(&instrument_answer(), 1_700_000_000);
-        assert_eq!(rows.len(), 1);
-        let r = &rows[0];
-        assert_eq!(r.symbol, "MNQZ26");
-        assert_eq!(r.knowable_utc, 1_700_000_000);
-        assert_eq!(r.kind.as_deref(), Some("future"));
-        assert_eq!(r.exchange.as_deref(), Some("CME"));
-        assert_eq!(r.currency.as_deref(), Some("USD"));
-        assert_eq!(r.session_hours.as_deref(), Some("17:00-16:00"));
-        assert_eq!(r.session_liquid_hours, None);
-        assert_eq!(r.session_time_zone.as_deref(), Some("America/Chicago"));
-        assert_eq!(r.expiry_date, NaiveDate::from_ymd_opt(2026, 12, 18));
-        assert_eq!(r.tradable, None);
-        reference::details::to_batch(&rows).unwrap();
-        holds(InstrumentClass::Future, DataProduct::Details, &rows);
     }
 
     /// A `contract/getoptionschain` answer as its schema lays it out (`OptionsChainResponse`:

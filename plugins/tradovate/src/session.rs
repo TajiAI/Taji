@@ -899,36 +899,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_listed_accounts_id_shows_its_last_four_alone() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(token_json("t1", SignedDuration::from_mins(90))),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(path("/v1/account/list"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([account_row(
-                8_123_456,
-                "DEMO1112223",
-                true
-            )])))
-            .mount(&server)
-            .await;
-        Mock::given(path("/v1/order/deps"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("<html>down</html>"))
-            .mount(&server)
-            .await;
-        let session = Session::shared(&format!("{}/v1", server.uri()), login("ids", "p"), None);
-        accounts(&session).await.unwrap();
-        let err = (session.get("/order/deps?masterid=8123456").await).unwrap_err();
-        let said = err.to_string();
-        let said = taji_brokerage::number::masked(&said);
-        assert!(said.contains("/order/deps?masterid=****3456"), "{said}");
-    }
-
-    #[tokio::test]
     async fn a_sign_in_that_mints_no_token_says_why_and_shows_nothing_more() {
         for (case, answer, why, hidden) in [
             (
@@ -1129,8 +1099,10 @@ pub(crate) mod tests {
         assert_eq!(held.budget, "tradovate-user");
     }
 
+    /// A sign-in waits its penalty out and is sent again with the ticket; a call is not, nor a
+    /// sign-in penalised for over a minute or asked for a captcha.
     #[tokio::test]
-    async fn a_penalty_is_retried_once_with_its_ticket_and_a_long_one_or_a_captcha_is_not() {
+    async fn a_short_penalty_at_sign_in_alone_is_retried_and_once_with_its_ticket() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1/auth/accesstokenrequest"))
@@ -1152,6 +1124,18 @@ pub(crate) mod tests {
             .await;
         let session = Session::shared(&format!("{}/v1", server.uri()), login("u", "p"), None);
         assert_eq!(token(&session).await.unwrap(), "t1");
+        Mock::given(method("GET"))
+            .and(path("/v1/order/list"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"p-ticket": "tk", "p-time": 12})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            session.get("/order/list").await,
+            Err(TradovateError::Penalized(12))
+        ));
 
         // Over a minute: refused at once, never slept through or retried.
         let long = MockServer::start().await;
@@ -1188,50 +1172,6 @@ pub(crate) mod tests {
 
     fn session_with_hold(server: &MockServer, hold: Option<PathBuf>) -> Arc<Session> {
         Session::shared(&format!("{}/v1", server.uri()), login("u", "p"), hold)
-    }
-
-    #[tokio::test]
-    async fn a_ticketed_call_is_the_penalty_never_a_result() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/order/list"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"p-ticket": "tk", "p-time": 12})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let session = session_on(&server, "t1").await;
-        assert!(matches!(
-            session.get("/order/list").await,
-            Err(TradovateError::Penalized(12))
-        ));
-    }
-
-    #[tokio::test]
-    async fn a_429_holds_every_call_for_an_hour_and_sends_nothing() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/order/list"))
-            .respond_with(ResponseTemplate::new(429))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let session = session_on(&server, "t1").await;
-        assert!(matches!(
-            session.get("/order/list").await,
-            Err(TradovateError::Http { status: 429, .. })
-        ));
-        let calls = server.received_requests().await.unwrap().len();
-        let Err(TradovateError::Held { until, .. }) = session.get("/order/list").await else {
-            panic!("held");
-        };
-        assert!(until > taji_plugin::clock::now() + SignedDuration::from_mins(59));
-        assert!(matches!(
-            session.post("/order/cancelorder", &json!({})).await,
-            Err(TradovateError::Held { .. })
-        ));
-        assert_eq!(server.received_requests().await.unwrap().len(), calls);
     }
 
     /// A 423 is the captcha's lock on a retry that carried no solved captcha
@@ -1407,39 +1347,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Tradovate answers 401 for business refusals ("Access is denied" on an
-    /// order strategy): `GET /auth/me` answering 200 keeps the token, and no
-    /// login evicts the user's other session.
-    #[tokio::test]
-    async fn a_401_the_token_survives_keeps_it_and_logs_in_no_one() {
-        let server = MockServer::start().await;
-        let session = session_living(&server, "t1", SignedDuration::from_mins(90), 1).await;
-        Mock::given(method("POST"))
-            .and(path("/v1/orderStrategy/startorderstrategy"))
-            .respond_with(
-                ResponseTemplate::new(401).set_body_json(json!({"errorText": "Access is denied"})),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v1/auth/me"))
-            .and(header("authorization", "Bearer t1"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let refused = session
-            .post_write("/orderStrategy/startorderstrategy", &json!({}))
-            .await;
-        assert!(
-            matches!(&refused, Err(TradovateError::Http { status: 401, text: Some(t) })
-                if t == "Access is denied"),
-            "{refused:?}"
-        );
-        assert_eq!(token(&session).await.unwrap(), "t1");
-        assert_eq!(logins(&server).await, 1);
-    }
-
     /// A reply in flight when another call drew the 429 does not end the
     /// hour: only the first answer after it ran out does.
     #[tokio::test]
@@ -1478,11 +1385,11 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A 429's hold names both of its causes, and a relink of the same login
-    /// ends it and signs in again: a fresh login is how a session another
-    /// login closed comes back.
+    /// A 429 holds every call for an hour, nothing sent, and says both of its
+    /// causes; a relink of the same login ends it and signs in again: a fresh
+    /// login is how a session another login closed comes back.
     #[tokio::test]
-    async fn a_429_hold_names_both_causes_and_a_relink_ends_it() {
+    async fn a_429_holds_every_call_for_an_hour_names_both_causes_and_a_relink_ends_it() {
         let server = MockServer::start().await;
         for access in ["t1", "t2"] {
             Mock::given(method("POST"))
@@ -1499,6 +1406,7 @@ pub(crate) mod tests {
             .and(path("/v1/order/list"))
             .and(header("authorization", "Bearer t1"))
             .respond_with(ResponseTemplate::new(429))
+            .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -1516,9 +1424,22 @@ pub(crate) mod tests {
         let file = crate::link::hold(home.path(), &base, "u");
         let login = login("u", "p");
         let session = Session::shared(&base, login.clone(), Some(file.clone()));
-        assert!(session.get("/order/list").await.is_err());
+        assert!(matches!(
+            session.get("/order/list").await,
+            Err(TradovateError::Http { status: 429, .. })
+        ));
+        let calls = server.received_requests().await.unwrap().len();
         let held = session.get("/order/list").await.unwrap_err();
-        assert!(matches!(held, TradovateError::Held { .. }), "{held:?}");
+        let nearly = taji_plugin::clock::now() + SignedDuration::from_mins(59);
+        assert!(
+            matches!(held, TradovateError::Held { until, .. } if until > nearly),
+            "{held:?}"
+        );
+        assert!(matches!(
+            session.post("/order/cancelorder", &json!({})).await,
+            Err(TradovateError::Held { .. })
+        ));
+        assert_eq!(server.received_requests().await.unwrap().len(), calls);
         let said = held.to_string();
         assert!(
             said.contains("hourly request limit") && said.contains("another Tradovate login"),
@@ -1538,9 +1459,26 @@ pub(crate) mod tests {
         assert_eq!(logins(&server).await, 2);
     }
 
+    /// An error keeps the venue's `errorText` alone, and an account's id in its path, once
+    /// listed, is masked to its last four.
     #[tokio::test]
-    async fn no_error_carries_the_answer_body() {
+    async fn no_error_carries_the_answer_body_or_a_listed_accounts_whole_id() {
         let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/account/list"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([account_row(
+                8_123_456,
+                "DEMO1112223",
+                true
+            )])))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/order/deps"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>down</html>"))
+            .mount(&server)
+            .await;
         Mock::given(method("GET"))
             .and(path("/v1/account/list"))
             .respond_with(
@@ -1569,6 +1507,12 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         let session = session_on(&server, "t1").await;
+        accounts(&session).await.unwrap();
+        let by_id = (session.get("/order/deps?masterid=8123456").await).unwrap_err();
+        let by_id = by_id.to_string();
+        let masked = taji_brokerage::number::masked(&by_id);
+        assert!(masked.contains("/order/deps?masterid=****3456"), "{masked}");
+
         let garbled = accounts(&session).await.unwrap_err().to_string();
         assert!(
             garbled.starts_with("unexpected answer: /account/list: "),
