@@ -26182,6 +26182,72 @@ mod tests {
         }
     }
 
+    /// A kernel that dies while the venue has a bracket's entry and its answer is
+    /// out relaunches with the stop still selling what that entry fills.
+    #[tokio::test]
+    async fn a_relaunch_in_the_middle_of_a_brackets_send_keeps_its_stop() {
+        use taji_brokerage::traits::ExecutionOps as _;
+        for staged in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let market = Arc::new(Trading::default());
+            let sim = Arc::new(stadium::sim::SimBroker::with_marks(
+                Clock::Wall,
+                market.clone(),
+            ));
+            let (_gate, ops) =
+                crate::arms::Refusing::gated_on(sim.clone(), crate::arms::Refuses::SlowPlace);
+            let boot = || TradingConfig {
+                carry: Some(crate::config::Carry::hub(crate::hub::tests::hub_over(
+                    crate::hub::tests::FakeStream::new(),
+                ))),
+                ..config(dir.path())
+            };
+            let (first, _) = launch_on(&ops, boot()).await;
+            let mut bracket = draft();
+            bracket.qty = d(3, 0);
+            bracket.tif = Tif::Gtc;
+            bracket.session = Some(EquitySession::Regular);
+            bracket.pairs = vec![pair(d(21500, 2), d(20000, 2))];
+            let id = taji_types::ids::mint("intent");
+            if staged {
+                first.stage(bracket.clone()).expect("staged");
+            }
+            let placing = tokio::spawn({
+                let model = first.clone();
+                async move {
+                    let staged = model.draft().unwrap_or(bracket);
+                    model.place_staged(staged, false, Actor::Human, id).await
+                }
+            });
+            let epoch = jiff::Timestamp::UNIX_EPOCH;
+            while (sim.orders_since("tok", ACCOUNT, epoch).await)
+                .unwrap()
+                .is_empty()
+            {
+                tokio::task::yield_now().await;
+            }
+            placing.abort();
+            placing.await.expect_err("the kernel died");
+            drop(first);
+
+            let (second, _) = launch_on(&ops, boot()).await;
+            reconcile_a_minute_on(&second, &sim).await;
+            trades_at(&second, &market, 20450, 0).await;
+            assert_eq!(
+                second.held("AMD"),
+                d(3, 0),
+                "staged {staged}: the entry filled"
+            );
+            trades_at(&second, &market, 19900, 1).await;
+            trades_at(&second, &market, 19800, 2).await;
+            assert_eq!(
+                second.held("AMD"),
+                Decimal::ZERO,
+                "staged {staged}: 198.00 is through the stop at 200.00"
+            );
+        }
+    }
+
     /// Every outcome said, as its kind, order, title and words.
     fn said_in_words(model: &TradingModel) -> Vec<(String, Option<String>, String, String)> {
         (outcomes_of(model).iter())
