@@ -434,6 +434,8 @@ pub struct PluginWritten {
     pub hosts: Vec<String>,
     /// Those of `hosts` the version that last started did not reach; empty where none did, or where this write starts nothing (the plugin pins another or is disabled).
     pub added: Vec<String>,
+    /// Kernel-written sentences naming each expected-answer case this write changed or dropped against the head it built on; empty when none did, on a new plugin, or on identical files.
+    pub expected_changed: Vec<String>,
     /// The check the files passed; `null` where they were the head's, which store nothing and are not checked again.
     pub report: Option<Report>,
 }
@@ -475,6 +477,8 @@ pub struct PluginVersion {
     pub hosts: Vec<String>,
     /// The written plugin version, `<other>@<n>`, its `write {from}` took its files from; `null` for any other write.
     pub from: Option<String>,
+    /// Kernel-written sentences naming each expected-answer case this version changed or dropped against the previous stored version; empty for the first version or when none did.
+    pub expected_changed: Vec<String>,
 }
 
 /// `GET /read/plugins/<id>/upstream`: the Taji pane a written plugin was forked from, and what changed in it since.
@@ -1067,7 +1071,7 @@ impl Report {
     /// The first failing step's 422 `reason`, `<step>: <why>`, and its `fix`.
     fn failed(&self) -> Option<(String, String)> {
         let line = self.lines.iter().find(|l| l.state == ReportState::Fail)?;
-        let (why, fix) = match (line.text.split_once(" — "), line.step.as_str()) {
+        let (why, fix) = match (line.text.rsplit_once(" — "), line.step.as_str()) {
             (Some((why, fix)), _) => (why, fix),
             (None, "packages") => (
                 line.text.as_str(),
@@ -1991,12 +1995,21 @@ impl Installed {
         }
         let (serves, added) = placed?;
         self.retire(floating, id, serves);
+        let expected_changed = match (report.as_ref(), head) {
+            (Some(_), Some(prev)) => {
+                let before = crate::expected::load_plugin_dir_lenient(&self.dir(id, prev));
+                let after = crate::expected::load_plugin_dir_lenient(&self.dir(id, n));
+                crate::expected::moved_plugin(&before, &after)
+            }
+            _ => Vec::new(),
+        };
         Ok(PluginWritten {
             name: format!("{id}@{n}"),
             version: n,
             seated: serves.then_some(n),
             hosts,
             added,
+            expected_changed,
             report,
         })
     }
@@ -2250,20 +2263,32 @@ impl Installed {
     /// 404 `not_found` for an id no written plugin holds.
     pub fn versions(&self, id: &str) -> Result<PluginVersions, Reply> {
         let w = self.written(id).ok_or_else(|| not_written(id))?;
-        Ok(PluginVersions {
-            head: w.head(),
-            seated: w.seated,
-            follow: w.follow,
-            versions: (w.versions.into_iter())
-                .map(|v| PluginVersion {
+        let head = w.head();
+        let mut prev: Option<Vec<crate::expected::PluginCase>> = None;
+        let versions = (w.versions.into_iter())
+            .map(|v| {
+                let cases = crate::expected::load_plugin_dir_lenient(&self.dir(id, v.n));
+                let expected_changed = match &prev {
+                    Some(before) => crate::expected::moved_plugin(before, &cases),
+                    None => Vec::new(),
+                };
+                prev = Some(cases);
+                PluginVersion {
                     version: v.n,
                     sha256: v.sha256,
                     note: v.note,
                     at_utc: v.at_utc,
                     hosts: v.hosts,
                     from: v.from,
-                })
-                .collect(),
+                    expected_changed,
+                }
+            })
+            .collect();
+        Ok(PluginVersions {
+            head,
+            seated: w.seated,
+            follow: w.follow,
+            versions,
         })
     }
 
@@ -2988,7 +3013,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             );
             assert_eq!(
                 answered(one),
-                json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [] })
+                json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [], "expected_changed": [] })
             );
             assert_eq!(serving(&rig, "mine").as_deref(), Some("one"));
             assert_eq!(rig.row("mine").unwrap()["enabled"], true);
@@ -4588,7 +4613,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             let one = fork(&rig, "ours", "mine", ours()).unwrap();
             assert_eq!(
                 answered(one),
-                json!({ "name": "ours@1", "version": 1, "seated": 1, "hosts": [], "added": [] })
+                json!({ "name": "ours@1", "version": 1, "seated": 1, "hosts": [], "added": [], "expected_changed": [] })
             );
             let read = crate::wire::to_wire(rig.installed.files("ours", 1).unwrap());
             assert_eq!(read["files"], json!(sent("ours", "one")));
@@ -4651,7 +4676,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             );
             assert_eq!(
                 answered(one),
-                json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [] })
+                json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [], "expected_changed": [] })
             );
             let chain = builtin::builtin("chain").unwrap();
             assert_eq!(
@@ -4690,6 +4715,74 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 (none.status, none.reason()),
                 (404, "none is not a written plugin".into())
             );
+        }
+
+        #[test]
+        fn versions_tell_which_changed_an_expected_answer() {
+            let rig = Rig::new();
+            let with_expected = |about: &str, expected: Option<(i64, &str)>| {
+                let mut files = described(about);
+                if let Some((val, body)) = expected {
+                    files.push(file(
+                        "expected/two-prints/answer.json",
+                        &json!({
+                            "product": "levels",
+                            "symbol": "equity:TOY",
+                            "words": {},
+                            "from": 1_768_435_200,
+                            "to": 1_769_904_000,
+                            "by": "trader",
+                            "said": "1,500 short on 30 January",
+                            "rows": [{"ts_utc": 1_769_731_200, "short_interest": val}]
+                        })
+                        .to_string(),
+                    ));
+                    files.push(file("expected/two-prints/bodies/short_interest.csv", body));
+                }
+                files
+            };
+            let v1 = with_expected(
+                "v1",
+                Some((1500, "settlement_date,short_interest\n2026-01-30,1500\n")),
+            );
+            let v2 = with_expected(
+                "v2",
+                Some((1500, "settlement_date,short_interest\n2026-01-30,1500\n")),
+            );
+            let v3 = with_expected(
+                "v3",
+                Some((3000, "settlement_date,short_interest\n2026-01-30,3000\n")),
+            );
+            let v4 = with_expected("v4", None);
+
+            stored(&rig, "mine", v1);
+            stored(&rig, "mine", v2);
+            stored(&rig, "mine", v3);
+            stored(&rig, "mine", v4.clone());
+
+            let read = versions(&rig, "mine");
+            let list = read["versions"].as_array().unwrap();
+            assert_eq!(list.len(), 4);
+            assert_eq!(list[0]["expected_changed"], json!([]));
+            assert_eq!(list[1]["expected_changed"], json!([]));
+            assert_eq!(
+                list[2]["expected_changed"],
+                json!([
+                    "two-prints (the trader said so): `short_interest` at 2026-01-30 was 1500, now 3000; inputs changed"
+                ])
+            );
+            assert_eq!(
+                list[3]["expected_changed"],
+                json!(["two-prints (the trader said so): case was dropped"])
+            );
+
+            // Identical files on head store nothing and answer empty expected_changed on PluginWritten.
+            let again = write(&rig, "mine", Some(4), v4).unwrap();
+            assert_eq!(again["expected_changed"], json!([]));
+
+            // plugins.json must gain no member on Version so older kernels can still read it.
+            let record_json = std::fs::read_to_string(rig.state().join("plugins.json")).unwrap();
+            assert!(!record_json.contains("expected_changed"), "{record_json}");
         }
     }
 
