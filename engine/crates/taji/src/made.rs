@@ -148,6 +148,49 @@ fn no_released_tool_was_edited() {
     }
 }
 
+/// A sum is a free word of a read and a case is a file: no schema tells `next/` to hold them.
+#[test]
+fn the_next_tools_ask_sums_and_keep_expected_answers() {
+    let (_, dir) = (releases().into_iter())
+        .find(|(release, _)| release == "next")
+        .unwrap();
+    let text = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+    let mut missing = Vec::new();
+    let mut held = |holds: bool, what: &str| {
+        if !holds {
+            missing.push(what.to_owned());
+        }
+    };
+    let view = text("view.json");
+    held(view.contains("\"calc\": \""), "view.json: a sum");
+    held(
+        view.contains("\"product\": \"calc\""),
+        "view.json: get/calc",
+    );
+    held(
+        text("pane/ui/plugin.tsx").contains("useRows(\"calc\""),
+        "pane: a sum",
+    );
+    let answers = crate::expected::load_indicator_file(&dir.join("indicator.expected.json"));
+    held(
+        answers.is_ok_and(|a| !a.is_empty()),
+        "indicator.expected.json",
+    );
+    for backend in ["python", "typescript"] {
+        let answers = crate::expected::load_plugin_dir(&dir.join(backend));
+        held(
+            answers.is_ok_and(|a| !a.is_empty()),
+            &format!("{backend}: an expected answer"),
+        );
+        let manifest = taji_plugin::Manifest::parse(&text(&format!("{backend}/taji-plugin.toml")));
+        held(
+            !manifest.products[0].words.is_empty(),
+            &format!("{backend}: a word of its own"),
+        );
+    }
+    assert_eq!(missing, Vec::<String>::new(), "add each to made/next/");
+}
+
 /// ```text
 /// cargo test -p taji --lib made::write_this_releases_tools -- --ignored
 /// ```

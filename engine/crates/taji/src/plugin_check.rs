@@ -3532,7 +3532,7 @@ p.run();
             let report = report(&dir, &with);
             let said = report.printed();
             assert_eq!(report.fails(), 0, "made/{release}/{at}: {said:?}");
-            for step in ["hello", "rows", "read"] {
+            for step in ["hello", "rows", "read", "expected"] {
                 assert!(
                     said.iter().any(|l| l.starts_with(&format!("PASS {step}"))),
                     "made/{release}/{at}: {step}: {said:?}"

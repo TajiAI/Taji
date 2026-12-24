@@ -99,7 +99,7 @@ It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`,
 cargo test -p taji --lib made::write_this_releases_tools -- --ignored
 ```
 
-It copies `engine/crates/taji/tests/fixtures/made/next/` to `made/<version>/`, with its pane's bundle and `SHA256SUMS`, and refuses a folder that exists. Commit it with the version. `next/` is the one folder you edit: a new part of a view, or a new name a written pane may import, is used there in the same change ([what the folders hold](../reference/compatibility.md#what-you-made-in-taji)).
+It copies `engine/crates/taji/tests/fixtures/made/next/` to `made/<version>/`, with its pane's bundle and `SHA256SUMS`, and refuses a folder that exists. Commit it with the version. `next/` is the one folder you edit: a new part of a view, or a new name a written pane may import, is used there in the same change, as is a new form of a sum or of an expected answer ([what the folders hold](../reference/compatibility.md#what-you-made-in-taji)).
 
 ## What CI covers
 

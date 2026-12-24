@@ -14,6 +14,7 @@ const ITEM = itemOf("equity", "SIMA");
 const BARS: BarsQuery = { item: ITEM, timeframe: "D", from: 1700000000, to: 1700086400 };
 const NEAR: ChainQuery = { dte_to: 7, strikes: 5 };
 const WORDS: TickWords = { ticks: 1 };
+const SIZE = new URLSearchParams({ calc: "size = floor(usd(50000) * 1% / (price(450) - price(440)))" }).toString();
 const WHY: Ask = { text: "Why is it moving?" };
 const STAGED: DraftVerb = "stage";
 
@@ -25,6 +26,7 @@ function Reads({ place }: { place: string }) {
   const quote: Quote = useQuote(ITEM, usePaneShown());
   const bars: BarRow[] | undefined = useBars(BARS).data;
   const rows: RowsBody | undefined = useRows("bars", `symbols=${ITEM}&timeframe=D`).data;
+  const size: RowsBody | undefined = useRows("calc", SIZE).data;
   const product = useProduct<RowsBody>("quotes", `symbols=${ITEM}`);
   const node = useNode<{ display_tz?: string }, string | undefined>("ui", (ui) => ui.display_tz);
   const pin = usePin("quotes");
@@ -42,7 +44,7 @@ function Reads({ place }: { place: string }) {
     <div {...scroll}>
       <Logo symbol={textOf(ITEM)} cls={classOf(ITEM)} size={16} />
       <p>{day?.last ?? "none"} {compactNumber(quote.bid)} {decimalNumber("1.50")} {at} {clockIn(zone)(BARS.to * 1000)}</p>
-      <p>{bars?.length} {rows?.rows.length} {product.data?.rows.length} {node.data} {pinned.pending} {first?.contract} {expiry?.dte} {ticks?.rows.length}</p>
+      <p>{bars?.length} {rows?.rows.length} {size?.rows.length} {product.data?.rows.length} {node.data} {pinned.pending} {first?.contract} {expiry?.dte} {ticks?.rows.length}</p>
       <p>{stage ?? STAGE_LOADING} {account?.alias} {n} {setting("made", 1)} {paneSetting("made", place, 1)} {trackTerms().track} {providerName("acme")} {INDICATIVE}</p>
       <Updown /><ChevronDown size={12} />
       <DelayedChip eid="made.delay" delay={{ provider: "acme", delay_s: 900 }} />

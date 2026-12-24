@@ -17,9 +17,10 @@ reads = [{ class = "equity", product = "madets.level", span = "history" }]
 
 [[products]]
 name = "level"
-description = "One fixed level."
+description = "One fixed level, scaled."
 shape = "values"
 needs = [{ product = "bars", span = "history" }]
+words = [{ name = "scale", type = "float", default = 1.0, min = 0.0, doc = "What the level is multiplied by." }]
 columns = [
   { name = "ts_utc", type = "int" },
   { name = "level", type = "float" },
