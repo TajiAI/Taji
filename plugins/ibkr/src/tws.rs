@@ -2659,9 +2659,13 @@ mod tests {
     type SummaryItem = Result<SubscriptionItem<AccountSummaryResult>, Error>;
 
     fn summary_row(tag: &str, value: &str) -> SummaryItem {
+        account_row("DU1", tag, value)
+    }
+
+    fn account_row(account: &str, tag: &str, value: &str) -> SummaryItem {
         Ok(SubscriptionItem::Data(AccountSummaryResult::Summary(
             AccountSummary {
-                account: "DU1".into(),
+                account: account.into(),
                 tag: tag.into(),
                 value: value.into(),
                 currency: "USD".into(),
@@ -2839,80 +2843,52 @@ mod tests {
     }
 
     /// A summary that never sends `End`: only the open waits, later reads
-    /// answer at once, refusing until every asked tag has arrived.
+    /// answer at once, refusing until every account it named has sent every
+    /// asked tag; one account's does not stand for the other's.
     #[tokio::test(start_paused = true)]
-    async fn a_summary_without_end_waits_only_on_the_open() {
-        let (standing, gateway) = (Arc::new(Standing::new()), FakeGateway::default());
-        let partial = || vec![summary_row("Leverage", "0.00")];
-        let started = tokio::time::Instant::now();
-        assert!(
-            summary_read(
-                &standing,
-                &gateway,
-                partial,
-                &["Leverage", "NetLiquidation"]
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(started.elapsed(), LIST_TIMEOUT);
-        let again = tokio::time::Instant::now();
-        assert!(
-            summary_read(
-                &standing,
-                &gateway,
-                partial,
-                &["Leverage", "NetLiquidation"]
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(again.elapsed(), Duration::ZERO);
-        gateway.push(summary_row("NetLiquidation", "1000.00"));
-        tokio::time::sleep(Duration::from_millis(1)).await;
-        let summary = summary_read(
-            &standing,
-            &gateway,
-            partial,
-            &["Leverage", "NetLiquidation"],
-        )
-        .await;
-        assert_eq!(summary.unwrap().rows.len(), 2);
-        assert_eq!(gateway.opened(), 1);
-    }
-
-    /// With two accounts and no `End`, a tag one account has sent does not
-    /// stand for the other's.
-    #[tokio::test(start_paused = true)]
-    async fn a_summary_without_end_waits_on_every_accounts_tags() {
-        let (standing, gateway) = (Arc::new(Standing::new()), FakeGateway::default());
-        fn second(tag: &str) -> SummaryItem {
-            Ok(SubscriptionItem::Data(AccountSummaryResult::Summary(
-                AccountSummary {
-                    account: "DU2".into(),
-                    tag: tag.into(),
-                    value: "0.00".into(),
-                    currency: "USD".into(),
-                },
-            )))
-        }
-        let partial = || {
+    async fn a_summary_without_end_waits_once_and_refuses_until_every_account_sent_every_tag() {
+        let one: fn() -> Vec<SummaryItem> = || vec![summary_row("Leverage", "0.00")];
+        let two: fn() -> Vec<SummaryItem> = || {
             vec![
                 summary_row("Leverage", "0.00"),
                 summary_row("NetLiquidation", "1000.00"),
-                second("Leverage"),
+                account_row("DU2", "Leverage", "0.00"),
             ]
         };
         let tags: &[&str] = &["Leverage", "NetLiquidation"];
-        let refused = summary_read(&standing, &gateway, partial, tags).await;
-        let Err(why) = refused else {
-            panic!("DU2's NetLiquidation has not arrived");
-        };
-        assert!(why.to_string().contains("DU2"), "{why}");
-        gateway.push(second("NetLiquidation"));
-        tokio::time::sleep(Duration::from_millis(1)).await;
-        let summary = summary_read(&standing, &gateway, partial, tags).await;
-        assert_eq!(summary.unwrap().rows.len(), 4);
+        for (case, partial, missing, rest, rows) in [
+            (
+                "one account",
+                one,
+                "DU1's account summary NetLiquidation",
+                summary_row("NetLiquidation", "1000.00"),
+                2,
+            ),
+            (
+                "two accounts, one of them whole",
+                two,
+                "DU2's account summary NetLiquidation",
+                account_row("DU2", "NetLiquidation", "0.00"),
+                4,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let (standing, gateway) = (Arc::new(Standing::new()), FakeGateway::default());
+            for (read, waits) in [("the open", LIST_TIMEOUT), ("the next", Duration::ZERO)] {
+                let started = tokio::time::Instant::now();
+                let refused = summary_read(&standing, &gateway, partial, tags).await;
+                let Err(why) = refused else {
+                    panic!("{case}, {read}: {missing} has not arrived");
+                };
+                assert!(why.to_string().contains(missing), "{case}, {read}: {why}");
+                assert_eq!(started.elapsed(), waits, "{case}, {read}");
+            }
+            gateway.push(rest);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let summary = summary_read(&standing, &gateway, partial, tags).await;
+            assert_eq!(summary.unwrap().rows.len(), rows, "{case}");
+            assert_eq!(gateway.opened(), 1, "{case}");
+        }
     }
 
     /// Every tag a caller asks is one the standing summary asks.
@@ -2994,57 +2970,6 @@ mod tests {
         })))
     }
 
-    /// IB sends 10167 and then the delayed ticks: the snapshot reads on past
-    /// the advisory, and the ticks make it `Delayed`, not `None`. 10089 ends
-    /// the request: nothing follows it.
-    #[tokio::test]
-    async fn ticks_after_an_advisory_read_delayed() {
-        let items = vec![
-            advisory(10167),
-            tick(TickType::DelayedLast),
-            tick(TickType::Last),
-            Ok(SubscriptionItem::Data(TickTypes::SnapshotEnd)),
-        ];
-        let snap = read_snapshot(futures_util::stream::iter(items), Duration::from_secs(1))
-            .await
-            .unwrap();
-        assert_eq!(snap.ticks.len(), 2);
-        assert_eq!(verdict(&snap), Some(Access::Delayed { late_s: LATE_S }));
-        let items = vec![advisory(10089), tick(TickType::Last)];
-        let snap = read_snapshot(futures_util::stream::iter(items), Duration::from_secs(1))
-            .await
-            .unwrap();
-        assert_eq!((snap.refused, snap.ticks.len()), (Some(10089), 0));
-    }
-
-    /// The last trade is stamped by IB's own tick, live or delayed, never by
-    /// when the snapshot landed.
-    #[tokio::test]
-    async fn the_last_is_stamped_by_ibs_last_timestamp_tick() {
-        for kind in [TickType::LastTimestamp, TickType::DelayedLastTimestamp] {
-            let items = vec![
-                tick(TickType::Last),
-                Ok(SubscriptionItem::Data(TickTypes::String(TickString {
-                    tick_type: kind,
-                    value: "1790688600".into(),
-                }))),
-                Ok(SubscriptionItem::Data(TickTypes::SnapshotEnd)),
-            ];
-            let snap = read_snapshot(futures_util::stream::iter(items), Duration::from_secs(1))
-                .await
-                .unwrap();
-            assert_eq!(snap.last_at, Some(1_790_688_600));
-            assert_eq!(snap.ticks, [4], "a stamp is no price tick");
-        }
-        let unstamped = read_snapshot(
-            futures_util::stream::iter(vec![tick(TickType::Last)]),
-            Duration::from_secs(1),
-        )
-        .await
-        .unwrap();
-        assert_eq!(unstamped.last_at, None);
-    }
-
     fn computation(field: TickType, delta: f64) -> Result<SubscriptionItem<TickTypes>, Error> {
         Ok(SubscriptionItem::Data(TickTypes::OptionComputation(
             OptionComputation {
@@ -3058,25 +2983,107 @@ mod tests {
         )))
     }
 
-    /// The model computation (13, or 83 delayed) is the snapshot's greeks and
-    /// reads delayed as the equity ids do; the bid computation is not read.
+    /// IB sends 10167 and then the delayed ticks: the snapshot reads on past
+    /// the advisory, and the ticks make it `Delayed`, not `None`; 10089 ends
+    /// the request. The last trade is stamped by IB's own tick, live or
+    /// delayed, never by when the snapshot landed. The model computation (13,
+    /// or 83 delayed) is the greeks and reads delayed as the equity ids do;
+    /// the bid computation is not read.
     #[tokio::test]
-    async fn an_option_snapshot_takes_the_model_computation_alone() {
-        let items = vec![
-            computation(TickType::BidOption, 0.9),
-            computation(TickType::DelayedModelOption, 0.5),
-            Ok(SubscriptionItem::Data(TickTypes::SnapshotEnd)),
-        ];
-        let snap = read_snapshot(futures_util::stream::iter(items), Duration::from_secs(1))
-            .await
-            .unwrap();
-        assert_eq!(snap.ticks, [83]);
-        let greeks = snap.greeks.unwrap();
-        assert_eq!(
-            (greeks.delta, greeks.iv, greeks.option_price),
-            (Some(0.5), Some(0.3), Some(5.0))
-        );
-        assert_eq!(verdict(&snap), Some(Access::Delayed { late_s: LATE_S }));
+    async fn a_snapshot_read_keeps_ibs_ticks_stamp_model_greeks_and_refusal() {
+        let end = || Ok(SubscriptionItem::Data(TickTypes::SnapshotEnd));
+        let stamp = |tick_type| {
+            Ok(SubscriptionItem::Data(TickTypes::String(TickString {
+                tick_type,
+                value: "1790688600".into(),
+            })))
+        };
+        let last = Snapshot {
+            ticks: vec![4],
+            last: Some(200.0),
+            ..Snapshot::default()
+        };
+        let stamped = Snapshot {
+            last_at: Some(1_790_688_600),
+            ..last.clone()
+        };
+        let delayed = Some(Access::Delayed { late_s: LATE_S });
+        for (case, items, want, tier) in [
+            (
+                "delayed ticks after 10167",
+                vec![
+                    advisory(10167),
+                    tick(TickType::DelayedLast),
+                    tick(TickType::Last),
+                    end(),
+                ],
+                Snapshot {
+                    ticks: vec![68, 4],
+                    refused: Some(10167),
+                    ..last.clone()
+                },
+                delayed,
+            ),
+            (
+                "10089 ends the read",
+                vec![advisory(10089), tick(TickType::Last)],
+                Snapshot {
+                    refused: Some(10089),
+                    ..Snapshot::default()
+                },
+                Some(Access::Refused),
+            ),
+            (
+                "a live stamp",
+                vec![tick(TickType::Last), stamp(TickType::LastTimestamp), end()],
+                stamped.clone(),
+                Some(Access::Realtime),
+            ),
+            (
+                "a delayed stamp",
+                vec![
+                    tick(TickType::Last),
+                    stamp(TickType::DelayedLastTimestamp),
+                    end(),
+                ],
+                stamped,
+                Some(Access::Realtime),
+            ),
+            (
+                "no stamp",
+                vec![tick(TickType::Last)],
+                last,
+                Some(Access::Realtime),
+            ),
+            (
+                "a delayed model computation after the bid's",
+                vec![
+                    computation(TickType::BidOption, 0.9),
+                    computation(TickType::DelayedModelOption, 0.5),
+                    end(),
+                ],
+                Snapshot {
+                    ticks: vec![83],
+                    greeks: Some(Greeks {
+                        iv: Some(0.3),
+                        delta: Some(0.5),
+                        gamma: None,
+                        vega: None,
+                        theta: None,
+                        option_price: Some(5.0),
+                        underlying_price: Some(200.0),
+                    }),
+                    ..Snapshot::default()
+                },
+                delayed,
+            ),
+        ] {
+            let got = read_snapshot(futures_util::stream::iter(items), Duration::from_secs(1))
+                .await
+                .unwrap();
+            assert_eq!(verdict(&got), tier, "{case}");
+            assert_eq!(got, Snapshot { at: got.at, ..want }, "{case}");
+        }
 
         let mut live = Snapshot::default();
         let Ok(SubscriptionItem::Data(tick)) = computation(TickType::ModelOption, 0.4) else {
@@ -3317,16 +3324,10 @@ mod tests {
         assert!(snap.ticks.is_empty(), "letters say nothing of the tier");
     }
 
-    #[test]
-    fn warns_covers_the_2188_advisory_and_the_warning_band() {
-        assert!(warns(&synthesized(2188)));
-        assert!(warns(&synthesized(2104)));
-        assert!(!warns(&synthesized(162)));
-    }
-
-    /// A scan answers its first frame past a warning, IB's 165 among them (a
-    /// bond scan's "N out of M items retrieved" before its rows); a notice
-    /// that is not a warning is the refusal, never an empty list.
+    /// A scan answers its first frame past a warning, IB's 165 (a bond scan's
+    /// "N out of M items retrieved" before its rows) and the 2188 advisory
+    /// among them; a notice that is not a warning is the refusal, never an
+    /// empty list.
     #[tokio::test]
     async fn a_scan_is_its_first_frame_or_the_refusal() {
         let row = |rank| ScannerData {
@@ -3341,6 +3342,7 @@ mod tests {
         assert_eq!(
             ranks(vec![
                 Ok(SubscriptionItem::Notice(synthesized(2104))),
+                Ok(SubscriptionItem::Notice(synthesized(2188))),
                 Ok(SubscriptionItem::Data(vec![row(0), row(1)])),
                 Ok(SubscriptionItem::Data(vec![row(9)])),
             ])
