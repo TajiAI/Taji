@@ -127,6 +127,8 @@ jobs:
           add-job-id-key: false
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.slice == 1 }}
           cache-on-failure: true
+      # rust-cache keeps `target/tmp` as folders without their files, and a test takes a folder there as laid.
+      - run: rm -rf target/tmp
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.152

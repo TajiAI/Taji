@@ -231,6 +231,20 @@ test("every `cargo test` CI or a gate runs is on the test clock, which only next
   expect(unpinned).toEqual(["engine/crates/taji-open/scripts/vendor_live.sh", "plugins/edgar/scripts/python_gate.sh", "plugins/yahoo/scripts/python_gate.sh"]);
 });
 
+test("a job that restores a cache clears its tests' scratch before the heavy tests, which take a folder there as laid", () => {
+  const cached = ["ci", "platforms"].flatMap((file) => {
+    const { jobs } = Bun.YAML.parse(readFileSync(join(REPO, `.github/workflows/${file}.yml`), "utf8")) as { jobs: Record<string, { steps?: { run?: string; uses?: string }[] }> };
+    return Object.entries(jobs).flatMap(([name, { steps = [] }]) => {
+      const [restored, cleared, heavy] = [/rust-cache@/, /^rm -rf target\/tmp$/, /nextest run\b.*--profile heavy/].map((step) => steps.findIndex(({ run = "", uses = "" }) => step.test(uses) || step.test(run)));
+      return restored >= 0 && heavy >= 0 ? [{ job: `${file}.${name}`, cleared: restored < cleared! && cleared! < heavy! }] : [];
+    });
+  });
+  expect(cached).toEqual([
+    { job: "ci.test-linux", cleared: true },
+    { job: "platforms.test-macos", cleared: true },
+  ]);
+});
+
 test("an exported state, store or home reaches no test nextest runs", () => {
   const dir = mkdtempSync(join(tmpdir(), "taji-nextest-"));
   try {

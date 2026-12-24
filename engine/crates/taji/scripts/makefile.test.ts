@@ -23,7 +23,7 @@ function checkout() {
 
 test("a second `FRESH=1 make dev` quits the kernel on target/fresh before it deletes its state", () => {
   checkout();
-  const lines = run("make", "-n", "dev", "FRESH=1", "OUT=out").split("\n");
+  const lines = run("make", "-n", "dev", "FRESH=1", "OUT=out").split(/\r?\n/);
   const quit = lines.findIndex((line) => line.endsWith("out/taji quit"));
   expect(lines[quit]).toMatch(/^\[ ! -e target\/fresh\/state\/wire-token \] \|\| TAJI_STATE_DIR=\S+\/target\/fresh\/state .*TAJI_WIRE=7790 /);
   expect(lines.indexOf("rm -rf target/fresh")).toBeGreaterThan(quit);
