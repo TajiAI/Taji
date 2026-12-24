@@ -146,8 +146,8 @@ The rest (`act`, `setSymbol`, `setView`, the display-zone helpers) are Taji's ow
 - A tile for each rect, in the theme's colours.
 - The `labels` you ask for, boxed in each tile at the largest size that fits and dropped where none does.
 - A tooltip of the `tip` columns of the row under the pointer or the focused tile, printed by each column's unit.
-- Arrow keys that move between tiles, and Enter, Space or a click that calls `onPick(row)`.
-- On a phone, the tooltip docked to the plot's foot, a tap focusing a tile and a tap on the focused one picking.
+- Arrow keys that move between tiles, Home and End that reach the first and the last, and Enter, Space or a click that calls `onPick(row)`.
+- On a phone, the tooltip docked to the plot's foot, a tap focusing a tile, a tap on the focused one picking and a finger drawn across focusing each tile it passes; drawn up or down, it scrolls the page.
 - A place in `GET /read/ui/capture`, since the tiles are DOM.
 
 A `Chart` states what it drew in `data-chart-shapes` as `{"rects", "labels"}`, with `"marks"` where it drew lines, areas, bands or scatter, which `check` reads.

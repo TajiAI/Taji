@@ -6,6 +6,8 @@
   height: 100%;
   overflow: hidden;
   font-variant-numeric: tabular-nums;
+  /* A finger drawn across is the chart's. */
+  touch-action: pan-y pinch-zoom;
 }
 
 .chart-tile {

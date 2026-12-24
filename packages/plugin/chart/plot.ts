@@ -62,12 +62,13 @@ export function nearest(tiles: readonly Box[], from: number, dir: "left" | "righ
   return best.at;
 }
 
-/** The scatter point an arrow key moves to from `tiles[from]`, -1 past the last: left and right walk the points in x order, up
- *  and down in y order, so every point is reached, one inside a rect or under another too. */
-export function step(tiles: readonly Tile[], from: number, dir: "left" | "right" | "up" | "down"): number {
-  const across = dir === "left" || dir === "right";
+/** The scatter point a key moves to from `tiles[from]`, -1 past the last: left and right walk the points in x order, up
+ *  and down in y order, so every point is reached, one inside a rect or under another too; `first` and `last` are the ends across. */
+export function step(tiles: readonly Tile[], from: number, dir: "left" | "right" | "up" | "down" | "first" | "last"): number {
+  const across = dir !== "up" && dir !== "down";
   const key = (t: Tile) => (across ? [t.x0 + t.x1, t.y0 + t.y1] : [t.y0 + t.y1, t.x0 + t.x1]) as [number, number];
   const order = tiles.flatMap((t, at) => (t.dot ? [at] : [])).sort((a, b) => key(tiles[a]!)[0] - key(tiles[b]!)[0] || key(tiles[a]!)[1] - key(tiles[b]!)[1] || a - b);
+  if (dir === "first" || dir === "last") return order.at(dir === "first" ? 0 : -1)!;
   return order[order.indexOf(from) + (dir === "right" || dir === "down" ? 1 : -1)] ?? -1;
 }
 
