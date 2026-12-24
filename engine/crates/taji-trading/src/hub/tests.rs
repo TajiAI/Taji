@@ -19454,6 +19454,7 @@ fn at_refuses_lookahead_and_cuts_at_knowable() {
         hub.got(&unheld_past, &alpaca()).block(),
         Err(ReadError::Lookahead { .. })
     ));
+    assert!(vendor.asked().is_empty(), "{:?}", vendor.asked());
     let refused = ReadError::Lookahead {
         at: 0,
         to: 1,
