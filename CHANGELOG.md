@@ -26,6 +26,7 @@ Fixes since 0.5.3. Orders, brackets and exits work as in 0.5.3, but for Interact
 - Where a venue never answers for an exit, check that account's orders there. Until you do, arming the plan again can send a second exit over the same shares, closing the position from Taji can be refused, and a moved stop can read Working with nothing resting.
 - Quitting or crashing while a bracket's entry is on its way can bring its ticket back at the next start, ready to send: check the venue first. One while an order is being moved can leave the moved order working with no plan over it.
 - A bracket that replaces a resting entry cancels that entry first; where the bracket is then refused, neither is left working.
+- Databento's futures priced in cents or in points of a face value (corn, wheat, soybeans, cattle, the 10-year note) read a point value 100 times too large, and so does any profit, loss or risk Taji works out from it.
 - An IBKR option chain on a future that an earlier version stored shows no multiplier until it is read again.
 - A 4h bar built from 1h bars with an hour missing does not say so.
 
@@ -609,5 +610,6 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
+[0.5.4]: https://github.com/TajiAI/Taji/releases/tag/v0.5.4
 [0.5.3]: https://github.com/TajiAI/Taji/releases/tag/v0.5.3
 [0.5.1]: https://github.com/TajiAI/Taji/releases/tag/v0.5.1
