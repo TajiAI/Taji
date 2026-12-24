@@ -127,7 +127,7 @@ taji-robinhood-reads = { workspace = true }
 # A gateway source's plugin for the kernel's tests: its rows, its fake gateway and the source's test values.
 taji-ibkr = { workspace = true, features = ["fake"] }
 # `hub::read`'s answer checked against the read contract's schema fixture.
-jsonschema = { version = "0.66", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 
 # The instants a gateway source's test ticks and snapshots carry.
 time = "0.3"

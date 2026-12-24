@@ -281,10 +281,10 @@
  },
  {
   "crate": "openssl-src",
-  "version": "300.6.1+3.6.3",
-  "name": "OpenSSL 3.6.3 (openssl-src 300.6.1+3.6.3, statically linked on Linux)",
+  "version": "400.1.0+4.1.0",
+  "name": "OpenSSL 4.1.0 (openssl-src 400.1.0+4.1.0, statically linked on Linux)",
   "repo": "https://github.com/openssl/openssl",
-  "commit": "aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f",
+  "commit": "2f4e3a5fec05394068cfa7379890ab552483a8a6",
   "path": "LICENSE.txt",
   "file": "openssl/openssl-LICENSE.txt",
   "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
@@ -331,30 +331,30 @@
  },
  {
   "crate": "jsonschema-graph",
-  "version": "0.66.1",
-  "name": "jsonschema-graph 0.66.1",
+  "version": "0.67.0",
+  "name": "jsonschema-graph 0.67.0",
   "repo": "https://github.com/Stranger6667/jsonschema",
-  "commit": "0399b89fe0145d6be90492f513d6319b44d479bf",
+  "commit": "fbaca1d845dd9a5e74c61c6c87546c6fbe01bc0b",
   "path": "LICENSE",
   "file": "crates/jsonschema-graph-LICENSE",
   "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038"
  },
  {
   "crate": "jsonschema-regex",
-  "version": "0.66.1",
-  "name": "jsonschema-regex 0.66.1",
+  "version": "0.67.0",
+  "name": "jsonschema-regex 0.67.0",
   "repo": "https://github.com/Stranger6667/jsonschema",
-  "commit": "0399b89fe0145d6be90492f513d6319b44d479bf",
+  "commit": "fbaca1d845dd9a5e74c61c6c87546c6fbe01bc0b",
   "path": "LICENSE",
   "file": "crates/jsonschema-regex-LICENSE",
   "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038"
  },
  {
   "crate": "jsonschema-value",
-  "version": "0.66.1",
-  "name": "jsonschema-value 0.66.1",
+  "version": "0.67.0",
+  "name": "jsonschema-value 0.67.0",
   "repo": "https://github.com/Stranger6667/jsonschema",
-  "commit": "0399b89fe0145d6be90492f513d6319b44d479bf",
+  "commit": "fbaca1d845dd9a5e74c61c6c87546c6fbe01bc0b",
   "path": "LICENSE",
   "file": "crates/jsonschema-value-LICENSE",
   "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038"
@@ -378,10 +378,10 @@
  },
  {
   "crate": "mxc-sdk",
-  "version": "1.2.0",
-  "name": "mxc-sdk 1.2.0",
+  "version": "1.3.0",
+  "name": "mxc-sdk 1.3.0",
   "repo": "https://github.com/microsoft/mxc",
-  "commit": "d666552e8d88074f337ac522973341221f5f15cb",
+  "commit": "6ed7dd96129b1acce9abcf612a353e5ef93cf20c",
   "path": "LICENSE.md",
   "file": "crates/mxc-sdk-LICENSE.md",
   "sha256": "d9a1b1e30d633d5732ea18e3cba9538d293ebc53e1a9e4e96ab739e0c5c4f1cb"

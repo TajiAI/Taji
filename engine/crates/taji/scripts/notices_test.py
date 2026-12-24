@@ -224,7 +224,7 @@ class Notices(unittest.TestCase):
 
     def test_duckdb_and_openssl_notices_are_appended_to_the_kernel(self):
         text = self.run_notices()
-        for want in ["Copyright 2021-2026 Stichting DuckDB Foundation", "zstd (DuckDB", "OpenSSL 3.6.3", "Apache License"]:
+        for want in ["Copyright 2021-2026 Stichting DuckDB Foundation", "zstd (DuckDB", "OpenSSL 4.1.0", "Apache License"]:
             self.assertIn(want, text)
         self.assertRegex(text, r"DuckDB v[\d.]+ \(bin/taji\)")
 

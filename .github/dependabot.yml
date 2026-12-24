@@ -22,6 +22,10 @@ updates:
       - /plugins/taji-orderflow
     schedule:
       interval: weekly
+    # `ibapi` hands out `time-tz` 2's types.
+    ignore:
+      - dependency-name: "time-tz"
+        update-types: ["version-update:semver-major"]
     groups:
       cargo:
         patterns: ["*"]
