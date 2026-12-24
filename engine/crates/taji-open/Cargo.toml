@@ -136,5 +136,26 @@ required-features = ["paper-drills"]
 name = "lifecycle_drill"
 required-features = ["paper-drills"]
 
+# Its tests need the vendor, so a build of every test leaves it out; `--test <name>` runs it.
+[[test]]
+name = "robinhood_agentic_live"
+test = false
+
+[[test]]
+name = "tier_native_live"
+test = false
+
+[[test]]
+name = "tradestation_groups_live"
+test = false
+
+[[test]]
+name = "vendor_live"
+test = false
+
+[[test]]
+name = "yahoo_forex_live"
+test = false
+
 [lints]
 workspace = true

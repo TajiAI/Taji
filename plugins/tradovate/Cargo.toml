@@ -38,5 +38,14 @@ tempfile.workspace = true
 # A test login's fields, handed to its table.
 zeroize = "1.9"
 
+# Its tests need the vendor, so a build of every test leaves it out; `--test <name>` runs it.
+[[test]]
+name = "chain_live"
+test = false
+
+[[test]]
+name = "tiers_live"
+test = false
+
 [lints]
 workspace = true

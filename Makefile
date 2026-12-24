@@ -66,6 +66,7 @@ check:
 	cargo build --locked -p taji-open
 	cargo fmt --all --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
+	cargo clippy --locked --workspace --test '*live' -- -D warnings
 	cargo test --locked --no-fail-fast --workspace
 	cd substrate && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --no-fail-fast --workspace
 	for d in plugins/outsider plugins/keyed; do (cd $$d && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings) || exit 1; done

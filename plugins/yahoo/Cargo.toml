@@ -35,5 +35,10 @@ taji-trading = { path = "../../engine/crates/taji-trading", features = ["test-su
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"] }
 
+# Its tests need the vendor, so a build of every test leaves it out; `--test <name>` runs it.
+[[test]]
+name = "live"
+test = false
+
 [lints]
 workspace = true

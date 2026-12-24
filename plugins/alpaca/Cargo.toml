@@ -55,5 +55,38 @@ tokio = { workspace = true, features = ["net", "test-util"] }
 wiremock.workspace = true
 zeroize = "1.9"
 
+# Its tests need the vendor, so a build of every test leaves it out; `--test <name>` runs it.
+[[test]]
+name = "calendar_live"
+test = false
+
+[[test]]
+name = "contract_book_live"
+test = false
+
+[[test]]
+name = "corporate_actions_live"
+test = false
+
+[[test]]
+name = "crypto_bars_live"
+test = false
+
+[[test]]
+name = "crypto_option_live"
+test = false
+
+[[test]]
+name = "live"
+test = false
+
+[[test]]
+name = "snapshots_live"
+test = false
+
+[[test]]
+name = "ticks_live"
+test = false
+
 [lints]
 workspace = true

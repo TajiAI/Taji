@@ -21,6 +21,7 @@ Rust, in the repo root, `substrate/`, `substrate/taji-sdk/`, `plugins/outsider` 
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --test '*live' -- -D warnings  # the vendors' live suites, which no build of every test includes
 ```
 
 A change touching `cfg(windows)` or `cfg(unix)` code, or a test using unix-only items, also runs `cargo xwin clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings` (cargo-xwin, with the LLVM `stage.sh` names), as CI's Windows clippy may not run.

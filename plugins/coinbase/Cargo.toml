@@ -24,5 +24,10 @@ taji-live = { path = "../../substrate/taji-live" }
 tokio = { workspace = true, features = ["net", "test-util"] }
 wiremock.workspace = true
 
+# Its tests need the vendor, so a build of every test leaves it out; `--test <name>` runs it.
+[[test]]
+name = "live"
+test = false
+
 [lints]
 workspace = true
