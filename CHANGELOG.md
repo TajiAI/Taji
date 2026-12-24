@@ -31,6 +31,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - Three products your agent and plugins read. Wire 0.13.0, additive: `GET /get/estimates`, `/get/ratings` and `/get/transcripts`, and `constituents` answers a fund's holdings by its symbol. `data/coverage/<class>` lists a product no provider holds a past of, as `today`.
 - Plugin SDK, unversioned while 0.x: `taji-plugin`'s `releases::Event` carries `measure` (a figure's unit, `Measure`), with `Event::counted` and `events_asked`; `filings` gains `insider_kind`, `untitled_role`, `holdings_change`, `disclosed_kind` and `person`, the words an insider's or a member of Congress's trade is served in.
 - What you or your agent make in Taji from this release on (a view, a pane, a backend, an indicator, a playbook, a desk) opens in every later one: every build is tested on the ones each release left. A plugin your agent wrote is asked for its `taji` range at its write alone, so no update stops one already stored; a view of a later Taji is kept as it is, and its pane says so. Wire 0.13.0, additive: a view's props take `v`.
+- **Edit in ticket** (⌘E) on an order waiting for your approval puts it in your ticket, yours to change and send. An order you decline, or one that expires or is refused, says so in a notice with **Open in ticket**, and the ticket says whether each leg of a spread opens or closes. Wire 0.13.0, additive: `POST /verb/approvals/<id>/edit`, and an approval's `editable`.
 
 ### Changed
 

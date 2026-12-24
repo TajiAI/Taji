@@ -108,6 +108,8 @@ export type Scene = {
   noView?: true;
   /** A `draft/stage` or `draft/edit` post seats the draft and ticket it leaves in the tree under a new `rev`, as the kernel does; a `draft/place` naming the ticket's `rev` on a draft that `replaces` a working order removes that order and clears both, and one naming another is the kernel's refusal. */
   seat?: true;
+  /** What `approvals/<id>/edit` leaves in the ticket's account, by approval: its draft and ticket. */
+  taken?: Record<string, Tree>;
   /** With `seat`, an option's or a spread's stage and edit are priced off the scene's chain rows, and `draft/clear` clears (`legs.ts`). */
   legs?: true;
   /** Quotes streams that fall behind: each symbol's stream first frames this stale day over the scene's, then
@@ -705,7 +707,8 @@ const parked = (id: string, route: string, body: unknown, account: string | null
   parked_at: NOW - 2 * 60,
   expires_at: NOW + 58 * 60,
   missed: "An hour passed before this was approved; nothing was sent",
-  by: null,
+  editable: route.endsWith("/draft/place"),
+  by: null as components["schemas"]["Approval"]["by"],
   result: null,
   agent,
   client: null as components["schemas"]["ClientRef"] | null,
@@ -838,6 +841,8 @@ function approvalsReason(): Tree {
 
 /** The outside agent's sell past the position in `approvalsAgents`. */
 const FLIPPED = "01a1d1b3-aa55-76d7-a9a4-0000000000e1";
+/** Its paper SPY buy. */
+const SPY_ASKED = "01a1d1b3-aa55-76d7-a9a4-0000000000e2";
 
 /** Three who ask at once: an outside agent's AAPL sell past the position, parked 42 minutes, the chat's live buy, and
  *  another outside agent's paper buy with 6 minutes left. */
@@ -847,7 +852,7 @@ function approvalsAgents(): Tree {
   const outside = (name: string, session: string) => ({ name, title: null, version: "2.1.0", mark: null, session });
   const why = "Approvals are on for this live account.";
   const flip = parkedOrder("AAPL", FLIPPED, `trading/${LIVE}/draft/place`, {}, LIVE, "AAPL · SELL · LIMIT 185.00 · 150 shares · DAY", AAPL_PREVIEW, null, why, AAPL_FLIP);
-  const spy = parkedOrder("SPY", "01a1d1b3-aa55-76d7-a9a4-0000000000e2", `trading/${PAPER}/draft/place`, {}, PAPER, "SPY · BUY · MARKET · 5 shares · DAY", null, null, "Approvals are on for this account.", SPY_STAKES);
+  const spy = parkedOrder("SPY", SPY_ASKED, `trading/${PAPER}/draft/place`, {}, PAPER, "SPY · BUY · MARKET · 5 shares · DAY", null, null, "Approvals are on for this account.", SPY_STAKES);
   return {
     ...tree,
     approvals: [
@@ -4637,6 +4642,24 @@ const TICKET: Tree = {
   } satisfies DraftNode,
 };
 
+/** `approvalsAgents`' first order in its live account's ticket, the user's own. */
+const flippedTicket = (): Tree => ({
+  [`trading/${LIVE}/ticket`]: {
+    ...(TICKET[`trading/${PAPER}/ticket`] as TicketNode),
+    header: "AAPL · Sell limit",
+    prices: { entry: "185.00", ...priced(185, [], 150, shares(PAPER_EQUITY)), funds_pct: null },
+    route: { account: LIVE, alias: "Alpaca live ····00009", live: true, rule: "auto", why: "the account it was asked on", fee: "0" },
+    stats: [{ label: "Quantity", value: "150 shares", basis: "as asked" }],
+    disposition: { chip: "ADVISORY · CLEAR", tone: "ok", note: "150 shares, nothing refuses it" },
+    send: "Sell 150 AAPL limit 185.00",
+  } satisfies TicketNode,
+  [`trading/${LIVE}/draft`]: { ...(TICKET[`trading/${PAPER}/draft`] as DraftNode), symbol: "equity:AAPL", side: "Sell", qty: "150", pairs: [] } satisfies DraftNode,
+});
+/** `approvalsAgents` while the live account's ticket holds a draft of the user's. */
+const agentsFull = (): Tree => ({ ...approvalsAgents(), ...flippedTicket() });
+/** `approvalsAgents`, the first declined. */
+const agentsDeclined = () => (approvalsAgents().approvals as ReturnType<typeof parked>[]).map((one) => (one.id === FLIPPED ? { ...one, state: "declined", by: "page" as const } : one));
+
 /** AAPL's quote as SPY's is answered: the ticket's bid and ask halves read it. */
 const AAPL_QUOTE: Tree = {
   "get/quotes?symbols=equity:AAPL": quoteBody("AAPL", "equity", { price: "185.22", size: "100" }, { bid: "185.21", ask: "185.23", bid_size: "300", ask_size: "200" }),
@@ -6329,7 +6352,7 @@ export const SCENES: Scene[] = [
   },
   {
     id: "phone-approve-late",
-    title: "The deep link to an outside agent's sell past the position on a late quote: claude-code, outside agent, Live, the position row first and in red, the price now marked D, Estimated 42 min ago, no fill line, 18 min left over Place order",
+    title: "The deep link to an outside agent's sell past the position on a late quote: claude-code, outside agent, Live, the position row first and in red, the price now marked D, Estimated 42 min ago, no fill line, 18 min left over Place order, Edit in ticket and Decline",
     url: `?view=desk&approve=${FLIPPED}`,
     get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
     quoteLate: { AAPL: { provider: "yahoo", delay_s: 900 } },
@@ -6339,8 +6362,31 @@ export const SCENES: Scene[] = [
     phone: { booted: true },
   },
   {
+    id: "phone-approve-full",
+    title: "codex-cli's paper SPY buy while the paper ticket, off the live desk shown, holds a draft: Edit in ticket dimmed between Place order and Decline, and tapped it says so on the card",
+    url: `?view=desk&approve=${SPY_ASKED}`,
+    get tree() { return { ...approvalsAgents(), [`trading/${PAPER}/ticket`]: TICKET[`trading/${PAPER}/ticket`], [`trading/${PAPER}/draft`]: TICKET[`trading/${PAPER}/draft`], "agent/adapters": AGENT_ON }; },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+    click: { at: '[data-eid="approvals.edit"]' },
+  },
+  {
+    id: "phone-declined",
+    title: "That sell declined on another device: a notice, Declined, the order's sentence and Open in ticket",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    get frames() { return [{ event: "changed" as const, path: "approvals", set: { approvals: agentsDeclined() } }]; },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+    press: ["Not now"],
+  },
+  {
     id: "phone-approve-expired",
-    title: "The deep link to an approval whose session ended: the same card, Regular hours ended before this was approved and Done",
+    title: "The deep link to an approval whose session ended: the same card, Regular hours ended before this was approved, Open in ticket and Done",
     url: `?view=desk&approve=${FLIPPED}`,
     get tree() { return { ...approvalsAgents(), approvals: agentsEnded(), "agent/adapters": AGENT_ON }; },
     width: 390,
@@ -6702,13 +6748,35 @@ export const SCENES: Scene[] = [
   },
   {
     id: "approvals-agents",
-    title: "Three who ask at once: claude-code, tagged an outside agent, its AAPL sell open with Live, the position row first and in red, Estimated 42 min ago and no fill line, 18 min left; under it Claude Code's buy and codex-cli's paper SPY buy with 6 min left, each folded to its stage, its name, its minutes left and its sentence",
+    title: "Three who ask at once: claude-code, tagged an outside agent, its AAPL sell open with Live, the position row first and in red, Estimated 42 min ago and no fill line, 18 min left, Edit in ticket between Decline and Place order; under it Claude Code's buy and codex-cli's paper SPY buy with 6 min left, each folded to its stage, its name, its minutes left and its sentence",
     url: "?view=desk",
     get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
   },
   {
+    id: "approvals-taken",
+    title: "That sell's ⌘E, as its Edit in ticket: the order in its live account's ticket, AAPL sell limit 185.00 for 150, the next request open and no notice of a decline",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    get taken() { return { [FLIPPED]: flippedTicket() }; },
+    key: "Meta+e",
+  },
+  {
+    id: "approvals-full",
+    title: "The same with a draft in its account's ticket: Edit in ticket dimmed, and pressed it says so on the card",
+    url: "?view=desk",
+    get tree() { return { ...agentsFull(), "agent/adapters": AGENT_ON }; },
+    click: { at: '[data-eid="approvals.edit"]' },
+  },
+  {
+    id: "approvals-declined",
+    title: "That sell declined: a notice under the next request, Declined, the order's sentence and Open in ticket",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    get frames() { return [{ event: "changed" as const, path: "approvals", set: { approvals: agentsDeclined() } }]; },
+  },
+  {
     id: "approvals-ended",
-    title: "The open card's session over while it is on screen: it keeps its place, Regular hours ended before this was approved and Done where the buttons were, 2 requests awaiting approval folded under it",
+    title: "The open card's session over while it is on screen: it keeps its place, Regular hours ended before this was approved, Open in ticket and Done where the buttons were, 2 requests awaiting approval folded under it",
     url: "?view=desk",
     get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
     get frames() { return [{ event: "changed" as const, path: "approvals", set: { approvals: agentsEnded() } }]; },

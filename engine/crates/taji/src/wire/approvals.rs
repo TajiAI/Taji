@@ -150,6 +150,25 @@ pub enum State {
 }
 
 /// An act the agent's token asked for that a row's gate holds for a person.
+#[derive(Serialize, JsonSchema)]
+#[schemars(rename = "Approval")]
+pub struct Served<'a> {
+    #[serde(flatten)]
+    approval: &'a Approval,
+    /// Whether `approvals/<id>/edit` would take its order as it stands, into a ticket that holds none.
+    editable: bool,
+}
+
+impl<'a> From<&'a Approval> for Served<'a> {
+    fn from(approval: &'a Approval) -> Self {
+        Self {
+            approval,
+            editable: approval.order_unsent().is_ok(),
+        }
+    }
+}
+
+/// What is held of a [`Served`] approval.
 #[derive(Clone, Serialize, JsonSchema)]
 pub struct Approval {
     /// The approval's id, a UUID.
@@ -365,7 +384,7 @@ impl From<&Reply> for ApprovalResult {
 
 /// Every approval pending and each that went final in the last hour, in the order they parked.
 #[derive(Serialize, JsonSchema)]
-pub struct ApprovalList<'a>(pub &'a [Approval]);
+pub struct ApprovalList<'a>(pub Vec<Served<'a>>);
 
 /// What a parked act holds: its route, the body it is sent with, the account
 /// it acts on and what the card shows of it.
@@ -681,7 +700,7 @@ impl Approvals {
         approval.state = State::Declined;
         approval.by = Some(by);
         approval.ended_at = Some(now);
-        let answer = Reply::of(200, &*approval);
+        let answer = Reply::of(200, &Served::from(&*approval));
         let account = approval.account.clone();
         drop(held);
         self.changed([&account]);
@@ -704,25 +723,16 @@ impl Approvals {
             let Some(approval) = held.iter_mut().find(|a| a.id.to_string() == id) else {
                 return unknown(id);
             };
-            let (Some(at), Some(account)) = (&approval.order, &approval.account) else {
-                let why = format_args!("approval {id} holds no order for a ticket");
-                return Reply::refusal(Code::BadAsk, why);
+            let (account, mut seating) = match approval.order_unsent() {
+                Ok(held) => held,
+                Err(refused) => return refused,
             };
-            if !approval.unsent() {
-                return approval.stands();
-            }
-            let seating = match at {
-                OrderAt::Moving => return approval.stands(),
-                OrderAt::Ticket(rev) => Seating::Rev(*rev),
-                OrderAt::Card(order) => {
-                    let mut order = order.clone();
-                    let session = Ends::session(&order.kind(), approval.parked_at);
-                    if session.is_some_and(|ends| ends.at <= now) {
-                        order.session = None;
-                    }
-                    Seating::Order(order)
+            if let Seating::Order(order) = &mut seating {
+                let session = Ends::session(&order.kind(), approval.parked_at);
+                if session.is_some_and(|ends| ends.at <= now) {
+                    order.session = None;
                 }
-            };
+            }
             let route = format!("trading/{account}/{}", super::DRAFT_SEAT_BUILT);
             (route, approval.order.replace(OrderAt::Moving), seating)
         };
@@ -744,7 +754,7 @@ impl Approvals {
             approval.by = Some(by);
             approval.ended_at = Some(now);
         }
-        let answer = Reply::of(200, &*approval);
+        let answer = Reply::of(200, &Served::from(&*approval));
         let account = approval.account.clone();
         drop(held);
         self.changed([&account]);
@@ -756,10 +766,11 @@ impl Approvals {
     pub fn read(&self, id: Option<&str>, now: i64) -> Reply {
         let held = self.lock(now);
         match id {
-            None => Reply::of(200, &ApprovalList(&held)),
-            Some(id) => (held.iter())
-                .find(|a| a.id.to_string() == id)
-                .map_or_else(|| unknown(id), |approval| Reply::of(200, approval)),
+            None => Reply::of(200, &ApprovalList(held.iter().map(Served::from).collect())),
+            Some(id) => (held.iter()).find(|a| a.id.to_string() == id).map_or_else(
+                || unknown(id),
+                |approval| Reply::of(200, &Served::from(approval)),
+            ),
         }
     }
 
@@ -916,6 +927,28 @@ impl Approval {
             }
             (State::Approved | State::Done, _) => false,
         }
+    }
+
+    /// Its account and the order [`Approvals::edit`] would seat there: refused where it holds none,
+    /// for one sent or [`Self::moving`], and for one that walks its price, which no ticket shows.
+    fn order_unsent(&self) -> Result<(&str, Seating), Reply> {
+        let (Some(at), Some(account)) = (&self.order, &self.account) else {
+            let why = format_args!("approval {} holds no order for a ticket", self.id);
+            return Err(Reply::refusal(Code::BadAsk, why));
+        };
+        if !self.unsent() {
+            return Err(self.stands());
+        }
+        let seating = match at {
+            OrderAt::Moving => return Err(self.stands()),
+            OrderAt::Ticket(rev) => Seating::Rev(*rev),
+            OrderAt::Card(order) if order.chase.is_some() => {
+                let why = "the order walks its price, which the ticket does not show";
+                return Err(Reply::refusal(Code::BadAsk, why));
+            }
+            OrderAt::Card(order) => Seating::Order(order.clone()),
+        };
+        Ok((account, seating))
     }
 
     /// 409 `state`, the state it is in: an expired one's with what ended, one
@@ -1345,6 +1378,8 @@ mod tests {
             };
             let (stood, repeat) = (read(t0), again(t0));
             assert_eq!(stood.1["state"], state);
+            let mut going = stood.clone();
+            going.1["editable"] = json!(false);
             let moving = |route: &str, seating: &Value, by: Scope| {
                 assert_eq!(
                     (route, by),
@@ -1364,7 +1399,7 @@ mod tests {
                 ] {
                     assert_eq!(said(&reply), (409, refusal.clone()), "{state}: {what}");
                 }
-                assert_eq!(read(late), stood, "{state}: neither expired nor forgotten");
+                assert_eq!(read(late), going, "{state}: neither expired nor forgotten");
                 assert_eq!(again(late), repeat, "{state}: asked for again");
             };
             let full = Reply::refusal(Code::DraftOccupied, "full");
@@ -1414,6 +1449,68 @@ mod tests {
             Reply::json(202, &json!({ "intent_id": rev }))
         });
         stays("done");
+    }
+
+    /// `editable` is what an edit would answer: an order waiting, declined, expired or refused is
+    /// taken, and one sent, being sent, walking its price or no order at all is not.
+    #[test]
+    fn an_approval_is_editable_where_an_edit_would_be_taken() {
+        let t0 = 1_800_000_000;
+        let price = rust_decimal::Decimal::new(1250, 2);
+        let item = "equity:RKLB".parse().expect("an item");
+        let buy = taji_brokerage::intent::Side::Buy;
+        let order = Draft::human(item, price, price, buy);
+        let mut walks = order.clone();
+        walks.chase = Some(taji_brokerage::intent::Chase {
+            every_secs: 5,
+            step: rust_decimal::Decimal::new(1, 2),
+            cap: price,
+            then: taji_brokerage::intent::ChaseEnd::Hold,
+        });
+        let card = |order: &Draft| Some(OrderAt::Card(Box::new(order.clone())));
+        let refused = |code: Code| Some(Reply::refusal(code, "nothing was sent"));
+        let sent = Reply::json(202, &json!({ "intent_id": Uuid::from_u128(1) }));
+        for (what, held, answered, at, editable) in [
+            ("waiting", card(&order), None, t0, true),
+            (
+                "staged",
+                Some(OrderAt::Ticket(Uuid::from_u128(9))),
+                None,
+                t0,
+                true,
+            ),
+            ("expired", card(&order), None, t0 + APPROVAL_LIFE, true),
+            ("refused", card(&order), refused(Code::StaleDraft), t0, true),
+            (
+                "going out",
+                card(&order),
+                refused(Code::InFlight),
+                t0,
+                false,
+            ),
+            ("sent", card(&order), Some(sent), t0, false),
+            ("walks its price", card(&walks), None, t0, false),
+            ("no order", None, None, t0, false),
+        ] {
+            let approvals = Approvals::new(Stamper::booted());
+            let parks = Parked { held, ..parked() };
+            let id = body(&approvals.park(parks, false, t0))["approval"]
+                .as_str()
+                .expect("an id")
+                .to_string();
+            if let Some(answer) = answered {
+                approvals.approve(&id, Scope::Page, t0, |_, _, _| answer);
+            }
+            let read = body(&approvals.read(Some(&id), at));
+            let taken = approvals.edit(&id, Scope::Page, at, |_, _, _| {
+                Reply::json(200, &json!({ "rev": Uuid::from_u128(9) }))
+            });
+            assert_eq!(
+                (&read["editable"], taken.status == 200),
+                (&json!(editable), editable),
+                "{what}: {read}"
+            );
+        }
     }
 
     /// An approval ends an hour after it parks, or sooner the end of the session its order is for:

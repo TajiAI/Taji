@@ -1,11 +1,12 @@
 // One approval, drawn the same wherever Taji asks, read top down: who asks, the kernel's sentence on what is at stake,
-// live or paper with the account, what it does to the position, its other rows, then the act's own block, the agent's
+// live or paper with a live account's name, what it does to the position, its other rows, then the act's own block, the agent's
 // reason, why it is the user's, and a foot whose primary says the act. Taji glass like every float in the stack (`card`)
 // and the conversation (`row`), the kit's sheet on the phone (`sheet`); presentational, every word and figure the
 // kernel's (`Stakes`). A live act that keeps acting unasked (`standing`) takes two presses, and no press answers what has
-// only just come up (`READ_MS`). An act whose time ran out (`ended`) keeps its place, its buttons gone.
+// only just come up (`READ_MS`). An act whose time ran out (`ended`) keeps its place, its answers gone.
+import { tipKeys } from "@taji/kit/shell/keymap";
 import { useCallback, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { AccountFace, accountName, StageTag } from "@taji/kit/book/AccountFace";
+import { AccountFace, StageTag } from "@taji/kit/book/AccountFace";
 import { Button } from "@taji/kit/liquikit/button";
 import Float from "@taji/kit/ui/Float";
 import LiveMark from "@taji/kit/ui/LiveMark";
@@ -39,6 +40,8 @@ export type ApprovalCardProps = {
   busy: boolean;
   refused: ReactNode;
   blocked: { line: ReactNode; describe: object; refused: boolean } | null;
+  /** Its order into the ticket by hand, offered while the kernel would take it: `full` why the ticket has no room now. */
+  edit?: { full: string | null; onEdit: () => void } | null;
   /** How it ended, or why it can no longer be sent: its buttons give way to Done. */
   ended: string | null;
   onApprove: () => void;
@@ -108,13 +111,6 @@ function useScrolls() {
   return [body, scrolls] as const;
 }
 
-/** The account beside its stage: a live one always, else where the sentence does not name it already. */
-function Account({ account, stakes }: { account: AccountRow | string | null; stakes: Stakes }) {
-  if (account === null || stakes.side === "sim") return null;
-  if (typeof account === "string") return account;
-  return stakes.side === "live" || !stakes.sentence.includes(accountName(account)) ? <AccountFace row={account} /> : null;
-}
-
 /** The kernel's rows, what the order does to the position first. */
 const ordered = (rows: Stakes["details"]) => [...rows.filter((row) => row.label === "Position"), ...rows.filter((row) => row.label !== "Position")];
 
@@ -158,12 +154,28 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       Decline
     </Button>
   );
+  // Off, it still takes focus and a press, which say why: `disabled` would say nothing to a key or a finger.
+  const edit = props.edit && (
+    <Button
+      size={size}
+      block={sheet}
+      data-eid="approvals.edit"
+      disabled={ended === null && busy}
+      aria-disabled={props.edit.full !== null}
+      data-tip={props.edit.full ?? undefined}
+      {...tipKeys("editOrder")}
+      onClick={props.edit.onEdit}
+    >
+      {ended === null ? "Edit in ticket" : "Open in ticket"}
+    </Button>
+  );
   const foot =
     ended !== null ? (
       <div className="ask-foot" onClickCapture={onClickCapture}>
         <p className="ask-ended" role="status" data-eid="approvals.ended">
           {ended}
         </p>
+        {edit}
         <Button size={size} block={sheet} data-eid="approvals.done" onClick={props.onDone}>
           Done
         </Button>
@@ -184,11 +196,13 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         {sheet ? (
           <>
             {primary}
+            {edit}
             {decline}
           </>
         ) : (
           <span className="ask-acts">
             {decline}
+            {edit}
             {primary}
           </span>
         )}
@@ -221,7 +235,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         </p>
         <div className="ask-acct">
           {level === "standing" ? <LiveMark eid="approvals.live" /> : stakes.side && <StageTag live={stakes.side === "live"} sim={stakes.side === "sim"} />}
-          <Account account={account} stakes={stakes} />
+          {/* The sentence names any other. */}
+          {stakes.side === "live" && account !== null && (typeof account === "string" ? account : <AccountFace row={account} />)}
         </div>
       </div>
       <div ref={body} className="ask-body" role="group" tabIndex={scrolls ? 0 : undefined} aria-label={scrolls ? `${stakes.verb}: details` : undefined}>

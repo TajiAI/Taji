@@ -29987,6 +29987,7 @@ async fn an_order_goes_to_the_ticket_whole_or_not_at_all() {
     let why = "the order walks its price, which the ticket does not show";
     let refusal = json!({ "error": "bad_ask", "reason": why });
     assert_eq!(edits(&walks), (400, refusal));
+    assert_eq!(approval(addr, &walks)["editable"], false);
     assert_eq!(model.draft(), None);
     let (status, sent) = post_as(addr, HAND, &approve(&walks), "");
     assert_eq!(status, 202, "it waited on: {sent}");

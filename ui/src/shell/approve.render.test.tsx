@@ -1,7 +1,7 @@
 // The approval's deep link (`Approvals.tsx`): on the phone a page opened at `?approve=<id>` shows that approval's card in
 // the sheet once `boot()` has dropped the query; its primary says the act and posts once, and none while the link is down; an act that was
 // approved and then refused says it was not sent; an id no longer listed says so; at window width nothing opens.
-import { answered, registerDom } from "@taji/kit/test/dom";
+import { answered, registerDom, until } from "@taji/kit/test/dom";
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 
 const ID = "01a1d1b3-aa55-76d7-a9a4-0000000000a1";
@@ -40,6 +40,7 @@ const ROW = {
   parked_at: NOW - 2 * 60,
   expires_at: NOW + 58 * 60,
   missed: "Regular hours ended before this was approved; nothing was sent",
+  editable: false,
   by: null,
   result: null,
   agent: { session: "s1", agent: "claude", name: "Claude Code" },
@@ -82,6 +83,8 @@ beforeEach(() => {
     const path = String(input);
     if (path === "/read/approvals") return Response.json(rows);
     if (path === "/read/link") return Response.json(LINK);
+    if (path === "/read/ui") return Response.json({ stage: "live" });
+    if (path === `/read/trading/${LIVE}/draft`) return Response.json(null);
     posts.push(path);
     return new Promise((done) => (land = () => done(answer())));
   }) as typeof fetch;
@@ -128,6 +131,22 @@ test("Approve posts once: a second tap while it waits posts nothing", async () =
   expect(posts).toEqual([`/verb/approvals/${ID}/approve`]);
   expect(sheet()!.querySelector('[data-eid="approvals.decline"]')!.hasAttribute("disabled")).toBe(true);
   await act(async () => land());
+});
+
+test("an editable order's sheet draws Edit in ticket between its primary and Decline, then Open in ticket once it ended; taken, the sheet closes", async () => {
+  rows = [{ ...ROW, editable: true }];
+  await open();
+  const names = () => [...sheet()!.querySelectorAll(".ask-foot button")].map((one) => one.textContent);
+  expect(names()).toEqual(["Place order", "Edit in ticket", "Decline"]);
+  rows = [{ ...ROW, editable: true, state: "declined" }];
+  await act(async () => void (await queryClient.invalidateQueries()));
+  await answered(queryClient);
+  expect(names()).toEqual(["Open in ticket", "Done"]);
+  clock += 500;
+  await press("approvals.edit");
+  await act(async () => land());
+  await until(() => !sheet()!.open);
+  expect(posts[0]).toBe(`/verb/approvals/${ID}/edit`);
 });
 
 test("with the link down Approve is refused over the link's line, and a tap posts nothing", async () => {

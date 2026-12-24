@@ -349,6 +349,8 @@ export default function Frame({
           void run("chart.autoTimeframe@1", { chart });
         },
         escape: () => closeTopmost() || leavePage(now.current),
+        // Its button's click, which a card that has only just moved drops.
+        editOrder: () => document.querySelector<HTMLElement>('[data-eid="approvals.edit"]')?.click(),
         // A collapsed answer is out of sight: ⌘S keeps only one the trader sees.
         keep: () => {
           const { deskId } = now.current;

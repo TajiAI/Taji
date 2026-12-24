@@ -44,6 +44,7 @@ const handlers: Keys = {
   autoTimeframe: () => calls.push("auto timeframe"),
   escape: () => (calls.push("escape"), overlay),
   keep: () => calls.push("keep"),
+  editOrder: () => calls.push("edit order"),
 };
 
 beforeAll(() => {

@@ -29,6 +29,8 @@
 /* An agent's act: its mark before its name, Undo at the end of its line, a refusal under both */
 .nt-mark{flex:none;width:16px;height:16px}
 .nt-do{display:flex;justify-content:flex-end;margin-top:var(--sp-4)}
+.nt-do [aria-disabled="true"]{cursor:not-allowed;opacity:.4}
+@media (pointer:coarse){.nt-do .glass-ui-button__label{min-height:44px}}
 .toast-text:has(>.nt-line){display:flex;flex-wrap:wrap;align-items:center;column-gap:var(--sp-12)}
 .nt-line{flex:1}
 .nt-line~.nt-do{margin-top:0}

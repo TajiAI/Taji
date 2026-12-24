@@ -152,13 +152,13 @@ test("a card reads who asks, the act, the sentence, the stage, then what it does
   ]);
 });
 
-test("the account stands beside the stage on a live card, and elsewhere only where the sentence does not name it", async () => {
+test("the account stands beside the stage on a live card alone", async () => {
   const account = { id: "acme_1", brokerage: "acme", alias: "Acme one", tail: "0001", live: false } as unknown as Props["account"];
   for (const [side, sentence, row, drawn] of [
     ["live", "Buy 1 AAPL on Acme one ····0001", account, true],
     ["paper", "Buy 1 AAPL on Acme one ····0001", account, false],
-    ["paper", "Arm the AAPL plan", account, true],
-    ["paper", "Arm the AAPL plan", "acme_gone", true],
+    ["paper", "Arm the AAPL plan", account, false],
+    ["paper", "Arm the AAPL plan", "acme_gone", false],
     ["sim", "Buy 1 AAPL", account, false],
     ["live", "Buy 1 AAPL", null, false],
   ] as const) {

@@ -865,16 +865,17 @@ test("a pointer pressed in the frame reaches its seat", async () => {
   expect(pointers).toBe(1);
 });
 
-test("a key the frame forwards reaches the window's bindings through the keymap: the dock shown, never an undo; without focus, none", async () => {
+test("a key the frame forwards reaches the window's bindings through the keymap: the dock shown, never an undo nor an approval's Edit in ticket; without focus, none", async () => {
   const g = globalThis as unknown as Record<string, unknown>;
   const saved = { window: g.window, navigator: g.navigator };
   g.window = new EventTarget();
   Object.defineProperty(globalThis, "navigator", { value: { platform: "MacIntel" }, configurable: true });
   const calls: string[] = [];
   const none = () => {};
-  const unbind = bindKeys({ interval: none, symbol: none, indicators: none, voice: none, alert: none, ticket: none, undo: () => void calls.push("undo"), redo: none, fullscreen: none, dock: () => void calls.push("dock"), dockApp: none, bar: none, prompt: none, askPane: none, showTable: none, revert: none, versions: none, layoutStep: none, maximize: none, closePane: none, splitRight: none, newLayout: none, settings: none, catalog: none, shortcuts: none, newConversation: none, search: none, chartStep: () => false, autoTimeframe: none, escape: () => false, keep: none });
+  const unbind = bindKeys({ interval: none, symbol: none, indicators: none, voice: none, alert: none, ticket: none, undo: () => void calls.push("undo"), editOrder: () => void calls.push("edit order"), redo: none, fullscreen: none, dock: () => void calls.push("dock"), dockApp: none, bar: none, prompt: none, askPane: none, showTable: none, revert: none, versions: none, layoutStep: none, maximize: none, closePane: none, splitRight: none, newLayout: none, settings: none, catalog: none, shortcuts: none, newConversation: none, search: none, chartStep: () => false, autoTimeframe: none, escape: () => false, keep: none });
   try {
     await frame.call("key", { key: "z", code: "KeyZ", metaKey: true });
+    await frame.call("key", { key: "e", code: "KeyE", metaKey: true });
     await frame.call("key", { key: "∫", code: "KeyB", metaKey: true, altKey: true });
     expect(calls).toEqual(["dock"]);
     focused = false;

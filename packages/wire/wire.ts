@@ -1455,6 +1455,8 @@ export interface components {
             by: (components["schemas"]["Scope"] | null);
             /** The outside agent that parked it, by what it calls itself: a label, never a grant. `null` for a chat's, a pane's or one that told no name. */
             client: (components["schemas"]["ClientRef"] | null);
+            /** Whether `approvals/<id>/edit` would take its order as it stands, into a ticket that holds none. */
+            editable: boolean;
             /** The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session. */
             expires_at: number;
             /** The approval's id, a UUID. */

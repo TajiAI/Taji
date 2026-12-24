@@ -3161,12 +3161,20 @@ export function install(scene: Scene): () => void {
         return json(200, { session: chat!.session });
       }
       // An approve or a decline moves the pending row off `pending` and frames `approvals`, as the kernel does; a row not pending is its 409.
-      const decided = /^approvals\/([^/]+)\/(approve|decline)$/.exec(at);
+      // An edit declines a pending one and leaves its order in the ticket (`Scene.taken`), a held draft its 409.
+      const decided = /^approvals\/([^/]+)\/(approve|decline|edit)$/.exec(at);
       if (decided) {
         const [, id, act] = decided as unknown as [string, string, string];
-        const parked = (scene.tree.approvals ?? []) as { id: string; state: string }[];
+        const parked = (scene.tree.approvals ?? []) as { id: string; state: string; account: string }[];
         const row = parked.find((one) => one.id === id);
         if (!row) return json(404, { error: "no_approval", reason: `no approval ${id}` });
+        if (act === "edit") {
+          if (node(scene.tree, `trading/${row.account}/draft`)) return json(409, { error: "draft_occupied", reason: "the ticket holds a draft; send or clear it first" });
+          if (row.state === "pending") row.state = "declined";
+          Object.assign(scene.tree, scene.taken?.[id]);
+          for (const path of ["approvals", `trading/${row.account}/draft`, `trading/${row.account}/ticket`]) mock.__push("changed", { path });
+          return json(200, row);
+        }
         if (row.state !== "pending") return json(409, { error: "state", reason: `approval ${id} is ${row.state}`, state: row.state });
         row.state = act === "approve" ? "done" : "declined";
         mock.__push("changed", { path: "approvals" });
