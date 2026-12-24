@@ -201,14 +201,15 @@ fn future(symbol: &str) -> StreamAsk {
 }
 
 /// ONE vendor subscription however many consumers ask for the wire; the row
-/// counts them; and the LAST to leave is what closes it.
+/// counts them; a closed bar the vendor publishes reaches each once; and the
+/// LAST to leave is what closes it.
 #[tokio::test]
-async fn two_consumers_on_one_wire_open_one_upstream() {
+async fn two_consumers_on_one_wire_open_one_upstream_and_each_hears_its_bar() {
     let vendor = FakeStream::new();
     let hub = hub_over(vendor.clone());
 
-    let first = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    let second = attach(&hub, SYMBOL, Policy::default()).expect("linked");
+    let mut first = attach(&hub, SYMBOL, Policy::default()).expect("linked");
+    let mut second = attach(&hub, SYMBOL, Policy::default()).expect("linked");
     settle("the relay subscribed", || !vendor.asked().is_empty()).await;
 
     assert_eq!(
@@ -228,6 +229,20 @@ async fn two_consumers_on_one_wire_open_one_upstream() {
         "the row says when the upstream opened: {rows:?}",
     );
 
+    vendor.publish(FakeStream::closed_bar(MINUTE, 12.5));
+    settle("the bar was relayed", || {
+        !first.is_empty() && !second.is_empty()
+    })
+    .await;
+    for (who, bars) in [("first", &mut first), ("second", &mut second)] {
+        let drained = bars.drain();
+        assert_eq!(drained.len(), 1, "{who} got {drained:?}");
+        assert!(
+            matches!(&drained[0], Update::Closed { bar, .. } if bar.t == MINUTE),
+            "{who} got {drained:?}",
+        );
+    }
+
     // One consumer leaves. The socket is still somebody's.
     drop(second);
     let rows = hub.rows();
@@ -244,50 +259,41 @@ async fn two_consumers_on_one_wire_open_one_upstream() {
 }
 
 /// The last holder to drop unsubscribes the vendor, once; one still holding
-/// keeps it.
+/// keeps it, a wire of another session on the same vendor subscription too.
 #[tokio::test(start_paused = true)]
 async fn the_last_holder_dropping_unsubscribes_the_vendor() {
-    let vendor = FakeStream::new();
-    let hub = hub_over(vendor.clone());
-    let first = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    let second = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    settle("the relay subscribed", || !vendor.asked().is_empty()).await;
+    use EquitySession::{Extended, H24, Regular};
+    for (case, sessions, wires, leaves_first) in [
+        ("two holders of one wire", [Extended, Extended], 1, 1),
+        ("two sessions' wires", [H24, Regular], 2, 0),
+    ] {
+        eprintln!("case: {case}");
+        let vendor = FakeStream::new();
+        let hub = hub_over(vendor.clone());
+        let mut held: Vec<Feed> = sessions
+            .into_iter()
+            .map(|session| {
+                hub.stream(&minutes(&item(SYMBOL), session), &Policy::default())
+                    .expect("linked")
+            })
+            .collect();
+        settle("every relay subscribed", || vendor.asked().len() == wires).await;
+        assert_eq!(hub.rows().len(), wires, "{case}");
 
-    drop(second);
-    // The clock is paused: the sleep ends once every task here is idle.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(vendor.left().is_empty(), "{:?}", vendor.left());
+        drop(held.remove(leaves_first));
+        // The clock is paused: the sleep ends once every task here is idle.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(vendor.left().is_empty(), "{case}: {:?}", vendor.left());
 
-    drop(first);
-    settle("the vendor was let go", || !vendor.left().is_empty()).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(
-        vendor.left(),
-        vec![(SYMBOL.to_string(), Timeframe::OneMinute)],
-    );
-}
-
-/// A wire of another session on the same vendor subscription keeps it.
-#[tokio::test(start_paused = true)]
-async fn another_sessions_wire_keeps_the_vendor_subscribed() {
-    let vendor = FakeStream::new();
-    let hub = hub_over(vendor.clone());
-    let held = |session| {
-        hub.stream(&minutes(&item(SYMBOL), session), &Policy::default())
-            .expect("linked")
-    };
-    let night = held(EquitySession::H24);
-    let day = held(EquitySession::Regular);
-    settle("both relays subscribed", || vendor.asked().len() == 2).await;
-    assert_eq!(hub.rows().len(), 2, "two wires, one vendor subscription");
-
-    drop(night);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(vendor.left().is_empty(), "{:?}", vendor.left());
-
-    drop(day);
-    settle("the vendor was let go", || !vendor.left().is_empty()).await;
-    assert_eq!(vendor.left().len(), 1);
+        drop(held);
+        settle("the vendor was let go", || !vendor.left().is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            vendor.left(),
+            vec![(SYMBOL.to_string(), Timeframe::OneMinute)],
+            "{case}"
+        );
+    }
 }
 
 /// A holder that arrives after the last one dropped subscribes afresh, and only
@@ -387,24 +393,6 @@ async fn a_dry_run_opens_no_upstream() {
     assert!(vendor.asked().is_empty(), "{:?}", vendor.asked());
 }
 
-/// A pin on a provider not linked here is the whole ask's `NotLinked`.
-#[tokio::test]
-async fn a_pin_not_linked_is_refused() {
-    let hub = hub_over(FakeStream::new());
-    let pinned = Policy {
-        provider: Some(taji_tradestation::provider()),
-        ..Policy::default()
-    };
-    assert!(matches!(
-        attach(&hub, SYMBOL, pinned),
-        Err(ReadError::NotLinked {
-            provider: p,
-            ..
-        }) if p == taji_tradestation::provider()
-    ));
-    assert!(hub.rows().is_empty());
-}
-
 /// A `Hub` seen as a plane streams through its own `Arc`: the vendor is asked
 /// as it is by `Hub::stream`.
 #[tokio::test]
@@ -419,32 +407,6 @@ async fn a_hub_plane_streams_through_its_own_arc() {
         )
         .expect("the plane streams");
     settle("the relay subscribed", || !vendor.asked().is_empty()).await;
-}
-
-/// A closed bar the vendor publishes reaches every attached consumer, once
-/// each — the fan-out's whole point.
-#[tokio::test]
-async fn one_vendor_bar_reaches_every_consumer() {
-    let vendor = FakeStream::new();
-    let hub = hub_over(vendor.clone());
-    let mut first = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    let mut second = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    settle("the relay subscribed", || !vendor.asked().is_empty()).await;
-
-    vendor.publish(FakeStream::closed_bar(MINUTE, 12.5));
-    settle("the bar was relayed", || {
-        !first.is_empty() && !second.is_empty()
-    })
-    .await;
-
-    for (who, bars) in [("first", &mut first), ("second", &mut second)] {
-        let drained = bars.drain();
-        assert_eq!(drained.len(), 1, "{who} got {drained:?}");
-        assert!(
-            matches!(&drained[0], Update::Closed { bar, .. } if bar.t == MINUTE),
-            "{who} got {drained:?}",
-        );
-    }
 }
 
 /// 2026-09-15 at `hh:mm` ET (EDT), in Unix seconds.
@@ -818,76 +780,63 @@ async fn a_wire_fifteen_minutes_late_closes_no_window_its_frames_still_reach() {
     );
 }
 
-/// An upstream closing every window (Schwab) whose close for a minute never
-/// comes after the next minute formed: the clock closes it once, at its end
-/// plus the grace, on its last forming values, unconfirmed, so on the raw
-/// wire alone.
-#[tokio::test(start_paused = true)]
-async fn a_minute_whose_vendor_close_never_comes_closes_on_the_clock() {
-    let vendor = FakeStream::closing_every_bar();
-    let hub = hub_over(vendor.clone());
-    hub.clock_at(MINUTE - 10);
-    let mut feed = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    let mut events = feed.events();
-    settle("the relay subscribed", || !vendor.asked().is_empty()).await;
-    let mut got = raw_until(&hub, &mut events, MINUTE + 30).await;
-    vendor.publish(forming_bar(MINUTE, 12.5));
-    got.extend(raw_until(&hub, &mut events, MINUTE + 61).await);
-    vendor.publish(forming_bar(MINUTE + 60, 13.0));
-    got.extend(raw_until(&hub, &mut events, MINUTE + 600).await);
-    let grace = feed::CLOSE_GRACE_S;
-    assert_eq!(
-        raw_closes(&got),
-        [
-            (MINUTE + 60 + grace, MINUTE, false),
-            (MINUTE + 120 + grace, MINUTE + 60, false)
-        ],
-        "{got:?}"
-    );
-    let drained = feed.drain();
-    assert!(
-        !drained
-            .iter()
-            .any(|update| matches!(update, Update::Closed { .. })),
-        "{drained:?}"
-    );
-}
-
-/// A seat on an upstream closing every window itself (Schwab, an Alpaca
-/// stock) whose close for N lands after N+1 formed: the clock closes N
-/// unconfirmed at its end plus the grace, on the raw wire alone, and the
-/// vendor's close follows it there; the seat's drain (`runner.rs`'s) holds N
-/// once, on the vendor's values.
+/// An upstream closing every window itself (Schwab, an Alpaca stock) whose
+/// close for N lands after N+1 formed, or never comes: the clock closes N once,
+/// unconfirmed, at its end plus the grace, on the raw wire alone; a late
+/// vendor's close follows it there, and the seat's drain (`runner.rs`'s) holds
+/// N once, on the vendor's values, or not at all.
 #[tokio::test(start_paused = true)]
 async fn a_seat_gets_the_vendors_late_close_and_never_the_partial() {
-    let vendor = FakeStream::closing_every_bar();
-    let hub = hub_over(vendor.clone());
-    hub.clock_at(MINUTE - 10);
-    let mut feed = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    let mut events = feed.events();
-    settle("the relay subscribed", || !vendor.asked().is_empty()).await;
-    let end = MINUTE + 60;
-    let mut got = raw_until(&hub, &mut events, MINUTE + 10).await;
-    vendor.publish(forming_bar(MINUTE, 12.5));
-    got.extend(raw_until(&hub, &mut events, end + 10).await);
-    vendor.publish(forming_bar(end, 13.0));
-    got.extend(raw_until(&hub, &mut events, end + 30).await);
-    vendor.publish(FakeStream::closed_bar(MINUTE, 13.5));
-    got.extend(raw_until(&hub, &mut events, end + 40).await);
-    let grace = feed::CLOSE_GRACE_S;
-    assert_eq!(
-        raw_closes(&got),
-        [(end + grace, MINUTE, false), (end + 30, MINUTE, true)],
-        "{got:?}"
-    );
-    let seat: Vec<FeedEvent> = bar_events(feed.drain())
-        .into_iter()
-        .filter(|event| matches!(event, FeedEvent::Closed { .. }))
-        .collect();
-    assert!(
-        matches!(&seat[..], [FeedEvent::Closed { bar, confirmed: true }] if bar.time == MINUTE && bar.close == d(13.5)),
-        "{seat:?}"
-    );
+    let (end, grace) = (MINUTE + 60, feed::CLOSE_GRACE_S);
+    for (case, frames, until, raw, seat) in [
+        (
+            "never comes",
+            vec![
+                (MINUTE + 30, forming_bar(MINUTE, 12.5)),
+                (MINUTE + 61, forming_bar(MINUTE + 60, 13.0)),
+            ],
+            MINUTE + 600,
+            vec![
+                (MINUTE + 60 + grace, MINUTE, false),
+                (MINUTE + 120 + grace, MINUTE + 60, false),
+            ],
+            vec![],
+        ),
+        (
+            "late",
+            vec![
+                (MINUTE + 10, forming_bar(MINUTE, 12.5)),
+                (end + 10, forming_bar(end, 13.0)),
+                (end + 30, FakeStream::closed_bar(MINUTE, 13.5)),
+            ],
+            end + 40,
+            vec![(end + grace, MINUTE, false), (end + 30, MINUTE, true)],
+            vec![(MINUTE, d(13.5), true)],
+        ),
+    ] {
+        eprintln!("case: {case}");
+        let vendor = FakeStream::closing_every_bar();
+        let hub = hub_over(vendor.clone());
+        hub.clock_at(MINUTE - 10);
+        let mut feed = attach(&hub, SYMBOL, Policy::default()).expect("linked");
+        let mut events = feed.events();
+        settle("the relay subscribed", || !vendor.asked().is_empty()).await;
+        let mut got = Vec::new();
+        for (at, frame) in frames {
+            got.extend(raw_until(&hub, &mut events, at).await);
+            vendor.publish(frame);
+        }
+        got.extend(raw_until(&hub, &mut events, until).await);
+        assert_eq!(raw_closes(&got), raw, "{case}: {got:?}");
+        let drained: Vec<_> = bar_events(feed.drain())
+            .into_iter()
+            .filter_map(|event| match event {
+                FeedEvent::Closed { bar, confirmed } => Some((bar.time, bar.close, confirmed)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drained, seat, "{case}");
+    }
 }
 
 /// Frames missed while a window is held, by a re-dial, the relay's channel
@@ -1087,9 +1036,10 @@ async fn a_bucket_with_no_trade_emits_nothing() {
 
 /// An upstream that ends says so to EVERY consumer, affirmatively, and the row
 /// says it too. Nothing restarts it: a fresh relay would re-deliver bars a consumer
-/// has already folded.
+/// has already folded. A consumer that asks after gets a fresh upstream, not the
+/// dead one; the dead one's consumers detach from it alone.
 #[tokio::test]
-async fn a_dead_upstream_lapses_every_consumer() {
+async fn a_dead_upstream_lapses_every_consumer_and_is_replaced_for_the_next() {
     let vendor = FakeStream::refusing("the key is not entitled to this feed");
     let hub = hub_over(vendor.clone());
     let mut first = attach(&hub, SYMBOL, Policy::default()).expect("linked");
@@ -1105,69 +1055,61 @@ async fn a_dead_upstream_lapses_every_consumer() {
     }
     let rows = hub.rows();
     assert_eq!(rows[0].status, UpstreamStatus::Lapsed, "{rows:?}");
-}
 
-/// A consumer that asks after its wire lapsed gets a fresh upstream, not the
-/// dead one; the dead one's consumers detach from it alone.
-#[tokio::test]
-async fn a_lapsed_upstream_is_replaced_for_the_next_consumer() {
-    let vendor = FakeStream::refusing("the key is not entitled to this feed");
-    let hub = hub_over(vendor.clone());
-    let mut first = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    settle("the lapse was announced", || !first.is_empty()).await;
-    assert!(matches!(&first.drain()[..], [Update::Lapsed { .. }]));
-    let second = attach(&hub, SYMBOL, Policy::default()).expect("linked");
+    let next = attach(&hub, SYMBOL, Policy::default()).expect("linked");
     settle("a second relay subscribed", || vendor.asked().len() == 2).await;
-    drop(first);
+    drop((first, second));
     let rows = hub.rows();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].consumers, 1, "{rows:?}");
-    drop(second);
+    drop(next);
     assert!(hub.rows().is_empty());
 }
 
-/// With no linked provider there is nothing to attach to, and the refusal says
-/// so rather than handing back a channel nothing will ever publish on.
+/// A wire no linked provider streams is refused saying so, rather than handing
+/// back a channel nothing will ever publish on: a future or an option with no
+/// TradeStation client, any with nothing linked. A pin on a provider not
+/// linked here is the whole ask's `NotLinked`.
 #[tokio::test]
-async fn a_device_with_no_linked_provider_refuses_to_subscribe() {
-    let hub = Hub::new(Vec::new(), tokio::runtime::Handle::current());
-    let Err(err) = attach(&hub, SYMBOL, Policy::default()) else {
+async fn a_wire_no_linked_provider_streams_is_refused() {
+    for (ask, said) in [
+        (future("NQZ26"), "no linked provider streams future bars"),
+        (
+            minutes(&item("SPY260925C00660000"), EquitySession::Extended),
+            "no linked provider streams option bars",
+        ),
+    ] {
+        let alpaca = FakeStream::new();
+        let hub = hub_over_many(vec![(taji_alpaca::provider(), alpaca.clone())]);
+        let Err(err) = hub.stream(&ask, &Policy::default()) else {
+            panic!("opened on a provider that does not stream it: {said}");
+        };
+        assert_eq!(reason(&err), said);
+        assert!(alpaca.asked().is_empty(), "{said}");
+    }
+
+    let unlinked = Hub::new(Vec::new(), tokio::runtime::Handle::current());
+    let Err(err) = attach(&unlinked, SYMBOL, Policy::default()) else {
         panic!("a hub with no client handed back bars nothing will publish on");
     };
     assert!(reason(&err).contains("no linked provider"), "{err:?}");
-}
 
-/// A future opens on TradeStation even when Alpaca leads, and an equity still
-/// opens on the best provider.
-#[tokio::test]
-async fn a_future_opens_on_tradestation_alone() {
-    let alpaca = FakeStream::new();
-    let tradestation = FakeStream::new();
-    let hub = hub_over_many(vec![
-        (taji_alpaca::provider(), alpaca.clone()),
-        (taji_tradestation::provider(), tradestation.clone()),
-    ]);
-    let alpaca_first = Policy {
-        prefer: Some(taji_alpaca::provider()),
+    let hub = hub_over(FakeStream::new());
+    let pinned = Policy {
+        provider: Some(taji_tradestation::provider()),
         ..Policy::default()
     };
-    let _future = hub
-        .stream(&future("NQZ26"), &alpaca_first)
-        .expect("tradestation is linked");
-    settle("the future subscribed", || !tradestation.asked().is_empty()).await;
-    assert_eq!(
-        tradestation.asked(),
-        vec![("NQZ26".to_string(), Timeframe::OneMinute)]
+    assert!(
+        matches!(
+            attach(&hub, SYMBOL, pinned),
+            Err(ReadError::NotLinked {
+                provider: p,
+                ..
+            }) if p == taji_tradestation::provider()
+        ),
+        "a pin not linked"
     );
-    assert!(alpaca.asked().is_empty(), "{:?}", alpaca.asked());
-
-    let _equity = attach(&hub, SYMBOL, alpaca_first).expect("linked");
-    settle("the equity subscribed", || !alpaca.asked().is_empty()).await;
-    assert_eq!(
-        alpaca.asked(),
-        vec![(SYMBOL.to_string(), Timeframe::OneMinute)]
-    );
-    assert_eq!(tradestation.asked().len(), 1);
+    assert!(hub.rows().is_empty());
 }
 
 /// A live upstream opens in this order: Databento on a plan, Robinhood,
@@ -1328,29 +1270,6 @@ pub(crate) fn alpaca_tier(hub: &Hub, word: &str) {
     );
 }
 
-/// The provider the seat read opens first when it streams the class, ahead
-/// of Databento on a plan and of `link.prefer.data`.
-#[tokio::test]
-async fn a_first_provider_that_streams_opens_first() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(
-        dir.path(),
-        [
-            taji_databento::provider(),
-            taji_robinhood::provider(),
-            taji_tradestation::provider(),
-        ],
-        Some(Access::Realtime),
-    );
-    std::fs::write(
-        dir.path().join(PREFER_FILE),
-        json!({"data": {"equity": ["robinhood-agentic"]}}).to_string(),
-    )
-    .expect("prefer");
-    let bars = attach(&hub, SYMBOL, prefer(taji_tradestation::provider())).expect("linked");
-    assert_eq!(bars.provider(), taji_tradestation::provider());
-}
-
 /// A futures-only plan (`EQUS.MINI` usage, `GLBX.MDP3` plan) does not stream
 /// equity bars, an unprobed key none, and an equity plan does.
 #[tokio::test]
@@ -1407,10 +1326,34 @@ async fn databento_streams_equity_bars_on_an_equity_plan_alone() {
     );
 }
 
-/// A first provider that is not linked, or cannot stream here, is passed over
-/// for the rank's pick, which the answer names.
+/// The provider the seat read opens first when it streams the class, ahead
+/// of Databento on a plan and of `link.prefer.data`; one that is not linked, or
+/// cannot stream here, is passed over for the rank's pick, which the answer
+/// names.
 #[tokio::test]
-async fn a_first_provider_that_cannot_stream_falls_to_the_rank() {
+async fn a_first_provider_opens_first_where_it_streams_else_the_ranks_pick() {
+    let dir = tempfile::tempdir().expect("a state dir");
+    let hub = tiered(
+        dir.path(),
+        [
+            taji_databento::provider(),
+            taji_robinhood::provider(),
+            taji_tradestation::provider(),
+        ],
+        Some(Access::Realtime),
+    );
+    std::fs::write(
+        dir.path().join(PREFER_FILE),
+        json!({"data": {"equity": ["robinhood-agentic"]}}).to_string(),
+    )
+    .expect("prefer");
+    let bars = attach(&hub, SYMBOL, prefer(taji_tradestation::provider())).expect("linked");
+    assert_eq!(
+        bars.provider(),
+        taji_tradestation::provider(),
+        "one that streams"
+    );
+
     let dir = tempfile::tempdir().expect("a state dir");
     let hub = tiered(
         dir.path(),
@@ -1531,21 +1474,36 @@ async fn a_batch_ask_past_a_cap_splits_per_symbol() {
     );
 }
 
-/// Alpaca on Basic is delayed: alone, it streams nothing, and the
-/// refusal says why and what to link.
+/// Alpaca alone streams a stock on `atp`, real time; on Basic it is delayed,
+/// and the refusal says why and what to link. Its crypto bars are their own
+/// feed, real time on Basic: a pair streams off a Basic key alone.
 #[tokio::test]
-async fn a_basic_alpaca_alone_is_refused_as_delayed() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(dir.path(), [taji_alpaca::provider()], None);
-    alpaca_tier(&hub, "basic");
-    let Err(err) = attach(&hub, SYMBOL, prefer(taji_alpaca::provider())) else {
-        panic!("a basic Alpaca key opened live bars");
-    };
-    assert!(reason(&err).contains("pass lagged"), "{}", reason(&err));
-    assert_eq!(
-        skipped_words(&err),
-        ["alpaca: your plan streams equity bars 15 min late; pass lagged"]
-    );
+async fn alpaca_alone_streams_a_stock_on_atp_and_a_pair_on_basic() {
+    let alpaca = taji_alpaca::provider();
+    for (tier, symbol, policy, opens) in [
+        (
+            "basic",
+            SYMBOL,
+            prefer(alpaca),
+            Err(vec![
+                "alpaca: your plan streams equity bars 15 min late; pass lagged".to_string(),
+            ]),
+        ),
+        ("basic", "BTC/USD", probe(prefer(alpaca)), Ok(alpaca)),
+        ("atp", SYMBOL, Policy::default(), Ok(alpaca)),
+    ] {
+        let dir = tempfile::tempdir().expect("a state dir");
+        let hub = tiered(dir.path(), [alpaca], None);
+        alpaca_tier(&hub, tier);
+        let opened = attach(&hub, symbol, policy)
+            .map(|feed| feed.provider())
+            .map_err(|err| {
+                let why = reason(&err);
+                assert!(why.contains("pass lagged"), "{tier} {symbol}: {why}");
+                skipped_words(&err)
+            });
+        assert_eq!(opened, opens, "{tier} {symbol}");
+    }
 }
 
 /// Each provider a refused stream passed over, as `provider: why`.
@@ -1666,21 +1624,6 @@ async fn opened(slot: &TickSender) -> TickTx {
     slot.lock().unwrap().clone().expect("opened")
 }
 
-/// Alpaca's crypto bars are their own feed, real time on Basic: a pair
-/// streams off a Basic key alone.
-#[tokio::test]
-async fn a_basic_alpaca_alone_streams_a_crypto_pair() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(dir.path(), [taji_alpaca::provider()], None);
-    alpaca_tier(&hub, "basic");
-    assert_eq!(
-        attach(&hub, "BTC/USD", probe(prefer(taji_alpaca::provider())))
-            .map(|feed| feed.provider())
-            .map_err(|e| reason(&e).to_string()),
-        Ok(taji_alpaca::provider())
-    );
-}
-
 /// A pair rests on the sim off live 1m bars: Yahoo streams it none, so the
 /// marks say why; a Basic Alpaca key streams them.
 #[tokio::test]
@@ -1763,16 +1706,6 @@ async fn a_delayed_tick_stream_states_its_delay() {
         (feed.provider(), feed.delay_s()),
         (taji_ibkr::provider(), Some(900))
     );
-}
-
-/// Alpaca on `atp` is real time and still opens.
-#[tokio::test]
-async fn an_atp_alpaca_still_opens() {
-    let dir = tempfile::tempdir().expect("a state dir");
-    let hub = tiered(dir.path(), [taji_alpaca::provider()], None);
-    alpaca_tier(&hub, "atp");
-    let bars = attach(&hub, SYMBOL, Policy::default()).expect("linked");
-    assert_eq!(bars.provider(), taji_alpaca::provider());
 }
 
 /// TradeStation's grants as its bind probe seats an entitled sign-in.
@@ -1931,85 +1864,72 @@ async fn an_option_switched_off_leaves_what_the_plan_still_grants_open() {
     assert!(ticking.iter().any(|(q, _)| *q == p), "the quotes went on");
 }
 
-/// A dated contract's wire classes as a future and opens on TradeStation, the
-/// one provider that streams futures bars, never Databento's `EQUS.MINI`.
-#[tokio::test]
-async fn a_dated_contract_subscribes_on_tradestation() {
-    let (databento, tradestation) = (FakeStream::new(), FakeStream::new());
-    let hub = hub_over_many(vec![
-        (taji_databento::provider(), databento.clone()),
-        (taji_tradestation::provider(), tradestation.clone()),
-    ]);
-    let _future = attach(&hub, "ESZ26", Policy::default()).expect("tradestation streams futures");
-    settle("the future subscribed", || !tradestation.asked().is_empty()).await;
-    assert_eq!(
-        tradestation.asked(),
-        vec![("ESZ26".to_string(), Timeframe::OneMinute)]
-    );
-    assert!(databento.asked().is_empty(), "{:?}", databento.asked());
-}
-
-/// With no TradeStation client a future has nowhere to open.
-#[tokio::test]
-async fn a_future_without_tradestation_is_refused() {
-    let alpaca = FakeStream::new();
-    let hub = hub_over_many(vec![(taji_alpaca::provider(), alpaca.clone())]);
-    let Err(err) = hub.stream(&future("NQZ26"), &Policy::default()) else {
-        panic!("a future opened on a provider that does not stream one");
-    };
-    assert_eq!(reason(&err), "no linked provider streams future bars");
-    assert!(alpaca.asked().is_empty());
-}
-
 /// A wire opens on the best linked provider that streams its class: with
-/// Alpaca preferred, a pair and a stock on Alpaca, and an option on
-/// TradeStation, the one that streams option bars.
+/// Alpaca preferred, a pair and a stock on Alpaca, and a future and an option
+/// on TradeStation, the one that streams their bars; a dated contract never on
+/// Databento's `EQUS.MINI`.
 #[tokio::test]
 async fn a_wire_opens_on_a_provider_that_streams_its_class() {
-    let (ts, alpaca) = (FakeStream::new(), FakeStream::new());
-    let hub = Hub::new(
-        vec![
-            (taji_databento::provider(), FakeStream::new()),
-            (taji_tradestation::provider(), ts.clone()),
-            (taji_alpaca::provider(), alpaca.clone()),
-        ],
-        tokio::runtime::Handle::current(),
+    let (alpaca, databento, tradestation) = (
+        taji_alpaca::provider(),
+        taji_databento::provider(),
+        taji_tradestation::provider(),
     );
-    let alpaca_first = Policy {
-        prefer: Some(taji_alpaca::provider()),
-        ..Policy::default()
-    };
-    let _pair = attach(&hub, "BTC/USD", alpaca_first).expect("streamed");
-    let _stock = attach(&hub, SYMBOL, alpaca_first).expect("streamed");
-    settle("both relays subscribed", || alpaca.asked().len() == 2).await;
-    let mut asked: Vec<String> = alpaca
-        .asked()
-        .into_iter()
-        .map(|(symbol, _)| symbol)
-        .collect();
-    asked.sort();
-    assert_eq!(asked, [SYMBOL, "BTC/USD"]);
-    assert!(ts.asked().is_empty(), "{:?}", ts.asked());
-
-    let _option =
-        attach(&hub, "AAPL 261218C300", alpaca_first).expect("tradestation streams option bars");
-    settle("the option subscribed", || !ts.asked().is_empty()).await;
-    assert_eq!(
-        ts.asked(),
-        vec![("AAPL261218C00300000".to_string(), Timeframe::OneMinute)]
-    );
-}
-
-/// An option wire with no TradeStation client is refused by name.
-#[tokio::test]
-async fn an_option_without_tradestation_is_refused() {
-    let alpaca = FakeStream::new();
-    let hub = hub_over_many(vec![(taji_alpaca::provider(), alpaca.clone())]);
-    let Err(err) = attach(&hub, "SPY260925C00660000", Policy::default()) else {
-        panic!("an option wire opened on a provider that streams no option bars");
-    };
-    assert_eq!(reason(&err), "no linked provider streams option bars");
-    assert!(alpaca.asked().is_empty());
+    let bars = |symbol: &str| minutes(&item(symbol), EquitySession::Extended);
+    for (case, linked, prefer, wires) in [
+        (
+            "a future, then a stock",
+            vec![alpaca, tradestation],
+            Some(alpaca),
+            vec![
+                (future("NQZ26"), tradestation, "NQZ26"),
+                (bars(SYMBOL), alpaca, SYMBOL),
+            ],
+        ),
+        (
+            "a dated contract",
+            vec![databento, tradestation],
+            None,
+            vec![(bars("ESZ26"), tradestation, "ESZ26")],
+        ),
+        (
+            "a pair, a stock and an option",
+            vec![databento, tradestation, alpaca],
+            Some(alpaca),
+            vec![
+                (bars("BTC/USD"), alpaca, "BTC/USD"),
+                (bars(SYMBOL), alpaca, SYMBOL),
+                (bars("AAPL 261218C300"), tradestation, "AAPL261218C00300000"),
+            ],
+        ),
+    ] {
+        eprintln!("case: {case}");
+        let clients: Vec<_> = (linked.into_iter())
+            .map(|provider| (provider, FakeStream::new()))
+            .collect();
+        let hub = hub_over_many(clients.clone());
+        let policy = Policy {
+            prefer,
+            ..Policy::default()
+        };
+        let mut held = Vec::new();
+        for opened in 1..=wires.len() {
+            let (ask, ..) = &wires[opened - 1];
+            held.push(hub.stream(ask, &policy).expect("streamed"));
+            settle("the wire subscribed", || {
+                let asked: usize = clients.iter().map(|(_, c)| c.asked().len()).sum();
+                asked == opened
+            })
+            .await;
+            for (provider, client) in &clients {
+                let want: Vec<_> = (wires[..opened].iter())
+                    .filter(|(_, on, _)| on == provider)
+                    .map(|(.., symbol)| ((*symbol).to_string(), Timeframe::OneMinute))
+                    .collect();
+                assert_eq!(client.asked(), want, "{case}: {provider:?}");
+            }
+        }
+    }
 }
 
 /// A sub-1e-4 coin price marks at full precision, never rounded to 0 (4 dp
@@ -2262,38 +2182,46 @@ fn held_series(store: &Store) -> super::Provenance {
 
 /// The second ask buys the TAIL alone — the window the stored span does not
 /// cover, plus the overlap that proves the vendor has not restated it — and
-/// what it writes back is the union, under one id with no dates in it.
+/// what it writes back is the union, under one id with no dates in it: at once
+/// over ten days more, or the next day, one fetch per name per boot, over one.
 #[test]
 fn history_fetches_only_the_uncovered_tail_and_writes_the_union() {
-    let (_tmp, store) = store();
-    let vendor = Vendor::new(
-        (0..20)
-            .map(|i| daily(D0 + i * DAY, 10.0 + i as f64))
-            .collect(),
-    );
+    for (case, days, now) in [
+        ("ten days more", 20, AFTER_CLOSE),
+        ("the next boot", 11, AFTER_CLOSE + DAY),
+    ] {
+        let (_tmp, store) = store();
+        let vendor = Vendor::new(
+            (0..20)
+                .map(|i| daily(D0 + i * DAY, 10.0 + i as f64))
+                .collect(),
+        );
 
-    let first = serve_over(&vendor, &store, &daily_ask(D0, D0 + 10 * DAY), AFTER_CLOSE)
-        .expect("the vendor answers");
-    assert_eq!(first.rows.len(), 10, "{first:?}");
-    assert_eq!(
-        first.dataset_id.as_deref(),
-        Some("bars:alpaca:AAPL:D:split-spinoff")
-    );
+        let first = serve_over(&vendor, &store, &daily_ask(D0, D0 + 10 * DAY), AFTER_CLOSE)
+            .expect("the vendor answers");
+        assert_eq!(first.rows.len(), 10, "{case}: {first:?}");
+        assert_eq!(
+            first.dataset_id.as_deref(),
+            Some("bars:alpaca:AAPL:D:split-spinoff"),
+            "{case}"
+        );
 
-    let whole = serve_over(&vendor, &store, &daily_ask(D0, D0 + 20 * DAY), AFTER_CLOSE)
-        .expect("the vendor answers");
-    assert_eq!(
-        vendor.asked(),
-        vec![(D0, D0 + 10 * DAY), (D0 + 3 * DAY, D0 + 20 * DAY)],
-        "the covered head was bought twice",
-    );
-    assert_eq!(whole.rows.len(), 20, "{whole:?}");
+        let to = D0 + days * DAY;
+        let whole =
+            serve_over(&vendor, &store, &daily_ask(D0, to), now).expect("the vendor answers");
+        assert_eq!(
+            vendor.asked(),
+            vec![(D0, D0 + 10 * DAY), (D0 + 3 * DAY, to)],
+            "{case}: the covered head was bought twice",
+        );
+        assert_eq!(whole.rows.len() as i64, days, "{case}: {whole:?}");
 
-    let held = held_series(&store);
-    let span = held.request().expect("a provider series");
-    assert_eq!((span.start, span.end), (D0, D0 + 20 * DAY));
-    assert_eq!(held.rows, 20);
-    assert_eq!(held.fetches().len(), 2);
+        let held = held_series(&store);
+        let span = held.request().expect("a provider series");
+        assert_eq!((span.start, span.end), (D0, to), "{case}");
+        assert_eq!(held.rows as i64, days, "{case}");
+        assert_eq!(held.fetches().len(), 2, "{case}");
+    }
 }
 
 /// Pre-market, a vendor that has not settled the last session answers
@@ -2329,74 +2257,67 @@ fn a_session_the_vendor_did_not_return_is_not_held() {
     );
 }
 
-/// A session the vendor returned no row for is held once the next session
-/// has opened: a symbol that printed nothing is not asked again on every read.
+/// A day the vendor returned no row for is held, not asked again on every
+/// read: once the next session has opened (a symbol that printed nothing); off
+/// a metered provider as before, an empty tail never bought twice; and, on a
+/// market with no calendar, once that day is over (a forex weekend).
 #[test]
-fn a_session_with_no_row_is_held_once_the_next_opens() {
-    let (_tmp, store) = store();
+fn a_day_with_no_row_is_held_once_it_is_over_or_was_paid_for() {
     let tuesday = 1_789_430_400; // 2026-09-15 00:00Z
-    let vendor = Vendor::new(
-        [-7, -6, -5, -4, -1]
-            .map(|n| daily(tuesday + n * DAY, 10.0))
-            .to_vec(),
-    );
-    let ask = daily_ask(tuesday - 7 * DAY, tuesday + DAY);
-    let opened = tuesday + DAY + 14 * 3_600; // Wednesday 10:00 ET
-    for _ in 0..2 {
-        serve_over(&vendor, &store, &ask, opened).expect("the vendor answers");
-    }
-    assert_eq!(vendor.asked().len(), 1, "{:?}", vendor.asked());
-}
-
-/// A metered provider's answer with no row for the last session is held as
-/// before: an empty tail is never bought twice.
-#[test]
-fn a_metered_empty_tail_is_held() {
-    let (_tmp, store) = store();
-    let tuesday = 1_789_430_400; // 2026-09-15 00:00Z
-    let vendor = Vendor::new(
-        [-7, -6, -5, -4, -1]
-            .map(|n| daily(tuesday + n * DAY, 10.0))
-            .to_vec(),
-    );
-    let ask = daily_ask(tuesday - 7 * DAY, tuesday + DAY);
-    let premarket = tuesday + DAY + 12 * 3_600; // Wednesday 08:00 ET
-    let paid = Paid {
-        cost_usd: Decimal::ONE,
-        ..Paid::default()
-    };
-    for _ in 0..2 {
-        serve(
-            &ask,
-            taji_databento::provider(),
-            &store,
-            &paid,
-            premarket,
-            (None, None),
-            false,
-            &|timeframe, from, to| vendor.serve(timeframe, from, to),
-        )
-        .expect("the store answers");
-    }
-    assert_eq!(vendor.asked().len(), 1, "{:?}", vendor.asked());
-}
-
-/// A market with no calendar holds a day it returned no row for once that
-/// day is over: a forex weekend is not asked again on every read.
-#[test]
-fn a_day_with_no_row_and_no_calendar_is_held() {
-    let (_tmp, store) = store();
     let friday = 1_789_084_800; // 2026-09-11 00:00Z
-    let vendor = Vendor::new((-4..=0).map(|n| daily(friday + n * DAY, 1.1)).collect());
-    let ask = HistoryAsk {
+    let stock = daily_ask(tuesday - 7 * DAY, tuesday + DAY);
+    let weekdays = [-7, -6, -5, -4, -1].map(|n| daily(tuesday + n * DAY, 10.0));
+    let pair = HistoryAsk {
         item: Subject::of_row(InstrumentClass::Forex, "EUR/USD").expect("a pair"),
         ..daily_ask(friday - 4 * DAY, friday + 2 * DAY)
     };
-    let sunday = friday + 2 * DAY + 12 * 3_600; // Sunday 12:00Z
-    for _ in 0..2 {
-        serve_over(&vendor, &store, &ask, sunday).expect("the vendor answers");
+    for (case, ask, rows, provider, cost_usd, now) in [
+        (
+            "Wednesday 10:00 ET",
+            &stock,
+            weekdays.to_vec(),
+            taji_alpaca::provider(),
+            Decimal::ZERO,
+            tuesday + DAY + 14 * 3_600,
+        ),
+        (
+            "metered, Wednesday 08:00 ET",
+            &stock,
+            weekdays.to_vec(),
+            taji_databento::provider(),
+            Decimal::ONE,
+            tuesday + DAY + 12 * 3_600,
+        ),
+        (
+            "forex, Sunday 12:00Z",
+            &pair,
+            (-4..=0).map(|n| daily(friday + n * DAY, 1.1)).collect(),
+            taji_alpaca::provider(),
+            Decimal::ZERO,
+            friday + 2 * DAY + 12 * 3_600,
+        ),
+    ] {
+        let (_tmp, store) = store();
+        let vendor = Vendor::new(rows);
+        let paid = Paid {
+            cost_usd,
+            ..Paid::default()
+        };
+        for _ in 0..2 {
+            serve(
+                ask,
+                provider,
+                &store,
+                &paid,
+                now,
+                (None, None),
+                false,
+                &|timeframe, from, to| vendor.serve(timeframe, from, to),
+            )
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        }
+        assert_eq!(vendor.asked().len(), 1, "{case}: {:?}", vendor.asked());
     }
-    assert_eq!(vendor.asked().len(), 1, "{:?}", vendor.asked());
 }
 
 /// An empty answer over a span starting mid-day holds no session: the steps
@@ -2583,34 +2504,63 @@ fn a_serve_looks_its_series_up_once() {
     assert_eq!(finds(daily_ask(D0, D0 + 20 * DAY)).1, 1, "a tail");
 }
 
-/// A derived vwap past the store's places (Databento's fold of prints 1.25 x3
-/// and 1.30 x4) is served fresh as the store holds it.
+/// A bar is served fresh as the store holds it: a derived vwap past the
+/// store's places (Databento's fold of prints 1.25 x3 and 1.30 x4) at those
+/// places, and a pair's volume, a fraction of a coin below one, whole.
 #[test]
-fn a_fresh_vwap_is_the_held_one() {
-    let (_tmp, store) = store();
+fn a_fresh_vwap_or_fractional_volume_is_the_held_one() {
     let vwap =
         rust_decimal::Decimal::from_str_exact("8.95").unwrap() / rust_decimal::Decimal::from(7);
-    let vendor = Vendor::new(vec![OHLCV {
-        vwap: Some(vwap),
-        ..daily(D0, 1.3)
-    }]);
-    let ask = daily_ask(D0, D0 + DAY);
-    let fresh = serve_over(&vendor, &store, &ask, AFTER_CLOSE).expect("the vendor answers");
-    let held = serve_over(&vendor, &store, &ask, AFTER_CLOSE).expect("the store answers");
-    assert_eq!(held.source, "cache");
-    assert_eq!(
-        fresh.rows[0].vwap,
-        Some(rust_decimal::Decimal::new(1_278_571_429, 9))
-    );
-    assert_eq!(fresh.rows, held.rows);
+    let open = D0 + 14 * 3_600 + 1_800;
+    let pair = HistoryAsk {
+        item: it("crypto:BTC/USD"),
+        timeframe: Timeframe::OneMinute,
+        ..daily_ask(open, open + 180)
+    };
+    type Figure = fn(&OHLCV) -> Option<Decimal>;
+    let (vwap_of, volume_of): (Figure, Figure) = (|bar| bar.vwap, |bar| Some(bar.volume));
+    for (case, ask, bars, figure, want) in [
+        (
+            "a vwap",
+            daily_ask(D0, D0 + DAY),
+            vec![OHLCV {
+                vwap: Some(vwap),
+                ..daily(D0, 1.3)
+            }],
+            vwap_of,
+            rust_decimal::Decimal::new(1_278_571_429, 9),
+        ),
+        (
+            "a volume",
+            pair,
+            (0..3)
+                .map(|i| OHLCV {
+                    volume: d(0.000_057),
+                    ..daily(open + i * 60, 1.0)
+                })
+                .collect(),
+            volume_of,
+            d(0.000_057),
+        ),
+    ] {
+        let (_tmp, store) = store();
+        let vendor = Vendor::new(bars);
+        let fresh = serve_over(&vendor, &store, &ask, AFTER_CLOSE).expect("the vendor answers");
+        let held = serve_over(&vendor, &store, &ask, AFTER_CLOSE).expect("the store answers");
+        assert_eq!(held.source, "cache", "{case}");
+        assert_eq!(figure(&fresh.rows[0]), Some(want), "{case} fresh");
+        assert_eq!(figure(&held.rows[0]), Some(want), "{case} stored");
+        assert_eq!(fresh.rows, held.rows, "{case}");
+    }
 }
 
 /// A vendor's no bars over the ask is recorded: the span is held with zero
-/// rows and the next ask is the cache's, asking nothing. A vendor's refusal
-/// records nothing.
+/// rows and the next ask is the cache's, asking nothing; a minute's too, over
+/// trading sessions, at once: a vendor's answer is complete, a contract not
+/// yet trading. A vendor's refusal records nothing.
 #[test]
 fn no_bars_is_recorded_and_a_refusal_is_not() {
-    let (_tmp, store) = store();
+    let ((_tmp, store), (_other, minutes)) = (store(), store());
     let ask = daily_ask(D0, D0 + 10 * DAY);
     let refused = serve(
         &ask,
@@ -2643,6 +2593,14 @@ fn no_bars_is_recorded_and_a_refusal_is_not() {
     let cached = serve_over(&vendor, &store, &ask, AFTER_CLOSE).expect("the cache answers");
     assert_eq!((cached.source.as_str(), cached.rows.len()), ("cache", 0));
     assert_eq!(vendor.asked().len(), 1);
+
+    let (tue, sat) = (TODAY - 7 * DAY, TODAY - 3 * DAY);
+    let vendor = Vendor::new(Vec::new());
+    let ask = minute_ask(tue, sat);
+    serve_over(&vendor, &minutes, &ask, AFTER_CLOSE).expect("the vendor answers");
+    assert_eq!(held_minutes(&minutes), vec![(tue, sat)]);
+    serve_over(&vendor, &minutes, &ask, AFTER_CLOSE).expect("the cache answers");
+    assert_eq!(vendor.asked().len(), 1, "minutes: {:?}", vendor.asked());
 }
 
 fn minute_ask(from: i64, to: i64) -> HistoryAsk {
@@ -2665,20 +2623,6 @@ fn held_minutes(store: &Store) -> Vec<(i64, i64)> {
         .expect("a stored series")
         .held()
         .to_vec()
-}
-
-/// An empty 1m answer over trading sessions is held at once: a vendor's
-/// answer is complete, a contract not yet trading.
-#[test]
-fn an_empty_minute_answer_is_held_at_once() {
-    let (_tmp, store) = store();
-    let (tue, sat) = (TODAY - 7 * DAY, TODAY - 3 * DAY);
-    let vendor = Vendor::new(Vec::new());
-    let ask = minute_ask(tue, sat);
-    serve_over(&vendor, &store, &ask, AFTER_CLOSE).expect("the vendor answers");
-    assert_eq!(held_minutes(&store), vec![(tue, sat)]);
-    serve_over(&vendor, &store, &ask, AFTER_CLOSE).expect("the cache answers");
-    assert_eq!(vendor.asked().len(), 1, "{:?}", vendor.asked());
 }
 
 /// Two callers that each wait, inside their vendor call, until both are in
@@ -3045,47 +2989,6 @@ fn two_overlapping_asks_beside_a_queued_write_ask_their_whole_spans() {
     }
 }
 
-/// The first piece is rate limited while the store holds bars inside the
-/// ask: those answer, with when the rest may be asked.
-#[test]
-fn a_refused_first_piece_answers_the_stored_part_with_rest_after() {
-    let (_tmp, store) = store();
-    let vendor = Vendor::new(
-        (0..20)
-            .map(|i| daily(D0 + i * DAY, 10.0 + i as f64))
-            .collect(),
-    );
-    serve_over(
-        &vendor,
-        &store,
-        &daily_ask(D0 + 8 * DAY, D0 + 12 * DAY),
-        AFTER_CLOSE,
-    )
-    .expect("the seed");
-
-    let answer = serve(
-        &daily_ask(D0, D0 + 20 * DAY),
-        taji_alpaca::provider(),
-        &store,
-        &Paid::default(),
-        AFTER_CLOSE,
-        (None, None),
-        false,
-        &|_, _, _| {
-            Err(TradingError::RateLimited {
-                retry_after_ms: 30_000,
-            })
-        },
-    )
-    .expect("the stored part answers");
-
-    assert_eq!(
-        answer.rows.iter().map(|bar| bar.time).collect::<Vec<_>>(),
-        (8..12).map(|i| D0 + i * DAY).collect::<Vec<_>>()
-    );
-    assert_eq!(answer.rest_after, Some(AFTER_CLOSE + 30));
-}
-
 /// A piece whose pages were refused part way stores the pages that landed,
 /// claims only what they cover, and answers them with `rest_after`.
 #[test]
@@ -3124,57 +3027,63 @@ fn a_refused_page_keeps_the_pages_before_it() {
     assert_eq!((span.start, span.end), (D0 + 6 * DAY, D0 + 10 * DAY));
 }
 
-/// A head piece lands and the tail is rate limited: the answer is what is
-/// stored, the head included, with when the rest may be asked.
+/// A piece is rate limited while the store holds bars inside the ask: what is
+/// stored answers, a head piece that landed first included, with when the rest
+/// may be asked.
 #[test]
 fn a_rate_limited_piece_answers_the_stored_part_and_rest_after() {
-    let (_tmp, store) = store();
-    let vendor = Vendor::new(
-        (0..40)
-            .map(|i| daily(D0 + i * DAY, 10.0 + i as f64))
-            .collect(),
-    );
-    serve_over(
-        &vendor,
-        &store,
-        &daily_ask(D0 + 8 * DAY, D0 + 24 * DAY),
-        AFTER_CLOSE,
-    )
-    .expect("the seed");
+    for (case, seeded_to, ask_to, landing, answered) in [
+        ("the first piece refused", 12, 20, 0, 8..12),
+        ("the head landed", 24, 40, 1, 0..24),
+    ] {
+        let (_tmp, store) = store();
+        let vendor = Vendor::new(
+            (0..40)
+                .map(|i| daily(D0 + i * DAY, 10.0 + i as f64))
+                .collect(),
+        );
+        serve_over(
+            &vendor,
+            &store,
+            &daily_ask(D0 + 8 * DAY, D0 + seeded_to * DAY),
+            AFTER_CLOSE,
+        )
+        .expect("the seed");
 
-    let calls = Mutex::new(0);
-    let answer = serve(
-        &daily_ask(D0, D0 + 40 * DAY),
-        taji_alpaca::provider(),
-        &store,
-        &Paid::default(),
-        AFTER_CLOSE,
-        (None, None),
-        false,
-        &|timeframe, from, to| {
-            let mut calls = calls.lock().expect("the calls");
-            *calls += 1;
-            if *calls == 1 {
-                vendor.serve(timeframe, from, to)
-            } else {
-                Err(TradingError::RateLimited {
-                    retry_after_ms: 30_000,
-                })
-            }
-        },
-    )
-    .expect("the stored part answers");
+        let calls = Mutex::new(0);
+        let answer = serve(
+            &daily_ask(D0, D0 + ask_to * DAY),
+            taji_alpaca::provider(),
+            &store,
+            &Paid::default(),
+            AFTER_CLOSE,
+            (None, None),
+            false,
+            &|timeframe, from, to| {
+                let mut calls = calls.lock().expect("the calls");
+                *calls += 1;
+                if *calls <= landing {
+                    vendor.serve(timeframe, from, to)
+                } else {
+                    Err(TradingError::RateLimited {
+                        retry_after_ms: 30_000,
+                    })
+                }
+            },
+        )
+        .expect("the stored part answers");
 
-    assert_eq!(
-        answer.rows.first().map(|bar| bar.time),
-        Some(D0),
-        "the head landed"
-    );
-    assert_eq!(answer.rows.len(), 24, "{answer:?}");
-    assert_eq!(answer.rest_after, Some(AFTER_CLOSE + 30));
-    let held = held_series(&store);
-    let span = held.request().expect("a provider series");
-    assert_eq!((span.start, span.end), (D0, D0 + 24 * DAY));
+        let span = (D0 + answered.start * DAY, D0 + answered.end * DAY);
+        assert_eq!(
+            answer.rows.iter().map(|bar| bar.time).collect::<Vec<_>>(),
+            answered.map(|i| D0 + i * DAY).collect::<Vec<_>>(),
+            "{case}"
+        );
+        assert_eq!(answer.rest_after, Some(AFTER_CLOSE + 30), "{case}");
+        let held = held_series(&store);
+        let stored = held.request().expect("a provider series");
+        assert_eq!((stored.start, stored.end), span, "{case}");
+    }
 }
 
 /// An MNQZ26 seed at 2026-09-30 16:18 ET: a head piece reaches a day of
@@ -3364,170 +3273,54 @@ fn a_regular_read_is_served_from_extended_minutes() {
     assert_eq!(rth.dataset_id, wide.dataset_id);
 }
 
-/// A pair trades fractions of a coin: a bar's volume below one survives the
-/// vendor's answer and the store's round trip alike.
-#[test]
-fn a_fractional_volume_survives_fresh_and_stored() {
-    let open = D0 + 14 * 3_600 + 1_800;
-    let (_tmp, store) = store();
-    let bars = (0..3)
-        .map(|i| OHLCV {
-            volume: d(0.000_057),
-            ..daily(open + i * 60, 1.0)
-        })
-        .collect();
-    let vendor = Vendor::new(bars);
-    let ask = HistoryAsk {
-        item: it("crypto:BTC/USD"),
-        timeframe: Timeframe::OneMinute,
-        from: open,
-        to: open + 180,
-        adjustment: Adjustment::SplitSpinoff,
-        session: EquitySession::Regular,
-        limit: None,
-    };
-    let bought = serve_over(&vendor, &store, &ask, AFTER_CLOSE).expect("the vendor answers");
-    assert_eq!(bought.rows[0].volume, d(0.000_057), "fresh");
-    let held = serve_over(&vendor, &store, &ask, AFTER_CLOSE).expect("the store answers");
-    assert_eq!(held.source, "cache");
-    assert_eq!(held.rows[0].volume, d(0.000_057), "stored");
-}
-
-/// One fetch per name per boot: an ask the next day buys ONE piece, and it
-/// starts at the overlap behind the stored end rather than at the ask's own
-/// from.
-#[test]
-fn boot_two_asks_one_session_per_name() {
-    let (_tmp, store) = store();
-    let vendor = Vendor::new(
-        (0..20)
-            .map(|i| daily(D0 + i * DAY, 10.0 + i as f64))
-            .collect(),
-    );
-
-    serve_over(&vendor, &store, &daily_ask(D0, D0 + 10 * DAY), AFTER_CLOSE).expect("boot 1");
-    serve_over(
-        &vendor,
-        &store,
-        &daily_ask(D0, D0 + 11 * DAY),
-        AFTER_CLOSE + DAY,
-    )
-    .expect("boot 2");
-
-    let asked = vendor.asked();
-    assert_eq!(asked.len(), 2, "boot 2 asked more than once: {asked:?}");
-    assert_eq!(
-        asked[1],
-        (D0 + 10 * DAY - 7 * DAY, D0 + 11 * DAY),
-        "the second piece starts at the overlap behind the stored end",
-    );
-}
-
-/// The overlap is the restatement check: a vendor that halves the closes it
-/// already served has split the symbol, so the ask's window alone is
-/// refetched and REPLACES the series: the held rows outside it go, and the
-/// stored series is the SECOND answer, never a splice of the two.
-#[test]
-fn a_restated_overlap_refetches_only_the_ask_window() {
-    let (_tmp, store) = store();
-    let vendor = Vendor::new(
-        (0..20)
-            .map(|i| daily(D0 + i * DAY, 10.0 + i as f64))
-            .collect(),
-    );
-    serve_over(&vendor, &store, &daily_ask(D0, D0 + 15 * DAY), AFTER_CLOSE).expect("the first ask");
-
-    for bar in vendor.rows.lock().expect("the rows").iter_mut() {
-        *bar = daily(bar.time, taji_types::px::to_f64(bar.close) / 2.0);
-    }
-    let window = (D0 + 10 * DAY, D0 + 20 * DAY);
-    let after = serve_over(&vendor, &store, &daily_ask(window.0, window.1), AFTER_CLOSE)
-        .expect("the second ask");
-
-    let asked = vendor.asked();
-    assert_eq!(
-        &asked[1..],
-        &[(D0 + 8 * DAY, window.1), window],
-        "the restated overlap did not refetch the ask's window alone: {asked:?}",
-    );
-    assert_eq!(after.rows.len(), 10, "{after:?}");
-    let held = held_series(&store);
-    assert_eq!(held.held(), [window], "held is the ask's window");
-    let stored = store
-        .read(&held, Timeframe::Daily, D0, D0 + 20 * DAY)
-        .expect("the stored rows");
-    assert_eq!(
-        stored,
-        (10..20)
-            .map(|i| daily(D0 + i * DAY, (10.0 + i as f64) / 2.0))
-            .collect::<Vec<_>>(),
-        "the store kept rows from before the restatement",
-    );
-}
-
+/// The overlap is the restatement check: a vendor that halves more than half
+/// of the closes it already served there has split the symbol, so the ask's
+/// window alone is refetched and REPLACES the series: the held rows outside it
+/// go, and the stored series is the SECOND answer, never a splice of the two.
 /// One overlap row the vendor has since settled is not a split: its copy
 /// replaces the held row and nothing past the tail piece is asked.
 #[test]
-fn a_settling_overlap_row_is_replaced_without_a_refetch() {
-    let (_tmp, store) = store();
-    let vendor = Vendor::new(
-        (0..20)
-            .map(|i| daily(D0 + i * DAY, 10.0 + i as f64))
-            .collect(),
-    );
-    serve_over(&vendor, &store, &daily_ask(D0, D0 + 10 * DAY), AFTER_CLOSE).expect("the first ask");
+fn an_overlap_over_half_restated_refetches_the_ask_window_and_a_settled_row_does_not() {
+    let at = |day: i64| D0 + day * DAY;
+    for (case, seeded_to, (from, to), restated, settled, tail_from, refetched) in [
+        ("every row", 15, (10, 20), 0..20, None, 8, true),
+        ("four of seven", 10, (0, 20), 3..7, None, 3, true),
+        ("one settled", 10, (0, 20), 9..10, Some(19.5), 3, false),
+    ] {
+        let (_tmp, store) = store();
+        let vendor = Vendor::new((0..20).map(|i| daily(at(i), 10.0 + i as f64)).collect());
+        serve_over(&vendor, &store, &daily_ask(D0, at(seeded_to)), AFTER_CLOSE)
+            .expect("the first ask");
 
-    let settled = daily(D0 + 9 * DAY, 19.5);
-    for bar in vendor.rows.lock().expect("the rows").iter_mut() {
-        if bar.time == settled.time {
-            *bar = settled;
+        for bar in vendor.rows.lock().expect("the rows").iter_mut() {
+            if (at(restated.start)..at(restated.end)).contains(&bar.time) {
+                let half = taji_types::px::to_f64(bar.close) / 2.0;
+                *bar = daily(bar.time, settled.unwrap_or(half));
+            }
         }
+        let window = (at(from), at(to));
+        let after = serve_over(&vendor, &store, &daily_ask(window.0, window.1), AFTER_CLOSE)
+            .expect("the second ask");
+
+        let mut pieces = vec![(at(tail_from), window.1)];
+        pieces.extend(refetched.then_some(window));
+        let asked = vendor.asked();
+        assert_eq!(asked[1..], pieces, "{case}: {asked:?}");
+        assert_eq!(after.rows.len() as i64, to - from, "{case}: {after:?}");
+        let held = held_series(&store);
+        assert_eq!(held.held(), [window], "{case}: held is the ask's window");
+        let stored = store
+            .read(&held, Timeframe::Daily, D0, at(20))
+            .expect("the stored rows");
+        let vendors: Vec<OHLCV> = (vendor.rows.lock().expect("the rows").iter())
+            .filter(|bar| (window.0..window.1).contains(&bar.time))
+            .copied()
+            .collect();
+        assert_eq!(
+            stored, vendors,
+            "{case}: the store kept rows from before the restatement",
+        );
     }
-    let after = serve_over(&vendor, &store, &daily_ask(D0, D0 + 20 * DAY), AFTER_CLOSE)
-        .expect("the second ask");
-
-    let asked = vendor.asked();
-    assert_eq!(
-        &asked[1..],
-        &[(D0 + 3 * DAY, D0 + 20 * DAY)],
-        "one settled row forced a refetch: {asked:?}",
-    );
-    assert_eq!(after.rows.len(), 20, "{after:?}");
-    let stored = store
-        .read(&held_series(&store), Timeframe::Daily, D0, D0 + 20 * DAY)
-        .expect("the stored rows");
-    assert_eq!(
-        stored.iter().find(|bar| bar.time == settled.time),
-        Some(&settled),
-        "the held row was not replaced by the vendor's copy",
-    );
-}
-
-/// Four of the seven overlap rows differing is more than half: a restatement,
-/// the ask's window refetched.
-#[test]
-fn a_half_restated_overlap_still_refetches() {
-    let (_tmp, store) = store();
-    let vendor = Vendor::new(
-        (0..20)
-            .map(|i| daily(D0 + i * DAY, 10.0 + i as f64))
-            .collect(),
-    );
-    serve_over(&vendor, &store, &daily_ask(D0, D0 + 10 * DAY), AFTER_CLOSE).expect("the first ask");
-
-    for bar in vendor.rows.lock().expect("the rows").iter_mut() {
-        if (D0 + 3 * DAY..D0 + 7 * DAY).contains(&bar.time) {
-            *bar = daily(bar.time, taji_types::px::to_f64(bar.close) / 2.0);
-        }
-    }
-    serve_over(&vendor, &store, &daily_ask(D0, D0 + 20 * DAY), AFTER_CLOSE)
-        .expect("the second ask");
-
-    let asked = vendor.asked();
-    assert!(
-        asked[1..].contains(&(D0, D0 + 20 * DAY)),
-        "four of seven restated rows did not refetch the ask's window: {asked:?}",
-    );
 }
 
 /// A METERED provider's restated overlap is not refetched on the spot: the
@@ -3624,105 +3417,79 @@ fn an_incomplete_session_is_answered_but_never_stored() {
     );
 }
 
-/// A future's daily bar is stored once knowable: at 21:00 EDT, Tuesday's,
-/// past its 17:00 close. A minute, of any class, is stored once it closed.
+/// Daily bars are held through the newest one knowable, never `now`: an
+/// equity's mid-session through yesterday's, after the close today's (asked
+/// once, then held), past 00:00Z on a weekday evening still today's, not
+/// tomorrow's stamp before that bar exists, and a weekend through Friday's; a
+/// future's once past its 17:00 EDT close. A minute, of any class, is stored
+/// once it closed.
 #[test]
-fn a_futures_daily_bar_is_stored_once_knowable() {
-    // Tue 2026-09-15 21:00 EDT, Wed 01:00Z.
-    let now = 1_789_520_400;
-    let (day, minute) = (Timeframe::Daily, Timeframe::OneMinute);
-    assert_eq!(
-        complete_before(
-            ("ESZ26", InstrumentClass::Future, EquitySession::Regular),
-            day,
-            now
-        ),
-        1_789_516_800
-    );
-    assert_eq!(
-        complete_before(
-            ("AAPL", InstrumentClass::Equity, EquitySession::Regular),
-            day,
-            now
-        ),
-        1_789_516_800
-    );
-    assert_eq!(
-        complete_before(
-            ("AAPL", InstrumentClass::Equity, EquitySession::Regular),
-            day,
-            MINUTE
-        ),
-        MINUTE - MINUTE.rem_euclid(DAY)
-    );
-    for (symbol, class) in [
-        ("AAPL", InstrumentClass::Equity),
-        ("ESZ26", InstrumentClass::Future),
-        ("BTC/USD", InstrumentClass::Crypto),
-    ] {
-        assert_eq!(
-            complete_before((symbol, class, EquitySession::Regular), minute, now + 59),
-            now,
-            "{symbol}"
-        );
-        assert_eq!(
-            complete_before((symbol, class, EquitySession::Regular), minute, MINUTE + 30),
-            MINUTE,
-            "{symbol}"
-        );
-    }
-}
-
-/// Past 00:00Z on a weekday evening (20:30 ET) an equity's daily bars are
-/// held through today's, not tomorrow's stamp, before that bar exists:
-/// tomorrow's is asked after tomorrow's close.
-#[test]
-fn an_evening_does_not_hold_tomorrows_daily_stamp() {
+fn a_bar_is_held_through_the_newest_knowable() {
     let tuesday = 1_789_430_400; // 2026-09-15 00:00Z
-    let held = |now| {
-        complete_before(
-            ("AAPL", InstrumentClass::Equity, EquitySession::Regular),
-            Timeframe::Daily,
-            now,
-        )
-    };
-    assert_eq!(held(tuesday + DAY + 1_800), tuesday + DAY, "20:30 ET");
-    assert_eq!(held(tuesday + DAY + 3 * 3_600), tuesday + DAY, "23:00 ET");
-    assert_eq!(
-        held(tuesday + 2 * DAY - 3 * 3_600),
-        tuesday + 2 * DAY,
-        "Wednesday 17:00 ET"
-    );
-}
-
-/// An equity's daily bars are held through the newest one knowable, never
-/// `now`: mid-session through yesterday's, after the close today's (asked
-/// once, then held), and a weekend through Friday's.
-#[test]
-fn an_equitys_daily_bars_are_held_through_the_newest_knowable() {
-    let tuesday = 1_789_430_400; // 2026-09-15 00:00Z
-    let held = |now| {
-        complete_before(
-            ("AAPL", InstrumentClass::Equity, EquitySession::Regular),
-            Timeframe::Daily,
-            now,
-        )
-    };
-    assert_eq!(held(tuesday + 15 * 3_600), tuesday, "11:00 ET");
-    assert_eq!(held(tuesday + 21 * 3_600), tuesday + DAY, "17:00 ET");
-    assert_eq!(
-        held(tuesday + 23 * 3_600),
-        tuesday + DAY,
-        "19:00 ET, no new bar"
-    );
     let saturday = tuesday + 4 * DAY;
-    for (now, when) in [
-        (saturday - 2 * 3_600, "Friday 18:00 ET"),
-        (saturday + 15 * 3_600, "Saturday"),
-        (saturday + DAY + 15 * 3_600, "Sunday"),
-        (saturday + 2 * DAY + 15 * 3_600, "Monday 11:00 ET"),
+    // Tue 2026-09-15 21:00 EDT, Wed 01:00Z.
+    let night = 1_789_520_400;
+    let (day, minute) = (Timeframe::Daily, Timeframe::OneMinute);
+    let aapl = ("AAPL", InstrumentClass::Equity);
+    let es = ("ESZ26", InstrumentClass::Future);
+    let btc = ("BTC/USD", InstrumentClass::Crypto);
+    for (when, on, timeframe, now, held) in [
+        (
+            "09:31 ET",
+            aapl,
+            day,
+            MINUTE,
+            MINUTE - MINUTE.rem_euclid(DAY),
+        ),
+        ("11:00 ET", aapl, day, tuesday + 15 * 3_600, tuesday),
+        ("17:00 ET", aapl, day, tuesday + 21 * 3_600, tuesday + DAY),
+        (
+            "19:00 ET, no new bar",
+            aapl,
+            day,
+            tuesday + 23 * 3_600,
+            tuesday + DAY,
+        ),
+        ("20:30 ET", aapl, day, tuesday + DAY + 1_800, tuesday + DAY),
+        ("21:00 ET", aapl, day, night, 1_789_516_800),
+        (
+            "23:00 ET",
+            aapl,
+            day,
+            tuesday + DAY + 3 * 3_600,
+            tuesday + DAY,
+        ),
+        (
+            "Wednesday 17:00 ET",
+            aapl,
+            day,
+            tuesday + 2 * DAY - 3 * 3_600,
+            tuesday + 2 * DAY,
+        ),
+        ("Friday 18:00 ET", aapl, day, saturday - 2 * 3_600, saturday),
+        ("Saturday", aapl, day, saturday + 15 * 3_600, saturday),
+        ("Sunday", aapl, day, saturday + DAY + 15 * 3_600, saturday),
+        (
+            "Monday 11:00 ET",
+            aapl,
+            day,
+            saturday + 2 * DAY + 15 * 3_600,
+            saturday,
+        ),
+        ("21:00 ET", es, day, night, 1_789_516_800),
+        ("a minute's last second", aapl, minute, night + 59, night),
+        ("a minute's last second", es, minute, night + 59, night),
+        ("a minute's last second", btc, minute, night + 59, night),
+        ("half a minute", aapl, minute, MINUTE + 30, MINUTE),
+        ("half a minute", es, minute, MINUTE + 30, MINUTE),
+        ("half a minute", btc, minute, MINUTE + 30, MINUTE),
     ] {
-        assert_eq!(held(now), saturday, "{when}");
+        assert_eq!(
+            complete_before((on.0, on.1, EquitySession::Regular), timeframe, now),
+            held,
+            "{} {timeframe} at {when}",
+            on.0
+        );
     }
 }
 
@@ -3993,56 +3760,6 @@ fn a_read_takes_the_local_store_before_a_provider() {
     assert_eq!(reason, format!("no source for {SYMBOL}"));
 }
 
-/// A span over two symbols, one held and one not: the vendor is asked for the
-/// uncovered one alone, and both answer, the held one off the store.
-#[test]
-fn a_bars_read_asks_the_vendor_for_the_uncovered_symbol_alone() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    seed_aapl(&store);
-    let hub = stored_hub(&runtime, &store);
-    let vendor = Arc::new(FakeHistory::new());
-    hub.seat(taji_alpaca::provider(), vendor.clone());
-    let ask = daily_ask(D0, D0 + 10 * DAY);
-    let msft = HistoryAsk {
-        item: it("equity:MSFT"),
-        ..ask.clone()
-    };
-    let answer = hub
-        .fetch_cut(
-            &bars_get(&[ask, msft]),
-            &pinned(Some(taji_alpaca::provider())),
-        )
-        .block()
-        .expect("an answer");
-    let served: Vec<_> = answer
-        .parts
-        .iter()
-        .map(|p| (p.symbol.as_ref().unwrap().to_string(), p.source, p.provider))
-        .collect();
-    assert_eq!(
-        served,
-        [
-            (
-                "equity:AAPL".to_string(),
-                Source::Store,
-                Some(taji_alpaca::provider())
-            ),
-            (
-                "equity:MSFT".to_string(),
-                Source::Vendor,
-                Some(taji_alpaca::provider())
-            ),
-        ]
-    );
-    assert_eq!(bars_of(&answer.parts[0]).len(), 10);
-    assert_eq!(answer.parts[0].through_utc, Some(D0 + 10 * DAY));
-    assert_eq!(
-        vendor.asked(),
-        [("equity:MSFT".to_string(), Timeframe::Daily)]
-    );
-}
-
 /// A pinned bars read to a provider whose data is off refuses in the off
 /// words and asks no vendor: a daily closer's buy is such a read.
 #[test]
@@ -4067,11 +3784,13 @@ fn a_pinned_bars_read_to_an_off_provider_asks_no_vendor() {
     assert_eq!(vendor.asked(), []);
 }
 
-/// `store_only` over an uncovered symbol is its `missing` entry and asks no
-/// vendor; `dry_run` prices the uncovered span, answers no rows, fetches
-/// nothing, and names the store for the held symbol, the vendor for the gap.
+/// A span over two symbols, one held and one not. `store_only` is the
+/// uncovered one's `missing` entry and asks no vendor; `dry_run` prices the
+/// uncovered span, answers no rows, fetches nothing, and names the store for
+/// the held symbol, the vendor for the gap; the read itself asks the vendor
+/// for the uncovered one alone, and both answer, the held one off the store.
 #[test]
-fn store_only_and_dry_run_fetch_nothing() {
+fn store_only_and_dry_run_fetch_nothing_and_a_read_the_uncovered_symbol_alone() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let (_tmp, store) = store();
     seed_aapl(&store);
@@ -4130,6 +3849,37 @@ fn store_only_and_dry_run_fetch_nothing() {
             )
             .is_none(),
         "nothing was stored"
+    );
+
+    let answer = hub
+        .fetch_cut(&asked, &pinned(Some(taji_alpaca::provider())))
+        .block()
+        .expect("an answer");
+    let served: Vec<_> = answer
+        .parts
+        .iter()
+        .map(|p| (p.symbol.as_ref().unwrap().to_string(), p.source, p.provider))
+        .collect();
+    assert_eq!(
+        served,
+        [
+            (
+                "equity:AAPL".to_string(),
+                Source::Store,
+                Some(taji_alpaca::provider())
+            ),
+            (
+                "equity:MSFT".to_string(),
+                Source::Vendor,
+                Some(taji_alpaca::provider())
+            ),
+        ]
+    );
+    assert_eq!(bars_of(&answer.parts[0]).len(), 10);
+    assert_eq!(answer.parts[0].through_utc, Some(D0 + 10 * DAY));
+    assert_eq!(
+        vendor.asked(),
+        [("equity:MSFT".to_string(), Timeframe::Daily)]
     );
 }
 
@@ -4323,17 +4073,18 @@ impl HistoricalData for Negative {
 
 /// Unpinned, a provider whose bars are the vendor's parse error passes the
 /// read to the next, which serves it and is named; pinned, the error is the
-/// answer in the vendor's words.
+/// answer in the vendor's words, and where nothing else serves the read, never
+/// a `not_served` that hides it.
 #[test]
-fn a_vendor_error_falls_to_the_next_provider_unless_pinned() {
+fn a_vendor_error_falls_to_the_next_provider_unless_pinned_or_the_last() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let hub = stored_hub(&runtime, &store);
+    let ask = daily_ask(D0, D0 + 10 * DAY);
+    let (_tmp, both) = store();
+    let hub = stored_hub(&runtime, &both);
     let next = Arc::new(FakeHistory::new());
     hub.seat(taji_alpaca::provider(), Arc::new(Negative));
     hub.seat(taji_tradestation::provider(), next.clone());
     *lock(&hub.wanted) = vec![taji_alpaca::provider(), taji_tradestation::provider()];
-    let ask = daily_ask(D0, D0 + 10 * DAY);
     let unpinned = Policy {
         prefer: Some(taji_alpaca::provider()),
         ..Policy::default()
@@ -4358,18 +4109,11 @@ fn a_vendor_error_falls_to_the_next_provider_unless_pinned() {
             if *p == taji_alpaca::provider() && reason.contains("its volume is no volume")),
         "{refused:?}"
     );
-}
 
-/// Every provider failing on the vendor's own error answers the first one's
-/// words, never a `not_served` that hides it.
-#[test]
-fn a_vendor_error_nothing_else_serves_is_the_answer() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let hub = stored_hub(&runtime, &store);
+    let (_tmp, alone) = store();
+    let hub = stored_hub(&runtime, &alone);
     hub.seat(taji_alpaca::provider(), Arc::new(Negative));
     *lock(&hub.wanted) = vec![taji_alpaca::provider()];
-    let ask = daily_ask(D0, D0 + 10 * DAY);
     let refused = sole_part(hub.fetch_cut(&bars_get(&[ask]), &Policy::default()).block())
         .expect_err("refused");
     assert!(
@@ -4380,7 +4124,7 @@ fn a_vendor_error_nothing_else_serves_is_the_answer() {
                 ..
             } if *p == taji_alpaca::provider()
         ),
-        "{refused:?}"
+        "nothing else serves: {refused:?}"
     );
 }
 
@@ -4503,43 +4247,11 @@ fn a_dividend_adjusted_read_asks_its_basis_and_is_stored_apart() {
     assert_eq!(alpaca.bases().len(), 2, "the store answered both again");
 }
 
-/// Unasked and unpinned, a store-only equity tail is on the basis its source
-/// serves, as a span is: Yahoo's split bars, held, answer it; asked on
-/// split-spinoff, which nothing holds, it is refused.
-#[test]
-fn an_unasked_store_only_tail_is_on_the_basis_its_source_serves() {
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let (_tmp, store) = store();
-    let hub = stored_hub(&runtime, &store);
-    hub.seat(taji_yahoo::provider(), Arc::new(FakeHistory::new()));
-    *lock(&hub.wanted) = vec![taji_yahoo::provider()];
-    let span = Get {
-        adjustment: None,
-        ..bars_get(&[daily_ask(D0, D0 + DAY)])
-    };
-    sole_part(hub.fetch_cut(&span, &Policy::default()).block()).expect("yahoo answers");
-    hub.store.settled().expect("landed");
-    let tail = Get {
-        from: None,
-        limit: Some(1),
-        ..span.clone()
-    };
-    let part = sole_part(hub.fetch_cut(&tail, &store_only()).block()).expect("the store answers");
-    assert_eq!(
-        (part.source, stated(&part).1),
-        (Source::Store, Some("split"))
-    );
-    let asked = Get {
-        adjustment: Some(Adjustment::SplitSpinoff),
-        ..tail
-    };
-    sole_part(hub.fetch_cut(&asked, &store_only()).block()).expect_err("nothing holds it");
-}
-
 /// Unasked and unpinned, an equity read is on split-spinoff where a ranked
 /// provider states it, else the first's own: keyless (Yahoo alone) answers
-/// split, a store-only read too, and an asked split-spinoff is still refused;
-/// Alpaca linked beside Yahoo answers split-spinoff.
+/// split, a store-only span or tail too, and an asked split-spinoff, which
+/// nothing holds, is still refused; Alpaca linked beside Yahoo answers
+/// split-spinoff.
 #[test]
 fn an_unasked_basis_is_the_one_its_source_serves() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -4570,16 +4282,29 @@ fn an_unasked_basis_is_the_one_its_source_serves() {
     assert_eq!(stated(&part).1, Some("split"));
     assert_eq!(fakes[0].bases(), [Adjustment::Split]);
     keyless.store.settled().expect("landed");
-    let held = Policy {
-        store_only: true,
-        ..Policy::default()
-    };
     let answer = keyless
-        .get(&unasked, &held, D0 + 2 * DAY)
+        .get(&unasked, &store_only(), D0 + 2 * DAY)
         .block()
         .expect("a read")
         .expect("the store answers");
     assert_eq!(answer.parts.len(), 1, "{answer:?}");
+    let tail = Get {
+        from: None,
+        limit: Some(1),
+        ..unasked.clone()
+    };
+    let part =
+        sole_part(keyless.fetch_cut(&tail, &store_only()).block()).expect("the store answers");
+    assert_eq!(
+        (part.source, stated(&part).1),
+        (Source::Store, Some("split")),
+        "a store-only tail"
+    );
+    let asked = Get {
+        adjustment: Some(Adjustment::SplitSpinoff),
+        ..tail
+    };
+    sole_part(keyless.fetch_cut(&asked, &store_only()).block()).expect_err("nothing holds it");
     let refused = sole_part(
         keyless
             .fetch_cut(&bars_get(&[ask]), &Policy::default())

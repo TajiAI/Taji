@@ -486,65 +486,70 @@ mod tests {
     }
 
     /// No vendor prints a complex order: a leg's trade is never the spread's,
-    /// so its row's `last` stays null.
+    /// so its row's `last` stays null; the leg's lapse is, naming it.
     #[tokio::test]
-    async fn a_spread_carries_no_trade() {
-        let (hub, opens) = faked(&[taji_ibkr::provider()]);
-        let mut feed = composed(&hub, &opens).await;
-        priced(&opens);
-        let mut updates = drained(&mut feed, nets_of(1)).await;
-        let trade = TradeTick {
-            symbol: LONG.into(),
-            class: InstrumentClass::Option,
-            provider: taji_ibkr::provider(),
-            price: Decimal::new(510, 2),
-            size: Some(Decimal::ONE),
-            exchange: None,
-            conditions: Vec::new(),
-            ts_event: Some(30),
-            ts_init: 30,
-            delayed: None,
-            last_eligible: None,
-            aggressor: None,
-            off_exchange: None,
-            bid: None,
-            ask: None,
-            side: None,
-        };
-        send(&opens, LONG, TickEvent::Trade(trade));
-        // The marker follows the trade on its leg's upstream: a trade the spread carried would be heard before it.
-        send(&opens, LONG, TickEvent::Lapsed("closed".into()));
-        updates.extend(drained(&mut feed, lapsed).await);
-        assert_eq!(nets(&updates).len(), 1);
-        assert!(
-            updates
-                .iter()
-                .all(|u| matches!(u, Update::Quote(_) | Update::Lapsed { .. })),
-            "{updates:?}"
-        );
+    async fn a_legs_trade_is_never_the_spreads_and_its_lapse_is_naming_the_leg() {
+        for leg in [LONG, SHORT] {
+            eprintln!("case: {leg}");
+            let (hub, opens) = faked(&[taji_ibkr::provider()]);
+            let mut feed = composed(&hub, &opens).await;
+            priced(&opens);
+            let mut updates = drained(&mut feed, nets_of(1)).await;
+            let trade = TradeTick {
+                symbol: leg.into(),
+                class: InstrumentClass::Option,
+                provider: taji_ibkr::provider(),
+                price: Decimal::new(510, 2),
+                size: Some(Decimal::ONE),
+                exchange: None,
+                conditions: Vec::new(),
+                ts_event: Some(30),
+                ts_init: 30,
+                delayed: None,
+                last_eligible: None,
+                aggressor: None,
+                off_exchange: None,
+                bid: None,
+                ask: None,
+                side: None,
+            };
+            send(&opens, leg, TickEvent::Trade(trade));
+            // The lapse follows the trade on its leg's upstream: a trade the spread carried would be heard before it.
+            send(&opens, leg, TickEvent::Lapsed("closed".into()));
+            updates.extend(drained(&mut feed, lapsed).await);
+            assert_eq!(nets(&updates).len(), 1, "{leg}");
+            assert!(
+                updates
+                    .iter()
+                    .all(|u| matches!(u, Update::Quote(_) | Update::Lapsed { .. })),
+                "{leg}: {updates:?}"
+            );
+            assert!(
+                matches!(updates.last(), Some(Update::Lapsed { reason, .. })
+                    if *reason == format!("{leg}: its quotes lapsed: closed")),
+                "{leg}: {updates:?}"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn two_consumers_share_one_spread_upstream() {
-        let (hub, opens) = faked(&[taji_ibkr::provider()]);
-        let mut first = composed(&hub, &opens).await;
-        let mut second = open(&hub, &spread()).expect("served");
-        priced(&opens);
-        assert_eq!(nets(&drained(&mut first, nets_of(1)).await).len(), 1);
-        assert_eq!(nets(&drained(&mut second, nets_of(1)).await).len(), 1);
-        assert_eq!(keys(&opens), [LONG, SHORT], "one upstream per leg");
-    }
-
-    #[tokio::test]
-    async fn a_plain_leg_stream_shares_its_upstream_with_the_spread() {
+    async fn a_plain_leg_and_two_consumers_of_the_spread_share_one_upstream_per_leg() {
         let (hub, opens) = faked(&[taji_ibkr::provider()]);
         let mut leg = open(&hub, &format!("option:{LONG}")).expect("served");
-        let mut feed = open(&hub, &spread()).expect("served");
+        let mut first = open(&hub, &spread()).expect("served");
         settle("the short leg opened", || keys(&opens).len() == 2).await;
         assert_eq!(keys(&opens), [LONG, SHORT]);
+        let mut second = open(&hub, &spread()).expect("served");
         priced(&opens);
-        assert_eq!(nets(&drained(&mut leg, nets_of(1)).await).len(), 1);
-        assert_eq!(nets(&drained(&mut feed, nets_of(1)).await).len(), 1);
+        for (who, feed) in [
+            ("the leg", &mut leg),
+            ("the first", &mut first),
+            ("the second", &mut second),
+        ] {
+            eprintln!("case: {who}");
+            assert_eq!(nets(&drained(feed, nets_of(1)).await).len(), 1, "{who}");
+        }
+        assert_eq!(keys(&opens), [LONG, SHORT], "one upstream per leg");
     }
 
     /// A leg with no ask, or crossed, shuts the spread naming the leg, before
@@ -646,21 +651,6 @@ mod tests {
         );
         assert!(
             matches!(on(c7670, Some(0), None), Some(TickEvent::Shut(why)) if why == format!("{c7670}: no ask"))
-        );
-    }
-
-    #[tokio::test]
-    async fn a_lapsed_leg_frames_disconnected_naming_the_leg() {
-        let (hub, opens) = faked(&[taji_ibkr::provider()]);
-        let mut feed = composed(&hub, &opens).await;
-        priced(&opens);
-        send(&opens, SHORT, TickEvent::Lapsed("closed".into()));
-        let updates = drained(&mut feed, lapsed).await;
-        assert_eq!(nets(&updates).len(), 1);
-        assert!(
-            matches!(updates.last(), Some(Update::Lapsed { reason, .. })
-                if *reason == format!("{SHORT}: its quotes lapsed: closed")),
-            "{updates:?}"
         );
     }
 

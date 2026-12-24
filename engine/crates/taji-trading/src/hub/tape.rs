@@ -747,9 +747,10 @@ mod booked {
     }
 
     /// `ticks=1` folds each frame as a live `ticks` read folds it: its live rows are
-    /// `depth::fold`'s of the same frame, `step` and all, `levels` cut after the fold.
+    /// `depth::fold`'s of the same frame, `step` and all, `levels` cut after the fold. A tape cut
+    /// by folded rows is the refold of the whole book's tape, peak and step.
     #[test]
-    fn a_depth_tape_at_one_tick_is_the_live_fold_of_each_frame() {
+    fn a_ticked_depth_tape_is_the_live_fold_of_each_frame_and_the_refold_of_the_whole_book() {
         let (_tmp, store) = store();
         booked(
             &store,
@@ -781,18 +782,9 @@ mod booked {
         let live: Vec<_> = (priced(&ticked).into_iter())
             .filter(|r| !r.3.is_zero())
             .collect();
-        assert_eq!(live, want);
+        assert_eq!(live, want, "the live fold");
         assert!(ticked["peak"].null_count() == 0);
-    }
 
-    /// A ticked tape cut by folded rows is the refold of the whole book's tape, peak and step.
-    #[test]
-    fn a_ticked_depth_tape_equals_its_refold_of_the_whole_book() {
-        let (_tmp, store) = store();
-        booked(
-            &store,
-            &watched("coinbase", AT * 1_000 + 300, (AT + 180) * 1_000),
-        );
         for width in ["1s", "1m"] {
             let whole = tape_batch(&store, SYMBOL, &[("tape", width), ("levels", "1000")]);
             let whole = frames_of(&whole, SYMBOL);
@@ -914,56 +906,40 @@ mod booked {
         );
     }
 
-    /// A depth page ends on a whole second, clamped, its cursor the second after its last frame's.
+    /// A depth page ends on a whole second, clamped, its cursor the second after its last frame's,
+    /// and reads only the frames it keeps: the store past them is never decoded, so a page's cost
+    /// is its own and not the rest of the span's.
     #[test]
-    fn a_depth_tape_page_is_clamped_on_a_second() {
-        let (_tmp, store) = store();
-        booked(&store, &watched("coinbase", AT * 1_000, (AT + 60) * 1_000));
-        let answer = asked(
-            &store,
-            DataProduct::Depth,
-            (AT + 1, AT + 10),
-            &[("tape", "100ms")],
-            Some(15),
-            None,
-        )
-        .expect("the tape answers");
-        let page = sole_part(Ok(answer)).expect("a part");
-        assert!(page.clamped);
-        let batch = page.rows.batch().expect("a depth batch");
-        let mut closes = ints(batch, "ts_init");
-        closes.dedup();
-        assert_eq!(
-            closes,
-            Vec::from_iter((0..10).map(|i| (AT + 1) * NS + i * 100_000_000))
-        );
-        assert_eq!(page.through_utc, Some(AT + 2));
-    }
-
-    /// A clamped page reads only the frames it keeps: the store past them is never decoded, so a
-    /// page's cost is its own and not the rest of the span's.
-    #[test]
-    fn a_depth_tape_page_reads_only_its_own_frames() {
+    fn a_depth_tape_page_is_clamped_on_a_second_and_reads_only_its_own_frames() {
         let (_tmp, store) = store();
         booked(&store, &watched("coinbase", AT * 1_000, (AT + 180) * 1_000));
         let flow = store.flow().expect("flow.db");
         let ds = flow.dataset(DataProduct::Depth, &btc()).expect("a dataset");
         crate::hub::flow::db::tests::spoil(&flow, ds, (AT + 60) * 1_000);
-        let answer = asked(
-            &store,
-            DataProduct::Depth,
-            (AT + 10, AT + 170),
-            &[("tape", "1s")],
-            Some(10),
-            None,
-        )
-        .expect("the tape answers");
-        let page = sole_part(Ok(answer)).expect("a part");
-        assert!(page.clamped);
-        let mut closes = ints(page.rows.batch().expect("a depth batch"), "ts_init");
-        closes.dedup();
-        assert_eq!(closes, Vec::from_iter((0..9).map(|i| (AT + 10 + i) * NS)));
-        assert_eq!(page.through_utc, Some(AT + 19));
+        for (word, span, limit, frames, every_ms, through) in [
+            ("100ms", (AT + 1, AT + 10), 15, 10, 100, AT + 2),
+            ("1s", (AT + 10, AT + 170), 10, 9, 1_000, AT + 19),
+        ] {
+            let answer = asked(
+                &store,
+                DataProduct::Depth,
+                span,
+                &[("tape", word)],
+                Some(limit),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{word}: the tape answers: {e:?}"));
+            let page = sole_part(Ok(answer)).expect("a part");
+            assert!(page.clamped, "{word}");
+            let mut closes = ints(page.rows.batch().expect("a depth batch"), "ts_init");
+            closes.dedup();
+            assert_eq!(
+                closes,
+                Vec::from_iter((0..frames).map(|i| span.0 * NS + i * every_ms * 1_000_000)),
+                "{word}"
+            );
+            assert_eq!(page.through_utc, Some(through), "{word}");
+        }
     }
 
     /// A span whose first `limit` seconds the recorder holds no frame in still pages on: paging
@@ -1241,15 +1217,27 @@ mod booked {
                "volume": "6", "buy": "3", "sell": "2"})
     }
 
-    /// A trades span is its recorded seconds on the tape's schema, each
+    /// A trades span is its recorded seconds on the tape's schema, held or not, each
     /// stamped at its second's end; a quiet second's prices null.
     #[test]
-    fn a_trades_tape_is_its_seconds_off_the_store() {
+    fn a_trades_tape_is_its_seconds_off_the_store_on_the_tapes_schema() {
         let (_tmp, store) = store();
+        let get = || answered(&store, DataProduct::Trades, (AT, AT + 5), None).expect("an answer");
+        let empty = get();
         let alpaca = taji_alpaca::provider();
         let seconds = (AT..AT + 3).chain(AT + 4..AT + 6);
         kept(&store, alpaca, DataProduct::Trades, seconds, prints);
-        let part = read(&store, DataProduct::Trades, (AT, AT + 5), None);
+        let held = get();
+        for (case, answer, rows) in [("nothing held", &empty, 0), ("held", &held, 4)] {
+            let batch = crate::hub::get::batch(DataProduct::Trades, answer);
+            assert_eq!(
+                batch.schema(),
+                taji_brokerage::read::trades_tape_schema(),
+                "{case}"
+            );
+            assert_eq!(batch.num_rows(), rows, "{case}");
+        }
+        let part = sole_part(Ok(held)).expect("the tape answers");
         assert_eq!(
             (part.provider, part.source, part.clamped),
             (Some(alpaca), Source::Store, false)
@@ -1284,26 +1272,6 @@ mod booked {
             .map(|name| dec(name, busy)),
             [10, 12, 9, 11, 6, 3, 2].map(|n| Some(Decimal::from(n)))
         );
-    }
-
-    /// A get's rows of a trades tape are on the tape's schema, held or not.
-    #[test]
-    fn a_trades_tape_answer_is_its_rows_on_the_tapes_schema() {
-        let (_tmp, store) = store();
-        let empty = answered(&store, DataProduct::Trades, (AT, AT + 5), None).expect("an answer");
-        kept(
-            &store,
-            taji_alpaca::provider(),
-            DataProduct::Trades,
-            AT..AT + 5,
-            prints,
-        );
-        let held = answered(&store, DataProduct::Trades, (AT, AT + 5), None).expect("an answer");
-        for (answer, rows) in [(empty, 0), (held, 5)] {
-            let batch = crate::hub::get::batch(DataProduct::Trades, &answer);
-            assert_eq!(batch.schema(), taji_brokerage::read::trades_tape_schema());
-            assert_eq!(batch.num_rows(), rows);
-        }
     }
 
     /// A trades page ends on a whole second, clamped, its cursor the second
@@ -1433,87 +1401,97 @@ mod tests {
     }
 
     /// A span with the word is its recorded seconds off the store, no
-    /// provider linked: a second with no row absent, the holder named.
+    /// provider linked: a second with no row absent, the holder named, no row
+    /// and no provider where nothing is held, and the same under `dry_run`,
+    /// nothing priced.
     #[test]
     fn a_tape_span_is_its_recorded_seconds_off_the_store() {
         let (_tmp, store) = store();
+        let part = {
+            let (runtime, hub) = hub(&store);
+            let g = get(AT, AT + 30, &[("tape", "1s")], None);
+            fetched(&runtime, &hub, &g, None).expect("an empty tape")
+        };
+        assert_eq!(
+            (part.provider, part.source, part.count),
+            (None, Source::Store, 0),
+            "nothing held"
+        );
+        assert!(recorded(&part).is_empty(), "nothing held");
+
         let alpaca = taji_alpaca::provider();
         kept(&store, alpaca, &[(AT, AT + 5), (AT + 6, AT + 10)]);
         let (runtime, hub) = hub(&store);
-        let part = fetched(
-            &runtime,
-            &hub,
-            &get(AT + 2, AT + 8, &[("tape", "1s")], None),
-            None,
-        )
-        .expect("the tape answers");
+        let g = get(AT + 2, AT + 8, &[("tape", "1s")], None);
+        let dry = Policy {
+            dry_run: true,
+            ..Policy::default()
+        };
+        let dry = fetched_under(&runtime, &hub, &g, &dry).expect("the tape answers");
+        let part = fetched(&runtime, &hub, &g, None).expect("the tape answers");
+        let seconds = [AT + 2, AT + 3, AT + 4, AT + 6, AT + 7];
+        assert_eq!(
+            (dry.provider, dry.source, dry.cost_usd),
+            (Some(alpaca), Source::Store, None),
+            "a dry run"
+        );
+        assert_eq!(recorded(&dry), seconds, "a dry run");
         assert_eq!(
             (part.provider, part.source, part.clamped),
             (Some(alpaca), Source::Store, false)
         );
-        assert_eq!(recorded(&part), [AT + 2, AT + 3, AT + 4, AT + 6, AT + 7]);
+        assert_eq!(recorded(&part), seconds);
         // Without the word the walk asks a vendor, and none is linked.
         let unworded = fetched(&runtime, &hub, &get(AT + 2, AT + 8, &[], None), None);
         assert!(unworded.is_err(), "{unworded:?}");
     }
 
-    /// A `limit` page ends on a whole second, clamped; the holder reaching
-    /// latest answers where none is pinned, the pin where one is.
+    /// Unpinned, of the holders with a row in the span the one reaching latest
+    /// answers, so a span before a reroute reads the earlier holder; pinned,
+    /// the pin. A `limit` page ends on a whole second, clamped.
     #[test]
-    fn a_tape_page_is_clamped_and_its_holder_reaches_latest() {
-        let (_tmp, store) = store();
+    fn a_tape_span_reads_the_holder_reaching_latest_of_those_with_rows_in_it() {
         let (early, late) = (taji_alpaca::provider(), ProviderId::SYNTHETIC);
-        kept(&store, early, &[(AT, AT + 20)]);
-        kept(&store, late, &[(AT + 10, AT + 30)]);
-        let (runtime, hub) = hub(&store);
-        let page = fetched(
-            &runtime,
-            &hub,
-            &get(AT, AT + 30, &[("tape", "1s")], Some(4)),
-            None,
-        )
-        .expect("the tape answers");
-        assert_eq!((page.provider, page.clamped), (Some(late), true));
-        // Its last second is dropped, as any span's page is: the next page's.
-        assert_eq!(recorded(&page), Vec::from_iter(AT + 10..AT + 13));
-        assert_eq!(page.through_utc, Some(AT + 13));
-        let pinned = fetched(
-            &runtime,
-            &hub,
-            &get(AT, AT + 30, &[("tape", "1s")], None),
-            Some(early),
-        )
-        .expect("the pin's tape");
-        assert_eq!(pinned.provider, Some(early));
-        assert_eq!(recorded(&pinned), Vec::from_iter(AT..AT + 20));
-    }
-
-    /// After a reroute, an unpinned span before it reads the earlier holder:
-    /// of the holders with a row in the span, the one reaching latest.
-    #[test]
-    fn a_tape_span_before_a_reroute_reads_the_holder_with_rows_in_it() {
-        let (_tmp, store) = store();
-        let (early, late) = (taji_alpaca::provider(), ProviderId::SYNTHETIC);
-        kept(&store, early, &[(AT, AT + 20)]);
-        kept(&store, late, &[(AT + 100, AT + 120)]);
-        let (runtime, hub) = hub(&store);
-        let part = fetched(
-            &runtime,
-            &hub,
-            &get(AT + 5, AT + 10, &[("tape", "1s")], None),
-            None,
-        )
-        .expect("the tape answers");
-        assert_eq!(part.provider, Some(early));
-        assert_eq!(recorded(&part), Vec::from_iter(AT + 5..AT + 10));
-        let between = fetched(
-            &runtime,
-            &hub,
-            &get(AT + 40, AT + 60, &[("tape", "1s")], None),
-            None,
-        )
-        .expect("an empty tape");
-        assert_eq!((between.provider, between.count), (None, 0));
+        let (over, after) = ((10, 30), (100, 120));
+        for (case, late_run, (from, to), limit, pin, holder, seconds) in [
+            // A page's last second is dropped, as any span's page is: the next page's.
+            ("both", over, (0, 30), Some(4), None, Some(late), 10..13),
+            (
+                "pinned",
+                over,
+                (0, 30),
+                None,
+                Some(early),
+                Some(early),
+                0..20,
+            ),
+            (
+                "before a reroute",
+                after,
+                (5, 10),
+                None,
+                None,
+                Some(early),
+                5..10,
+            ),
+            ("between the two", after, (40, 60), None, None, None, 0..0),
+        ] {
+            let (_tmp, store) = store();
+            kept(&store, early, &[(AT, AT + 20)]);
+            kept(&store, late, &[(AT + late_run.0, AT + late_run.1)]);
+            let (runtime, hub) = hub(&store);
+            let g = get(AT + from, AT + to, &[("tape", "1s")], limit);
+            let part = fetched(&runtime, &hub, &g, pin)
+                .unwrap_or_else(|e| panic!("{case}: the tape answers: {e:?}"));
+            assert_eq!(part.provider, holder, "{case}");
+            let seconds = Vec::from_iter(seconds.map(|s| AT + s));
+            assert_eq!(recorded(&part), seconds, "{case}");
+            assert_eq!(part.count, seconds.len(), "{case}");
+            assert_eq!(part.clamped, limit.is_some(), "{case}");
+            if limit.is_some() {
+                assert_eq!(part.through_utc, Some(AT + 13), "{case}");
+            }
+        }
     }
 
     /// A quote standing across whole pages repeats its `ts_init` in each
@@ -1551,47 +1529,6 @@ mod tests {
             [AT + 3, AT + 6, AT + 9, AT + 12, AT + 15, AT + 18]
         );
         assert_eq!(read, 20);
-    }
-
-    /// Under `dry_run` the tape answers the same rows: nothing is priced.
-    #[test]
-    fn a_tape_span_under_dry_run_is_the_same_rows() {
-        let (_tmp, store) = store();
-        let alpaca = taji_alpaca::provider();
-        kept(&store, alpaca, &[(AT, AT + 5)]);
-        let (runtime, hub) = hub(&store);
-        let g = get(AT, AT + 10, &[("tape", "1s")], None);
-        let dry = Policy {
-            dry_run: true,
-            ..Policy::default()
-        };
-        let part = fetched_under(&runtime, &hub, &g, &dry).expect("the tape answers");
-        let wet = fetched(&runtime, &hub, &g, None).expect("the tape answers");
-        assert_eq!(
-            (part.provider, part.source, part.cost_usd),
-            (Some(alpaca), Source::Store, None)
-        );
-        assert_eq!(recorded(&part), Vec::from_iter(AT..AT + 5));
-        assert_eq!(recorded(&part), recorded(&wet));
-    }
-
-    /// Nothing held is a part of no rows naming no provider.
-    #[test]
-    fn a_tape_span_holding_nothing_is_no_rows() {
-        let (_tmp, store) = store();
-        let (runtime, hub) = hub(&store);
-        let part = fetched(
-            &runtime,
-            &hub,
-            &get(AT, AT + 30, &[("tape", "1s")], None),
-            None,
-        )
-        .expect("an empty tape");
-        assert_eq!(
-            (part.provider, part.source, part.count),
-            (None, Source::Store, 0)
-        );
-        assert!(recorded(&part).is_empty());
     }
 
     /// Another width, or a word the tape cannot honour, is a bad ask.
