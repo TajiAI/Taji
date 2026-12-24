@@ -14,6 +14,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("@taji/plugin/window");
+const { bindShell } = await import("@taji/plugin/host");
 const { default: Approvals, tileOf } = await import("./Approvals");
 const { publishGates } = await import("../agent/place");
 const { LinkNow } = await import("@taji/kit/state/link");
@@ -29,6 +30,7 @@ const LINK = {
   ],
   venues: {},
 };
+const MISSED = "Regular hours ended before this was approved; nothing was sent";
 const row = (id: string, account: string, state = "pending") => ({
   id,
   route: account === LIVE ? "trading/orders/equity/place" : `trading/${account}/plans/arm`,
@@ -40,6 +42,8 @@ const row = (id: string, account: string, state = "pending") => ({
   state,
   parked_at: NOW - 2 * 60,
   expires_at: NOW + 58 * 60,
+  missed: MISSED,
+  editable: false,
   by: null,
   result: null,
   agent: { session: "s1", agent: "claude", name: "Claude Code" },
@@ -71,6 +75,8 @@ const sourced = (name: string, text: string, tested: boolean) => ({
 });
 
 let approvals: unknown[] = [];
+/** `trading/<LIVE>/draft`, the rev of the draft its ticket holds. */
+let draft: { rev: string } | null = null;
 let posts: string[] = [];
 let answer: (init?: RequestInit) => Promise<Response> = async () => Response.json({ status: 200 });
 
@@ -78,13 +84,15 @@ let root: ReturnType<typeof createRoot> | null = null;
 beforeEach(() => {
   setSystemTime(new Date(NOW * 1000));
   posts = [];
+  draft = null;
   queryClient.clear();
   document.body.innerHTML = "";
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (path === "/read/approvals") return Response.json(approvals);
     if (path === "/read/link") return Response.json(LINK);
-    if (path === "/read/ui") return Response.json({});
+    if (path === "/read/ui") return Response.json({ stage: "paper" });
+    if (path === `/read/trading/${LIVE}/draft`) return Response.json(draft);
     posts.push(path);
     return answer(init);
   }) as typeof fetch;
@@ -330,12 +338,23 @@ test("the open card's own expiry ends it in place, not at the next minute's tick
   expect(posts).toEqual([]);
   await act(async () => jest.advanceTimersByTime(1));
   expect(drawn()).toEqual(["[a]", "c"]);
-  expect([...card("a").querySelectorAll(".ask-foot > *")].map((one) => one.textContent)).toEqual(["Not sent: its session ended", "Done"]);
+  expect([...card("a").querySelectorAll(".ask-foot > *")].map((one) => one.textContent)).toEqual([MISSED, "Done"]);
   expect(document.querySelector(".apv-head")?.textContent).toBe("1 request awaiting approval");
-  expect(document.querySelector('[data-eid="approvals.said"]')?.textContent).toBe("Place order: Not sent: its session ended");
+  expect(document.querySelector('[data-eid="approvals.said"]')?.textContent).toBe(`Place order: ${MISSED}`);
   clock += 500;
   await press("a", "approvals.done");
   expect(drawn()).toEqual(["[c]"]);
+});
+
+test("an open card that ends with its order still editable offers it beside Done, and a refusal of that is said there", async () => {
+  await openHeld([{ ...row("a", LIVE), expires_at: NOW + 1, editable: true }]);
+  await act(async () => jest.advanceTimersByTime(1050));
+  expect([...card("a").querySelectorAll(".ask-foot > p, .ask-foot button")].map((one) => one.textContent)).toEqual([MISSED, "Open in ticket", "Done"]);
+  clock += 500;
+  answer = async () => Response.json({ error: "draft_occupied", reason: "the ticket holds a draft; send or clear it first" }, { status: 409 });
+  await act(async () => edit().click());
+  await act(async () => {});
+  expect(said()).toBe("The ticket holds a draft; send or clear it first");
 });
 
 test("an approve on its way as the time runs out is never said not sent: the kernel's row alone says how it ended", async () => {
@@ -345,16 +364,16 @@ test("an approve on its way as the time runs out is never said not sent: the ker
   await act(async () => jest.advanceTimersByTime(1050));
   expect(drawn()).toEqual(["[a]", "c"]);
   expect(card("a").querySelector('[data-eid="approvals.approve"]')?.hasAttribute("disabled")).toBe(true);
-  expect(document.body.textContent).not.toContain("Not sent");
+  expect(document.body.textContent).not.toContain(MISSED);
 });
 
-test("an ended card says which clock ran out, keeps its place through the kernel's own reread, and is the last to go", async () => {
-  const over = { ...row("a", LIVE), parked_at: NOW - 3600, expires_at: NOW + 1 };
+test("an ended card says why as the kernel words it, keeps its place through the kernel's own reread, and is the last to go", async () => {
+  const over = { ...row("a", LIVE), expires_at: NOW + 1, missed: "An hour passed before this was approved; nothing was sent" };
   approvals = [over];
   await open();
   setSystemTime(new Date((NOW + 2) * 1000));
   await reread([{ ...over, expires_at: NOW, state: "expired" }]);
-  expect(card("a").querySelector('[data-eid="approvals.ended"]')?.textContent).toBe("Not sent: an hour passed");
+  expect(card("a").querySelector('[data-eid="approvals.ended"]')?.textContent).toBe(over.missed);
   expect(document.querySelector(".apv-head")?.textContent).toBe("Nothing awaiting approval");
   expect(card("a").querySelector('[data-eid="approvals.approve"]')).toBeNull();
   clock += 500;
@@ -413,6 +432,59 @@ test("the keys stay in the column: a card gone or folded with the focus in it ha
   fold("c").focus();
   await unfold("c");
   expect(document.activeElement).toBe(card("c"));
+});
+
+const names = (id: string) => [...card(id).querySelectorAll(".ask-foot button")].map((one) => one.textContent);
+const edit = () => document.querySelector<HTMLElement>('[data-eid="approvals.edit"]')!;
+const said = () => card("a").querySelector('[data-eid="approvals.refused"]')?.textContent;
+
+test("an order the kernel serves editable goes to the ticket, shown on its desk and stage: one post, none in the card's first half second, the focus back where it was", async () => {
+  const views: string[] = [];
+  const unbind = bindShell({ openView: (view: string) => void views.push(view) });
+  const field = document.body.appendChild(document.createElement("input"));
+  const a = { ...row("a", LIVE), editable: true };
+  approvals = [a, row("c", LIVE)];
+  await open();
+  field.focus();
+  expect(names("a")).toEqual(["Decline", "Edit in ticket", "Place order"]);
+  await reread([a]);
+  edit().focus();
+  await act(async () => edit().click());
+  expect(posts).toEqual([]);
+  clock += 500;
+  answer = async () => ((approvals = [{ ...a, state: "declined" }]), Response.json(approvals[0]));
+  await act(async () => (edit().click(), edit().click()));
+  await until(() => views.length > 0);
+  expect(posts).toEqual(["/verb/approvals/a/edit", "/verb/ui/stage"]);
+  expect(views).toEqual(["desk"]);
+  await reread(approvals);
+  expect(drawn()).toEqual([]);
+  expect(document.activeElement).toBe(field);
+  await reread([row("c", LIVE)]);
+  expect(names("c")).toEqual(["Decline", "Place order"]);
+  unbind();
+});
+
+test("with a draft in the ticket Edit in ticket is off, why on its tip and said on a press, until the ticket is free; the draft it is of is its own", async () => {
+  const a = { ...row("a", LIVE), editable: true, body: { rev: "r1" } };
+  const off = () => [edit().getAttribute("aria-disabled"), edit().getAttribute("data-tip")];
+  approvals = [a];
+  draft = { rev: "r2" };
+  await open();
+  const why = "The ticket holds a draft; send or clear it first";
+  expect(off()).toEqual(["true", why]);
+  await act(async () => edit().click());
+  expect([posts, said()]).toEqual([[], why]);
+  draft = null;
+  await reread([a]);
+  expect([off(), said()]).toEqual([["false", null], ""]);
+  draft = { rev: "r1" };
+  await reread([a]);
+  expect(off()).toEqual(["false", null]);
+  answer = async () => Response.json({ error: "stale_draft", reason: "the draft changed since it was read" }, { status: 409 });
+  await act(async () => edit().click());
+  await until(() => said() !== "");
+  expect([posts, said(), names("a")]).toEqual([["/verb/approvals/a/edit"], "The draft changed since it was read", ["Decline", "Edit in ticket", "Place order"]]);
 });
 
 test("a card that goes takes no focus it did not hold", async () => {
@@ -552,7 +624,7 @@ test("each card wears its stakes' stage: Live on a live account's, Paper on a pa
   await unfold("c");
   expect(card("c").querySelector(".acct-stage")?.textContent).toBe("Paper");
   expect(card("c").getAttribute("data-level")).toBe("plain");
-  expect(card("c").textContent).toContain("Acme paper");
+  expect(card("c").textContent).not.toContain("Acme paper");
 });
 
 test("each card is a region named by its verb and described by its sentence", async () => {

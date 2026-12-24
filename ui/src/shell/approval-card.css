@@ -34,7 +34,9 @@
 .ask-acts{display:flex;gap:var(--sp-8);margin-left:auto}
 .ask-left{margin-right:auto;font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
 .ask-warn{flex-basis:100%;margin:0;color:var(--ink)}
-.ask-ended{flex:1;margin:0;font-weight:600;color:var(--ink)}
+.ask-ended{flex:1 0 100%;margin:0;font-weight:600;color:var(--ink)}
+/* off and saying why (`aria-disabled`, still focusable), it dims as a disabled one does */
+.ask-foot [aria-disabled="true"]{cursor:not-allowed;opacity:.4}
 /* the phone's sheet: its words at arm's length, the primary over Decline, each full width, its label wrapping */
 .ask-card--sheet{padding:var(--sp-4) var(--sp-16) max(var(--sp-12),env(safe-area-inset-bottom));font-size:var(--fs-page-line)}
 .ask-card--sheet .ask-sentence{font-size:var(--fs-page-body)}

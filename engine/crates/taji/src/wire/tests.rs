@@ -21374,9 +21374,37 @@ async fn a_fresh_store_previews_the_fill_on_a_providers_bars() {
     assert_eq!(previewed["fill"], Value::Null, "{previewed}");
     assert_eq!(
         previewed["warnings"],
-        json!(["no provider answers 1m bars for RKLB: no fill"]),
+        json!(["Taji cannot say where this would fill: no price for RKLB"]),
         "{previewed}"
     );
+}
+
+/// A spread whose fill cannot be estimated says so in the same one line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spread_with_no_quote_to_judge_says_so_once() {
+    let mut untimed = super::fixture::spy_put_vertical();
+    untimed.net.ts = None;
+    let provider = untimed.provider.wire();
+    for (net, why) in [
+        (
+            None,
+            "no provider quotes a bid and ask for SPY261016P00500000".to_string(),
+        ),
+        (Some(untimed), format!("{provider}'s quotes carry no time")),
+    ] {
+        let bars = Vec::new();
+        let (_dir, _model, root, trading) = previewing(Provided { bars, net }).await;
+        let class = taji_brokerage::InstrumentClass::Option;
+        let reply = tokio::task::block_in_place(|| {
+            preview_class(&root, &trading, class, &vertical(r#"{"Credit": "0.50"}"#))
+        });
+        let previewed: Value = serde_json::from_slice(&reply.body).expect("json");
+        assert_eq!(previewed["fill"], Value::Null, "{previewed}");
+        assert_eq!(
+            previewed["warnings"],
+            json!([format!("Taji cannot say where this would fill: {why}")]),
+        );
+    }
 }
 
 /// The SPY 500/495 put vertical's body under `net`.
@@ -29974,6 +30002,7 @@ async fn an_order_goes_to_the_ticket_whole_or_not_at_all() {
     let why = "the order walks its price, which the ticket does not show";
     let refusal = json!({ "error": "bad_ask", "reason": why });
     assert_eq!(edits(&walks), (400, refusal));
+    assert_eq!(approval(addr, &walks)["editable"], false);
     assert_eq!(model.draft(), None);
     let (status, sent) = post_as(addr, HAND, &approve(&walks), "");
     assert_eq!(status, 202, "it waited on: {sent}");
@@ -30515,6 +30544,27 @@ async fn an_agents_cancel_by_a_retired_id_withdraws_the_live_exit() {
         withdrawn(addr, &approval_id);
     }
     assert!(model.is_working(live.parse().expect("a uuid")));
+}
+
+/// What a withdrawal leaves bare is counted in the ticket's words.
+#[test]
+fn a_withdrawal_leaving_one_share_bare_says_share() {
+    let leaves = |qty: i64| {
+        let mut exits = super::Exits::default();
+        exits.nets.insert("AMD".into(), qty.into());
+        exits.words.push("SELL AMD stop 200.00".into());
+        exits.cover("AMD".into(), qty.into());
+        exits.words()
+    };
+    for (qty, bare) in [
+        (1, "leaves 1 AMD share bare"),
+        (2, "leaves 2 AMD shares bare"),
+    ] {
+        assert_eq!(
+            leaves(qty),
+            Some(format!("withdraws SELL AMD stop 200.00; {bare}"))
+        );
+    }
 }
 
 /// A move the sim cannot make in place cancels the order, then places another:
@@ -32077,7 +32127,7 @@ async fn approvals_summary_words_a_held_market_order() {
     );
     assert_eq!(
         approval(addr, &id)["summary"],
-        format!("AAPL · BUY · MARKET · 1 shares · DAY on {ACCOUNT}")
+        format!("AAPL · BUY · MARKET · 1 share · DAY on {ACCOUNT}")
     );
 }
 

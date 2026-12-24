@@ -6321,7 +6321,7 @@ impl TradingModel {
                 preview.fill = FillPreview::on_net(&kind, &quoted.net);
                 if quoted.net.ts.is_none() {
                     preview.warnings.push(format!(
-                        "the simulator fills no spread off {}'s quotes: they carry no time",
+                        "Taji cannot say where this would fill: {}'s quotes carry no time",
                         quoted.provider.wire()
                     ));
                 }
@@ -6386,9 +6386,10 @@ impl TradingModel {
                 });
             }
             (OrderKind::Spread { legs, qty, net, .. }, Some(Err(refusal))) => {
-                preview
-                    .warnings
-                    .push(format!("no net quote: {}", crate::hub::reason(&refusal)));
+                preview.warnings.push(format!(
+                    "Taji cannot say where this would fill: {}",
+                    crate::hub::reason(&refusal)
+                ));
                 // The payoff needs no quote: the legs, the net and the table's multiplier.
                 preview.payoff = legs
                     .first()
@@ -6411,9 +6412,9 @@ impl TradingModel {
                             },
                         );
                     }
-                    None => preview
-                        .warnings
-                        .push(format!("no provider answers 1m bars for {symbol}: no fill")),
+                    None => preview.warnings.push(format!(
+                        "Taji cannot say where this would fill: no price for {symbol}"
+                    )),
                 }
                 let (contract, notional) = self.contract_facts(&kind).await;
                 // A lone option at its limit is a one-leg spread's payoff,

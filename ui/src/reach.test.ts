@@ -229,6 +229,13 @@ test("the mention popover's CSS anchors sit behind @supports, with a box at the 
   expect(css).toMatch(/@supports \(anchor-name:--x\)\{\s*\.cp-mentions\.float\{position-anchor:--composer;[^}]*anchor\(top\)[^}]*anchor\(left\)[^}]*anchor\(right\)/);
 });
 
+test("the approvals column stands left of a floating ticket: both fixed, else the ticket is no anchor of the column's", () => {
+  const css = read("ui/src/shell/notices.css");
+  expect(css).toMatch(/\.notices,\.apv\{[^}]*position:fixed/);
+  expect(css).toContain("right:anchor(--ticket left,anchor(right))");
+  expect(read("ui/src/trade/trade.css")).toMatch(/\.ticket\.float\{position:fixed;[^}]*anchor-name:--ticket;/);
+});
+
 test("no window screen's source names a TAJI_ env variable", () => {
   const files = [...new Bun.Glob("{ui/src,plugins/*/ui}/**/*.tsx").scanSync({ cwd: join(import.meta.dir, "../..") })].filter((f) => !/\.test\.|node_modules/.test(f));
   expect(files.filter((f) => /TAJI_[A-Z]/.test(read(f)))).toEqual([]);

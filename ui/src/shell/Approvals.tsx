@@ -6,7 +6,8 @@
 // every other is a folded row, so a foot is never cut off. The primary sends the held act; a refusal, or an answer lost
 // past its budget (said as unknown, never retried), stays on the card until the next read drops it; a success is the
 // order's own notice, and an approved act Taji refused is the kernel's `refused` one. The open card whose time runs out
-// stays in its place and says why until Done, or another is opened.
+// stays in its place and says why until Done, or another is opened; any other order that ends unapproved is a notice (`onEnded`).
+// An order the kernel would put in the ticket (`editable`) goes there by hand, off its card or its end (`intoTicket.ts`).
 // A change of what the column draws moves cards under a pointer, so it takes no press for a moment after (`useRead`).
 // An arrival is said, never focused: it must not take the keys from what the user is typing. A card gone with the focus
 // in it hands it to the next, else back to where it was. A hand's Review opens and lands on its chat's card (`tileOf`).
@@ -37,17 +38,16 @@ import { useCompact } from "@taji/kit/shell/compact";
 import { useRefused } from "@taji/kit/state/link";
 import type { components } from "@taji/wire";
 import ApprovalCard, { useRead } from "./ApprovalCard";
+import { isTaken, useIntoTicket } from "./intoTicket";
 import "./approvals.css";
 
 type Schemas = components["schemas"];
-type Approval = Pick<Schemas["Approval"], "id" | "route" | "body" | "account" | "act" | "summary" | "preview" | "state" | "parked_at" | "expires_at" | "result" | "agent" | "client" | "pane" | "item" | "why" | "origin" | "stakes">;
+type Approval = Pick<Schemas["Approval"], "id" | "route" | "body" | "account" | "act" | "summary" | "preview" | "state" | "parked_at" | "expires_at" | "missed" | "editable" | "by" | "result" | "agent" | "client" | "pane" | "item" | "why" | "origin" | "stakes">;
 
 /** Past this many pending, three folded rows show and the rest wait under `+<n> more`. */
 const UNFOLDED = 4;
 /** Seconds after which an estimate no longer says where the order would fill. */
 const AGED = 5 * 60;
-/** The longest an approval waits, in seconds; one that ends sooner ends with its order's session. */
-const HOUR = 60 * 60;
 
 /** The column's opener, while one is mounted: opens the oldest card a chat parked, now. */
 let opener: ((session: string) => void) | null = null;
@@ -88,6 +88,11 @@ export const useAsked = () =>
     onAsked,
     () => asked,
   );
+
+/** An order's approval that ended unapproved and said so nowhere, for the notices (`Notices.tsx`): `how` the word it ended by. */
+export type Ended = { id: string; how: "Declined" | "Withdrawn" | "Expired"; sentence: string; why: string | null };
+const endings = new Set<(ended: Ended) => void>();
+export const onEnded = (told: (ended: Ended) => void) => (endings.add(told), () => void endings.delete(told));
 
 /** `answerMs` is each answer's budget, past which its outcome is said as unknown. */
 export default function Approvals({ answerMs }: { answerMs?: number }) {
@@ -159,6 +164,15 @@ export default function Approvals({ answerMs }: { answerMs?: number }) {
     for (const one of fresh) seen.current.add(one.id);
     if (fresh.length === 1) say(`${fresh[0]!.stakes.verb}: ${fresh[0]!.stakes.sentence}`);
     else if (fresh.length > 1) say(`${fresh.length} requests awaiting approval`);
+    for (const row of rows ?? []) {
+      if (waiting(row, now) || !seen.current.delete(row.id)) continue;
+      const missed = lapsed(row, now);
+      // The open card and the sheet say how theirs ended, in place; an act that is no order has no words to take up again.
+      const inPlace = row === over || (row === one && form === "compact" && !shut);
+      if ((!missed && row.state !== "declined") || row.item === null || inPlace || isTaken(row.id)) continue;
+      const how = missed ? "Expired" : row.by === "agent" ? "Withdrawn" : "Declined";
+      for (const told of endings) told({ id: row.id, how, sentence: row.stakes.sentence, why: missed ? row.missed : null });
+    }
   });
   const folded = pending.filter((one) => one !== open);
   const hidden = all || folded.length < UNFOLDED ? 0 : folded.length - (UNFOLDED - 1);
@@ -215,9 +229,9 @@ const lapsed = (one: Approval, now: number) => one.state === "expired" || (one.s
 
 const ENDED = { approved: "Approved on your device", done: "Approved on your device", declined: "Declined" };
 /** An ended approval's line, a refusal's and an expiry's saying why nothing went out. */
-const endedLine = ({ state, result, parked_at, expires_at }: Approval) => {
+const endedLine = ({ state, result, missed }: Approval) => {
+  if (state === "pending" || state === "expired") return missed;
   if (result && result.status >= 400) return `Not sent: ${said(result.body)}`;
-  if (state === "pending" || state === "expired") return `Not sent: ${expires_at < parked_at + HOUR ? "its session ended" : "an hour passed"}`;
   return ENDED[state];
 };
 
@@ -354,6 +368,8 @@ function Block({ approval, now }: { approval: Approval; now: number }) {
   );
 }
 
+type Act = "approve" | "decline" | "edit";
+
 /** One approval's card: open in the column, whose region says its end (`tell`), or the phone sheet's body; `onDone` puts away one that ended. */
 function Ask({ approval, row, now, answerMs, sheet = false, tell, onDone }: { approval: Approval; row: AccountRow | undefined; now: number; answerMs: number | undefined; sheet?: boolean; tell?: (line: string) => void; onDone: () => void }) {
   const [busy, setBusy] = useState(false);
@@ -363,6 +379,12 @@ function Ask({ approval, row, now, answerMs, sheet = false, tell, onDone }: { ap
   const out = useRef(false);
   const [refused, say] = useSaid();
   const down = useRefused("Approvals");
+  const { full, take } = useIntoTicket(approval);
+  // An ended act says its end over an answer's refusal, but not over its order's.
+  const [act, setAct] = useState<Act>("approve");
+  useEffect(() => {
+    if (full === null) say(null);
+  }, [full, say]);
   // A button off for its answer drops the focus: a refusal gives it back.
   const pressed = useRef<Element | null>(null);
   useEffect(() => {
@@ -371,15 +393,17 @@ function Ask({ approval, row, now, answerMs, sheet = false, tell, onDone }: { ap
     pressed.current = null;
     if (button.isConnected && (document.activeElement ?? document.body) === document.body) button.focus({ preventScroll: true });
   }, [busy]);
-  const post = async (act: "approve" | "decline") => {
+  const post = async (act: Act) => {
     if (out.current || (act === "approve" && (down.refused || !waiting(approval, seconds())))) return;
     out.current = true;
     pressed.current = document.activeElement;
     setBusy(true);
+    setAct(act);
     say(null);
     try {
-      const answer = await approvalPost(approval.id, act, answerMs);
+      const answer = await (act === "edit" ? take(answerMs) : approvalPost(approval.id, act, answerMs));
       if (act === "approve" && answer.status < 400) setSent(true);
+      if (act === "edit" && answer.status === 200) onDone();
       if (answer.status === 0 || answer.status >= 400) say(said(answer.body));
     } finally {
       out.current = false;
@@ -407,9 +431,10 @@ function Ask({ approval, row, now, answerMs, sheet = false, tell, onDone }: { ap
       waits={null}
       minutesLeft={minutesLeft(approval, now)}
       busy={busy || over}
-      refused={ended === null && <Said as="p" className="ask-said" data-eid="approvals.refused" said={refused} />}
+      refused={(ended === null || act === "edit") && <Said as="p" className="ask-said" data-eid="approvals.refused" said={refused} />}
       blocked={down}
       ended={ended}
+      edit={approval.editable ? { full, onEdit: () => (full === null ? void post("edit") : (setAct("edit"), say(full))) } : null}
       onApprove={() => void post("approve")}
       onDecline={() => void post("decline")}
       onDone={onDone}

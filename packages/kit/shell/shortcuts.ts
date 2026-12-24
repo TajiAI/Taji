@@ -52,6 +52,9 @@ export const SHORTCUTS = {
   revert: { keys: "⌘ ⌥ R", label: "Go back to the previous working version of the focused pane", group: "Layout", via: "route" },
   versions: { keys: "⌘ ⌥ V", label: "Open the focused pane's versions", group: "Layout", via: "route" },
 
+  // keys.ts route: the open approval's (ui/src/shell/ApprovalCard.tsx)
+  editOrder: { keys: "⌘ E", label: "Edit the order awaiting approval in the ticket", group: "Trading", via: "route" },
+
   // keys.ts route: the answers (ui/src/shell/Answers.tsx)
   keep: { keys: "⌘ S", label: "Keep the answer on the desk", group: "Layout", via: "route" },
 

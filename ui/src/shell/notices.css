@@ -1,15 +1,16 @@
 /* The window's one toast stack (Notices.tsx, `ui/ToastStack.tsx`): at the chart card's top centre, under the frame's
    gap and pane head, anchored to the card; without CSS anchors, the window's top centre.
-   The approvals column (approvals.css) takes the same spot and the stack starts under it, unless the column is docked
+   The approvals column (approvals.css) takes the same spot, left of a floating ticket, and the stack starts under it, unless the column is docked
    in the conversation (`.cp-gates`), where it has no anchor and the stack stays at the top. `--nt-dx` steps it off the
    agent's proposal card and the Buy and Sell buttons (Notices.tsx). */
 .fr-center{anchor-name:--chart-card}
-.notices,.apv{--apv-top:var(--sp-32);position:absolute;z-index:45;width:min(380px,calc(100vw - 4 * var(--frame-gap)));pointer-events:none;
+.notices,.apv{--apv-top:var(--sp-32);position:fixed;z-index:45;width:min(380px,calc(100vw - 4 * var(--frame-gap)));pointer-events:none;
   top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--frame-gap) + var(--pane-head));left:50%;translate:-50% 0}
 .notices{top:calc(var(--frame-gap) + var(--frame-toolbar) + var(--frame-gap) + var(--pane-head) + var(--apv-top));
   translate:calc(-50% + var(--nt-dx,0px)) 0}
 @supports (anchor-name:--x){
   .notices,.apv{position-anchor:--chart-card;top:calc(anchor(top) + var(--frame-gap) + var(--pane-head));left:anchor(center)}
+  .apv:not(.cp-gates>.apv){left:anchor(left);right:anchor(--ticket left,anchor(right));margin-inline:auto;translate:none}
   .notices{top:anchor(--approvals bottom,calc(anchor(top) + var(--frame-gap) + var(--pane-head) + var(--apv-top)))}
 }
 @container win (max-width:532px){.notices,.apv{--apv-top:calc(var(--sp-48) + var(--sp-48))}}
@@ -29,6 +30,8 @@
 /* An agent's act: its mark before its name, Undo at the end of its line, a refusal under both */
 .nt-mark{flex:none;width:16px;height:16px}
 .nt-do{display:flex;justify-content:flex-end;margin-top:var(--sp-4)}
+.nt-do [aria-disabled="true"]{cursor:not-allowed;opacity:.4}
+@media (pointer:coarse){.nt-do .glass-ui-button__label{min-height:44px}}
 .toast-text:has(>.nt-line){display:flex;flex-wrap:wrap;align-items:center;column-gap:var(--sp-12)}
 .nt-line{flex:1}
 .nt-line~.nt-do{margin-top:0}

@@ -3049,7 +3049,7 @@ mod tests {
         json!({
             "id": id,
             "state": "pending",
-            "summary": "AAPL · BUY · MARKET · 1 shares · DAY on taji_sim",
+            "summary": "AAPL · BUY · MARKET · 1 share · DAY on taji_sim",
             "why": "Approvals are on for this account.",
             "agent": { "session": session, "agent": "claude", "name": "Claude Code" }
         })
@@ -3906,7 +3906,7 @@ mod tests {
         assert_eq!(prompts(&agent, &session), ["hold"]);
         *rows.lock().unwrap() = json!([approval("a1", &session)]);
         changed_approvals(&rig);
-        let line = "[waiting on the user] approval: AAPL · BUY · MARKET · 1 shares · DAY on taji_sim. Approvals are on for this account.";
+        let line = "[waiting on the user] approval: AAPL · BUY · MARKET · 1 share · DAY on taji_sim. Approvals are on for this account.";
         assert_eq!(
             only(&mut socket, &rig.voices, &arm, 3)[2..],
             [Input::Tell(line.into())]
@@ -3919,7 +3919,7 @@ mod tests {
         };
         assert_eq!(
             caption["text"],
-            "Waiting for your approval in Taji's window: AAPL · BUY · MARKET · 1 shares · DAY on taji_sim. Approvals are on for this account."
+            "Waiting for your approval in Taji's window: AAPL · BUY · MARKET · 1 share · DAY on taji_sim. Approvals are on for this account."
         );
         assert_eq!(caption["from"], "Claude Code");
         // The same row again tells nothing more.

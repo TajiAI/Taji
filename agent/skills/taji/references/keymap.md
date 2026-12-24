@@ -8,7 +8,7 @@ The user's hotkeys are the window setting `taji.keys`: `{"<id>": "<chord>" | nul
 2. Post the whole map with the change merged: `call {route: "verb/ui/settings/set", body: {key: "taji.keys", value: {...}}}`. It is held for the user's approval in Taji's window; say so. `value: null` restores every default.
 3. A chord another command holds: set that command to `null` in the same map and tell the user it lost its key.
 
-An entry that cannot apply does nothing and shows as an error on its row in the window's shortcuts (⌘/): a row marked `no`, an unknown id, more than one chord, a chord a fixed row holds, Tab, ⇧ Tab, ↵, Esc, ⌘ Q, ⌘ H, ⌘ ⌥ H, ⌘ M, ⌘ ⇧ W, ⌘ \`, ⌘ Tab and ⌘ Space (reserved), a key that types without ⌘, ⌃ or ⌥, and a window command (`closePane`, `newLayout`, `splitRight`, `newConversation`, `search`, `voice`, `keep`) without ⌘, and a ⌃ chord on a command the window routes (`prompt`, `fullscreen`, `dock`, `bar`, `catalog`, `shortcutsAsk`, `newConversation`, `search`, `askPane`, `layoutNext`, `layoutPrev`, `maximize`, `closePane`, `splitRight`, `newLayout`, `chartNext`, `chartPrev`, `showTable`, `revert`, `versions`, `keep`, `indicators`, `symbol`, `undo`, `redo`, `redoY`, `alert`, `ticket`, `voice`). ⌃ is Ctrl, ⌘ is Ctrl, ⌥ is Alt and ⇧ is Shift off a Mac.
+An entry that cannot apply does nothing and shows as an error on its row in the window's shortcuts (⌘/): a row marked `no`, an unknown id, more than one chord, a chord a fixed row holds, Tab, ⇧ Tab, ↵, Esc, ⌘ Q, ⌘ H, ⌘ ⌥ H, ⌘ M, ⌘ ⇧ W, ⌘ \`, ⌘ Tab and ⌘ Space (reserved), a key that types without ⌘, ⌃ or ⌥, and a window command (`closePane`, `newLayout`, `splitRight`, `newConversation`, `search`, `voice`, `keep`) without ⌘, and a ⌃ chord on a command the window routes (`prompt`, `fullscreen`, `dock`, `bar`, `catalog`, `shortcutsAsk`, `newConversation`, `search`, `askPane`, `layoutNext`, `layoutPrev`, `maximize`, `closePane`, `splitRight`, `newLayout`, `chartNext`, `chartPrev`, `showTable`, `revert`, `versions`, `keep`, `indicators`, `symbol`, `undo`, `redo`, `redoY`, `alert`, `editOrder`, `ticket`, `voice`). ⌃ is Ctrl, ⌘ is Ctrl, ⌥ is Alt and ⇧ is Shift off a Mac.
 
 | Group | Id | Default | Does | Changeable |
 |---|---|---|---|---|
@@ -90,6 +90,7 @@ An entry that cannot apply does nothing and shows as an error on its row in the 
 | Drawing | `cut` | ⌘ X | Cut drawing | yes |
 | Drawing | `paste` | ⌘ V | Paste drawing | yes |
 | Drawing | `cloneDrag` | ⌘ Drag | Clone the drawing | no: A pointer gesture |
+| Trading | `editOrder` | ⌘ E | Edit the order awaiting approval in the ticket | yes |
 | Trading | `ticket` | ⇧ T | Order ticket | yes |
 | Trading | `dom` | ⇧ D | Depth of market | yes |
 | Trading | `buy` | ⇧ B | Buy at market | yes |

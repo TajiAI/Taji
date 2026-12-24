@@ -1,9 +1,12 @@
 // The toast stack in a DOM over a fake kernel whose `read/events` answers a baseline, then the rows a `changed events`
 // frame brings: an agent's act toasts its mark, name and words with Undo while no later undo frame is heard.
 import { answered, quiet, registerDom, until } from "@taji/kit/test/dom";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 
 registerDom("http://localhost/app/");
+// The card's clock, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
@@ -12,6 +15,7 @@ const { bindShell } = await import("@taji/plugin/host");
 const { say, sayRefused } = await import("@taji/plugin");
 const { heard } = await import("@taji/plugin/test");
 const { default: Notices } = await import("./Notices");
+const { default: Approvals } = await import("./Approvals");
 const { show } = await import("../agent/takeaway/working");
 
 const CLAUDE = { session: "s1", agent: "claude", name: "Claude Code" };
@@ -36,6 +40,37 @@ const acted = (seq: number, title: string, agent: unknown, undo: unknown) => ({
   undo,
 });
 
+/** An approval of an agent's order on `paper` (`read/approvals`), waiting until `state` says how it ended. */
+const NOW = 1_800_000_000;
+const EXPIRED = "Regular hours ended before this was approved; nothing was sent";
+const parked = (id: string, over: object = {}) => ({
+  id,
+  route: "trading/paper/draft/place",
+  body: {},
+  account: "paper",
+  act: id,
+  summary: id,
+  preview: null,
+  state: "pending",
+  parked_at: NOW - 120,
+  expires_at: NOW + 3600,
+  missed: EXPIRED,
+  editable: true,
+  by: null,
+  result: null,
+  agent: null,
+  client: null,
+  pane: null,
+  item: "equity:AAPL",
+  stakes: { verb: "Place order", sentence: `Buy 10 AAPL · ${id}`, side: "paper", standing: false, notional: null, buying_power_pct: null, stops: [], risk: null, fee: null, rationale: null, details: [] },
+  why: "",
+  origin: [],
+  ...over,
+});
+let approvals: unknown[] = [];
+/** The draft `paper`'s ticket holds. */
+let draft: unknown = null;
+
 let rows: unknown[] = [];
 let baselineDown = false;
 let baselineRows: unknown[] = [];
@@ -56,7 +91,10 @@ let posts: string[] = [];
 let signOut: () => Response | Promise<Response> = () => Response.json({});
 let root: ReturnType<typeof createRoot> | null = null;
 beforeEach(() => {
+  setSystemTime(new Date(NOW * 1000));
   posts = [];
+  approvals = [];
+  draft = null;
   baselineDown = false;
   baselineRows = [];
   plugins = null;
@@ -74,6 +112,9 @@ beforeEach(() => {
     if (path === "/read/events" && baselineDown) return new Response("down", { status: 503 });
     if (path === "/read/events") return Response.json({ seq: 1 + rows.length, rows: baselineRows });
     if (path.startsWith("/read/events?after=")) return Response.json({ seq: 1 + rows.length, rows });
+    if (path === "/read/approvals") return Response.json(approvals);
+    if (path === "/read/trading/paper/draft") return Response.json(draft);
+    if (path === "/read/ui") return Response.json({ stage: "paper" });
     if (path === "/read/remote") return Response.json(remote);
     if (path === "/read/plugins") return Response.json(plugins);
     if (path === "/read/trading/exits") return Response.json(exits);
@@ -94,6 +135,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root?.unmount());
   root = null;
+  setSystemTime();
 });
 
 const settle = () => answered(queryClient);
@@ -101,7 +143,7 @@ const settle = () => answered(queryClient);
 /** The stack mounted past its baseline read, then `frame` heard (a `changed events` by default) with `rows` to read. */
 async function toasted(fresh: unknown[], frame: () => void = () => heard("changed", { type: "changed", paths: [{ path: "events" }] })) {
   root = createRoot(document.body.appendChild(document.createElement("div")));
-  await act(async () => root!.render(<QueryClientProvider client={queryClient}><Notices>{null}</Notices></QueryClientProvider>));
+  await act(async () => root!.render(<QueryClientProvider client={queryClient}><Notices><Approvals /></Notices></QueryClientProvider>));
   await settle();
   rows = fresh;
   baselineRows = fresh;
@@ -357,23 +399,24 @@ test("a row read after a failed baseline read still toasts: the baseline is the 
   expect(toasts[0]!.querySelector(".nt-words")!.textContent).toBe("Insufficient buying power");
 });
 
-test("a place's refusal is its ticket's to say, however late it answers: no toast repeats it, and every other rejection toasts", async () => {
+test("a place's refusal is its ticket's to say, however late it answers: no toast repeats it, and every other rejection toasts, the agent's of the same words too", async () => {
   const words = "refused: a bracket rides an entry on a flat AAPL";
   const account = (id: string) => ({ id, alias: id, brokerage: "sim" });
-  const row = (seq: number, id: string, said: string) => ({ ...rejected(seq), order: null, account: account(id), words: said });
+  const row = (seq: number, id: string, said: string, sent_by = "you") => ({ ...rejected(seq), order: null, account: account(id), words: said, who: sent_by, sent_by });
   let answer!: () => void;
   const out = new Promise<void>((land) => (answer = land));
   placed = () => out.then(() => Response.json({ error: "declined", reason: words }, { status: 409 }));
   const place = placeDraft("paper", { rev: "r1" });
-  // The rows come before the place's own answer: its own, another account's of the same words, its account's of others.
-  const toasts = toasted([row(2, "paper", words), row(3, "live", words), row(4, "paper", "Insufficient buying power")], () => {
+  // The rows come before the place's own answer: the agent's order of the same words, its own, another account's, its account's of others.
+  const toasts = toasted([row(1, "paper", words, "agent"), row(2, "paper", words), row(3, "live", words), row(4, "paper", "Insufficient buying power")], () => {
     heard("changed", { type: "changed", paths: [{ path: "events" }] });
     setTimeout(answer);
   });
   expect((await place).status).toBe(409);
   await toasts;
-  await until(() => document.querySelectorAll(".toast").length >= 2);
-  expect([...document.querySelectorAll(".toast .nt-words")].map((one) => one.textContent).sort()).toEqual(["Insufficient buying power", words].sort());
+  await until(() => document.querySelectorAll(".toast").length >= 3);
+  const told = [...document.querySelectorAll(".toast")].map((one) => [".nt-cap", ".nt-words"].map((part) => one.querySelector(part)!.textContent));
+  expect(told.sort()).toEqual([["live · by you", words], ["paper · by agent", words], ["paper · by you", "Insufficient buying power"]]);
 });
 
 test("an order's rejection said without its reason, then with it, is one notice that says the reason", async () => {
@@ -389,6 +432,67 @@ test("an approved act Taji refused, which has no order, is a notice of the act a
   expect(more).toHaveLength(0);
   expect([".nt-head", ".nt-words"].map((part) => refused!.querySelector(part)!.textContent)).toEqual(["AAPL · BUY · LIMIT 185.00 · 10 shares · DAY", words]);
   expect(refused!.getAttribute("role")).toBe("alertdialog");
+});
+
+const noticed = () => [...document.querySelectorAll(".toast")].map((one) => [".nt-head", ".nt-words", ".nt-do"].map((part) => [...one.querySelectorAll(part)].map((at) => at.textContent).filter(Boolean).join(" | ")));
+const reread = async (next: unknown[]) => {
+  approvals = next;
+  await act(async () => void (await queryClient.invalidateQueries()));
+  await settle();
+};
+
+test("an order's approval declined, withdrawn or expired is one short notice of its words; one still editable offers the ticket, which closes it", async () => {
+  approvals = [parked("a"), parked("b"), parked("c"), parked("d"), parked("link", { item: null, editable: false })];
+  await toasted([]);
+  await reread([
+    parked("a", { state: "expired" }),
+    parked("b", { state: "declined", by: "agent" }),
+    parked("c", { state: "expired", editable: false }),
+    parked("d", { state: "declined", by: "page" }),
+    parked("link", { item: null, editable: false, state: "declined", by: "page" }),
+  ]);
+  await reread(approvals);
+  // The open card, `a`, says its own end in its place.
+  expect(noticed()).toEqual([
+    ["Declined", "Buy 10 AAPL · d", "Open in ticket"],
+    ["Expired", `Buy 10 AAPL · c | ${EXPIRED}`, ""],
+    ["Withdrawn", "Buy 10 AAPL · b", "Open in ticket"],
+  ]);
+  const into = () => document.querySelector<HTMLElement>('.toast [data-eid="notice.ticket"]')!;
+  draft = { rev: "r2" };
+  await reread(approvals);
+  expect([into().getAttribute("aria-disabled"), into().getAttribute("data-tip")]).toEqual(["true", "The ticket holds a draft; send or clear it first"]);
+  await act(async () => into().click());
+  expect(document.querySelector('.toast [data-eid="notice.said"]')!.textContent).toBe("The ticket holds a draft; send or clear it first");
+  draft = null;
+  await reread(approvals);
+  await act(async () => into().click());
+  await until(() => document.querySelectorAll('.toast:not([data-ending-style])').length === 2);
+  expect(posts[0]).toBe("/verb/approvals/d/edit");
+});
+
+test("an order put in the ticket from its card was not declined: no notice", async () => {
+  approvals = [parked("e")];
+  await toasted([]);
+  clock += 500;
+  await act(async () => document.querySelector<HTMLElement>('[data-eid="approvals.edit"]')!.click());
+  await until(() => posts.length > 0);
+  await reread([parked("e", { state: "declined", by: "page" })]);
+  expect(noticed()).toEqual([]);
+});
+
+test("a refused approval's one notice, its own row's or its order's in the book, offers its order to the ticket; the user's own of the same words does not", async () => {
+  const words = "insufficient buying power";
+  const answered = (status: number) => ({ status, body: { error: "declined", reason: `refused: ${words}` } });
+  approvals = [parked("f", { state: "done", result: answered(409) }), parked("g", { state: "done", result: answered(409), account: "live" })];
+  const book = (seq: number, sent_by: string) => ({ ...rejected(seq), words, sent_by, order: `o${seq}`, account: { id: "live", alias: "live", brokerage: "sim" } });
+  await toasted([{ ...rejected(2), kind: "refused", title: "AAPL · BUY", words, order: null, approval: "f" }, { ...book(5, "agent"), order: null, words: "too late" }, { ...book(3, "agent"), order: null }, book(4, "you")]);
+  expect(noticed()).toEqual([
+    ["Order rejected", words, ""],
+    ["Order rejected", words, "Open in ticket"],
+    ["Order rejected", "too late", ""],
+    ["AAPL · BUY", words, "Open in ticket"],
+  ]);
 });
 
 test("trading halted is a notice of the reason, announced urgently", async () => {

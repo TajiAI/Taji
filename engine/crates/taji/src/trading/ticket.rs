@@ -1393,11 +1393,12 @@ fn at_2dp(price: Option<Decimal>) -> String {
 }
 
 pub(super) fn combos_of(q: Decimal) -> String {
-    format!(
-        "{} {}",
-        shares(q),
-        if q == Decimal::ONE { "combo" } else { "combos" }
-    )
+    format!("{} combo{}", shares(q), plural(q))
+}
+
+/// What a noun counted `n` times ends with.
+pub(crate) fn plural(n: Decimal) -> &'static str {
+    if n == Decimal::ONE { "" } else { "s" }
 }
 
 /// `DAY`, `END OF WEEK`; a `Gtd` names its end, `GTD 2026-10-30`.
@@ -1516,14 +1517,14 @@ pub(crate) fn face(kind: &OrderKind) -> Option<Face> {
     })
 }
 
-/// What a quantity counts on `instrument`: a pair's in its base (`DOGE`).
-fn unit(item: &Subject) -> String {
+/// What `qty` counts on `instrument`: a pair's in its base (`DOGE`).
+fn unit(qty: Decimal, item: &Subject) -> String {
     match (item, item.class()) {
-        (_, Some(InstrumentClass::Equity)) => "shares".into(),
+        (_, Some(InstrumentClass::Equity)) => format!("share{}", plural(qty)),
         (
             _,
             Some(InstrumentClass::Future | InstrumentClass::FutureOption | InstrumentClass::Option),
-        ) => "contracts".into(),
+        ) => format!("contract{}", plural(qty)),
         (Subject::Instrument(Instrument::Crypto { pair }), _) => {
             pair.split('/').next().unwrap_or(pair).to_string()
         }
@@ -1545,17 +1546,17 @@ pub(crate) fn px(item: &Subject, price: Decimal) -> String {
 /// What one unit of distance costs, after a distance figure: " per share",
 /// " pts × $2 per contract", or " pts per contract" with no known point value.
 fn per_unit(item: &Subject, per_point: Option<Decimal>) -> String {
-    match (unit(item).as_str(), per_point) {
-        ("shares", _) => " per share".to_string(),
-        ("contracts", Some(pp)) => format!(" pts × ${} per contract", pp.normalize()),
-        ("contracts", None) => " pts per contract".to_string(),
+    match (unit(Decimal::ONE, item).as_str(), per_point) {
+        ("share", _) => " per share".to_string(),
+        ("contract", Some(pp)) => format!(" pts × ${} per contract", pp.normalize()),
+        ("contract", None) => " pts per contract".to_string(),
         _ => " per unit".to_string(),
     }
 }
 
 /// A quantity with its unit, grouped.
 pub(crate) fn sized(qty: Decimal, item: &Subject) -> String {
-    match unit(item).as_str() {
+    match unit(qty, item).as_str() {
         "" => shares(qty),
         unit => format!("{} {unit}", shares(qty)),
     }
@@ -2359,6 +2360,21 @@ pub(crate) mod tests {
             words(&order.kind, &draft.symbol).as_deref(),
             Some("AAPL · BUY · MARKET · 10 shares · DAY")
         );
+    }
+
+    /// One of a thing is one share, one contract, and a coin's name is never bent.
+    #[test]
+    fn a_count_of_one_is_singular() {
+        let said = |qty: i64, item: &str| sized(d(qty, 0), &item.parse().unwrap());
+        for (qty, item, words) in [
+            (1, "equity:AAPL", "1 share"),
+            (10, "equity:AAPL", "10 shares"),
+            (1, "option:AAPL261218C00150000", "1 contract"),
+            (5, "option:AAPL261218C00150000", "5 contracts"),
+            (1, "crypto:DOGE/USD", "1 DOGE"),
+        ] {
+            assert_eq!(said(qty, item), words);
+        }
     }
 
     /// A pair's size reads as the draft sends it: 1.239 BTC is not 1.23.
