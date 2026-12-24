@@ -205,8 +205,9 @@ mod tests {
     const ROUTE: &str = "verb/desk/d1/layout/add_pane";
 
     /// A call as Claude writes one: strings that hold braces, brackets, escaped quotes and a
-    /// backslash at their end, a nested card, a `repeat` and an action after its card's children.
-    const WRITTEN: &str = r#"{"route": "verb/desk/d1/layout/add_pane", "body": {"kind": "taji.view", "provisional": true, "props": {"title": "Größe {of} \"SPY\"", "params": {"days": {"type": "number", "default": 7, "min": 0, "max": 30}}, "root": {"type": "stack", "children": [{"type": "slider", "param": "days", "label": "}]}, \"children\": [{"}, {"type": "card", "title": "Path \\", "children": [{"type": "stat", "label": "Last", "value": {"product": "quotes", "words": {"symbols": "equity:SPY"}, "column": "last"}}, {"type": "tick", "value": {"product": "quotes", "column": "bid"}}], "action": {"type": "ask_draft", "text": "Why [this]?"}}, {"type": "repeat", "source": {"product": "movers", "words": {"n": "$days"}}, "template": {"type": "section", "title": "Row", "children": [{"type": "tick", "value": {"column": "last"}}]}}, {"type": "section", "title": "End", "children": []}]}}}}"#;
+    /// backslash at their end, a nested card, a `repeat`, an action after its card's children, and a
+    /// sentence and candles whose figures follow what they are in.
+    const WRITTEN: &str = r#"{"route": "verb/desk/d1/layout/add_pane", "body": {"kind": "taji.view", "provisional": true, "props": {"title": "Größe {of} \"SPY\"", "params": {"days": {"type": "number", "default": 7, "min": 0, "max": 30}, "sym": {"type": "symbol", "default": "equity:SPY"}}, "root": {"type": "stack", "children": [{"type": "slider", "param": "days", "label": "}]}, \"children\": [{"}, {"type": "card", "title": "Path \\", "children": [{"type": "stat", "label": "Last", "value": {"product": "quotes", "words": {"symbols": "equity:SPY"}, "column": "last"}}, {"type": "tick", "value": {"product": "quotes", "column": "bid"}}], "action": {"type": "ask_draft", "text": "Why [this]?"}}, {"type": "repeat", "source": {"product": "movers", "words": {"n": "$days"}}, "template": {"type": "section", "title": "Row", "children": [{"type": "tick", "value": {"column": "last"}}]}}, {"type": "text", "text": "$sym is at {last}, {chg} on the day.", "figures": {"last": {"value": {"product": "quotes", "words": {"symbols": "$sym"}, "column": "last"}}, "chg": {"value": {"product": "quotes", "words": {"symbols": "$sym"}, "column": "change_pct"}, "format": "percent"}}}, {"type": "candles", "source": {"product": "bars", "words": {"symbols": "$sym"}}, "levels": [{"label": "High", "tone": "up", "value": {"product": "details", "words": {"symbols": "$sym"}, "column": "high_52w"}}, {"label": "Low", "tone": "down", "value": {"product": "details", "words": {"symbols": "$sym"}, "column": "low_52w"}}]}, {"type": "section", "title": "End", "children": []}]}}}}"#;
 
     fn start(name: &str) -> Value {
         json!({ "type": "content_block_start", "index": 1,
@@ -263,7 +264,7 @@ mod tests {
     fn a_view_grows_a_whole_part_at_a_time_however_its_input_is_split() {
         let whole = props_of(WRITTEN);
         let by_one = drawn(WRITTEN, 1);
-        // The slider, the card with its first figure, its second, its action, the repeat, the last section.
+        // The slider, the card with its first figure, its second, its action, the repeat, the sentence, the candles, the last section.
         let parts: Vec<(usize, usize)> = (by_one.iter())
             .map(|props| {
                 let children = props["root"]["children"].as_array().unwrap();
@@ -275,12 +276,31 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(parts, [(1, 0), (2, 1), (2, 2), (2, 2), (3, 2), (4, 2)]);
+        assert_eq!(
+            parts,
+            [
+                (1, 0),
+                (2, 1),
+                (2, 2),
+                (2, 2),
+                (3, 2),
+                (4, 2),
+                (5, 2),
+                (6, 2)
+            ]
+        );
         assert_eq!(by_one[0]["title"], "Größe {of} \"SPY\"");
         assert!(by_one[2]["root"]["children"][1].get("action").is_none());
         for (i, props) in by_one.iter().enumerate() {
             assert_eq!(check(VIEW, props), Ok(()), "{props}");
             assert!(!by_one[..i].contains(props), "repeated: {props}");
+            for part in [3, 4] {
+                let part = |props: &Value| props["root"]["children"][part].clone();
+                assert!(
+                    part(props).is_null() || part(props) == part(&whole),
+                    "half a part: {props}"
+                );
+            }
         }
         assert_eq!(by_one.last(), Some(&whole));
         for size in [2, 7, 40, 200, WRITTEN.len()] {

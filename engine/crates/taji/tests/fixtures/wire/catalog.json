@@ -52842,9 +52842,34 @@
             ],
             "type": "object"
           },
+          "ViewFigure": {
+            "additionalProperties": false,
+            "description": "One figure of a `text`.",
+            "properties": {
+              "format": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Format"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "How it prints; as served when unset."
+              },
+              "value": {
+                "$ref": "#/$defs/ViewBinding"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "type": "object"
+          },
           "ViewLevel": {
             "additionalProperties": false,
-            "description": "One named price of a view's `levels`.",
+            "description": "One named price of a view's `levels` or `candles`.",
             "properties": {
               "label": {
                 "description": "The price's name.",
@@ -53096,6 +53121,63 @@
                 "required": [
                   "type",
                   "param"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Sets a `symbol` param from Taji's symbol search.",
+                "properties": {
+                  "label": {
+                    "default": null,
+                    "description": "The control's words; the param's name when unset.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "param": {
+                    "description": "The param's name.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "symbol_input",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A paragraph with live figures in it.",
+                "properties": {
+                  "figures": {
+                    "additionalProperties": {
+                      "$ref": "#/$defs/ViewFigure"
+                    },
+                    "default": {},
+                    "description": "At most 8, each by the name the text's braces hold.",
+                    "maxProperties": 8,
+                    "type": "object"
+                  },
+                  "text": {
+                    "description": "At most 500 characters: `{<name>}` prints that figure, `$<param>` that param as its control shows it.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "text",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
                 ],
                 "type": "object"
               },
@@ -53435,6 +53517,34 @@
               },
               {
                 "additionalProperties": false,
+                "description": "One symbol's bars as candles.",
+                "properties": {
+                  "levels": {
+                    "default": [],
+                    "description": "Prices drawn as lines across them, at most 4.",
+                    "items": {
+                      "$ref": "#/$defs/ViewLevel"
+                    },
+                    "maxItems": 4,
+                    "type": "array"
+                  },
+                  "source": {
+                    "$ref": "#/$defs/ProductRead",
+                    "description": "`bars` of one symbol, `GET /get/bars` with these words."
+                  },
+                  "type": {
+                    "const": "candles",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "source"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "description": "`template` once a row of a product.",
                 "properties": {
                   "source": {
@@ -53481,7 +53591,7 @@
             "type": "object"
           },
           "ViewParam": {
-            "description": "A named value: a word of a read spells it `$<name>`.",
+            "description": "A named value: a word of a read, or a `text`, spells it `$<name>`.",
             "oneOf": [
               {
                 "additionalProperties": false,
@@ -53575,6 +53685,25 @@
                   "default"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A `symbol_input`'s: any one item.",
+                "properties": {
+                  "default": {
+                    "description": "Its value now, an item as `equity:SPY`.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "symbol",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "default"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -53589,7 +53718,7 @@
           "ViewSymbol": {
             "anyOf": [
               {
-                "description": "An item, `equity:SPY`, or `$<param>` of a `select` param.",
+                "description": "An item, `equity:SPY`, or `$<param>` of a `symbol` or `select` param.",
                 "type": "string"
               },
               {
