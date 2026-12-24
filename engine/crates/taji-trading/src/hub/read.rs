@@ -2476,15 +2476,27 @@ fn empty_bars(
         .collect()
 }
 
+/// The session days no bar of `rows`, `on`'s daily ones, holds between the
+/// first and the last, or the bar at `next` a page's `limit` cut: a day before
+/// the first may be one before the listing, one after the last a halt's or a
+/// delisting's.
+pub(super) fn between(on: super::On<'_>, rows: &[OHLCV], next: Option<i64>) -> Vec<Value> {
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return Vec::new();
+    };
+    let span = (first.time, next.unwrap_or(last.time));
+    empty_bars(on, Timeframe::Daily, rows, span)
+}
+
 /// `found` as `symbol`'s part, under `span.cut` its bar still forming at
 /// `now` dropped and `through_utc` no later than `now`, then cut at `limit`
 /// (a tail's newest):
 /// `source` the store's unless a vendor was asked, `provider` the series' own
 /// else `provider`, `cost_usd` what the fetch booked, and a rate limit that
-/// cut the span its partial answer. Its [`GAPS`] are looked for from its
-/// `from`, a tail's or a daily read's first bar (a day before it may be one
-/// before the listing), to its end: a cut page's last bar's, else no
-/// later than its provider had out at its fetch.
+/// cut the span its partial answer. A daily read's [`GAPS`] are looked for
+/// [`between`] its bars; an hour read's from its `from`, a tail's first bar, to
+/// its end: a cut page's last bar's, else no later than its provider had out at
+/// its fetch.
 ///
 /// # Errors
 /// A bar no bars column carries ([`unpriced`]): never a dropped row or a 0.
@@ -2546,6 +2558,7 @@ fn bars_part(
         (Some(_), Some(limit)) => closed.len().saturating_sub(limit),
         _ => 0,
     };
+    let next = limit.and_then(|limit| Some(closed.get(skip + limit)?.time));
     let rows: Vec<OHLCV> = closed
         .into_iter()
         .skip(skip)
@@ -2577,12 +2590,13 @@ fn bars_part(
     let batch = bars_part_batch(&bars_meta, &rows, &knowable)
         .map_err(|reason| unpriced(provider, reason))?;
     let interval = Interval::of_item(span.timeframe, asked);
-    let daily = span.timeframe == Timeframe::Daily;
-    let batch = if daily || interval.is_hours() {
-        let on = (symbol.as_str(), class, span.ask.session_for(class));
+    let on = (symbol.as_str(), class, span.ask.session_for(class));
+    let batch = if span.timeframe == Timeframe::Daily {
+        with_gaps(batch, between(on, &rows, next))
+    } else if interval.is_hours() {
         let first = match span.tail {
-            None if !daily => Some(span.from),
-            _ => rows.first().map(|bar| bar.time),
+            None => Some(span.from),
+            Some(_) => rows.first().map(|bar| bar.time),
         };
         let last = if clamped || error.is_some() {
             through_utc

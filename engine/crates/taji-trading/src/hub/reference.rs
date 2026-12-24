@@ -88,6 +88,11 @@ pub const TICKS: [DataProduct; 4] = [
     DataProduct::Depth,
 ];
 
+/// The products whose rows [`answer`] keeps by the ask's own words, so cuts at
+/// its `limit` after them: their body comes uncut.
+pub(super) const WORDED: [DataProduct; 2] =
+    [DataProduct::InsiderTrades, DataProduct::PoliticalTrades];
+
 /// Whether [`answer`] answers `g`: a reference or tick product, a `trades` or
 /// `option_flow` span, a `quotes` span, or a plugin's own product.
 #[must_use]
@@ -323,6 +328,9 @@ async fn answered<P: HistoryPlane + ?Sized>(
                 }
                 if g.product == DataProduct::PoliticalTrades {
                     batch = asked_trades(&batch, &g.words);
+                }
+                if let Some(limit) = g.limit.filter(|_| WORDED.contains(&g.product)) {
+                    batch = batch.slice(0, batch.num_rows().min(limit));
                 }
                 part.count = batch.num_rows();
                 part.rows = Rows::Batch(batch);
@@ -1570,7 +1578,7 @@ mod tests {
         Answer, DataProduct, EquitySession, Get, InstrumentClass, Policy, ProviderId, ReadError,
     };
 
-    use super::super::HistoryPlane;
+    use super::super::{HistoryPlane, products};
 
     /// 2024-01-02 15:00 UTC.
     const AT: i64 = 1_704_207_600;
@@ -2387,17 +2395,21 @@ mod tests {
 
     /// An `insider_trades` answer's `return_since` is off the symbol's daily
     /// close at the cut, its `kinds` kept in Rust, its summary the part's
-    /// metadata; a capped body answers its rows with a `rate_limited` error.
+    /// metadata, off every row whatever the `limit`; a capped body answers its
+    /// rows with a `rate_limited` error.
     #[test]
     fn an_insider_answer_carries_the_kernels_figures_and_summary() {
         crate::hub::plugin::seeded();
-        let answer = |words: &[(&str, &str)], capped| {
-            let mut g = get(
-                DataProduct::InsiderTrades,
-                InstrumentClass::Equity,
-                "AAPL",
-                None,
-            );
+        let answer = |words: &[(&str, &str)], limit, capped| {
+            let mut g = Get {
+                limit,
+                ..get(
+                    DataProduct::InsiderTrades,
+                    InstrumentClass::Equity,
+                    "AAPL",
+                    None,
+                )
+            };
             for (k, v) in words {
                 g.words.insert((*k).into(), (*v).into());
             }
@@ -2410,7 +2422,7 @@ mod tests {
             .expect("a sync plane")
             .expect("an answer")
         };
-        let all = answer(&[], false);
+        let all = answer(&[], None, false);
         let part = &all.parts[0];
         let batch = part.rows.batch().expect("rows");
         assert_eq!(batch.num_rows(), 2);
@@ -2431,7 +2443,26 @@ mod tests {
         .unwrap();
         assert_eq!(summary["quarters"].as_array().map(Vec::len), Some(8));
         assert!(part.error.is_none());
-        let buys = answer(&[("kinds", "buy")], true);
+        for (case, words, kind) in [
+            ("the newest one", &[][..], "buy"),
+            (
+                "the newest award, a buy before it",
+                &[("kinds", "award")],
+                "award",
+            ),
+        ] {
+            let one = answer(words, Some(1), false);
+            let cut = one.parts[0].rows.batch().expect("rows");
+            let kinds = cut.column_by_name("kind").expect("a kind");
+            let kinds: Vec<_> = kinds.as_string::<i32>().iter().flatten().collect();
+            assert_eq!((one.parts[0].count, kinds), (1, vec![kind]), "{case}");
+            assert_eq!(
+                cut.schema().metadata(),
+                batch.schema().metadata(),
+                "{case}: the summary is off every row"
+            );
+        }
+        let buys = answer(&[("kinds", "buy")], None, true);
         assert_eq!(buys.parts[0].rows.batch().unwrap().num_rows(), 1);
         assert!(matches!(
             buys.parts[0].error,
@@ -2564,75 +2595,117 @@ mod tests {
         );
     }
 
-    /// Robinhood's answer to a symbol's `political_trades`, whatever the ask's
-    /// words.
-    struct Congress;
+    /// FMP's answer to a symbol's `political_trades`, whatever the ask's words,
+    /// as the hub serves it off `.0` ([`products::serve_read`]).
+    struct Congress(crate::hub::store::Store);
 
     #[async_trait::async_trait]
     impl HistoryPlane for Congress {
         async fn fetch(
             &self,
             ask: &Get,
-            _: &Policy,
+            policy: &Policy,
             _: &crate::hub::store::Paid,
         ) -> Result<Answer, ReadError> {
-            let trade = |name: &str, kind: &str| {
-                json!({ "politician_name": name, "symbol": "AAPL", "transaction_type": kind,
-                        "disclosure_date": "2024-10-01" })
+            let trade = |first: &str, last: &str, kind: &str| {
+                json!({ "firstName": first, "lastName": last, "symbol": "AAPL", "type": kind,
+                        "disclosureDate": "2024-01-01" })
             };
-            let trades = [
-                trade("Ada B. Member", "BUY"),
-                trade("Bo Member", "SELL"),
-                trade("Cy Other", "SELL"),
-                trade("Di Comma, IV", "SELL"),
-            ];
-            let body = json!({ "symbol": "AAPL", "provider": "robinhood-agentic", "fetched_at_utc": AT,
-                "vendor": [{ "result": { "structuredContent": { "data": { "trades": trades } } } }] });
+            let trades = json!([
+                trade("Ada B.", "Member", "Purchase"),
+                trade("Bo", "Member", "Sale"),
+                trade("Cy", "Other", "Sale"),
+                trade("Di", "Comma, IV", "Sale"),
+            ]);
+            let unit = crate::hub::read::unit(ask, ask.symbols.first(), policy)?;
+            let provider = taji_fmp::provider();
+            let read = |_| async { Ok(json!({ "symbol": "AAPL", "rows": trades })) };
+            let served = products::serve_read(&unit, provider, &self.0, AT, read).await;
+            let mut body = served.expect("the trades");
+            body["provider"] = provider.wire().into();
             Ok(super::super::native_answer(ask, &body))
         }
     }
 
+    /// A `political_trades` answer is kept by the ask's words, then cut at its
+    /// `limit`: a member whose trades stand past it never reads as having none.
     #[test]
-    fn a_political_answer_is_kept_by_the_asks_words() {
+    fn a_political_answer_is_kept_by_the_asks_words_then_cut_at_its_limit() {
         crate::hub::plugin::seeded();
-        let answer = |words: &[(&str, &str)]| {
-            let mut g = get(
-                DataProduct::PoliticalTrades,
-                InstrumentClass::Equity,
-                "AAPL",
+        let (_tmp, store) = crate::hub::tests::store();
+        let plane = Congress(store);
+        let all = ["Ada B. Member", "Bo Member", "Cy Other", "Di Comma, IV"];
+        for (case, words, limit, want) in [
+            ("no word", &[][..], None, &all[..]),
+            ("no word, cut", &[], Some(2), &all[..2]),
+            ("a kind", &[("kinds", "buy")], None, &all[..1]),
+            (
+                "the first of a kind",
+                &[("kinds", "sell")],
+                Some(1),
+                &all[1..2],
+            ),
+            (
+                "either kind of a member",
+                &[("kinds", "buy,sell"), ("politician", "bo")],
                 None,
-            );
+                &all[1..2],
+            ),
+            (
+                "a member less a middle name",
+                &[("politician", "ada member")],
+                None,
+                &all[..1],
+            ),
+            (
+                "a member less a suffix",
+                &[("politician", "Di Comma")],
+                None,
+                &all[3..],
+            ),
+            (
+                "a member, surname first",
+                &[("politician", "Comma, Di")],
+                None,
+                &all[3..],
+            ),
+            (
+                "a kind of a surname",
+                &[("politician", "member"), ("kinds", "sell")],
+                None,
+                &all[1..2],
+            ),
+            (
+                "a member whose trade is past the limit",
+                &[("politician", "Di Comma")],
+                Some(2),
+                &all[3..],
+            ),
+        ] {
+            let mut g = Get {
+                limit,
+                ..get(
+                    DataProduct::PoliticalTrades,
+                    InstrumentClass::Equity,
+                    "AAPL",
+                    None,
+                )
+            };
             for (k, v) in words {
                 g.words.insert((*k).into(), (*v).into());
             }
             let now = taji_types::clock::now().as_second();
             let policy = Policy::default();
-            let answer = super::answer(&Congress, &g, &policy, now);
+            let answer = super::answer(&plane, &g, &policy, now);
             let answer = futures_util::FutureExt::now_or_never(answer).expect("a sync plane");
             let answer = answer.expect("an answer");
-            let batch = answer.parts[0].rows.batch().expect("rows");
-            assert_eq!(answer.parts[0].count, batch.num_rows());
+            let part = &answer.parts[0];
+            let batch = part.rows.batch().expect("rows");
             let names = batch.column_by_name("politician").expect("a politician");
-            let names = names.as_string::<i32>();
-            names
-                .iter()
-                .flatten()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(answer(&[]).len(), 4);
-        assert_eq!(answer(&[("kinds", "buy")]), ["Ada B. Member"]);
-        assert_eq!(
-            answer(&[("kinds", "buy,sell"), ("politician", "bo")]),
-            ["Bo Member"]
-        );
-        assert_eq!(answer(&[("politician", "ada member")]), ["Ada B. Member"]);
-        assert_eq!(answer(&[("politician", "Di Comma")]), ["Di Comma, IV"]);
-        assert_eq!(answer(&[("politician", "Comma, Di")]), ["Di Comma, IV"]);
-        assert_eq!(
-            answer(&[("politician", "member"), ("kinds", "sell")]),
-            ["Bo Member"]
-        );
+            let names: Vec<_> = names.as_string::<i32>().iter().flatten().collect();
+            assert_eq!(names, want, "{case}");
+            assert_eq!((part.count, part.clamped), (want.len(), false), "{case}");
+        }
     }
 
     fn items(batch: &arrow::array::RecordBatch) -> Vec<Option<String>> {

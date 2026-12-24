@@ -12,7 +12,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference::{insider_trades::Row, knowable};
 use taji_plugin::vendor::brokerage::traits::Raw;
-use taji_plugin::vendor::filings::{holdings_change, insider_kind, untitled_role};
+use taji_plugin::vendor::filings::{holdings_change, insider_kind, sifted, untitled_role};
 
 use super::Edgar;
 use super::filings::{indexed, latest_indexed, latest_of};
@@ -66,7 +66,7 @@ pub(super) async fn raw(
     let mut pages = Pages::new(now);
     match who_of(ask, symbol)? {
         None => {
-            let limit = ask.limit.unwrap_or(DEFAULT_FEED);
+            let limit = most(ask, DEFAULT_FEED);
             latest_indexed(source, cx, &mut pages, &["4"], limit, ask.to).await?;
         }
         Some(who) => indexed(source, cx, &mut pages, &who, ask.to).await?,
@@ -159,11 +159,20 @@ pub(super) fn assemble(
     ))
 }
 
+/// The most filings `ask` reads: its `limit`, a filing holding a trade or more,
+/// but no fewer than the `usual` where the kernel has yet to keep their trades.
+fn most(ask: &Unit, usual: usize) -> usize {
+    match ask.limit {
+        Some(limit) if sifted(ask) => limit.max(usual),
+        limit => limit.unwrap_or(usual),
+    }
+}
+
 /// The filings of `all` that `ask` reads at `at`: the `market`'s newest, else
 /// a filer's in the span.
 fn of_ask(all: Vec<Filing>, ask: &Unit, market: bool, at: i64) -> Vec<Filing> {
     if market {
-        return latest_of(all, ask.limit.unwrap_or(DEFAULT_FEED), ask.to);
+        return latest_of(all, most(ask, DEFAULT_FEED), ask.to);
     }
     let to = ask.to.unwrap_or(at);
     let from = ask.from.unwrap_or(to - DEFAULT_DAYS * 86_400);
@@ -174,7 +183,7 @@ fn of_ask(all: Vec<Filing>, ask: &Unit, market: bool, at: i64) -> Vec<Filing> {
             let filed = date(&json!(f.filed));
             filed >= first && filed <= last
         })
-        .take(ask.limit.unwrap_or(usize::MAX))
+        .take(most(ask, usize::MAX))
         .collect()
 }
 
@@ -445,8 +454,9 @@ mod tests {
     /// 2099-02-01. A symbol's read answers its ownership forms of the last 365
     /// days, an amendment its own, and a second parses only the filing its
     /// previous answer lacks. An insider's answers their forms across issuers;
-    /// the feed the market's newest Form 4s, `limit` of them; an insider not in
-    /// digits is refused.
+    /// the feed the market's newest Form 4s, `limit` of them. A `limit` beside a
+    /// word the kernel keeps the trades by leaves out no filing usually read. An
+    /// insider not in digits is refused.
     #[tokio::test]
     async fn a_read_is_a_symbols_an_insiders_or_the_markets_newest() {
         let (hub, edgar) = seated();
@@ -479,6 +489,18 @@ mod tests {
         feed.limit = Some(3);
         let body = read(&edgar, &cx, &feed, None).await.unwrap();
         assert_eq!(of(&body, "accession"), ["1-0", "1-1", "1-2"]);
+        for (symbol, word, want) in [
+            (None, ("kinds", "sell"), DEFAULT_FEED),
+            (Some("AAPL"), ("kinds", "sell"), 3),
+            (Some("AAPL"), ("insider", "7"), 3),
+            (None, ("insider", "7"), 1),
+        ] {
+            let mut one = ask(symbol, &[word], at);
+            one.limit = Some(1);
+            one.to = one.to.filter(|_| symbol.is_some() || word.0 == "insider");
+            let body = read(&edgar, &cx, &one, symbol).await.unwrap();
+            assert_eq!(of(&body, "accession").len(), want, "{symbol:?} {word:?}");
+        }
 
         let refused = read(&edgar, &cx, &ask(None, &[("insider", "x")], at), None).await;
         assert!(matches!(refused, Err(VendorError::Ask(_))));

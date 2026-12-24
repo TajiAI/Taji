@@ -2213,8 +2213,8 @@ pub(super) fn page<'a, T>(rows: &'a [&'a (i64, T)], limit: usize) -> (&'a [&'a (
 /// read's instant, not what it asks about; a news span's `to` is its read's
 /// instant too, the wire's now, so a reopened page reads one key; a future's
 /// statistics span's too, its now-only answer the same whatever its `to`), and
-/// a news, stakes, political trades or ratings ask's `limit`, which sizes what the vendor was asked. The
-/// symbol is the key's own.
+/// a news, stakes, insider or political trades or ratings ask's `limit`, which
+/// sizes what the vendor was asked. The symbol is the key's own.
 pub(super) fn asked(ask: &Unit) -> String {
     let mut words: BTreeMap<&str, String> = ask
         .words
@@ -2231,7 +2231,8 @@ pub(super) fn asked(ask: &Unit) -> String {
     }
     if matches!(
         ask.product,
-        DataProduct::News
+        DataProduct::InsiderTrades
+            | DataProduct::News
             | DataProduct::OwnershipStakes
             | DataProduct::PoliticalTrades
             | DataProduct::Ratings
@@ -3145,7 +3146,9 @@ async fn served<F: Future<Output = Result<Value, TradingError>>>(
     };
     // A now answer is stored whole, its history keyed without `limit`, so the
     // ask's cut is here: a top-N, never a page, so never `clamped`.
-    if let (Some(limit), Some(rows)) = (ask.limit, body["rows"].as_array_mut()) {
+    if !super::reference::WORDED.contains(&ask.product)
+        && let (Some(limit), Some(rows)) = (ask.limit, body["rows"].as_array_mut())
+    {
         rows.truncate(limit);
     }
     Ok(body)
@@ -4411,8 +4414,9 @@ mod tests {
     }
 
     /// A limit cuts a point answer to its top N, which says no cursor follows,
-    /// and never a metered tick span: bought whole in one read, it answers every
-    /// row bought, for paging it would buy it again.
+    /// but one the ask's words have yet to keep, and never a metered tick span:
+    /// bought whole in one read, it answers every row bought, for paging it
+    /// would buy it again.
     #[test]
     fn a_limit_cuts_a_point_answer_and_never_a_bought_tick_span() {
         let (_tmp, store) = store();
@@ -4425,6 +4429,18 @@ mod tests {
             serve_read(&screen, taji_alpaca::provider(), &store, SATURDAY, &read).expect("rows");
         assert_eq!(body["rows"].as_array().map(Vec::len), Some(2), "{body}");
         assert!(body.get("clamped").is_none_or(|c| c.is_null()), "{body}");
+        for product in [DataProduct::InsiderTrades, DataProduct::PoliticalTrades] {
+            let kept = Unit {
+                product,
+                ..screen.clone()
+            };
+            let body = serve_read(&kept, taji_fmp::provider(), &store, SATURDAY, &read);
+            assert_eq!(
+                body.expect("rows")["rows"].as_array().map(Vec::len),
+                Some(3),
+                "{product:?} is cut once the ask's words have kept its rows"
+            );
+        }
 
         let from = SATURDAY - 7 * DAY;
         let ask = Unit {
@@ -6108,6 +6124,13 @@ mod tests {
                 DataProduct::PoliticalTrades,
                 (edgar, "edgar"),
                 limited(DataProduct::PoliticalTrades, None, [Some(10), None]),
+                0,
+                None,
+            ),
+            (
+                DataProduct::InsiderTrades,
+                (edgar, "edgar"),
+                limited(DataProduct::InsiderTrades, None, [Some(10), None]),
                 0,
                 None,
             ),

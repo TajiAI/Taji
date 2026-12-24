@@ -557,6 +557,24 @@ async fn trades_are_asked_by_the_stock_else_the_person_else_a_page_of_the_market
                 "senate-latest?page=0&limit=100",
             ],
         ),
+        // The kernel keeps the kinds asked, so `limit` sizes no page of them.
+        (
+            InsiderTrades,
+            None,
+            &[("kinds", "buy")],
+            Some(7),
+            &["insider-trading/latest?limit=100"],
+        ),
+        (
+            PoliticalTrades,
+            None,
+            &[("kinds", "buy")],
+            Some(7),
+            &[
+                "house-latest?page=0&limit=250",
+                "senate-latest?page=0&limit=250",
+            ],
+        ),
         // A page asked past what FMP answers whole would read as the last one.
         (
             PoliticalTrades,
@@ -575,13 +593,30 @@ async fn trades_are_asked_by_the_stock_else_the_person_else_a_page_of_the_market
             ..ask(product, item, words)
         };
         let body = answer(&c, &asked).await.unwrap();
-        assert_eq!(heard_since(&server, before).await, routes);
+        assert_eq!(
+            heard_since(&server, before).await,
+            routes,
+            "{words:?} {limit:?}"
+        );
         let one = item.map(|_| "ZZZ.B");
         assert_eq!(body["symbol"].as_str(), one, "one stock alone to sum up");
         if product == InsiderTrades {
             let rows = insider_rows(&body, NOON);
             assert_eq!(rows[0].symbol.as_deref(), Some("ZZZ.B"), "{routes:?}");
         }
+    }
+
+    for name in [
+        "Sam Q Sample, IV",
+        "Sam Sample Jr.",
+        "Sample,sr",
+        "Sam Sample",
+    ] {
+        let before = sent(&server).await;
+        let asked = ask(PoliticalTrades, None, &[("politician", name)]);
+        answer(&c, &asked).await.unwrap();
+        let routes = ["house", "senate"].map(|of| format!("{of}-trades-by-name?name=Sample"));
+        assert_eq!(heard_since(&server, before).await, routes, "{name}");
     }
 
     let before = sent(&server).await;

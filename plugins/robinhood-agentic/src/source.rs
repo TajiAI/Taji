@@ -38,6 +38,7 @@ use taji_robinhood_reads::{
 use tokio::sync::broadcast;
 
 use taji_plugin::Cx;
+use taji_plugin::vendor::filings::surname;
 use taji_plugin::vendor::types::{Adjustment, OHLCV, px};
 use taji_plugin::vendor::{
     self as plugin, Day, Env, Pair, Plan, Pulled, Seated, Source, Span, TickAsk, TickEvent, TickTx,
@@ -1933,14 +1934,13 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
     .await
 }
 
-/// The trades disclosed in `symbol`, `politician`'s by the last word of the name:
-/// the tool matches part of one, and the kernel keeps the rest.
+/// The trades disclosed in `symbol`, `politician`'s by [`surname`]: the tool
+/// matches part of a name, and the kernel keeps the rest.
 fn politician_trades(
     symbol: &str,
     politician: Option<&str>,
 ) -> Result<mcp::calls::PoliticianTrades, String> {
-    let surname = politician.and_then(|name| name.split_whitespace().last());
-    mcp::calls::PoliticianTrades::new(surname, Some(symbol))
+    mcp::calls::PoliticianTrades::new(politician.and_then(surname), Some(symbol))
 }
 
 /// An MCP refusal as the hub reads it: the throttle keeps its wait, a spent sign-in stays one, the rest is the vendor's words.
@@ -3781,10 +3781,19 @@ pub(crate) mod tests {
             DataCall::PoliticianTrades(call).arguments()
         };
         assert_eq!(arguments(None), json!({"equity_symbol": "NVDA"}));
-        assert_eq!(
-            arguments(Some("nancy pelosi")),
-            json!({"equity_symbol": "NVDA", "politician_name": "pelosi"})
-        );
+        for (name, surname) in [
+            ("sam q sample", "sample"),
+            ("Sam Sample, IV", "Sample"),
+            ("Sam Sample Jr.", "Sample"),
+            ("Sample,sr", "Sample"),
+            ("V", "V"),
+        ] {
+            assert_eq!(
+                arguments(Some(name)),
+                json!({"equity_symbol": "NVDA", "politician_name": surname}),
+                "{name}"
+            );
+        }
     }
 
     /// An index's prints, a future's quotes, trades and book and a pair's book are the window's holds, which its lapse

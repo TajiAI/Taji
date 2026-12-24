@@ -837,7 +837,7 @@ fn day_of(class: InstrumentClass, row: &Value, open: i64) -> Option<Day> {
 }
 
 /// How many of the market's latest an ask naming no `limit` takes.
-const LATEST: u32 = 100;
+pub(crate) const LATEST: u32 = 100;
 
 /// The market's latest an ask wants.
 pub(crate) fn latest(ask: &Unit) -> u32 {

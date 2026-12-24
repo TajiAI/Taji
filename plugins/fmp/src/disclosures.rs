@@ -13,14 +13,15 @@ use taji_plugin::vendor::brokerage::reference::{
     executive_comp, insider_trades, knowable, political_trades,
 };
 use taji_plugin::vendor::filings::{
-    accepted_utc, disclosed_kind, holdings_change, insider_kind, person, untitled_role,
+    accepted_utc, disclosed_kind, holdings_change, insider_kind, person, sifted, surname,
+    untitled_role,
 };
 use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::{Unit, VendorError, read};
 
 use crate::source::{
-    Days, Listed, asked, body_rows, date, latest, listed, listed_body, nonzero, now, one_of,
-    symbol, trading,
+    Days, LATEST, Listed, asked, body_rows, date, latest, listed, listed_body, nonzero, now,
+    one_of, symbol, trading,
 };
 use crate::{Client, stock};
 
@@ -69,7 +70,12 @@ pub(crate) async fn insiders(client: &Client, ask: &Unit) -> Result<Value, Vendo
     let filed = "filingDate";
     let Some(who) = asked(ask)?.or(insider.map(|cik| ("reportingCik", format!("{cik:010}"))))
     else {
-        let (route, want) = ("/stable/insider-trading/latest", latest(ask));
+        let route = "/stable/insider-trading/latest";
+        let want = if sifted(ask) {
+            latest(ask).max(LATEST)
+        } else {
+            latest(ask)
+        };
         let found = client.limited(route, &[], want).await.map_err(one_of)?;
         let cut = client.full(route, want, &found);
         let days = Days::of(ask.from, ask.to);
@@ -110,10 +116,10 @@ const HOUSE: Chamber = Chamber {
 };
 
 impl Chamber {
-    /// The chamber's trades in the asked stock, else the `politician`'s by the
-    /// last word of the name, else its latest, each stamped `chamber`.
+    /// The chamber's trades in the asked stock, else the `politician`'s by
+    /// [`surname`], else its latest, each stamped `chamber`.
     async fn read(&self, client: &Client, ask: &Unit, days: &Days) -> Result<Listed, VendorError> {
-        let surname = (ask.words.get("politician")).and_then(|name| name.split_whitespace().last());
+        let surname = (ask.words.get("politician")).and_then(|name| surname(name));
         let whole = |found: Result<(String, Vec<Value>), _>| found.map(|(_, rows)| (rows, false));
         let found = match (asked(ask)?, surname) {
             (Some(symbol), _) => whole(client.get(self.stock, &[symbol]).await),
@@ -123,7 +129,11 @@ impl Chamber {
             }
             (None, None) => {
                 let reached = |rows: &[Value]| days.reached(rows, DISCLOSED);
-                let page = latest(ask).min(CHAMBER_PAGE);
+                let page = if sifted(ask) {
+                    CHAMBER_PAGE
+                } else {
+                    latest(ask).min(CHAMBER_PAGE)
+                };
                 client.paged(self.latest, &[], page, reached).await
             }
         };

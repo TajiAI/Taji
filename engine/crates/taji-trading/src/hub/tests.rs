@@ -7324,9 +7324,11 @@ fn a_page_of_grouped_bars_neither_repeats_nor_loses_the_bar_at_its_edge() {
 
 /// An hour read's in-session hours with no bar are its `gaps`, neighbours one
 /// span: a half day's last hour, and hours at an open and running to a close.
-/// A daily read's are its session days with none, from its first bar: a day
-/// before it may be one before the listing. None are stated where none are
-/// missing, nor for what its fetch was too early to hold.
+/// A daily read's are its session days with none between two of its bars, or
+/// its last and the one its `limit` cut: a day before its first may be one
+/// before the listing, a day after its last one after a halt or a delisting.
+/// None are stated where none are missing, nor an hour its fetch was too early
+/// to hold.
 #[test]
 fn a_reads_empty_hours_and_days_are_its_gaps() {
     // 09:30 ET Friday 2026-11-27, a half day, and the Monday after it.
@@ -7410,51 +7412,58 @@ fn a_reads_empty_hours_and_days_are_its_gaps() {
     // Monday 2026-11-23 to Tuesday 2026-12-01, less Thanksgiving and the weekend.
     let first = 1_795_392_000;
     let days = [0, 1, 2, 4, 7, 8].map(|n| first + n * DAY);
-    let [_, tuesday, wednesday, friday, _, newest] = days;
-    let gaps = |lacking: &[i64], fetched_at: i64, from: i64| {
+    let [_, tuesday, wednesday, friday, monday, newest] = days;
+    let gaps = |lacking: &[i64], from: i64, limit: Option<usize>| {
         let bars: Vec<OHLCV> = (days.iter())
             .filter(|t| !lacking.contains(t))
             .map(|&t| minute_at(t, 100.0))
             .collect();
         let held = (first - 7 * DAY, newest + DAY);
-        stated(Interval::Daily, &bars, held, fetched_at, (Some(from), None))
+        let after = newest + DAY + 12 * 3_600;
+        stated(Interval::Daily, &bars, held, after, (Some(from), limit))
     };
-    let after = newest + DAY + 12 * 3_600;
-    for (case, lacking, fetched_at, from, want) in [
-        ("none missing", &[][..], after, first, None),
+    for (case, lacking, from, limit, want) in [
+        ("none missing", &[][..], first, None, None),
         (
             "neighbours one span, the holiday between them and Friday none",
             &[tuesday, wednesday, friday],
-            after,
             first,
+            None,
             Some(json!([
                 span(tuesday, tuesday + 2 * DAY),
                 span(friday, friday + DAY)
             ])),
         ),
         (
-            "the newest day",
-            &[newest],
-            after,
+            "the days after a delisted share's last bar",
+            &[friday, monday, newest],
             first,
-            Some(json!([span(newest, newest + DAY)])),
-        ),
-        (
-            "a day still running at the fetch",
-            &[newest],
-            newest + 18 * 3_600,
-            first,
+            None,
             None,
         ),
         (
             "days before the first bar",
             &[],
-            after,
             first - 7 * DAY,
+            None,
+            None,
+        ),
+        (
+            "a page's edge, to the bar its limit cut",
+            &[wednesday],
+            first,
+            Some(2),
+            Some(json!([span(wednesday, wednesday + DAY)])),
+        ),
+        (
+            "the page after it, from its first bar",
+            &[wednesday],
+            wednesday,
+            Some(2),
             None,
         ),
     ] {
-        assert_eq!(gaps(lacking, fetched_at, from), want, "{case}");
+        assert_eq!(gaps(lacking, from, limit), want, "{case}");
     }
 }
 
