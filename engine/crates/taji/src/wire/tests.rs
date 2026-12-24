@@ -1364,7 +1364,7 @@ fn a_written_plugins_write_answers_plugin_written() {
     one.as_object_mut().unwrap().remove("report");
     assert_eq!(
         one,
-        json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [] })
+        json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [], "expected_changed": [] })
     );
     let (status, body) = post_as(
         addr,
