@@ -1260,6 +1260,15 @@ mod tests {
         Annotation::horizontal(price, style, AnnotationScope::Desk, source(owner))
     }
 
+    fn dragged(id: ObjectId, price: f64) -> ChartCommand {
+        ChartCommand::SetAnchors {
+            id,
+            anchors: AnnotationAnchors::Horizontal {
+                anchor: Anchor::PriceOnly { price },
+            },
+        }
+    }
+
     /// Builds the host's own binding, with no catalog to look it up in.
     struct Registry;
 
@@ -1346,12 +1355,7 @@ mod tests {
         }
 
         fn drag(&mut self, id: ObjectId, price: f64) {
-            self.edit(&ChartCommand::SetAnchors {
-                id,
-                anchors: AnnotationAnchors::Horizontal {
-                    anchor: Anchor::PriceOnly { price },
-                },
-            });
+            self.edit(&dragged(id, price));
         }
 
         fn price(&mut self, id: ObjectId) -> Option<f64> {
@@ -1706,9 +1710,9 @@ mod tests {
         }
     }
 
-    /// The hand's turn cleared the box again, which is no pick of it.
     #[test]
-    fn a_chart_turned_back_by_hand_is_back_without_its_box() {
+    fn a_chart_goes_back_with_the_box_it_had() {
+        // Turned back by hand, which cleared the box again: no pick of it.
         let mut rig = Rig::new();
         let chart = rig.chart;
         let turn = |rig: &mut Rig, symbol| rig.turn(chart, symbol, Timeframe::FiveMinute);
@@ -1721,11 +1725,22 @@ mod tests {
         assert_eq!((rig.picks(), rig.counts(A)), ((Some(2.5), false), (0, 1)));
         rig.pick(chart, None, false);
         assert_eq!(rig.counts(A), (0, 0), "cleared by hand since");
-    }
 
-    /// Alone it is a view's pick, whose line is the caller's.
-    #[test]
-    fn a_box_the_request_picks_on_a_chart_it_turned_is_its_own() {
+        // Turned away and back by the request.
+        let mut rig = Rig::new();
+        let chart = rig.chart;
+        rig.pick(chart, Some(2.5), false);
+        for symbol in ["equity:MSFT", SYMBOL] {
+            rig.asks(A, |rig| {
+                rig.turn(chart, symbol, Timeframe::FiveMinute);
+            });
+        }
+        assert_eq!(told(&rig.row(A)), [("Chart to AAPL, 5m", Ours, None, None)]);
+        rig.press(A, false);
+        assert_eq!((rig.picks(), rig.counts(A)), ((Some(2.5), false), (0, 1)));
+
+        // Picked by the request itself: alone it is a view's pick, whose line
+        // is the caller's, and on a chart it turned a part of that turn.
         let mut rig = Rig::new();
         let chart = rig.chart;
         let picks = |rig: &mut Rig, size| rig.asks(A, |rig| rig.pick(chart, Some(size), false)).1;
@@ -1742,98 +1757,84 @@ mod tests {
         assert_eq!((rig.picks(), rig.counts(A)), ((Some(1.0), false), (1, 0)));
     }
 
-    #[test]
-    fn a_chart_the_request_turned_away_and_back_gets_its_box_back() {
-        let mut rig = Rig::new();
-        let chart = rig.chart;
-        rig.pick(chart, Some(2.5), false);
-        for symbol in ["equity:MSFT", SYMBOL] {
-            rig.asks(A, |rig| {
-                rig.turn(chart, symbol, Timeframe::FiveMinute);
-            });
-        }
-        assert_eq!(told(&rig.row(A)), [("Chart to AAPL, 5m", Ours, None, None)]);
-        rig.press(A, false);
-        assert_eq!((rig.picks(), rig.counts(A)), ((Some(2.5), false), (0, 1)));
-    }
-
-    #[test]
-    fn a_restyled_drawing_goes_back_whole() {
-        let mut rig = Rig::new();
-        let id = rig.draw(100.0, ObjectOwner::User);
-        let held = |rig: &mut Rig| {
-            let store = AnnotationStore::new(&rig.desk().annotations[&crate::it(SYMBOL)]);
-            store.get(id).expect("the level").clone()
-        };
-        let was = held(&mut rig);
-        let patches = [
-            AnnotationPatch {
-                style: Some(AnnotationStyle {
-                    width: 4.0,
-                    ..was.style.clone()
-                }),
-                ..AnnotationPatch::default()
-            },
-            AnnotationPatch {
-                visible: Some(false),
-                ..AnnotationPatch::default()
-            },
-            AnnotationPatch {
-                z_index: Some(7),
-                ..AnnotationPatch::default()
-            },
-            AnnotationPatch {
-                group: Some(ClearableLabel::Set("Highs".into())),
-                ..AnnotationPatch::default()
-            },
-        ];
-        for (request, patch) in (10..).map(Uuid::from_u128).zip(patches) {
-            rig.asks(request, |rig| {
-                rig.edit(&ChartCommand::UpdateAnnotation { id, patch });
-            });
-            let left = held(&mut rig);
-            assert_eq!(
-                told(&rig.row(request)),
-                [("Edited a level at 100.00", Ours, None, None)]
-            );
-            rig.press(request, false);
-            assert_eq!(held(&mut rig), was);
-            rig.press(request, true);
-            assert_eq!(held(&mut rig), left);
-            rig.press(request, false);
-        }
-    }
-
+    /// Each row's edits are one request's, a write each.
     #[test]
     fn a_drawing_edited_or_deleted_goes_back_whole() {
         let mut rig = Rig::new();
         let id = rig.draw(100.0, ObjectOwner::User);
-        rig.asks(A, |rig| rig.drag(id, 105.0));
-        assert_eq!(
-            told(&rig.row(A)),
-            [("Moved a level to 105.00", Ours, None, None)]
-        );
-        rig.asks(A, |rig| {
-            let patch = AnnotationPatch {
-                label: Some(ClearableLabel::Set("High".into())),
-                ..AnnotationPatch::default()
-            };
-            rig.edit(&ChartCommand::UpdateAnnotation { id, patch });
-        });
-        rig.press(A, false);
-        assert_eq!((rig.price(id), rig.counts(A)), (Some(100.0), (0, 1)));
-
-        rig.asks(B, |rig| rig.edit(&ChartCommand::Delete { id }));
-        assert_eq!(
-            told(&rig.row(B)),
-            [("Deleted a level at 100.00", Ours, None, None)]
-        );
-        rig.press(B, false);
-        assert_eq!((rig.price(id), rig.counts(B)), (Some(100.0), (0, 1)));
+        let held = |rig: &mut Rig| {
+            let store = AnnotationStore::new(&rig.desk().annotations[&crate::it(SYMBOL)]);
+            store.get(id).cloned()
+        };
+        let was = held(&mut rig);
+        let style = AnnotationStyle {
+            width: 4.0,
+            ..was.clone().expect("the level").style
+        };
+        let patched = |patch| ChartCommand::UpdateAnnotation { id, patch };
+        let rows = [
+            (
+                "Edited a level at 100.00",
+                vec![patched(AnnotationPatch {
+                    style: Some(style),
+                    ..AnnotationPatch::default()
+                })],
+            ),
+            (
+                "Edited a level at 100.00",
+                vec![patched(AnnotationPatch {
+                    visible: Some(false),
+                    ..AnnotationPatch::default()
+                })],
+            ),
+            (
+                "Edited a level at 100.00",
+                vec![patched(AnnotationPatch {
+                    z_index: Some(7),
+                    ..AnnotationPatch::default()
+                })],
+            ),
+            (
+                "Edited a level at 100.00",
+                vec![patched(AnnotationPatch {
+                    group: Some(ClearableLabel::Set("Highs".into())),
+                    ..AnnotationPatch::default()
+                })],
+            ),
+            (
+                "Moved a level to 105.00",
+                vec![
+                    dragged(id, 105.0),
+                    patched(AnnotationPatch {
+                        label: Some(ClearableLabel::Set("High".into())),
+                        ..AnnotationPatch::default()
+                    }),
+                ],
+            ),
+            (
+                "Deleted a level at 100.00",
+                vec![ChartCommand::Delete { id }],
+            ),
+        ];
+        for (request, (did, edits)) in (10..).map(Uuid::from_u128).zip(rows) {
+            for edit in &edits {
+                rig.asks(request, |rig| rig.edit(edit));
+                assert_eq!(told(&rig.row(request)), [(did, Ours, None, None)]);
+            }
+            let left = held(&mut rig);
+            assert_ne!(left, was, "{edits:?}");
+            rig.press(request, false);
+            assert_eq!(held(&mut rig), was, "{edits:?}");
+            assert_eq!(rig.price(id), Some(100.0));
+            assert_eq!(rig.counts(request), (0, 1), "{edits:?}");
+            rig.press(request, true);
+            assert_eq!(held(&mut rig), left, "{edits:?}");
+            rig.press(request, false);
+        }
     }
 
     #[test]
-    fn an_indicators_settings_go_back() {
+    fn an_indicator_and_a_view_edited_go_back() {
         let mut rig = Rig::new();
         let chart = rig.chart;
         let id = rig.bind(chart, "rsi@1");
@@ -1845,16 +1846,12 @@ mod tests {
         assert_eq!(told(&rig.row(A)), [("Edited rsi", Ours, None, None)]);
         rig.press(A, false);
         assert_eq!(rig.params(chart), [json!({ "period": 20 })]);
-
         rig.asks(B, |rig| {
             rig.on_chart(chart, &ChartCommand::RemoveIndicator { id });
         });
         rig.press(B, false);
-        assert_eq!(rig.params(chart), [json!({ "period": 20 })]);
-    }
+        assert_eq!(rig.params(chart), [json!({ "period": 20 })], "removed");
 
-    #[test]
-    fn a_view_edit_goes_back_on_a_pane_and_on_an_answer() {
         let mut rig = Rig::new();
         let docked = rig.dock(view(), json!({ "title": "Docked", "n": 1 }));
         let floating = rig.answer("Floating");
@@ -1902,7 +1899,9 @@ mod tests {
     }
 
     #[test]
-    fn focus_and_provenance_are_no_change() {
+    fn focus_provenance_and_a_layout_brought_out_are_no_change() {
+        let draws = |rig: &mut Rig| rig.asks(A, |rig| rig.draw(1.0, ObjectOwner::Agent)).1;
+
         let mut rig = Rig::new();
         let pane = rig.answer("View");
         let id = rig.draw(100.0, ObjectOwner::User);
@@ -1915,32 +1914,47 @@ mod tests {
         });
         assert!(!filed);
         assert!(rig.log.row(A, rig.desks.all()).is_none(), "nothing to name");
-    }
+        assert!(draws(&mut rig), "a drawing is a change");
 
-    #[test]
-    fn two_touches_keep_the_first_before_and_the_last_after() {
         let mut rig = Rig::new();
-        let id = rig.draw(100.0, ObjectOwner::User);
-        rig.asks(A, |rig| rig.drag(id, 105.0));
-        rig.asks(A, |rig| rig.drag(id, 110.0));
-        assert_eq!(
-            told(&rig.row(A)),
-            [("Moved a level to 110.00", Ours, None, None)]
-        );
-        rig.press(A, false);
-        assert_eq!(rig.price(id), Some(100.0));
-        rig.press(A, true);
-        assert_eq!(rig.price(id), Some(110.0));
-        let ((), filed) = rig.asks(A, |rig| rig.drag(id, 100.0));
-        assert!(filed, "the write moved a part, so no line under Stays");
-        assert!(
-            rig.log.row(A, rig.desks.all()).is_none(),
-            "it changed nothing"
-        );
+        rig.dock(PaneKindRecord::Notes, Value::Null);
+        let ((), filed) = rig.asks(A, |rig| {
+            rig.new_layout();
+            rig.dock(PaneKindRecord::Chain, Value::Null);
+        });
+        assert!(!filed, "a layout is a line under Stays, the caller's");
+        assert!(rig.log.row(A, rig.desks.all()).is_none(), "nothing to name");
+        assert!(draws(&mut rig), "a drawing is a change");
     }
 
     #[test]
-    fn a_part_another_hand_moved_between_two_touches_stays_for_good() {
+    fn two_touches_are_one_change_unless_another_hand_came_between() {
+        for undone_between in [false, true] {
+            let mut rig = Rig::new();
+            let id = rig.draw(100.0, ObjectOwner::User);
+            rig.asks(A, |rig| rig.drag(id, 105.0));
+            if undone_between {
+                rig.press(A, false);
+            }
+            rig.asks(A, |rig| rig.drag(id, 110.0));
+            assert_eq!(
+                told(&rig.row(A)),
+                [("Moved a level to 110.00", Ours, None, None)],
+                "undone between: {undone_between}"
+            );
+            assert_eq!(rig.counts(A), (1, 0));
+            rig.press(A, false);
+            assert_eq!(rig.price(id), Some(100.0), "the first's before");
+            rig.press(A, true);
+            assert_eq!(rig.price(id), Some(110.0), "the last's after");
+            let ((), filed) = rig.asks(A, |rig| rig.drag(id, 100.0));
+            assert!(filed, "the write moved a part, so no line under Stays");
+            assert!(
+                rig.log.row(A, rig.desks.all()).is_none(),
+                "it changed nothing"
+            );
+        }
+
         let mut rig = Rig::new();
         let id = rig.draw(100.0, ObjectOwner::User);
         rig.asks(A, |rig| rig.drag(id, 105.0));
@@ -1953,7 +1967,7 @@ mod tests {
     }
 
     #[test]
-    fn a_part_the_trader_moved_stays_and_says_where_it_is() {
+    fn a_part_the_trader_or_a_later_request_moved_stays() {
         let mut rig = Rig::new();
         let (id, _) = rig.asks(A, |rig| rig.draw(151.0, ObjectOwner::Agent));
         rig.log.moved(rig.desks.all());
@@ -1973,6 +1987,16 @@ mod tests {
             [("Level at 151.00", Stays, Some(Why::Changed), None)],
             "locked, at the same price"
         );
+
+        let mut rig = Rig::new();
+        let id = rig.draw(100.0, ObjectOwner::User);
+        rig.asks(A, |rig| rig.drag(id, 105.0));
+        rig.asks(B, |rig| rig.drag(id, 110.0));
+        assert_eq!((rig.counts(A), rig.counts(B)), ((0, 0), (1, 0)));
+        rig.press(B, false);
+        assert_eq!((rig.price(id), rig.counts(A)), (Some(105.0), (1, 0)));
+        rig.press(A, false);
+        assert_eq!(rig.price(id), Some(100.0));
     }
 
     #[test]
@@ -1997,35 +2021,17 @@ mod tests {
         rig.edit(&ChartCommand::Delete { id });
         rig.log.moved(rig.desks.all());
         assert_eq!(rig.counts(B), (0, 0), "and then the trader deleted it");
-    }
 
-    #[test]
-    fn a_touch_after_undo_counts_from_there() {
+        // A step [`Requests::took`] was not told of, a draft's, has no Redo.
         let mut rig = Rig::new();
-        let id = rig.draw(100.0, ObjectOwner::User);
-        rig.asks(A, |rig| rig.drag(id, 105.0));
-        rig.press(A, false);
-        rig.asks(A, |rig| rig.drag(id, 110.0));
-        assert_eq!(rig.counts(A), (1, 0));
-        rig.press(A, false);
-        assert_eq!(rig.price(id), Some(100.0));
+        let (pane, _) = rig.asks(A, |rig| rig.answer("Draft"));
+        rig.close(pane);
+        assert_eq!(rig.counts(A), (0, 0));
+        assert_eq!(rig.row(A).changed[0].state, Back);
     }
 
     #[test]
-    fn a_later_request_on_the_same_part_holds_the_first_until_it_is_undone() {
-        let mut rig = Rig::new();
-        let id = rig.draw(100.0, ObjectOwner::User);
-        rig.asks(A, |rig| rig.drag(id, 105.0));
-        rig.asks(B, |rig| rig.drag(id, 110.0));
-        assert_eq!((rig.counts(A), rig.counts(B)), ((0, 0), (1, 0)));
-        rig.press(B, false);
-        assert_eq!((rig.price(id), rig.counts(A)), (Some(105.0), (1, 0)));
-        rig.press(A, false);
-        assert_eq!(rig.price(id), Some(100.0));
-    }
-
-    #[test]
-    fn an_added_chart_the_trader_drew_on_since_stays() {
+    fn an_added_pane_the_trader_drew_on_or_kept_since_stays() {
         let mut rig = Rig::new();
         rig.draw(90.0, ObjectOwner::User);
         rig.asks(A, Rig::add_chart);
@@ -2042,6 +2048,19 @@ mod tests {
         );
         rig.edit(&ChartCommand::Delete { id });
         assert_eq!(rig.counts(A), (1, 0));
+
+        let mut rig = Rig::new();
+        let (pane, _) = rig.asks(A, |rig| rig.answer("Earnings: AAPL"));
+        let desk = rig.desks.active_id().unwrap();
+        (rig.desks)
+            .answer_keep(desk, pane, None, Position::Right)
+            .expect("it docks");
+        let row = rig.row(A);
+        assert_eq!(
+            told(&row),
+            [("“Earnings: AAPL” view", Stays, Some(Why::Changed), None)]
+        );
+        assert_eq!(row.changed[0].pane, Some(pane));
     }
 
     #[test]
@@ -2070,7 +2089,7 @@ mod tests {
     /// An alert waits where its level is: one set since the request moved the
     /// level was set at that price, and neither Undo nor Redo moves it.
     #[test]
-    fn a_level_an_alert_was_set_on_since_is_not_moved() {
+    fn a_level_an_alert_was_set_on_since_is_not_moved_but_goes_back_restyled() {
         let mut rig = Rig::new();
         let id = rig.draw(90.0, ObjectOwner::User);
         rig.asks(A, |rig| rig.drag(id, 95.0));
@@ -2092,10 +2111,7 @@ mod tests {
         assert_eq!(rig.counts(B), (0, 1));
         rig.alert_on(id, "active");
         assert_eq!(rig.counts(B), (0, 0), "a Redo would delete its level");
-    }
 
-    #[test]
-    fn a_level_restyled_goes_back_whatever_alert_reads_it() {
         let mut rig = Rig::new();
         let id = rig.draw(90.0, ObjectOwner::User);
         let patch = AnnotationPatch {
@@ -2128,34 +2144,7 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_brought_out_adds_and_closes_no_pane() {
-        let mut rig = Rig::new();
-        rig.dock(PaneKindRecord::Notes, Value::Null);
-        let ((), filed) = rig.asks(A, |rig| {
-            rig.new_layout();
-            rig.dock(PaneKindRecord::Chain, Value::Null);
-        });
-        assert!(!filed, "a layout is a line under Stays, the caller's");
-    }
-
-    #[test]
-    fn a_kept_view_stays() {
-        let mut rig = Rig::new();
-        let (pane, _) = rig.asks(A, |rig| rig.answer("Earnings: AAPL"));
-        let desk = rig.desks.active_id().unwrap();
-        (rig.desks)
-            .answer_keep(desk, pane, None, Position::Right)
-            .expect("it docks");
-        let row = rig.row(A);
-        assert_eq!(
-            told(&row),
-            [("“Earnings: AAPL” view", Stays, Some(Why::Changed), None)]
-        );
-        assert_eq!(row.changed[0].pane, Some(pane));
-    }
-
-    #[test]
-    fn a_pane_closed_or_made_another_kind_is_a_line_under_stays() {
+    fn a_pane_closed_or_made_another_kind_is_a_line_under_stays_unless_the_request_added_it() {
         let mut rig = Rig::new();
         let notes = rig.dock(PaneKindRecord::Notes, Value::Null);
         let ((), filed) = rig.asks(A, |rig| {
@@ -2179,10 +2168,7 @@ mod tests {
             ]
         );
         assert!(row.changed.is_empty());
-    }
 
-    #[test]
-    fn a_ninth_answer_names_the_one_it_pushed_out() {
         let mut rig = Rig::new();
         for n in 1..=8 {
             rig.answer(&format!("View {n}"));
@@ -2190,20 +2176,17 @@ mod tests {
         rig.asks(A, |rig| rig.answer("View 9"));
         let row = rig.row(A);
         assert_eq!(told(&row), [("Added “View 9” view", Ours, None, None)]);
-        assert_eq!(stays(&row), ["Closed “View 1” view"]);
-    }
+        assert_eq!(stays(&row), ["Closed “View 1” view"], "pushed out");
 
-    #[test]
-    fn a_pane_the_request_closed_itself_leaves_nothing_to_name() {
         let mut rig = Rig::new();
         let (pane, _) = rig.asks(A, |rig| rig.answer("Draft"));
         let ((), filed) = rig.asks(A, |rig| rig.close(pane));
         assert!(filed);
-        assert!(rig.log.row(A, rig.desks.all()).is_none());
+        assert!(rig.log.row(A, rig.desks.all()).is_none(), "its own");
     }
 
     #[test]
-    fn an_indicator_whose_chart_is_closed_can_go_nowhere() {
+    fn a_part_whose_chart_or_desk_is_gone_offers_nothing() {
         let mut rig = Rig::new();
         let pane = rig.add_chart();
         let id = rig.bind(pane, "rsi@1");
@@ -2212,19 +2195,18 @@ mod tests {
             rig.on_chart(pane, &ChartCommand::RemoveIndicator { id });
         });
         rig.press(A, false);
+        assert_eq!((rig.counts(A), rig.counts(B)), ((0, 1), (1, 0)));
         rig.close(pane);
         assert_eq!(rig.counts(A), (0, 0), "no Redo onto a chart that is gone");
         assert_eq!(rig.counts(B), (0, 0));
         assert_eq!(rig.row(B).changed[0].why, Some(Why::Changed));
         assert_eq!(rig.row(B).changed[0].pane, None);
-    }
 
-    #[test]
-    fn a_deleted_desks_parts_offer_nothing() {
         let mut rig = Rig::new();
         let id = rig.draw(100.0, ObjectOwner::User);
         rig.asks(A, |rig| rig.edit(&ChartCommand::Delete { id }));
-        assert_eq!(rig.log.row(A, &[]).expect("kept").undo, 0);
+        assert_eq!(rig.counts(A), (1, 0));
+        assert_eq!(rig.log.row(A, &[]).expect("kept").undo, 0, "no desk");
         assert!(rig.log.plan(A, false, &[]).expect("kept").is_empty());
     }
 
@@ -2248,16 +2230,6 @@ mod tests {
         };
         let place = place.as_ref().expect("its Undo kept one");
         assert_eq!(place.fits(rig.desks.active().unwrap()), None);
-    }
-
-    /// A step [`Requests::took`] was not told of, a draft's, has no Redo.
-    #[test]
-    fn a_step_not_taken_has_no_redo() {
-        let mut rig = Rig::new();
-        let (pane, _) = rig.asks(A, |rig| rig.answer("Draft"));
-        rig.close(pane);
-        assert_eq!(rig.counts(A), (0, 0));
-        assert_eq!(rig.row(A).changed[0].state, Back);
     }
 
     #[test]

@@ -51,8 +51,10 @@ fn zed() -> Value {
            "isFund": false})
 }
 
+/// `PlanRefused` off the names' route would have the hub end the product, a
+/// symbol's search too.
 #[tokio::test]
-async fn a_symbol_found_asks_no_names() {
+async fn a_text_is_searched_as_a_symbol_then_as_a_name_which_off_the_plan_is_no_source() {
     let rows = json!([
         found("ZZZ.DE", "XETRA"),
         found("ZZZ-B", "NYSE"),
@@ -60,7 +62,7 @@ async fn a_symbol_found_asks_no_names() {
     ]);
     let (server, c) = answering(ResponseTemplate::new(200).set_body_json(rows)).await;
     let body = search(&c, &searching("zzz")).await.unwrap();
-    assert_eq!(sent(&server).await, 1);
+    assert_eq!(sent(&server).await, 1, "a symbol found asks no names");
     let rows = search_rows(&body, SEEN);
     assert_eq!(
         rows.len(),
@@ -74,10 +76,7 @@ async fn a_symbol_found_asks_no_names() {
     assert_eq!(rows[0].kind, None, "FMP says none");
     let filled: BTreeSet<&str> = rows[0].filled().into_iter().collect();
     assert_fills(&FACTS, InstrumentClass::Equity, DataProduct::Search, filled);
-}
 
-#[tokio::test]
-async fn a_text_no_us_symbol_holds_is_asked_as_a_name() {
     let server = MockServer::start().await;
     for (route, rows) in [
         ("search-symbol", json!([found("ZED.L", "LSE")])),
@@ -98,11 +97,7 @@ async fn a_text_no_us_symbol_holds_is_asked_as_a_name() {
         .await
         .unwrap();
     assert_eq!(search_rows(&body, SEEN)[0].symbol, "ZZZ");
-}
 
-/// `PlanRefused` would have the hub end the product, a symbol's search too.
-#[tokio::test]
-async fn a_name_search_off_the_plan_leaves_symbols_searched() {
     let server = MockServer::start().await;
     for (route, answer) in [
         (
@@ -121,7 +116,7 @@ async fn a_name_search_off_the_plan_leaves_symbols_searched() {
 }
 
 #[tokio::test]
-async fn one_profile_states_the_instrument_and_its_details() {
+async fn one_profile_states_the_instrument_and_its_details_and_an_unknown_symbol_is_no_source() {
     let server = MockServer::start().await;
     Mock::given(path("/stable/profile"))
         .and(query_param("symbol", "ZZZ-B"))
@@ -163,6 +158,10 @@ async fn one_profile_states_the_instrument_and_its_details() {
         DataProduct::Details,
         filled,
     );
+
+    let (_server, c) = answering(ResponseTemplate::new(200).set_body_json(json!([]))).await;
+    let got = profile(&c, &ask(DataProduct::Instrument)).await;
+    assert!(matches!(got, Err(VendorError::NoSource(_))), "{got:?}");
 }
 
 #[test]
@@ -183,11 +182,4 @@ fn a_flag_names_the_kind_and_a_stock_image_is_no_logo() {
         (bare.employees, bare.sector, bare.list_date),
         (None, None, None)
     );
-}
-
-#[tokio::test]
-async fn a_symbol_fmp_does_not_know_is_no_source() {
-    let (_server, c) = answering(ResponseTemplate::new(200).set_body_json(json!([]))).await;
-    let got = profile(&c, &ask(DataProduct::Instrument)).await;
-    assert!(matches!(got, Err(VendorError::NoSource(_))), "{got:?}");
 }

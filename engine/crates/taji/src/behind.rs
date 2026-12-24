@@ -356,10 +356,11 @@ mod tests {
         assert_eq!(disk.read("deep/b"), "x");
     }
 
-    /// A refused write is tried again once the retry time is up, nothing else
-    /// handed over, and is kept, read and said until it lands.
+    /// A refused write is kept, read and said until it lands: tried again once
+    /// the retry time is up, nothing else handed over, or before then with the
+    /// next file handed over.
     #[test]
-    fn a_refused_file_is_kept_and_tried_again() {
+    fn a_refused_file_is_kept_and_tried_again_in_time_or_with_the_next_one() {
         let disk = gated(Duration::from_millis(1));
         let path = disk.dir.path().join("a");
         let refused = || disk.writer.of(&path, |file| file.refused.clone()).flatten();
@@ -373,11 +374,7 @@ mod tests {
         disk.writer.flush();
         assert_eq!(refused(), None);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
-    }
 
-    /// A file handed over has a refused one tried with it, before its retry.
-    #[test]
-    fn a_refused_file_is_tried_with_the_next_one_handed_over() {
         let disk = gated(NEVER);
         let path = disk.dir.path().join("a");
         disk.put("a", "1");
@@ -387,7 +384,7 @@ mod tests {
             disk.writer.of(&path, |file| !file.due) == Some(true)
         });
         disk.put("b", "x");
-        assert_eq!(disk.asked(), wrote("a", "1"));
+        assert_eq!(disk.asked(), wrote("a", "1"), "with the next one");
         disk.lands(true);
         assert_eq!(disk.asked(), wrote("b", "x"));
         disk.lands(true);

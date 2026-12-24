@@ -114,7 +114,7 @@ fn an_ask_is_the_event_and_its_tickers() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn symbols_are_subscribed_once_the_login_is_accepted_and_their_frames_heard() {
+async fn symbols_are_subscribed_once_the_login_is_accepted_and_their_trades_heard_but_no_break() {
     let (stream, queue) = queued();
     let mut server = listen(&queue);
     let mut zzz = stream.subscribe("ZZZ");
@@ -126,6 +126,7 @@ async fn symbols_are_subscribed_once_the_login_is_accepted_and_their_frames_hear
     let mut later = stream.subscribe("YYY");
     assert_eq!(server.hears().await, asked("subscribe", &["yyy"]));
     let mut again = stream.subscribe("zzz");
+    server.say(json!({"s": "ZZZ", "t": 1_797_863_460_000_i64, "type": "B", "lp": 9.0}));
     for (symbol, price) in [("ELSE", 1.0), ("ZZZ", 11.0), ("zz-b", 12.0), ("yyy", 13.0)] {
         server.say(trade(symbol, price));
     }
@@ -133,22 +134,36 @@ async fn symbols_are_subscribed_once_the_login_is_accepted_and_their_frames_hear
     assert_eq!(again.recv().await, Ok(Heard::Tick(trade("ZZZ", 11.0))));
     assert_eq!(class_b.recv().await, Ok(Heard::Tick(trade("zz-b", 12.0))));
     assert_eq!(later.recv().await, Ok(Heard::Tick(trade("yyy", 13.0))));
+    assert_eq!(locked(&stream.state).breaks, 1);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_drop_says_shut_and_the_redial_subscribes_again() {
-    let (stream, queue) = queued();
-    let mut first = listen(&queue);
-    let mut zzz = stream.subscribe("ZZZ");
-    first.answer(200, "Welcome");
-    assert_eq!(first.hears().await, asked("subscribe", &["zzz"]));
-    let mut second = listen(&queue);
-    drop(first);
-    assert_eq!(zzz.recv().await, shut());
-    second.answer(200, "Welcome");
-    assert_eq!(second.hears().await, asked("subscribe", &["zzz"]));
-    second.say(trade("ZZZ", 11.0));
-    assert_eq!(zzz.recv().await, Ok(Heard::Tick(trade("ZZZ", 11.0))));
+async fn a_drop_or_a_ping_unanswered_says_shut_and_the_redial_subscribes_again() {
+    for silent in [true, false] {
+        eprintln!("case: silent {silent}");
+        let (stream, queue) = queued();
+        let mut first = listen(&queue);
+        let start = Instant::now();
+        let mut zzz = stream.subscribe("ZZZ");
+        first.answer(200, "Welcome");
+        assert_eq!(first.hears().await, asked("subscribe", &["zzz"]));
+        let mut second;
+        if silent {
+            assert!(matches!(first.hears().await, Message::Ping(_)));
+            assert_eq!(start.elapsed(), PING_AFTER);
+            second = listen(&queue);
+            assert_eq!(zzz.recv().await, shut());
+            assert_eq!(start.elapsed(), PING_AFTER + PONG_WITHIN);
+        } else {
+            second = listen(&queue);
+            drop(first);
+            assert_eq!(zzz.recv().await, shut());
+        }
+        second.answer(200, "Welcome");
+        assert_eq!(second.hears().await, asked("subscribe", &["zzz"]));
+        second.say(trade("ZZZ", 11.0));
+        assert_eq!(zzz.recv().await, Ok(Heard::Tick(trade("ZZZ", 11.0))));
+    }
 }
 
 /// FMP answers a 401 and leaves the socket open: this end closes it.
@@ -177,12 +192,17 @@ async fn a_401_login_is_the_plans_refusal_and_is_not_dialled_again() {
 
 /// A socket that opens and does not take the login waits longer each time.
 #[tokio::test(start_paused = true)]
-async fn any_other_answer_to_the_login_is_a_drop_dialled_again_later_each_time() {
+async fn any_other_answer_to_the_login_or_none_is_a_drop_dialled_again_later_each_time() {
     let (stream, queue) = queued();
+    let mut mute = listen(&queue);
     let servers = [listen(&queue), listen(&queue)];
     let mut last = listen(&queue);
+    let start = Instant::now();
     let mut zzz = stream.subscribe("ZZZ");
-    let mut dropped = Vec::new();
+    assert_eq!(zzz.recv().await, shut());
+    assert_eq!(start.elapsed(), HANDSHAKE);
+    let mut dropped = vec![Instant::now()];
+    mute.left().await;
     for mut server in servers {
         server.answer(503, "Unavailable");
         server.left().await;
@@ -192,18 +212,8 @@ async fn any_other_answer_to_the_login_is_a_drop_dialled_again_later_each_time()
     last.answer(200, "Welcome");
     assert_eq!(last.hears().await, asked("subscribe", &["zzz"]));
     assert!(dropped[1] - dropped[0] >= BASE_BACKOFF);
-    assert!(dropped[1].elapsed() >= 2 * BASE_BACKOFF);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_login_no_one_answers_is_dialled_again() {
-    let (stream, queue) = queued();
-    let mut first = listen(&queue);
-    let start = Instant::now();
-    let mut zzz = stream.subscribe("ZZZ");
-    assert_eq!(zzz.recv().await, shut());
-    assert_eq!(start.elapsed(), HANDSHAKE);
-    first.left().await;
+    assert!(dropped[2] - dropped[1] >= 2 * BASE_BACKOFF);
+    assert!(dropped[2].elapsed() >= 4 * BASE_BACKOFF);
 }
 
 #[test]
@@ -216,23 +226,6 @@ fn a_failed_logins_words_hide_a_key_they_echo() {
     );
     let bare = json!({"event": "login"});
     assert!(matches!(answer("login", &bare), Some(Answer::Failed(_))));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_silent_socket_is_pinged_then_dialled_again() {
-    let (stream, queue) = queued();
-    let mut first = listen(&queue);
-    let start = Instant::now();
-    let mut zzz = stream.subscribe("ZZZ");
-    first.answer(200, "Welcome");
-    assert_eq!(first.hears().await, asked("subscribe", &["zzz"]));
-    assert!(matches!(first.hears().await, Message::Ping(_)));
-    assert_eq!(start.elapsed(), PING_AFTER);
-    let mut second = listen(&queue);
-    assert_eq!(zzz.recv().await, shut());
-    assert_eq!(start.elapsed(), PING_AFTER + PONG_WITHIN);
-    second.answer(200, "Welcome");
-    assert_eq!(second.hears().await, asked("subscribe", &["zzz"]));
 }
 
 #[tokio::test(start_paused = true)]
@@ -250,18 +243,6 @@ async fn a_symbol_let_go_is_unsubscribed_and_the_last_closes_the_socket() {
     let _zzz = stream.subscribe("ZZZ");
     second.answer(200, "Welcome");
     assert_eq!(second.hears().await, asked("subscribe", &["zzz"]));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_trade_break_is_counted_and_not_served() {
-    let (stream, queue) = queued();
-    let server = listen(&queue);
-    let mut zzz = stream.subscribe("ZZZ");
-    server.answer(200, "Welcome");
-    server.say(json!({"s": "ZZZ", "t": 1_797_863_460_000_i64, "type": "B", "lp": 9.0}));
-    server.say(trade("ZZZ", 11.0));
-    assert_eq!(zzz.recv().await, Ok(Heard::Tick(trade("ZZZ", 11.0))));
-    assert_eq!(locked(&stream.state).breaks, 1);
 }
 
 #[tokio::test(start_paused = true)]

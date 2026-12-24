@@ -83,8 +83,8 @@ fn maps(kind: &str, figures: &Value, want: &[(Line, i64)]) {
         want.sort_unstable();
         want
     };
-    assert_eq!(period(Period::Annual), want(4));
-    assert_eq!(period(Period::Quarterly), want(1));
+    assert_eq!(period(Period::Annual), want(4), "{kind}");
+    assert_eq!(period(Period::Quarterly), want(1), "{kind}");
     for row in &rows {
         let annual = row.period == Some(Period::Annual);
         assert_eq!(row.symbol, "ZZ.B");
@@ -104,7 +104,7 @@ fn maps(kind: &str, figures: &Value, want: &[(Line, i64)]) {
 }
 
 #[test]
-fn an_income_statement_maps_line_by_line() {
+fn each_statement_maps_line_by_line() {
     let figures = json!({
         "revenue": 1000, "costOfRevenue": 400, "grossProfit": 600, "operatingExpenses": 350,
         "operatingIncome": 250, "totalOtherIncomeExpensesNet": -20, "incomeBeforeTax": 230,
@@ -131,10 +131,7 @@ fn an_income_statement_maps_line_by_line() {
             (Line::DiscontinuedOperations, 10),
         ],
     );
-}
 
-#[test]
-fn a_balance_sheet_maps_line_by_line() {
     let figures = Value::from_iter([
         ("cashAndCashEquivalents", 101),
         ("shortTermInvestments", 102),
@@ -222,10 +219,7 @@ fn a_balance_sheet_maps_line_by_line() {
             (Line::TotalLiabilitiesAndEquity, 1278),
         ],
     );
-}
 
-#[test]
-fn a_cash_flow_statement_maps_line_by_line() {
     let figures = json!({
         "netIncome": 190, "depreciationAndAmortization": 60, "deferredIncomeTax": -11,
         "accountsReceivables": -12, "inventory": -13, "accountsPayables": 14,
@@ -262,7 +256,7 @@ fn a_cash_flow_statement_maps_line_by_line() {
 }
 
 #[test]
-fn a_figure_of_0_gives_no_row() {
+fn a_figure_of_0_an_interest_of_none_and_a_sale_of_a_business_give_no_row() {
     let rows = year(
         "balance",
         &json!({"totalAssets": 9, "goodwill": 0, "shortTermDebt": 0,
@@ -272,10 +266,7 @@ fn a_figure_of_0_gives_no_row() {
     let lines: Vec<Line> = rows.iter().filter_map(|row| row.line).collect();
     assert_eq!(lines, [Line::TotalAssets, Line::LongTermDebt]);
     assert_eq!(value(&rows, Line::LongTermDebt), Some(4));
-}
 
-#[test]
-fn a_noncontrolling_interest_is_stated_where_there_is_one() {
     let share = |whole: i64, parents: i64| {
         let figures = json!({"netIncomeFromContinuingOperations": whole, "netIncome": parents});
         value(&year("income", &figures), Line::NoncontrollingInterest)
@@ -285,19 +276,16 @@ fn a_noncontrolling_interest_is_stated_where_there_is_one() {
     assert_eq!(share(190, 190), None);
     assert_eq!(share(190, 0), None, "a net income FMP does not hold");
     assert_eq!(share(0, 183), None);
-}
 
-#[test]
-fn a_positive_acquisitions_net_buys_no_business() {
     let bought = |net: i64| {
         let figures = json!({"acquisitionsNet": net});
         value(&year("cash_flow", &figures), Line::PurchaseOfBusiness)
     };
-    assert_eq!((bought(-35), bought(35)), (Some(-35), None));
+    assert_eq!((bought(-35), bought(35)), (Some(-35), None), "a sale");
 }
 
 #[test]
-fn a_statement_is_known_when_its_filing_was_accepted() {
+fn a_statement_is_known_when_its_filing_was_accepted_and_in_the_currency_it_reports() {
     let known = |accepted: Value, filed_on: Value| {
         let mut row = filed("FY", 1, &json!({"revenue": 1}));
         row["acceptedDate"] = accepted;
@@ -325,10 +313,7 @@ fn a_statement_is_known_when_its_filing_was_accepted() {
         !(FACTS.now_only).contains(&(InstrumentClass::Equity, DataProduct::Fundamentals)),
         "a past `at` is answered"
     );
-}
 
-#[test]
-fn a_statement_is_in_the_currency_it_reports() {
     let mut row = filed("FY", 1, &json!({"revenue": 1}));
     row["reportedCurrency"] = json!("JPY");
     let unit = |row: &Value| {
@@ -402,86 +387,87 @@ async fn a_kind_off_the_plan_ends_that_ask_alone_in_fmps_words_and_an_empty_answ
 }
 
 #[tokio::test]
-async fn a_float_is_a_snapshot_known_when_fetched() {
-    let server = MockServer::start().await;
-    let stated = json!([{"symbol": "ZZ-B", "date": "2026-12-20 04:00:00", "freeFloat": 90.0,
+async fn a_snapshot_is_known_when_fetched_and_a_route_off_the_plan_is_left_out() {
+    let shares = json!([{"symbol": "ZZ-B", "date": "2026-12-20 04:00:00", "freeFloat": 90.0,
                          "floatShares": 900, "outstandingShares": 1000, "source": null}]);
-    Mock::given(path("/stable/shares-float"))
-        .and(query_param("symbol", "ZZ-B"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(stated))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let got = read(&client(&server), &ask("float", "equity:ZZ.B"))
-        .await
-        .unwrap();
-    let want = Row {
-        symbol: "ZZ.B".into(),
-        knowable_utc: SEEN,
-        kind: Some(FundamentalKind::Float),
-        period: Some(Period::Snapshot),
-        line: Some(Line::Float),
-        value: Some(900.into()),
-        unit: Some(Of::Shares),
-        ..Row::default()
-    };
-    assert_eq!(rows(&got, SEEN), [want]);
-}
-
-/// The first case's plan has both routes, the next lacks one, the last each.
-#[tokio::test]
-async fn analysts_views_are_counts_and_targets_and_a_route_off_the_plan_is_left_out() {
     let targets = json!([{"symbol": "ZZ-B", "targetHigh": 15.0, "targetLow": 9.5,
                           "targetConsensus": 12.25, "targetMedian": 12.0}]);
     let grades = json!([{"symbol": "ZZ-B", "strongBuy": 1, "buy": 7, "hold": 3, "sell": 0,
                          "strongSell": 0, "consensus": "Buy"}]);
     let gated = || ResponseTemplate::new(402).set_body_string(RESTRICTED_BODY);
     let ok = |rows: &Value| ResponseTemplate::new(200).set_body_json(rows);
-    let target = [
-        (Line::TargetPrice, "12.25"),
-        (Line::TargetHigh, "15.0"),
-        (Line::TargetLow, "9.5"),
-    ];
-    let views = [
-        (Line::AnalystBuy, "8"),
-        (Line::AnalystHold, "3"),
-        (Line::AnalystSell, "0"),
-    ];
-    for (target_answer, grades_answer, want) in [
-        (ok(&targets), ok(&grades), [target, views].concat()),
-        (gated(), ok(&grades), views.to_vec()),
-        (gated(), gated(), Vec::new()),
-    ] {
-        let server = MockServer::start().await;
-        for (route, answer) in [
+    let analyst = |target_answer, grades_answer| {
+        vec![
             ("/stable/price-target-consensus", target_answer),
             ("/stable/grades-consensus", grades_answer),
-        ] {
+        ]
+    };
+    let target = [
+        (Line::TargetPrice, "12.25", Of::USD),
+        (Line::TargetHigh, "15.0", Of::USD),
+        (Line::TargetLow, "9.5", Of::USD),
+    ];
+    let views = [
+        (Line::AnalystBuy, "8", Of::Count),
+        (Line::AnalystHold, "3", Of::Count),
+        (Line::AnalystSell, "0", Of::Count),
+    ];
+    for (case, (kind, word), routes, want) in [
+        (
+            "a float",
+            (FundamentalKind::Float, "float"),
+            vec![("/stable/shares-float", ok(&shares))],
+            vec![(Line::Float, "900", Of::Shares)],
+        ),
+        (
+            "both analyst routes",
+            (FundamentalKind::Analyst, "analyst"),
+            analyst(ok(&targets), ok(&grades)),
+            [target, views].concat(),
+        ),
+        (
+            "no targets",
+            (FundamentalKind::Analyst, "analyst"),
+            analyst(gated(), ok(&grades)),
+            views.to_vec(),
+        ),
+        (
+            "neither",
+            (FundamentalKind::Analyst, "analyst"),
+            analyst(gated(), gated()),
+            Vec::new(),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        for (route, answer) in routes {
             Mock::given(path(route))
                 .and(query_param("symbol", "ZZ-B"))
                 .respond_with(answer)
+                .expect(1)
                 .mount(&server)
                 .await;
         }
-        let got = read(&client(&server), &ask("analyst", "equity:ZZ.B")).await;
+        let got = read(&client(&server), &ask(word, "equity:ZZ.B")).await;
         if want.is_empty() {
             let Err(VendorError::NoSource(why)) = got else {
-                panic!("{got:?}")
+                panic!("{case}: {got:?}")
             };
-            assert!(why.contains("Restricted Endpoint"), "{why}");
+            assert!(why.contains("Restricted Endpoint"), "{case}: {why}");
             continue;
         }
-        let rows = rows(&got.unwrap(), SEEN);
-        let held: Vec<_> = (rows.iter())
-            .map(|row| (row.line.unwrap(), row.value.unwrap()))
+        let want: Vec<Row> = (want.into_iter())
+            .map(|(line, value, unit)| Row {
+                symbol: "ZZ.B".into(),
+                knowable_utc: SEEN,
+                kind: Some(kind),
+                period: Some(Period::Snapshot),
+                line: Some(line),
+                value: Some(value.parse().unwrap()),
+                unit: Some(unit),
+                ..Row::default()
+            })
             .collect();
-        let want: Vec<_> = (want.iter())
-            .map(|(line, value)| (*line, value.parse().unwrap()))
-            .collect();
-        assert_eq!(held, want);
-        assert!(rows.iter().all(|row| row.knowable_utc == SEEN
-            && row.period == Some(Period::Snapshot)
-            && row.kind == Some(FundamentalKind::Analyst)));
+        assert_eq!(rows(&got.unwrap(), SEEN), want, "{case}");
     }
 }
 

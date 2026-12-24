@@ -123,28 +123,6 @@ fn a_past_report_is_known_at_its_dates_end_and_the_next_when_fetched() {
 }
 
 #[test]
-fn a_dividend_is_known_once_declared_else_on_its_ex_date() {
-    let known = |ex: &str, declared: &str| {
-        let mut row = dividend("ZZ-B", ex);
-        row["declarationDate"] = json!(declared);
-        let rows = actions_rows(&stock("dividend", vec![row]), SEEN);
-        (rows[0].announce_date, rows[0].knowable_utc)
-    };
-    assert_eq!(
-        known("2026-11-10", "2026-10-29"),
-        (on("2026-10-29"), utc("2026-10-30T04:00:00Z"))
-    );
-    assert_eq!(
-        known("2027-02-10", "2026-12-18"),
-        (on("2026-12-18"), utc("2026-12-19T05:00:00Z")),
-        "paid later"
-    );
-    assert_eq!(known("2026-11-10", ""), (None, utc("2026-11-11T05:00:00Z")));
-    assert_eq!(known("2027-02-10", ""), (None, SEEN));
-    assert_eq!(known("2027-02-10", "2026-12-21"), (on("2026-12-21"), SEEN));
-}
-
-#[test]
 fn dividends_splits_and_a_spin_off_map_to_corporate_actions() {
     let mut rows = stamped(
         vec![dividend("ZZ-B", "2026-11-10")],
@@ -202,7 +180,7 @@ fn dividends_splits_and_a_spin_off_map_to_corporate_actions() {
 }
 
 #[test]
-fn an_action_keeps_its_id_and_its_body_row_across_asks() {
+fn a_dividend_keeps_its_id_across_asks_and_is_known_once_declared_else_on_its_ex_date() {
     let mut later = dividend("ZZ-B", "2026-11-10");
     later["adjDividend"] = json!(0.0625);
     later["yield"] = json!(1.4);
@@ -216,6 +194,25 @@ fn an_action_keeps_its_id_and_its_body_row_across_asks() {
     special["dividend"] = json!(5.0);
     let special = stock("dividend", vec![special]);
     assert_ne!(ids(&first, SEEN), ids(&special, SEEN));
+
+    let known = |ex: &str, declared: &str| {
+        let mut row = dividend("ZZ-B", ex);
+        row["declarationDate"] = json!(declared);
+        let rows = actions_rows(&stock("dividend", vec![row]), SEEN);
+        (rows[0].announce_date, rows[0].knowable_utc)
+    };
+    assert_eq!(
+        known("2026-11-10", "2026-10-29"),
+        (on("2026-10-29"), utc("2026-10-30T04:00:00Z"))
+    );
+    assert_eq!(
+        known("2027-02-10", "2026-12-18"),
+        (on("2026-12-18"), utc("2026-12-19T05:00:00Z")),
+        "paid later"
+    );
+    assert_eq!(known("2026-11-10", ""), (None, utc("2026-11-11T05:00:00Z")));
+    assert_eq!(known("2027-02-10", ""), (None, SEEN));
+    assert_eq!(known("2027-02-10", "2026-12-21"), (on("2026-12-21"), SEEN));
 }
 
 #[test]
@@ -350,47 +347,45 @@ impl wiremock::Respond for Calendar {
     }
 }
 
-/// Ten months a week apart, then 1,800 rows on each of three days: more than one
-/// answer holds, cut inside a day.
 #[tokio::test]
-async fn a_market_span_past_what_one_answer_holds_is_read_whole() {
+async fn a_market_span_past_what_one_answer_or_one_full_day_holds_is_read_whole() {
     let (first, last) = (on("2026-03-01").unwrap(), on("2026-12-18").unwrap());
     let weekly = first.iter_weeks().take_while(|day| *day <= last);
-    let mut rows: Vec<Value> = (weekly.map(|day| report("ZZZ", &day.to_string()))).collect();
+    let mut months: Vec<Value> = (weekly.map(|day| report("ZZZ", &day.to_string()))).collect();
     for day in ["2026-10-27", "2026-10-28", "2026-10-29"] {
-        rows.extend((0..1_800).map(|n| report(&format!("Z{n}"), day)));
+        months.extend((0..1_800).map(|n| report(&format!("Z{n}"), day)));
     }
-    let all = rows.len();
-    let server = MockServer::start().await;
-    Mock::given(path("/stable/earnings-calendar"))
-        .respond_with(Calendar { rows, most: LONG })
-        .mount(&server)
-        .await;
-    let span = Some((utc("2026-03-01T00:00:00Z"), utc("2026-12-19T00:00:00Z")));
-    let ask = ask(DataProduct::Earnings, None, span);
-    let body = answer(&client(&server), &ask).await.unwrap();
-    let named: std::collections::BTreeSet<_> = (body["rows"].as_array().unwrap().iter())
-        .map(|row| (text_of(&row["symbol"]), text_of(&row["date"])))
-        .collect();
-    assert_eq!(body["rows"].as_array().unwrap().len(), all);
-    assert_eq!(named.len(), all, "a row twice");
-}
-
-/// One day that fills an answer hides every one before it in the days asked.
-#[tokio::test]
-async fn a_day_that_fills_an_answer_leaves_the_days_before_it_read() {
-    let mut rows = vec![report("ZZZ", "2026-10-27")];
-    rows.extend((0..LONG).map(|n| report(&format!("Z{n}"), "2026-10-28")));
-    let server = MockServer::start().await;
-    Mock::given(path("/stable/earnings-calendar"))
-        .respond_with(Calendar { rows, most: LONG })
-        .mount(&server)
-        .await;
-    let span = Some((utc("2026-10-20T00:00:00Z"), utc("2026-10-29T00:00:00Z")));
-    let ask = ask(DataProduct::Earnings, None, span);
-    let body = answer(&client(&server), &ask).await.unwrap();
-    assert_eq!(days_of(&body)[0], "2026-10-27");
-    assert_eq!(body["rows"].as_array().unwrap().len(), LONG + 1);
+    let mut full = vec![report("ZZZ", "2026-10-27")];
+    full.extend((0..LONG).map(|n| report(&format!("Z{n}"), "2026-10-28")));
+    for (case, rows, (from, to), oldest) in [
+        (
+            "ten months a week apart and three days of 1,800, cut inside one",
+            months,
+            ("2026-03-01T00:00:00Z", "2026-12-19T00:00:00Z"),
+            "2026-03-01",
+        ),
+        (
+            "a day that fills an answer, hiding the one before it",
+            full,
+            ("2026-10-20T00:00:00Z", "2026-10-29T00:00:00Z"),
+            "2026-10-27",
+        ),
+    ] {
+        let all = rows.len();
+        let server = MockServer::start().await;
+        Mock::given(path("/stable/earnings-calendar"))
+            .respond_with(Calendar { rows, most: LONG })
+            .mount(&server)
+            .await;
+        let ask = ask(DataProduct::Earnings, None, Some((utc(from), utc(to))));
+        let body = answer(&client(&server), &ask).await.unwrap();
+        let named: std::collections::BTreeSet<_> = (body["rows"].as_array().unwrap().iter())
+            .map(|row| (text_of(&row["symbol"]), text_of(&row["date"])))
+            .collect();
+        assert_eq!(days_of(&body)[0], oldest, "{case}");
+        assert_eq!(body["rows"].as_array().unwrap().len(), all, "{case}");
+        assert_eq!(named.len(), all, "{case}: a row twice");
+    }
 }
 
 fn text_of(value: &Value) -> String {
@@ -469,16 +464,6 @@ async fn actions_reach_as_far_as_their_nearer_route() {
 }
 
 #[tokio::test]
-async fn a_stock_fmp_lists_no_report_of_is_no_source_and_one_of_no_actions_an_answer() {
-    let (_server, c) = answering(rows_of(json!([]))).await;
-    let of = |product| ask(product, Some("equity:ZZZ"), None);
-    let none = answer(&c, &of(DataProduct::Earnings)).await;
-    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
-    let none = answer(&c, &of(DataProduct::CorporateActions)).await;
-    assert_eq!(none.unwrap(), json!({"rows": []}));
-}
-
-#[tokio::test]
 async fn a_from_off_the_plan_passes_that_ask_on_in_fmps_words() {
     let (server, c) = answering(text(402, REFUSED_FROM)).await;
     let year = Some((MONDAY - 365 * DAY, MONDAY));
@@ -535,7 +520,7 @@ async fn a_calendar_off_the_plan_ends_offerings_alone() {
 }
 
 #[tokio::test]
-async fn a_market_ask_of_no_span_is_refused_unsent() {
+async fn an_ask_of_no_span_is_refused_unsent_of_the_market_and_asked_of_a_stock() {
     let (server, c) = answering(rows_of(json!([]))).await;
     for product in [
         DataProduct::Earnings,
@@ -546,4 +531,11 @@ async fn a_market_ask_of_no_span_is_refused_unsent() {
         assert!(matches!(got, Err(VendorError::Vendor(_))), "{got:?}");
     }
     assert_eq!(sent(&server).await, 0);
+
+    // One FMP lists nothing of has no reports; no actions are an answer.
+    let of = |product| ask(product, Some("equity:ZZZ"), None);
+    let none = answer(&c, &of(DataProduct::Earnings)).await;
+    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
+    let none = answer(&c, &of(DataProduct::CorporateActions)).await;
+    assert_eq!(none.unwrap(), json!({"rows": []}));
 }

@@ -68,264 +68,149 @@ fn ask(product: DataProduct, words: &[(&str, &str)]) -> Unit {
     }
 }
 
-/// A symbol search that finds none, so its names too, then a profile.
+/// Each golden's asks, every route answered none: how many routes each asks, and
+/// whether none is an answer or no source. One of no route goes unsent. Routes
+/// asked at once arrive in no set order, so a golden's first `loose` requests are
+/// sorted.
 #[tokio::test]
-async fn lookup() {
-    let up = Upstream::start().await;
-    for _ in 0..3 {
-        up.answer(200, "[]").await;
-    }
-    let client = client(&up);
-    let search = ask(DataProduct::Search, &[("search", "berkshire")]);
-    answer(&client, &search).await.expect("none found");
-    let none = answer(&client, &ask(DataProduct::Instrument, &[])).await;
-    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
-    golden(
-        concat!(
-            env!("TAJI_CHECKOUT"),
-            "/plugins/fmp/tests/egress/lookup.txt"
-        ),
-        &up.sent().await,
-    );
-}
-
-/// Each statement and the float.
-#[tokio::test]
-async fn statements() {
-    let up = Upstream::start().await;
-    let client = client(&up);
-    for (kind, asks) in [
-        ("income", 2),
-        ("balance", 2),
-        ("cash_flow", 2),
-        ("float", 1),
-        ("analyst", 2),
-    ] {
-        for _ in 0..asks {
-            up.answer(200, "[]").await;
-        }
-        let ask = ask(DataProduct::Fundamentals, &[("kind", kind)]);
-        let got = answer(&client, &ask).await;
-        assert!(matches!(got, Err(VendorError::NoSource(_))), "{got:?}");
-    }
-    golden(
-        concat!(
-            env!("TAJI_CHECKOUT"),
-            "/plugins/fmp/tests/egress/statements.txt"
-        ),
-        &up.sent().await,
-    );
-}
-
-/// Reports and actions of a stock, then the market's, its offerings and the
-/// economic calendar, whose countries FMP is not told.
-#[tokio::test]
-async fn calendar() {
-    let up = Upstream::start().await;
-    let client = client(&up);
-    let (earnings, actions) = (DataProduct::Earnings, DataProduct::CorporateActions);
-    up.answer(200, "[]").await;
-    let none = answer(&client, &ask(earnings, &[])).await;
-    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
-    for _ in 0..2 {
-        up.answer(200, "[]").await;
-    }
-    (answer(&client, &ask(actions, &[])).await).expect("a stock of none");
-    for (product, asks) in [(earnings, 1), (actions, 2), (DataProduct::Ipos, 1)] {
-        for _ in 0..asks {
-            up.answer(200, "[]").await;
-        }
-        let market = Unit {
-            asked: None,
-            from: Some(WEEK.0),
-            to: Some(WEEK.1),
-            ..ask(product, &[])
-        };
-        answer(&client, &market).await.expect("a week of none");
-    }
-    up.answer(200, "[]").await;
-    let day = |text: &str| text.parse().expect("a date");
-    let week = events_ask(day("2026-12-14"), day("2026-12-18"), &["US".into()]);
-    answer(&client, &week).await.expect("a week of none");
-    // Corporate actions' two routes are asked at once, in no set order.
-    let mut sent = up.sent().await;
-    sent.sort_by_key(|sent| match sent {
-        Sent::Http { target, .. } => target.clone(),
-        _ => panic!("not a GET"),
-    });
-    golden(
-        concat!(
-            env!("TAJI_CHECKOUT"),
-            "/plugins/fmp/tests/egress/calendar.txt"
-        ),
-        &sent,
-    );
-}
-
-/// A symbol's news and releases, the market's latest, each hotlist, a screen,
-/// then a screen by a tag FMP does not know, unsent.
-#[tokio::test]
-async fn market() {
-    let up = Upstream::start().await;
-    for _ in 0..7 {
-        up.answer(200, "[]").await;
-    }
-    let client = client(&up);
-    let news = Unit {
+async fn each_read_sends_its_golden() {
+    use DataProduct as P;
+    let of = |product| ask(product, &[]);
+    let kind = |kind: &str| ask(P::Fundamentals, &[("kind", kind)]);
+    let week = |ask: Unit| Unit {
         from: Some(WEEK.0),
         to: Some(WEEK.1),
-        limit: Some(20),
-        ..ask(DataProduct::News, &[])
+        ..ask
     };
-    answer(&client, &news).await.expect("the symbol's");
-    let latest = Unit {
+    let market = |ask: Unit| Unit {
         asked: None,
-        ..news
+        ..week(ask)
     };
-    answer(&client, &latest).await.expect("the market's");
+    let latest = |ask: Unit| Unit {
+        limit: Some(20),
+        ..market(ask)
+    };
+    let news = Unit {
+        limit: Some(20),
+        ..week(of(P::News))
+    };
     let screen = |words: &[(&str, &str)]| Unit {
         asked: None,
-        ..ask(DataProduct::Screener, words)
+        ..ask(P::Screener, words)
     };
-    for scan in ["gainers", "losers", "most_actives"] {
-        let hotlist = screen(&[("scan", scan)]);
-        answer(&client, &hotlist).await.expect("the list");
-    }
     let filter = "marketCapMoreThan=1000000000;sector=Consumer Cyclical;isEtf=false";
-    let filtered = screen(&[("scan", "screen"), ("filter", filter)]);
-    answer(&client, &filtered).await.expect("the screen");
-    let unknown = screen(&[("scan", "screen"), ("filter", "abovePrice=10")]);
-    let none = answer(&client, &unknown).await;
-    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
-    let mut sent = up.sent().await;
-    // The symbol's two run at once and arrive in either order.
-    sent[..2].sort_by_key(|sent| match sent {
-        Sent::Http { target, .. } => target.clone(),
-        _ => String::new(),
-    });
-    golden(
-        concat!(
-            env!("TAJI_CHECKOUT"),
-            "/plugins/fmp/tests/egress/market.txt"
-        ),
-        &sent,
-    );
-}
-
-/// A stock's, an insider's and the market's trades, Congress's of each kind,
-/// a stock's executives' pay and each index's members, then those of an index
-/// FMP does not list, unsent.
-#[tokio::test]
-async fn disclosures() {
-    let up = Upstream::start().await;
-    let client = client(&up);
-    let stock = |product| Unit {
-        from: Some(WEEK.0),
-        to: Some(WEEK.1),
-        ..ask(product, &[])
-    };
-    let market = |product, words: &[(&str, &str)]| Unit {
-        asked: None,
-        from: Some(WEEK.0),
-        to: Some(WEEK.1),
-        ..ask(product, words)
-    };
     let members = |index: &str| Unit {
         class: InstrumentClass::Index,
         asked: Some(index.parse().expect("an item")),
-        ..ask(DataProduct::Constituents, &[])
+        ..of(P::Constituents)
     };
-    let (insiders, congress) = (DataProduct::InsiderTrades, DataProduct::PoliticalTrades);
-    for (ask, routes) in [
-        (stock(insiders), 1),
-        (market(insiders, &[("insider", "42")]), 1),
-        (market(insiders, &[]), 1),
-        (stock(congress), 2),
-        (market(congress, &[("politician", "Avery Example")]), 2),
-        (market(congress, &[]), 2),
-        (stock(DataProduct::ExecutiveComp), 1),
-        (members("index:$SPX"), 1),
-        (members("index:$NDX"), 1),
-        (members("index:$DJI"), 1),
-    ] {
-        for _ in 0..routes {
-            up.answer(200, "[]").await;
-        }
-        answer(&client, &ask).await.expect("none disclosed");
-    }
-    let none = answer(&client, &members("index:$RUT")).await;
-    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
-    // Congress's two chambers are asked at once, in no set order.
-    let mut sent = up.sent().await;
-    sent.sort_by_key(|sent| match sent {
-        Sent::Http { target, .. } => target.clone(),
-        _ => panic!("not a GET"),
-    });
-    golden(
-        concat!(
-            env!("TAJI_CHECKOUT"),
-            "/plugins/fmp/tests/egress/disclosures.txt"
+    let day = |text: &str| text.parse().expect("a date");
+    // Whose countries FMP is not told.
+    let events = events_ask(day("2026-12-14"), day("2026-12-18"), &["US".into()]);
+    let politician = ask(P::PoliticalTrades, &[("politician", "Avery Example")]);
+    for (name, loose, asks) in [
+        (
+            "disclosures",
+            13,
+            vec![
+                (week(of(P::InsiderTrades)), 1, true),
+                (market(ask(P::InsiderTrades, &[("insider", "42")])), 1, true),
+                (market(of(P::InsiderTrades)), 1, true),
+                (week(of(P::PoliticalTrades)), 2, true),
+                (market(politician), 2, true),
+                (market(of(P::PoliticalTrades)), 2, true),
+                (week(of(P::ExecutiveComp)), 1, true),
+                (members("index:$SPX"), 1, true),
+                (members("index:$NDX"), 1, true),
+                (members("index:$DJI"), 1, true),
+                (members("index:$RUT"), 0, false),
+            ],
         ),
-        &sent,
-    );
-}
-
-/// A fund's holdings, of which a stock has none.
-#[tokio::test]
-async fn funds() {
-    let up = Upstream::start().await;
-    up.answer(200, "[]").await;
-    let none = answer(&client(&up), &ask(DataProduct::Constituents, &[])).await;
-    assert!(matches!(none, Err(VendorError::NoSource(_))), "{none:?}");
-    golden(
-        concat!(env!("TAJI_CHECKOUT"), "/plugins/fmp/tests/egress/funds.txt"),
-        &up.sent().await,
-    );
-}
-
-/// A stock's estimates of both periods, its ratings and the market's latest, the
-/// list of its calls and one of them, which it has none of.
-#[tokio::test]
-async fn analysts() {
-    let up = Upstream::start().await;
-    let client = client(&up);
-    let (ratings, calls) = (DataProduct::Ratings, DataProduct::Transcripts);
-    let latest = Unit {
-        asked: None,
-        from: Some(WEEK.0),
-        to: Some(WEEK.1),
-        limit: Some(20),
-        ..ask(ratings, &[])
-    };
-    for (ask, routes) in [
-        (ask(DataProduct::Estimates, &[]), 2),
-        (ask(ratings, &[]), 2),
-        (latest, 2),
-        (ask(calls, &[]), 1),
-        (ask(calls, &[("call", "2026Q3")]), 1),
-    ] {
-        for _ in 0..routes {
-            up.answer(200, "[]").await;
-        }
-        match answer(&client, &ask).await {
-            Ok(_) if ask.asked.is_none() => {}
-            Err(VendorError::NoSource(_)) if ask.asked.is_some() => {}
-            got => panic!("{ask:?}: {got:?}"),
-        }
-    }
-    // Two routes of one ask are asked at once, in no set order.
-    let mut sent = up.sent().await;
-    sent.sort_by_key(|sent| match sent {
-        Sent::Http { target, .. } => target.clone(),
-        _ => panic!("not a GET"),
-    });
-    golden(
-        concat!(
-            env!("TAJI_CHECKOUT"),
-            "/plugins/fmp/tests/egress/analysts.txt"
+        ("funds", 0, vec![(of(P::Constituents), 1, false)]),
+        (
+            "lookup",
+            0,
+            vec![
+                (ask(P::Search, &[("search", "berkshire")]), 2, true),
+                (of(P::Instrument), 1, false),
+            ],
         ),
-        &sent,
-    );
+        (
+            "statements",
+            0,
+            vec![
+                (kind("income"), 2, false),
+                (kind("balance"), 2, false),
+                (kind("cash_flow"), 2, false),
+                (kind("float"), 1, false),
+                (kind("analyst"), 2, false),
+            ],
+        ),
+        (
+            "calendar",
+            8,
+            vec![
+                (of(P::Earnings), 1, false),
+                (of(P::CorporateActions), 2, true),
+                (market(of(P::Earnings)), 1, true),
+                (market(of(P::CorporateActions)), 2, true),
+                (market(of(P::Ipos)), 1, true),
+                (events, 1, true),
+            ],
+        ),
+        (
+            "market",
+            2,
+            vec![
+                (news, 2, true),
+                (latest(of(P::News)), 1, true),
+                (screen(&[("scan", "gainers")]), 1, true),
+                (screen(&[("scan", "losers")]), 1, true),
+                (screen(&[("scan", "most_actives")]), 1, true),
+                (screen(&[("scan", "screen"), ("filter", filter)]), 1, true),
+                (
+                    screen(&[("scan", "screen"), ("filter", "abovePrice=10")]),
+                    0,
+                    false,
+                ),
+            ],
+        ),
+        (
+            "analysts",
+            8,
+            vec![
+                (of(P::Estimates), 2, false),
+                (of(P::Ratings), 2, false),
+                (latest(of(P::Ratings)), 2, true),
+                (of(P::Transcripts), 1, false),
+                (ask(P::Transcripts, &[("call", "2026Q3")]), 1, false),
+            ],
+        ),
+    ] {
+        let up = Upstream::start().await;
+        let client = client(&up);
+        for (ask, routes, answered) in asks {
+            for _ in 0..routes {
+                up.answer(200, "[]").await;
+            }
+            match answer(&client, &ask).await {
+                Ok(_) if answered => {}
+                Err(VendorError::NoSource(_)) if !answered => {}
+                got => panic!("{name}: {ask:?}: {got:?}"),
+            }
+        }
+        let mut sent = up.sent().await;
+        let loose = sent.len().min(loose);
+        sent[..loose].sort_by_key(|sent| match sent {
+            Sent::Http { target, .. } => target.clone(),
+            _ => panic!("not a GET"),
+        });
+        let path = format!(
+            "{}/plugins/fmp/tests/egress/{name}.txt",
+            env!("TAJI_CHECKOUT")
+        );
+        golden(&path, &sent);
+    }
 }
 
 /// Bars of each class, then an equity's at each intraday size, raw and not.

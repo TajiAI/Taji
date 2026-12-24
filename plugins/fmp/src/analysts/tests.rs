@@ -108,7 +108,7 @@ fn estimated(mut row: Value) -> Vec<estimates::Row> {
 }
 
 #[test]
-fn a_periods_lines_are_a_row_each_and_one_all_zeros_is_none() {
+fn a_periods_lines_are_a_row_each_a_zero_is_not_stated_and_a_line_of_them_is_none() {
     let rows = estimated(period("2027-12-31"));
     let line = |line, [low, mean, high]: [&str; 3], analysts| estimates::Row {
         symbol: "ZZZ.B".into(),
@@ -132,10 +132,7 @@ fn a_periods_lines_are_a_row_each_and_one_all_zeros_is_none() {
     assert!(consensus::to_batch(&rows).is_ok());
     let filled = rows.iter().flat_map(Filled::filled);
     assert_fills(&FACTS, EQUITY, DataProduct::Estimates, filled);
-}
 
-#[test]
-fn a_lone_zero_is_a_figure_not_stated_and_only_two_lines_count_analysts() {
     let mut stated = period("2027-12-31");
     for (field, value) in [
         ("netIncomeAvg", 100),
@@ -162,7 +159,7 @@ fn a_lone_zero_is_a_figure_not_stated_and_only_two_lines_count_analysts() {
 }
 
 #[tokio::test]
-async fn a_period_asks_one_route_and_none_asks_both() {
+async fn a_period_asks_one_route_and_none_asks_both_where_eithers_refusal_is_the_asks() {
     let (annual, quarterly) = ("annual&limit=30", "quarter&limit=120");
     for (words, routes, periods) in [
         (
@@ -192,10 +189,7 @@ async fn a_period_asks_one_route_and_none_asks_both() {
         let routes: Vec<_> = routes.iter().map(asked).collect();
         assert_eq!(heard(&server).await, routes);
     }
-}
 
-#[tokio::test]
-async fn either_periods_refusal_is_the_estimates_and_the_route_off_the_plan_ends_them() {
     let server = MockServer::start().await;
     Mock::given(query_param("period", "quarter"))
         .respond_with(text(402, "Premium Query Parameter: 'period'"))
@@ -213,22 +207,45 @@ async fn either_periods_refusal_is_the_estimates_and_the_route_off_the_plan_ends
 
     let (_server, c) = answering(text(402, RESTRICTED_BODY)).await;
     let got = answer(&c, &annual).await;
-    assert!(matches!(got, Err(VendorError::PlanRefused(_))), "{got:?}");
+    assert!(
+        matches!(got, Err(VendorError::PlanRefused(_))),
+        "the route off the plan ends the product: {got:?}"
+    );
 }
 
 #[tokio::test]
-async fn a_stock_no_analyst_follows_is_no_source() {
-    for rows in [
-        json!([]),
-        json!([{"symbol": "ZZZ-B", "date": "2027-12-31"}]),
+async fn what_fmp_holds_nothing_of_is_no_source_naming_it() {
+    let estimates = of_zzz(DataProduct::Estimates, &[]);
+    let call = of_zzz(DataProduct::Transcripts, &[("call", "2026Q3")]);
+    for (asked, rows, said) in [
+        (&estimates, json!([]), "no estimates of equity:ZZZ.B"),
+        (
+            &estimates,
+            json!([{"symbol": "ZZZ-B", "date": "2027-12-31"}]),
+            "no estimates of equity:ZZZ.B",
+        ),
+        (
+            &of_zzz(DataProduct::Ratings, &[]),
+            json!([]),
+            "no ratings of equity:ZZZ.B",
+        ),
+        (&call, json!([]), "no 2026Q3 call of ZZZ.B"),
+        (
+            &call,
+            json!([{"symbol": "ZZZ-B", "period": "Q3", "year": 2026, "date": "2026-10-29",
+                    "content": ""}]),
+            "no 2026Q3 call of ZZZ.B",
+        ),
+        (
+            &of_zzz(DataProduct::Transcripts, &[]),
+            json!([]),
+            "no transcripts of equity:ZZZ.B",
+        ),
     ] {
         let (_server, c) = answering(ok(&rows)).await;
-        let got = answer(&c, &of_zzz(DataProduct::Estimates, &[])).await;
-        assert!(no_source(&got, "no estimates of equity:ZZZ.B"), "{got:?}");
+        let got = answer(&c, asked).await;
+        assert!(no_source(&got, said), "{said}, of {rows}: {got:?}");
     }
-    let (_server, c) = answering(ok(&json!([]))).await;
-    let got = answer(&c, &of_zzz(DataProduct::Ratings, &[])).await;
-    assert!(no_source(&got, "no ratings of equity:ZZZ.B"), "{got:?}");
 }
 
 fn grade(day: &str, firm: &str) -> Value {
@@ -264,7 +281,7 @@ async fn rated(ask: &Unit, grades: Value, targets: Value) -> Vec<ratings::Row> {
 }
 
 #[tokio::test]
-async fn a_firms_one_grade_and_one_target_of_a_day_are_one_action() {
+async fn a_firms_one_grade_and_one_target_of_a_day_are_one_action_and_no_others_are_joined() {
     let rows = rated(
         &of_zzz(DataProduct::Ratings, &[]),
         json!([grade("2026-12-15", "Zed Research")]),
@@ -291,10 +308,8 @@ async fn a_firms_one_grade_and_one_target_of_a_day_are_one_action() {
     );
     assert!(acts::to_batch(&rows).is_ok());
     assert_fills(&FACTS, EQUITY, DataProduct::Ratings, rows[0].filled());
-}
 
-#[tokio::test]
-async fn another_day_another_firm_or_a_second_target_is_not_joined() {
+    // Another day, another firm, a second target.
     let rows = rated(
         &of_zzz(DataProduct::Ratings, &[]),
         json!([
@@ -453,7 +468,7 @@ async fn a_target_is_the_split_adjusted_one_and_a_price_before_the_split_is_none
 }
 
 #[tokio::test]
-async fn a_span_keeps_its_days_and_pages_targets_back_to_its_start() {
+async fn a_span_keeps_its_days_and_targets_page_back_to_its_start_or_say_how_far_they_go() {
     let server = MockServer::start().await;
     for (page, stamp) in [
         ("0", "2026-12-17T09:30:00.000Z"),
@@ -483,11 +498,8 @@ async fn a_span_keeps_its_days_and_pages_targets_back_to_its_start() {
     let rows = ratings_rows(&answer(&client(&server), &asked).await.unwrap(), NOON);
     let kept: Vec<_> = rows.iter().map(|row| row.date).collect();
     assert_eq!(kept, [on("2026-12-15"), on("2026-12-10")]);
-}
 
-/// Five full pages of targets that stop short of the span's start say so.
-#[tokio::test]
-async fn targets_short_of_the_span_say_how_far_back_they_go() {
+    // Five full pages that stop short of the span's start.
     let full = vec![target("2026-12-17T09:30:00.000Z", "Zed Research"); PAGE as usize];
     let (_server, c) = serving([
         ("grades", ok(&json!([grade("2026-12-01", "Example Bank")]))),
@@ -556,10 +568,10 @@ async fn a_limit_sizes_the_markets_latest_and_not_a_stocks() {
     }
 }
 
-/// What the plan has is served without what it lacks; any other failure of
-/// either is the ask's.
+/// What the plan has is served without what it lacks, a `limit` it names
+/// learned; any other failure of either route is the ask's.
 #[tokio::test]
-async fn one_route_off_the_plan_leaves_the_others_ratings() {
+async fn one_route_off_the_plan_or_a_limit_past_it_leaves_the_ratings_it_has() {
     let grades = || ok(&json!([grade("2026-12-15", "Zed Research")]));
     let targets = || ok(&json!([target("2026-12-15T09:30:00.000Z", "Zed Research")]));
     let gated = || text(402, RESTRICTED_BODY);
@@ -590,11 +602,7 @@ async fn one_route_off_the_plan_leaves_the_others_ratings() {
             "{got:?}"
         );
     }
-}
 
-/// The free plan: `limit` learned, the page kept.
-#[tokio::test]
-async fn a_plans_limit_of_targets_is_learned() {
     let (server, c) = serving([("grades", ok(&json!([])))]).await;
     Mock::given(query_param("limit", "5"))
         .respond_with(ok(&json!([target(
@@ -607,8 +615,8 @@ async fn a_plans_limit_of_targets_is_learned() {
         .respond_with(past_limit(5))
         .mount(&server)
         .await;
-    let body = answer(&c, &of_zzz(DataProduct::Ratings, &[])).await;
-    assert_eq!(ratings_rows(&body.unwrap(), NOON).len(), 1);
+    let learned = rows(answer(&c, &asked).await);
+    assert_eq!(learned.len(), 1, "the page at the plan's limit is kept");
 }
 
 #[tokio::test]
@@ -724,23 +732,6 @@ fn a_speaker_is_a_short_capitalised_name_and_no_sentence() {
     ] {
         assert_eq!(speaks(name), speaks_, "{name}");
     }
-}
-
-#[tokio::test]
-async fn a_quarter_with_no_call_is_no_source_naming_it() {
-    for rows in [
-        json!([]),
-        json!([{"symbol": "ZZZ-B", "period": "Q3", "year": 2026, "date": "2026-10-29",
-                "content": ""}]),
-    ] {
-        let (_server, c) = answering(ok(&rows)).await;
-        let asked = of_zzz(DataProduct::Transcripts, &[("call", "2026Q3")]);
-        let got = answer(&c, &asked).await;
-        assert!(no_source(&got, "no 2026Q3 call of ZZZ.B"), "{got:?}");
-    }
-    let (_server, c) = answering(ok(&json!([]))).await;
-    let got = answer(&c, &of_zzz(DataProduct::Transcripts, &[])).await;
-    assert!(no_source(&got, "no transcripts of equity:ZZZ.B"), "{got:?}");
 }
 
 /// `PlanRefused` would have the hub end the list of calls too.

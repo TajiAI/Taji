@@ -52,7 +52,7 @@ fn ok(rows: Value) -> ResponseTemplate {
 }
 
 #[tokio::test]
-async fn a_symbols_news_is_its_stories_and_its_releases_inside_the_span() {
+async fn news_is_a_symbols_stories_and_releases_inside_the_span_or_the_markets_latest() {
     let server = MockServer::start().await;
     for (route, rows) in [
         (
@@ -78,13 +78,14 @@ async fn a_symbols_news_is_its_stories_and_its_releases_inside_the_span() {
             .mount(&server)
             .await;
     }
-    let ask = Unit {
+    let c = client(&server);
+    let zed = Unit {
         from: Some(OPEN - 86_400),
         to: Some(OPEN),
         limit: Some(7),
         ..of_zed()
     };
-    let rows = news_rows(&news(&client(&server), &ask).await.unwrap(), OPEN);
+    let rows = news_rows(&news(&c, &zed).await.unwrap(), OPEN);
     let got: Vec<_> = (rows.iter())
         .map(|row| (row.id.as_str(), row.published_utc, row.knowable_utc))
         .collect();
@@ -100,11 +101,7 @@ async fn a_symbols_news_is_its_stories_and_its_releases_inside_the_span() {
     assert_eq!(rows[0].source.as_deref(), Some("Zed Wire"));
     let filled: BTreeSet<&str> = rows.iter().flat_map(Filled::filled).collect();
     assert_fills(&FACTS, InstrumentClass::Equity, DataProduct::News, filled);
-}
 
-#[tokio::test]
-async fn an_ask_naming_no_symbol_is_the_markets_latest() {
-    let server = MockServer::start().await;
     Mock::given(path("/stable/news/stock-latest"))
         .and(query_param("limit", "250"))
         .respond_with(ok(json!([written(
@@ -115,11 +112,11 @@ async fn an_ask_naming_no_symbol_is_the_markets_latest() {
         .expect(1)
         .mount(&server)
         .await;
-    let ask = Unit {
+    let latest = Unit {
         limit: Some(5_000),
         ..ask(DataProduct::News, &[])
     };
-    let rows = news_rows(&news(&client(&server), &ask).await.unwrap(), OPEN);
+    let rows = news_rows(&news(&c, &latest).await.unwrap(), OPEN);
     assert!(rows[0].symbols.is_empty());
     assert_eq!(rows[0].published_utc, 1_782_912_600, "13:30Z in summer");
 }
@@ -286,8 +283,8 @@ async fn each_hotlist_is_its_own_route_and_a_screen_carries_its_filter() {
 }
 
 #[tokio::test]
-async fn a_filter_fmp_would_ignore_is_no_source_unsent() {
-    let (server, c) = answering(ok(json!([]))).await;
+async fn a_filter_fmp_would_ignore_is_refused_unsent_and_a_screen_off_the_plan_is_no_source() {
+    let (server, c) = answering(ResponseTemplate::new(402).set_body_string(RESTRICTED)).await;
     for (scan, filter) in [
         ("screen", "abovePrice=10"),
         ("screen", "sector=Energy;pricemorethan=10"),
@@ -304,14 +301,11 @@ async fn a_filter_fmp_would_ignore_is_no_source_unsent() {
     let got = screener(&c, &ask(DataProduct::Screener, &words)).await;
     assert!(matches!(got, Err(VendorError::Ask(_))), "{got:?}");
     assert_eq!(sent(&server).await, 0);
-}
 
-#[tokio::test]
-async fn a_screen_the_plan_lacks_leaves_the_hotlists_on() {
-    let (_server, c) = answering(ResponseTemplate::new(402).set_body_string(RESTRICTED)).await;
     let got = screener(&c, &ask(DataProduct::Screener, &[("scan", "screen")])).await;
     assert!(
         matches!(&got, Err(VendorError::NoSource(why)) if why.contains(RESTRICTED)),
         "{got:?}"
     );
+    assert_eq!(sent(&server).await, 1);
 }

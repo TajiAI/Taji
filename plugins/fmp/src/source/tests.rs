@@ -119,7 +119,7 @@ fn printed(symbol: &str) -> Value {
 }
 
 #[test]
-fn a_socket_quote_is_a_book_and_a_socket_trade_a_print_and_a_quotes_last() {
+fn a_socket_quote_is_a_book_and_a_trade_a_print_and_a_quotes_last_and_a_zero_is_not_stated() {
     let of = ("ZZZ", EQUITY);
     let Some(TickEvent::Quote(quote)) = tick(of, DataProduct::Quotes, &quoted("ZZZ"), NOW) else {
         panic!("no quote");
@@ -144,15 +144,7 @@ fn a_socket_quote_is_a_book_and_a_socket_trade_a_print_and_a_quotes_last() {
         assert_eq!((trade.ts_init, trade.delayed), (NOW, None));
     }
     assert_eq!(tick(of, DataProduct::Trades, &quoted("ZZZ"), NOW), None);
-}
 
-fn px(text: &str) -> Option<Decimal> {
-    text.parse().ok()
-}
-
-#[test]
-fn a_zero_on_the_socket_is_not_stated() {
-    let of = ("ZZZ", EQUITY);
     let mut frame = quoted("ZZZ");
     for key in ["bp", "bs"] {
         frame[key] = json!(0);
@@ -177,6 +169,10 @@ fn a_zero_on_the_socket_is_not_stated() {
     assert_eq!(tick(of, DataProduct::Trades, &frame, NOW), None);
 }
 
+fn px(text: &str) -> Option<Decimal> {
+    text.parse().ok()
+}
+
 #[test]
 fn a_socket_instants_unit_is_its_size() {
     let ns = OPEN * 1_000_000_000;
@@ -195,14 +191,15 @@ fn a_socket_instants_unit_is_its_size() {
     }
 }
 
-/// A quote now and a live one fill between them what the facts declare.
+/// A bar fills what the facts declare, and a quote now and a live one do between
+/// them; each class's tiers are what its client asks for, at their own size.
 #[test]
-fn a_quote_and_a_trade_fill_what_facts_declares() {
-    for (class, streams) in [
-        (EQUITY, true),
-        (INDEX, false),
-        (CRYPTO, true),
-        (FOREX, true),
+fn each_class_serves_its_tiers_and_its_bars_quotes_and_trades_fill_what_facts_declares() {
+    for (item, class, streams, minutes) in [
+        ("equity:ZZZ", EQUITY, true, true),
+        ("index:$SPX", INDEX, false, true),
+        ("crypto:BTC/USD", CRYPTO, true, false),
+        ("forex:EUR/USD", FOREX, true, false),
     ] {
         let of = ("ZZZ", class);
         let mut quotes = quote_pair(of, &row("ZZZ", OPEN + 60), NOW).filled();
@@ -212,12 +209,43 @@ fn a_quote_and_a_trade_fill_what_facts_declares() {
                 match tick(of, DataProduct::Quotes, &frame, NOW) {
                     Some(TickEvent::Quote(quote)) => quotes.extend(quote.filled()),
                     Some(TickEvent::Trade(trade)) => trades.extend(trade.filled()),
-                    other => panic!("{other:?}"),
+                    other => panic!("{item}: {other:?}"),
                 }
             }
         }
         assert_fills(&FACTS, class, DataProduct::Quotes, quotes);
         assert_fills(&FACTS, class, DataProduct::Trades, trades);
+
+        let served = CAP.intervals_of(class);
+        if minutes {
+            assert_eq!(served.len(), 4, "{item}");
+            for tier in [Interval::FiveMinute, Interval::HalfHour] {
+                let native = CAP.native(class, EquitySession::Regular, tier);
+                assert!(native, "{item} {tier:?}");
+            }
+        } else {
+            assert_eq!(served, [Interval::Daily], "{item}");
+        }
+        for (timeframe, date) in [
+            (Timeframe::Daily, "2026-12-21"),
+            (Timeframe::OneMinute, "2026-12-21 09:30:00"),
+        ] {
+            if !served.iter().any(|i| i.timeframe() == timeframe) {
+                continue;
+            }
+            let page = json!([{"symbol": "ZZZ", "date": date, "open": 10.0, "high": 12.0,
+                               "low": 9.0, "close": 11.0, "volume": 1000, "vwap": 10.5}]);
+            let pulled = Pulled {
+                timeframe,
+                session: EquitySession::Regular,
+                span: (0, OPEN + 60),
+                now: OPEN + 60,
+            };
+            let page = Bytes::from(page.to_string());
+            let bars = bars(crate::BARS_FORMAT, &[page], &it(item), pulled).unwrap();
+            assert_eq!(bars.len(), 1, "{item} {timeframe}");
+            assert_fills(&FACTS, class, DataProduct::Bars, bars[0].filled());
+        }
     }
 }
 
@@ -330,52 +358,6 @@ async fn a_new_logins_sockets_replace_the_old_ones_and_the_same_logins_stay() {
     assert!(fmp.streams.lock().unwrap().is_empty());
 }
 
-#[test]
-fn a_bar_fills_what_facts_declares() {
-    for (item, class) in [
-        ("equity:ZZZ", EQUITY),
-        ("index:$SPX", INDEX),
-        ("crypto:BTC/USD", CRYPTO),
-        ("forex:EUR/USD", FOREX),
-    ] {
-        for (timeframe, date) in [
-            (Timeframe::Daily, "2026-12-21"),
-            (Timeframe::OneMinute, "2026-12-21 09:30:00"),
-        ] {
-            let served = CAP.intervals_of(class).iter();
-            if !served.map(|i| i.timeframe()).any(|t| t == timeframe) {
-                continue;
-            }
-            let page = json!([{"symbol": "ZZZ", "date": date, "open": 10.0, "high": 12.0,
-                               "low": 9.0, "close": 11.0, "volume": 1000, "vwap": 10.5}]);
-            let pulled = Pulled {
-                timeframe,
-                session: EquitySession::Regular,
-                span: (0, OPEN + 60),
-                now: OPEN + 60,
-            };
-            let page = Bytes::from(page.to_string());
-            let bars = bars(crate::BARS_FORMAT, &[page], &it(item), pulled).unwrap();
-            assert_eq!(bars.len(), 1, "{item} {timeframe}");
-            assert_fills(&FACTS, class, DataProduct::Bars, bars[0].filled());
-        }
-    }
-}
-
-/// Each class's tiers are what its client asks for, at their own size.
-#[test]
-fn a_coin_and_a_pair_are_daily_alone() {
-    for class in [CRYPTO, FOREX] {
-        assert_eq!(CAP.intervals_of(class), [Interval::Daily]);
-    }
-    for class in [EQUITY, INDEX] {
-        assert_eq!(CAP.intervals_of(class).len(), 4);
-        for tier in [Interval::FiveMinute, Interval::HalfHour] {
-            assert!(CAP.native(class, EquitySession::Regular, tier));
-        }
-    }
-}
-
 #[tokio::test]
 async fn one_symbol_asks_quote_and_two_ask_batch_quote() {
     let server = MockServer::start().await;
@@ -412,8 +394,15 @@ const RESTRICTED: &str =
     "Restricted Endpoint: This endpoint is not available under your current subscription";
 
 #[tokio::test]
-async fn a_list_the_plan_lacks_is_no_source_and_never_a_fan_out() {
+async fn an_unspelled_item_and_a_list_off_the_plan_are_no_source_and_never_a_fan_out() {
     let (server, c) = answering(ResponseTemplate::new(402).set_body_string(RESTRICTED)).await;
+    let index = it("index:$PUT");
+    let one = quote(&c, &index, NOW).await;
+    assert!(matches!(one, Err(VendorError::NoSource(_))), "{one:?}");
+    let list = quotes(&c, INDEX, &[index], NOW).await;
+    assert!(matches!(list, Err(VendorError::NoSource(_))), "{list:?}");
+    assert_eq!(sent(&server).await, 0, "unspelled");
+
     let items = [it("equity:ZZZ"), it("equity:ZZ.B")];
     for _ in 0..2 {
         let got = quotes(&c, EQUITY, &items, NOW).await;
@@ -422,20 +411,9 @@ async fn a_list_the_plan_lacks_is_no_source_and_never_a_fan_out() {
             "{got:?}"
         );
     }
-    assert_eq!(sent(&server).await, 1);
+    assert_eq!(sent(&server).await, 1, "the second list is unsent");
     let one = quotes(&c, EQUITY, &items[..1], NOW).await;
     assert!(matches!(one, Err(VendorError::PlanRefused(_))), "{one:?}");
-}
-
-#[tokio::test]
-async fn an_item_fmp_does_not_spell_is_no_source_unsent() {
-    let (server, c) = answering(ResponseTemplate::new(200).set_body_json(json!([]))).await;
-    let index = it("index:$PUT");
-    let one = quote(&c, &index, NOW).await;
-    assert!(matches!(one, Err(VendorError::NoSource(_))), "{one:?}");
-    let list = quotes(&c, INDEX, &[index], NOW).await;
-    assert!(matches!(list, Err(VendorError::NoSource(_))), "{list:?}");
-    assert_eq!(sent(&server).await, 0);
 }
 
 #[test]

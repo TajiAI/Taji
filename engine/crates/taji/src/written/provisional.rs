@@ -379,6 +379,11 @@ pub(crate) mod heavy_tests {
             "the row the window seats by moves"
         );
 
+        let keeping = rig.installed.try_busy("mine").expect("free");
+        let refused = rig.installed.dismiss("mine").unwrap_err();
+        assert_eq!(refused.status, 409, "its keep is being checked");
+        assert!(rig.registry.draft("mine").is_some());
+        drop(keeping);
         rig.installed.dismiss("mine").expect("dismissed");
         assert!(rig.registry.ui("mine").is_none());
         assert!(!rig.state().join("plugins/mine").exists());
@@ -386,9 +391,9 @@ pub(crate) mod heavy_tests {
     }
 
     #[test]
-    fn a_draft_that_does_not_bundle_is_422_and_leaves_nothing() {
+    fn a_refused_draft_leaves_nothing() {
         let rig = Rig::new();
-        let refused = draft(&rig, drafted("<p>one</q>")).expect_err("refused");
+        let refused = draft(&rig, drafted("<p>one</q>")).expect_err("it does not bundle");
         let body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
         assert_eq!(
             (refused.status, &body["error"]),
@@ -398,6 +403,12 @@ pub(crate) mod heavy_tests {
         assert_eq!(body["report"]["diagnostics"][0]["file"], "ui/plugin.tsx");
         assert!(rig.registry.ui("mine").is_none());
         assert!(!rig.state().join("plugins/mine").exists());
+
+        let files = crate::written::tests::heavy_routes::plugin("mine", "");
+        crate::written::tests::heavy_routes::stored(&rig, "mine", files);
+        let refused = draft(&rig, drafted("<p>one</p>")).expect_err("a written plugin's id");
+        assert_eq!(refused.status, 409);
+        assert!(left(&rig).iter().all(|name| !name.starts_with("check-")));
     }
 
     /// A plugin of the user's own is no draft, whatever its directory is called.
@@ -427,17 +438,6 @@ pub(crate) mod heavy_tests {
     }
 
     #[test]
-    fn a_draft_whose_keep_is_being_checked_is_not_dismissed() {
-        let rig = Rig::new();
-        draft(&rig, drafted("<p>one</p>")).expect("drafted");
-        let keeping = rig.installed.try_busy("mine").expect("free");
-        assert_eq!(rig.installed.dismiss("mine").unwrap_err().status, 409);
-        assert!(rig.registry.draft("mine").is_some());
-        drop(keeping);
-        rig.installed.dismiss("mine").expect("dismissed");
-    }
-
-    #[test]
     fn a_draft_trades_where_it_says_so() {
         let rig = Rig::new();
         for trades in [false, true] {
@@ -449,16 +449,6 @@ pub(crate) mod heavy_tests {
             let (_, m) = rig.registry.ui("mine").expect("seated");
             assert_eq!(m.ui.expect("its [ui]").trades, trades);
         }
-    }
-
-    #[test]
-    fn a_written_plugins_id_takes_no_draft() {
-        let rig = Rig::new();
-        let files = crate::written::tests::heavy_routes::plugin("mine", "");
-        crate::written::tests::heavy_routes::stored(&rig, "mine", files);
-        let refused = draft(&rig, drafted("<p>one</p>")).expect_err("refused");
-        assert_eq!(refused.status, 409);
-        assert!(left(&rig).iter().all(|name| !name.starts_with("check-")));
     }
 
     /// Keep's write past its check: the draft's files, stored with its bundle

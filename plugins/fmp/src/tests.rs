@@ -57,7 +57,14 @@ pub(crate) fn it(text: &str) -> Subject {
 }
 
 #[test]
-fn a_budget_answers_its_scope_by_the_keys_label() {
+fn clients_on_one_key_share_its_budget_which_answers_its_scope_by_the_keys_label() {
+    let egress = Egress::new();
+    let a = Client::new(admitted(&egress, KEY), BASE_URL);
+    let b = Client::new(admitted(&egress, KEY), BASE_URL);
+    let other = Client::new(admitted(&egress, "another-key"), BASE_URL);
+    assert!(Arc::ptr_eq(&a.budget, &b.budget));
+    assert!(!Arc::ptr_eq(&a.budget, &other.budget));
+
     let _held = budget(&admitted(&Egress::new(), "every-scope-key-WXYZ"));
     let all = rate_limits();
     let (_, scopes) = (all.iter().find(|(login, _)| login == "WXYZ")).expect("the key");
@@ -68,16 +75,6 @@ fn a_budget_answers_its_scope_by_the_keys_label() {
     for (_, product, _) in source::READS {
         assert!(scopes[0].draws.contains(&product.wire()), "{product:?}");
     }
-}
-
-#[test]
-fn clients_on_one_key_share_its_budget() {
-    let egress = Egress::new();
-    let a = Client::new(admitted(&egress, KEY), BASE_URL);
-    let b = Client::new(admitted(&egress, KEY), BASE_URL);
-    let other = Client::new(admitted(&egress, "another-key"), BASE_URL);
-    assert!(Arc::ptr_eq(&a.budget, &b.budget));
-    assert!(!Arc::ptr_eq(&a.budget, &other.budget));
 }
 
 #[tokio::test]
@@ -95,30 +92,37 @@ async fn the_key_rides_its_header_and_no_url() {
     assert!(!got.url.as_str().contains(KEY));
 }
 
+/// Cut short before the scrub, a key across the cut would keep its first
+/// characters.
 #[tokio::test]
-async fn a_401_is_refused_in_fmps_words_and_the_key_never_shows() {
+async fn an_answer_of_no_rows_is_an_error_in_fmps_words_and_never_shows_the_key() {
     let echo = json!({"Error Message": format!("Invalid API KEY. {KEY} is not known")});
-    let (server, c) = answering(ResponseTemplate::new(401).set_body_json(echo)).await;
-    let e = c.check().await.unwrap_err();
-    assert_eq!(
-        e,
-        FmpError::Refused("Invalid API KEY. <key> is not known".into())
-    );
-    assert!(!format!("{e} {e:?} {c:?} {}", BrokerageError::from(e.clone())).contains(KEY));
-    assert_eq!(sent(&server).await, 1);
+    let long = "- ".repeat(90);
+    for (answer, want) in [
+        (
+            ResponseTemplate::new(401).set_body_json(echo),
+            FmpError::Refused("Invalid API KEY. <key> is not known".into()),
+        ),
+        (
+            text(403, &format!("{long}{KEY}")),
+            FmpError::Refused(format!("{long}<key>")),
+        ),
+        (
+            text(200, r#"{"Error Message":"try later"}"#),
+            FmpError::Decode("/stable/quote: try later".into()),
+        ),
+    ] {
+        let (server, c) = answering(answer).await;
+        let e = c.check().await.unwrap_err();
+        let shown = format!("{e} {e:?} {c:?} {}", BrokerageError::from(e.clone()));
+        assert!(!shown.contains(&KEY[..8]), "{shown}");
+        assert_eq!(e, want);
+        assert_eq!(sent(&server).await, 1, "{want:?}");
+    }
 }
 
-/// Cut short before the scrub, the key's first characters would stay.
 #[tokio::test]
-async fn a_key_across_the_cut_never_shows() {
-    let body = format!("{}{KEY}", "- ".repeat(90));
-    let (_server, c) = answering(text(403, &body)).await;
-    let e = c.check().await.unwrap_err().to_string();
-    assert!(!e.contains(&KEY[..8]), "{e}");
-}
-
-#[tokio::test]
-async fn a_route_off_the_plan_is_plan_refused_and_not_asked_twice() {
+async fn a_route_off_the_plan_is_not_asked_twice_and_a_symbol_or_limit_off_it_is() {
     let server = MockServer::start().await;
     Mock::given(path("/stable/batch-quote"))
         .respond_with(text(402, RESTRICTED_BODY))
@@ -141,10 +145,7 @@ async fn a_route_off_the_plan_is_plan_refused_and_not_asked_twice() {
 
     assert!(client(&server).quotes(&["AAPL", "MSFT"]).await.is_err());
     assert_eq!(sent(&server).await, 3, "a new seat's client asks again");
-}
 
-#[tokio::test]
-async fn a_symbol_or_limit_off_the_plan_is_no_source_and_the_route_stays_on() {
     for body in [
         "Premium Query Parameter: 'Special Endpoint : This value set for 'symbol' is not available under your current subscription",
         "Premium Query Parameter: 'Special Parameters : The values for 'limit' must be between 0 and 5",
@@ -166,7 +167,7 @@ pub(crate) fn past_limit(most: u32) -> ResponseTemplate {
 }
 
 #[tokio::test]
-async fn a_limit_is_learned_once_and_the_next_ask_goes_out_at_it() {
+async fn a_limit_is_learned_once_for_every_later_ask_and_refused_again_is_not_resent_again() {
     let server = MockServer::start().await;
     Mock::given(query_param("limit", "5"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"n": 1}])))
@@ -194,10 +195,7 @@ async fn a_limit_is_learned_once_and_the_next_ask_goes_out_at_it() {
         asked,
         [30, 5, 5, 30, 5, 2].map(|n| format!("symbol=ZZZ&limit={n}"))
     );
-}
 
-#[tokio::test]
-async fn a_limit_refused_again_is_not_resent_again() {
     let server = MockServer::start().await;
     Mock::given(query_param("limit", "30"))
         .respond_with(past_limit(5))
@@ -214,7 +212,7 @@ async fn a_limit_refused_again_is_not_resent_again() {
 }
 
 #[tokio::test]
-async fn a_429_holds_a_minute_and_is_never_resent() {
+async fn a_429_holds_a_minute_or_its_retry_after_a_day_at_most_and_is_never_resent() {
     let (server, c) = answering(text(429, "")).await;
     let limited = Err(FmpError::RateLimited { retry_after_s: 60 });
     assert_eq!(c.check().await, limited);
@@ -224,23 +222,35 @@ async fn a_429_holds_a_minute_and_is_never_resent() {
         "{held:?}"
     );
     assert_eq!(sent(&server).await, 1, "the second is unsent");
-}
 
-#[tokio::test]
-async fn a_429_naming_retry_after_holds_for_it_a_day_at_most() {
     for (named, held) in [("7", 7), ("18446744073709551615", HOLD_MAX_S)] {
         let (_server, c) = answering(text(429, "").insert_header("retry-after", named)).await;
         assert_eq!(
             c.check().await,
             Err(FmpError::RateLimited {
                 retry_after_s: held
-            })
+            }),
+            "{named}"
         );
     }
 }
 
 #[tokio::test]
-async fn a_5xx_is_resent_until_answered() {
+async fn a_failed_connect_or_a_5xx_is_resent_until_answered_five_times_at_most_and_shows_no_key() {
+    let c = Client {
+        budget: Budget::unlimited(ID),
+        retry_wait: Duration::ZERO,
+        ..Client::new(admitted(&Egress::new(), KEY), "http://127.0.0.1:1")
+    };
+    let e = c.check().await.unwrap_err();
+    assert!(!e.to_string().contains(KEY));
+    assert!(matches!(&e, FmpError::Unreachable(_)), "{e}");
+    assert_eq!(c.budget.spend().used, 6);
+
+    let (server, c) = answering(text(502, "")).await;
+    assert!(matches!(c.check().await, Err(FmpError::Unreachable(_))));
+    assert_eq!(sent(&server).await, 6);
+
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(503))
@@ -257,35 +267,6 @@ async fn a_5xx_is_resent_until_answered() {
     assert_eq!(c.budget.spend().used, 3, "each attempt is admitted");
 }
 
-#[tokio::test]
-async fn a_5xx_is_resent_five_times_then_unreachable() {
-    let (server, c) = answering(text(502, "")).await;
-    assert!(matches!(c.check().await, Err(FmpError::Unreachable(_))));
-    assert_eq!(sent(&server).await, 6);
-}
-
-#[tokio::test]
-async fn a_failed_connect_is_unreachable_and_carries_no_key() {
-    let c = Client {
-        budget: Budget::unlimited(ID),
-        retry_wait: Duration::ZERO,
-        ..Client::new(admitted(&Egress::new(), KEY), "http://127.0.0.1:1")
-    };
-    let e = c.check().await.unwrap_err();
-    assert!(matches!(&e, FmpError::Unreachable(_)), "{e}");
-    assert!(!e.to_string().contains(KEY));
-    assert_eq!(c.budget.spend().used, 6);
-}
-
-#[tokio::test]
-async fn a_200_that_is_no_array_is_unreadable() {
-    let (_server, c) = answering(text(200, r#"{"Error Message":"try later"}"#)).await;
-    assert_eq!(
-        c.check().await,
-        Err(FmpError::Decode("/stable/quote: try later".into()))
-    );
-}
-
 #[test]
 fn scrub_hides_runs_of_32_alone() {
     assert_eq!(scrub(&format!("a {KEY}, b")), "a <key>, b");
@@ -295,29 +276,24 @@ fn scrub_hides_runs_of_32_alone() {
 }
 
 #[test]
-fn each_class_is_spelled_as_fmp_lists_it() {
+fn each_class_is_spelled_as_fmp_lists_it_and_what_it_does_not_list_is_none() {
     for (item, fmp) in [
-        ("equity:AAPL", "AAPL"),
-        ("equity:BRK.B", "BRK-B"),
-        ("index:$SPX", "^GSPC"),
-        ("index:$MID", "^SP400"),
-        ("index:$VIX1D", "^VIX1D"),
-        ("index:$VIX9D", "^VIX9D"),
-        ("index:$VIX6M", "^VIX6M"),
-        ("index:$DXY", "DX-Y.NYB"),
-        ("crypto:BTC/USD", "BTCUSD"),
-        ("crypto:DOGE/USD", "DOGEUSD"),
-        ("forex:EUR/USD", "EURUSD"),
-        ("forex:USD/JPY", "USDJPY"),
+        ("equity:AAPL", Some("AAPL")),
+        ("equity:BRK.B", Some("BRK-B")),
+        ("index:$SPX", Some("^GSPC")),
+        ("index:$MID", Some("^SP400")),
+        ("index:$VIX1D", Some("^VIX1D")),
+        ("index:$VIX9D", Some("^VIX9D")),
+        ("index:$VIX6M", Some("^VIX6M")),
+        ("index:$DXY", Some("DX-Y.NYB")),
+        ("crypto:BTC/USD", Some("BTCUSD")),
+        ("crypto:DOGE/USD", Some("DOGEUSD")),
+        ("forex:EUR/USD", Some("EURUSD")),
+        ("forex:USD/JPY", Some("USDJPY")),
+        ("index:$PUT", None),
+        ("option:SPY261218C00100000", None),
+        ("future:ESZ26", None),
     ] {
-        let item = it(item);
-        assert_eq!(spell(&item).as_deref(), Some(fmp), "{item}");
-    }
-}
-
-#[test]
-fn what_has_no_spelling_is_none() {
-    for other in ["index:$PUT", "option:SPY261218C00100000", "future:ESZ26"] {
-        assert_eq!(spell(&it(other)), None, "{other}");
+        assert_eq!(spell(&it(item)).as_deref(), fmp, "{item}");
     }
 }

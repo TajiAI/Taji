@@ -391,16 +391,33 @@ mod tests {
                 .run();
         }
 
-        /// `named` held at the eighth day keeps `run/`, and seven days from then.
-        fn held_by(&self, named: &str, what: &str) {
+        /// `named` held at the eighth day keeps `run/`, and seven days from
+        /// then, the loop holding `let_go` at the next sweep.
+        fn held_by(&self, named: &str, let_go: &str, what: &str) {
             self.sweep(Duration::ZERO, "");
             self.sweep(8 * DAY, named);
             assert!(self.run().is_dir(), "{what} keeps it");
+            self.sweep(8 * DAY + EVERY, let_go);
+            assert!(self.run().is_dir(), "{what} was let go a minute ago");
             self.sweep(14 * DAY, "");
             assert!(self.run().is_dir(), "{what} was let go six days ago");
             self.sweep(16 * DAY, "");
             assert!(!self.run().exists(), "{what} was let go eight days ago");
         }
+    }
+
+    /// What `lay` puts at `path` in the state dir keeps `run/` until it is removed.
+    fn kept_by(what: &str, path: &str, lay: impl FnOnce(&Path)) {
+        let laid = Laid::new();
+        laid.sweep(Duration::ZERO, "");
+        let at = laid.state.path().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        lay(&at);
+        laid.sweep(8 * DAY, "");
+        assert!(laid.run().is_dir(), "{what} keeps it");
+        std::fs::remove_file(&at).unwrap();
+        laid.sweep(16 * DAY, "");
+        assert!(!laid.run().exists(), "{what} gone, it goes");
     }
 
     /// Each file under `dir`, by path, and its bytes.
@@ -427,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unused_run_goes_and_its_versions_and_record_stay_byte_for_byte() {
+    fn an_unused_run_goes_after_a_week_and_nothing_else_does() {
         let laid = Laid::new();
         let kept = |laid: &Laid| {
             (
@@ -437,7 +454,15 @@ mod tests {
         };
         let before = kept(&laid);
         assert!(!before.0.is_empty(), "version 1 has files");
+        let unrecorded = laid.state.path().join("plugins/other/run");
+        std::fs::create_dir_all(&unrecorded).unwrap();
         laid.sweep(Duration::ZERO, "");
+        laid.sweep(7 * DAY - Duration::from_secs(60), "");
+        assert!(laid.run().is_dir(), "used within the week");
+        let act = laid.installed.try_busy("mine").unwrap();
+        laid.sweep(8 * DAY, "");
+        assert!(laid.run().is_dir(), "an act on it is open");
+        drop(act);
         laid.sweep(8 * DAY, "");
         assert!(!laid.run().exists(), "eight days unused");
         assert_eq!(kept(&laid), before);
@@ -445,69 +470,72 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left, ["1"], "nothing of the removal is left");
-    }
-
-    #[test]
-    fn a_run_used_within_the_week_stays() {
-        let laid = Laid::new();
-        laid.sweep(Duration::ZERO, "");
-        laid.sweep(7 * DAY - Duration::from_secs(60), "");
-        assert!(laid.run().is_dir());
-    }
-
-    /// How long it went unused before its first sweep nobody recorded.
-    #[test]
-    fn a_run_never_stamped_is_stamped_and_not_removed() {
-        let laid = Laid::new();
         laid.sweep(30 * DAY, "");
-        assert!(laid.run().join(STAMP).is_file());
-        laid.sweep(36 * DAY, "");
-        assert!(laid.run().is_dir(), "six days since the stamp");
+        assert!(unrecorded.is_dir(), "no record holds its id as written");
     }
 
+    /// Each row: how it was last used, a day within the week from then, and
+    /// one past it.
     #[test]
-    fn the_stamp_outlives_the_kernel() {
-        let mut laid = Laid::new();
-        laid.sweep(Duration::ZERO, "");
-        laid.sweep(5 * DAY, &json!({ "kind": "mine.pane" }).to_string());
-        laid.reaper = Reaper::new(Policy::default(), &laid.changes);
-        laid.sweep(8 * DAY, "");
-        assert!(
-            laid.run().is_dir(),
-            "in use three days ago, before the boot"
-        );
+    fn a_run_stays_for_a_week_from_its_last_use() {
+        type Used = fn(&mut Laid);
+        let rows: &[(&str, Used, u32, u32)] = &[
+            (
+                "never stamped: how long it went unused nobody recorded",
+                |laid| {
+                    laid.sweep(30 * DAY, "");
+                    assert!(laid.run().join(STAMP).is_file());
+                },
+                36,
+                38,
+            ),
+            (
+                "shown on the fifth day, before the kernel booted again",
+                |laid| {
+                    laid.sweep(Duration::ZERO, "");
+                    laid.sweep(5 * DAY, &json!({ "kind": "mine.pane" }).to_string());
+                    laid.reaper = Reaper::new(Policy::default(), &laid.changes);
+                },
+                8,
+                13,
+            ),
+            // A read answered rewrites a file of its `served/`.
+            #[cfg(unix)]
+            (
+                "a read answered on the fifth day",
+                |laid| {
+                    laid.sweep(Duration::ZERO, "");
+                    let served = laid.home().join("served");
+                    std::fs::create_dir_all(&served).unwrap();
+                    (std::fs::File::open(&served).unwrap())
+                        .set_modified(laid.at + 5 * DAY)
+                        .unwrap();
+                },
+                8,
+                13,
+            ),
+        ];
+        for &(used, last, within, past) in rows {
+            let mut laid = Laid::new();
+            last(&mut laid);
+            laid.sweep(within * DAY, "");
+            assert!(laid.run().is_dir(), "{used}");
+            laid.sweep(past * DAY, "");
+            assert!(!laid.run().exists(), "{used}: a week on");
+        }
     }
 
-    /// A read answered rewrites a file of its `served/`.
-    #[cfg(unix)]
+    /// An answer let go is one evicted by newer ones, which removes nothing.
     #[test]
-    fn a_read_answered_within_the_week_keeps_it() {
-        let laid = Laid::new();
-        laid.sweep(Duration::ZERO, "");
-        let served = laid.home().join("served");
-        std::fs::create_dir_all(&served).unwrap();
-        (std::fs::File::open(&served).unwrap())
-            .set_modified(laid.at + 5 * DAY)
-            .unwrap();
-        laid.sweep(8 * DAY, "");
-        assert!(laid.run().is_dir());
-    }
-
-    #[test]
-    fn a_pane_of_the_active_layout_keeps_it() {
+    fn a_pane_of_a_layout_or_an_answer_keeps_it_and_a_week_from_its_close() {
         let mut desks = crate::fake::stack_with_pane("equity:AAPL").0;
         let id = desks.all()[0].id;
-        let desk = desks.get_mut(id).unwrap();
-        let mut record = persist::capture(desk);
-        let mut pane = persist::PaneRecord::of_kind(1, pane());
-        pane.symbol = None;
-        record.1.panes = vec![pane];
-        let named = serde_json::to_string(&record).unwrap();
-        Laid::new().held_by(&named, "the active layout");
-    }
+        let mut record = persist::capture(&desks.all()[0]);
+        let mut shown = persist::PaneRecord::of_kind(1, pane());
+        shown.symbol = None;
+        record.1.panes = vec![shown];
+        let active = serde_json::to_string(&record).unwrap();
 
-    #[test]
-    fn a_pane_of_a_shelved_layout_keeps_it() {
         let mut desk = Desk::new(PaneLayout::create());
         let mut shelf = persist::capture_shelf(&desk);
         shelf.panes = vec![persist::PaneRecord::of_kind(1, pane())];
@@ -516,14 +544,7 @@ mod tests {
             name: "shelved".into(),
             shelved: Some(shelf),
         });
-        Laid::new().held_by(&text(&desk), "a shelved layout");
-    }
 
-    /// An open answer keeps it, and its eviction by newer ones removes nothing.
-    #[test]
-    fn an_answer_keeps_it_and_its_eviction_does_not_reap_it() {
-        let mut desks = crate::fake::stack_with_pane("equity:AAPL").0;
-        let id = desks.all()[0].id;
         let mut answer = |kind| {
             desks
                 .answer_add(id, kind, json!({}), None, None, 1)
@@ -537,16 +558,37 @@ mod tests {
             evicted = answer(persist::PaneKindRecord::News);
         }
         assert!(!evicted.contains("mine.pane"), "evicted");
-        let laid = Laid::new();
-        laid.sweep(Duration::ZERO, "");
-        laid.sweep(8 * DAY, &open);
-        laid.sweep(8 * DAY + EVERY, &evicted);
-        assert!(laid.run().is_dir(), "the eviction reaps nothing");
+
+        for (what, named, let_go) in [
+            ("the active layout", &*active, ""),
+            ("a shelved layout", &*text(&desk), ""),
+            ("an open answer", &*open, &*evicted),
+        ] {
+            Laid::new().held_by(named, let_go, what);
+        }
     }
 
-    /// Each file that names it, kept on disk alone.
+    /// Each on disk alone.
     #[test]
-    fn a_file_naming_it_keeps_it() {
+    fn a_vault_record_or_a_file_that_names_it_or_may_keeps_it() {
+        kept_by("a vault record", "secrets/vault.taji", |at| {
+            let state = at.ancestors().nth(2).unwrap();
+            let vault = taji_secrets::VaultHandle::open(state)
+                .and_then(|h| h.unlock(&taji_secrets::SecretBytes::from_slice(b"reaper-test-pass")))
+                .expect("a test vault opens");
+            let id = taji_secrets::ProviderId::new("mine").unwrap();
+            vault
+                .store(&id, &taji_secrets::SecretBytes::from_slice(b"secret"))
+                .expect("stored");
+        });
+        // A vault that does not parse may hold its record.
+        kept_by("a torn vault", "secrets/vault.taji", |at| {
+            std::fs::write(at, "torn").unwrap();
+        });
+        #[cfg(unix)]
+        kept_by("a link among the desks", "desks/moved", |at| {
+            std::os::unix::fs::symlink("/nowhere", at).unwrap();
+        });
         for (file, text) in [
             (
                 "desks/one/layout.json",
@@ -559,76 +601,8 @@ mod tests {
             ("prefer.json", r#"{"data":["mine"]}"#),
             ("plugins/mine/record.json", r#"["equity:AAPL"]"#),
         ] {
-            let laid = Laid::new();
-            laid.sweep(Duration::ZERO, "");
-            let at = laid.state.path().join(file);
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(&at, text).unwrap();
-            laid.sweep(8 * DAY, "");
-            assert!(laid.run().is_dir(), "{file} keeps it");
-            std::fs::remove_file(&at).unwrap();
-            laid.sweep(16 * DAY, "");
-            assert!(!laid.run().exists(), "{file} gone, it goes");
+            kept_by(file, file, |at| std::fs::write(at, text).unwrap());
         }
-    }
-
-    #[test]
-    fn a_vault_record_keeps_it() {
-        let laid = Laid::new();
-        laid.sweep(Duration::ZERO, "");
-        let vault = taji_secrets::VaultHandle::open(laid.state.path())
-            .and_then(|h| h.unlock(&taji_secrets::SecretBytes::from_slice(b"reaper-test-pass")))
-            .expect("a test vault opens");
-        let id = taji_secrets::ProviderId::new("mine").unwrap();
-        vault
-            .store(&id, &taji_secrets::SecretBytes::from_slice(b"secret"))
-            .expect("stored");
-        laid.sweep(8 * DAY, "");
-        assert!(laid.run().is_dir());
-    }
-
-    /// A vault that does not parse may hold its record.
-    #[test]
-    fn what_cannot_be_read_keeps_it() {
-        let laid = Laid::new();
-        laid.sweep(Duration::ZERO, "");
-        std::fs::create_dir_all(laid.state.path().join("secrets")).unwrap();
-        std::fs::write(laid.state.path().join("secrets/vault.taji"), "torn").unwrap();
-        laid.sweep(8 * DAY, "");
-        assert!(laid.run().is_dir());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_link_among_the_desks_keeps_it() {
-        let laid = Laid::new();
-        laid.sweep(Duration::ZERO, "");
-        std::os::unix::fs::symlink("/nowhere", laid.desks().join("moved")).unwrap();
-        laid.sweep(8 * DAY, "");
-        assert!(laid.run().is_dir());
-    }
-
-    #[test]
-    fn an_act_on_it_keeps_it() {
-        let laid = Laid::new();
-        laid.sweep(Duration::ZERO, "");
-        let act = laid.installed.try_busy("mine").unwrap();
-        laid.sweep(8 * DAY, "");
-        assert!(laid.run().is_dir());
-        drop(act);
-        laid.sweep(8 * DAY, "");
-        assert!(!laid.run().exists());
-    }
-
-    /// Only the ids a record holds as written are looked at.
-    #[test]
-    fn a_directory_no_written_record_names_is_left() {
-        let laid = Laid::new();
-        let run = laid.state.path().join("plugins/other/run");
-        std::fs::create_dir_all(&run).unwrap();
-        laid.sweep(Duration::ZERO, "");
-        laid.sweep(30 * DAY, "");
-        assert!(run.is_dir());
     }
 
     /// What its process pushes unasked, a live feed's rows or its nodes, is
@@ -659,34 +633,31 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_is_due_once_a_minute_while_quiet() {
+    fn a_sweep_is_due_once_a_minute_while_quiet_and_no_approval_may_be_pending() {
+        let changed = |path: &str| ModelEvent::Changed { path: path.into() };
+        let life = Duration::from_secs(APPROVAL_LIFE.unsigned_abs());
+
+        let mut laid = Laid::new();
+        laid.changes.send(changed("approvals"));
+        laid.changes.send(changed("desk/x/layout"));
+        // The frame is heard at a poll that is not quiet too.
+        assert!(!laid.reaper.due(laid.at, false));
+        assert!(!laid.reaper.due(laid.at + life - EVERY, true), "pending");
+        assert!(laid.reaper.due(laid.at + life, true));
+
+        let mut laid = Laid::new();
+        for _ in 0..10_000 {
+            laid.changes.send(changed("x"));
+        }
+        // One of those missed may have been an approval's.
+        assert!(!laid.reaper.due(laid.at, true), "frames missed");
+        assert!(laid.reaper.due(laid.at + life, true));
+
         let mut laid = Laid::new();
         assert!(!laid.reaper.due(laid.at, false), "not quiet");
         assert!(laid.reaper.due(laid.at, true));
         assert!(!laid.reaper.due(laid.at + EVERY / 2, true));
         assert!(laid.reaper.due(laid.at + EVERY, true));
-    }
-
-    /// The frame is heard at a poll that is not quiet too.
-    #[test]
-    fn a_pending_approval_holds_every_sweep_for_its_life() {
-        let mut laid = Laid::new();
-        let changed = |path: &str| ModelEvent::Changed { path: path.into() };
-        laid.changes.send(changed("approvals"));
-        laid.changes.send(changed("desk/x/layout"));
-        assert!(!laid.reaper.due(laid.at, false));
-        let life = Duration::from_secs(APPROVAL_LIFE.unsigned_abs());
-        assert!(!laid.reaper.due(laid.at + life - EVERY, true));
-        assert!(laid.reaper.due(laid.at + life, true));
-    }
-
-    #[test]
-    fn frames_missed_hold_it_as_an_approval_does() {
-        let mut laid = Laid::new();
-        for _ in 0..10_000 {
-            laid.changes.send(ModelEvent::Changed { path: "x".into() });
-        }
-        assert!(!laid.reaper.due(laid.at, true));
     }
 
     /// Its process, run by Bun, on a real host.
@@ -706,11 +677,18 @@ mod tests {
             rig.registry.process("mine").expect("seated").up()
         }
 
+        /// Of two: `mine`, and `noded`, whose node the kernel reads. A running
+        /// process's `run/` is kept however long unused: the sweep stops it alone.
         #[test]
-        fn an_unused_process_stops_and_its_next_call_starts_it() {
+        fn an_unused_process_but_one_with_a_node_stops_and_its_next_call_starts_it() {
             let rig = Rig::new();
+            let node = "[[kernel.nodes]]\npath = \"noded\"\ndescription = \"Its node.\"\n";
+            stored(&rig, "noded", plugin("noded", node));
             stored(&rig, "mine", plugin("mine", ""));
-            assert!(up(&rig), "its seat started it");
+            let noded = || rig.registry.process("noded").expect("seated").up();
+            assert!(up(&rig) && noded(), "its seat started it");
+            let run = rig.state().join("plugins/mine/run");
+            std::fs::create_dir_all(&run).unwrap();
             let reaper = Reaper::new(Policy::default(), &Stamper::booted());
             let quarter = Policy::default().idle_stop;
             swept(&rig, &reaper, Duration::ZERO, "");
@@ -718,24 +696,16 @@ mod tests {
             assert!(up(&rig), "used within the quarter hour");
             swept(&rig, &reaper, 2 * quarter, "mine.pane");
             assert!(up(&rig), "a pane shows it");
+            assert!(noded(), "the kernel reads its node");
             swept(&rig, &reaper, 4 * quarter, "");
             assert!(!up(&rig), "a half hour unused");
+            assert!(noded(), "the kernel reads its node");
             let process = rig.registry.process("mine").unwrap();
             // Whatever it answers, the call reached a run.
             let _ = rig.rt.block_on(process.call("read", json!({})));
             assert!(up(&rig), "its next call starts it");
-        }
-
-        /// One whose node the kernel reads is never stopped.
-        #[test]
-        fn an_unused_process_with_a_node_is_not_stopped() {
-            let rig = Rig::new();
-            let node = "[[kernel.nodes]]\npath = \"mine\"\ndescription = \"Its node.\"\n";
-            stored(&rig, "mine", plugin("mine", node));
-            let reaper = Reaper::new(Policy::default(), &Stamper::booted());
-            swept(&rig, &reaper, Duration::ZERO, "");
-            swept(&rig, &reaper, 2 * Policy::default().idle_stop, "");
-            assert!(up(&rig));
+            swept(&rig, &reaper, 30 * DAY, "");
+            assert!(!up(&rig) && run.is_dir(), "stopped alone");
         }
 
         /// One answering a read is stopped only once that read has ended.
@@ -761,19 +731,6 @@ mod tests {
             taji_types::testing::until("the read has ended", || !process.reading());
             swept(&rig, &reaper, 2 * Policy::default().idle_stop, "");
             assert!(!up(&rig), "no read is open");
-        }
-
-        /// A running process keeps its `run/`, however long unused: the sweep stops it alone.
-        #[test]
-        fn a_running_process_keeps_its_run() {
-            let rig = Rig::new();
-            stored(&rig, "mine", plugin("mine", ""));
-            let run = rig.state().join("plugins/mine/run");
-            std::fs::create_dir_all(&run).unwrap();
-            let reaper = Reaper::new(Policy::default(), &Stamper::booted());
-            swept(&rig, &reaper, Duration::ZERO, "");
-            swept(&rig, &reaper, 30 * DAY, "");
-            assert!(!up(&rig) && run.is_dir());
         }
     }
 }
