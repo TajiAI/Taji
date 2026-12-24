@@ -3306,13 +3306,12 @@ p = taji.plugin()
 WEEK = 7 * 86_400
 
 
-async def bars(item, first=None, to=None):
+async def bars(item, first=0, to=None):
     """Every 1m bar of `item` the hub answers in `[first, to)`, walked back one answer at a time."""
     frames, floor = [], None
-    span = "" if first is None else f"&from={first}"
     until = "" if to is None else f"&to={to}"
     while True:
-        answer = await p.get("bars", f"symbols={item}&timeframe=1m{span}{until}")
+        answer = await p.get("bars", f"symbols={item}&timeframe=1m&from={first}{until}")
         frame = pl.read_ipc_stream(io.BytesIO(base64.b64decode(answer["body_b64"])))
         if frame.height == 0:
             return frames
@@ -3435,13 +3434,12 @@ const WEEK = 7 * 86_400;
 type Bar = { ts_utc: number; knowable: number; close: number; high: number; low: number };
 
 /** Every 1m bar of `item` the hub answers in `[first, to)`, walked back one answer at a time. */
-async function bars(item: string, first?: number, to?: number): Promise<Bar[]> {
+async function bars(item: string, first = 0, to?: number): Promise<Bar[]> {
   const frames: Bar[] = [];
-  const span = first === undefined ? "" : `&from=${first}`;
   let until = to === undefined ? "" : `&to=${to}`;
   let floor: number | undefined;
   for (;;) {
-    const answer = await p.get("bars", `symbols=${item}&timeframe=1m${span}${until}`);
+    const answer = await p.get("bars", `symbols=${item}&timeframe=1m&from=${first}${until}`);
     const bytes = Uint8Array.from(atob(answer.body_b64), (c) => c.charCodeAt(0));
     // Timestamps decode as milliseconds.
     const frame: Bar[] = tableFromIPC(bytes)
