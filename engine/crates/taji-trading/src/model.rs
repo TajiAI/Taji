@@ -26330,54 +26330,41 @@ mod tests {
         )
     }
 
-    /// A spread draft goes out under the id minted for it, as a plain draft does.
+    /// A spread draft, and one with pairs as a bracket, goes out under the id minted for it, as
+    /// a plain draft does.
     #[tokio::test]
-    async fn a_spread_draft_places_under_the_id_minted_for_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
+    async fn a_spread_or_a_bracket_draft_places_under_the_id_minted_for_it() {
         let mut spread = Draft::human(item("equity:SPY"), Decimal::ZERO, d(500, 0), Side::Buy);
         spread.legs = vec![
             call_leg("SPY261016C00500000", Side::Buy),
             call_leg("SPY261016C00505000", Side::Sell),
         ];
         spread.net = Some(NetPrice::Debit(d(200, 2)));
-        model.stage(spread).expect("a spread draft");
-        let staged = model.draft().expect("staged");
-        let minted = taji_types::ids::mint("intent");
-
-        let placed = model
-            .place_staged(staged, false, Actor::Human, minted)
-            .await
-            .expect("the spread places");
-        model.settle().await;
-
-        assert_eq!(placed, minted);
-        assert!(journals_under(&model, minted).await);
-    }
-
-    /// A draft with pairs goes out as a bracket whose entry is the minted id.
-    #[tokio::test]
-    async fn a_draft_with_pairs_places_its_bracket_under_the_id_minted_for_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut model = model(dir.path()).await;
-        model.declared = Declared::of(crate::arms::declaration_only_alpaca().as_ref());
         let mut bracket = draft();
         bracket.qty = d(3, 0);
         bracket.tif = Tif::Gtc;
         bracket.session = Some(EquitySession::Regular);
         bracket.pairs = vec![pair(d(21000, 2), d(20000, 2))];
-        model.stage(bracket).expect("a staged bracket");
-        let staged = model.draft().expect("staged");
-        let minted = taji_types::ids::mint("intent");
+        for (case, asked, on_alpaca) in [("a spread", spread, false), ("a bracket", bracket, true)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut model = model(dir.path()).await;
+            if on_alpaca {
+                model.declared = Declared::of(crate::arms::declaration_only_alpaca().as_ref());
+            }
+            model.stage(asked).expect(case);
+            let staged = model.draft().expect("staged");
+            let minted = taji_types::ids::mint("intent");
 
-        let placed = model
-            .place_staged(staged, false, Actor::Human, minted)
-            .await
-            .expect("the bracket places");
-        model.settle().await;
+            let placed = model
+                .place_staged(staged, false, Actor::Human, minted)
+                .await
+                .expect(case);
+            model.settle().await;
 
-        assert_eq!(placed, minted);
-        assert!(journals_under(&model, minted).await);
+            assert_eq!(placed, minted, "{case}");
+            assert!(journals_under(&model, minted).await, "{case}");
+        }
     }
 
     /// A GTC limit of AMD staged on `model`, placed under `id` through [`TradingModel::launch`].
@@ -26509,25 +26496,21 @@ mod tests {
     }
 
     /// A re-seat that changes nothing keeps the draft's rev: a Send of the
-    /// ticket the hand saw still goes.
+    /// ticket the hand saw still goes. Any field moved is new terms under a new
+    /// rev; a clear then the same stage is too.
     #[tokio::test]
-    async fn an_identical_reseat_keeps_the_rev() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let rev = model.stage(draft()).expect("a staged draft");
-        assert_eq!(model.draft().map(|d| d.rev), Some(rev));
-
-        assert_eq!(model.stage(draft()), Ok(rev));
-        assert_eq!(edit_staged(&model, &DraftPatch::default()), Ok(rev));
-    }
-
-    /// Any field moved is new terms under a new rev; a clear then the same
-    /// stage is too.
-    #[tokio::test]
-    async fn an_edit_mints_a_rev() {
+    async fn only_new_terms_mint_a_rev() {
         let dir = tempfile::tempdir().unwrap();
         let model = model(dir.path()).await;
         let staged = model.stage(draft()).expect("a staged draft");
+        assert_eq!(model.draft().map(|d| d.rev), Some(staged));
+
+        assert_eq!(model.stage(draft()), Ok(staged), "staged again");
+        assert_eq!(
+            edit_staged(&model, &DraftPatch::default()),
+            Ok(staged),
+            "an edit of nothing"
+        );
 
         let edited = edit_staged(
             &model,
@@ -26560,39 +26543,123 @@ mod tests {
         }
     }
 
-    /// A re-price moves the limit under the same rev; the same quote again
-    /// is nothing to do.
+    /// A re-price moves the limit under the same rev, a bracket's pairs by its delta and a
+    /// credit's Ask to the higher credit; the same quote again is nothing to do.
     #[tokio::test]
     async fn a_retrack_moves_the_price_and_keeps_the_rev() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let rev = model.stage(tracking(Track::Mid)).expect("a staged draft");
-        let at = quote(d(20510, 2), d(20521, 2));
+        let bracket = Draft {
+            pairs: vec![pair(d(21000, 2), d(20000, 2))],
+            ..tracking(Track::Bid)
+        };
+        let credit = Draft {
+            track: Some(Track::Ask),
+            ..vertical(NetPrice::Credit(d(50, 2)), Decimal::ONE, Vec::new())
+        };
+        for (case, staged, at, price, net, pairs) in [
+            (
+                "a limit's mid",
+                tracking(Track::Mid),
+                quote(d(20510, 2), d(20521, 2)),
+                Some(d(20515, 2)),
+                None,
+                vec![],
+            ),
+            (
+                "a bracket's bid",
+                bracket,
+                quote(d(20550, 2), d(20560, 2)),
+                Some(d(20550, 2)),
+                None,
+                vec![pair(d(21050, 2), d(20050, 2))],
+            ),
+            (
+                "a credit's ask",
+                credit,
+                quote(d(-110, 2), d(-100, 2)),
+                None,
+                Some(NetPrice::Credit(d(110, 2))),
+                vec![],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = model(dir.path()).await;
+            let track = staged.track;
+            let rev = model.stage(staged).expect(case);
 
-        assert_eq!(model.retrack(rev, &at, None), Ok(true));
-        let moved = model.draft().expect("the draft");
-        assert_eq!((moved.price, moved.rev), (d(20515, 2), rev));
-        assert_eq!(moved.track, Some(Track::Mid));
-        assert_eq!(model.retrack(rev, &at, None), Ok(false));
+            assert_eq!(model.retrack(rev, &at, None), Ok(true), "{case}");
+            let moved = model.draft().expect("the draft");
+            if let Some(price) = price {
+                assert_eq!(moved.price, price, "{case}");
+            }
+            assert_eq!(
+                (moved.net, moved.pairs, moved.track, moved.rev),
+                (net, pairs, track, rev),
+                "{case}"
+            );
+            assert_eq!(model.retrack(rev, &at, None), Ok(false), "{case} again");
+        }
     }
 
-    /// A quote read for one draft never prices the draft restaged after it.
+    /// The price holds where a re-price would land on another draft than the quote was read for,
+    /// move the price a place has claimed and sends, or move the entry an unarmed plan is written
+    /// over, which says why.
     #[tokio::test]
-    async fn a_quote_for_a_restaged_draft_prices_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let amd = model.stage(tracking(Track::Mid)).expect("a staged draft");
-        let msft = Draft {
-            track: Some(Track::Mid),
-            ..Draft::human(item("equity:MSFT"), d(20400, 2), SPOT, Side::Buy)
-        };
-        model.stage(msft).expect("the restage");
+    async fn a_retrack_holds_the_price_of_a_draft_it_may_not_move() {
+        type Staged = fn(&TradingModel) -> Uuid;
+        let rows: [(&str, Staged, Result<bool, Refusal>, Decimal); 3] = [
+            (
+                "restaged since its quote",
+                |model| {
+                    let amd = model.stage(tracking(Track::Mid)).expect("a staged draft");
+                    let msft = Draft {
+                        track: Some(Track::Mid),
+                        ..Draft::human(item("equity:MSFT"), d(20400, 2), SPOT, Side::Buy)
+                    };
+                    model.stage(msft).expect("the restage");
+                    amd
+                },
+                Ok(false),
+                d(20400, 2),
+            ),
+            (
+                "claimed by a place",
+                |model| {
+                    let rev = model.stage(tracking(Track::Mid)).expect("a staged draft");
+                    model.claim_draft(rev).expect("the claim");
+                    rev
+                },
+                Ok(false),
+                d(20500, 2),
+            ),
+            (
+                "under an unarmed plan",
+                |model| {
+                    model.stage(tracking(Track::Mid)).expect("a staged draft");
+                    model
+                        .open_plan(
+                            &item("equity:AMD"),
+                            &ladder(d(20000, 2), &[d(21000, 2)], true),
+                            false,
+                        )
+                        .expect("a plan over the staged entry");
+                    model.draft().expect("the draft").rev
+                },
+                Err(Refusal::Shape("a plan is written over this entry")),
+                d(20500, 2),
+            ),
+        ];
+        for (case, staged, answer, price) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            let model = model(dir.path()).await;
+            let rev = staged(&model);
 
-        assert_eq!(
-            model.retrack(amd, &quote(d(20510, 2), d(20521, 2)), None),
-            Ok(false)
-        );
-        assert_eq!(model.draft().map(|d| d.price), Some(d(20400, 2)));
+            assert_eq!(
+                model.retrack(rev, &quote(d(20510, 2), d(20521, 2)), None),
+                answer,
+                "{case}"
+            );
+            assert_eq!(model.draft().map(|d| d.price), Some(price), "{case}");
+        }
     }
 
     /// A net straddling zero has no stable Bid or Ask (each flips between
@@ -26621,12 +26688,22 @@ mod tests {
         assert_eq!(model.retrack(rev, &straddle, None), Ok(true));
     }
 
-    /// A stated price ends tracking under new terms; one stated beside a
-    /// `track` keeps it; a market shape drops it.
+    /// Only a limit tracks, until its price is stated: a stop staged with `track` is refused, a
+    /// stated price ends tracking under new terms, one stated beside a `track` keeps it, and a
+    /// market shape drops it.
     #[tokio::test]
-    async fn a_stated_price_or_market_ends_track() {
+    async fn only_a_limit_tracks_and_a_stated_price_ends_it() {
         let dir = tempfile::tempdir().unwrap();
         let model = model(dir.path()).await;
+        let stop = Draft {
+            price: d(22000, 2),
+            ..tracking(Track::Mid)
+        };
+        assert_eq!(
+            model.stage(stop),
+            Err(Refusal::Shape("track is a limit's or a spread's"))
+        );
+
         let staged = model.stage(tracking(Track::Mid)).expect("a staged draft");
 
         let priced = edit_staged(
@@ -26638,7 +26715,7 @@ mod tests {
         )
         .expect("the edit seats");
         assert_ne!(priced, staged);
-        assert_eq!(model.draft().and_then(|d| d.track), None);
+        assert_eq!(model.draft().and_then(|d| d.track), None, "a price stated");
 
         edit_staged(
             &model,
@@ -26659,119 +26736,7 @@ mod tests {
             },
         )
         .expect("the market seats");
-        assert_eq!(model.draft().and_then(|d| d.track), None);
-    }
-
-    /// Only a limit tracks: a stop staged with `track` is refused.
-    #[tokio::test]
-    async fn a_stop_with_track_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let stop = Draft {
-            price: d(22000, 2),
-            ..tracking(Track::Mid)
-        };
-        assert_eq!(
-            model.stage(stop),
-            Err(Refusal::Shape("track is a limit's or a spread's"))
-        );
-    }
-
-    /// A draft a place has claimed holds the price the place sends.
-    #[tokio::test]
-    async fn a_claimed_draft_does_not_track() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let rev = model.stage(tracking(Track::Mid)).expect("a staged draft");
-        model.claim_draft(rev).expect("the claim");
-
-        assert_eq!(
-            model.retrack(rev, &quote(d(20510, 2), d(20521, 2)), None),
-            Ok(false)
-        );
-        assert_eq!(model.draft().map(|d| d.price), Some(d(20500, 2)));
-    }
-
-    /// The pairs ride a tracked entry by its delta.
-    #[tokio::test]
-    async fn pairs_ride_a_track() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let bracket = Draft {
-            pairs: vec![pair(d(21000, 2), d(20000, 2))],
-            ..tracking(Track::Bid)
-        };
-        let rev = model.stage(bracket).expect("a bracket");
-
-        assert_eq!(
-            model.retrack(rev, &quote(d(20550, 2), d(20560, 2)), None),
-            Ok(true)
-        );
-        let moved = model.draft().expect("the draft");
-        assert_eq!(moved.price, d(20550, 2));
-        assert_eq!(moved.pairs, vec![pair(d(21050, 2), d(20050, 2))]);
-    }
-
-    /// A credit spread tracking Ask rests at the higher credit.
-    #[tokio::test]
-    async fn a_credit_spread_tracks_ask_at_the_higher_credit() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        let spread = Draft {
-            track: Some(Track::Ask),
-            ..vertical(NetPrice::Credit(d(50, 2)), Decimal::ONE, Vec::new())
-        };
-        let rev = model.stage(spread).expect("a spread draft");
-
-        assert_eq!(
-            model.retrack(rev, &quote(d(-110, 2), d(-100, 2)), None),
-            Ok(true)
-        );
-        let moved = model.draft().expect("the draft");
-        assert_eq!(
-            (moved.net, moved.rev),
-            (Some(NetPrice::Credit(d(110, 2))), rev)
-        );
-    }
-
-    /// A re-price would move the entry an unarmed plan is written over: the
-    /// price holds and says why.
-    #[tokio::test]
-    async fn a_plan_over_the_entry_holds_track() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model.stage(tracking(Track::Mid)).expect("a staged draft");
-        model
-            .open_plan(
-                &item("equity:AMD"),
-                &ladder(d(20000, 2), &[d(21000, 2)], true),
-                false,
-            )
-            .expect("a plan over the staged entry");
-        let rev = model.draft().expect("the draft").rev;
-
-        assert_eq!(
-            model.retrack(rev, &quote(d(20510, 2), d(20521, 2)), None),
-            Err(Refusal::Shape("a plan is written over this entry"))
-        );
-        assert_eq!(model.draft().map(|d| d.price), Some(d(20500, 2)));
-    }
-
-    /// The file keeps `track`: a relaunch tracks again.
-    #[tokio::test]
-    async fn a_saved_draft_keeps_its_track() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-
-        let first = launch(dir.path(), &ops).await;
-        first.stage(tracking(Track::Ask)).expect("the draft seats");
-        drop(first);
-
-        let second = launch(dir.path(), &ops).await;
-        assert_eq!(
-            second.draft().expect("the draft came back").track,
-            Some(Track::Ask)
-        );
+        assert_eq!(model.draft().and_then(|d| d.track), None, "a market");
     }
 
     /// A venue's refusal of a draft's order is said once, on the order.
@@ -26794,112 +26759,90 @@ mod tests {
         );
     }
 
-    /// A draft staged while a place was out is not the one the place spends.
+    /// A place sends the draft it was handed, a limit or a bracket: one staged while the replaced
+    /// order's cancel is out is not what goes, and stays staged.
     #[tokio::test]
-    async fn a_draft_staged_during_a_place_stays_staged() {
+    async fn a_draft_staged_during_a_place_is_not_what_goes_and_stays_staged() {
         use stadium::journal::Journal;
-        let dir = tempfile::tempdir().unwrap();
-        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::HeldCancel);
-        let model = launch(dir.path(), &ops).await;
-        model.mark("AMD", SPOT, taji_types::clock::now());
-        let mut resting = draft();
-        resting.tif = Tif::Gtc;
-        model.stage(resting.clone()).expect("a staged draft");
-        let first = model.place(false).await.expect("the resting limit places");
-        model.settle().await;
-        let mut modify = resting;
-        modify.qty = d(50, 0);
-        modify.replaces = Some(first);
-        model.stage(modify).expect("a draft replacing the limit");
-        let placing = tokio::spawn({
-            let model = model.clone();
-            async move { model.place(false).await }
-        });
-        // The place has read its draft once its cancel is journaled.
-        while !model
-            .root
-            .journal()
-            .events_since(ACCOUNT, None)
-            .await
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e.kind, stadium::event::EventKind::CancelRequested { .. }))
-        {
-            tokio::task::yield_now().await;
-        }
-        model
-            .stage(Draft::human(
-                item("equity:AMD"),
-                d(20000, 2),
-                SPOT,
-                Side::Buy,
-            ))
+        let mut limit = draft();
+        limit.tif = Tif::Gtc;
+        let mut regular = limit.clone();
+        regular.session = Some(EquitySession::Regular);
+        let pairs = vec![pair(d(21000, 2), d(20000, 2))];
+        for (case, resting, qty, pairs) in [
+            ("a limit", limit, d(50, 0), vec![]),
+            ("a bracket", regular, d(10, 0), pairs),
+        ] {
+            eprintln!("case: {case}");
+            let bracket = !pairs.is_empty();
+            let dir = tempfile::tempdir().unwrap();
+            let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::HeldCancel);
+            let mut model = launch(dir.path(), &ops).await;
+            if bracket {
+                model.declared = Declared::of(crate::arms::declaration_only_alpaca().as_ref());
+            }
+            model.mark("AMD", SPOT, taji_types::clock::now());
+            model.stage(resting.clone()).expect("a staged draft");
+            let first = model.place(false).await.expect("the resting limit places");
+            model.settle().await;
+            let mut modify = resting;
+            modify.qty = qty;
+            modify.pairs = pairs;
+            modify.replaces = Some(first);
+            model.stage(modify).expect("a draft replacing the limit");
+            let placing = tokio::spawn({
+                let model = model.clone();
+                async move { model.place(false).await }
+            });
+            // The place has read its draft once its cancel is journaled.
+            while !model
+                .root
+                .journal()
+                .events_since(ACCOUNT, None)
+                .await
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, stadium::event::EventKind::CancelRequested { .. }))
+            {
+                tokio::task::yield_now().await;
+            }
+            if bracket {
+                let mut market =
+                    Draft::human(item("equity:AMD"), d(20550, 2), d(20550, 2), Side::Buy);
+                market.inferred.exec = Exec::Mkt;
+                market.qty = d(3, 0);
+                model.stage_shaped(market)
+            } else {
+                model.stage(Draft::human(
+                    item("equity:AMD"),
+                    d(20000, 2),
+                    SPOT,
+                    Side::Buy,
+                ))
+            }
             .expect("the next draft");
-        gate.open.add_permits(1);
+            gate.open.add_permits(1);
 
-        placing.await.unwrap().expect("the modify places");
+            let id = placing.await.unwrap().expect("the modify places");
+            let staged = model.draft().expect("the next draft stays");
+            model.settle().await;
 
-        let staged = model.draft().expect("the next draft stays");
-        assert_eq!((staged.price, staged.replaces), (d(20000, 2), None));
-    }
-
-    /// A bracket's entry is the draft its place was handed: a market draft
-    /// of another size seated while the replaced order's cancel is out is not
-    /// what goes, and stays staged.
-    #[tokio::test]
-    async fn a_bracket_goes_out_over_the_draft_it_was_handed() {
-        use stadium::journal::Journal;
-        let dir = tempfile::tempdir().unwrap();
-        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::HeldCancel);
-        let mut model = launch(dir.path(), &ops).await;
-        model.declared = Declared::of(crate::arms::declaration_only_alpaca().as_ref());
-        model.mark("AMD", SPOT, taji_types::clock::now());
-        let mut resting = draft();
-        resting.tif = Tif::Gtc;
-        resting.session = Some(EquitySession::Regular);
-        model.stage(resting.clone()).expect("a staged draft");
-        let first = model.place(false).await.expect("the resting limit places");
-        model.settle().await;
-        let mut bracket = resting;
-        bracket.qty = d(10, 0);
-        bracket.pairs = vec![pair(d(21000, 2), d(20000, 2))];
-        bracket.replaces = Some(first);
-        model.stage(bracket).expect("a bracket replacing the limit");
-        let placing = tokio::spawn({
-            let model = model.clone();
-            async move { model.place(false).await }
-        });
-        while !model
-            .root
-            .journal()
-            .events_since(ACCOUNT, None)
-            .await
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e.kind, stadium::event::EventKind::CancelRequested { .. }))
-        {
-            tokio::task::yield_now().await;
+            let kind = model.order_view(id).map(|view| view.intent.kind);
+            assert!(
+                matches!(
+                    kind,
+                    Some(OrderKind::Order { entry: Some(intent::Exec::Limit(px)), qty: sent, .. })
+                        if (px, sent) == (d(20500, 2), qty)
+                ),
+                "{case}: {kind:?}"
+            );
+            if bracket {
+                assert_eq!((staged.inferred.exec, staged.qty), (Exec::Mkt, d(3, 0)));
+            } else {
+                assert_eq!((staged.price, staged.replaces), (d(20000, 2), None));
+            }
+            assert_eq!(model.draft(), Some(staged), "{case}: settled");
         }
-        let mut market = Draft::human(item("equity:AMD"), d(20550, 2), d(20550, 2), Side::Buy);
-        market.inferred.exec = Exec::Mkt;
-        market.qty = d(3, 0);
-        model.stage_shaped(market).expect("a market draft");
-        gate.open.add_permits(1);
-
-        let id = placing.await.unwrap().expect("the bracket places");
-        model.settle().await;
-
-        let kind = model.order_view(id).map(|view| view.intent.kind);
-        assert!(
-            matches!(
-                kind,
-                Some(OrderKind::Order { entry: Some(intent::Exec::Limit(px)), qty, .. })
-                    if (px, qty) == (d(20500, 2), d(10, 0))
-            ),
-            "{kind:?}"
-        );
-        let staged = model.draft().expect("the market draft stays");
-        assert_eq!((staged.inferred.exec, staged.qty), (Exec::Mkt, d(3, 0)));
     }
 
     /// The bracket's Order anchor is checked before the replaced order's
@@ -27099,25 +27042,6 @@ mod tests {
         );
     }
 
-    /// A client waits on the id the close's 202 named: the close is placed
-    /// under it.
-    #[tokio::test]
-    async fn close_position_answers_on_its_own_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model
-            .place_at_market(&item("equity:AMD"), Side::Buy, d(10, 0), false)
-            .await
-            .expect("the sim fills at market");
-        let id = taji_types::ids::mint("intent");
-        model
-            .close_position("AMD", false, &Actor::Human, id)
-            .await
-            .expect("it closes");
-        model.settle().await;
-        assert!(model.root.read_model().order(ACCOUNT, id).is_some());
-    }
-
     /// 100 AMD held and its resting SELL 100 repriced in place.
     async fn held_with_repriced_exit(
         dir: &std::path::Path,
@@ -27190,9 +27114,10 @@ mod tests {
     }
 
     /// Two closes of one symbol would both send the net: the second is
-    /// refused while the first is in flight.
+    /// refused while the first is in flight. The one let through is placed under
+    /// the id its 202 named, which a client waits on.
     #[tokio::test]
-    async fn a_second_close_while_one_is_in_flight_is_refused() {
+    async fn a_close_is_refused_while_one_is_in_flight_then_places_under_its_own_id() {
         let dir = tempfile::tempdir().unwrap();
         let model = model(dir.path()).await;
         model
@@ -27212,6 +27137,14 @@ mod tests {
         assert_eq!(model.held("AMD"), d(10, 0), "nothing was sent");
         model.set_closing("AMD", false);
         assert!(model.closing("AMD", false).is_ok());
+
+        let id = taji_types::ids::mint("intent");
+        model
+            .close_position("AMD", false, &Actor::Human, id)
+            .await
+            .expect("it closes");
+        model.settle().await;
+        assert!(model.root.read_model().order(ACCOUNT, id).is_some());
     }
 
     /// A refusal is an `Err`, never a node: no phantom order.
@@ -27246,15 +27179,16 @@ mod tests {
 
     /// The headless day's break: after `ui/quit` the tree read `orders []`
     /// while the venue still held them. A durable journal is what closes it —
-    /// the second launch folds the FIRST launch's acks and meets its own book.
+    /// the second launch folds the FIRST launch's acks and meets its own book,
+    /// none of it foreign, because each replayed ack names its venue id.
     #[tokio::test]
-    async fn a_relaunch_reads_the_orders_the_venue_holds() {
+    async fn a_relaunch_reads_the_orders_the_venue_holds_as_its_own() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
 
         let first = launch(dir.path(), &ops).await;
         first.stage(draft()).expect("the draft seats");
-        first.place(false).await.expect("the first limit rests");
+        let one = first.place(false).await.expect("the first limit rests");
         first
             .stage(Draft::human(
                 item("equity:AMD"),
@@ -27263,7 +27197,7 @@ mod tests {
                 Side::Buy,
             ))
             .expect("the draft seats");
-        first.place(false).await.expect("the second limit rests");
+        let two = first.place(false).await.expect("the second limit rests");
         let before = first.orders();
         assert_eq!(before.len(), 2, "{before:?}");
         drop(first);
@@ -27279,6 +27213,19 @@ mod tests {
             after.iter().map(|r| (r.price, r.qty)).collect::<Vec<_>>(),
             before.iter().map(|r| (r.price, r.qty)).collect::<Vec<_>>(),
         );
+        assert!(
+            second.venue_orders().is_empty(),
+            "our acks name them: {:?}",
+            second.venue_orders(),
+        );
+        for id in [one, two] {
+            assert!(
+                second
+                    .read(&format!("trading/{ACCOUNT}/orders/{id}"))
+                    .is_some(),
+                "{id} still reads by its intent id",
+            );
+        }
     }
 
     /// The other half of the same fact: what the venue did WHILE the process
@@ -27515,234 +27462,262 @@ mod tests {
         );
     }
 
-    /// A plan on a future compiles under the future class, not equity's.
+    /// A bracket entry is repriced through the PARENT, the ask naming no leg: the entry's own
+    /// limit is what moves. The take-profit and stop are the VENUE's own children, no intent
+    /// names them, so their asks go to the parent with the leg named, a multibracket's as a
+    /// bracket's; a multibracket's entry is not one Taji moves.
     #[test]
-    fn a_future_plan_compiles_as_a_future() {
-        assert_eq!(residency_ctx("MNQZ26").class, InstrumentClass::Future);
-        assert_eq!(residency_ctx("AMD").class, InstrumentClass::Equity);
-    }
-
-    /// A bracket entry is repriced through the PARENT, and the ask names no
-    /// leg: the entry's own limit is what moves. The `Equity`-only match this
-    /// replaced refused it as "not a standalone equity limit or stop".
-    #[test]
-    fn a_bracket_entry_reprice_addresses_the_parent() {
-        let view = bracket_view(taji_types::ids::mint("intent"), 33);
-        let req = crate::commands::replace_request(&view.intent.kind, None, d(20500, 2))
-            .expect("a bracket entry moves");
-
-        assert_eq!(req.leg, None, "the parent itself is addressed");
-        assert_eq!(req.limit_price, Some(d(20500, 2)));
-        assert_eq!(req.stop_price, None);
-    }
-
-    /// The venue cancels a bracket as a GROUP, so the fallback must re-place a
-    /// group: a plain limit at the new price would drop the two legs that are
-    /// the whole point of the order.
-    #[test]
-    fn a_bracket_fallback_re_places_a_bracket() {
-        let id = taji_types::ids::mint("intent");
-        let view = bracket_view(id, 33);
-        let row = resting_row(id, &view).expect("a bracket entry rests");
-
-        let kind = replacement_kind(&view, &row, d(20500, 2), None);
-        let (OrderWord::Bracket, Some(entry), [pair]) =
-            (kind.word(), kind.entry(), kind.tranches())
-        else {
-            panic!("a bracket re-places as a bracket, not {kind:?}")
-        };
-        assert_eq!(*entry, intent::Exec::Limit(d(20500, 2)));
-        assert_eq!(kind.qty(), d(33, 0));
-        assert_eq!(kind.tif(), Tif::Day, "a re-price moves a price, not a TIF");
-        let [asked] = view.intent.kind.tranches() else {
-            unreachable!("the view is a bracket")
-        };
-        assert_eq!(pair, asked, "the legs the venue holds come back unchanged");
-    }
-
-    /// The fallback keeps what the group was asked beside its prices: the
-    /// stop's `adjust` and the pair's `oca`, and the held stop shows its adjust.
-    #[test]
-    fn a_bracket_fallback_keeps_its_adjust_and_oca() {
-        let id = taji_types::ids::mint("intent");
-        let mut view = bracket_view(id, 33);
-        let adjust = taji_brokerage::Adjust {
-            at: d(20200, 2),
-            to: taji_brokerage::AdjustTo::Stop(d(20300, 2)),
-        };
-        let OrderKind::Order { exits, .. } = &mut view.intent.kind else {
-            unreachable!("the view is a bracket")
-        };
-        exits[0].stop.adjust = Some(adjust.clone());
-        exits[0].oca = taji_brokerage::OcaMode::ReduceWithBlock;
-        let row = resting_row(id, &view).expect("a bracket entry rests");
-
-        let kind = replacement_kind(&view, &row, d(20500, 2), None);
-        let (OrderWord::Bracket, [pair]) = (kind.word(), kind.tranches()) else {
-            panic!("a bracket re-places as a bracket, not {kind:?}")
-        };
-        assert_eq!(pair.stop.adjust.as_ref(), Some(&adjust));
-        assert_eq!(pair.oca, taji_brokerage::OcaMode::ReduceWithBlock);
-        assert_eq!(
-            json!(held_legs(&view))[1]["adjust"],
-            json!({"at": "202.00", "to": {"Stop": "203.00"}})
-        );
-    }
-
-    /// A bracket's take-profit and stop are the VENUE's own children: no intent
-    /// names them, so the ask is addressed to the parent with the leg named.
-    #[test]
-    fn a_held_leg_is_addressed_through_its_bracket() {
-        let kind = bracket_view(taji_types::ids::mint("intent"), 33)
+    fn a_groups_reprice_is_addressed_to_it_naming_the_leg() {
+        let bracket = bracket_view(taji_types::ids::mint("intent"), 33)
             .intent
             .kind;
-
-        let tp = crate::commands::replace_request(&kind, Some((0, Leg::Take)), d(21200, 2))
-            .expect("a held target moves");
-        assert_eq!(tp.leg, Some(Leg::Take));
-        assert_eq!(tp.limit_price, Some(d(21200, 2)));
-        assert_eq!(tp.stop_price, None, "a target rests as a limit");
-
-        let sl = crate::commands::replace_request(&kind, Some((0, Leg::Stop)), d(19900, 2))
-            .expect("a held stop moves");
-        assert_eq!(sl.leg, Some(Leg::Stop));
-        assert_eq!(sl.stop_price, Some(d(19900, 2)));
-        assert_eq!(sl.limit_price, None, "a stop rests as a stop");
+        let multi = entry_of(&tradovate_plan(), intent::Exec::Limit(d(21000, 0))).kind;
+        let (take, stop) = (Some(Leg::Take), Some(Leg::Stop));
+        for (case, kind, leg, limit_price, stop_price) in [
+            ("a bracket's entry", &bracket, None, Some(d(20500, 2)), None),
+            (
+                "a bracket's target",
+                &bracket,
+                take,
+                Some(d(21200, 2)),
+                None,
+            ),
+            ("a bracket's stop", &bracket, stop, None, Some(d(19900, 2))),
+            (
+                "a multibracket's target",
+                &multi,
+                take,
+                Some(d(21110, 0)),
+                None,
+            ),
+            (
+                "a multibracket's stop",
+                &multi,
+                stop,
+                None,
+                Some(d(20910, 0)),
+            ),
+        ] {
+            let px = limit_price.or(stop_price).expect("a price");
+            let req =
+                crate::commands::replace_request(kind, leg.map(|leg| (0, leg)), px).expect(case);
+            assert_eq!(
+                (req.leg, req.limit_price, req.stop_price),
+                (leg, limit_price, stop_price),
+                "{case}"
+            );
+        }
+        assert!(crate::commands::replace_request(&multi, None, d(21010, 0)).is_err());
     }
 
-    /// A multibracket's legs are asked of the venue as a bracket's are, which
-    /// answers for them; its entry is not one Taji moves.
+    /// The venue cancels a bracket as a GROUP, so the fallback re-places the group: its entry or
+    /// the leg asked at the new price, every other price where the VENUE holds it (on 2026-09-09
+    /// a leg PATCH moved the target and the entry's fallback re-placed the intent's ORIGINAL
+    /// one), and all else as asked: the TIF, the stop's `adjust`, the pair's `oca`, and the
+    /// contract an option's row names by its underlying.
     #[test]
-    fn a_multibracket_leg_is_addressed_through_it() {
-        let kind = entry_of(&tradovate_plan(), intent::Exec::Limit(d(21000, 0))).kind;
-        let tp = crate::commands::replace_request(&kind, Some((0, Leg::Take)), d(21110, 0))
-            .expect("a target is asked");
-        assert_eq!(
-            (tp.leg, tp.limit_price),
-            (Some(Leg::Take), Some(d(21110, 0)))
-        );
-        let sl = crate::commands::replace_request(&kind, Some((0, Leg::Stop)), d(20910, 0))
-            .expect("a stop is asked");
-        assert_eq!(
-            (sl.leg, sl.stop_price),
-            (Some(Leg::Stop), Some(d(20910, 0)))
-        );
-        assert!(crate::commands::replace_request(&kind, None, d(21010, 0)).is_err());
-    }
-
-    /// A future group's exits are its held legs as an equity group's are: a
-    /// bracket's on the entry's flip, an OCO's on its own exit side.
-    #[test]
-    fn a_future_groups_exits_are_its_held_legs() {
-        let mut view = bracket_view(taji_types::ids::mint("intent"), 1);
-        view.intent.kind = OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
+    fn a_brackets_fallback_re_places_the_group_the_venue_holds() {
+        let id = taji_types::ids::mint("intent");
+        let plain = bracket_view(id, 33);
+        let moved = bracket_with_replaced_target(id, 33, d(21291, 2));
+        let (mut adjusted, mut future, mut option) =
+            (plain.clone(), bracket_view(id, 1), bracket_view(id, 1));
+        if let OrderKind::Order { exits, .. } = &mut adjusted.intent.kind {
+            exits[0].stop.adjust = Some(taji_brokerage::Adjust {
+                at: d(20200, 2),
+                to: taji_brokerage::AdjustTo::Stop(d(20300, 2)),
+            });
+            exits[0].oca = taji_brokerage::OcaMode::ReduceWithBlock;
+        }
+        // A futures venue's case: NQZ26, a stop dragged from 19980.00 to 19970.00.
+        if let OrderKind::Order {
+            instrument,
+            entry,
+            exits,
+            tif,
+            ..
+        } = &mut future.intent.kind
+        {
+            *instrument = Instrument::Future {
+                root: "NQ".into(),
                 year: 2026,
                 month: 12,
-            },
-            side: Side::Buy,
-            qty: d(1, 0),
-            entry: Some(taji_brokerage::intent::Exec::Limit(d(20000, 0))),
-            exits: vec![intent::Tranche {
-                qty: d(1, 0),
-                take: Some(d(20100, 0)),
-                stop: Stop {
-                    price: d(19900, 0),
-                    limit: None,
-                    adjust: None,
-                },
-                oca: intent::OcaMode::default(),
-            }],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        };
-        assert_eq!(
-            json!(held_legs(&view)),
-            json!([
-                {"leg": "take", "tranche": null, "side": "SELL", "exec": "LMT", "price": "20100", "adjust": null},
-                {"leg": "stop", "tranche": null, "side": "SELL", "exec": "STP", "price": "19900", "adjust": null},
-            ])
+            };
+            *entry = Some(intent::Exec::Limit(d(2000000, 2)));
+            exits[0].take = Some(d(2002000, 2));
+            exits[0].stop.price = d(1998000, 2);
+            *tif = Tif::Gtc;
+        }
+        if let OrderKind::Order {
+            instrument, effect, ..
+        } = &mut option.intent.kind
+        {
+            *instrument = Instrument::of_symbol("AMD261218C00100000").expect("an option");
+            *effect = Some(intent::PositionIntentEffect::Open);
+        }
+        let row = resting_row(id, &option).expect("an option bracket's entry rests");
+        assert_eq!(row.symbol, "AMD");
+
+        // `px`: the entry asked; `None` for a leg's fallback, whose entry stays where it rests.
+        let (bid, stop) = (d(20500, 2), d(20000, 2));
+        let (to_take, to_stop) = (
+            Some((0, Leg::Take, d(21200, 2))),
+            Some((0, Leg::Stop, d(1997000, 2))),
         );
-        view.intent.kind = OrderKind::Order {
-            instrument: Instrument::Future {
-                root: "MNQ".into(),
-                year: 2026,
-                month: 12,
-            },
-            side: Side::Sell,
-            qty: d(1, 0),
-            entry: None,
-            exits: vec![intent::Tranche {
-                qty: d(1, 0),
-                take: Some(d(20100, 0)),
-                stop: Stop {
-                    price: d(19900, 0),
-                    limit: None,
-                    adjust: None,
-                },
-                oca: intent::OcaMode::default(),
-            }],
-            tif: Tif::Gtc,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: None,
-            constraints: None,
-            chase: None,
-        };
-        view.sl_now = BTreeMap::from([(0, d(19950, 0))]);
-        assert_eq!(
-            json!(held_legs(&view))[1]["price"],
-            "19950",
-            "the leg the venue holds now"
-        );
-        assert_eq!(json!(held_legs(&view))[0]["side"], "SELL");
+        for (case, view, px, leg, entry, take, stop) in [
+            ("its entry", &plain, Some(bid), None, bid, d(21000, 2), stop),
+            (
+                "an adjust",
+                &adjusted,
+                Some(bid),
+                None,
+                bid,
+                d(21000, 2),
+                stop,
+            ),
+            (
+                "its take",
+                &plain,
+                None,
+                to_take,
+                d(20400, 2),
+                d(21200, 2),
+                stop,
+            ),
+            (
+                "a future's stop",
+                &future,
+                None,
+                to_stop,
+                d(2000000, 2),
+                d(2002000, 2),
+                d(1997000, 2),
+            ),
+            (
+                "an option's entry",
+                &option,
+                Some(d(250, 2)),
+                None,
+                d(250, 2),
+                d(21000, 2),
+                stop,
+            ),
+            (
+                "a take moved before",
+                &moved,
+                Some(d(20533, 2)),
+                None,
+                d(20533, 2),
+                d(21291, 2),
+                stop,
+            ),
+        ] {
+            let row = resting_row(id, view).expect("a bracket entry rests");
+            let kind = replacement_kind(view, &row, px.unwrap_or(row.price), leg);
+            assert_eq!(kind.word(), OrderWord::Bracket, "{case}: {kind:?}");
+            let mut want = view.intent.kind.clone();
+            if let OrderKind::Order {
+                entry: rests,
+                exits,
+                ..
+            } = &mut want
+            {
+                *rests = Some(intent::Exec::Limit(entry));
+                exits[0].take = Some(take);
+                exits[0].stop.price = stop;
+            }
+            assert_eq!(kind, want, "{case}");
+        }
     }
 
-    /// An option bracket whose entry filled holds its take and stop as any
-    /// class's group does, on the side that closes the contract.
+    /// Any class's group holds its exits as an equity's does: a bracket's on the entry's flip,
+    /// an OCO's on its own exit side, at the price the venue holds now, and an option bracket's
+    /// once its entry filled. A held stop shows its `adjust`.
     #[test]
-    fn an_option_brackets_filled_entry_holds_its_take_and_stop() {
+    fn a_groups_exits_are_its_held_legs() {
         use stadium::event::EventKind;
         use taji_brokerage::FillSource;
         use taji_brokerage::intent::{self, OptionRight, PositionIntentEffect};
 
         let id = taji_types::ids::mint("intent");
-        let mut view = bracket_view(id, 1);
-        view.intent.kind = OrderKind::Order {
-            instrument: Instrument::Option {
-                root: "AAPL".to_string(),
-                expiry: jiff::civil::date(2026, 12, 18),
-                strike: d(200, 0),
-                right: OptionRight::Call,
-            },
-            side: Side::Buy,
-            qty: d(1, 0),
-            entry: Some(intent::Exec::Limit(d(300, 2))),
-            exits: vec![intent::Tranche {
+        let group = |instrument, side, entry: Option<Decimal>, take, stop, tif, effect| {
+            let mut view = bracket_view(id, 1);
+            view.intent.kind = OrderKind::Order {
+                instrument,
+                side,
                 qty: d(1, 0),
-                take: Some(d(450, 2)),
-                stop: Stop {
-                    price: d(200, 2),
-                    limit: None,
-                    adjust: None,
-                },
-                oca: intent::OcaMode::default(),
-            }],
-            tif: Tif::Day,
-            session: EquitySession::Regular,
-            notional: None,
-            effect: Some(PositionIntentEffect::Open),
-            constraints: None,
-            chase: None,
+                entry: entry.map(intent::Exec::Limit),
+                exits: vec![intent::Tranche {
+                    qty: d(1, 0),
+                    take: Some(take),
+                    stop: Stop {
+                        price: stop,
+                        limit: None,
+                        adjust: None,
+                    },
+                    oca: intent::OcaMode::default(),
+                }],
+                tif,
+                session: EquitySession::Regular,
+                notional: None,
+                effect,
+                constraints: None,
+                chase: None,
+            };
+            view
         };
+        let held = |take: &str, stop: &str| {
+            json!([
+                {"leg": "take", "tranche": null, "side": "SELL", "exec": "LMT", "price": take, "adjust": null},
+                {"leg": "stop", "tranche": null, "side": "SELL", "exec": "STP", "price": stop, "adjust": null},
+            ])
+        };
+        let mnq = Instrument::Future {
+            root: "MNQ".into(),
+            year: 2026,
+            month: 12,
+        };
+        let (take, stop) = (d(20100, 0), d(19900, 0));
+        let bracket = group(
+            mnq.clone(),
+            Side::Buy,
+            Some(d(20000, 0)),
+            take,
+            stop,
+            Tif::Gtc,
+            None,
+        );
+        assert_eq!(
+            json!(held_legs(&bracket)),
+            held("20100", "19900"),
+            "a future bracket"
+        );
+        let mut oco = group(mnq, Side::Sell, None, take, stop, Tif::Gtc, None);
+        oco.sl_now = BTreeMap::from([(0, d(19950, 0))]);
+        assert_eq!(
+            json!(held_legs(&oco)),
+            held("20100", "19950"),
+            "a future OCO, its stop where the venue holds it now"
+        );
+
+        let call = Instrument::Option {
+            root: "AAPL".to_string(),
+            expiry: jiff::civil::date(2026, 12, 18),
+            strike: d(200, 0),
+            right: OptionRight::Call,
+        };
+        let mut option = group(
+            call,
+            Side::Buy,
+            Some(d(300, 2)),
+            d(450, 2),
+            d(200, 2),
+            Tif::Day,
+            Some(PositionIntentEffect::Open),
+        );
         let kinds = vec![
             EventKind::IntentReceived {
-                intent: view.intent.clone(),
+                intent: option.intent.clone(),
             },
             EventKind::OrderAcked {
                 native_id: None,
@@ -27766,13 +27741,24 @@ mod tests {
                 tranche: None,
             },
         ];
-        view.lifecycle = OrderLifecycle::fold(d(1, 0), &BTreeMap::new(), &kinds, false);
+        option.lifecycle = OrderLifecycle::fold(d(1, 0), &BTreeMap::new(), &kinds, false);
         assert_eq!(
-            json!(order_node(id, &view, None, true, Placement::default()))["held"],
-            json!([
-                {"leg": "take", "tranche": null, "side": "SELL", "exec": "LMT", "price": "4.50", "adjust": null},
-                {"leg": "stop", "tranche": null, "side": "SELL", "exec": "STP", "price": "2.00", "adjust": null},
-            ])
+            json!(order_node(id, &option, None, true, Placement::default()))["held"],
+            held("4.50", "2.00"),
+            "an option bracket whose entry filled"
+        );
+
+        let mut adjusted = bracket_view(id, 33);
+        if let OrderKind::Order { exits, .. } = &mut adjusted.intent.kind {
+            exits[0].stop.adjust = Some(taji_brokerage::Adjust {
+                at: d(20200, 2),
+                to: taji_brokerage::AdjustTo::Stop(d(20300, 2)),
+            });
+            exits[0].oca = taji_brokerage::OcaMode::ReduceWithBlock;
+        }
+        assert_eq!(
+            json!(held_legs(&adjusted))[1]["adjust"],
+            json!({"at": "202.00", "to": {"Stop": "203.00"}})
         );
     }
 
@@ -27901,7 +27887,8 @@ mod tests {
 
     /// A leg is stored on its instrument's grid and nowhere else: BRK.A's
     /// take at 760,000 is no 100,000, a coin's stop at 0.00001 is no cent,
-    /// and an equity's sub-cent drag lands on the cent.
+    /// and an equity's sub-cent drag lands on the cent. One its grid makes zero
+    /// is refused, not stored.
     #[test]
     fn a_plan_leg_stores_the_price_it_is_moved_to_on_its_grid() {
         let cap = ProtectionCapability::default();
@@ -27920,18 +27907,13 @@ mod tests {
         let mut coin = one_pair_plan("crypto:SHIB/USD", d(2, 5), d(3, 5), d(15, 6));
         assert_eq!(coin.reprice("tp1", Leg::Stop, d(1, 5), &cap), Ok(true));
         assert_eq!(leg(&coin).1, d(1, 5));
-    }
 
-    /// A leg moved to a price its grid makes zero is refused, not stored.
-    #[test]
-    fn a_plan_leg_moved_to_no_price_is_refused() {
-        let cap = ProtectionCapability::default();
-        let mut plan = one_pair_plan("equity:AMD", d(200, 0), d(210, 0), d(190, 0));
+        let mut amd = one_pair_plan("equity:AMD", d(200, 0), d(210, 0), d(190, 0));
         assert_eq!(
-            plan.reprice("tp1", Leg::Stop, d(4, 5), &cap),
+            amd.reprice("tp1", Leg::Stop, d(4, 5), &cap),
             Err(NOT_A_PRICE)
         );
-        assert_eq!(plan.plan.tranches[0].stop, d(190, 0));
+        assert_eq!(leg(&amd).1, d(190, 0), "a refused stop is not stored");
     }
 
     /// A two-pair limit plan on a dated future, written against one venue's
@@ -28029,10 +28011,11 @@ mod tests {
     }
 
     /// The one multibracket intent holds every tranche: the armed plan reads
-    /// its four legs WORKING, and each tranche's legs are found in it by the
-    /// tranche.
+    /// its four legs WORKING, and each leg is addressed in it by its tranche,
+    /// never by the price alone, two tranches resting their stops at one price
+    /// included; the ask names the member that holds it.
     #[tokio::test]
-    async fn a_multibracket_binds_every_tranche_and_works_four_legs() {
+    async fn a_multibracket_works_every_tranches_legs_each_addressed_by_its_tranche() {
         let dir = tempfile::tempdir().unwrap();
         let (model, id) = armed_multibracket(dir.path()).await;
         let bound = model.read_state().tranches("MNQZ26");
@@ -28052,15 +28035,7 @@ mod tests {
             model.bracket_holding("MNQZ26", &far.tranche, Leg::Take, far.price),
             Some(id)
         );
-    }
 
-    /// Two tranches resting their stops at one price are two legs: each is
-    /// addressed by its tranche, never by the price alone, and the ask names
-    /// the member that holds it.
-    #[tokio::test]
-    async fn two_tranches_sharing_a_stop_are_addressed_by_tranche() {
-        let dir = tempfile::tempdir().unwrap();
-        let (model, id) = armed_multibracket(dir.path()).await;
         let plan = model.plan("MNQZ26").expect("the plan");
         let open: Vec<_> = plan
             .plan
@@ -28087,9 +28062,13 @@ mod tests {
         );
     }
 
-    /// A held future's seat is the class's OCO on the exit side, GTC.
+    /// A plan on a future compiles under the future class, not equity's, and a
+    /// held future's seat is the class's OCO on the exit side, GTC.
     #[test]
-    fn a_held_future_seats_a_future_oco() {
+    fn a_held_future_compiles_as_a_future_and_seats_a_future_oco() {
+        assert_eq!(residency_ctx("MNQZ26").class, InstrumentClass::Future);
+        assert_eq!(residency_ctx("AMD").class, InstrumentClass::Equity);
+
         let cap = taji_tradovate::tradovate_protection().future;
         let plan = Plan::draft(PlanDraft {
             symbol: &item("future:MNQZ26"),
@@ -28121,96 +28100,6 @@ mod tests {
             (contract.id().as_str(), *side, *qty, *tif),
             ("MNQZ26", Side::Sell, d(2, 0), Tif::Gtc)
         );
-    }
-
-    /// The leg fallback re-places the same group with the pair edited: the
-    /// entry stays where it rests and the sibling leg where the plan put it.
-    #[test]
-    fn a_held_leg_fallback_edits_the_pair() {
-        let id = taji_types::ids::mint("intent");
-        let view = bracket_view(id, 33);
-        let row = resting_row(id, &view).expect("a bracket entry rests");
-
-        let kind = replacement_kind(&view, &row, row.price, Some((0, Leg::Take, d(21200, 2))));
-        let (OrderWord::Bracket, Some(entry), [pair]) =
-            (kind.word(), kind.entry(), kind.tranches())
-        else {
-            panic!("a leg fallback re-places a bracket, not {kind:?}")
-        };
-        assert_eq!(
-            *entry,
-            intent::Exec::Limit(d(20400, 2)),
-            "the entry rests where it rested"
-        );
-        assert_eq!(pair.take, Some(d(21200, 2)));
-        assert_eq!(pair.stop.price, d(20000, 2), "the sibling leg is untouched");
-    }
-
-    /// A futures venue's case (NQZ26, a stop dragged from 19980.00 to
-    /// 19970.00): the fallback re-places the same future group,
-    /// both exits on it, the stop at its new price.
-    #[test]
-    fn a_future_brackets_leg_fallback_carries_both_exits() {
-        let id = taji_types::ids::mint("intent");
-        let mut view = bracket_view(id, 1);
-        if let OrderKind::Order {
-            instrument,
-            entry,
-            exits,
-            tif,
-            ..
-        } = &mut view.intent.kind
-        {
-            *instrument = Instrument::Future {
-                root: "NQ".into(),
-                year: 2026,
-                month: 12,
-            };
-            *entry = Some(intent::Exec::Limit(d(2000000, 2)));
-            exits[0].take = Some(d(2002000, 2));
-            exits[0].stop.price = d(1998000, 2);
-            *tif = Tif::Gtc;
-        }
-        let row = resting_row(id, &view).expect("a future bracket's entry rests");
-
-        let kind = replacement_kind(&view, &row, row.price, Some((0, Leg::Stop, d(1997000, 2))));
-        assert_eq!(kind.class(), InstrumentClass::Future);
-        assert_eq!(kind.entry(), Some(&intent::Exec::Limit(d(2000000, 2))));
-        assert_eq!(kind.tif(), Tif::Gtc);
-        let exits: Vec<_> = kind
-            .tranches()
-            .iter()
-            .map(|t| (t.take, t.stop.price))
-            .collect();
-        assert_eq!(exits, [(Some(d(2002000, 2)), d(1997000, 2))]);
-    }
-
-    /// An option bracket's row is named by its underlying; its fallback still
-    /// re-places the contract, not the underlying's shares.
-    #[test]
-    fn an_option_brackets_fallback_re_places_the_contract() {
-        let id = taji_types::ids::mint("intent");
-        let mut view = bracket_view(id, 1);
-        let contract = Instrument::of_symbol("AMD261218C00100000").expect("an option");
-        let open = Some(intent::PositionIntentEffect::Open);
-        if let OrderKind::Order {
-            instrument, effect, ..
-        } = &mut view.intent.kind
-        {
-            *instrument = contract.clone();
-            *effect = open;
-        }
-        let row = resting_row(id, &view).expect("an option bracket's entry rests");
-        assert_eq!(row.symbol, "AMD");
-
-        let kind = replacement_kind(&view, &row, d(250, 2), None);
-        let OrderKind::Order {
-            instrument, effect, ..
-        } = &kind
-        else {
-            panic!("an order, not {kind:?}")
-        };
-        assert_eq!((instrument, *effect), (&contract, open));
     }
 
     /// The same bracket after the venue acked a Target replace at `tp` — the
@@ -28309,30 +28198,6 @@ mod tests {
             )),
             "nothing reached the venue: {events:?}"
         );
-    }
-
-    /// The fallback re-places what the VENUE holds, not what the intent asked
-    /// for: on 2026-09-09 a leg PATCH moved the target and the entry's fallback
-    /// re-placed the bracket carrying the intent's ORIGINAL target.
-    #[test]
-    fn a_fallback_bracket_keeps_a_replaced_leg() {
-        let id = taji_types::ids::mint("intent");
-        let view = bracket_with_replaced_target(id, 33, d(21291, 2));
-        let row = resting_row(id, &view).expect("a bracket entry rests");
-
-        let kind = replacement_kind(&view, &row, d(20533, 2), None);
-        let (OrderWord::Bracket, Some(entry), [pair]) =
-            (kind.word(), kind.entry(), kind.tranches())
-        else {
-            panic!("a bracket re-places as a bracket, not {kind:?}")
-        };
-        assert_eq!(*entry, intent::Exec::Limit(d(20533, 2)));
-        assert_eq!(
-            pair.take,
-            Some(d(21291, 2)),
-            "the leg the venue moved, not the one the intent asked for"
-        );
-        assert_eq!(pair.stop.price, d(20000, 2), "the leg it did not move");
     }
 
     /// The venue refused the entry, so there is no arm. Measured on paper
@@ -28641,39 +28506,6 @@ mod tests {
         assert_eq!(split_qty(d(100, 0), 2, lot()), vec![d(50, 0), d(50, 0)]);
         assert_eq!(split_qty(d(101, 0), 2, lot()), vec![d(51, 0), d(50, 0)]);
         assert_eq!(split_qty(d(1, 0), 2, lot()), vec![d(1, 0), d(0, 0)]);
-    }
-
-    /// A plan is a DECISION, so it outlives the process that wrote it: the same
-    /// node, the same entries, no re-arming by hand.
-    #[tokio::test]
-    async fn an_armed_plan_survives_a_relaunch() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-
-        let first = launch(dir.path(), &ops).await;
-        first.stage(draft()).expect("the draft seats");
-        first
-            .open_plan(
-                &item("equity:AMD"),
-                &ladder(d(20000, 2), &[d(21000, 2), d(21500, 2)], true),
-                false,
-            )
-            .expect("a plan over the staged entry");
-        first
-            .arm_plan("AMD", false, false)
-            .await
-            .expect("the entry slices place");
-        let node = first.read(&format!("trading/{ACCOUNT}/plans"));
-        let entries = first.read_state().tranches("AMD").clone();
-        assert!(!entries.is_empty(), "the slices seated their tranches");
-        drop(first);
-
-        let second = launch(dir.path(), &ops).await;
-        assert_eq!(
-            unrevved(second.read(&format!("trading/{ACCOUNT}/plans"))),
-            unrevved(node)
-        );
-        assert_eq!(second.read_state().tranches("AMD"), entries);
     }
 
     /// An item with a space, and a spread's, name one path segment and one
@@ -28985,22 +28817,36 @@ mod tests {
         assert_eq!(managements(&model)["AMD"], armed);
     }
 
-    /// Every management comes back from the state dir with its armed state
-    /// and its orders, one file each.
+    /// A plan is a DECISION, so it outlives the process that wrote it: every management comes
+    /// back from the state dir, one file each, with its node, its armed state and its orders, no
+    /// re-arming by hand.
     #[tokio::test]
     async fn every_management_survives_a_relaunch() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
 
         let first = launch(dir.path(), &ops).await;
-        for (text, limit) in [("equity:AMD", d(20500, 2)), ("equity:AAPL", d(18000, 2))] {
+        for (text, limit, spot, pairs) in [
+            (
+                "equity:AMD",
+                d(20500, 2),
+                SPOT,
+                ladder(d(20000, 2), &[d(21000, 2), d(21500, 2)], true),
+            ),
+            (
+                "equity:AAPL",
+                d(18000, 2),
+                d(18000, 2),
+                vec![pair(d(18500, 2), d(17500, 2))],
+            ),
+        ] {
             let item = item(text);
-            first.mark(&item.key(), limit, taji_types::clock::now());
+            first.mark(&item.key(), spot, taji_types::clock::now());
             first
-                .stage(Draft::human(item.clone(), limit, limit, Side::Buy))
+                .stage(Draft::human(item.clone(), limit, spot, Side::Buy))
                 .expect("the draft seats");
             first
-                .open_plan(&item, &[pair(limit + d(500, 2), limit - d(500, 2))], false)
+                .open_plan(&item, &pairs, false)
                 .expect("a plan over the staged entry");
             first
                 .arm_plan(&item.key(), false, false)
@@ -29027,6 +28873,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("AAPL", true), ("AMD", true), ("MPC", false)]
         );
+        let entries = first.read_state().tranches("AMD");
+        assert!(!entries.is_empty(), "the slices seated their tranches");
         drop(first);
 
         let second = launch(dir.path(), &ops).await;
@@ -29035,6 +28883,7 @@ mod tests {
             unrevved(second.read(&format!("trading/{ACCOUNT}/plans"))),
             unrevved(node)
         );
+        assert_eq!(second.read_state().tranches("AMD"), entries);
     }
 
     /// Two managements' leg moves out at the venue at once, answered one at
@@ -29247,36 +29096,6 @@ mod tests {
         );
     }
 
-    /// A seed spent on a market entry the venue refused dies with it: a
-    /// later fill from anywhere else opens no plan from the old pairs.
-    #[tokio::test]
-    async fn a_spent_seed_dies_with_the_entry_the_venue_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = refusing_place_model(dir.path()).await;
-        model.stage(draft()).expect("a staged draft");
-        edit_staged(
-            &model,
-            &DraftPatch {
-                pairs: Field::Set(vec![pair(d(21000, 2), d(20000, 2)).into()]),
-                ..DraftPatch::default()
-            },
-        )
-        .expect("the pairs seat");
-        assert!(model.read_state().seeds.contains_key("AMD"));
-
-        model.spend_draft("AMD");
-        model
-            .place_at_market(&item("equity:AMD"), Side::Buy, d(1, 0), false)
-            .await
-            .expect_err("the double refuses the POST");
-        model.settle().await;
-
-        assert!(
-            !model.read_state().seeds.contains_key("AMD"),
-            "the refused entry's seed outlived it"
-        );
-    }
-
     /// The double-click on another symbol's chart sends its market order and
     /// leaves the staged draft, and the seed its pairs promise, alone. Before,
     /// it spent AMD's draft and left AMD's seed sending forever, for any later
@@ -29312,37 +29131,6 @@ mod tests {
             model.read_state().seeds.get("AMD").map(|s| s.state),
             Some(Seeding::Staged)
         );
-    }
-
-    /// A sent ask whose order ended before any fold rested it — filled under
-    /// the replace — is over: its line goes. Before, it waited for a row
-    /// that would never rest.
-    #[tokio::test]
-    async fn a_pending_line_whose_order_ended_goes() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model.stage(draft()).expect("a staged draft");
-        let id = model.place(false).await.expect("the resting limit places");
-        model.settle().await;
-        let row = model.order_row(id).expect("the limit rests");
-        model.cancel(id).await.expect("the cancel lands");
-        model.settle().await;
-
-        model.write().pending.insert(
-            id,
-            PendingReprice {
-                symbol: row.symbol.clone(),
-                intent_id: id,
-                fallback_id: taji_types::ids::mint("fallback"),
-                side: row.side,
-                exec: row.exec,
-                qty: row.qty,
-                price: d(20600, 2),
-            },
-        );
-        model.settle().await;
-
-        assert!(model.pending_reprices().is_empty());
     }
 
     /// Two orders' reprices out at once, each its own PENDING entry, each
@@ -29439,15 +29227,22 @@ mod tests {
         assert!(!model.read_state().seeds.contains_key("AMD"));
     }
 
-    /// A market entry the venue may hold (an ambiguous submit, or any other
-    /// error past the POST) keeps its seed, bound to that entry, for as long
-    /// as reconcile has not settled it: if the venue did take it, its fill
-    /// still opens the plan.
+    /// A seed spent on a market entry the venue refused dies with it: a later
+    /// fill from anywhere else opens no plan from the old pairs. One the venue
+    /// may hold (an ambiguous submit, or any other error past the POST) keeps
+    /// its seed, bound to that entry, for as long as reconcile has not settled
+    /// it: if the venue did take it, its fill still opens the plan.
     #[tokio::test]
-    async fn a_seed_bound_by_an_unconfirmed_entry_lives_while_it_may_rest() {
-        for refuses in [
-            crate::arms::Refuses::LostMarket,
-            crate::arms::Refuses::AuthMarket,
+    async fn a_spent_seed_lives_only_while_the_venue_may_hold_its_entry() {
+        for (case, refuses, take, may_rest) in [
+            ("refused", crate::arms::Refuses::Place, d(21000, 2), false),
+            ("lost", crate::arms::Refuses::LostMarket, d(21500, 2), true),
+            (
+                "unauthorized",
+                crate::arms::Refuses::AuthMarket,
+                d(21500, 2),
+                true,
+            ),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let model = model_over(dir.path(), refuses).await;
@@ -29455,24 +29250,31 @@ mod tests {
             edit_staged(
                 &model,
                 &DraftPatch {
-                    pairs: Field::Set(vec![pair(d(21500, 2), d(20000, 2)).into()]),
+                    pairs: Field::Set(vec![pair(take, d(20000, 2)).into()]),
                     ..DraftPatch::default()
                 },
             )
             .expect("the pairs seat");
+            assert!(model.read_state().seeds.contains_key("AMD"), "{case}");
+
             model.spend_draft("AMD");
             let err = model
                 .place_at_market(&item("equity:AMD"), Side::Buy, d(1, 0), false)
                 .await
-                .expect_err("the venue did not confirm");
-            let TradingError::AmbiguousSubmit { intent_id, .. } = err else {
-                panic!("{err:?}");
-            };
+                .expect_err(case);
             model.settle().await;
+
+            let bound = match err {
+                TradingError::AmbiguousSubmit { intent_id, .. } if may_rest => {
+                    Some(Seeding::On(intent_id))
+                }
+                err if may_rest => panic!("{case}: {err:?}"),
+                _ => None,
+            };
             assert_eq!(
                 model.read_state().seeds.get("AMD").map(|s| s.state),
-                Some(Seeding::On(intent_id)),
-                "the seed rides the entry the venue may hold"
+                bound,
+                "{case}: the seed rides only an entry the venue may hold"
             );
         }
     }
@@ -29563,22 +29365,39 @@ mod tests {
         assert_eq!(model.order_row(id).map(|r| r.price), Some(d(20300, 2)));
     }
 
-    /// An ask landing while a reprice of its order is still out but drawing no
-    /// sent line — its answer settling — is held, never sent beside it.
+    /// An ask on an order whose lane is taken is never sent beside what holds it. It is held
+    /// behind a reprice still out but drawing no sent line, its answer settling, and behind a
+    /// claim with nothing at the venue yet; behind a cancel it is refused, neither sent nor held.
     /// Before, only a sent line or a call at the venue counted.
     #[tokio::test]
-    async fn an_ask_while_a_reprice_settles_is_held() {
-        let dir = tempfile::tempdir().unwrap();
-        let (model, gate, id) = gated_limit(dir.path(), crate::arms::Refuses::Nothing).await;
-        gate.open.add_permits(16);
-        model.seat_lane(&[id], false);
+    async fn an_ask_on_an_order_whose_lane_is_taken_is_held_or_refused_never_sent() {
+        for (case, permits, cancelling) in [
+            ("a reprice settling", 16, false),
+            ("a claim with nothing at the venue", 0, false),
+            ("a cancel on it", 0, true),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let (model, gate, id) = gated_limit(dir.path(), crate::arms::Refuses::Nothing).await;
+            gate.open.add_permits(permits);
+            model.seat_lane(&[id], cancelling);
 
-        let answer = model
-            .reprice(id, None, d(19800, 2), false, Actor::Human)
-            .await;
-        assert_eq!(answer.ok(), Some(RepriceAnswer::Queued));
-        assert!(patched(&gate).is_empty(), "sent beside the reprice out");
-        assert_eq!(model.read_state().held(), [((id, None), d(19800, 2))]);
+            let answer = model
+                .reprice(id, None, d(19800, 2), false, Actor::Human)
+                .await;
+            assert!(patched(&gate).is_empty(), "{case}: sent beside it");
+            let held = model.read_state().held();
+            if cancelling {
+                assert!(
+                    matches!(answer, Err(TradingError::Refused(_))),
+                    "{case}: {answer:?}"
+                );
+                assert!(held.is_empty(), "{case}: {held:?}");
+            } else {
+                assert_eq!(answer.ok(), Some(RepriceAnswer::Queued), "{case}");
+                assert_eq!(held, [((id, None), d(19800, 2))], "{case}");
+            }
+        }
     }
 
     /// [`gated_bracket`]'s plan stop asked to 199, then to 198 while that
@@ -29622,28 +29441,6 @@ mod tests {
             .values()
             .next()
             .expect("the group bound its tranche")
-    }
-
-    /// A plan stop's ask held behind its own move is sent to the group that
-    /// move's fallback placed. Before, a plan leg's move answered `Replaced`
-    /// over the fallback, so no loop owned the new group and the held stop
-    /// was never sent.
-    #[tokio::test]
-    async fn a_leg_ask_held_behind_its_legs_fallback_is_sent() {
-        let dir = tempfile::tempdir().unwrap();
-        let (model, gate, _) = gated_bracket(dir.path(), crate::arms::Refuses::Nothing).await;
-        let (stop, answer) = a_stop_held_behind_its_move(&model, &gate).await;
-        assert!(
-            matches!(answer, Ok(RepriceAnswer::Fallback { .. })),
-            "{answer:?}"
-        );
-        model.settle().await;
-        assert_eq!(
-            model.plan_leg_of(stop).map(|(_, leg)| leg.price),
-            Some(d(19800, 2))
-        );
-        assert!(model.holds_leg_at(bound_group(&model, "AMD"), 0, Leg::Stop, d(19800, 2)));
-        assert!(model.read_state().held().is_empty(), "an ask left held");
     }
 
     /// Both exits of a filled bracket ending unfilled said
@@ -29850,14 +29647,28 @@ mod tests {
         );
     }
 
-    /// The venue sees a plan stop's prices in the order they were asked, the
-    /// newest last, across the fallbacks each one takes.
+    /// A plan stop's ask held behind its own move is sent to the group that
+    /// move's fallback placed. Before, a plan leg's move answered `Replaced`
+    /// over the fallback, so no loop owned the new group and the held stop
+    /// was never sent. The venue sees the stop's prices in the order they were
+    /// asked, the newest last, across the fallbacks each one takes.
     #[tokio::test]
-    async fn an_older_leg_price_never_lands_after_a_newer_across_a_fallback() {
+    async fn a_leg_ask_held_behind_its_legs_fallback_is_sent_and_a_newer_lands_last() {
         let dir = tempfile::tempdir().unwrap();
         let (model, gate, _) = gated_bracket(dir.path(), crate::arms::Refuses::Nothing).await;
-        let (stop, _) = a_stop_held_behind_its_move(&model, &gate).await;
+        let (stop, answer) = a_stop_held_behind_its_move(&model, &gate).await;
+        assert!(
+            matches!(answer, Ok(RepriceAnswer::Fallback { .. })),
+            "{answer:?}"
+        );
         model.settle().await;
+        assert_eq!(
+            model.plan_leg_of(stop).map(|(_, leg)| leg.price),
+            Some(d(19800, 2))
+        );
+        assert!(model.holds_leg_at(bound_group(&model, "AMD"), 0, Leg::Stop, d(19800, 2)));
+        assert!(model.read_state().held().is_empty(), "an ask left held");
+
         model
             .reprice(stop, None, d(19700, 2), false, Actor::Human)
             .await
@@ -29922,46 +29733,60 @@ mod tests {
         assert_eq!(patched(&gate), [Some(d(19900, 2)), Some(d(19800, 2))]);
     }
 
-    /// A cancel while a reprice is out drops the asks held behind it and is
-    /// the last thing the venue hears. Before, the held price was sent once
-    /// the first resolved, beside the cancel.
+    /// A cancel, or a cancel-all, while a reprice is out drops the asks held behind it, each with
+    /// a frame, and is the last thing the venue hears. Before, the held price was sent once the
+    /// first resolved, beside the cancel, and cancel-all cleared it silently.
     #[tokio::test]
-    async fn a_cancel_drops_held_asks_and_lands_last() {
-        let dir = tempfile::tempdir().unwrap();
-        let (model, gate, id) = gated_limit(dir.path(), crate::arms::Refuses::Nothing).await;
-        let first = tokio::spawn({
-            let model = model.clone();
-            async move {
-                model
-                    .reprice(id, None, d(19900, 2), false, Actor::Human)
-                    .await
-            }
-        });
-        until_async("the PATCH reached the venue", || {
-            !gate.patches.lock().unwrap().is_empty()
-        })
-        .await;
-        let held = model
-            .reprice(id, None, d(19800, 2), false, Actor::Human)
+    async fn a_cancel_or_cancel_all_drops_held_asks_with_a_frame_and_lands_last() {
+        for all in [false, true] {
+            eprintln!("cancel-all: {all}");
+            let dir = tempfile::tempdir().unwrap();
+            let (model, gate, id) = gated_limit(dir.path(), crate::arms::Refuses::Nothing).await;
+            let first = tokio::spawn({
+                let model = model.clone();
+                async move {
+                    model
+                        .reprice(id, None, d(19900, 2), false, Actor::Human)
+                        .await
+                }
+            });
+            until_async("the PATCH reached the venue", || {
+                !gate.patches.lock().unwrap().is_empty()
+            })
             .await;
-        assert_eq!(held.ok(), Some(RepriceAnswer::Queued));
-        let mut heard = model.subscribe();
-        let cancel = tokio::spawn({
-            let model = model.clone();
-            async move { model.cancel(id).await }
-        });
-        until_closed(&model).await;
-        gate.open.add_permits(16);
-        let _ = first.await.unwrap();
-        cancel.await.unwrap().expect("the cancel lands");
-        model.settle().await;
-        assert_eq!(patched(&gate), [Some(d(19900, 2))]);
-        assert!(!model.is_working(id));
-        assert!(model.working().is_empty(), "{:?}", model.working());
-        assert_eq!(
-            held_dropped(&mut heard, &format!("orders/{id}")),
-            Some(format!("held reprice 198.00 dropped: {id} cancelled"))
-        );
+            let held = model
+                .reprice(id, None, d(19800, 2), false, Actor::Human)
+                .await;
+            assert_eq!(held.ok(), Some(RepriceAnswer::Queued));
+            let mut heard = model.subscribe();
+            let cancel = tokio::spawn({
+                let model = model.clone();
+                async move {
+                    if all {
+                        let all = model.cancel_all().await;
+                        assert_eq!(all.cancelled, [id], "{all:?}");
+                    } else {
+                        model.cancel(id).await.expect("the cancel lands");
+                    }
+                }
+            });
+            until_closed(&model).await;
+            gate.open.add_permits(16);
+            let _ = first.await.unwrap();
+            cancel.await.unwrap();
+            if !all {
+                model.settle().await;
+            }
+            assert_eq!(patched(&gate), [Some(d(19900, 2))], "cancel-all: {all}");
+            assert_eq!(
+                held_dropped(&mut heard, &format!("orders/{id}")),
+                Some(format!("held reprice 198.00 dropped: {id} cancelled")),
+                "cancel-all: {all}"
+            );
+            model.settle().await;
+            assert!(!model.is_working(id), "cancel-all: {all}");
+            assert!(model.working().is_empty(), "{:?}", model.working());
+        }
     }
 
     /// Until a cancel has closed a lane.
@@ -29986,45 +29811,6 @@ mod tests {
                 Err(_) => return said,
             }
         }
-    }
-
-    /// Cancel-all drops the asks held behind a reprice out, each with a frame.
-    /// Before, it cleared them silently.
-    #[tokio::test]
-    async fn cancel_all_frames_each_held_ask_it_drops() {
-        let dir = tempfile::tempdir().unwrap();
-        let (model, gate, id) = gated_limit(dir.path(), crate::arms::Refuses::Nothing).await;
-        let first = tokio::spawn({
-            let model = model.clone();
-            async move {
-                model
-                    .reprice(id, None, d(19900, 2), false, Actor::Human)
-                    .await
-            }
-        });
-        until_async("the PATCH reached the venue", || {
-            !gate.patches.lock().unwrap().is_empty()
-        })
-        .await;
-        let held = model
-            .reprice(id, None, d(19800, 2), false, Actor::Human)
-            .await;
-        assert_eq!(held.ok(), Some(RepriceAnswer::Queued));
-        let mut heard = model.subscribe();
-        let all = tokio::spawn({
-            let model = model.clone();
-            async move { model.cancel_all().await }
-        });
-        until_closed(&model).await;
-        gate.open.add_permits(16);
-        let _ = first.await.unwrap();
-        let all = all.await.unwrap();
-        assert_eq!(all.cancelled, [id], "{all:?}");
-        assert_eq!(patched(&gate), [Some(d(19900, 2))]);
-        assert_eq!(
-            held_dropped(&mut heard, &format!("orders/{id}")),
-            Some(format!("held reprice 198.00 dropped: {id} cancelled"))
-        );
     }
 
     /// [`gated_limit`]'s limit asked to 199, refused there, then to 198 while
@@ -30339,38 +30125,6 @@ mod tests {
         assert_eq!(
             plan_failure(&mut heard),
             Some(format!("{stop} is being cancelled"))
-        );
-    }
-
-    /// The fallback's order is on file once its place is
-    /// out, before the venue answers it. A cancel of it then claimed a lane of
-    /// its own and cancelled at once, and the ask held behind the fallback was
-    /// sent to it after the cancel. The order is in the fallback's lane before
-    /// its place: the cancel drops the held ask with a frame and lands last.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_cancel_on_a_fallbacks_order_while_its_place_is_out_waits_its_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let (gate, ops) = crate::arms::Refusing::gated(crate::arms::Refuses::HeldPlace);
-        gate.open.add_permits(1);
-        let model = launch(dir.path(), &ops).await;
-        let id = rest_limit(&model).await;
-        let (first, placed) = fallback_out(&model, &gate, id).await;
-        let mut heard = model.subscribe();
-        let cancel = tokio::spawn({
-            let model = model.clone();
-            async move { model.cancel(placed).await }
-        });
-        until_closed(&model).await;
-        gate.open.add_permits(16);
-        let _ = first.await.unwrap();
-        cancel.await.unwrap().expect("the cancel lands");
-        model.settle().await;
-        assert_eq!(patched(&gate), [Some(d(19900, 2))]);
-        assert!(!model.is_working(placed));
-        assert!(model.working().is_empty(), "{:?}", model.working());
-        assert_eq!(
-            held_dropped(&mut heard, &format!("orders/{id}")),
-            Some(format!("held reprice 198.00 dropped: {id} cancelled"))
         );
     }
 
@@ -30938,52 +30692,65 @@ mod tests {
         assert!(model.working().is_empty(), "{:?}", model.working());
     }
 
-    /// A cancel on the order a restore places, while its
-    /// place was out, took a lane of its own, and the ask held behind the
-    /// fallback was sent to the restore after the cancel. The restore joins
-    /// the lane before its place: the cancel drops the held ask and lands
-    /// last.
+    /// The order a fallback places, or a restore of the old terms once that place is refused, is
+    /// on file once its place is out, before the venue answers it. A cancel of it then claimed a
+    /// lane of its own and cancelled at once, and the ask held behind the fallback was sent to it
+    /// after the cancel. The order is in the fallback's lane before its place: the cancel drops
+    /// the held ask with a frame and lands last.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_cancel_on_a_restores_order_while_its_place_is_out_waits_its_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let (gate, ops) =
-            crate::arms::Refusing::gated(crate::arms::Refuses::HeldPlaceAt(d(19900, 2)));
-        gate.open.add_permits(1);
-        let model = launch(dir.path(), &ops).await;
-        let id = rest_limit(&model).await;
-        let (first, refused) = fallback_out(&model, &gate, id).await;
-        // The fallback's place is refused; the restore's then waits at the gate.
-        gate.open.add_permits(1);
-        let mut restore = None;
-        until_async("the restore folded", || {
-            let orders = model
-                .root
-                .read_model()
-                .account(ACCOUNT)
-                .expect("the account")
-                .orders;
-            restore = orders.into_keys().find(|o| ![id, refused].contains(o));
-            restore.is_some()
-        })
-        .await;
-        let restore = restore.expect("folded");
-        let mut heard = model.subscribe();
-        let cancel = tokio::spawn({
-            let model = model.clone();
-            async move { model.cancel(restore).await }
-        });
-        until_closed(&model).await;
-        gate.open.add_permits(16);
-        let _ = first.await.unwrap();
-        cancel.await.unwrap().expect("the cancel lands");
-        model.settle().await;
-        assert_eq!(patched(&gate), [Some(d(19900, 2))]);
-        assert!(!model.is_working(restore));
-        assert!(model.working().is_empty(), "{:?}", model.working());
-        assert_eq!(
-            held_dropped(&mut heard, &format!("orders/{id}")),
-            Some(format!("held reprice 198.00 dropped: {id} cancelled"))
-        );
+    async fn a_cancel_on_a_fallbacks_or_restores_order_while_its_place_is_out_waits_its_turn() {
+        for (case, refuses, restores) in [
+            ("the fallback", crate::arms::Refuses::HeldPlace, false),
+            (
+                "the restore",
+                crate::arms::Refuses::HeldPlaceAt(d(19900, 2)),
+                true,
+            ),
+        ] {
+            eprintln!("case: {case}");
+            let dir = tempfile::tempdir().unwrap();
+            let (gate, ops) = crate::arms::Refusing::gated(refuses);
+            gate.open.add_permits(1);
+            let model = launch(dir.path(), &ops).await;
+            let id = rest_limit(&model).await;
+            let (first, mut placed) = fallback_out(&model, &gate, id).await;
+            if restores {
+                // The fallback's place is refused; the restore's then waits at the gate.
+                let refused = placed;
+                gate.open.add_permits(1);
+                let mut restore = None;
+                until_async("the restore folded", || {
+                    let orders = model
+                        .root
+                        .read_model()
+                        .account(ACCOUNT)
+                        .expect("the account")
+                        .orders;
+                    restore = orders.into_keys().find(|o| ![id, refused].contains(o));
+                    restore.is_some()
+                })
+                .await;
+                placed = restore.expect("folded");
+            }
+            let mut heard = model.subscribe();
+            let cancel = tokio::spawn({
+                let model = model.clone();
+                async move { model.cancel(placed).await }
+            });
+            until_closed(&model).await;
+            gate.open.add_permits(16);
+            let _ = first.await.unwrap();
+            cancel.await.unwrap().expect("the cancel lands");
+            model.settle().await;
+            assert_eq!(patched(&gate), [Some(d(19900, 2))], "{case}");
+            assert!(!model.is_working(placed), "{case}");
+            assert!(model.working().is_empty(), "{case}: {:?}", model.working());
+            assert_eq!(
+                held_dropped(&mut heard, &format!("orders/{id}")),
+                Some(format!("held reprice 198.00 dropped: {id} cancelled")),
+                "{case}"
+            );
+        }
     }
 
     /// A cancel naming the fallback whose place the venue
@@ -31055,38 +30822,6 @@ mod tests {
             !frames.iter().any(|(_, f)| f.contains("nothing resting")),
             "{frames:?}"
         );
-    }
-
-    /// A claimed lane holds an ask while nothing of its claimer's is at the
-    /// venue yet.
-    #[tokio::test]
-    async fn an_owned_order_holds_an_ask_with_nothing_at_the_venue() {
-        let dir = tempfile::tempdir().unwrap();
-        let (model, gate, id) = gated_limit(dir.path(), crate::arms::Refuses::Nothing).await;
-        model.seat_lane(&[id], false);
-        let answer = model
-            .reprice(id, None, d(19800, 2), false, Actor::Human)
-            .await;
-        assert_eq!(answer.ok(), Some(RepriceAnswer::Queued));
-        assert!(patched(&gate).is_empty());
-        assert_eq!(model.read_state().held(), [((id, None), d(19800, 2))]);
-    }
-
-    /// An ask on an order a cancel is on is refused, neither sent nor held.
-    #[tokio::test]
-    async fn an_ask_on_an_order_being_cancelled_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let (model, gate, id) = gated_limit(dir.path(), crate::arms::Refuses::Nothing).await;
-        model.seat_lane(&[id], true);
-        let answer = model
-            .reprice(id, None, d(19800, 2), false, Actor::Human)
-            .await;
-        assert!(
-            matches!(answer, Err(TradingError::Refused(_))),
-            "{answer:?}"
-        );
-        assert!(patched(&gate).is_empty());
-        assert!(model.read_state().held().is_empty());
     }
 
     /// Arming reads only a draft on the plan's own symbol: one staged on
@@ -31183,43 +30918,49 @@ mod tests {
         );
     }
 
-    /// A sent line whose order and fallback both read ended stays while a
-    /// reprice of its order is still out: that reprice's own answer lands or
-    /// clears it. It goes once no reprice is out.
+    /// A sent ask whose order ended before any fold rested it — filled under
+    /// the replace — is over: its line goes. Before, it waited for a row that
+    /// would never rest. While a reprice of its order is still out it stays, for
+    /// that reprice's own answer to land or clear, and goes once none is.
     #[tokio::test]
-    async fn a_sent_line_stays_while_its_reprice_is_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model.stage(draft()).expect("a staged draft");
-        let id = model.place(false).await.expect("the resting limit places");
-        model.settle().await;
-        let row = model.order_row(id).expect("the limit rests");
-        model.cancel(id).await.expect("the cancel lands");
-        model.settle().await;
-        model.write().pending.insert(
-            id,
-            PendingReprice {
-                symbol: row.symbol.clone(),
-                intent_id: id,
-                fallback_id: taji_types::ids::mint("fallback"),
-                side: row.side,
-                exec: row.exec,
-                qty: row.qty,
-                price: d(20600, 2),
-            },
-        );
-        let lane = model.seat_lane(&[id], false);
-
-        model.settle().await;
-        assert_eq!(
-            model.pending_reprices().len(),
-            1,
-            "the line went under its reprice"
-        );
-
-        model.write().lanes.remove(&lane);
-        model.settle().await;
-        assert!(model.pending_reprices().is_empty());
+    async fn a_pending_line_whose_order_ended_goes_once_no_reprice_is_out() {
+        for reprice_out in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = model(dir.path()).await;
+            model.stage(draft()).expect("a staged draft");
+            let id = model.place(false).await.expect("the resting limit places");
+            model.settle().await;
+            let row = model.order_row(id).expect("the limit rests");
+            model.cancel(id).await.expect("the cancel lands");
+            model.settle().await;
+            model.write().pending.insert(
+                id,
+                PendingReprice {
+                    symbol: row.symbol.clone(),
+                    intent_id: id,
+                    fallback_id: taji_types::ids::mint("fallback"),
+                    side: row.side,
+                    exec: row.exec,
+                    qty: row.qty,
+                    price: d(20600, 2),
+                },
+            );
+            if reprice_out {
+                let lane = model.seat_lane(&[id], false);
+                model.settle().await;
+                assert_eq!(
+                    model.pending_reprices().len(),
+                    1,
+                    "the line went under its reprice"
+                );
+                model.write().lanes.remove(&lane);
+            }
+            model.settle().await;
+            assert!(
+                model.pending_reprices().is_empty(),
+                "a reprice was out: {reprice_out}"
+            );
+        }
     }
 
     /// Two keys that differ only in case never share a file on a
@@ -31302,24 +31043,45 @@ mod tests {
         );
     }
 
-    /// The ticket re-renders the trader's OWN word after a relaunch, which is
-    /// why the draft holds the session rather than the bool the venue speaks.
+    /// A relaunch gives the draft back: it tracks again, and the ticket re-renders the trader's
+    /// OWN session word, which is why the draft holds the session rather than the bool the venue
+    /// speaks. A draft spent on an order is not a draft: the relaunch must not offer the trade a
+    /// second time.
     #[tokio::test]
-    async fn the_drafts_session_survives_a_relaunch() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+    async fn a_draft_comes_back_on_a_relaunch_unless_it_was_spent() {
+        let mut overnight = draft();
+        overnight.session = Some(EquitySession::H24);
+        for (case, staged, spent) in [
+            ("a tracked one", tracking(Track::Ask), false),
+            ("an overnight one", overnight, false),
+            ("a spent one", draft(), true),
+        ] {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+            let (track, session) = (staged.track, staged.session);
 
-        let first = launch(dir.path(), &ops).await;
-        let mut staged = draft();
-        staged.session = Some(EquitySession::H24);
-        first.stage(staged).expect("the draft seats");
-        drop(first);
+            let first = launch(dir.path(), &ops).await;
+            first.stage(staged).expect("the draft seats");
+            if spent {
+                first.spend_draft("AMD");
+            }
+            drop(first);
 
-        let second = launch(dir.path(), &ops).await;
-        assert_eq!(
-            second.draft().expect("the draft came back").session,
-            Some(EquitySession::H24)
-        );
+            let second = launch(dir.path(), &ops).await;
+            if spent {
+                assert_eq!(
+                    second.read(&format!("trading/{ACCOUNT}/draft")),
+                    Some(Value::Null),
+                    "{case}"
+                );
+                continue;
+            }
+            let back = second.draft().expect("the draft came back");
+            assert_eq!(back.track, track, "{case}");
+            if session.is_some() {
+                assert_eq!(back.session, session, "{case}");
+            }
+        }
     }
 
     /// A draft write that fails leaves the draft on disk whole, not half of the
@@ -31339,25 +31101,6 @@ mod tests {
         changed.session = Some(EquitySession::H24);
         model.stage(changed).expect("the edit seats on screen");
         assert_eq!(std::fs::read(&file).unwrap(), whole);
-    }
-
-    /// A draft spent on an order is not a draft: the relaunch must not offer
-    /// the trade a second time.
-    #[tokio::test]
-    async fn a_spent_draft_does_not_come_back() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-
-        let first = launch(dir.path(), &ops).await;
-        first.stage(draft()).expect("the draft seats");
-        first.spend_draft("AMD");
-        drop(first);
-
-        let second = launch(dir.path(), &ops).await;
-        assert_eq!(
-            second.read(&format!("trading/{ACCOUNT}/draft")),
-            Some(Value::Null),
-        );
     }
 
     // ── what the venue holds and we did not place ───────────────────────
@@ -31526,38 +31269,6 @@ mod tests {
         );
     }
 
-    /// The definition, from the other side: an order THIS root placed is listed
-    /// by the same venue on the next boot and is never foreign, because the
-    /// replayed ack names its venue id.
-    #[tokio::test]
-    async fn our_own_acked_order_is_never_venue_held() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-
-        let first = launch(dir.path(), &ops).await;
-        first.stage(draft()).expect("the draft seats");
-        let id = first.place(false).await.expect("the limit rests");
-        drop(first);
-
-        let second = launch(dir.path(), &ops).await;
-        assert_eq!(
-            second.orders().len(),
-            1,
-            "our own row survives the relaunch"
-        );
-        assert!(
-            second.venue_orders().is_empty(),
-            "our ack names it: {:?}",
-            second.venue_orders(),
-        );
-        assert!(
-            second
-                .read(&format!("trading/{ACCOUNT}/orders/{id}"))
-                .is_some(),
-            "and it still reads by its intent id",
-        );
-    }
-
     /// The kinds journaled for `intent_id`, in order.
     async fn kinds_for(model: &TradingModel, intent_id: Uuid) -> Vec<&'static str> {
         use stadium::journal::Journal;
@@ -31582,9 +31293,11 @@ mod tests {
     }
 
     /// (a) A reprice by the venue's id mints one intent acked under it; a
-    /// second act on either id answers the same intent.
+    /// second act on either id answers the same intent. The adopted order's row
+    /// says so, and a draft may not replace it: a cancel-and-place would drop
+    /// the venue's terms Taji does not model.
     #[tokio::test]
-    async fn adopt_by_reprice_mints_one_intent_the_next_acts_reuse() {
+    async fn an_adopted_order_reads_adopted_and_is_one_intent_the_next_acts_reuse() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
         let model = launch(dir.path(), &ops).await;
@@ -31596,6 +31309,17 @@ mod tests {
             .adopt_venue_order(&foreign, Actor::Human)
             .await
             .expect("a plain limit adopts");
+        let Some(Order::Placed(node)) = model.order(&id.to_string()) else {
+            panic!("the adopted order is ours")
+        };
+        assert!(node.adopted, "{node:?}");
+        assert_eq!(
+            model.unreplaceable(id, "AMD"),
+            Some(format!(
+                "{id} was placed outside Taji; reprice it, or cancel it"
+            ))
+        );
+
         model
             .reprice(id, None, d(201, 0), false, Actor::Human)
             .await
@@ -31647,32 +31371,6 @@ mod tests {
         );
         assert_eq!(kinds.last(), Some(&"OrderTerminated"), "{kinds:?}");
         assert!(model.orders().is_empty(), "{:?}", model.orders());
-    }
-
-    /// An adopted order's row says so, and a draft may not replace it: a
-    /// cancel-and-place would drop the venue's terms Taji does not model.
-    #[tokio::test]
-    async fn an_adopted_order_reads_adopted_and_refuses_a_draft_replace() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let (_sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-        let model = launch(dir.path(), &ops).await;
-        let foreign = foreign_limit(&model, "AMD").await;
-        model.root.sighted(ACCOUNT).await.expect("a pass");
-        let id = model
-            .adopt_venue_order(&foreign, Actor::Human)
-            .await
-            .expect("a plain limit adopts");
-
-        let Some(Order::Placed(node)) = model.order(&id.to_string()) else {
-            panic!("the adopted order is ours")
-        };
-        assert!(node.adopted, "{node:?}");
-        assert_eq!(
-            model.unreplaceable(id, "AMD"),
-            Some(format!(
-                "{id} was placed outside Taji; reprice it, or cancel it"
-            ))
-        );
     }
 
     /// (b) The venue fills an adopted order: the fill is ours, no break.
@@ -32021,10 +31719,11 @@ mod tests {
         );
     }
 
-    /// `Marks` prices the book alone: a tick moves the held row's mark and
+    /// `Marks` prices the book alone: a tick moves the held row's mark, with
+    /// what it implies and the second it is as of on the account node, and
     /// never what an order is composed or gated against.
     #[tokio::test]
-    async fn marks_never_move_spot_or_ref_price() {
+    async fn marks_price_the_account_nodes_row_and_never_spot_or_ref_price() {
         let dir = tempfile::tempdir().unwrap();
         let model = model(dir.path()).await;
         model
@@ -32041,6 +31740,20 @@ mod tests {
         assert_eq!(model.book()[0].mark, Some(d(25_000, 2)), "the book moved");
         assert_eq!(model.spot("AMD"), spot);
         assert_eq!(model.ref_price("AMD", false).await.unwrap().0, priced);
+
+        let node = model.read(&format!("trading/{ACCOUNT}/account")).unwrap();
+        let row = &node["positions"][0];
+        let basis: Decimal = row["basis"].as_str().unwrap().parse().unwrap();
+        assert_eq!(row["mark"], "250.00", "{row}");
+        assert_eq!(
+            row["unrealized"],
+            ((d(25_000, 2) - basis) * d(100, 0)).to_string(),
+            "{row}"
+        );
+        assert_eq!(row["as_of"], "2026-09-21T14:13:20Z", "{row}");
+        assert_eq!(row["tick"], "0.01", "{row}");
+        assert_eq!(row["pnl_per_point"], "100", "{row}");
+        assert!(row["pct"].is_string() && row["ticks"].is_string(), "{row}");
     }
 
     /// A watched symbol no book holds is fed while any guard lives, and its
@@ -32470,58 +32183,6 @@ mod tests {
         }
     }
 
-    /// A store-fallback close may be days old: it prices the row dated and
-    /// stale, and a pane's spot, which no time dates, never does.
-    #[tokio::test]
-    async fn a_stored_close_marks_the_row_stale_and_a_pane_spot_never() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model
-            .place_at_market(&item("equity:AMD"), Side::Buy, d(100, 0), false)
-            .await
-            .expect("the sim fills at market");
-        model.marks().sync();
-        model.marks().set("AMD", d(19_000, 2), 1_790_000_000, true);
-        model.mark("AMD", d(21_500, 2), taji_types::clock::now());
-        let row = model.book().remove(0);
-        assert_eq!(
-            (row.mark, row.as_of, row.liveness),
-            (
-                Some(d(19_000, 2)),
-                Some(1_790_000_000),
-                Some(taji_types::LivenessState::Stale)
-            )
-        );
-    }
-
-    /// A held symbol no pane shows reads `Marks`' close on the account node,
-    /// with what it implies and the second it is as of.
-    #[tokio::test]
-    async fn marks_price_the_account_nodes_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = model(dir.path()).await;
-        model
-            .place_at_market(&item("equity:AMD"), Side::Buy, d(100, 0), false)
-            .await
-            .expect("the sim fills at market");
-        model.marks().sync();
-        model.marks().tick("AMD", d(25_000, 2), 1_790_000_000);
-
-        let node = model.read(&format!("trading/{ACCOUNT}/account")).unwrap();
-        let row = &node["positions"][0];
-        let basis: Decimal = row["basis"].as_str().unwrap().parse().unwrap();
-        assert_eq!(row["mark"], "250.00", "{row}");
-        assert_eq!(
-            row["unrealized"],
-            ((d(25_000, 2) - basis) * d(100, 0)).to_string(),
-            "{row}"
-        );
-        assert_eq!(row["as_of"], "2026-09-21T14:13:20Z", "{row}");
-        assert_eq!(row["tick"], "0.01", "{row}");
-        assert_eq!(row["pnl_per_point"], "100", "{row}");
-        assert!(row["pct"].is_string() && row["ticks"].is_string(), "{row}");
-    }
-
     /// A held mark's tick announces `account` within the window, a burst once,
     /// and a tick on a symbol the book does not hold never.
     #[tokio::test]
@@ -32609,7 +32270,9 @@ mod tests {
 
     /// A hub mark's row says how live it is: `live` fresh off a live feed,
     /// `delayed` off a feed stating a lag, `stale` past that lag or off the
-    /// store; its price is unchanged.
+    /// store; its price is unchanged. A store-fallback close may be days old: it
+    /// prices the row dated and stale, and a pane's spot, which no time dates,
+    /// never does.
     #[tokio::test]
     async fn a_marks_row_says_how_live_it_is() {
         let dir = tempfile::tempdir().unwrap();
@@ -32619,6 +32282,19 @@ mod tests {
             .await
             .expect("the sim fills at market");
         model.marks().sync();
+
+        model.marks().set("AMD", d(19_000, 2), 1_790_000_000, true);
+        model.mark("AMD", d(21_500, 2), taji_types::clock::now());
+        let stored = model.book().remove(0);
+        assert_eq!(
+            (stored.mark, stored.as_of, stored.liveness),
+            (
+                Some(d(19_000, 2)),
+                Some(1_790_000_000),
+                Some(taji_types::LivenessState::Stale)
+            )
+        );
+
         let row =
             || model.read(&format!("trading/{ACCOUNT}/account")).unwrap()["positions"][0].clone();
         let now = taji_types::clock::now().as_second();
