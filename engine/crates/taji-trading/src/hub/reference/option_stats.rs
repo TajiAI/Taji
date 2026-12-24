@@ -483,9 +483,11 @@ mod tests {
 
     /// One provider's day: both sides give the ratios, its `iv` over the 251
     /// days before it ranks and places; each derived row names `price`, and
-    /// is knowable at the latest of its inputs.
+    /// is knowable at the latest of its inputs. A stated figure is never
+    /// derived over: a stated ratio and rank stand, and a stated 52-week IV
+    /// range ranks without the daily series.
     #[test]
-    fn one_providers_rows_give_its_ranks_and_ratios() {
+    fn one_providers_rows_give_the_ranks_and_ratios_it_does_not_state() {
         let today = vec![
             row(START, Stat::CallVolume, "400"),
             row(START, Stat::PutVolume, "500"),
@@ -522,12 +524,7 @@ mod tests {
             ),
             (None, None)
         );
-    }
 
-    /// A stated figure is never derived over: a stated ratio and rank stand,
-    /// and a stated 52-week IV range ranks without the daily series.
-    #[test]
-    fn a_stated_figure_beats_a_derived_one() {
         let today = vec![
             row(START, Stat::CallVolume, "400"),
             row(START, Stat::PutVolume, "500"),

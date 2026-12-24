@@ -733,8 +733,10 @@ mod tests {
             .await;
     }
 
+    /// An index's option flow is both its roots' prints, ascending, each id once
+    /// and none canceled, read back from the earlier of `to` and now.
     #[tokio::test]
-    async fn option_flow_unions_both_roots_and_drops_canceled_prints() {
+    async fn option_flow_is_both_roots_prints_back_from_the_earlier_of_to_and_now() {
         let server = MockServer::start().await;
         let mut canceled = trade("c", "SPX261218C00100000", "2026-12-11T14:59:00Z");
         canceled["canceled"] = json!(true);
@@ -795,11 +797,7 @@ mod tests {
             DataProduct::OptionFlow,
             filled(&rows),
         );
-    }
 
-    #[tokio::test]
-    async fn option_flow_starts_its_cursor_at_the_earlier_of_to_and_now() {
-        let server = MockServer::start().await;
         Mock::given(path("/api/option-trades"))
             .and(query_param("older_than", (NOW * 1000).to_string()))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
@@ -812,7 +810,7 @@ mod tests {
             ..unit(DataProduct::OptionFlow, InstrumentClass::Option, "SPY")
         };
         let body = answer(&client(&server), &ask, NOW).await.unwrap();
-        assert_eq!(body["rows"], json!([]));
+        assert_eq!(body["rows"], json!([]), "a `to` past now");
     }
 
     fn contract(symbol: &str) -> Value {
@@ -824,8 +822,14 @@ mod tests {
                "last_tape_time": "2026-12-11T14:59:00Z"})
     }
 
+    /// An index's chain is its monthly root's and its weekly's in one body, a
+    /// contract both list once.
     #[tokio::test]
-    async fn a_chain_unions_both_roots_into_one_body() {
+    async fn a_chain_unions_an_indexs_two_roots_into_one_body() {
+        assert_eq!(roots("SPX"), ["SPX", "SPXW"]);
+        assert_eq!(roots("NDX"), ["NDX", "NDXP"]);
+        assert_eq!(roots("SPY"), ["SPY"]);
+
         let server = MockServer::start().await;
         let monthly = contract("SPX261218C00100000");
         let mut nulls = contract("SPX261218P00100000");
@@ -964,8 +968,11 @@ mod tests {
                "put_open_interest": "4000", "bullish_premium": "1.0"})
     }
 
+    /// Statistics are each day's IV and stated volumes and open interest inside
+    /// the span, the latest day's for a point ask; UW holding no volumes, the
+    /// IV alone.
     #[tokio::test]
-    async fn statistics_are_one_iv_row_a_day_inside_the_span() {
+    async fn statistics_are_each_days_iv_and_stated_totals_inside_the_span() {
         let server = MockServer::start().await;
         // Newest first, a string and a null among the integers, one day outside.
         Mock::given(path("/api/stock/SPY/options-volume"))
@@ -1050,27 +1057,24 @@ mod tests {
         assert_eq!(got[0].price.map(|d| d.to_string()), Some("0.30".into()));
         assert_eq!(got[1].stat, Some(Stat::CallVolume));
         assert_eq!(got[1].ts_event, midnight("2026-12-10") * NS);
-    }
 
-    #[tokio::test]
-    async fn an_empty_options_volume_is_no_volume_rows() {
-        let server = MockServer::start().await;
-        Mock::given(path("/api/stock/SPY/iv-rank"))
+        Mock::given(path("/api/stock/QQQ/iv-rank"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [
                 day("2026-12-10", "0.30")]})))
             .mount(&server)
             .await;
-        Mock::given(path("/api/stock/SPY/options-volume"))
+        Mock::given(path("/api/stock/QQQ/options-volume"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
             .mount(&server)
             .await;
-        let ask = unit(DataProduct::Statistics, InstrumentClass::Equity, "SPY");
-        let body = answer(&client(&server), &ask, NOW).await.unwrap();
-        assert_eq!(body["rows"].as_array().unwrap().len(), 1);
+        let bare = unit(DataProduct::Statistics, InstrumentClass::Equity, "QQQ");
+        let body = answer(&c, &bare, NOW).await.unwrap();
+        assert_eq!(body["rows"].as_array().unwrap().len(), 1, "no volumes");
     }
 
     /// `plan` holds the words of a plan's refusal, `None` a read that falls
-    /// through to the next provider; a read of no route is refused unsent.
+    /// through to the next provider; a read of no route is refused unsent. A
+    /// rate limit keeps its wait, and any other refusal is the vendor's.
     #[tokio::test]
     async fn a_refusal_on_any_route_refuses_the_read_as_the_hub_routes_it() {
         let old_tape = Unit {
@@ -1159,10 +1163,7 @@ mod tests {
                 _ => panic!("{case}: {got:?}"),
             }
         }
-    }
 
-    #[test]
-    fn refusals_route_as_the_hub_reads_them() {
         assert!(matches!(
             trading(UwError::RateLimited { retry_after_s: 2 }),
             VendorError::RateLimited {
@@ -1177,13 +1178,6 @@ mod tests {
             trading(UwError::Unreachable("down".into())),
             VendorError::Vendor(_)
         ));
-    }
-
-    #[test]
-    fn index_roots_add_their_weeklies() {
-        assert_eq!(roots("SPX"), ["SPX", "SPXW"]);
-        assert_eq!(roots("NDX"), ["NDX", "NDXP"]);
-        assert_eq!(roots("SPY"), ["SPY"]);
     }
 
     #[tokio::test]

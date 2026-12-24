@@ -288,8 +288,10 @@ mod tests {
     /// marks its buy a cluster and the earlier two are not; the same buys
     /// with the first trader accepted last mark no row known before that
     /// acceptance, nor its own (its 30 days end before the others traded).
+    /// The summary counts the buyers of a cluster of four; three a month
+    /// before `at` are no cluster of the last 30 days.
     #[test]
-    fn a_cluster_counts_only_buys_known_by_the_row() {
+    fn a_cluster_is_marked_and_its_buyers_counted_off_buys_known_by_then() {
         let buy = |who: &str, date: &str, accepted: &str| {
             let lines = json!([line(date, "P", "10", false, Some("1"), "20")]);
             filing(&format!("{who}{date}"), accepted, (who, who), lines)
@@ -326,16 +328,7 @@ mod tests {
             buy("3", "2026-09-20", "2026-09-21 17:00:00"),
         ]);
         assert!(one.iter().all(|r| r.cluster == Some(false)));
-    }
 
-    /// Four insiders' buys within 30 days: the summary counts the cluster's
-    /// buyers; three a month before `at` are no cluster of the last 30 days.
-    #[test]
-    fn the_summary_counts_a_clusters_buyers() {
-        let buy = |who: &str, date: &str, accepted: &str| {
-            let lines = json!([line(date, "P", "10", false, Some("1"), "20")]);
-            filing(&format!("{who}{date}"), accepted, (who, who), lines)
-        };
         let summary_at = |filings: Vec<Value>, at: &str| {
             let body = json!({ "symbol": "AAPL", "filings": filings });
             let at = taji_plugin::vendor::filings::accepted_utc(at).unwrap();

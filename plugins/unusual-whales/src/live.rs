@@ -445,8 +445,11 @@ mod tests {
         json!([format!("option_trades:{root}"), {"id": id, "option_symbol": "XYZ261218C00100000"}])
     }
 
+    /// One socket carries each held channel: joined, acked, its prints its
+    /// consumer's alone. A refused join ends its channel and no other, the
+    /// socket closes once none is held, and the next subscription opens another.
     #[tokio::test(start_paused = true)]
-    async fn a_channel_is_joined_and_its_prints_heard_after_the_ack() {
+    async fn one_socket_carries_each_channel_until_it_is_refused_or_none_is_held() {
         let (stream, queue) = queued();
         let mut server = listen(&queue);
         let mut spy = stream.subscribe("SPY");
@@ -462,6 +465,28 @@ mod tests {
         };
         assert_eq!(payload["id"], "a");
         assert!(matches!(qqq.recv().await, Ok(Heard::Print(p)) if p["id"] == "b"));
+
+        let mut dia = stream.subscribe("DIA");
+        assert_eq!(server.hears().await, joined("DIA"));
+        server.say(json!(["option_trades:DIA", {"response": "not entitled", "status": "error"}]));
+        server.say(print("QQQ", "d"));
+        assert_eq!(
+            dia.recv().await,
+            Ok(Heard::Refused(
+                "unusual-whales: option_trades:DIA refused: not entitled".into()
+            ))
+        );
+        assert!(
+            matches!(qqq.recv().await, Ok(Heard::Print(p)) if p["id"] == "d"),
+            "the refusal ends DIA alone"
+        );
+
+        // `dia` lives on: a refused channel keeps no socket open.
+        drop((spy, qqq));
+        assert!(server.heard.recv().await.is_none(), "the client let go");
+        let mut second = listen(&queue);
+        let _spy = stream.subscribe("SPY");
+        assert_eq!(second.hears().await, joined("SPY"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -487,25 +512,6 @@ mod tests {
             .push_back(Err(SendError::Handshake(400)));
         let mut spy = stream.subscribe("SPY");
         assert!(matches!(spy.recv().await, Ok(Heard::Lapsed(why)) if why.contains("(400)")));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_refused_join_ends_that_channel_alone() {
-        let (stream, queue) = queued();
-        let mut server = listen(&queue);
-        let mut spy = stream.subscribe("SPY");
-        let mut qqq = stream.subscribe("QQQ");
-        server.hears().await;
-        server.hears().await;
-        server.say(json!(["option_trades:SPY", {"response": "not entitled", "status": "error"}]));
-        server.say(print("QQQ", "b"));
-        assert_eq!(
-            spy.recv().await,
-            Ok(Heard::Refused(
-                "unusual-whales: option_trades:SPY refused: not entitled".into()
-            ))
-        );
-        assert!(matches!(qqq.recv().await, Ok(Heard::Print(p)) if p["id"] == "b"));
     }
 
     /// Silence is a ping, then a drop once no pong answers it.
@@ -540,18 +546,5 @@ mod tests {
                 "{case}"
             );
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_socket_closes_once_no_channel_is_held() {
-        let (stream, queue) = queued();
-        let mut first = listen(&queue);
-        let spy = stream.subscribe("SPY");
-        assert_eq!(first.hears().await, joined("SPY"));
-        drop(spy);
-        assert!(first.heard.recv().await.is_none(), "the client let go");
-        let mut second = listen(&queue);
-        let _spy = stream.subscribe("SPY");
-        assert_eq!(second.hears().await, joined("SPY"));
     }
 }
