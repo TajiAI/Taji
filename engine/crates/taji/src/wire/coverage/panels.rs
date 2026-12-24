@@ -333,7 +333,7 @@ pub const PANELS: &[Panel] = &[
         #[cfg(test)]
         title: "Order ticket",
         #[cfg(test)]
-        files: &["trade/Ticket.tsx"],
+        files: &["trade/Ticket.tsx", "shell/Approvals.tsx"],
         reads: &[(DataProduct::Quotes, ANY), (DataProduct::Chains, &[Opt])],
         page: None,
     },

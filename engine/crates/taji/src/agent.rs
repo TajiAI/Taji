@@ -3136,7 +3136,8 @@ impl Agent {
     /// pick, one of the options the card was sent with; for a question
     /// `{session, request, action, content?}`, `action` `accept`, `decline` or
     /// `cancel`, `content` an object only with `accept`. An order allowed once its
-    /// card has ended is 409 `state`, the agent told no.
+    /// card has ended, or the position it showed has [`moved`], is 409 `state`, the
+    /// agent told no. Blocks on that read, off the lock.
     pub fn answer(&self, body: CardAnswer) -> Reply {
         let Some((_, chat)) = self.open(&body.session) else {
             return Reply::refusal(Code::Session, "no such session");
@@ -3157,25 +3158,32 @@ impl Agent {
         }) else {
             return Reply::refusal(Code::BadAsk, "option is one of the card's options");
         };
+        let card = asked.card.clone();
+        drop(pending);
         let of_kind = |kind: &str| {
-            (asked.card["options"].as_array().into_iter().flatten())
+            (card["options"].as_array().into_iter().flatten())
                 .filter(|one| one["kind"].as_str().is_some_and(|k| k.starts_with(kind)))
                 .filter_map(|one| one["optionId"].as_str())
                 .collect::<Vec<_>>()
         };
-        let ends = &asked.card["acts"]["ends"];
-        let missed = (ends["missed"].as_str())
-            .filter(|_| {
-                let now = taji_types::clock::now().as_second();
-                of_kind("allow").contains(&option)
-                    && ends["at"].as_i64().is_some_and(|at| at <= now)
-            })
-            .map(str::to_string);
+        let (acts, input) = (&card["acts"], input_of(chat.agent, &card["toolCall"]));
+        let ended = || {
+            let now = taji_types::clock::now().as_second();
+            (acts["ends"]["missed"].as_str())
+                .filter(|_| acts["ends"]["at"].as_i64().is_some_and(|at| at <= now))
+                .map(str::to_string)
+        };
+        let missed = (of_kind("allow").contains(&option))
+            .then(|| moved(acts, input, self.kernel.clone()).or_else(ended))
+            .flatten();
         let picked = match missed {
             Some(_) => of_kind("reject").first().map(|no| (*no).to_string()),
             None => Some(option.to_string()),
         };
-        let asked = pending.remove(request).expect("held above");
+        // Answered or cancelled while its position was read.
+        let Some(asked) = held.pending.lock().expect("pending lock").remove(request) else {
+            return Reply::refusal(Code::Request, "no such request");
+        };
         let answer = match &picked {
             Some(option) => json!({ "outcome": { "outcome": "selected", "optionId": option } }),
             None => asked.cancelled(),
@@ -4560,6 +4568,15 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
                     let ends = Ends::of(Some(kind), taji_types::clock::now().as_second());
                     acts["ends"] = json!({ "at": ends.at, "missed": ends.missed("allowed") });
                 }
+                if let Some(built) = &order.built {
+                    let reduces = built.stands.reduces(&built.kind);
+                    if !reduces.is_empty() {
+                        acts["reduces"] = json!(reduces);
+                    }
+                }
+                if let Some(net) = order.closes {
+                    acts["closes"] = json!(net);
+                }
                 acts["order"] = json!(order);
             }
             None => {
@@ -4580,6 +4597,56 @@ fn acts_of(agent: &str, tool: &str, call: &Value, kernel: Arc<Kernel>) -> Option
         json!(figures.unwrap_or_else(|| stakes::of_act(target, &input["body"], side, "")));
     acts["waits"] = json!(waits);
     Some(acts)
+}
+
+/// Why the order of a card allowed now is not sent: the position its `acts`
+/// showed it reduce or close is no longer that one, or cannot be read. `None`
+/// where it stands, and for a card that showed neither. Waits on the kernel:
+/// call it off every lock.
+fn moved(acts: &Value, input: &Value, kernel: Arc<Kernel>) -> Option<String> {
+    let reduced: Vec<&str> = (acts["reduces"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
+    let closed: Option<Decimal> = acts["closes"].as_str().and_then(|net| net.parse().ok());
+    if reduced.is_empty() && closed.is_none() {
+        return None;
+    }
+    let asked = input.clone();
+    let now = off_reader(RESOLVE_WITHIN, move || order_of(&asked, &*kernel)).flatten();
+    let now = now.unwrap_or_default();
+    let on = now.account.as_deref().unwrap_or_default();
+    let why = match (&now.built, now.closes, closed) {
+        (Some(built), ..) => {
+            let still = built.stands.reduces(&built.kind);
+            let gone = (reduced.iter()).find(|symbol| !still.iter().any(|now| now == *symbol))?;
+            let moves = built.stands.moves.iter().flatten();
+            let legs = taji_trading::order_legs(&built.kind);
+            match (legs.iter().zip(moves)).find(|((leg, _), _)| leg.id() == *gone) {
+                Some((_, to)) => format!(
+                    "{gone} on {on} is now {}: {}this would take it to {}, not reduce it as shown",
+                    to.held.normalize(),
+                    if to.working.is_empty() {
+                        ""
+                    } else {
+                        "with what already works on it, "
+                    },
+                    to.after().normalize()
+                ),
+                None => format!("What is held of {gone} on {on} is not known now"),
+            }
+        }
+        (None, Some(net), Some(shown)) if net == shown => return None,
+        (None, Some(net), Some(shown)) => {
+            let symbol = now.legs.first().map_or("", |leg| leg.symbol.as_str());
+            let (net, shown) = (net.normalize(), shown.normalize());
+            format!("{symbol} on {on} is now {net}, not {shown} as shown")
+        }
+        _ => {
+            let said = (now.said.as_deref()).unwrap_or("Taji could not read it in time");
+            format!("This is no longer the order its card showed ({said})")
+        }
+    };
+    Some(format!("{why}; nothing was sent"))
 }
 
 /// A kernel that answers nothing, for an [`Agent`] no kernel built.
@@ -4629,6 +4696,9 @@ struct CardOrder {
     /// The draft that order is, for a `draft/place`.
     #[serde(skip)]
     built: Option<Box<crate::wire::Built>>,
+    /// The signed net a close or a reverse closes.
+    #[serde(skip)]
+    closes: Option<Decimal>,
 }
 
 /// One leg: its instrument's id (`MSFT`, `SPY261016P00500000`), whether it
@@ -5280,6 +5350,8 @@ fn closing(
     order: &mut CardOrder,
 ) -> Result<(), String> {
     let held = held(account, symbol, kernel)?;
+    order.kind = crate::wire::closing_kind(&held.item, held.net);
+    order.closes = Some(held.net);
     order.withdraws = working(account, kernel, |row| match row {
         taji_trading::Order::Placed(placed) => placed.item.to_string() == held.item,
         taji_trading::Order::Held(row) => row.kind.item().to_string() == held.item,
@@ -8417,6 +8489,136 @@ cat >> '{log}'"#,
         }
     }
 
+    /// An allow is held to the position its card showed: an order said to reduce it that no longer
+    /// does, and a close or a reverse of another net, send nothing and say why, the agent told no.
+    #[cfg(unix)]
+    #[test]
+    fn an_allow_is_held_to_the_position_its_card_showed() {
+        let host = Host::new(true, true, "exit 1").with_cli("codex");
+        // What is held, and what a sell already working has left.
+        let book = Arc::new(Mutex::new((0i64, None::<i64>)));
+        let answering = Arc::new(std::sync::OnceLock::<Arc<Chat>>::new());
+        let agent = host.agent(tempfile::tempdir().unwrap().keep()).kernel({
+            let (book, answering) = (book.clone(), answering.clone());
+            move |method: &str, path: &str, _: &Value| {
+                // An answer that kept its cards locked across this read would never have it.
+                if let Some(chat) = answering.get() {
+                    drop(chat.held.pending.lock().unwrap());
+                }
+                let (net, working) = *book.lock().unwrap();
+                let answer = match (method, path) {
+                    ("GET", "/read/link/accounts") => {
+                        json!([{ "id": "a1", "brokerage": "alpaca", "approvals": false }])
+                    }
+                    ("GET", "/read/trading/a1/account") => {
+                        json!({ "positions": [position("AAPL", net)] })
+                    }
+                    ("POST", "/verb/trading/a1/draft/build") => {
+                        let mut build = built(draft("AAPL", Side::Sell, 100, 185));
+                        let working: Vec<_> = working.iter().map(i64::to_string).collect();
+                        build["stands"]["moves"] = json!([{ "held": net.to_string(),
+                            "side": "Sell", "qty": "100", "working": working }]);
+                        build
+                    }
+                    _ => return (404, json!({ "reason": "no such node" })),
+                };
+                (200, answer)
+            }
+        });
+        let codex = &ADAPTERS[1];
+        let (child, group) = fake(&format!("{}\ncat >/dev/null", init(pinned(codex).unwrap())));
+        let conn = Arc::new(
+            Conn::open(codex, child, group, Stamper::booted(), untitled()).expect("initialized"),
+        );
+        let chat = Chat::new(
+            "c1",
+            "d1",
+            "d1",
+            codex,
+            &Stamper::booted(),
+            Arc::default(),
+            None,
+        );
+        (conn.chats.lock().unwrap()).insert("c1".into(), Arc::clone(&chat));
+        *agent.conn.lock().unwrap() = Some(Arc::clone(&conn));
+        assert!(answering.set(Arc::clone(&chat)).is_ok());
+
+        let flat = "This is no longer the order its card showed (nothing is held on AAPL)";
+        for (route, shown, now, why) in [
+            (
+                "draft/place",
+                (100, None),
+                (40, None),
+                Some("AAPL on a1 is now 40: this would take it to -60, not reduce it as shown"),
+            ),
+            (
+                "draft/place",
+                (100, None),
+                (100, Some(30)),
+                Some(
+                    "AAPL on a1 is now 100: with what already works on it, this would take it to -30, not reduce it as shown",
+                ),
+            ),
+            ("draft/place", (100, None), (140, None), None),
+            // Its card said it opens a short.
+            ("draft/place", (40, None), (0, None), None),
+            (
+                "positions/AAPL/close",
+                (100, None),
+                (40, None),
+                Some("AAPL on a1 is now 40, not 100 as shown"),
+            ),
+            (
+                "positions/AAPL/reverse",
+                (100, None),
+                (-100, None),
+                Some("AAPL on a1 is now -100, not 100 as shown"),
+            ),
+            ("positions/AAPL/close", (100, None), (0, None), Some(flat)),
+            ("positions/AAPL/close", (100, None), (100, None), None),
+        ] {
+            let what = format!("{route}, {shown:?} shown, now {now:?}");
+            *book.lock().unwrap() = shown;
+            let route = format!("verb/trading/a1/{route}");
+            let call = json!({ "toolCallId": "t1", "_meta": { "is_mcp_tool_call": true },
+                "rawInput": { "server": "taji", "tool": "order",
+                    "arguments": { "route": route, "body": { "rev": "r1" } } } });
+            let options = json!([{ "optionId": "yes", "kind": "allow_once" },
+                { "optionId": "no", "kind": "reject_once" }]);
+            let responder = Responder {
+                rpc: Arc::clone(&conn.rpc),
+                id: json!(1),
+                said: std::convert::identity,
+            };
+            chat.permission(
+                &json!({ "toolCall": call, "options": options }),
+                responder,
+                None,
+                agent.kernel.clone(),
+            );
+            let cards = kept_of(&agent, "c1", "permission");
+            let request = cards.last().expect("a card")["request"].clone();
+            *book.lock().unwrap() = now;
+            let answer = agent.answer(asked!({
+                "session": "c1", "request": request, "option": "yes" }));
+            let mut told = json!({ "request": request, "option": "yes" });
+            match why {
+                None => assert_eq!(answer.status, 200, "{what}: {}", body(&answer)),
+                Some(why) => {
+                    let why = format!("{why}; nothing was sent");
+                    assert_eq!(
+                        (answer.status, body(&answer)),
+                        (409, json!({ "error": "state", "reason": why })),
+                        "{what}"
+                    );
+                    (told["option"], told["missed"]) = (json!("no"), json!(why));
+                }
+            }
+            let answered = kept_of(&agent, "c1", "answered");
+            assert_eq!(answered.last(), Some(&told), "{what}");
+        }
+    }
+
     /// The card's `order` for an `order` call of `route` and `body`.
     fn card_order(route: &str, body: Value, kernel: &Arc<Kernel>) -> Value {
         let call = json!({ "rawInput": { "route": route, "body": body } });
@@ -9025,6 +9227,13 @@ cat >> '{log}'"#,
                 "withdraws": 1 })
             )
         );
+        // It ends when the market order it sends does.
+        let route = "verb/trading/taji_sim/positions/SPY/close";
+        let sent = order_of(&json!({ "route": route, "body": {} }), &*kernel).expect("an order");
+        let market = json!({ "symbol": "equity:SPY", "side": "buy", "qty": "30" });
+        assert_eq!(sent.kind, crate::wire::market_kind(&market));
+        let ends = acts(route, json!({}), kernel.clone())["ends"].take();
+        assert!(ends["at"].is_i64(), "{ends}");
         assert_eq!(
             card_order(
                 "verb/trading/taji_sim/positions/QQQ/close",

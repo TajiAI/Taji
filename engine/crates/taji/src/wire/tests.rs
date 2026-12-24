@@ -29334,8 +29334,11 @@ fn what_a_place_asks_is_its_rev_or_its_terms() {
     let first = terms(json!({}), json!({ "intent_id": id(1), "expires_ms": 1 }));
     assert_eq!(
         first,
-        terms(json!({}), json!({ "intent_id": id(2), "expires_ms": 2 })),
-        "a retry"
+        terms(
+            json!({}),
+            json!({ "intent_id": id(2), "expires_ms": 2, "ref_price": "12.61" })
+        ),
+        "a retry, the price it is judged at moved"
     );
     assert_eq!(first.get_version_num(), 5);
     let left_out = json!({ "rev": null, "held": null, "live": null });
@@ -29770,35 +29773,47 @@ fn clock_of(
     })
 }
 
-/// An order for regular hours that waited past their end is expired: approving it sends nothing and
-/// says why, and no notice calls it refused.
+/// An order for regular hours that waited past their end is expired, a close's and a reverse's market
+/// order too: approving it sends nothing and says why, and no notice calls it refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_clicked_after_its_session_sends_nothing() {
     use std::sync::atomic::{AtomicI64, Ordering};
     // 15:40 and 16:00 in New York.
     let (parks, close) = (1_797_453_600, 1_797_454_800);
-    let now = Arc::new(AtomicI64::new(parks));
-    let (_dir, model, addr, _events) = approvals_wire_at(true, clock_of(&now)).await;
-    let id = sale_waits(addr, "10");
-    assert_eq!(approval(addr, &id)["expires_at"], close);
-    now.store(close, Ordering::SeqCst);
-    let ended = "Regular hours ended before this was approved; nothing was sent";
-    let (status, said) = post_as(addr, HAND, &approve(&id), "");
-    assert_eq!(
-        (status, json(&said)),
-        (
-            409,
-            json!({ "error": "state", "state": "expired",
-                "reason": format!("approval {id} is expired: {ended}") })
-        )
-    );
-    let read = approval(addr, &id);
-    assert_eq!(
-        (&read["state"], &read["result"]["body"]["reason"]),
-        (&json!("expired"), &json!(ended))
-    );
-    assert_eq!(book_window(addr), Vec::<Value>::new());
-    assert_eq!(refusals_told(&model), Vec::<Value>::new());
+    for act in ["sell", "close", "reverse"] {
+        let now = Arc::new(AtomicI64::new(parks));
+        let (_dir, model, addr, _events) = approvals_wire_at(true, clock_of(&now)).await;
+        trades_rklb(&model, taji_brokerage::intent::Side::Buy, 100).await;
+        let booked = book_orders(addr, 1);
+        let id = match act {
+            "sell" => sale_waits(addr, "10"),
+            _ => {
+                let path = format!("/verb/trading/{ACCOUNT}/positions/RKLB/{act}");
+                agent_parks(addr, &path, "{}")
+            }
+        };
+        assert_eq!(approval(addr, &id)["expires_at"], close, "{act}");
+        now.store(close, Ordering::SeqCst);
+        let ended = "Regular hours ended before this was approved; nothing was sent";
+        let (status, said) = post_as(addr, HAND, &approve(&id), "");
+        assert_eq!(
+            (status, json(&said)),
+            (
+                409,
+                json!({ "error": "state", "state": "expired",
+                    "reason": format!("approval {id} is expired: {ended}") })
+            ),
+            "{act}"
+        );
+        let read = approval(addr, &id);
+        assert_eq!(
+            (&read["state"], &read["result"]["body"]["reason"]),
+            (&json!("expired"), &json!(ended)),
+            "{act}"
+        );
+        assert_eq!(book_window(addr), booked, "{act}");
+        assert_eq!(refusals_told(&model), Vec::<Value>::new(), "{act}");
+    }
 }
 
 /// The order an approval holds is in one place at every moment. Edited in the ticket it is the
@@ -31607,11 +31622,26 @@ async fn an_unnamed_place_parks_on_the_account_its_preview_routed_to() {
 }
 
 /// Declined by the page or withdrawn by the agent, an approval sends nothing
-/// and approves no more, its place asked for again is refused, and under a new
-/// `intent_id` it waits anew; the agent never approves its own.
+/// and approves no more, its place asked for again is refused, approvals since
+/// turned off or not, and under a new `intent_id` it waits anew; the agent never
+/// approves its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declined_approval_sends_nothing() {
-    let (_dir, _model, addr, _events) = approvals_wire(true).await;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let (_dir, model) = sim_model().await;
+    model.mark("RKLB", Decimal::new(1260, 2), taji_types::clock::now());
+    let off = Arc::new(AtomicBool::new(false));
+    let (asks, asking) = counted_approvals_app(true, &model);
+    let (sends, sending) = counted_approvals_app(false, &model);
+    let addr = {
+        let off = off.clone();
+        let app = move |request: Request| match off.load(SeqCst) {
+            true => sends(request),
+            false => asks(request),
+        };
+        wire(app, Stamper::booted())
+    };
+    (SPAWNING.lock().unwrap()).insert(addr, (asking, model.clone()));
     let verb = format!("/verb/trading/{ACCOUNT}/draft");
     let place = format!("{verb}/place");
     for (token, by) in [("test-page", "page"), (AGENT, "agent")] {
@@ -31641,9 +31671,19 @@ async fn a_declined_approval_sends_nothing() {
             (409, &json!("state")),
             "asking again undoes no no: {said}"
         );
+        off.store(true, SeqCst);
+        assert_eq!(
+            post_as(addr, AGENT, &place, &body),
+            (409, said),
+            "nor does it with approvals off"
+        );
+        off.store(false, SeqCst);
         let anew = agent_parks(addr, &place, &asks());
         assert_ne!(anew, id, "a no ends that ask, not the draft");
         assert_eq!(approval(addr, &anew)["state"], "pending");
+        off.store(true, SeqCst);
+        assert_eq!(agent_parks(addr, &place, &asks()), anew, "it still waits");
+        off.store(false, SeqCst);
         withdrawn(addr, &anew);
     }
     let id = agent_draft_parks(addr);
@@ -31652,6 +31692,7 @@ async fn a_declined_approval_sends_nothing() {
         (403, json!("scope"))
     );
     assert_eq!(approval(addr, &id)["state"], "pending");
+    taji_types::testing::until("the sends landed", || sends_landed(&sending, &model));
     assert!(book_window(addr).is_empty());
 }
 
@@ -33468,37 +33509,21 @@ async fn a_place_answers_once_its_intent_is_journaled() {
 }
 
 /// brokerage-2: one `intent_id` sent twice on each order door is one order, the
-/// repeat answered 200 with its id; it placed two.
+/// repeat answered 200 with its id; it placed two. With other terms it is 422; the
+/// class door and the market verb answered 200 as the first order.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repeated_intent_id_places_once_on_each_door() {
     let (_dir, gate, root, addr) = held_rows().await;
     gate.add_permits(100);
-    let stage = format!("/verb/trading/{ACCOUNT}/draft/stage");
-    let draft_place = format!("/verb/trading/{ACCOUNT}/draft/place");
-    let market = format!("/verb/trading/{ACCOUNT}/account/market");
-    let (status, staged) = post(
-        addr,
-        &stage,
-        r#"{"symbol":"equity:RKLB","price":"12.20","spot":"12.40","side":"buy","qty":"1","tif":"GTC"}"#,
-    );
-    assert_eq!(status, 200, "{staged}");
-    let rev = json(&staged)["rev"].clone();
-    for door in [DOOR_PLACE, &draft_place, &market] {
+    for (door, place, term, other) in keyed_places(addr) {
         let id = taji_types::ids::mint("intent");
-        let body = if door == DOOR_PLACE {
-            keyed_limit("RKLB", "12.40", Some(id))
-        } else if door == draft_place {
-            json!({"rev": rev, "intent_id": id}).to_string()
-        } else {
-            json!({"symbol": "equity:RKLB", "side": "buy", "qty": "1", "intent_id": id}).to_string()
-        };
-        let (status, first) = post(addr, door, &body);
+        let (status, first) = post(addr, &door, &under(&place, id));
         assert_eq!(
             (status, &json(&first)["intent_id"]),
             (202, &json!(id)),
             "{door}: {first}"
         );
-        let (status, again) = post(addr, door, &body);
+        let (status, again) = post(addr, &door, &under(&place, id));
         assert_eq!(
             (status, json(&again)),
             (
@@ -33507,13 +33532,20 @@ async fn a_repeated_intent_id_places_once_on_each_door() {
             ),
             "{door}"
         );
+        let mut changed = place.clone();
+        *changed.pointer_mut(term).expect(term) = other;
+        assert_eq!(
+            refused(addr, TOKEN, &door, &under(&changed, id)),
+            (422, json!("intent_id_reused")),
+            "other terms: {door} {changed}"
+        );
         let held = journaled(&root, ACCOUNT).await;
         assert_eq!(held.iter().filter(|held| **held == id).count(), 1, "{door}");
     }
     assert_eq!(
         journaled(&root, ACCOUNT).await.len(),
-        3,
-        "one order per door"
+        4,
+        "one order per place"
     );
 }
 

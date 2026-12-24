@@ -4002,14 +4002,14 @@ type SentLog = std::sync::Mutex<BTreeMap<String, Sent>>;
 struct Sent {
     by: String,
     draft_rev: Option<Uuid>,
-    /// The name of the terms a built order was asked in.
+    /// The name of the terms its order was asked in, a staged draft's place aside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked: Option<Uuid>,
 }
 
 impl Sent {
     /// The name of the terms it was asked in, a staged draft's its `rev`; `None`
-    /// for one that no `draft/place` sent.
+    /// for one no sender's terms name: a plan's, a close's.
     fn asked(&self) -> Option<Uuid> {
         self.asked.or(self.draft_rev)
     }
@@ -12875,9 +12875,9 @@ impl TradingModel {
     }
 
     /// Record who sent `id`, before the place: the fold may say the order
-    /// before it returns. The first record stands, so a draft's place keeps
-    /// its placer through the [`Self::place_order`] it goes out by.
-    fn record_sent(&self, id: Uuid, by: &Actor, draft_rev: Option<Uuid>, asked: Option<Uuid>) {
+    /// before it returns. The first record stands, so an order keeps its placer
+    /// and its terms through the [`Self::place_order`] it goes out by.
+    pub fn record_sent(&self, id: Uuid, by: &Actor, draft_rev: Option<Uuid>, asked: Option<Uuid>) {
         if let Some(by) = actor(&json!(by.source())) {
             let sent = Sent {
                 by,
