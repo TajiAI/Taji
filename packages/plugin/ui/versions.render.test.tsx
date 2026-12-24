@@ -112,6 +112,20 @@ test("a written plugin's version names the version it was forked from after its 
   expect(rows.map((row) => row.getAttribute("aria-checked"))).toEqual(["false", "true"]);
 });
 
+test("a version that changed expected answers says each sentence on its own line under its note", async () => {
+  const told = ["two-prints (the trader said so): `short_interest` at 2026-01-30 was 1500, now 3000", "flat (worked by hand): case was dropped"];
+  client.setQueryData(["read", "plugins/levels/versions"], {
+    head: 2,
+    seated: 2,
+    versions: [
+      { version: 1, note: "first cut", at_utc: at, expected_changed: [] },
+      { version: 2, note: "both prints", at_utc: at, expected_changed: told },
+    ],
+  });
+  const rows = await open(await draw("plugins/levels"));
+  expect(rows.map((row) => [...row.querySelectorAll(".pv-note,.pv-moved")].map((line) => line.textContent))).toEqual([["both prints", ...told], ["first cut"]]);
+});
+
 test("a refused pick says the kernel's line through onSaid", async () => {
   client.setQueryData(["read", "desk/d/indicators/pulse/versions"], { head: 2, seated: 2, versions: [{ version: 1, note: "", at_utc: at }, { version: 2, note: "", at_utc: at }] });
   answer = { status: 422, body: { error: "compile", reason: "@1 did not compile; write it again" } };

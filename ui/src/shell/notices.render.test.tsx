@@ -194,6 +194,24 @@ const REQUEST = { id: "r1", session: "s1", undo: 3, redo: 0, changed: [part("Lev
 const asked = (seq: number, title: string, request = "r1") => ({ ...acted(seq, title, CLAUDE, { desk: "d1", seq: seq + 20 }), request });
 const undoButton = (toast: Element) => toast.querySelector<HTMLButtonElement>('[data-eid="notice.undo"]');
 
+test("a write that changed expected answers toasts alone, a line a sentence, though its question's acts and a second write of the tool toast too, and sets no time to leave", async () => {
+  const told = "two-prints (the trader said so): `short_interest` at 2026-01-30 was 1500, now 3000\nflat (worked by hand): case was dropped";
+  const again = "two-prints (the trader said so): `short_interest` at 2026-01-30 was 3000, now 1500";
+  const write = (seq: number, words: string) => ({ ...acted(seq, "mean write", CLAUDE, null), request: "r1", words });
+  // The delays asked of the page's clock: a toast's own lifetime among them.
+  const later = globalThis.setTimeout;
+  const waits: unknown[] = [];
+  globalThis.setTimeout = ((run: () => void, ms?: number) => (waits.push(ms), later(run, ms))) as typeof setTimeout;
+  const shown = await toasted([write(2, told), write(3, again), { ...acted(4, "add alert", CLAUDE, null), request: "r1" }]).finally(() => (globalThis.setTimeout = later));
+  expect(waits.filter((ms) => ms === 6000)).toHaveLength(1);
+  expect(shown.map((one) => [one.querySelector(".nt-line")!.textContent, ...[...one.querySelectorAll(".nt-words")].map((line) => line.textContent)].filter(Boolean))).toEqual([
+    ["Add alert"],
+    ["Mean write · expected answers changed", again],
+    ["Mean write · expected answers changed", ...told.split("\n")],
+  ]);
+  expect(shown.map((one) => one.querySelector(".nt-head")!.textContent)).toEqual(Array(3).fill("Claude Code"));
+});
+
 test("one question's acts are one toast of what they changed, its Undo with the count the kernel holds now", async () => {
   requests = [REQUEST, { ...REQUEST, id: "r2", undo: 1, changed: [part("Chart to 1h")], stays: [] }];
   const toasts = await toasted([asked(2, "add annotation"), asked(3, "add annotation"), asked(4, "add alert"), asked(5, "set timeframe", "r2")]);

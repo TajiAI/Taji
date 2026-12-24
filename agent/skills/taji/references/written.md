@@ -6,11 +6,11 @@ A plugin you write is files you post: a `taji-plugin.toml` and a script, Python 
 
 Each body is `describe {route}`'s `schema`, its codes `refusals`.
 
-- `call verb/plugins/<id>/write {base, files: [{path, text}], note, from?}`: `base` is the head you read, `null` for a new id; `note` (at most 1 KiB) says why. At most 96 files and 1 MiB; paths relative, no `..`. `from` (`<other>` or `<other>@N`, with `base: null`) starts from another written plugin's files, `files` replacing the ones their paths name; `from: "chain"` from Taji's option chain, or, with `base` your fork's head, re-bases it (§ Forking the chain). 200 `{name: "<id>@N", version, seated, hosts, added, report}`: `seated` `null` when it starts nothing (the plugin off, or pinned), `added` the hosts it reaches that the version that last started did not. Files equal to the head's store nothing and answer the head, but on a re-base.
+- `call verb/plugins/<id>/write {base, files: [{path, text}], note, from?}`: `base` is the head you read, `null` for a new id; `note` (at most 1 KiB) says why. At most 96 files and 1 MiB; paths relative, no `..`. `from` (`<other>` or `<other>@N`, with `base: null`) starts from another written plugin's files, `files` replacing the ones their paths name; `from: "chain"` from Taji's option chain, or, with `base` your fork's head, re-bases it (§ Forking the chain). 200 `{name: "<id>@N", version, seated, hosts, added, expected_changed, report}`: `seated` `null` when it starts nothing (the plugin off, or pinned), `added` the hosts it reaches that the version that last started did not, `expected_changed` § Expected answers. Files equal to the head's store nothing and answer the head, but on a re-base.
 - `call verb/plugins/<id>/edit {base, edits: [{file, old, new}], note}`: each `old` occurs exactly once in its file of the head, applied in order, then written as `write` writes; all or none. 400 `edit {index, found}` names the first `old` found 0 times or 2 or more.
 - `call verb/plugins/<id>/check {files}`: `{ok, report}`, storing nothing.
 - `call verb/plugins/<id>/seat {version, follow}`: run version `N` (a revert is a seat of an earlier one); `follow: false` pins it, so a later write stores and answers `seated: null`.
-- `read read/plugins/<id>/versions`: `{head, seated, follow, versions: [{version, sha256, note, at_utc, hosts, from}]}`, `from` the `<other>@N` a `write {from}` started it from. `read read/plugins/<id>/<N>/files`: its files and the `lock` Taji resolved for them. `read read/plugins`: its row, `source` `written`.
+- `read read/plugins/<id>/versions`: `{head, seated, follow, versions: [{version, sha256, note, at_utc, hosts, from, expected_changed}]}`, `from` the `<other>@N` a `write {from}` started it from. `read read/plugins/<id>/<N>/files`: its files and the `lock` Taji resolved for them. `read read/plugins`: its row, `source` `written`.
 - `read read/plugins/<id>/health`: `state` `off`, `starting`, `live`, `waiting` (its key not typed) or `fault`; `processes[0].faults`, each `{at_utc, where, kind, message, line, column, version}`, `kind` `throw` (a read's exception, at its file and line), `exit`, `ceiling`, `start`, `network`, `rows` (a row off its columns) or `stale` (a version that no longer loads), and `log_tail`, what it printed; `rows` per product `{last_utc, count, rejected}`. `wait {path: "plugins/<id>/health"}` hears each fault and start.
 
 After a `write`, an `edit` or a `seat`, read the product, then hold `wait {path: "plugins/<id>/health"}` without being asked: Taji sends you no fault. On a fault of the seated version (a fault row whose `version` is the `seated` of `versions`), read the rows (`kind`, `message`, `where`, `line`, and a throw's `read`, the product and words it threw on) and `log_tail`, then repair the source with `edit`, not a workaround; reading that `read` again once seated clears its pane's `fault`.
@@ -26,8 +26,31 @@ Only the user turns a plugin off or on, in Taji's window; your token's disable i
 1. `packages`: the language's checkers laid, then the version's packages resolved into a lock and laid (or the head's lock reused where the declaration is unchanged, which needs no network).
 2. `lint` and `types`: Python by ruff (`E9`, `F`) and ty; TypeScript by `tsc` (strict, no `Bun`, `node:*` or `process` types, only `@taji/process` and the declared packages) and Biome's correctness group. The checkers ignore `# noqa` and `# type: ignore`, so the finding under one stands; a mark a checker honours anyway (`# ty: ignore`, `no_type_check`, `@ts-ignore`, `@ts-nocheck`, `@ts-expect-error`, `biome-ignore`) is itself a finding at its place.
 3. A backend: `manifest`, `hello`, `rows`, `determinism`, `prefix` and `read`, strict, on fixtures with no network, key or state. A source: `manifest` and `hello` alone (with `login: null`).
+4. `expected`: each case of the version's `expected/`, where it holds any.
 
 Fixtures: `bars` (1,024 fifteen-minute bars of `equity:TOY` in eight batches of 128, whatever `timeframe` is asked) and `chains` are Taji's own; any other product it reads is the version's `fixtures/<product>.jsonl`, line 1 `{"item": "<class>:<symbol>"}`, then a batch a line `{"knowable_utc", "rows"}`, ascending. The check subscribes each product `live` on the fixtures: register `stream`, push the rows you compute from what `get` answers, one row an instant, then end the sub with 503 and a reason, naming it by its id (`p.end(sub["sub"], 503, reason)` in Python, `p.end(sub.sub, 503, reason)` in TypeScript). `determinism` runs it twice and wants the same rows: read the clock with `now()`, never `time.time()` or `Date.now()`, and draw no randomness. `prefix` replays the first half of each fixture and wants the full run's rows up to there: a row may not change once later bars arrive. `read` asks each `history` product twice over the same span.
+
+### Expected answers
+
+Steps 1 to 3 hold a tool to itself. A case under `expected/` holds this version and every later one to an answer somebody knows: a version that answers otherwise is 422 `check` and stores nothing. Before the first write, tell the user the guess about their words that would change the most answers, and ask for one answer they know (a symbol, a date, the figure). A source's case:
+
+```text
+expected/two-prints/bodies/short_interest.csv
+settlement_date,short_interest
+2026-01-15,1200
+2026-01-30,1500
+expected/two-prints/answer.json
+{"product": "interest", "symbol": "equity:TOY", "words": {}, "from": 1768435200, "to": 1769904000,
+ "by": "trader", "said": "1,500 short on 30 January",
+ "rows": [{"ts_utc": 1769731200, "short_interest": 1500}]}
+```
+
+- `bodies/` is what the vendor answered. The check has no network: it hands the files as `ask["bodies"]`, which a live read never has, so take them before any fetch or use of `p.login`: `text = ask["bodies"]["short_interest.csv"] if "bodies" in ask else await fetch(…)`.
+- A backend's case holds `fixtures/<product>.jsonl` in place of `bodies/`; Taji's own bars do not stand in for it. A pane alone takes no case: put it on its backend.
+- `by` is who knows it. `trader`: the user said it, in `said`; it alone shows the tool does what they meant, and it changes on their word alone. `hand`: you worked it from the inputs, `said` the working; it shares your reading of their words. `last`: what the last version answered, for behaviour meant to stay; never call it proof.
+- `rows` names only the columns you are sure of. A number is held to half a unit of the finest digit its column gives (1.25 takes 1.254), a whole one exactly, or to `tol`.
+- Relay every sentence of `expected_changed` to the user: each names a case this write changed or dropped, and Taji shows them the same.
+- `edit` changes a case's file and cannot add one: a new case is a whole `write`, and a `write` without the head's `expected/` drops its cases. At most 16.
 
 ### A backend that reads history
 
@@ -209,4 +232,5 @@ When a source you wrote proves useful, offer it to Taji's plugin catalog as a pu
 - Offer once per source, and never one the user already declined in this conversation.
 - Ask in a sentence: say which read shows it in use and that the pull request carries the source alone. File nothing until the user says yes.
 - On yes: read the version's files (`read read/plugins/<id>/<n>/files`), rewrite it as a `plugins/<id>` crate following the repository's provider guide (Rust, unless a library needs otherwise), run `taji plugin check`, and open the pull request as CONTRIBUTING.md says.
+- Replace the vendor's text in `expected/<case>/bodies/` with made-up text of the same form, and the case's answer with it, before you open it.
 - The pull request carries no key, token, account handle, balance or position: not in the source, the tests, the description or an example.

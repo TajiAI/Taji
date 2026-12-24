@@ -263,11 +263,15 @@ Every write runs three gates before storing a version:
 | `ticks_then_close` | the last 20 bars arriving as three ticks each and then their close, with closes alone | a value that depends on ticks or `ctx.live` |
 | `declared` | every declared plot against what the run wrote | a plot never written |
 
-Each compares the final drawings too, and a failure names the first differing row. A refused name, a compile error, a fault or a failed invariant stores nothing. Other inputs and other bars are not checked before they are bound.
+Each compares the final drawings too, and a failure names the first differing row. A refused name, a compile error, a fault or a failed invariant stores nothing. Other inputs and other bars are checked before they are bound only where an expected answer names them.
 
-`indicators/check` runs the same checks and stores nothing.
+Those checks say a script is well behaved, not that it computes what you meant. An expected answer says that: a write's `expected` lists cases, each a few bars, the inputs, and the values a plot must have at them, with who gave them (`by`) and what was said ([the form](../../agent/skills/taji/references/indicators.md#what-a-write-checks)). Each is one more invariant, `expected`, run as a chart runs the script. A case covers its own bars, so an indicator that reads another plot or a data product takes none.
 
-Those checks say a script is well behaved, not that it computes what you meant. `POST /verb/desk/<id>/indicators/compare` lists the bars on which two sets of values differ: two indicators, two versions of one (`pulse@1` and `pulse@2`), or an indicator and values you give from elsewhere. It reads one symbol's closed bars, counts every bar that differs, lists the newest 50 and stores nothing. An indicator that reads more than its own bars (another plot, a data product, daily bars) is refused `not_comparable`.
+A write that names no `expected` keeps the newest version's cases, so an indicator that answered right goes on answering right: a version that does not is 422 `check`, naming the bar and both figures. A list replaces the cases and `[]` drops them. A version that changed or dropped one is stored, and Taji tells you: a notice that stays until you close it, and a line under that version's note in the version menu.
+
+`indicators/check` runs the same checks and stores nothing; its `name` holds the source to that indicator's cases.
+
+`POST /verb/desk/<id>/indicators/compare` lists the bars on which two sets of values differ: two indicators, two versions of one (`pulse@1` and `pulse@2`), or an indicator and values you give from elsewhere. It reads one symbol's closed bars, counts every bar that differs, lists the newest 50 and stores nothing. An indicator that reads more than its own bars (another plot, a data product, daily bars) is refused `not_comparable`.
 
 A write compiles and checks off the kernel's turn, so the kernel answers everything else meanwhile; one rustc runs at a time, so two writes compile one after the other. rustc is killed past 60 seconds or 1 GiB resident, and every run in the check has its fuel budget, so the wait is bounded. The indicator pass then runs before the answer, so the next `GET /get/indicators` reads the new version.
 
@@ -298,7 +302,7 @@ A fault carries the bar it hit, where there is one, and for a panic the line and
 
 ## What happens to an older version?
 
-Every distinct write is the next immutable version (`name@1`, `name@2`), stored under `indicators/<name>/` in the Desk's directory with an optional one-line note (`<N>.note`) and never rewritten. A write identical to the newest stores nothing and seats the newest.
+Every distinct write is the next immutable version (`name@1`, `name@2`), stored under `indicators/<name>/` in the Desk's directory with an optional one-line note (`<N>.note`) and its expected answers (`<N>.expected.json`), and never rewritten. A write identical to the newest, answers included, stores nothing and seats the newest.
 
 A binding on the bare `name`—including one picked from the catalog, whose `id` is the bare `name`—follows the seated version (the newest unless a seat moved it back) and recomputes on the next pass when the seated version changes or a new write lands. A binding on `name@N` and any alert already set stay pinned to their version. An `@N` that no version has, or that is not written as the number is (`@01`), is refused with the versions there are.
 
